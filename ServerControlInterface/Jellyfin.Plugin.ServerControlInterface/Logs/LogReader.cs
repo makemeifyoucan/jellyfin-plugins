@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -102,9 +101,9 @@ public static partial class LogReader
 
     /// <summary>
     /// The lines of a stream from its position, each with the byte offset it starts at. A last line without its end
-    /// is left out (still being written), unless <paramref name="includeUnfinished"/>.
+    /// is left out (still being written).
     /// </summary>
-    public static IEnumerable<(long Offset, string Text)> Lines(Stream stream, bool includeUnfinished = false)
+    public static IEnumerable<(long Offset, string Text)> Lines(Stream stream)
     {
         var start = stream.Position;
         var buffer = new byte[64 * 1024];
@@ -131,11 +130,6 @@ public static partial class LogReader
 
             pending.Write(buffer, from, read - from);
             position += read;
-        }
-
-        if (includeUnfinished && pending.Length > 0)
-        {
-            yield return (lineStart, Decode(pending));
         }
     }
 
@@ -165,7 +159,7 @@ public static partial class LogReader
                     Time = m.Groups["at"].Value,
                     Level = Short[m.Groups["level"].Value],
                     FullSource = source,
-                    Source = source.Contains('.', StringComparison.Ordinal) ? source[(source.LastIndexOf('.') + 1)..] : source,
+                    Source = source[(source.LastIndexOf('.') + 1)..],
                     Message = Cut(m.Groups["message"].Value, MaxMessage)
                 };
                 detail = null;
@@ -236,7 +230,7 @@ public static partial class LogReader
         }
 
         stream.Position = start;
-        var lines = Lines(stream, includeUnfinished: false);
+        var lines = Lines(stream);
         if (start > 0 && after is null)
         {
             lines = lines.Skip(1); // the first line read is most likely cut
@@ -294,8 +288,4 @@ public static partial class LogReader
     /// <summary>The file a page shows first: the newest of Jellyfin's own logs.</summary>
     public static string? Newest(IEnumerable<LogFileLine> files)
         => files.Where(f => f.Kind == "server").OrderByDescending(f => f.ModifiedUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal).Select(f => f.Name).FirstOrDefault();
-
-    /// <summary>Formats a size for the file list: "604 KB", "12.3 MB".</summary>
-    public static string Size(long bytes)
-        => bytes >= 1024 * 1024 ? (bytes / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB" : Math.Max(1, bytes / 1024) + " KB";
 }

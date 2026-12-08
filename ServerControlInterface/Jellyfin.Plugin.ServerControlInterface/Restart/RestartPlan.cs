@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Restart;
 
@@ -116,13 +115,7 @@ public sealed class RestartPlan
             return PlanStep.Restart;
         }
 
-        var due = _warnings.Where(w => w <= nowUtc).ToList();
-        if (due.Count > 0)
-        {
-            _warnings.RemoveAll(w => w <= nowUtc); // one warning for all those due: a late check doesn't send two
-            return PlanStep.Warn;
-        }
-
-        return PlanStep.Wait;
+        // One warning for all those due: a late check doesn't send two.
+        return _warnings.RemoveAll(w => w <= nowUtc) > 0 ? PlanStep.Warn : PlanStep.Wait;
     }
 }

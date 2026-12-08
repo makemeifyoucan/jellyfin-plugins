@@ -166,7 +166,7 @@ public static partial class HealthRules
             }
 
             var source = m.Groups["source"].Value.Trim();
-            var shortSource = source.Contains('.', StringComparison.Ordinal) ? source[(source.LastIndexOf('.') + 1)..] : source;
+            var shortSource = source[(source.LastIndexOf('.') + 1)..];
             var message = m.Groups["message"].Value.Trim();
             var key = source + "|" + Variable().Replace(message, "…");
             if (!groups.TryGetValue(key, out var group))
