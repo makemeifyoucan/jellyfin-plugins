@@ -4,56 +4,6 @@ using System.Collections.Generic;
 namespace Jellyfin.Plugin.DogEar.Playback;
 
 /// <summary>
-/// What we know about one file of a book for one user.
-/// </summary>
-public sealed class FileProgressInput
-{
-    public long RuntimeTicks { get; set; }
-
-    /// <summary>Gets or sets the position recorded by this plugin (exact, ignores Jellyfin's resume thresholds).</summary>
-    public long? TrackedPositionTicks { get; set; }
-
-    public bool TrackedFinished { get; set; }
-
-    public DateTime? TrackedUpdatedUtc { get; set; }
-
-    /// <summary>Gets or sets Jellyfin's own saved position.</summary>
-    public long JellyfinPositionTicks { get; set; }
-
-    public bool JellyfinPlayed { get; set; }
-
-    public DateTime? JellyfinLastPlayedUtc { get; set; }
-}
-
-/// <summary>
-/// Where a user should continue a book.
-/// </summary>
-public sealed class ResumePoint
-{
-    public int FileIndex { get; set; }
-
-    public long PositionTicks { get; set; }
-
-    public long BookPositionTicks { get; set; }
-
-    public long BookDurationTicks { get; set; }
-
-    public bool IsStarted { get; set; }
-
-    public bool IsFinished { get; set; }
-
-    public DateTime? LastActivityUtc { get; set; }
-
-    /// <summary>Gets whether the book is started and not finished.</summary>
-    public bool IsInProgress => IsStarted && !IsFinished;
-
-    /// <summary>Gets whether the user has listened to the book at all.</summary>
-    public bool IsListened => IsStarted || IsFinished;
-
-    public double Percent => BookDurationTicks <= 0 ? 0 : Math.Clamp(100.0 * BookPositionTicks / BookDurationTicks, 0, 100);
-}
-
-/// <summary>
 /// Works out book-level progress from per-file progress. Pure so it can be unit tested.
 /// </summary>
 public static class ResumeCalculator

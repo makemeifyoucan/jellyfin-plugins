@@ -95,6 +95,13 @@
         return d.firstChild;
     }
 
+    // Writes only what changed: render runs every second while the player is open.
+    function setText(node, text) {
+        if (node && node.textContent !== text) {
+            node.textContent = text;
+        }
+    }
+
     // "1 book", "3 books".
     function countText(n, one, many) {
         return n + ' ' + (n === 1 ? one : many);
@@ -292,8 +299,9 @@
         state.resolveFailed = { id: id, at: Date.now() };
     }
 
-    // Speed and voice boost are kept per user on the server (with the book's detail), so a book plays the same on every
-    // device.
+    // Speed and voice boost are kept per user and book on the server (with the book's detail), so a book plays the same
+    // on every device. The same request keeps, per user, the default speed for new books, the sleep timer's choice and
+    // bedtime.
     function saveSettings(d, changes) {
         d.Settings = Object.assign({}, d.Settings, changes);
         api.post('Books/' + d.Book.Id + '/Settings', null, changes).catch(function () { diag('settings not saved', changes); });
@@ -1191,9 +1199,9 @@
     // (nextChapter), a seek into them in another file (seekBook). An item queued after the book (queuedAfterBook)
     // follows it, as at the end of its last file (hookPlaybackEvents): the book is only marked finished, and the queue
     // goes on to that entry, past the credits' own file. Otherwise the next book of the series starts, or playback
-    // stops (bookEnded). The queue is read only where
-    // the book plays here (on a device controlled from here it is that device's), and not while a start DogEar asked
-    // for is on its way (planPending: it replaces Jellyfin's queue with its book's files).
+    // stops (bookEnded). The queue is read only where the book plays here (on a device controlled from here it is that
+    // device's), and not while a start DogEar asked for is on its way (planPending: it replaces Jellyfin's queue with
+    // its book's files).
     function creditsEnd(d) {
         if (state.endHandledFor === d.Book.Id) {
             return;
@@ -2416,9 +2424,10 @@
     // remote says hello when Jellyfin starts controlling the device, and again only when Jellyfin shows a book playing
     // there that DogEar hasn't reported (a page reloaded there forgets its remotes). The playing device reports when the
     // book, pause, speed, voice boost or the sleep timer change or the position jumps (a seek), and after each action,
-    // until the remote says bye (it answers a report with one if it no longer controls that device). In between, the remote moves the position on at the book's speed, and Jellyfin's own session data for the device
-    // (its progress reports to the server, about every 10 seconds) keeps that right, from file to file too. Several
-    // pages can share a session (browser tabs): each has an id (tab), and a remote follows one.
+    // until the remote says bye (it answers a report with one if it no longer controls that device). In between, the
+    // remote moves the position on at the book's speed, and Jellyfin's own session data for the device (its progress
+    // reports to the server, about every 10 seconds) keeps that right, from file to file too. Several pages can share a
+    // session (browser tabs): each has an id (tab), and a remote follows one.
     var JUMP_TICKS = 3 * TICKS;    // a position this far off where it was heading has jumped (a seek)
     var SESSION_SETTLE_MS = 3000;  // Jellyfin's session data this soon after a report or an action can be from before it
     var HELLO_WAIT_MS = 8000;      // a book playing there this long that DogEar hasn't reported: hello again
@@ -2899,6 +2908,33 @@
 
     function isTvLayout() {
         return document.documentElement.classList.contains('layout-tv');
+    }
+
+    // The first match that isn't in a page Jellyfin keeps hidden, nor in a tab that isn't showing. It asks the browser
+    // for no layout, so it is cheap enough for every DOM change (visible() is exact, but makes the browser lay the page
+    // out first).
+    function shown(selector) {
+        var list = document.querySelectorAll(selector);
+        for (var i = 0; i < list.length; i++) {
+            if (!list[i].closest('.hide, .pageTabContent:not(.is-active)')) {
+                return list[i];
+            }
+        }
+        return null;
+    }
+
+    function visible(selector) {
+        var nodes = document.querySelectorAll(selector);
+        for (var i = 0; i < nodes.length; i++) {
+            if (nodes[i].offsetParent !== null || nodes[i].getClientRects().length) {
+                return nodes[i];
+            }
+        }
+        return null;
+    }
+
+    function isHome() {
+        return /^#\/(home|home\.html)?(\?|$)/i.test(location.hash) || location.hash === '' || location.hash === '#/';
     }
 
     function serverId() {
@@ -4124,33 +4160,6 @@
         });
     }
 
-    // The first match that isn't in a page Jellyfin keeps hidden, nor in a tab that isn't showing. It asks the browser
-    // for no layout, so it is cheap enough for every DOM change (visible() is exact, but makes the browser lay the page
-    // out first).
-    function shown(selector) {
-        var list = document.querySelectorAll(selector);
-        for (var i = 0; i < list.length; i++) {
-            if (!list[i].closest('.hide, .pageTabContent:not(.is-active)')) {
-                return list[i];
-            }
-        }
-        return null;
-    }
-
-    function visible(selector) {
-        var nodes = document.querySelectorAll(selector);
-        for (var i = 0; i < nodes.length; i++) {
-            if (nodes[i].offsetParent !== null || nodes[i].getClientRects().length) {
-                return nodes[i];
-            }
-        }
-        return null;
-    }
-
-    function isHome() {
-        return /^#\/(home|home\.html)?(\?|$)/i.test(location.hash) || location.hash === '' || location.hash === '#/';
-    }
-
     // Jellyfin's home screen is a column of ten slots (.section0 … .section9, one more in the TV layout), filled in the
     // order set in Settings › Home › Home screen sections; unused slots stay as empty divs. Each plugin row goes directly
     // above the slot of its Jellyfin counterpart, so it follows that setting: Continue Listening above Jellyfin's
@@ -4792,6 +4801,7 @@
         { id: 'genre', name: 'Genres' },
         { id: 'title', name: 'Books' }
     ];
+
     // Built when the menu opens: jellyfin-web hands over its translations only after this script has loaded.
     function filterModes() {
         return [
@@ -5026,7 +5036,6 @@
         };
         load(st.group === 'narrator' || !!st.search);
     };
-
 
     // ------------------------------------------------------------------ listening stats (from the library page's toolbar)
 
@@ -5266,13 +5275,6 @@
         bar.firstChild.style.width = percent + '%';
         bar.setAttribute('aria-valuenow', String(Math.round(percent)));
         bar.setAttribute('aria-valuetext', text);
-    }
-
-    // Writes only what changed: render runs every second while the player is open.
-    function setText(node, text) {
-        if (node && node.textContent !== text) {
-            node.textContent = text;
-        }
     }
 
     function playerParts(root) {

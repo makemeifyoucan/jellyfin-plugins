@@ -174,6 +174,20 @@ public sealed partial class BookService
         return people;
     }
 
+    // The item's people, or null when Jellyfin couldn't be asked.
+    private IReadOnlyList<PersonInfo>? TryPeople(BaseItem item)
+    {
+        try
+        {
+            return _library.GetPeople(item);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "No people for {Id}", item.Id);
+            return null;
+        }
+    }
+
     // Items that are gone (books removed, or made again under new ids by a rename or a rescan) are dropped from the
     // people cache after each index rebuild, so it doesn't grow with every id seen since the server started.
     private void ForgetGonePeople()
