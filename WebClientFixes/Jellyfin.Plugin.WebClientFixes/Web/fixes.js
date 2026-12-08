@@ -548,8 +548,15 @@
         return chainMethod(obj, name, function (method) {
             return function () {
                 var result = method.apply(this, arguments);
-                var answer = attempt(name, after, [this, arguments, result]); // undefined when it failed: as the method answered
-                return answer !== undefined ? answer : result;
+                try { // not attempt(): one less call on these methods' every use
+                    var answer = after(this, arguments, result);
+                    if (answer !== undefined) {
+                        return answer;
+                    }
+                } catch (e) {
+                    hookFailed(name, e); // as the method answered
+                }
+                return result;
             };
         }, mark);
     }
@@ -559,7 +566,11 @@
     function beforeMethod(obj, name, before) {
         return chainMethod(obj, name, function (method) {
             return function () {
-                attempt(name, before, [this, arguments]); // failing, the method runs all the same
+                try { // as afterMethod's
+                    before(this, arguments);
+                } catch (e) {
+                    hookFailed(name, e); // the method runs all the same
+                }
                 return method.apply(this, arguments);
             };
         });
@@ -572,7 +583,15 @@
         if (!desc || typeof desc.get !== 'function') {
             return false;
         }
-        var get = desc.get, wrapped = function () { return answer(this, get.call(this)); };
+        var get = desc.get, wrapped = function () {
+            var value = get.call(this);
+            try {
+                return answer(this, value);
+            } catch (e) {
+                hookFailed(name, e);
+                return value; // as it came
+            }
+        };
         Object.defineProperty(proto, name, { get: keepMarks(wrapped, get), configurable: true, enumerable: desc.enumerable });
         return true;
     }
@@ -648,7 +667,7 @@
     function notedBy(method, url) {
         var noted = null;
         for (var i = 0; i < responseFns.length; i++) {
-            var value = attempt('a request', responseFns[i].match, [method, url]);
+            var value = attempt('which fixes watch a request', responseFns[i].match, [method, url]);
             if (value) {
                 (noted = noted || []).push({ done: responseFns[i].done, value: value });
             }
@@ -3070,7 +3089,7 @@
                         return null;
                     }
                 };
-                var attempt = function () {
+                var fetchOnce = function () {
                     var joined = underWay(find());
                     var p = original.apply(self, args), q = find();
                     // Answered from the cache (or not a promise): nothing to wait on.
@@ -3094,10 +3113,10 @@
                         }
                         tries++;
                         applied('home-empty', 'fetched ' + what + ' again, which the side menu changing had cancelled while the page waited on it');
-                        return attempt();
+                        return fetchOnce();
                     });
                 };
-                return attempt();
+                return fetchOnce();
             }, original);
         });
     }

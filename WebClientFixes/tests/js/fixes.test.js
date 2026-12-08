@@ -1076,7 +1076,9 @@ async function speedChanges(fixes, opts = {}) {
         const requestLines = said.filter(text => text.includes('could not hook a request'));
         const everyFailed = everyCall.w.__webClientFixes.failed;
         check('start-up check: a hook failing at every call is listed and logged once, and another failure after it still listed', everyFailed.filter(text => text.startsWith('could not hook a request')).length === 1 && requestLines.length === 1
-            && everyFailed.includes('could not hook window.Events: no events'), everyFailed.length + ' listed, ' + requestLines.length + ' logged: ' + everyFailed.join(' | '));        // A request opened with a method that can't be turned into text: open() fails, the caller's error, not listed.
+            && everyFailed.includes('could not hook window.Events: no events'), everyFailed.length + ' listed, ' + requestLines.length + ' logged: ' + everyFailed.join(' | '));
+
+        // A request opened with a method that can't be turned into text: open() fails, the caller's error, not listed.
         const badOpen = await setup(['dashboard-pages']);
         const badThrew = throws(() => new badOpen.w.XMLHttpRequest().open({ toString() { throw new Error('bad method'); } }, 'http://srv/web/x'));
         check('start-up check: a request opened with a method that can\'t be read: open() fails as it would, nothing listed', badThrew && badOpen.w.__webClientFixes.failed.length === 0, badThrew + ' ' + badOpen.w.__webClientFixes.failed.join(' | '));
@@ -2286,6 +2288,16 @@ async function speedChanges(fixes, opts = {}) {
         return s;
     };
     const EP = { Id: 'ep1', Name: 'Episode 1', MediaType: 'Video', Type: 'Episode' };
+    test('home-refresh', async check => {
+        // A fix's step into a player's play failing before the play (onPlay; here the items can't be read the first
+        // time): the play goes on as Jellyfin's own, nothing thrown, the failure listed.
+        const s = await homeSetup(['home-refresh']);
+        let reads = 0;
+        const options = { startIndex: 0, get items() { if (reads++ === 0) { throw new Error('not yet'); } return [EP]; } };
+        const threw = throws(() => s.exo.play(options));
+        const failed = s.w.__webClientFixes.failed;
+        check('home: the fix failing before the app\'s player plays: it still plays, nothing thrown, the failure listed', !threw && (s.exo.played || []).join() === 'ep1' && failed.includes('could not hook a player\'s play: not yet'), threw + ' ' + s.exo.played + ' ' + failed.join(' | '));
+    });
     test('home-refresh', async check => {
         const s = await homeSetup(['home-refresh']);
         s.watch(EP);
@@ -5629,6 +5641,20 @@ async function speedChanges(fixes, opts = {}) {
         check('dashboard: errors untouched (Jellyfin shows its own error)', request(s.w, PAGES, 500, 'oops') === 'oops');
     });
     test('dashboard-pages', async check => {
+        // The fix failing as jellyfin-web reads the answer (here its status can't be read): the text as it came, nothing
+        // thrown into the SDK, the failure listed.
+        const s = await setup(['dashboard-pages'], { before: fakeXhr });
+        const xhr = new s.w.XMLHttpRequest();
+        xhr.open('GET', PAGES, true);
+        xhr._text = '<!DOCTYPE html>';
+        Object.defineProperty(xhr, 'status', { get() { throw new Error('no status'); } });
+        xhr.send();
+        let text = null;
+        const threw = throws(() => { text = xhr.responseText; });
+        const failed = s.w.__webClientFixes.failed;
+        check('dashboard: the fix failing as the answer is read: the text as it came, nothing thrown, the failure listed', !threw && text === '<!DOCTYPE html>' && failed.includes('could not hook responseText: no status'), threw + ' ' + text + ' ' + failed.join(' | '));
+    });
+    test('dashboard-pages', async check => {
         const s = await setup([], { before: fakeXhr });
         check('dashboard: switched off: the crash Jellyfin has', /map is not a function/.test(drawer(request(s.w, PAGES, 200, '<!DOCTYPE html>')).error || ''));
     });
@@ -5734,7 +5760,8 @@ async function speedChanges(fixes, opts = {}) {
     });
 
     // ================================================================ user-policy
-    // Dashboard › Users › a user, as jellyfin-web 12.4 has it: the page holds the user in the query cache (['User', id]). Access and Parental Control read the user afresh and save its policy, through the API client
+    // Dashboard › Users › a user, as jellyfin-web 12.4 has it: the page holds the user in the query cache
+    // (['User', id]). Access and Parental Control read the user afresh and save its policy, through the API client
     // (fetch, 12.4) or the SDK (XMLHttpRequest, master), and don't mark the cached user stale. Profile saves the cached
     // user's policy through the SDK, Jellyfin's own mutations marking the user stale after each request (useUpdateUser,
     // useUpdateUserPolicy). The page holds the user through one observer for as long as it is open, whatever the tab
@@ -5764,7 +5791,7 @@ async function speedChanges(fixes, opts = {}) {
         if (opts.polyfill) { s.w.fetch = xhrFetch(s.w); } // no fetch when the script started; jellyfin-web's polyfill after it
         const client = jellyfinQueries(s.w);
         const jellyfins = [client.fetchQuery, client.invalidateQueries, client.getQueryCache];
-        mountQuery(client, { queryKey: ['User', 'u1'], queryFn: getUser }); // the page opens: its useUser, the user loaded once
+        mountQuery(client, { queryKey: ['User', 'u1'], queryFn: getUser }); // the page opens: its useUser, which holds the user until it closes
         renderReact(s.w, client);
         await wait(20);
         const tab = name => { s.w.location.hash = '#/dashboard/users/u1/' + name; };
