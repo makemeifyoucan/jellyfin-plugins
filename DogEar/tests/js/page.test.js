@@ -31,7 +31,7 @@ const FOLDERS = [
     { Name: 'Kids <books>', CollectionType: 'books', ItemId: 'bbbb2222', LibraryOptions: { EnableRealtimeMonitor: false } },
     { Name: 'Movies', CollectionType: 'movies', ItemId: 'cccc3333' }
 ];
-// opts: load ('ok'|'fail'), save ('ok'|'fail'), health (array or 'fail')
+// opts: load ('ok'|'fail'|'slow': 100 ms), save ('ok'|'fail'), health (array or 'fail'). s.failLoads makes later loads fail.
 async function open(opts = {}) {
     const dom = new JSDOM(HTML, { runScripts: 'outside-only' });
     const w = dom.window;
@@ -45,7 +45,8 @@ async function open(opts = {}) {
         getInstalledPlugins: () => { s.pluginLists++; return Promise.resolve([]); },
         getJSON: url => {
             if (/VirtualFolders/.test(url)) {
-                return opts.load === 'fail' ? Promise.reject(new Error('500')) : Promise.resolve(FOLDERS);
+                return opts.load === 'fail' || s.failLoads ? Promise.reject(new Error('500'))
+                    : opts.load === 'slow' ? wait(100).then(() => FOLDERS) : Promise.resolve(FOLDERS);
             }
             if (/Health/.test(url)) {
                 return opts.health === 'fail' ? Promise.reject(new Error('500')) : Promise.resolve(opts.health || []);
@@ -61,13 +62,16 @@ async function open(opts = {}) {
         s.q('AudiobooksConfigForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
         await wait(20);
     };
+    s.show = async () => {
+        w.document.querySelector('#AudiobooksConfigPage').dispatchEvent(new w.Event('pageshow'));
+        await wait(20);
+    };
     s.health = async () => {
         s.q('abHealthRun').click();
         await wait(20);
         return s.q('abHealth');
     };
-    w.document.querySelector('#AudiobooksConfigPage').dispatchEvent(new w.Event('pageshow'));
-    await wait(20);
+    await s.show();
     return s;
 }
 
@@ -116,6 +120,29 @@ async function open(opts = {}) {
     {
         const s = await open({ load: 'fail' });
         check('page: settings that fail to load: says so, spinner gone', s.alerts.length === 1 && s.loading === 0, s.alerts.join());
+        // Every switch reads as off and no library as chosen: a Save would turn them all off.
+        await s.save();
+        check('save: refused while the settings haven\'t loaded, and says so: nothing saved, no spinner', s.saved.length === 0 && s.alerts.length === 2 &&
+            /nothing was saved/.test(s.alerts[1]) && s.loading === 0, s.alerts.join(' | '));
+        s.w.close();
+    }
+    {
+        const s = await open({ load: 'slow' });
+        await s.save();
+        check('save: refused while the settings are still loading', s.saved.length === 0 && /nothing was saved/.test(s.alerts.join()), s.alerts.join(' | '));
+        await wait(150);
+        await s.save();
+        check('save: once they have loaded, saved as shown', s.saved.length === 1 && s.saved[0].ShowHomeShelf === CONFIG.ShowHomeShelf &&
+            s.saved[0].LibraryIds.join() === 'aaaa1111' && s.loading === 0, JSON.stringify(s.saved[0]));
+        s.w.close();
+    }
+    {
+        // Jellyfin shows a page again from its cache, with the last visit's settings on it.
+        const s = await open();
+        s.failLoads = true;
+        await s.show();
+        await s.save();
+        check('save: refused when the page is shown again and this visit\'s settings fail to load', s.saved.length === 0 && /nothing was saved/.test(s.alerts.join()), s.alerts.join(' | '));
         s.w.close();
     }
     {

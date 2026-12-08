@@ -244,7 +244,12 @@
 
             function q(id) { return page.querySelector('#' + id); }
 
+            // Whether the form shows this visit's settings. Save writes every switch and the chosen libraries, so it waits for
+            // them: unloaded, the switches all read as off and no library as chosen.
+            var loaded = false;
+
             page.addEventListener('pageshow', function () {
+                loaded = false; // shown again from Jellyfin's cache: Save waits for this visit's settings, not the last one's
                 Dashboard.showLoadingMsg();
                 Promise.all([
                     ApiClient.getPluginConfiguration(pluginId),
@@ -270,6 +275,7 @@
                             '</span></span></label>';
                     }).join('');
                     q('abLibraries').innerHTML = html || '<div class="fieldDescription">No Books libraries yet. Create one in Dashboard › Libraries with content type "Books".</div>';
+                    loaded = true;
                     Dashboard.hideLoadingMsg();
                 }, function () {
                     Dashboard.hideLoadingMsg();
@@ -279,6 +285,10 @@
 
             page.querySelector('#AudiobooksConfigForm').addEventListener('submit', function (e) {
                 e.preventDefault();
+                if (!loaded) {
+                    Dashboard.alert('The DogEar settings haven\'t loaded, so nothing was saved. Reload the page and try again.');
+                    return false;
+                }
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     bools.forEach(function (k) { config[k] = q(k).checked; });
