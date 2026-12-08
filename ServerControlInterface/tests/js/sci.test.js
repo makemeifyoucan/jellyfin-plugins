@@ -22,10 +22,16 @@ async function until(fn, ms = 2000) {
     return !!fn();
 }
 
-// Closed only once its pending answers are in: a promise settling into a closed window has no location.
+// Closed only once its pending answers are in: a promise settling into a closed window has no location. Before it
+// closes, what the script changed on the page's shared objects, after all the test made it do, is noted (below).
 async function shut(w) {
     await wait(80);
-    (w.w || w).close();
+    const win = w.w || w;
+    const changes = changedSince(win).filter(k => !EXPECTED_CHANGES.includes(k));
+    if (changes.length) {
+        unexpectedChanges.push(changes.join(', '));
+    }
+    win.close();
 }
 
 class Loader extends ResourceLoader {
@@ -36,30 +42,41 @@ class Loader extends ResourceLoader {
 
 // The shared functions sci.js wraps: the browser's (jellyfin-web's SDK sends with XMLHttpRequest, its older ApiClient
 // with fetch, and its live connection is a WebSocket). Add one only on purpose, and say why in the commit (the root
-// CLAUDE.md, Scripts every device loads).
+// CLAUDE.md, Scripts every device loads). Besides them, the script adds its own global and changes nothing else on the
+// page's shared objects, in any test window, whatever the test made it do.
 const WRAPS = ['XMLHttpRequest.prototype.open', 'XMLHttpRequest.prototype.send', 'window.WebSocket', 'window.fetch'];
+const EXPECTED_CHANGES = WRAPS.concat(['window.ServerControlInterface']);
+const unexpectedChanges = [];
 
-// The functions on window, on the prototypes the page's scripts share, and on jellyfin-web's ApiClient, to tell which
-// ones a script replaced.
-function functionsOf(w) {
+// Every property of window, of the prototypes the page's scripts share, and of jellyfin-web's ApiClient, as its
+// descriptor (a value, a getter or a setter changed, a property added or removed: each shows). window's properties named
+// after the page's elements (jsdom's named properties) are left out.
+const surfacesBefore = new WeakMap();
+function surfacesOf(w) {
     const surfaces = {
         window: w, 'XMLHttpRequest.prototype': w.XMLHttpRequest.prototype, 'WebSocket.prototype': w.WebSocket.prototype,
         'EventTarget.prototype': w.EventTarget.prototype, 'Node.prototype': w.Node.prototype, 'Element.prototype': w.Element.prototype,
         'HTMLElement.prototype': w.HTMLElement.prototype, 'Document.prototype': w.Document.prototype, 'History.prototype': w.History.prototype,
         'Storage.prototype': w.Storage.prototype, 'Promise.prototype': w.Promise.prototype, ApiClient: w.ApiClient
     };
-    const all = {};
+    const all = new Map();
     for (const [name, obj] of Object.entries(surfaces)) {
         for (const key of Object.getOwnPropertyNames(obj)) {
-            const d = Object.getOwnPropertyDescriptor(obj, key);
-            // window's getters are jsdom's own, and the page's elements by id
-            const f = 'value' in d ? d.value : obj === w ? null : d.get;
-            if (typeof f === 'function') {
-                all[name + '.' + key] = f;
+            if (obj !== w || !w.document || !w.document.getElementById(key)) {
+                all.set(name + '.' + key, Object.getOwnPropertyDescriptor(obj, key));
             }
         }
     }
     return all;
+}
+
+function changedSince(w) {
+    const before = surfacesBefore.get(w);
+    const after = surfacesOf(w);
+    return [...new Set([...before.keys(), ...after.keys()])].filter(k => {
+        const a = before.get(k), b = after.get(k);
+        return !a || !b || !Object.is(a.value, b.value) || a.get !== b.get || a.set !== b.set;
+    }).sort();
 }
 
 function statusOf(server) {
@@ -179,7 +196,7 @@ async function open(opts = {}) {
                 constructor(url) { super(); this.url = url; w.sockets.push(this); }
             };
             w.WebSocket.OPEN = 1;
-            w.functionsBefore = functionsOf(w);
+            surfacesBefore.set(w, surfacesOf(w));
         }
     });
     const w = dom.window;
@@ -363,14 +380,12 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
-        // The shared functions it wraps: exactly the list, each once.
+        // As it loads, it wraps exactly the listed shared functions (and every window is checked again as it closes).
         const t = await open();
-        const after = functionsOf(t.w);
-        const replaced = Object.keys(after).filter(k => after[k] !== t.w.functionsBefore[k]).sort();
-        check('wraps: exactly the listed shared functions, nothing else', JSON.stringify(replaced) === JSON.stringify(WRAPS.slice().sort()), replaced.join(', '));
-        // A GET goes straight through, its promise the page's own, its answer untouched.
-        const answer = t.w.fetch('http://srv/System/Info/Public');
-        const r = await answer;
+        const changes = changedSince(t.w);
+        check('wraps: exactly the listed shared functions, and its own global', JSON.stringify(changes) === JSON.stringify(EXPECTED_CHANGES.slice().sort()), changes.join(', '));
+        // A GET goes straight through, its answer untouched.
+        const r = await t.w.fetch('http://srv/System/Info/Public');
         check('wraps: fetch passes other requests through, with their answer', r.status === 200 && (await r.json()).Id === 'x' && !t.dialog());
         // A shutdown sent with XMLHttpRequest goes at once, and is followed once it succeeds.
         const xhr = new t.w.XMLHttpRequest();
@@ -452,6 +467,7 @@ async function restartThrough(t, opts = {}) {
         check('keyboard: Space picks a choice', picked() === 'idle' && go().textContent === 'Restart when nobody is watching' && part('messageBox').hidden);
 
         // Tab keeps focus in the dialog (jsdom lays nothing out: every element counts as shown here).
+        const offsetParent = Object.getOwnPropertyDescriptor(t.w.HTMLElement.prototype, 'offsetParent');
         Object.defineProperty(t.w.HTMLElement.prototype, 'offsetParent', { configurable: true, get() { return this.ownerDocument.body; } });
         const radio = t.dialog().querySelector('.sciOption[tabindex="0"]');
         go().focus();
@@ -459,7 +475,7 @@ async function restartThrough(t, opts = {}) {
         const wrapped = t.doc.activeElement === radio;
         t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
         check('keyboard: Tab goes round inside the dialog, both ways', wrapped && t.doc.activeElement === go() && radio.getAttribute('data-mode') === 'idle', t.doc.activeElement.outerHTML.slice(0, 80));
-        delete t.w.HTMLElement.prototype.offsetParent;
+        Object.defineProperty(t.w.HTMLElement.prototype, 'offsetParent', offsetParent);
 
         part('notify').checked = true;
         server.restartStatus = 500;
@@ -694,6 +710,8 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
 
+    check('wraps: in every test window, after all it was made to do, nothing changed but the listed shared functions and its own global',
+        unexpectedChanges.length === 0, unexpectedChanges.join(' | '));
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });

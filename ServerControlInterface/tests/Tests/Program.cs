@@ -43,7 +43,8 @@ Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButt
 // root CLAUDE.md, Scripts every device loads).
 const double ScriptBudgetKb = 22;
 byte[] script;
-using (var resource = typeof(Jellyfin.Plugin.ServerControlInterface.Plugin).Assembly.GetManifestResourceStream("Jellyfin.Plugin.ServerControlInterface.Web.sci.js")!)
+var plugin = typeof(Jellyfin.Plugin.ServerControlInterface.Plugin);
+using (var resource = plugin.Assembly.GetManifestResourceStream(plugin.Namespace + ".Web.sci.js")!) // as ServerControlController serves it
 using (var copy = new MemoryStream())
 {
     resource.CopyTo(copy);

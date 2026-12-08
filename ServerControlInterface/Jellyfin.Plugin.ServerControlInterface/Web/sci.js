@@ -260,8 +260,8 @@
     // the sections add handlers to its table. A handler's failure never reaches the page's request.
     //
     // REQUEST_HANDLERS, for every request sent with XMLHttpRequest or fetch, each with either or both of:
-    //   hold(request): to take it over, returns function (send, cancel), which later lets it go or cancels it. The first
-    //     handler that takes it has it.
+    //   hold(request): to take it over, returns function (held), which later calls held.proceed() to let it go or
+    //     held.cancel() to cancel it. The first handler that takes it has it.
     //   answered(request, status, header): its answer; header(name) gives a header of it.
     // request: { method, url }.
     var REQUEST_HANDLERS = [];
@@ -282,13 +282,13 @@
     }
 
     function requestAnswered(request, status, header) {
-        REQUEST_HANDLERS.forEach(function (h) {
+        for (var i = 0; i < REQUEST_HANDLERS.length; i++) {
             try {
-                if (h.answered) {
-                    h.answered(request, status, header);
+                if (REQUEST_HANDLERS[i].answered) {
+                    REQUEST_HANDLERS[i].answered(request, status, header);
                 }
             } catch (e) { /* never in the way of the request */ }
-        });
+        }
     }
 
     if (window.XMLHttpRequest) {
@@ -308,7 +308,7 @@
             });
             var hold = holderOf(request);
             if (hold) {
-                hold(function () { sendXhr.apply(xhr, args); }, function () { xhr.abort(); });
+                hold({ proceed: function () { sendXhr.apply(xhr, args); }, cancel: function () { xhr.abort(); } });
                 return undefined;
             }
             return sendXhr.apply(xhr, args);
@@ -339,16 +339,19 @@
                 return send();
             }
             return new Promise(function (resolve, reject) {
-                hold(function () {
-                    resolve(send());
-                }, function () {
-                    var e;
-                    try {
-                        e = new DOMException('Restart cancelled', 'AbortError');
-                    } catch (x) {
-                        e = new Error('Restart cancelled');
+                hold({
+                    proceed: function () {
+                        resolve(send());
+                    },
+                    cancel: function () {
+                        var e;
+                        try {
+                            e = new DOMException('Restart cancelled', 'AbortError');
+                        } catch (x) {
+                            e = new Error('Restart cancelled');
+                        }
+                        reject(e);
                     }
-                    reject(e);
                 });
             });
         };
@@ -396,16 +399,11 @@
     // followed once the server accepts it.
     REQUEST_HANDLERS.push({
         hold: function (request) {
-            if (requestKind(request.method, request.url) !== 'restart' || !OPT.replace || admin === false) {
-                return null;
-            }
-            return function (send, cancel) {
-                openDialog({ proceed: send, cancel: cancel });
-            };
+            return OPT.replace && admin !== false && requestKind(request.method, request.url) === 'restart' ? openDialog : null;
         },
         answered: function (request, status) {
-            var kind = requestKind(request.method, request.url);
-            if (kind && status >= 200 && status < 300) {
+            var kind = status >= 200 && status < 300 ? requestKind(request.method, request.url) : null;
+            if (kind) {
                 follow(kind);
             }
         }
@@ -1123,11 +1121,12 @@
 
     // -------------------------------- what it shows
 
+    // Each choice, its words, and what it does where that never changes (updateDialog writes the others).
     var MODES = [
-        ['now', 'Now'],
-        ['idle', 'When nobody is watching'],
-        ['countdown', 'In a few minutes, warning viewers'],
-        ['at', 'At a set time']
+        ['now', 'Now', ''],
+        ['idle', 'When nobody is watching', 'Waits until nothing is playing and no task is running, then restarts. The server keeps it: this page can close.'],
+        ['countdown', 'In a few minutes, warning viewers', 'Shows the countdown on every screen now, and again a minute before.'],
+        ['at', 'At a set time', '']
     ];
 
     function nextTime(hhmm) {
@@ -1187,7 +1186,7 @@
             '<div class="sciOptions" role="radiogroup" aria-labelledby="sciWhen">' + MODES.map(function (m) {
                 return '<div class="sciOption" role="radio" tabindex="-1" aria-checked="false" data-mode="' + m[0] + '">' +
                     '<span class="material-icons" aria-hidden="true">radio_button_unchecked</span><div class="sciOptionText"><div>' + m[1] + '</div>' +
-                    '<div class="sciMuted" data-part="desc-' + m[0] + '"></div>' +
+                    '<div class="sciMuted" data-part="desc-' + m[0] + '">' + m[2] + '</div>' +
                     (m[0] === 'countdown' ? '<label class="sciField">Minutes <input type="number" min="1" max="1440" data-part="minutes"></label>' : '') +
                     (m[0] === 'at' ? '<label class="sciField">Time <input type="time" data-part="time"></label>' : '') +
                     '</div></div>';
@@ -1198,24 +1197,31 @@
                 '<span>Tell me when it\'s back, with a notification and a sound, if this tab is in the background</span></label>' : '') +
             '<p class="sciError" data-part="error" hidden></p>' +
             '<div class="sciActions"><button type="button" class="sciButton" data-act="cancel">Cancel</button>' +
-            '<button type="button" class="sciButton sciPrimary" data-act="go">Restart now</button></div></div>';
+            '<button type="button" class="sciButton sciPrimary" data-act="go" data-part="go">Restart now</button></div></div>';
     }
 
-    function dialogPart(d, name) {
-        return d.root.querySelector('[data-part="' + name + '"]');
+    // The dialog's parts by name (data-part), found once.
+    function partsOf(root) {
+        var parts = {};
+        [].forEach.call(root.querySelectorAll('[data-part]'), function (el) {
+            parts[el.getAttribute('data-part')] = el;
+        });
+        return parts;
+    }
+
+    function dialogMinutes(d) {
+        return Math.max(1, Math.min(1440, parseInt(d.part.minutes.value, 10) || 5));
     }
 
     function updateDialog(d) {
         var s = status;
         var watching = s && s.Streams ? s.Streams.length : 0;
-        dialogPart(d, 'desc-now').textContent = watching
+        d.part['desc-now'].textContent = watching
             ? 'Stops ' + plural(watching, 'stream', 'streams') + ' straight away.'
             : 'Usually back in ' + (s && s.TypicalSeconds ? 'about ' + duration(s.TypicalSeconds) : 'under a minute') + '.';
-        dialogPart(d, 'desc-idle').textContent = 'Waits until nothing is playing and no task is running, then restarts. The server keeps it: this page can close.';
-        var minutes = Math.max(1, Math.min(1440, parseInt(dialogPart(d, 'minutes').value, 10) || 5));
-        dialogPart(d, 'desc-countdown').textContent = 'Shows the countdown on every screen now, and again a minute before.';
-        var when = nextTime(dialogPart(d, 'time').value);
-        dialogPart(d, 'desc-at').textContent = (when.toDateString() === new Date().toDateString() ? 'Today' : 'Tomorrow') + ' at ' + timeOfDay(when) +
+        var minutes = dialogMinutes(d);
+        var when = nextTime(d.part.time.value);
+        d.part['desc-at'].textContent = (when.toDateString() === new Date().toDateString() ? 'Today' : 'Tomorrow') + ' at ' + timeOfDay(when) +
             '. Viewers are warned 5 minutes before.';
         [].forEach.call(d.root.querySelectorAll('.sciOption'), function (o) {
             var on = o.getAttribute('data-mode') === d.mode;
@@ -1223,8 +1229,8 @@
             o.tabIndex = on || (!d.mode && o.getAttribute('data-mode') === 'now') ? 0 : -1;
             o.querySelector('.material-icons').textContent = on ? 'radio_button_checked' : 'radio_button_unchecked';
         });
-        dialogPart(d, 'messageBox').hidden = d.mode !== 'countdown' && d.mode !== 'at';
-        var go = d.root.querySelector('[data-act="go"]');
+        d.part.messageBox.hidden = d.mode !== 'countdown' && d.mode !== 'at';
+        var go = d.part.go;
         go.disabled = !d.mode || d.busy;
         go.textContent = !d.mode ? 'Pick when'
             : d.mode === 'now' ? (watching ? 'Restart now, stopping ' + plural(watching, 'stream', 'streams') : 'Restart now')
@@ -1251,6 +1257,7 @@
 
         var d = {
             root: root,
+            part: partsOf(root),
             held: held,
             mode: preset || null,
             returnFocus: document.activeElement,
@@ -1260,8 +1267,8 @@
         };
         dialog = d;
         document.addEventListener('keydown', d.onKey, true);
-        dialogPart(d, 'minutes').value = 5;
-        dialogPart(d, 'time').value = '04:00';
+        d.part.minutes.value = 5;
+        d.part.time.value = '04:00';
         root.addEventListener('click', function (e) {
             onDialogClick(d, e);
         });
@@ -1357,9 +1364,9 @@
     }
 
     function onDialogInput(d, e) {
-        if (e.target === dialogPart(d, 'minutes')) {
+        if (e.target === d.part.minutes) {
             d.mode = 'countdown';
-        } else if (e.target === dialogPart(d, 'time')) {
+        } else if (e.target === d.part.time) {
             d.mode = 'at';
         }
         updateDialog(d);
@@ -1377,26 +1384,22 @@
         keepNotifyChoice(d);
         d.busy = true;
         updateDialog(d);
-        var body = { Mode: d.mode, Message: dialogPart(d, 'message').value };
-        if (d.mode === 'countdown') {
-            body.Minutes = Math.max(1, Math.min(1440, parseInt(dialogPart(d, 'minutes').value, 10) || 5));
-        } else if (d.mode === 'at') {
-            body.At = nextTime(dialogPart(d, 'time').value).toISOString();
-        }
         if (d.mode === 'now' && d.held) {
             // A request of Jellyfin's own, held: let it go, so its caller sees it succeed.
-            var h = d.held;
-            d.held = null;
             closeDialog(false);
-            h.proceed();
+            d.held.proceed();
             return;
         }
+        var body = { Mode: d.mode, Message: d.part.message.value };
+        if (d.mode === 'countdown') {
+            body.Minutes = dialogMinutes(d);
+        } else if (d.mode === 'at') {
+            body.At = nextTime(d.part.time.value).toISOString();
+        }
         api('ServerControlInterface/Restart', { method: 'POST', body: body }).then(json).then(function (plan) {
-            var h = d.held;
-            d.held = null;
             closeDialog(false);
-            if (h) {
-                h.cancel(); // scheduled instead: Jellyfin's own request doesn't go
+            if (d.held) {
+                d.held.cancel(); // scheduled instead: Jellyfin's own request doesn't go
             }
             if (d.mode === 'now') {
                 follow('restart');
@@ -1414,7 +1417,7 @@
     }
 
     function keepNotifyChoice(d) {
-        var notifyBox = dialogPart(d, 'notify');
+        var notifyBox = d.part.notify;
         if (notifyBox) {
             var pr = prefs();
             pr.notify = notifyBox.checked;
@@ -1429,7 +1432,7 @@
 
     function dialogFail(d, message) {
         d.busy = false;
-        var el = dialogPart(d, 'error');
+        var el = d.part.error;
         el.textContent = message;
         el.hidden = false;
         updateDialog(d);
@@ -1441,12 +1444,12 @@
             if (dialog !== d) {
                 return;
             }
-            dialogPart(d, 'now').innerHTML = nowSummary(s);
-            if (!dialogPart(d, 'minutes').matches(':focus')) {
-                dialogPart(d, 'minutes').value = s.CountdownMinutes || 5;
+            d.part.now.innerHTML = nowSummary(s);
+            if (!d.part.minutes.matches(':focus')) {
+                d.part.minutes.value = s.CountdownMinutes || 5;
             }
-            if (!dialogPart(d, 'message').value) {
-                dialogPart(d, 'message').value = s.ViewerMessage || '';
+            if (!d.part.message.value) {
+                d.part.message.value = s.ViewerMessage || '';
             }
             // Nobody watching: now is the sensible default. Someone watching: a warning first.
             if (!d.mode) {
@@ -1457,7 +1460,7 @@
             if (dialog !== d) {
                 return;
             }
-            dialogPart(d, 'now').innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
+            d.part.now.innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
             if (!d.mode) {
                 d.mode = 'now';
             }

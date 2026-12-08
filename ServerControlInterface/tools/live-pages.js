@@ -88,10 +88,11 @@ async function signIn(page) {
     await page.waitForTimeout(800);
 }
 
-// index.html as a browser asks for it (Node's fetch would decompress it out of sight): status, headers, the page.
-function getPage(headers) {
+// A file as a browser asks for it (Node's fetch would decompress it out of sight): status, headers, the bytes sent, the
+// file. index.html by default.
+function getPage(headers, where = '/web/') {
     return new Promise((resolve, reject) => {
-        http.get(SERVER + '/web/', { headers }, res => {
+        http.get(SERVER + where, { headers }, res => {
             const chunks = [];
             res.on('data', c => chunks.push(c));
             res.on('end', () => {
@@ -118,6 +119,13 @@ function getPage(headers) {
     check('page: a reload with its ETag gets a 304, no body', reload.status === 304 && reload.raw.length === 0, `${reload.status} ${reload.raw.length} B`);
     const gz = await getPage({ 'Accept-Encoding': 'gzip' });
     check('page: gzip for a device without Brotli, the same page and ETag', gz.status === 200 && gz.headers['content-encoding'] === 'gzip' && gz.page === br.page && gz.headers.etag === etag, gz.headers['content-encoding']);
+    // The page script as devices get it: Brotli, within its budget (ScriptBudgetKb, which the build checks too).
+    const budgetKb = +fs.readFileSync(path.join(__dirname, '../tests/Tests/Program.cs'), 'utf8').match(/ScriptBudgetKb = ([\d.]+)/)[1];
+    const version = (br.page.match(/ServerControlInterface\/sci\.js\?v=([^&"]+)/) || [])[1];
+    const script = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' }, '/ServerControlInterface/sci.js?v=' + version);
+    check(`script: Brotli, ${script.raw.length} bytes sent for ${Buffer.byteLength(script.page)}, cached for a year`, script.status === 200
+        && script.headers['content-encoding'] === 'br' && script.raw.length <= budgetKb * 1024 && /immutable/.test(script.headers['cache-control'] || ''),
+        `${script.status} ${script.headers['content-encoding']} ${script.headers['cache-control']}`);
     const browser = await chromium.launch();
     try {
         for (const [device, options] of DEVICES) {

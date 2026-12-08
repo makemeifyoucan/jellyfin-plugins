@@ -32,10 +32,12 @@ on an older commit, use a worktree at that commit (`git worktree add <dir> <comm
 ## Budgets (sci.js, loaded by every device)
 
 - **Size:** 22 KB as devices get it (Brotli at ASP.NET Core's default level, as Jellyfin compresses it):
-  `ScriptBudgetKb` in `tests/Tests/Program.cs`. Every build prints the size on the C# suite's last line. It was
-  19.6 KB when the budget was set.
-- **Wraps:** XMLHttpRequest's `open` and `send`, `fetch`, `WebSocket`. The list is `WRAPS` in `tests/js/sci.test.js`,
-  which fails on any other change to the browser's functions, the shared prototypes or jellyfin-web's ApiClient.
+  `ScriptBudgetKb` in `tests/Tests/Program.cs`. Every build prints the size on the C# suite's last line, and
+  `tools/live-pages.js` checks the bytes a real Jellyfin sends against the same number. It was 19.6 KB when the budget
+  was set.
+- **Wraps:** XMLHttpRequest's `open` and `send`, `fetch`, `WebSocket`. The list is `WRAPS` in `tests/js/sci.test.js`.
+  Every test window, as it closes, fails on any other change to window, the shared prototypes or jellyfin-web's
+  ApiClient (a value, a getter or a setter, added or removed), besides the script's own global.
 - Raise either only on purpose, and say why in the commit.
 
 ## Reviews and agents
