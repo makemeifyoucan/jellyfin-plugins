@@ -2832,8 +2832,9 @@
         return playingHere() || remoteOn();
     }
 
-    // Each second: follows Jellyfin's choice of device (hello to DogEar on a new one), shows the book playing there,
-    // keeps its position by Jellyfin's session data, moves the shown position on, and keeps a credits pick by it.
+    // Each second, at Jellyfin's change of player (playerchange) and once the settings come: follows Jellyfin's choice
+    // of device (hello to DogEar on a new one), shows the book playing there, keeps its position by Jellyfin's session
+    // data, moves the shown position on, and keeps a credits pick by it.
     function watchRemote() {
         var p = remotePlayer(), now = Date.now();
         if (remote && (!p || p.id !== remote.id)) {
@@ -2891,7 +2892,7 @@
             s = player && typeof player.getPlayerState === 'function' ? player.getPlayerState() : null;
         } catch (e) { /* none yet */ }
         var item = s && s.NowPlayingItem, ps = (s && s.PlayState) || {};
-        if (!item || !item.Id || (s.Id && remote && normId(s.Id) !== normId(remote.id))) {
+        if (!item || !item.Id || normId(s.Id) !== normId(remote.id)) {
             return null;
         }
         var r = { item: normId(item.Id), pos: ps.PositionTicks || 0, paused: !!ps.IsPaused };
@@ -6538,6 +6539,7 @@
     // Someone else signed in without the page reloading (Jellyfin's sign out and in): nothing kept for the last user
     // may show, not the cached books, the rows, nor where their items lead.
     function forgetUser() {
+        configRetry = { at: 0, ms: 1000 };
         sleepPrefs = { loaded: false, timer: null, bedtime: null };
         resolveCache = {};
         resolvePending = {};
@@ -6576,7 +6578,6 @@
         var uid = normId(c.getCurrentUserId());
         if (knownUser && knownUser !== uid) {
             forgetUser();
-            configRetry = { at: 0, ms: 1000 };
         }
         knownUser = uid;
         if (uid === userId || configLoading) {
@@ -6595,7 +6596,7 @@
         }
         api.get('Client/Config').then(function (conf) {
             configLoading = false;
-            configRetry = { at: 0, ms: 1000 };
+            configRetry.ms = 1000; // a later failure waits 1 s again
             cfg = conf;
             store('homeRows', homeRowsOn(conf) ? '1' : '0');
             window.__audiobooksPlugin.version = conf.Version || window.__audiobooksPlugin.version;
