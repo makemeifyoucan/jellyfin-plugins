@@ -43,7 +43,14 @@ then Brotli), to the nearest KB: the server tests print it on every build.
 The script's size (the server tests: 60 KB with Brotli), its start-up time (`tools/live-start.js`, in a real Jellyfin)
 and its wraps of functions jellyfin-web calls often (the browser tests); README *Build and test* has the details. When
 one fails, make the change cheaper first. Raise a budget, or add a wrap to the recorded list, only on purpose, and say
-why in the commit.
+why in the commit. These are the root `CLAUDE.md`'s *Scripts every device loads* budgets for `fixes.js`.
+
+## Review levels
+
+On top of the root `CLAUDE.md`'s list, these take an `xhigh` review: `keepMarks` and the shared hooks (`onTrigger`,
+`wrapFetch`, `onXhrOpen`, `afterMethod`, `wrapGetter`), the fixes on the playback path (`stale-player`, `stream-*`,
+`next-stop`, `early-tracks`, `wake-audio`, `audio-*`), the reports and their counts (`report`, `FixLog`, `applied.json`),
+and the server's index injection and request filters (`Web/`).
 
 ## When to do what
 

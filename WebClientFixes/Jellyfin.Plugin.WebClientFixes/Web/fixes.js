@@ -122,7 +122,7 @@
     // ================================================================== shared: telling the server
     var REPORT_EVERY = 60000;
     var CLEAN_EVERY = 3600000; // the server counts one clean pass an hour per device and fix (CleanSpacing)
-    var lastEvidence = {}, pending = {}, lastReport = 0, reportTimer = null, sending = false;
+    var lastEvidence = {}, pending = {}, lastReport = 0, reportTimer = null, sending = false, hiddenWhileSending = false;
 
     // A fix stepped in. The server hears of it at most once a minute per device, every fix in one report, with how many
     // times each stepped in since the last report (the latest detail), so its count is every time without a request each
@@ -141,7 +141,7 @@
     }
 
     // One report on its way: what steps in meanwhile, or counts the server didn't take, go in the next. now: without
-    // waiting for the minute.
+    // waiting for the minute. A report that gets no answer holds the next until the network gives up on it.
     function report(now) {
         if (sending || reportTimer) {
             return; // the report on its way, or the one waiting for its minute, takes this too
@@ -175,15 +175,23 @@
                     }
                 });
             }
-            report();
+            var hid = hiddenWhileSending;
+            hiddenWhileSending = false;
+            report(hid);
         });
     }
 
     // What waits for its minute goes as the page is hidden (another app, the screen off, a tab closing): the last chance
-    // to send it, where Android may stop the app or the tab takes the timer with it. Steps while hidden (audio playing in
-    // the background) wait for their minute again. Heard from the start.
+    // to send it, where Android may stop the app or the tab takes the timer with it; with a report on its way, as that
+    // one is answered. Steps while hidden (audio playing in the background) wait for their minute again. Heard from the
+    // start. (A check's result waiting to go again keeps its own minute: rare, the server out of reach.)
     function reportOnHide() {
-        if (document.hidden && reportTimer) {
+        if (!document.hidden) {
+            return;
+        }
+        if (sending) {
+            hiddenWhileSending = true;
+        } else if (reportTimer) {
             clearTimeout(reportTimer);
             reportTimer = null;
             report(true);

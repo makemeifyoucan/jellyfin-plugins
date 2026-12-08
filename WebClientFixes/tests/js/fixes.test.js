@@ -459,7 +459,8 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         // wrapFetch, onXhrOpen, afterMethod), and the script's other wraps are listed here: a new one changes the list,
         // and either goes through a shared hook or is added to it on purpose. Every fix on, in the Android app and in
         // Chrome on a computer (the two with the most), playbackManager found; not listed: what a fix wraps on a player or
-        // the query cache as it comes, each for itself.
+        // the query cache as it comes, each for itself. The count is of the script's wrappers stacked together: one put
+        // on another script's wrapper counts from 1 (the count isn't a mark, so that wrapper doesn't carry it).
         const all = [...SCRIPT.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]);
         const wrapsOf = (label, obj) => Object.getOwnPropertyNames(obj).map(name => {
             const d = Object.getOwnPropertyDescriptor(obj, name), f = d.get || d.value;
@@ -633,6 +634,23 @@ const currentPm = (player, extra) => Object.assign({ _currentPlayer: player, get
         hide(true);
         await wait(50);
         check('report: ...and goes when the page is next hidden, not when it comes back', shown && t.applied().join() === '1,1,1', t.applied().join());
+    });
+    test('reports', async check => {
+        // The page hidden while a report is on its way, a step waiting behind it: that step goes as the report is
+        // answered, not a minute later (Android may have stopped the app by then).
+        const t = failingServer(['stale-player']);
+        const { w } = await t.ready;
+        await wait(300);
+        let answer = null;
+        t.answer = () => new Promise(resolve => { answer = resolve; });
+        await t.step('a'); // sent at once, its answer held
+        await t.step('b'); // waits behind it
+        Object.defineProperty(w.document, 'hidden', { value: true, configurable: true });
+        w.document.dispatchEvent(new w.Event('visibilitychange'));
+        t.answer = () => Promise.resolve();
+        answer();
+        await wait(50);
+        check('report: the page hidden while a report is on its way: what waits behind it goes as that one is answered', t.applied().join() === '1,1' && !t.held.length, t.applied().join() + ' ' + t.held.length);
     });
     test('reports', async check => {
         // A report held until a late sign-in: the next minute counts from its answer, so what stepped in while it waited

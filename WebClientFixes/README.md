@@ -409,9 +409,9 @@ most.
 
 Each device reports the fixes that stepped in to `POST /WebClientFixes/AppliedAll`, at most once a minute, and what is
 waiting as the page is hidden, every fix in one request with how many times it stepped in since the last report and its
-latest detail (pages loaded before 0.24 send each fix on its own to `POST /WebClientFixes/Applied`, which stays) (so
-*Stepped in* counts every time; the counts are kept in
-`plugins/configurations/WebClientFixes/applied.json` across restarts, in all and on the Jellyfin version running), and
+latest detail, so *Stepped in* counts every time (the counts are kept in
+`plugins/configurations/WebClientFixes/applied.json` across restarts, in all and on the Jellyfin version running). Pages
+loaded before 0.24 send each fix on its own to `POST /WebClientFixes/Applied`, which stays. Each device also reports
 what a check saw to `POST /WebClientFixes/Checked` (`clean`, `bug` or `fixed`; `native` and `jellyfin-own`, which the
 subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a device runs the script it loaded until its
 page reloads); the device and app names come from its sign-in. A report waits for that sign-in however long it takes (a
