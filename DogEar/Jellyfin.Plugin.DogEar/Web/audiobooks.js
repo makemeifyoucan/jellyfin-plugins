@@ -6804,19 +6804,18 @@
         // bar redraws each 700 ms while a book plays).
         var moQueued = false, placedAt = 0;
         pageWatcher = new MutationObserver(function (records) {
+            if (!moQueued) { // the checks first, set even when placing the rows below throws (another script's DOM)
+                moQueued = true;
+                setTimeout(function () {
+                    moQueued = false;
+                    pageChecks();
+                }, 50);
+            }
             var waiting = Date.now() - placedAt > 50 && shelfWaiting(records);
             if (waiting) {
                 placedAt = Date.now();
                 placeShelf(waiting);
             }
-            if (moQueued) {
-                return;
-            }
-            moQueued = true;
-            setTimeout(function () {
-                moQueued = false;
-                pageChecks();
-            }, 50);
         });
 
         document.addEventListener('visibilitychange', onVisibility);

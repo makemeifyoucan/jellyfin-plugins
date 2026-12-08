@@ -1141,6 +1141,28 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... the home rows put back in the DOM change that took them off (Jellyfin rebuilding its home),
+    // and that throwing (another script's wrapper of the home's container): the page's checks still run after that
+    // change (the stop button, taken off in it too, put back)
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(1100);
+        const container = doc.querySelector('.homeSectionsContainer');
+        container.insertBefore = function (node) {
+            if (node.classList && node.classList.contains('abp-shelf')) {
+                throw new Error('a wrapper failed');
+            }
+            return w.Node.prototype.insertBefore.apply(this, arguments);
+        };
+        doc.querySelector('.nowPlayingBarRight .abp-native-stop').remove();
+        container.innerHTML = HOME_SLOTS;
+        await wait(150); // the DOM change's check (which only that check puts back)
+        const back = !!doc.querySelector('.nowPlayingBarRight .abp-native-stop');
+        delete container.insertBefore;
+        check('the home rows put back throwing at a DOM change: the page\'s checks still run after it', back);
+        w.close();
+    }
+
     // ---------------- a step of the 1 s timer that throws each second: the steps after it still run each second. The
     // Android app's hooks (another plugin's wrapper of NavigationHelper.goBack), then the Favorites tab's lookup
     // (another script's broken DOM): the Favorites tab still looked at, then the rows' fallback poll still asked for
