@@ -720,6 +720,19 @@
         events.on(pm, 'playbackstart', function () {
             upNextQueue = null; // a play can replace Jellyfin's queue without a word to the player (see upNextFree)
         });
+        // Jellyfin's choice of device (its cast menu, autocast.js at sign-in, the device controlled from here gone): the
+        // device controlled from here follows at once, hidden page or not. jellyfin-web announces it from inside its own
+        // start of playback, before it reports the start, and calls each handler without a catch (playbackmanager.js,
+        // setCurrentPlayerInternal 944-972; utils/events.ts): an error stays here.
+        events.on(pm, 'playerchange', function () {
+            if (cfg) {
+                try {
+                    watchRemote();
+                } catch (e) {
+                    diag('device change', String(e));
+                }
+            }
+        });
         events.on(pm, 'playbackstop', function (e, info) {
             var player = hub.player;
             if (player && info && info.player && info.player !== player) {
@@ -2869,14 +2882,16 @@
     // Jellyfin's own data on the controlled device (the session player's state, as the server last sent it): the file
     // playing there, its position and pause, and when the device last reported them. Between the device's reports
     // Jellyfin 12's server moves the position on itself, at normal speed in whole seconds: only a new report (its time,
-    // LastPlaybackCheckIn) is news; without that time, any new position is.
+    // LastPlaybackCheckIn) is news; without that time, any new position is. Right after a switch the session player
+    // still holds the last device's data, until the server's next report (sessionPlayer/plugin.js 156-168, 303-305):
+    // another session's data is none.
     function remoteSession() {
         var pm = localPlayer(), player = pm && currentPlayer(pm), s = null;
         try {
             s = player && typeof player.getPlayerState === 'function' ? player.getPlayerState() : null;
         } catch (e) { /* none yet */ }
         var item = s && s.NowPlayingItem, ps = (s && s.PlayState) || {};
-        if (!item || !item.Id) {
+        if (!item || !item.Id || (s.Id && remote && normId(s.Id) !== normId(remote.id))) {
             return null;
         }
         var r = { item: normId(item.Id), pos: ps.PositionTicks || 0, paused: !!ps.IsPaused };
@@ -6543,6 +6558,16 @@
         });
     }
 
+    // A failed load of the settings is asked for again after 1 s, then 2, 4 ... up to a minute (a hidden page too), or
+    // as soon as the page shows again.
+    var configRetry = { at: 0, ms: 1000 };
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) {
+            configRetry.at = 0;
+            start();
+        }
+    });
+
     function start() {
         var c = client();
         if (!c || !c.getCurrentUserId || !c.getCurrentUserId() || !c.accessToken || !c.accessToken()) {
@@ -6551,10 +6576,14 @@
         var uid = normId(c.getCurrentUserId());
         if (knownUser && knownUser !== uid) {
             forgetUser();
+            configRetry = { at: 0, ms: 1000 };
         }
         knownUser = uid;
         if (uid === userId || configLoading) {
             return true; // this user's settings are loaded, or on their way (a failed request clears userId to retry)
+        }
+        if (Date.now() < configRetry.at) {
+            return true; // asked again once the wait after a failed load is over
         }
         userId = uid;
         configLoading = true;
@@ -6566,6 +6595,7 @@
         }
         api.get('Client/Config').then(function (conf) {
             configLoading = false;
+            configRetry = { at: 0, ms: 1000 };
             cfg = conf;
             store('homeRows', homeRowsOn(conf) ? '1' : '0');
             window.__audiobooksPlugin.version = conf.Version || window.__audiobooksPlugin.version;
@@ -6581,9 +6611,17 @@
             }
             takeOver();
             onRoute();
+            // What waited for the settings: the Android app's hooks, the device controlled from here (its answer to the
+            // hello comes through hookRemote's subscription, above), and a look at the player (a book that started
+            // before they came: its events found no settings to act on).
+            hookAndroid();
+            watchRemote();
+            tickSoon();
         }, function () {
             configLoading = false;
             userId = null; // retry later (plugin disabled or not logged in yet)
+            configRetry.at = Date.now() + configRetry.ms;
+            configRetry.ms = Math.min(configRetry.ms * 2, 60000);
         });
         return true;
     }
@@ -6689,13 +6727,14 @@
         setInterval(eachSecond, 1000);
     }
 
-    // The 1 s timer. A hidden page (a locked phone, a tab in the background) keeps only what follows a book: the
-    // settings and the hooks on playbackManager, until it has them (a book started from another device plays there),
-    // then a book playing here (the safety net) or on the device controlled from here (watchRemote tells this browser's
-    // other pages each 2 s that this one controls it). Its own page waits until it shows.
+    // The 1 s timer. A hidden page (a locked phone, a tab in the background) keeps only what follows a book: this
+    // user's settings, until it has them (the hooks on playbackManager and a look at the player follow them), then a
+    // book playing here (the safety net) or on the device controlled from here (watchRemote tells this browser's other
+    // pages each 2 s that this one controls it; Jellyfin's choice of device reaches watchRemote by its playerchange).
+    // Its own page waits until it shows.
     function eachSecond() {
         var hidden = document.hidden;
-        if (hidden && cfg && !state.playing && !state.itemId && !remote && (playbackManager() || {}).__abpHooked) {
+        if (hidden && cfg && userId && !state.playing && !state.itemId && !remote) {
             return;
         }
         if (!start()) {

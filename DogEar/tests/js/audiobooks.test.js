@@ -41,6 +41,9 @@ const setHidden = (doc, hidden) => {
     }
 };
 
+// What Jellyfin's ApiClient gives for a request the server refuses (a restart, say).
+const REFUSED = () => Promise.reject(Object.assign(new Error('503'), { status: 503 }));
+
 // ---- fake library: one big m4b with embedded chapters, one multi-file book
 const single = {
     Book: { Id: 'book1', Title: 'Project Hail Mary', Author: 'Andy Weir', DurationTicks: 30 * MIN, FileCount: 1, ImageItemId: 'book1', Progress: { IsStarted: true, IsFinished: false, FileIndex: 0, PositionTicks: 12 * MIN, BookPositionTicks: 12 * MIN, Percent: 40, ChapterIndex: 1 } },
@@ -1021,6 +1024,83 @@ function jellyfinBar(w, pm, player) {
         const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
         await waitFor(() => bar() === 'Open the audiobook player');
         check('hidden from its start, settings refused once: asked again, and the book playing is followed', asks === 2 && bar() === 'Open the audiobook player', asks + ' ' + bar());
+        w.close();
+    }
+
+    // ---------------- ... and a book already playing there before they were asked for again (Play from another device):
+    // followed once they come, though its events came before them
+    {
+        let asks = 0;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (/Client\/Config/.test(url) && !asks++ ? REFUSED() : getJSON(url));
+        } });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        const before = asks;
+        await waitFor(() => bar() === 'Open the audiobook player', 4000);
+        check('hidden from its start, settings refused once, a book playing before they come: followed once they do', before === 1 && asks === 2 && bar() === 'Open the audiobook player', before + ' ' + asks + ' ' + bar());
+        w.close();
+    }
+
+    // ---------------- ... the settings refused every time: asked again after 1, 2, 4 s ..., not each second, and at once
+    // when the page shows
+    {
+        let asks = 0;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (/Client\/Config/.test(url) ? (asks++, REFUSED()) : getJSON(url));
+        } });
+        await wait(7700); // 8 s from the first ask
+        const hiddenAsks = asks;
+        setHidden(doc, false);
+        await wait(100);
+        check('settings refused every time, the page hidden: asked again less and less often (at most 4 asks in 8 s)', hiddenAsks <= 4, hiddenAsks);
+        check('settings refused every time: asked again at once when the page shows', asks === hiddenAsks + 1, asks - hiddenAsks);
+        w.close();
+    }
+
+    // ---------------- another user signs in without a reload (Jellyfin's sign out and in), their settings refused and
+    // the page hidden before they were asked for again: asked again
+    {
+        let user = 'user1', refuse = false, asks = 0;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getCurrentUserId = () => user;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && user === 'user2') {
+                    asks++;
+                    if (refuse) {
+                        refuse = false;
+                        return REFUSED();
+                    }
+                }
+                return getJSON(url);
+            };
+        } });
+        user = 'user2';
+        refuse = true;
+        w.location.hash = '#/home?u=2'; // Jellyfin's home after the sign-in
+        await waitFor(() => asks === 1, 1500);
+        setHidden(doc, true);
+        await waitFor(() => asks === 2, 3500);
+        check('another user signs in, their settings refused, the page hidden: asked again', asks === 2, asks);
+        w.close();
+    }
+
+    // ---------------- a page where jellyfin-web never made DogEar's player (no playbackManager to hook), hidden, nothing
+    // playing: the 1 s timer does nothing there either
+    {
+        const { w, doc } = await setup('#/home', { __noPlayer: true });
+        await wait(1100);
+        setHidden(doc, true);
+        let asked = 0;
+        const userId = w.ApiClient.getCurrentUserId;
+        w.ApiClient.getCurrentUserId = function () { asked++; return userId.apply(this, arguments); };
+        await wait(1200);
+        check('no DogEar player, hidden page, nothing playing: the 1 s timer does nothing', asked === 0, asked);
         w.close();
     }
 
@@ -2518,6 +2598,58 @@ function jellyfinBar(w, pm, player) {
         shift += 9000;
         await waitFor(() => hellos() === 2, 1500);
         check('cast: Jellyfin\'s data naming the device controlled: a book playing there that DogEar hasn\'t reported, hello again', hellos() === 2, hellos());
+        w.close();
+    }
+
+    // ---------------- ... a hidden page whose device Jellyfin switches to another one (autocast.js restoring the last
+    // one at sign-in, Jellyfin's cast menu): it controls that one at once, a hello there and this browser's other pages
+    // told
+    {
+        const { w, doc, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        setHidden(doc, true);
+        await wait(1100);
+        pm.trySetActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        const hellos = () => castSent(calls, 'sessB').filter(m => m.op === 'hello').length;
+        await waitFor(() => hellos() > 0 && !!w.localStorage.getItem('abp.remote.sessB'), 1500);
+        check('cast, hidden page: a switch to another device sends a hello there, and tells this browser\'s other pages', hellos() === 1 && !!w.localStorage.getItem('abp.remote.sessB'), hellos());
+        w.close();
+    }
+
+    // ---------------- ... the switch made before the settings came (a page hidden from its start, the first ask
+    // refused): the hello goes once they come
+    {
+        let asks = 0;
+        const { w, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA'), __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (/Client\/Config/.test(url) && !asks++ ? REFUSED() : getJSON(url));
+        } });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        const hellos = () => castSent(calls, 'sessB').filter(m => m.op === 'hello').length;
+        await waitFor(() => asks === 2, 2500);
+        await waitFor(() => hellos() > 0, 1000);
+        check('cast, hidden from its start: a device chosen before the settings came gets its hello once they do', asks === 2 && hellos() === 1, asks + ' ' + hellos());
+        w.close();
+    }
+
+    // ---------------- ... from one device to another: Jellyfin's session player still holds the first one's data until
+    // the server reports the new one (sessionPlayer/plugin.js), which isn't the new device's: the book playing on the first
+    // isn't taken for one playing on the second (a hello for it, 8 s on); the second's own data is
+    {
+        const { w, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        let session = { Id: 'sessB', NowPlayingItem: { Id: 'aaaa1111aaaa1111aaaa1111aaaa1111' }, PlayState: { PositionTicks: 60 * TICKS, IsPaused: false } };
+        const away = sessionPlayer(() => session);
+        pm.setActivePlayer(away, sessionTarget('sessB'));
+        await wait(1100);
+        pm.setActivePlayer(away, sessionTarget('sessC'));
+        const hellos = () => castSent(calls, 'sessC').filter(m => m.op === 'hello').length;
+        await waitFor(() => hellos() === 1, 1500);
+        shift += 9000;
+        await wait(1300);
+        check('cast: another device\'s data, still held after a switch, isn\'t the new device\'s (no hello for its book)', hellos() === 1, hellos());
         w.close();
     }
 
