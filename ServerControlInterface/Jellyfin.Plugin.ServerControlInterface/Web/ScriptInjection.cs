@@ -19,8 +19,8 @@ namespace Jellyfin.Plugin.ServerControlInterface.Web;
 
 /// <summary>
 /// Adds the plugin's script to jellyfin-web's index.html as it is served (nothing on disk changes, and the Android app,
-/// which loads the same page, gets it too), with the settings it needs in its address. With both the Restart dialog and
-/// the restart card off, and maintenance mode off, index.html passes through untouched. The edited page goes out as
+/// which loads the same page, gets it too), with the settings it needs in its address. With the Restart dialog, the
+/// restart card and the health alerts off, and maintenance mode off, index.html passes through untouched. The edited page goes out as
 /// Jellyfin's own would: compressed by Jellyfin's response compression as the device asks, with an ETag, and as a 304 to
 /// a device that has it already. After Web Client Fixes' page edit.
 /// </summary>

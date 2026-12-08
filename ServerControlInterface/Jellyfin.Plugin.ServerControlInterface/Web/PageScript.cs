@@ -88,15 +88,18 @@ public static class PageScript
                 return (Plain, null);
             }
 
-            return Takes(codings, "br", false) ? (Brotli, "br") : Takes(codings, "gzip", true) ? (Gzip, "gzip") : (Plain, null);
+            // The one the device prefers (RFC 9110 12.5.3), Brotli on a tie.
+            var br = Quality(codings, "br", false);
+            var gzip = Quality(codings, "gzip", true);
+            return br > 0 && br >= gzip ? (Brotli, "br") : gzip > 0 ? (Gzip, "gzip") : (Plain, null);
         }
 
-        // The coding as the device lists it by name, else (star) its "*": taken unless it isn't there or has q=0.
-        private static bool Takes(IList<StringWithQualityHeaderValue> codings, string coding, bool star)
+        // The coding's q as the device lists it by name, else (star) its "*"'s; 0 when it isn't there.
+        private static double Quality(IList<StringWithQualityHeaderValue> codings, string coding, bool star)
         {
             var listed = codings.FirstOrDefault(c => c.Value.Equals(coding, StringComparison.OrdinalIgnoreCase))
                 ?? (star ? codings.FirstOrDefault(c => c.Value.Equals("*", StringComparison.Ordinal)) : null);
-            return listed is not null && (listed.Quality ?? 1) > 0;
+            return listed is null ? 0 : listed.Quality ?? 1;
         }
     }
 }

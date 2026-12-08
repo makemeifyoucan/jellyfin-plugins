@@ -1402,6 +1402,9 @@ async function restartThrough(t, opts = {}) {
         server.alerts = [disk, folder, task, { Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
         await t.w.ServerControlInterface.refresh();
         check('alerts: three, then how many more', texts().length === 4 && texts()[3] === 'And 1 more on the Server health page.', texts().join('|'));
+        t.click(t.card().querySelector('[data-sci="alertsSeen"]'));
+        check('alerts: Dismiss hides those shown; the rest come up', !!t.card() && texts().join('|') === 'FFmpeg is missing.', t.card() ? texts().join('|') : 'no card');
+        t.w.localStorage.removeItem('sci-prefs');
         server.alerts = [task];
         await t.w.ServerControlInterface.refresh();
         check('alerts: only things to look at: no red dot', /Server health: 1 thing to look at$/.test(t.card().querySelector('b').textContent) &&
@@ -1427,13 +1430,21 @@ async function restartThrough(t, opts = {}) {
         check('alerts: one the server leaves out for a while stays dismissed', seen() === 'disk:media:Error,task:Scan:1' && texts().join('|') === folder.Text,
             seen() + ' / ' + texts().join('|'));
         server.alerts = [task, folder];
-        await t.w.ServerControlInterface.refresh();
-        await wait(450);
+        for (let i = 0; i < 6; i++) { // looked at all along: the task kept, the disk gone longer than forgetAfter
+            await t.w.ServerControlInterface.refresh();
+            await wait(90);
+        }
         await t.w.ServerControlInterface.refresh();
         check('alerts: one the server hasn\'t sent for a day is forgotten', seen() === 'task:Scan:1', seen());
         server.alerts = [disk, task, folder];
         await t.w.ServerControlInterface.refresh();
         check('alerts: and shows again when it comes back', texts().join('|') === [disk.Text, folder.Text].join('|'), texts().join('|'));
+        // Dismissed, then a day without a look here (it may have gone and come back meanwhile): shown again.
+        t.click(t.card().querySelector('[data-sci="alertsSeen"]'));
+        await wait(450);
+        await t.w.ServerControlInterface.refresh();
+        check('alerts: after a day without a look here, shown again', !!t.card() && texts().join('|') === [disk.Text, task.Text, folder.Text].join('|'),
+            t.card() ? texts().join('|') : 'no card');
         t.click(t.card().querySelector('[data-sci="alertsOpen"]'));
         await until(() => !t.card());
         check('alerts: Open Server health goes to it, which shows them itself', t.w.location.hash === '#/configurationpage?name=ServerControlHealth' &&

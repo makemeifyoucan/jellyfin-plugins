@@ -223,9 +223,16 @@ function getPage(headers, where = '/web/') {
                 check('alerts: the dashboard\'s card says so', /Server health: \d+ problems?/.test(card) && /SCI Gone/.test(card), card);
                 await page.screenshot({ path: path.join(out, 'desktop-alerts.png') });
                 await page.click('#sciCard [data-sci="alertsSeen"]');
-                await page.reload({ waitUntil: 'networkidle' });
-                await page.waitForTimeout(1500);
-                check('alerts: dismissed, not back after a reload', await page.locator('#sciCard').count() === 0, await page.locator('#sciCard').count() ? await page.locator('#sciCard').textContent() : '');
+                // After the reload, the device's own /Status answer is read (the dismissed keys pruned against it) before
+                // the card is looked for: a fixed wait could look before it.
+                const answered = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/ServerControlInterface/Status'), { timeout: 20000 });
+                await page.reload({ waitUntil: 'domcontentloaded' });
+                await answered;
+                await page.waitForTimeout(500);
+                const seen = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('sci-prefs') || '{}').alertsSeen || {}));
+                const shown = await page.locator('#sciCard').count();
+                check('alerts: dismissed, not back after a reload, and still kept as dismissed', shown === 0 && seen.some(k => /^missing:/.test(k)),
+                    `${shown ? await page.locator('#sciCard').textContent() : ''} / ${seen.join(' | ')}`);
             }
 
             // Server log: the newest entries of today's log; search and the level filter go to the server; following

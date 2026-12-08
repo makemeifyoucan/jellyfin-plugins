@@ -247,6 +247,14 @@ static class Services
         check("alerts: a look at the health page reads the log too, and sets the same alerts",
             full.LogErrors.Any(g => g.Fatal) && string.Join(" | ", (watcher.Alerts ?? new()).Select(a => $"{a.Key} {a.Problem} {a.Text}")) == watched, string.Join(" | ", full.LogErrors.Select(g => g.Message)));
         check("alerts: /Status sends them", statusApi.Status().Value?.Alerts is { Count: 2 } sent && sent.SequenceEqual(watcher.Alerts!), null);
+        // The storage check failing (Jellyfin's list of libraries can throw): said, and the rest of the check still tells.
+        var failing = Health(TwoCopies.PathsIn(root), withBroken, Fake<ISystemManager>.Of((m, _) =>
+            m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? throw new InvalidOperationException("libraries changing") : null));
+        var failedReport = await failing.CheckAsync(false);
+        check("alerts: a storage check that fails is said, and the rest of the check still tells",
+            failedReport.StorageError?.Contains("libraries changing", StringComparison.Ordinal) == true && failing.Alerts is { } told
+            && told.Any(a => a.Key == "storage:failed") && told.Any(a => a.Key.StartsWith("plugin:Broken", StringComparison.Ordinal)),
+            string.Join(" | ", (failing.Alerts ?? new()).Select(a => a.Key)) + " / " + failedReport.StorageError);
         var unwatched = Health(TwoCopies.PathsIn(root), withBroken, NoStorage);
         Plugin.Config.HealthAlerts = false;
         try
@@ -255,6 +263,8 @@ static class Services
             await watcher.WatchAsync();
             check("alerts: switched off: no check every few minutes, none in /Status, and none kept to send once on again",
                 unwatched.Alerts is null && statusApi.Status().Value is { Alerts: null } && watcher.Alerts is null, string.Join(" | ", (watcher.Alerts ?? new()).Select(a => a.Key)));
+            await unwatched.CheckAsync(false);
+            check("alerts: switched off: a look at the health page keeps none either", unwatched.Alerts is null, string.Join(" | ", (unwatched.Alerts ?? new()).Select(a => a.Key)));
         }
         finally
         {

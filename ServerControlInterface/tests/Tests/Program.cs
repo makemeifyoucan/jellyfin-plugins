@@ -110,6 +110,7 @@ Check("coding: gzip where Brotli isn't named, or is refused", Coding("gzip, defl
 Check("coding: gzip for \"*\"", Coding("*") == "gzip" && Coding("deflate, *;q=0.5") == "gzip");
 Check("coding: plain for no header, identity, a refusal, or a header that doesn't parse",
     Coding() is null && Coding("") is null && Coding("identity") is null && Coding("gzip;q=0, *") is null && Coding("*;q=0") is null && Coding("br;q=x") is null);
+Check("coding: the one the device prefers by q, Brotli on a tie", Coding("gzip;q=1.0, br;q=0.1") == "gzip" && Coding("br;q=0.5, gzip;q=0.5") == "br" && Coding("br;q=0.2, *;q=0.8") == "gzip");
 Check("coding: the body for each", served.For(new[] { "br" }).Body == served.Brotli && served.For(new[] { "gzip" }).Body == served.Gzip && served.For(Array.Empty<string>()).Body == served.Plain);
 
 Jellyfin.Plugin.ServerControlInterface.Api.ServerControlController ScriptApi() => new(null!, null!, null!) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
@@ -396,6 +397,9 @@ Check("alerts: a storage check that didn't answer keeps the last disks and folde
     Published(true, false) == "missing:Shows:/media/shows,task:Scan:2,disk:d1:Warning", Published(true, false));
 Check("alerts: a plugin list that couldn't be read keeps the last plugins", Published(false, true) == "plugin:Broken:1.0:Malfunctioned,task:Scan:2", Published(false, true));
 Check("alerts: nothing to keep before the first check", HealthService.Publish(nowFound, null, true, true).Select(a => a.Key).SequenceEqual(new[] { "task:Scan:2" }));
+var kept = HealthService.Publish(nowFound, lastAlerts, true, false).Single(a => a.Key.StartsWith("disk:", StringComparison.Ordinal));
+var keptAgain = HealthService.Publish(nowFound, new List<AlertLine> { kept }, true, false).Single(a => a.Key.StartsWith("disk:", StringComparison.Ordinal));
+Check("alerts: what is kept says it is from an earlier check, once", kept.Text == "disk (From an earlier check.)" && keptAgain.Text == kept.Text, keptAgain.Text);
 var hjson = JsonSerializer.Serialize(new HealthReport());
 Check("health: serialises", hjson.Contains("\"Findings\"", StringComparison.Ordinal));
 

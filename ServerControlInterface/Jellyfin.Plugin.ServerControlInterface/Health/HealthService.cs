@@ -40,6 +40,7 @@ public sealed class HealthService : IHostedService, IDisposable
     private const string DiskKey = "disk:";
     private const string MissingKey = "missing:";
     private const string PluginKey = "plugin:";
+    private const string Earlier = " (From an earlier check.)";
 
     private readonly ISystemManager _system;
     private readonly IServerApplicationHost _host;
@@ -205,6 +206,11 @@ public sealed class HealthService : IHostedService, IDisposable
         {
             yield return new Finding { Level = Level.Warning, Area = "Storage", Key = "storage:slow", Text = $"The storage check didn't finish within {StorageWait.TotalSeconds:0} seconds: a drive or share isn't answering." };
         }
+
+        if (r.StorageError is { } error)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Storage", Key = "storage:failed", Text = $"The storage check failed ({error}): the disks and library folders weren't checked." };
+        }
     }
 
     private static IEnumerable<Finding> PluginFindings(IEnumerable<(string Name, string Version, PluginStatus Status)> plugins, bool pendingRestart)
@@ -278,16 +284,16 @@ public sealed class HealthService : IHostedService, IDisposable
 
     /// <summary>
     /// The alerts to tell: the findings with a key, worst first, and from the last check's alerts those of a part this one
-    /// couldn't check (the storage, when a drive or share didn't answer; the plugins, when their list couldn't be read). A
-    /// device forgets a dismissed key the list doesn't hold, and would tell those again once the part is checked. Pure, for
-    /// tests.
+    /// couldn't check (the storage, when a drive or share didn't answer or the check failed; the plugins, when their list
+    /// couldn't be read), said to be from an earlier check. A device would otherwise take them as gone. Pure, for tests.
     /// </summary>
     public static List<AlertLine> Publish(IEnumerable<Finding> findings, List<AlertLine>? last, bool storageUnchecked, bool pluginsUnchecked)
     {
         bool Unchecked(AlertLine a) => (storageUnchecked && (a.Key.StartsWith(DiskKey, StringComparison.Ordinal) || a.Key.StartsWith(MissingKey, StringComparison.Ordinal)))
             || (pluginsUnchecked && a.Key.StartsWith(PluginKey, StringComparison.Ordinal));
         return findings.Where(f => f.Key is not null).Select(f => new AlertLine { Key = f.Key!, Problem = f.Level == Level.Error, Text = f.Text })
-            .Concat((last ?? new List<AlertLine>()).Where(Unchecked))
+            .Concat((last ?? new List<AlertLine>()).Where(Unchecked)
+                .Select(a => new AlertLine { Key = a.Key, Problem = a.Problem, Text = a.Text.EndsWith(Earlier, StringComparison.Ordinal) ? a.Text : a.Text + Earlier }))
             .OrderByDescending(a => a.Problem).ToList();
     }
 
@@ -326,15 +332,20 @@ public sealed class HealthService : IHostedService, IDisposable
             storage = _storage;
         }
 
-        if (await Task.WhenAny(storage, Task.Delay(StorageWait)).ConfigureAwait(false) == storage)
+        if (await Task.WhenAny(storage, Task.Delay(StorageWait)).ConfigureAwait(false) != storage)
+        {
+            report.StorageTimedOut = true;
+        }
+        else if (storage.Exception is { } failed)
+        {
+            // Jellyfin's list of libraries can throw (SystemManager.cs:88-96): the rest is still checked.
+            report.StorageError = failed.GetBaseException().Message;
+        }
+        else
         {
             var folders = await storage.ConfigureAwait(false);
             report.Disks = HealthRules.Disks(folders);
             report.Missing = folders.Where(f => !f.Found).ToList();
-        }
-        else
-        {
-            report.StorageTimedOut = true;
         }
 
         if (readLog)
@@ -348,7 +359,8 @@ public sealed class HealthService : IHostedService, IDisposable
         report.Findings = Findings(report, plugins, _host.HasPendingRestart);
         report.Errors = report.Findings.Count(x => x.Level == Level.Error);
         report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);
-        _alerts = Publish(report.Findings, _alerts, report.StorageTimedOut, installed is null);
+        // With the alerts off, nothing is kept to send at once when they are turned on again (WatchAsync).
+        _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, installed is null) : null;
         return report;
     }
 

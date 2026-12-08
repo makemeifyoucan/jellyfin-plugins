@@ -130,13 +130,15 @@ worst first, each with what to do about it; then the detail:
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
 
-**Health alerts.** While Jellyfin runs, the server also checks the quick parts every 5 minutes (the first a minute
-after it starts, once Jellyfin has finished starting): the disks, the library folders, the plugins that failed to load, the scheduled tasks that failed,
-ffmpeg and the starts without a clean stop; not the log, which can be tens of MB. When something is found, the
-dashboard's pages say so to administrators, in a card in the corner: *Server health: 1 problem*, the first three
-findings, **Dismiss** and **Open Server health**. Dismissed, a finding stays quiet on that device until it changes (a
-disk from low to full, a task failing again, another unclean start), or until it has been gone for a day and comes back
-(a disk on its limit, back and forth, stays quiet). Not in it: a plugin
+**Health alerts.** While Jellyfin runs, the server also checks the quick parts every 5 minutes, from a minute after it
+starts (on a start that takes longer, from the next check): the disks, the library folders, the plugins that failed to
+load, the scheduled tasks that failed, ffmpeg and the starts without a clean stop; not the log, which can be tens of MB.
+When something is found, the dashboard's pages say so to administrators, in a card in the corner: *Server health: 1
+problem*, the first three findings, **Dismiss** (those shown; the rest come up) and **Open Server health**. Dismissed, a
+finding stays quiet on that device until it changes (a disk from low to full, a task failing again, another unclean
+start), or until that device hasn't had it from the server for a day: gone for a day and back, or a day without a look
+at the dashboard, it shows again. A disk on its limit, back and forth, stays quiet. While a drive or share doesn't
+answer, the card keeps what the last check that reached it found, marked as from an earlier check. Not in it: a plugin
 waiting for a restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own) and
 the log's errors (only on the page). Turned off in the settings: no check in the background, and no card.
 

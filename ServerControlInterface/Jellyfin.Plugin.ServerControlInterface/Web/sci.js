@@ -1233,7 +1233,7 @@
         } else if (what === 'alertsSeen') {
             var p = prefs();
             p.alertsSeen = p.alertsSeen || {};
-            alertsToShow().forEach(function (a) {
+            alertsToShow().slice(0, 3).forEach(function (a) { // those shown: the rest come up
                 p.alertsSeen[a.Key] = Date.now();
             });
             savePrefs(p);
@@ -1289,10 +1289,10 @@
         });
     }
 
-    // The dismissed keys, each with when the server last sent it. One it hasn't sent for a day is forgotten, so the same
-    // finding coming back then shows again; not sooner, so a list without it for a while (a disk on its limit, a check
-    // that couldn't reach a share) doesn't bring back what was dismissed. Null (the alerts off, or the server's first check
-    // not done yet) says nothing.
+    // The dismissed keys, each with when this device last had it from the server. One it hasn't had for a day is
+    // forgotten, so the same finding then shows again: it may have gone and come back meanwhile, unseen here. Not sooner,
+    // so a list without it for a while (a disk on its limit, a check that couldn't reach a share) doesn't bring back what
+    // was dismissed. Null (the alerts off, or the server's first check not done yet) says nothing.
     function forgetAlerts(all) {
         var p = prefs();
         var seen = p.alertsSeen;
@@ -1301,12 +1301,12 @@
         }
         var now = Date.now();
         Object.keys(seen).forEach(function (k) {
-            if (all.some(function (a) {
+            if (now - seen[k] > T.forgetAfter) {
+                delete seen[k]; // not seen here for a day: maybe gone and back meanwhile
+            } else if (all.some(function (a) {
                 return a.Key === k;
             })) {
                 seen[k] = now;
-            } else if (now - seen[k] > T.forgetAfter) {
-                delete seen[k];
             }
         });
         savePrefs(p);

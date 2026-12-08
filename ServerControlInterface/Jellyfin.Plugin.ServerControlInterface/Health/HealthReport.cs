@@ -21,6 +21,9 @@ public sealed class HealthReport
     /// <summary>Gets or sets a value indicating whether the storage check gave up waiting (a drive that doesn't answer).</summary>
     public bool StorageTimedOut { get; set; }
 
+    /// <summary>Gets or sets why the storage check failed, or null.</summary>
+    public string? StorageError { get; set; }
+
     public List<TaskFailure> FailedTasks { get; set; } = new();
 
     public List<LogGroup> LogErrors { get; set; } = new();
