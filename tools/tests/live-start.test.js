@@ -65,14 +65,18 @@ const evaluate = (url, dur) => ({ name: 'EvaluateScript', ph: 'X', dur, args: { 
     const call = span('FunctionCall'), ev = span('EvaluateScript');
     const F = 'http://srv/WebClientFixes/fixes.js?v=1';
     const t = trace([
+        call(F, 0, 500),                           // the page before a reload, its last timer: not this load's
         ev(F, 1000, 10000),
         call(F, 5000, 2000),                       // inside the evaluation: counted once
         call(F, 20000, 3000), call(F, 21000, 1000), // a call inside a call: counted once
         call('http://srv/web/main.js', 30000, 9000), // another script's
+        call('http://srv/old/WebClientFixes/fixes.js', 35000, 4000), // another script the part also names
         call(F, 40000, 1000, 2)                     // another thread
     ]);
     const r = scriptTimes(t, 'WebClientFixes/fixes.js');
-    check('the evaluation, and the total with later calls, overlaps counted once', r.evaluation === 10 && r.total === 14, JSON.stringify(r));
+    check('the evaluation, and the total with later calls on its thread, overlaps counted once', r.evaluation === 10 && r.total === 13, JSON.stringify(r));
+    const reload = trace([ev(F.replace('v=1', 'v=2'), 1000, 1000), call(F, 3000, 1000)]);
+    check('the same script with another query: counted', scriptTimes(reload, 'WebClientFixes/fixes.js').total === 2);
     check('never ran: both null', JSON.stringify(scriptTimes(trace([call(F, 1, 1)]), 'WebClientFixes/fixes.js')) === '{"evaluation":null,"total":null}');
 }
 
@@ -111,12 +115,18 @@ check('median of an even count', median([4, 1, 3, 2]) === 2.5);
     const own = verdict(times, { first: 80, later: 25 }, ['TypeError: x is undefined\n    at http://srv/web/WebClientFixes/fixes.js?v=1:12:3'], 'WebClientFixes/fixes.js');
     check("an error in the script fails the run, however fast it was", !own.ok && own.lines.some(l => /^error in the script: TypeError/.test(l)), own.lines.join(' | '));
     const other = verdict(times, { first: 80, later: 25 }, ['CancelledError\n    at http://srv/web/main.bundle.js:1:1'], 'WebClientFixes/fixes.js');
+    const through = verdict(times, { first: 80, later: 25 }, ['TypeError: y is null\n    at http://srv/web/main.bundle.js:5:1\n    at http://srv/web/WebClientFixes/fixes.js?v=1:300:9'], 'WebClientFixes/fixes.js');
+    check("an error thrown elsewhere, called through the script's wrapper: shown, doesn't fail the run", through.ok && through.lines.some(l => /^page error \(not the script's\): TypeError: y/.test(l)), through.lines.join(' | '));
+    const bare = verdict(times, { first: 80, later: 25 }, ['SyntaxError: Unexpected token (http://srv/web/WebClientFixes/fixes.js?v=1)'], 'WebClientFixes/fixes.js');
+    check('an error with no frames that names the script fails the run', !bare.ok, bare.lines.join(' | '));
     check("another script's error is shown but doesn't fail the run", other.ok && other.lines.some(l => /^page error \(not the script's\): CancelledError/.test(l)), other.lines.join(' | '));
 }
 
 // build.yaml and the server's plugin list
 check('the name in a build.yaml, quoted', nameFromBuildYaml('name: "Web Client Fixes"\nversion: "1"', 'f') === 'Web Client Fixes');
 check('unquoted too', nameFromBuildYaml('name: DogEar\n', 'f') === 'DogEar');
+check('single-quoted, and a comment after it', nameFromBuildYaml("name: 'Home Load Probe' # in the catalog\n", 'f') === 'Home Load Probe' &&
+    nameFromBuildYaml('name: "DogEar"  # x', 'f') === 'DogEar' && nameFromBuildYaml('name: DogEar # x', 'f') === 'DogEar');
 check('no name: refused, naming the file', throws(() => nameFromBuildYaml('version: "1"', 'X/build.yaml'), /no name in X\/build\.yaml/));
 {
     const plugins = [{ Name: 'DogEar', Status: 'Superseded', Version: '0.9.3.0' }, { Name: 'TMDb', Status: 'Active' },
@@ -124,6 +134,7 @@ check('no name: refused, naming the file', throws(() => nameFromBuildYaml('versi
     const { own, others } = splitPlugins(plugins, 'DogEar', ['DogEar', 'Web Client Fixes', 'Home Load Probe']);
     check("the plugin's active entry, past an older one listed first", own && own.Version === '0.9.4.0', JSON.stringify(own));
     check("others: only this repository's other plugins, not its own old entry or Jellyfin's", JSON.stringify(others) === '["Web Client Fixes"]', JSON.stringify(others));
+    check('missing: the repository\'s plugins not installed', JSON.stringify(splitPlugins(plugins, 'DogEar', ['DogEar', 'Web Client Fixes', 'Home Load Probe']).missing) === '["Home Load Probe"]');
     check('not installed: no entry', splitPlugins(plugins, 'Home Load Probe', []).own === undefined);
 }
 

@@ -8,11 +8,13 @@
 //
 //   --plugin   the plugin folder whose script it is; it must be installed and active on the live server, and alone:
 //              the run stops when another of this repository's plugins is installed beside it
-//   --together the final check before a release: every plugin installed (./tools/live-server.sh with no setting)
+//   --together the final check before a release: every plugin installed (./tools/live-server.sh with no setting);
+//              the run stops when one is missing
 //   --script   a part of the script's URL that names it alone, as the page loads it: WebClientFixes/fixes.js
 //   --budget   the most the median may take, in ms, of the first visits and of the reloads: 80,25
 //   --total    a budget, as --budget, for the script's first run with its later work during the load: every call
-//              the browser makes into the script (its event listeners and timers) until the network is quiet.
+//              the browser makes into the script (its event listeners and timers) until the network is quiet. Its
+//              promise callbacks and jellyfin-web's calls into its wrappers aren't counted (they have no trace event).
 //              Always printed; held to a budget only when given.
 //   --init     a script the plugin keeps, run in the page before anything else: to set the plugin up as its budgets
 //              assume (every feature on, say), whatever the live server has saved
@@ -111,18 +113,19 @@ function evaluationMs(trace, scriptPart) {
 }
 
 // The script's main-thread time in a trace, in ms: its evaluation, and its total with every call the browser made into
-// it (FunctionCall events whose function is the script's: listeners, timers), overlapping events counted once. Both
-// null when it never ran.
+// it from then on (FunctionCall events whose function is the script's: listeners, timers), on the evaluation's thread,
+// overlapping events counted once. Calls before it are the page a reload leaves; other threads and other scripts the
+// part also names aren't the script's. Promise callbacks (microtasks) and calls into its wrappers from jellyfin-web's
+// own code have no event of their own, so they aren't counted. Both null when it never ran.
 function scriptTimes(trace, scriptPart) {
     const events = scriptEvents(trace, scriptPart);
     const evaluation = evaluationFrom(events, scriptPart);
     if (evaluation === null) return { evaluation: null, total: null };
-    const spans = events.map(e => [e.tid, e.ts, e.ts + e.dur]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    let total = 0, tid = null, end = -Infinity;
-    for (const [t, from, to] of spans) {
-        if (t !== tid) { tid = t; end = -Infinity; }
-        if (to > end) { total += to - Math.max(from, end); end = to; }
-    }
+    const start = events.find(e => e.name === 'EvaluateScript'), script = start.args.data.url.split('?')[0];
+    const spans = events.filter(e => e.tid === start.tid && e.ts >= start.ts && e.args.data.url.split('?')[0] === script)
+        .map(e => [e.ts, e.ts + e.dur]).sort((a, b) => a[0] - b[0]);
+    let total = 0, end = -Infinity;
+    for (const [from, to] of spans) if (to > end) { total += to - Math.max(from, end); end = to; }
     return { evaluation, total: total / 1000 };
 }
 
@@ -131,8 +134,10 @@ function median(list) {
     return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-// What the run found against its budgets: a line per set and per page error, and whether it passed. An error whose
-// stack names the script fails the run: a script that throws early starts fast.
+// What the run found against its budgets: a line per set and per page error, and whether it passed. An error thrown in
+// the script fails the run: a script that throws early starts fast. Thrown in the script means its top frame (the first
+// "at" line) is the script's, or, with no frames, the text names it: an error thrown in jellyfin-web's code that the
+// script's wrapper called has the script lower in its stack, and isn't the script's.
 function verdict(times, budget, errors = [], scriptPart = '', totals = null, totalBudget = null) {
     const lines = [];
     let ok = true;
@@ -157,26 +162,28 @@ function verdict(times, budget, errors = [], scriptPart = '', totals = null, tot
         if (list.length) report(LABEL[set] + ', with its later work', list, totalBudget && totalBudget[set]);
     }
     for (const error of errors) {
-        const own = scriptPart && error.includes(scriptPart);
+        const top = error.split('\n').find(line => /^\s+at /.test(line)) ?? error;
+        const own = scriptPart && top.includes(scriptPart);
         ok = ok && !own;
         lines.push(`${own ? 'error in the script' : 'page error (not the script\'s)'}: ${error.split('\n')[0]}`);
     }
     return { ok, lines };
 }
 
-// The name in a build.yaml, quoted or not.
+// The name in a build.yaml, quoted (either way) or not, with any comment after it left out.
 function nameFromBuildYaml(text, file) {
-    const match = text.match(/^name: *(?:"(.*)"|(\S.*?)) *$/m);
+    const match = text.match(/^name: *(?:"([^"]*)"|'([^']*)'|([^\s#][^#]*?)) *(?:#.*)?$/m);
     if (!match) throw new Error('no name in ' + file);
-    return match[1] ?? match[2];
+    return match[1] ?? match[2] ?? match[3];
 }
 
 // The server's entry for the plugin (the active one when it lists several versions), and this repository's other
-// plugins installed beside it (Jellyfin's own, TMDb and the like, are always there and don't count).
+// plugins installed beside it (Jellyfin's own, TMDb and the like, are always there and don't count), and those missing.
 function splitPlugins(plugins, name, ours) {
     const own = plugins.find(p => p.Name === name && p.Status === 'Active') || plugins.find(p => p.Name === name);
     const others = [...new Set(plugins.filter(p => p.Name !== name && ours.includes(p.Name)).map(p => p.Name))];
-    return { own, others };
+    const missing = ours.filter(n => n !== name && !others.includes(n));
+    return { own, others, missing };
 }
 
 // ---- The live server ----
@@ -256,13 +263,17 @@ async function main() {
     const name = pluginName(options.plugin);
     const plugins = await installedPlugins();
     const ours = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml'))).map(pluginName);
-    const { own, others } = splitPlugins(plugins, name, ours);
+    const { own, others, missing } = splitPlugins(plugins, name, ours);
     if (!own || own.Status !== 'Active') {
         console.error(`${name} isn't active on the live server (${own ? own.Status : 'not installed'}): ./build.sh --plugin ${options.plugin}, then JELLYFIN_LIVE_PLUGINS=${options.plugin} ./tools/live-server.sh`);
         process.exit(2);
     }
     if (others.length && !options.together) {
         console.error(`also installed: ${others.join(', ')}. Check ${name} alone (JELLYFIN_LIVE_PLUGINS=${options.plugin} ./tools/live-server.sh), or pass --together for the final check before a release.`);
+        process.exit(2);
+    }
+    if (options.together && missing.length) {
+        console.error(`--together needs every plugin installed; missing: ${missing.join(', ')}. Start the live server with every plugin (./tools/live-server.sh with no setting).`);
         process.exit(2);
     }
     console.log(`${name} ${own.Version}, ${options.script}${options.init ? ', set up by ' + path.relative(process.cwd(), options.init) : ''}, CPU slowed ${SLOWDOWN}x, ${options.first} first visits and ${options.later} reloads` +
