@@ -22,10 +22,11 @@ installed="$D/data/plugins/servercontrolinterface_$version"
 copy="$D/data/plugins/servercontrolinterface_$newer"
 settings="$D/data/plugins/configurations/Jellyfin.Plugin.ServerControlInterface.xml"
 elsewhere="$D/sci-settings-elsewhere.xml"
+kept="$D/sci-settings-kept.xml" # the live server's own settings, put back at the end
 newer_build=$(mktemp -d)
-# However it ends: the server stopped, the second copy removed and the settings a plain file again, so the next live
-# check runs with one copy as before.
-trap './tools/live-server.sh stop >/dev/null; rm -rf "$copy" "$newer_build"; if [ -L "$settings" ]; then rm -f "$settings"; [ ! -f "$elsewhere" ] || cp "$elsewhere" "$settings"; fi; rm -f "$elsewhere"' EXIT
+# However it ends: the server stopped, the second copy removed and the settings file the one it was (or none, as
+# before), so the next live check runs with one copy and its own settings as before.
+trap './tools/live-server.sh stop >/dev/null; rm -rf "$copy" "$newer_build"; if [ -f "$kept" ]; then rm -f "$settings"; mv "$kept" "$settings"; elif [ -L "$settings" ]; then rm -f "$settings"; fi; rm -f "$elsewhere"' EXIT
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh >/dev/null
 ./tools/live-server.sh stop >/dev/null
 rm -rf "$copy"
@@ -43,6 +44,8 @@ json.dump(m, open(sys.argv[1], 'w'), indent=2)
 P
 # Known settings (a 9-minute countdown), which both copies must leave as they are, in a file elsewhere that the settings
 # file links to (as a settings file kept on another disk is).
+rm -f "$kept"
+[ ! -f "$settings" ] || [ -L "$settings" ] || cp -p "$settings" "$kept"
 rm -f "$settings"
 ln -s "$elsewhere" "$settings"
 cat > "$elsewhere" <<'XML'
@@ -104,15 +107,16 @@ check "Jellyfin's settings API gives the file's settings" "$(is "$countdown" 9)"
 errors=$(grep -cE "InvalidCastException|AmbiguousMatchException" "$D/server.log" || true)
 check "no serializer or route errors in the log" "$(is "$errors" 0)" "$errors"
 
-# A save through Jellyfin's settings API, as the settings page saves: written through the link, in place, nothing beside.
+# A save through Jellyfin's settings API, as the settings page saves: through the link, the file it points to replaced
+# whole (written beside it and moved over, so a save cut off leaves the old one), the link still a link, nothing beside.
 inode=$(stat -c %i "$elsewhere")
 saved=$(curl -fs "$API" -H "$H" | python3 -c 'import json, sys; c = json.load(sys.stdin); c["CountdownMinutes"] = 11; print(json.dumps(c))' |
     curl -s -o /dev/null -w '%{http_code}' -X POST "$API" -H "$H" -H 'Content-Type: application/json' -d @- || true)
 check "a save through Jellyfin's settings API answers 204" "$(is "$saved" 204)" "$saved"
-check "the save wrote through the link, in place" "$([ -L "$settings" ] && [ "$(stat -c %i "$elsewhere")" = "$inode" ] && grep -q '<CountdownMinutes>11</CountdownMinutes>' "$elsewhere" && echo true || echo false)" \
+check "the save went through the link and replaced its file whole" "$([ -L "$settings" ] && [ "$(stat -c %i "$elsewhere")" != "$inode" ] && grep -q '<CountdownMinutes>11</CountdownMinutes>' "$elsewhere" && echo true || echo false)" \
     "$(ls -li "$settings" "$elsewhere" 2>&1 | tr '\n' ' ')"
-beside=$(find "$(dirname "$settings")" -maxdepth 1 -name 'Jellyfin.Plugin.ServerControlInterface.xml?*' | wc -l)
-check "nothing left beside the settings file" "$(is "$beside" 0)" "$beside"
+beside=$( (find "$(dirname "$settings")" -maxdepth 1 -name 'Jellyfin.Plugin.ServerControlInterface.xml?*'; find "$D" -maxdepth 1 -name 'sci-settings-elsewhere.xml?*') | wc -l)
+check "nothing left beside the settings file or the file it links to" "$(is "$beside" 0)" "$beside"
 
 # What the warning says: the dashboard's Plugins page shows only the copy that runs (the first of the plugin's entries,
 # jellyfin-web's pluginInfo.ts:8-25), and the next start keeps the newer copy and deletes the older one's folder
