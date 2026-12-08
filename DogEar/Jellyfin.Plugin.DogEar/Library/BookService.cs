@@ -105,23 +105,21 @@ public sealed partial class BookService
     public IEnumerable<Book> GetVisibleBooks(User user, Guid? libraryId = null)
     {
         var visibleLibraries = GetUserLibraryIds(user);
-
-        // Library access checked once above; per book only parental controls / tags.
-        return _index.GetBooks(libraryId).Where(b => visibleLibraries.Contains(b.LibraryId) && SafeIsVisible(b.Representative, user));
+        return _index.GetBooks(libraryId).Where(b => CanAccess(b, user, visibleLibraries));
     }
 
     /// <summary>
     /// The user's books of one series (and author, when given), in reading order. Filters by series before the
-    /// per-book visibility check, which is the expensive part.
+    /// per-book visibility check, which is the expensive part. <paramref name="libraries"/>: the user's library ids
+    /// (<see cref="GetUserLibraryIds"/>), when the caller has them already.
     /// </summary>
-    public List<Book> GetSeriesBooks(User user, string series, string? author)
+    public List<Book> GetSeriesBooks(User user, string series, string? author, HashSet<Guid>? libraries = null)
     {
-        var libraries = GetUserLibraryIds(user);
+        libraries ??= GetUserLibraryIds(user);
         var books = _index.GetBooks()
             .Where(b => string.Equals(b.Series, series, StringComparison.OrdinalIgnoreCase)
                         && (author is null || string.Equals(b.Author ?? string.Empty, author, StringComparison.OrdinalIgnoreCase))
-                        && libraries.Contains(b.LibraryId)
-                        && SafeIsVisible(b.Representative, user));
+                        && CanAccess(b, user, libraries));
         return Book.InSeriesOrder(books, b => b).ToList();
     }
 
@@ -138,7 +136,10 @@ public sealed partial class BookService
         }
     }
 
-    public ResumePoint GetResume(Book book, User user)
+    public ResumePoint GetResume(Book book, User user) => ResumeCalculator.Calculate(FileInputs(book, user));
+
+    // What is known of the user's progress in each of the book's files, in order: what ResumeCalculator works from.
+    private List<FileProgressInput> FileInputs(Book book, User user)
     {
         var inputs = new List<FileProgressInput>(book.Files.Count);
         var positions = _store.Get(user.Id, book.Files.Select(f => f.Id).ToList());
@@ -161,7 +162,7 @@ public sealed partial class BookService
             });
         }
 
-        return ResumeCalculator.Calculate(inputs);
+        return inputs;
     }
 
     /// <summary>

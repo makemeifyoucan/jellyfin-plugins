@@ -11,6 +11,12 @@ public static class ResumeCalculator
     /// <summary>Within this distance of the end a file counts as finished.</summary>
     public static readonly long EndToleranceTicks = TimeSpan.FromSeconds(3).Ticks;
 
+    /// <summary>
+    /// Whether a position is at the end of a file of this length, within <see cref="EndToleranceTicks"/>. A file whose
+    /// length isn't known (0) never is.
+    /// </summary>
+    public static bool AtEnd(long pos, long runtime) => runtime > 0 && pos >= runtime - EndToleranceTicks;
+
     public static ResumePoint Calculate(IReadOnlyList<FileProgressInput> files)
     {
         ArgumentNullException.ThrowIfNull(files);
@@ -64,7 +70,7 @@ public static class ResumeCalculator
 
         result.IsStarted = true;
         var runtime = files[lastIndex].RuntimeTicks;
-        var atEnd = lastFinished || (runtime > 0 && lastPos >= runtime - EndToleranceTicks);
+        var atEnd = lastFinished || AtEnd(lastPos, runtime);
 
         if (atEnd)
         {
@@ -114,7 +120,7 @@ public static class ResumeCalculator
         }
     }
 
-    private static void Effective(FileProgressInput f, out long pos, out bool finished, out DateTime? time)
+    internal static void Effective(FileProgressInput f, out long pos, out bool finished, out DateTime? time)
     {
         // The plugin's own record is exact, so it wins whenever there is one. Jellyfin's played flag and dates follow its
         // own rules (an audiobook counts as played in its last 5 minutes, and the date moves with every report, paused

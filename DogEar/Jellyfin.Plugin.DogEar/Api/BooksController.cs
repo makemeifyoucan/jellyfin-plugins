@@ -109,8 +109,8 @@ public sealed class BooksController : DogEarControllerBase
     [HttpGet("Books/{id}")]
     public ActionResult<BookDetailDto> GetBook([FromRoute] Guid id)
     {
-        var (user, book, error) = Resolve(id);
-        return error ?? Ok(Books.ToDetail(book!, user!));
+        var (user, book, error) = Resolve(id, out var libraries);
+        return error ?? Ok(Books.ToDetail(book!, user!, libraries));
     }
 
     /// <summary>Maps any item id (chapter file, book folder, disc folder) to its book id. 404 when it isn't part of an audiobook.</summary>
@@ -135,13 +135,13 @@ public sealed class BooksController : DogEarControllerBase
             return Unauthorized();
         }
 
-        var rows = Math.Clamp(limit ?? Plugin.Config.HomeShelfLimit, 1, 100);
+        var perRow = Math.Clamp(limit ?? Plugin.Config.HomeShelfLimit, 1, 100);
         // Only the rows that are on; the user's books and progress once, for all of them.
         var config = Plugin.Config;
-        var shelves = new HomeRows(config.ShowHomeShelf, config.ShowNextInSeries, config.ShowRecentlyAddedShelf, config.ShowListenAgainShelf);
-        var mine = shelves.ContinueListening || shelves.RecentlyAdded || shelves.ListenAgain ? Books.BooksWithProgress(user) : null;
-        var home = mine is null ? new HomeDto() : Books.GetHome(user, mine, rows, shelves);
-        home.NewInSeries = _newInSeries.For(user, rows, mine);
+        var rows = new HomeRows(config.ShowHomeShelf, config.ShowNextInSeries, config.ShowRecentlyAddedShelf, config.ShowListenAgainShelf);
+        var mine = rows.ContinueListening || rows.RecentlyAdded || rows.ListenAgain ? Books.BooksWithProgress(user) : null;
+        var home = mine is null ? new HomeDto() : Books.GetHome(user, mine, perRow, rows);
+        home.NewInSeries = _newInSeries.For(user, perRow, mine);
         try
         {
             home.Sections = HomeLayout.Read(_displayPreferences, user.Id);

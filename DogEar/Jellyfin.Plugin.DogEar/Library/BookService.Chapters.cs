@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Jellyfin.Plugin.DogEar.Api;
+using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 
@@ -13,7 +14,8 @@ namespace Jellyfin.Plugin.DogEar.Library;
 
 /// <summary>
 /// A book's chapters: the markers inside its files (embedded, side-car or an admin's edit), else one per file, with its
-/// credits marked. Kept per <see cref="Book"/> object, as one play asks for them several times.
+/// credits marked. Kept per <see cref="Book"/> object, as one play asks for them several times. Also where the book ends
+/// when its end credits are skipped.
 /// </summary>
 public sealed partial class BookService
 {
@@ -160,6 +162,20 @@ public sealed partial class BookService
 
         return found;
     }
+
+    /// <summary>
+    /// Where the book ends while credits are skipped: the start of its end credits, in book ticks; null when credits play
+    /// or the book has none. The player marks the book finished there, then stops or starts the next book.
+    /// </summary>
+    public long? SkippedCreditsStart(Book book) =>
+        Plugin.Config.SkipCredits && Credits.FirstEndCredits(GetChapters(book, out _)) is { } credits ? credits.BookStartTicks : null;
+
+    /// <summary>
+    /// Whether a position in the book (book ticks) is its end because its end credits are skipped: at their start or
+    /// later, or up to <see cref="ResumeCalculator.EndToleranceTicks"/> before it.
+    /// </summary>
+    public bool AtSkippedCredits(Book book, long bookTicks) =>
+        SkippedCreditsStart(book) is long start && bookTicks >= start - ResumeCalculator.EndToleranceTicks;
 
     private sealed record ChapterCacheEntry(string Pattern, int Version, DateTime Built, List<ChapterDto> Chapters, bool Embedded);
 }

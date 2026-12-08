@@ -27,7 +27,7 @@ public sealed partial class BookService
     public EditInfoDto GetEditInfo(Book book)
     {
         var rep = book.Representative;
-        var people = SafePeople(rep);
+        var people = TryPeople(rep) ?? Array.Empty<PersonInfo>();
         var o = _overrides.Get(book.Key);
         return new EditInfoDto
         {
@@ -56,17 +56,17 @@ public sealed partial class BookService
         // The fields an edit doesn't touch (cover, chapters) stay as they are.
         var o = _overrides.Get(book.Key) ?? new BookOverride();
         o.Title = Changed(req.Title, book.FolderTitle);
-        o.Author = string.IsNullOrWhiteSpace(req.Author) ? null : req.Author.Trim();
+        o.Author = Trimmed(req.Author);
         o.Series = req.Series is null ? null : req.Series.Trim();
         o.SeriesIndex = req.SeriesIndex;
         // Emptied, the year stays empty; left empty on a book without one, a year found later still shows.
         o.Year = req.Year ?? (book.Year is not null || o.Year == 0 ? 0 : null);
         o.HasItemEdits = true;
-        o.Overview = string.IsNullOrWhiteSpace(req.Overview) ? null : req.Overview.Trim();
+        o.Overview = Trimmed(req.Overview);
         o.Genres = (req.Genres ?? Array.Empty<string>()).Select(g => g.Trim()).Where(g => g.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         o.Narrators = SplitNames(string.Join(',', req.Narrators ?? Array.Empty<string>())).ToArray();
-        o.Publisher = string.IsNullOrWhiteSpace(req.Publisher) ? null : req.Publisher.Trim();
-        o.Asin = string.IsNullOrWhiteSpace(req.Asin) ? null : req.Asin.Trim().ToUpperInvariant();
+        o.Publisher = Trimmed(req.Publisher);
+        o.Asin = Trimmed(req.Asin)?.ToUpperInvariant();
         o.TieTo(book.KeyAt(0), replace: true);
         _overrides.Set(book.Key, o);
         await ApplyItemEditsAsync(book.Representative, req.Title, o, ct).ConfigureAwait(false);
@@ -396,19 +396,14 @@ public sealed partial class BookService
 
     private static string? Changed(string? value, string original)
     {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return null;
-        }
-
-        value = value.Trim();
+        value = Trimmed(value);
         return string.Equals(value, original, StringComparison.Ordinal) ? null : value;
     }
 
+    // An edited field as it is kept: trimmed, and null when left empty.
+    private static string? Trimmed(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+
     private static IEnumerable<string> SplitNames(string s) =>
         s.Split(new[] { ',', ';', '&' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(n => n.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase);
-
-    private IReadOnlyList<PersonInfo> SafePeople(BaseItem item) => TryPeople(item) ?? Array.Empty<PersonInfo>();
 }

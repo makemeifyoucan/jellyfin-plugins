@@ -83,7 +83,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public UserExclusions[] ExcludedForUsers { get; set; } = Array.Empty<UserExclusions>();
 
-    // ---- Display: buttons, the home rows, card and text sizes ----
+    // ---- Display: buttons, books per home row, card and text sizes ----
     /// <summary>Gets or sets a value indicating whether audiobook pages get DogEar's Listen and Chapters buttons.</summary>
     public bool ShowDetailButtons { get; set; } = true;
 

@@ -37,6 +37,18 @@ public sealed class BookOverrides
         }
     }
 
+    /// <summary>
+    /// A copy of the book's edited narrators, or null. Only they are copied, not the whole edit as <see cref="Get"/> does:
+    /// the book list asks for every book's.
+    /// </summary>
+    public string[]? GetNarrators(string key)
+    {
+        lock (_lock)
+        {
+            return _items.TryGetValue(key, out var o) ? o.Narrators?.ToArray() : null;
+        }
+    }
+
     public void Set(string key, BookOverride value)
     {
         lock (_lock)

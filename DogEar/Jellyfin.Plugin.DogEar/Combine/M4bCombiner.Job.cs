@@ -40,10 +40,9 @@ public sealed partial class M4bCombiner
             status.State = "running";
             status.Message = "Reading the files";
             var found = await ProbeAllAsync(book, ct).ConfigureAwait(false);
-            var missing = Array.FindIndex(found, p => p is null);
-            if (missing >= 0)
+            if (CannotRead(book, found) is { } unreadable)
             {
-                throw new InvalidOperationException("Could not read " + Path.GetFileName(book.Files[missing].Path));
+                throw new InvalidOperationException(unreadable);
             }
 
             var probes = found.Select(p => p!).ToList();

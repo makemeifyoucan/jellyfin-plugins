@@ -53,7 +53,14 @@ public sealed partial class BookService
     private void ListeningAgain(Book? book, User user, Guid fileId)
     {
         var at = book?.IndexOf(fileId) ?? -1;
-        if (book is null || at < 0 || GetResume(book, user) is not { IsFinished: true } resume)
+        if (book is null || at < 0)
+        {
+            return;
+        }
+
+        var inputs = FileInputs(book, user);
+        var resume = ResumeCalculator.Calculate(inputs);
+        if (!resume.IsFinished)
         {
             return;
         }
@@ -65,14 +72,13 @@ public sealed partial class BookService
             _listening.Finish(user.Id, book.Id, resume.LastActivityUtc ?? DateTime.UtcNow, book.KeyAt(0));
         }
 
+        // Finished as the book's progress counts it (ResumeCalculator), so a finished file always has a time.
         for (var i = at + 1; i < book.Files.Count; i++)
         {
-            var f = book.Files[i];
-            var tracked = _store.Get(user.Id, f.Id);
-            var jellyfin = tracked is null ? _watch.Get(user, f) : default;
-            if (tracked is { F: true } || (tracked is null && jellyfin.Played))
+            ResumeCalculator.Effective(inputs[i], out _, out var finished, out var heard);
+            if (finished)
             {
-                _store.Reopen(user.Id, f.Id, tracked?.T ?? jellyfin.LastPlayedUtc ?? DateTime.MinValue.AddDays(1), book.KeyAt(i));
+                _store.Reopen(user.Id, book.Files[i].Id, heard!.Value, book.KeyAt(i));
             }
         }
     }
@@ -189,20 +195,6 @@ public sealed partial class BookService
 
         NoteFinished(book, user, wasFinished, byHand: true);
     }
-
-    /// <summary>
-    /// Where the book ends while credits are skipped: the start of its end credits, in book ticks; null when credits play
-    /// or the book has none. The player marks the book finished there, then stops or starts the next book.
-    /// </summary>
-    public long? SkippedCreditsStart(Book book) =>
-        Plugin.Config.SkipCredits && Credits.FirstEndCredits(GetChapters(book, out _)) is { } credits ? credits.BookStartTicks : null;
-
-    /// <summary>
-    /// Whether a position in the book (book ticks) is its end because its end credits are skipped: at their start or
-    /// later, or up to <see cref="ResumeCalculator.EndToleranceTicks"/> before it.
-    /// </summary>
-    public bool AtSkippedCredits(Book book, long bookTicks) =>
-        SkippedCreditsStart(book) is long start && bookTicks >= start - ResumeCalculator.EndToleranceTicks;
 
     // Jellyfin's own played flag and position for a file, so its pages and other apps agree with the book.
     private void SaveWatched(User user, BaseItem file, bool played, long position, DateTime lastPlayed, UserDataSaveReason reason)

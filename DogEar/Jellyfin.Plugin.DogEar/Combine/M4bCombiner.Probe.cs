@@ -21,6 +21,11 @@ public sealed partial class M4bCombiner
     private Task<ProbeInfo?[]> ProbeAllAsync(Book book, CancellationToken ct) =>
         ProbeEachAsync(book.Files.Select(f => f.Path).ToList(), ProbeAsync, ct);
 
+    // "Could not read" and the first of the book's files ffprobe couldn't read, or null when it read them all. Starting a
+    // job adds a full stop; a running job's failure shows it as it is.
+    private static string? CannotRead(Book book, ProbeInfo?[] probes) =>
+        Array.FindIndex(probes, p => p is null) is var missing and >= 0 ? "Could not read " + Path.GetFileName(book.Files[missing].Path) : null;
+
     /// <summary>Each file probed, in order, a few at a time: books can be hundreds of short files.</summary>
     private static async Task<ProbeInfo?[]> ProbeEachAsync(IReadOnlyList<string> files, Func<string, CancellationToken, Task<ProbeInfo?>> probe, CancellationToken ct)
     {

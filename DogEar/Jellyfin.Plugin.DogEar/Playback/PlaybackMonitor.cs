@@ -10,6 +10,7 @@ using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Book = Jellyfin.Plugin.DogEar.Library.Book;
+using User = Jellyfin.Database.Implementations.Entities.User;
 
 namespace Jellyfin.Plugin.DogEar.Playback;
 
@@ -135,7 +136,7 @@ public sealed class PlaybackMonitor : IHostedService
 
     // The book's next file started right after a stop Jellyfin called complete: the queue moved on, so that file ended
     // (short of the length Jellyfin measured for it).
-    private void FinishPrevious(Book book, Jellyfin.Database.Implementations.Entities.User user, Guid startedId)
+    private void FinishPrevious(Book book, User user, Guid startedId)
     {
         var at = book.IndexOf(startedId);
         if (at <= 0 || !_completeStops.TryTake((user.Id, book.Files[at - 1].Id)))
@@ -198,7 +199,7 @@ public sealed class PlaybackMonitor : IHostedService
                 continue;
             }
 
-            var finished = runtime > 0 && pos >= runtime - ResumeCalculator.EndToleranceTicks;
+            var finished = ResumeCalculator.AtEnd(pos, runtime);
             if (!finished && _books.JustFinished(user.Id, e.Item.Id))
             {
                 continue; // a report from before the book was marked finished
@@ -210,7 +211,7 @@ public sealed class PlaybackMonitor : IHostedService
 
     // The time since the session's last report counts as listened when the position moved on with the clock; a stop
     // ends the session's reports.
-    private void CountListening(PlaybackProgressEventArgs e, Jellyfin.Database.Implementations.Entities.User user, ref Book? book, long ticks, bool paused, bool stopped)
+    private void CountListening(PlaybackProgressEventArgs e, User user, ref Book? book, long ticks, bool paused, bool stopped)
     {
         var key = (user.Id, SessionOf(e), e.Item.Id);
         var now = DateTime.UtcNow;
@@ -236,7 +237,7 @@ public sealed class PlaybackMonitor : IHostedService
     private static string SessionOf(PlaybackProgressEventArgs e) => e.PlaySessionId ?? e.Session?.Id ?? e.DeviceId ?? string.Empty;
 
     // A file's progress, with the book (looked up only when the file is finished) for recording a finish.
-    private void SetProgress(Jellyfin.Database.Implementations.Entities.User user, Guid itemId, ref Book? book, long ticks, bool finished)
+    private void SetProgress(User user, Guid itemId, ref Book? book, long ticks, bool finished)
     {
         if (finished)
         {

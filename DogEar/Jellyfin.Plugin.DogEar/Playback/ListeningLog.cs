@@ -294,7 +294,9 @@ public sealed class ListeningLog : IDisposable
     {
         if (firstFile is not null && !(_data.Books.TryGetValue(bookId, out var k) && k.Key == firstFile))
         {
-            _data.Books[bookId] = new BookFile { S = firstFile.Size, N = firstFile.Name };
+            var file = new BookFile();
+            file.Follow(firstFile);
+            _data.Books[bookId] = file;
             MarkDirty();
         }
     }

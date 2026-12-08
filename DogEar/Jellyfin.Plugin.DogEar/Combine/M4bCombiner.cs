@@ -52,9 +52,8 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     private readonly SemaphoreSlim _one = new(1, 1);
     private readonly ConcurrentDictionary<Guid, CombineStatusDto> _jobs = new();
     private readonly object _startLock = new();
-    private readonly object _pendingLock = new();
     private readonly CancellationTokenSource _stopping = new();
-    private List<PendingMigration> _pending = new();
+    private readonly List<PendingMigration> _pending;
 
     public M4bCombiner(
         BookIndex index,
@@ -222,9 +221,9 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         if (!oneFile)
         {
             var probes = await ProbeAllAsync(book, ct).ConfigureAwait(false);
-            if (Array.FindIndex(probes, p => p is null) is var missing and >= 0)
+            if (CannotRead(book, probes) is { } unreadable)
             {
-                return "Could not read " + Path.GetFileName(book.Files[missing].Path) + ".";
+                return unreadable + ".";
             }
 
             if (probes.All(p => p!.Codec == format.Codec))

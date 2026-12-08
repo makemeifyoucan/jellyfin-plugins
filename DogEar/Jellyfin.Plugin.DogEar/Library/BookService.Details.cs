@@ -65,7 +65,7 @@ public sealed partial class BookService
         if (user is not null)
         {
             // Jellyfin's own favourite flag on the book's item, so it shows (and can be set) on Jellyfin's pages too.
-            dto.IsFavorite = _watch.IsFavorite(user, book.Id);
+            dto.IsFavorite = IsFavorite(user, book);
         }
 
         return dto;
@@ -74,7 +74,11 @@ public sealed partial class BookService
     /// <summary>Whether the user marked the book a favourite (Jellyfin's flag on the book's item).</summary>
     public bool IsFavorite(User user, Book book) => _watch.IsFavorite(user, book.Id);
 
-    public BookDetailDto ToDetail(Book book, User user)
+    /// <summary>
+    /// A book's page. <paramref name="libraries"/>: the user's library ids (<see cref="GetUserLibraryIds"/>), when the
+    /// caller has them already.
+    /// </summary>
+    public BookDetailDto ToDetail(Book book, User user, HashSet<Guid>? libraries = null)
     {
         var rp = GetResume(book, user);
         var detail = new BookDetailDto { Book = ToSummary(book, user, rp) };
@@ -99,7 +103,7 @@ public sealed partial class BookService
 
         detail.Chapters = GetChapters(book, out var embedded);
         detail.HasEmbeddedChapters = embedded;
-        detail.NextBook = FindNextInSeries(book, user);
+        detail.NextBook = FindNextInSeries(book, user, libraries);
 
         detail.Book.Progress = ToProgressDto(rp, FindChapterIndex(detail.Chapters, rp.FileIndex, rp.PositionTicks));
         detail.Bookmarks = _store.GetBookmarks(user.Id, book.Id)
@@ -121,16 +125,17 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// The next book of the same series (same author) after this one that isn't finished.
+    /// The next book of the same series (same author) after this one that isn't finished. <paramref name="libraries"/>:
+    /// the user's library ids (<see cref="GetUserLibraryIds"/>), when the caller has them already.
     /// </summary>
-    public NextBookDto? FindNextInSeries(Book book, User user)
+    public NextBookDto? FindNextInSeries(Book book, User user, HashSet<Guid>? libraries = null)
     {
         if (string.IsNullOrWhiteSpace(book.Series))
         {
             return null;
         }
 
-        var siblings = GetSeriesBooks(user, book.Series, book.Author ?? string.Empty);
+        var siblings = GetSeriesBooks(user, book.Series, book.Author ?? string.Empty, libraries);
         var at = siblings.FindIndex(b => b.Id == book.Id);
         if (at < 0)
         {
@@ -154,7 +159,7 @@ public sealed partial class BookService
     }
 
     public string[] NarratorsOf(Book book) =>
-        _overrides.Get(book.Key) is { Narrators: { Length: > 0 } edited }
+        _overrides.GetNarrators(book.Key) is { Length: > 0 } edited
             ? edited
             : PeopleOf(book.Representative).Where(p => p.Type == PersonKind.Narrator).Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 

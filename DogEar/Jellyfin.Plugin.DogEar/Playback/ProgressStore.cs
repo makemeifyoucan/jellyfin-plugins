@@ -18,7 +18,7 @@ public sealed class ProgressStore : IDisposable
 
     private readonly object _lock = new();
     private readonly Storage.BatchedSave _save;
-    private Dictionary<Guid, UserProgress> _users;
+    private readonly Dictionary<Guid, UserProgress> _users;
 
     public ProgressStore(IApplicationPaths paths, ILogger<ProgressStore> logger)
     {

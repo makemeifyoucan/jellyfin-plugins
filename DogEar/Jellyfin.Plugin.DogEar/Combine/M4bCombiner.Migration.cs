@@ -19,6 +19,8 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// </summary>
 public sealed partial class M4bCombiner
 {
+    private readonly object _pendingLock = new();
+
     private void RecordMigration(Book book, IReadOnlyList<string> newPaths)
     {
         var m = new PendingMigration

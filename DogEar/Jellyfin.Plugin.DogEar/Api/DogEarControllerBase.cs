@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Controller.Library;
@@ -35,8 +36,15 @@ public abstract class DogEarControllerBase : ControllerBase
     protected User? CurrentUser() =>
         Guid.TryParse(User.FindFirst(UserIdClaim)?.Value, out var id) ? Users.GetUserById(id) : null;
 
-    protected (User? User, Book? Book, ActionResult? Error) Resolve(Guid id)
+    protected (User? User, Book? Book, ActionResult? Error) Resolve(Guid id) => Resolve(id, out _);
+
+    /// <summary>
+    /// As <see cref="Resolve(Guid)"/>, with the user's library ids the book was checked against (null when there was no
+    /// book to check), so a caller that checks more of the user's books doesn't list them again.
+    /// </summary>
+    protected (User? User, Book? Book, ActionResult? Error) Resolve(Guid id, out HashSet<Guid>? libraries)
     {
+        libraries = null;
         var user = CurrentUser();
         if (user is null)
         {
@@ -44,6 +52,12 @@ public abstract class DogEarControllerBase : ControllerBase
         }
 
         var book = Books.Index.FindByAnyId(id);
-        return book is null || !Books.CanAccess(book, user) ? (user, null, NotFound()) : (user, book, null);
+        if (book is null)
+        {
+            return (user, null, NotFound());
+        }
+
+        libraries = Books.GetUserLibraryIds(user);
+        return Books.CanAccess(book, user, libraries) ? (user, book, null) : (user, null, NotFound());
     }
 }
