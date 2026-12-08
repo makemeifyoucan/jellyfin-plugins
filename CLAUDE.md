@@ -61,6 +61,75 @@ A conversation that runs several agents at the same time (one fix each, say) giv
   after the run ends. A live check stops its server however it ends (`trap "./tools/live-server.sh stop" EXIT`).
 - Run those in the background with a long `timeout`: a background Bash run is stopped after 30 minutes by default, and
   a full build with its suites, plus the wait for the lock, can take longer.
+- Lanes only where the files don't overlap (a plugin's own `CLAUDE.md` says how its code splits). Steps that depend on
+  each other, or a check a few commands can do: no agent.
+- A writing agent gets its worktree with `isolation: worktree`, and links the main checkout's packages for the JS tests
+  (`ln -s <main checkout>/node_modules node_modules`). The conversation stacks its commits with cherry-pick.
+- Review angles run in parallel, read only, without building.
+- The brief: the goal, the diff saved to a file, what is ruled out, whether it may write, and what to return (file,
+  line, the failure or the cost, whether behaviour stays exactly the same). For an independent read, leave your own
+  conclusion out.
+- An agent's "all pass" isn't the check: the conversation builds, tests and runs the live checks on the stacked result
+  itself.
+- Three or four agents at a time; under ten. Once their commits are in (`git cherry HEAD <branch>` shows each as `-`),
+  remove the worktrees and their branches.
+
+## Changing a plugin's code
+
+Every plugin's conversation changes its code this way. A plugin's own `CLAUDE.md`, in its folder, adds only what is its
+own: its tools and their commands, its files' layout.
+
+**One kind of change per commit:**
+- **Reorganize:** where code sits, comments, unused usings, layout. Nothing else, and proven (below) rather than read.
+- **Simplify:** the same behaviour from different code. The test that pins the path down comes first, in a commit of
+  its own that passes on the old code; then the simplify, with the test still passing. Never inside a reorganize
+  commit: a diff of moved code hides a rewrite.
+- **Fix:** the steps below. **Feature:** a plan first, then as a fix.
+- The commit message says why, what was checked live (alone; with every plugin before a release) and what still needs
+  a device.
+
+**A fix:**
+1. **Look it up** in the ledger (*Web Client Fixes: the bug ledger*, below): by issue, then the whole collection for the
+   symptom. Skip a `rejected` bug unless something changed, and say what.
+2. **See the bug** before writing the fix: in Jellyfin's code (`../jellyfin/`; the file and line go in the fix's
+   comment) and live, in Jellyfin 12.4 with your plugin alone.
+3. **Write a test and show it fails on the old code** (your plugin's `CLAUDE.md` says how to run its tests on another
+   version). A test that passes there doesn't pin the fix down: change it until it fails.
+4. **Touch only your own players and elements** (*One plugin per conversation*, above).
+5. **Run the live check alone,** and say in the commit what it covered.
+6. **Record it:** the ledger entry, a `release` item in Plugin TODOs, a `device` item for what only a device can show,
+   and the other plugin's copy when the bug hits both (above).
+7. **Search for the same mistake elsewhere** in your plugin (the same call, pattern or assumption), and fix those too or
+   say why they are fine. Do the same after a review finding.
+
+**Proving a reorganization:**
+- Proven by a tool, not by reading the diff (DogEar's move checker: `DogEar/CLAUDE.md`).
+- The C#: build both versions from `git archive` copies without a PDB (`-p:DebugType=none`); the DLL comes out
+  byte-identical when only usings, comments or layout changed (moving members changes it). The shipped DLL can't show
+  this: it carries its PDB's id, which changes with any edit, so after any edit `build.sh` reports the released version
+  `CHANGED`.
+- The root `.git-blame-ignore-revs` lists a commit only when every file it touches was checked by a tool or read,
+  under a `# <Plugin>: <subject>` comment. It hides the whole commit from `git blame`.
+
+**Organization and readability:**
+- One concern per section, and a long file opens with a map of its sections, kept in step with the headers. Not one
+  concern per file: Web Client Fixes ships one script on purpose, so each device makes a single cached request.
+- A helper two sections use goes in the file's shared helpers; code one section uses stays in that section.
+- C#: a type per file, except small types only one other type uses (a plugin's `CLAUDE.md` names any other
+  exception).
+- Comments say why (often a Jellyfin bug, with its file and line or its issue in a code span); names say what.
+- The build stays at 0 warnings, with unused usings as warnings (IDE0005: `GenerateDocumentationFile` and
+  `EnforceCodeStyleInBuild` in the project, the severity in an `.editorconfig` beside it). Removing some can make others
+  unneeded: build again until none is left.
+- After a rename or a move, search the open Plugin TODOs items and the ledger for the old names, and update them.
+
+**When to do what:**
+- **Every change:** build your plugin alone (`./build.sh --plugin <Folder>`); the live check alone when a page or a
+  device script changed.
+- **Every batch of fixes:** `/simplify`, then `/code-review`, on the batch's diff (simplify first, so the review sees
+  the final code). Another round only when the last one found more than nits.
+- **Reorganize** only while no other agent is working on the plugin's code: a reorganization conflicts with every
+  parallel edit to the same file. After a large rewrite, reorganize, simplify and review the whole plugin.
 
 ## The cloud environment
 
