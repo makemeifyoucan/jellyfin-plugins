@@ -377,7 +377,7 @@
         hub.log = diag;
         hub.ready = function (player) {
             hookPlayer();
-            hookSignIn();
+            safely('sign-in hook', hookSignIn); // called as jellyfin-web makes DogEar's player: a throw would undo it
             watchQueue(player);
             tickSoon();
         };
@@ -1077,8 +1077,8 @@
     // The credits chapter picked on purpose, as long as it holds (null once it doesn't): it plays until the position is
     // in a chapter that isn't credits, other than a moment before the one picked (a stream from its start can begin at
     // the frame before, a transcode's). Where the book plays each look keeps it (checkCreditsAndUpNext), paused too;
-    // on a device that controls another, where look doesn't run, each second's watch does (watchRemote), at the
-    // position reported from there. Next keeps it first, on either: it can come before them.
+    // on a device that controls another, where look doesn't run, watchRemote's own timer does, at the position reported
+    // from there. Next keeps it first, on either: it can come before them.
     function creditsPick(d) {
         var allowed = state.creditsAllowed, pick = allowed && chapters()[allowed.index];
         var c = currentChapter(), pos = bookPos();
@@ -2990,7 +2990,9 @@
         remoteTimer = null;
         remoteStopped();
         store('remote.' + id, null);
-        sendRemote(id, 'bye');
+        if (signedIn()) {
+            sendRemote(id, 'bye'); // signed out, it has no token to send it with (and Jellyfin ends the session)
+        }
     }
 
     // No longer showing the controlled device's book: nothing plays there, another book does, or it's no longer
@@ -6817,7 +6819,9 @@
         document.addEventListener('visibilitychange', onShown);
         window.addEventListener('pageshow', function (e) {
             if (e.persisted) {
-                onShown(); // back from the browser's cache, should no visibilitychange come
+                clearInterval(secondTimer); // back from the browser's cache: caught up, with or without a visibilitychange
+                secondTimer = null;
+                onShown();
             }
         });
         if (!document.hidden) {
@@ -6863,7 +6867,7 @@
             safely('remote', watchRemote); // eachSecond looks for a device only while none is controlled from here
         }
         safely('each second', eachSecond);
-        pageChecks();
+        safely('page checks', pageChecks);
         if (cfg) {
             tickSoon();
         }
@@ -6881,7 +6885,7 @@
             // A device chosen without a change of player (its commands known only later, say). Once one is controlled
             // from here, watchRemote's own timer follows it.
             if (!remote) {
-                watchRemote();
+                safely('remote', watchRemote); // a throw there doesn't keep the page's checks below from running
             }
             watchFavorites(); // tab switches only change classes, which the DOM observer doesn't see
             detailButtons();

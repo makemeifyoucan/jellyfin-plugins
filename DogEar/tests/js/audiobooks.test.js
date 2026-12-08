@@ -883,7 +883,7 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
-    // ---------------- a start the server refuses or never answers (a skip into another file), the place it was going to
+    // ---------------- a start the server refuses or fails (a skip into another file), the place it was going to
     // shown meanwhile (the element's next second, while the server is asked): where the book is shows again at once
     for (const [how, answer] of [['refuses', plan => Object.assign(plan, { Error: 'busy' })], ['fails', REFUSED]]) {
         const { w, doc } = await setup('#/home', { __play: plan => wait(300).then(() => answer(plan)) });
@@ -1059,13 +1059,60 @@ function jellyfinBar(w, pm, player) {
         await wait(1100);
         setHidden(doc, true);
         // What the timer asks for first (start()'s user check, which the page's showing asks for too), and its
-        // watchFavorites, which only the timer and a DOM change ask for (detailButtons' lookup needs a detail page).
+        // watchFavorites, which only the timer, the page's showing and a DOM change ask for (detailButtons' lookup needs
+        // a detail page).
         const asked = countCalls(w.ApiClient, 'getCurrentUserId'), favorites = favoritesLookups(doc);
         await wait(1200);
         check('hidden page, nothing playing: the 1 s timer does nothing', asked() === 0 && favorites() === 0, asked() + ' ' + favorites());
         setHidden(doc, false);
-        await waitFor(() => favorites() > 0, 1500);
-        check('shown again: the timer runs again', favorites() > 0, favorites());
+        await waitFor(() => favorites() > 0, 1500); // the page's showing
+        await wait(100);
+        const caughtUp = favorites();
+        await wait(1100);
+        check('shown again: the timer runs again', favorites() > caughtUp, caughtUp + ' ' + favorites());
+        w.close();
+    }
+
+    // ---------------- ... a check of the page that throws as it shows (another script's broken DOM): the player still
+    // looked at
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(1100);
+        setHidden(doc, true);
+        await wait(100);
+        let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
+        Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
+        const querySelectorAll = doc.querySelectorAll;
+        doc.querySelectorAll = function (sel) {
+            if (/favoritesTab/.test(sel)) {
+                throw new Error('a wrapper failed');
+            }
+            return querySelectorAll.apply(this, arguments);
+        };
+        setHidden(doc, false);
+        await wait(100);
+        doc.querySelectorAll = querySelectorAll;
+        check('shown again, a check of the page throwing: the player still looked at', looks > 0, looks);
+        w.close();
+    }
+
+    // ---------------- ... Jellyfin controlling a device DogEar can't (a Chromecast, so each second looks for one it can),
+    // that look throwing (another plugin's wrapper of playbackManager): the page's checks after it still run each second
+    {
+        const { w, doc, pm } = await setup('#/home');
+        pm.setActivePlayer({ isLocalPlayer: false, name: 'Chromecast', id: 'chromecast' }, { id: 'cc', name: 'Chromecast', deviceName: 'Chromecast', supportedCommands: [] });
+        await wait(1100);
+        let fails = 2;
+        const getPlayerInfo = pm.getPlayerInfo;
+        pm.getPlayerInfo = function () {
+            if (fails-- > 0) {
+                throw new Error('a wrapper failed');
+            }
+            return getPlayerInfo.apply(this, arguments);
+        };
+        const favorites = favoritesLookups(doc);
+        await wait(2200);
+        check('a look for a device that throws: the page\'s checks still run each second', favorites() >= 2, favorites());
         w.close();
     }
 
@@ -1292,10 +1339,32 @@ function jellyfinBar(w, pm, player) {
         await wait(1100);
         setHidden(doc, true);
         setHidden(doc, false, true); // shown, with no visibilitychange
-        const favorites = favoritesLookups(doc); // which only the timer and a DOM change ask for
+        const favorites = favoritesLookups(doc); // which only the timer, the page's showing and a DOM change ask for
         w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
-        await waitFor(() => favorites() > 0, 1500);
-        check('back from the browser\'s cache, pageshow alone: the 1 s timer runs again', favorites() > 0, favorites());
+        await waitFor(() => favorites() > 0, 1500); // the page's showing
+        await wait(100);
+        const caughtUp = favorites();
+        await wait(1100);
+        check('back from the browser\'s cache, pageshow alone: the 1 s timer runs again', favorites() > caughtUp, caughtUp + ' ' + favorites());
+        w.close();
+    }
+
+    // ---------------- ... back from the browser's cache with no visibilitychange either way (frozen while shown): the
+    // player looked at at once, and one 1 s timer
+    {
+        const live = new Set(); // the 1 s timers running
+        const { w } = await setup('#/home', { __before: d => {
+            const win = d.defaultView, setInterval = win.setInterval, clearInterval = win.clearInterval;
+            win.setInterval = (fn, ms, ...rest) => { const id = setInterval(fn, ms, ...rest); if (ms === 1000) { live.add(id); } return id; };
+            win.clearInterval = id => { live.delete(id); return clearInterval(id); };
+        } });
+        await wait(1100);
+        let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
+        Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
+        w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
+        await wait(100);
+        check('back from the browser\'s cache, no visibilitychange either way: the player looked at at once', looks > 0, looks);
+        check('... and one 1 s timer, not two', live.size === 1, live.size);
         w.close();
     }
 
@@ -1351,6 +1420,26 @@ function jellyfinBar(w, pm, player) {
         await wait(100);
         check('hidden page, another user signs in: their settings asked for at once', asks === 1, asks);
         w.close();
+    }
+
+    // ---------------- ... jellyfin-web's Events refusing DogEar's sign-in listener (a later version, say): DogEar's player
+    // is still made (the listener is added as jellyfin-web makes it)
+    {
+        let made = false;
+        try {
+            const { w } = await setup('#/home', { __before: d => {
+                const events = d.defaultView.Events, on = events.on;
+                events.on = function (obj, name) {
+                    if (name === 'localusersignedin') {
+                        throw new Error('a wrapper failed');
+                    }
+                    return on.apply(this, arguments);
+                };
+            } });
+            made = true;
+            w.close();
+        } catch (e) { /* jellyfin-web's making of the player threw */ }
+        check('Events refusing the sign-in listener: DogEar\'s player still made', made);
     }
 
     // ---------------- a shown page, the book stopped: nothing looks at the player until something happens (no check
@@ -2975,7 +3064,7 @@ function jellyfinBar(w, pm, player) {
     // ---------------- ... the user signs out (Jellyfin keeps its choice of device): the device let go, not followed on
     {
         let signedIn = true;
-        const { w, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        const { w, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
         w.ApiClient.accessToken = () => (signedIn ? 'token' : null);
         pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
         await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
@@ -2985,6 +3074,7 @@ function jellyfinBar(w, pm, player) {
         await wait(2500);
         check('cast: the device that controls, signed out: it lets the device go, and no longer tells its other pages it controls it',
             told === null && w.localStorage.getItem('abp.remote.sessB') === null, told + ' ' + w.localStorage.getItem('abp.remote.sessB'));
+        check('... and sends no bye, with no token to send it with', !castSent(calls, 'sessB').some(m => m.op === 'bye'), JSON.stringify(castSent(calls, 'sessB')));
         w.close();
     }
 
