@@ -217,6 +217,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.24.0.0",
+        "changelog": "lighter on devices; the fixes themselves are unchanged. A device now sends what the fixes did in one report a minute with every fix in it, instead of a report per fix, and sends whatever is waiting as the page is hidden (the app sent to the background, the tab closed or switched), so a count is no longer lost when Jellyfin is closed within the minute; pages loaded before this version keep reporting as they did. The fixes that step into the same Jellyfin function (play, stop and seek, and a player starting a video) now share one wrapper per function, running in the same order as before, where a device ran up to four wrappers in a row. The script measures how long it takes to start (__webClientFixes.startMs, in the browser's developer tools) instead of writing it to the console. The script devices get is about 40 KB with Brotli for its 47 fixes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.24.0.0/webclientfixes_0.24.0.0.zip",
+        "checksum": "c32d46ffed9dfaa0409cd470eefb4646",
+        "timestamp": "2026-12-08T09:22:54Z"
+      },
+      {
         "version": "0.23.0.0",
         "changelog": "one new fix, with its own switch, on by default and checked after each Jellyfin upgrade. Every web client with a keyboard: on Now Playing, a space typed in a field of a window opened over it (the playlist's name after Save) is now typed instead of playing or pausing, and the space bar ticks a checkbox there again; a space another plugin's window takes for itself, such as DogEar's, is left to it. This bug had not been reported to Jellyfin. Two copies of the plugin, which Jellyfin 12.4 loads after an older version is installed over a newer one: the newer copy stands aside and the older runs with the settings as they were, where every request to the server failed and the settings file was emptied; from this version on, installing an older version over it is safe, and uninstalling one copy and restarting goes back to one. The plugin now reads and writes its settings file itself: a file it can't read is left as it is, with the defaults in force (logged once) until it reads, tried again every minute, or the settings are saved. The script devices get is about 39 KB with Brotli for its 47 fixes.",
         "targetAbi": "12.0.0.0",
