@@ -1,7 +1,7 @@
 using System;
-using System.Reflection;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
+using Jellyfin.Plugin.ServerControlInterface.Web;
 using MediaBrowser.Common.Api;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -27,19 +27,29 @@ public sealed class ServerControlController : ControllerBase
         _maintenance = maintenance;
     }
 
-    /// <summary>The page script. Asked for with ?v=&lt;version&gt;, so a copy never changes.</summary>
+    /// <summary>
+    /// The page script, stripped and compressed once (<see cref="PageScript"/>), in the coding the device takes. Asked for
+    /// with ?v=&lt;version&gt;, so a copy never changes.
+    /// </summary>
     [HttpGet("sci.js")]
     [AllowAnonymous]
     public ActionResult GetScript()
     {
-        var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(typeof(Plugin).Namespace + ".Web.sci.js");
-        if (stream is null)
+        var script = PageScript.Get();
+        if (script is null)
         {
             return NotFound();
         }
 
+        var (body, encoding) = script.For(Request.Headers.AcceptEncoding);
         Response.Headers.CacheControl = Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "no-cache";
-        return File(stream, "application/javascript; charset=utf-8");
+        Response.Headers.Vary = "Accept-Encoding";
+        if (encoding is not null)
+        {
+            Response.Headers.ContentEncoding = encoding;
+        }
+
+        return File(body, "application/javascript; charset=utf-8");
     }
 
     /// <summary>

@@ -136,8 +136,13 @@ function getPage(headers, where = '/web/') {
     check('script: the page names it with its version', !!version, br.page.match(/<script[^>]*sci\.js[^>]*>/));
     const script = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' }, '/ServerControlInterface/sci.js?v=' + version);
     check(`script: Brotli, ${script.raw.length} bytes sent for ${Buffer.byteLength(script.page)}, cached for a year`, script.status === 200
-        && script.headers['content-encoding'] === 'br' && script.raw.length <= budgetKb * 1024 && /immutable/.test(script.headers['cache-control'] || ''),
-        `${script.status} ${script.headers['content-encoding']} ${script.headers['cache-control']}`);
+        && script.headers['content-encoding'] === 'br' && script.raw.length <= budgetKb * 1024 && /immutable/.test(script.headers['cache-control'] || '')
+        && /Accept-Encoding/i.test(script.headers.vary || ''), `${script.status} ${script.headers['content-encoding']} ${script.headers['cache-control']} ${script.headers.vary}`);
+    // Stripped and compressed once by the plugin (PageScript), not by Jellyfin: gzip carries the same script.
+    const source = fs.readFileSync(path.join(__dirname, '../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
+    const gzScript = await getPage({ 'Accept-Encoding': 'gzip' }, '/ServerControlInterface/sci.js?v=' + version);
+    check(`script: stripped (${Buffer.byteLength(script.page)} of ${Buffer.byteLength(source)} bytes), the same in gzip`, script.page.length < source.length
+        && !/^\s*\/\//m.test(script.page) && gzScript.headers['content-encoding'] === 'gzip' && gzScript.page === script.page, gzScript.headers['content-encoding']);
     const browser = await chromium.launch();
     try {
         for (const [device, options] of DEVICES) {

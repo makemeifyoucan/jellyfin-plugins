@@ -188,7 +188,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - The page half is one script added to jellyfin-web's `index.html` as it is served (nothing on disk changes). It
   listens to jellyfin-web's live connection for the server's restart and shutdown messages, takes the Restart button's
   click before Jellyfin's handler, and holds restart requests. During a restart it asks `Ping` once a second, and at
-  once when the tab comes back to the front.
+  once when the tab comes back to the front. The script goes out without its comments and compressed once at the
+  smallest size (about 13 KB with Brotli), and each device keeps it for a year, until the plugin's next version.
 - With both the dialog and the card off, nothing is added to the page.
 - The edited page goes out as Jellyfin's own does: compressed (Brotli or gzip, as the device asks; about 1.5 KB), with
   an ETag of its own, and as a "not modified" answer when a device reloads a page it already has.

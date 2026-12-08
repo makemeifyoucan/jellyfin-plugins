@@ -36,44 +36,108 @@ Check("inject: not wanted with both parts off", !ScriptInjectionStartupFilter.Wa
 Check("inject: no head -> before </body>", ScriptInjectionStartupFilter.Inject("<body><p>x</p></body>", "2", config).EndsWith("</script></body>", StringComparison.Ordinal));
 Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButton && config.ShowRestartCard && config.ReloadWhenBack && config.CountdownMinutes == 5 && config.ViewerMessage.Length > 0);
 
-// ---------------- The page script's size, as devices get it
-// Every device that opens Jellyfin downloads sci.js once a version (then caches it for a year), as Jellyfin's response
-// compression sends it: ASP.NET Core's defaults (Jellyfin.Server/Startup.cs, AddResponseCompression()), Brotli at its
-// fastest level for browsers and the apps, gzip for the rest, plain over HTTPS straight to Jellyfin (EnableForHttps is
-// off). The budget is on Brotli; every build prints all three. Raise it only on purpose, and say why in the commit (the
-// root CLAUDE.md, Scripts every device loads).
-const double ScriptBudgetKb = 25;
-byte[] script;
+// ---------------- The page script as devices get it (PageScript)
+// Every device that opens Jellyfin downloads sci.js once a version (then caches it for a year), as PageScript prepares
+// it once: stripped of its comments and indentation, and compressed at the smallest size, Brotli for browsers and the
+// apps, gzip for the rest, plain for a device that takes neither. The budget is on Brotli; every build prints all three.
+// Raise it only on purpose, and say why in the commit (the root CLAUDE.md, Scripts every device loads).
+const double ScriptBudgetKb = 18;
 var plugin = typeof(Jellyfin.Plugin.ServerControlInterface.Plugin);
-using (var resource = plugin.Assembly.GetManifestResourceStream(plugin.Namespace + ".Web.sci.js")!) // as ServerControlController serves it
-using (var copy = new MemoryStream())
+string source;
+using (var resource = plugin.Assembly.GetManifestResourceStream(plugin.Namespace + ".Web.sci.js")!)
+using (var reader = new StreamReader(resource))
 {
-    resource.CopyTo(copy);
-    script = copy.ToArray();
+    source = reader.ReadToEnd();
 }
 
-// As ASP.NET Core sends a file: in 64 KiB writes, each flushed through the compressor (which costs a few hundred bytes a
-// flush; the live check measures the same within a few bytes).
-byte[] Compressed(Func<Stream, Stream> compressor)
+var served = PageScript.Get()!;
+byte[] Decoded(byte[] data, Func<Stream, Stream> decompressor)
 {
-    using var buffer = new MemoryStream();
-    using (var z = compressor(buffer))
+    using var output = new MemoryStream();
+    using (var z = decompressor(new MemoryStream(data)))
     {
-        for (var at = 0; at < script.Length; at += 64 * 1024)
-        {
-            z.Write(script, at, Math.Min(64 * 1024, script.Length - at));
-            z.Flush();
-        }
+        z.CopyTo(output);
     }
 
-    return buffer.ToArray();
+    return output.ToArray();
 }
 
+var stripped = Encoding.UTF8.GetString(served.Plain);
+Check("script: served stripped", stripped == PageScript.StripComments(source) && stripped.Length < source.Length * 2 / 3);
+Check("script: its Brotli and gzip decode to it",
+    Decoded(served.Brotli, s => new System.IO.Compression.BrotliStream(s, System.IO.Compression.CompressionMode.Decompress)).SequenceEqual(served.Plain)
+    && Decoded(served.Gzip, s => new System.IO.Compression.GZipStream(s, System.IO.Compression.CompressionMode.Decompress)).SequenceEqual(served.Plain));
+
+// The same code: acorn finds the source's tokens in it, with a line break between the same neighbours.
+// tests/js/same-code.js, found from the suite's build folder up (the build maps source paths, so CallerFilePath can't).
+var sameCodeScript = Path.Combine(AppContext.BaseDirectory, "js", "same-code.js");
+for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !File.Exists(sameCodeScript); up = up.Parent)
+{
+    sameCodeScript = Path.Combine(up.FullName, "js", "same-code.js");
+}
+
+(bool Ok, string Output) SameCode(string a, string b)
+{
+    var dir = Directory.CreateTempSubdirectory("sci-same-code-").FullName;
+    try
+    {
+        File.WriteAllText(Path.Combine(dir, "source.js"), a);
+        File.WriteAllText(Path.Combine(dir, "served.js"), b);
+        var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var arg in new[] { sameCodeScript, Path.Combine(dir, "source.js"), Path.Combine(dir, "served.js") })
+        {
+            start.ArgumentList.Add(arg);
+        }
+
+        using var node = System.Diagnostics.Process.Start(start)!;
+        var errors = node.StandardError.ReadToEndAsync();
+        var output = node.StandardOutput.ReadToEnd() + errors.Result;
+        node.WaitForExit();
+        return (node.ExitCode == 0, output.Trim());
+    }
+    catch (System.ComponentModel.Win32Exception ex)
+    {
+        return (false, "node didn't run: " + ex.Message);
+    }
+    finally
+    {
+        Directory.Delete(dir, true);
+    }
+}
+
+var sameCode = SameCode(source, stripped);
+Check("script: the source's code (" + sameCode.Output + ")", sameCode.Ok, sameCode.Output);
+Check("script: a change of code is caught", !SameCode("return\nx;", "return x;").Ok && !SameCode("a;\nb;", "a;\nb;\nc;").Ok);
+
+Check("strip: the opening block, // lines, blank lines and indentation go; code and its trailing comments stay",
+    PageScript.StripComments("/*\n * map\n */\n'use strict';\n    // why\n\n    var a = 1; // kept\n\tif (a) {\n        b('// in a string');\n    }\n")
+    == "'use strict';\nvar a = 1; // kept\nif (a) {\nb('// in a string');\n}");
+Check("strip: an opening block with code after it on its last line stays", PageScript.StripComments("/* a\n */ var x;\n// y\nz;") == "/* a\n*/ var x;\nz;");
+Check("strip: without an opening block, and with Windows line ends", PageScript.StripComments("var a;\r\n  // b\r\nc();") == "var a;\nc();");
+
+string? Coding(params string[] acceptEncoding) => served.For(acceptEncoding).Encoding;
+Check("coding: Brotli where named, in any case", Coding("gzip, deflate, br, zstd") == "br" && Coding("BR") == "br" && Coding("gzip", "br") == "br");
+Check("coding: gzip where Brotli isn't named, or is refused", Coding("gzip, deflate") == "gzip" && Coding("br;q=0, gzip") == "gzip");
+Check("coding: gzip for \"*\"", Coding("*") == "gzip" && Coding("deflate, *;q=0.5") == "gzip");
+Check("coding: plain for no header, identity, a refusal, or a header that doesn't parse",
+    Coding() is null && Coding("") is null && Coding("identity") is null && Coding("gzip;q=0, *") is null && Coding("*;q=0") is null && Coding("br;q=x") is null);
+Check("coding: the body for each", served.For(new[] { "br" }).Body == served.Brotli && served.For(new[] { "gzip" }).Body == served.Gzip && served.For(Array.Empty<string>()).Body == served.Plain);
+
+var scriptApi = new Jellyfin.Plugin.ServerControlInterface.Api.ServerControlController(null!, null!) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+scriptApi.Request.Headers.AcceptEncoding = "gzip, deflate, br";
+scriptApi.Request.QueryString = new QueryString("?v=0.1.0.0");
+var sent = scriptApi.GetScript() as Microsoft.AspNetCore.Mvc.FileContentResult;
+Check("endpoint: Brotli, with Vary and a year's cache", sent?.FileContents == served.Brotli && scriptApi.Response.Headers.ContentEncoding == "br"
+    && scriptApi.Response.Headers.Vary == "Accept-Encoding" && scriptApi.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal)
+    && sent.ContentType == "application/javascript; charset=utf-8", $"{scriptApi.Response.Headers.ContentEncoding} {scriptApi.Response.Headers.Vary}");
+scriptApi = new Jellyfin.Plugin.ServerControlInterface.Api.ServerControlController(null!, null!) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+sent = scriptApi.GetScript() as Microsoft.AspNetCore.Mvc.FileContentResult;
+Check("endpoint: plain without Accept-Encoding, not cached without ?v", sent?.FileContents == served.Plain && string.IsNullOrEmpty(scriptApi.Response.Headers.ContentEncoding)
+    && scriptApi.Response.Headers.CacheControl == "no-cache");
+
 string Kb(int bytes) => (bytes / 1024.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " KB";
-var scriptBrotli = Compressed(s => new System.IO.Compression.BrotliStream(s, System.IO.Compression.CompressionLevel.Fastest, true)).Length;
-var scriptGzip = Compressed(s => new System.IO.Compression.GZipStream(s, System.IO.Compression.CompressionLevel.Fastest, true)).Length;
-var scriptSize = $"sci.js {Kb(scriptBrotli)} as devices get it (Brotli; gzip {Kb(scriptGzip)}, plain {Kb(script.Length)}), budget {Kb((int)(ScriptBudgetKb * 1024))}";
-Check("budget: " + scriptSize, scriptBrotli <= ScriptBudgetKb * 1024);
+var scriptSize = $"sci.js {Kb(served.Brotli.Length)} as devices get it (Brotli; gzip {Kb(served.Gzip.Length)}, plain {Kb(served.Plain.Length)} stripped from {Kb(Encoding.UTF8.GetByteCount(source))}), budget {Kb((int)(ScriptBudgetKb * 1024))}";
+Check("budget: " + scriptSize, served.Brotli.Length <= ScriptBudgetKb * 1024);
 
 // ---------------- RestartPlan: idle
 var t0 = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
