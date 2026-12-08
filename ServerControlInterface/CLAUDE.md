@@ -1,0 +1,46 @@
+# Server Control Interface: notes for Claude sessions
+
+The repository's `CLAUDE.md` applies in full; its *Changing a plugin's code* says how every plugin's code is changed
+(one kind of change per commit, a fix's steps, proving a reorganization, organization, when to do what). This file adds
+Server Control Interface's own parts.
+
+## Checking it
+
+- Build and test alone: `./build.sh --plugin ServerControlInterface`.
+- Live checks, alone, against the server `JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh`
+  starts (through the lock, with `trap "./tools/live-server.sh stop" EXIT`):
+  - `node ServerControlInterface/tools/live-pages.js <dir>`: the pages, the edited index.html (compressed, 304 on a
+    reload), sessions, health, the log;
+  - `node ServerControlInterface/tools/live-restart.js <dir>`: a real restart from the dashboard;
+  - `node ServerControlInterface/tools/live-maintenance.js <dir>`: maintenance mode with a real viewer;
+  - and `node tools/live-pages.js <dir>`, with `JELLYFIN_LIVE_PLUGINS` exported.
+- `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed.
+
+## A test on the old code
+
+The JS tests read the scripts from the plugin's folder, and the C# tests build against the plugin. To run a new test
+on an older commit, use a worktree at that commit (`git worktree add <dir> <commit>`, then
+`ln -s <main checkout>/node_modules <dir>/node_modules`), copy only the test file into it, and run the test there.
+
+## Its code
+
+- `Web/sci.js` opens with a map of its sections and the dialog's sub-sections: keep it in step with the headers.
+- The browser functions sci.js wraps are in its *wraps* section, each wrapped once, and the other sections add
+  handlers to its tables (`REQUEST_HANDLERS`, `SOCKET_HANDLERS`). A section adds a handler there; it never wraps a
+  function itself.
+
+## Budgets (sci.js, loaded by every device)
+
+- **Size:** 22 KB as devices get it (Brotli at ASP.NET Core's default level, as Jellyfin compresses it):
+  `ScriptBudgetKb` in `tests/Tests/Program.cs`. Every build prints the size on the C# suite's last line. It was
+  19.6 KB when the budget was set.
+- **Wraps:** XMLHttpRequest's `open` and `send`, `fetch`, `WebSocket`. The list is `WRAPS` in `tests/js/sci.test.js`,
+  which fails on any other change to the browser's functions, the shared prototypes or jellyfin-web's ApiClient.
+- Raise either only on purpose, and say why in the commit.
+
+## Reviews and agents
+
+- `xhigh` (the root's rules): sci.js's top level (its wraps and listeners run before jellyfin-web's own scripts),
+  `Web/ScriptInjection.cs` and `Maintenance/MaintenanceStartupFilter.cs` (on every request), and the plugin's first
+  release.
+- Agent lanes split by file: the C#, `Web/sci.js`, and the pages (`Configuration/*.html`). Two lanes in one file: no.

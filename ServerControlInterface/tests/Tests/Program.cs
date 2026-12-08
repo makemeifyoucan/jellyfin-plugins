@@ -35,6 +35,38 @@ Check("inject: not wanted with both parts off", !ScriptInjectionStartupFilter.Wa
 Check("inject: no head -> before </body>", ScriptInjectionStartupFilter.Inject("<body><p>x</p></body>", "2", config).EndsWith("</script></body>", StringComparison.Ordinal));
 Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButton && config.ShowRestartCard && config.ReloadWhenBack && config.CountdownMinutes == 5 && config.ViewerMessage.Length > 0);
 
+// ---------------- The page script's size, as devices get it
+// Every device that opens Jellyfin downloads sci.js once a version (then caches it for a year), as Jellyfin's response
+// compression sends it: ASP.NET Core's defaults (Jellyfin.Server/Startup.cs, AddResponseCompression()), Brotli at its
+// fastest level for browsers and the apps, gzip for the rest, plain over HTTPS straight to Jellyfin (EnableForHttps is
+// off). The budget is on Brotli; every build prints all three. Raise it only on purpose, and say why in the commit (the
+// root CLAUDE.md, Scripts every device loads).
+const double ScriptBudgetKb = 22;
+byte[] script;
+using (var resource = typeof(Jellyfin.Plugin.ServerControlInterface.Plugin).Assembly.GetManifestResourceStream("Jellyfin.Plugin.ServerControlInterface.Web.sci.js")!)
+using (var copy = new MemoryStream())
+{
+    resource.CopyTo(copy);
+    script = copy.ToArray();
+}
+
+byte[] Compressed(Func<Stream, Stream> compressor)
+{
+    using var buffer = new MemoryStream();
+    using (var z = compressor(buffer))
+    {
+        z.Write(script);
+    }
+
+    return buffer.ToArray();
+}
+
+string Kb(int bytes) => (bytes / 1024.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " KB";
+var scriptBrotli = Compressed(s => new System.IO.Compression.BrotliStream(s, System.IO.Compression.CompressionLevel.Fastest, true)).Length;
+var scriptGzip = Compressed(s => new System.IO.Compression.GZipStream(s, System.IO.Compression.CompressionLevel.Fastest, true)).Length;
+var scriptSize = $"sci.js {Kb(scriptBrotli)} as devices get it (Brotli; gzip {Kb(scriptGzip)}, plain {Kb(script.Length)}), budget {ScriptBudgetKb:0.0} KB";
+Check("budget: " + scriptSize, scriptBrotli <= ScriptBudgetKb * 1024);
+
 // ---------------- RestartPlan: idle
 var t0 = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
 var idle = RestartPlan.Idle(t0, "admin");
@@ -318,5 +350,5 @@ Directory.Delete(atomicDir, true);
 await IndexPage.Run(Check);
 await TwoCopies.Run(Check);
 
-Console.WriteLine($"\n{pass} passed, {fail} failed");
+Console.WriteLine($"\n{pass} passed, {fail} failed · {scriptSize}");
 return fail == 0 ? 0 : 1;
