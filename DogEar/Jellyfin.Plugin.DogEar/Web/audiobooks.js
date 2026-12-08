@@ -3110,24 +3110,15 @@
         return document.documentElement.classList.contains('layout-tv');
     }
 
-    // The first match that isn't in a page Jellyfin keeps hidden, nor in a tab that isn't showing. It asks the browser
-    // for no layout, so it is cheap enough for every DOM change (visible() is exact, but makes the browser lay the page
-    // out first).
+    // The first match that isn't in a page Jellyfin keeps hidden (viewContainer.js, beforeAnimate and afterAnimate, 169
+    // and 177: every page but the one showing gets 'hide'), nor in a tab that isn't showing. It asks the browser for no
+    // layout (offsetParent and getClientRects would have it lay the page out first), so it is cheap enough for every
+    // DOM change and timer tick.
     function shown(selector) {
         var list = document.querySelectorAll(selector);
         for (var i = 0; i < list.length; i++) {
             if (!list[i].closest('.hide, .pageTabContent:not(.is-active)')) {
                 return list[i];
-            }
-        }
-        return null;
-    }
-
-    function visible(selector) {
-        var nodes = document.querySelectorAll(selector);
-        for (var i = 0; i < nodes.length; i++) {
-            if (nodes[i].offsetParent !== null || nodes[i].getClientRects().length) {
-                return nodes[i];
             }
         }
         return null;
@@ -6245,7 +6236,7 @@
         if (!id) {
             return;
         }
-        var bar = visible('.itemDetailPage .mainDetailButtons');
+        var bar = shown('.itemDetailPage .mainDetailButtons');
         if (!bar) {
             return;
         }

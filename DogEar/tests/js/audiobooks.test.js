@@ -109,7 +109,8 @@ async function setup(hash, overrides) {
         <div class="layout-mobile"><div class="nowPlayingBar"><div class="nowPlayingBarTop"><div class="nowPlayingBarPositionContainer sliderContainer"><input type="range" class="nowPlayingBarPositionSlider"></div><div class="nowPlayingBarInfoContainer"><div class="nowPlayingImage"></div><div class="nowPlayingBarText"><div><a>Track title</a></div></div></div><div class="nowPlayingBarRight"><button class="playPauseButton"></button></div></div></div></div>
         </body></html>`, { url: 'http://srv/web/index.html' + hash, runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
-    Object.defineProperty(w.HTMLElement.prototype, 'offsetParent', { get() { return this.parentNode; } });
+    // Layout reads the plugin makes (root CLAUDE.md, "Scripts every device loads": none on a page that isn't its own).
+    Object.defineProperty(w.HTMLElement.prototype, 'offsetParent', { get() { w.__layoutReads = (w.__layoutReads || 0) + 1; return this.parentNode; } });
     w.HTMLElement.prototype.scrollIntoView = function () {};
     w.HTMLElement.prototype.scrollBy = function () {};
     w.scrollTo = () => {};
@@ -933,6 +934,36 @@ function jellyfinBar(w, pm, player) {
         const { w, calls, doc } = await setup('#/details?id=detailitem&serverId=s');
         await wait(600);
         check('plugin pages on: no detail buttons, no lookup', !doc.querySelector('.abp-detail-btn') && !calls.some(c => c.path === 'Audiobooks/Resolve/detailitem'));
+        w.close();
+    }
+    {
+        // the page Jellyfin keeps hidden under the one showing (viewContainer.js adds 'hide') gets no buttons: they go on
+        // the page showing
+        const { w, doc } = await setup('#/details?id=detailitem&serverId=s', {
+            __cfg: { OpenLibrariesInBrowser: false },
+            __before: d => {
+                const page = d.querySelector('.itemDetailPage'), kept = page.cloneNode(true);
+                kept.classList.add('hide', 'kept');
+                page.parentNode.insertBefore(kept, page);
+            }
+        });
+        await wait(600);
+        check('detail buttons on the page showing, not on the hidden one', doc.querySelectorAll('.itemDetailPage:not(.hide) .abp-detail-btn').length === 2
+            && !doc.querySelector('.kept .abp-detail-btn'), doc.querySelectorAll('.abp-detail-btn').length);
+        w.close();
+    }
+    {
+        // Jellyfin's detail page of something that isn't a book: the checks on each DOM change and each second ask the
+        // browser for no layout
+        const { w, doc } = await setup('#/details?id=movie1&serverId=s', { __cfg: { OpenLibrariesInBrowser: false } });
+        await wait(300);
+        w.__layoutReads = 0;
+        for (let i = 0; i < 5; i++) {
+            doc.body.appendChild(doc.createElement('div'));
+            await wait(120);
+        }
+        await wait(1100);
+        check('not a book\'s detail page: no layout read on DOM changes or the timer', w.__layoutReads === 0, w.__layoutReads);
         w.close();
     }
 
