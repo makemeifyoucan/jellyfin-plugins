@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Linq;
 using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
@@ -39,8 +38,6 @@ public sealed class WatchState : IDisposable
         _logger = logger;
         _userData.UserDataSaved += OnSaved;
     }
-
-    public readonly record struct Entry(long PositionTicks, bool Played, DateTime? LastPlayedUtc);
 
     /// <summary>The watched state of a file; the item's own copy for anything not saved since the server started.</summary>
     public Entry Get(User user, BaseItem item)
@@ -125,4 +122,6 @@ public sealed class WatchState : IDisposable
             }
         }
     }
+
+    public readonly record struct Entry(long PositionTicks, bool Played, DateTime? LastPlayedUtc);
 }

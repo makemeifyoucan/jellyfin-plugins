@@ -18,6 +18,12 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     public static readonly Guid PluginGuid = Guid.Parse("ef06ba72-e80c-4f01-b8f2-1394c9d9b014");
 
+    /// <summary>The plugin's assembly version (null if it has none), read once.</summary>
+    public static readonly string? AssemblyVersion = typeof(Plugin).Assembly.GetName().Version?.ToString();
+
+    // Without a loaded plugin (tests, early startup) everyone shares one default configuration instead of a new one per read.
+    private static readonly PluginConfiguration Defaults = new();
+
     public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
         : base(applicationPaths, xmlSerializer)
     {
@@ -25,9 +31,6 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     }
 
     public static Plugin? Instance { get; private set; }
-
-    /// <summary>The plugin's assembly version (null if it has none), read once.</summary>
-    public static readonly string? AssemblyVersion = typeof(Plugin).Assembly.GetName().Version?.ToString();
 
     /// <summary>
     /// Raised just before Jellyfin removes the plugin, so its services can undo what they changed outside the plugin's
@@ -40,9 +43,6 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public override Guid Id => PluginGuid;
 
     public override string Description => "Book-level resume, chapter navigation, a dedicated player and key-free metadata for audiobooks.";
-
-    // Without a loaded plugin (tests, early startup) everyone shares one default configuration instead of a new one per read.
-    private static readonly PluginConfiguration Defaults = new();
 
     /// <summary>Gets the configuration, falling back to defaults before the plugin is constructed (e.g. in tests).</summary>
     public static PluginConfiguration Config => Instance?.Configuration ?? Defaults;

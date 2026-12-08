@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -18,16 +17,6 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// </summary>
 public sealed class SeriesLookup
 {
-    /// <summary>
-    /// Gets or sets how long a series listing is kept. It changes when a new book is announced, so half a day is fine;
-    /// the books you own are compared fresh on every request. Each listing costs Audible at least three calls.
-    /// </summary>
-    public TimeSpan ListingLifetime
-    {
-        get => _listings.Lifetime;
-        set => _listings.Lifetime = value;
-    }
-
     private readonly Storage.ExpiringCache<string, IReadOnlyList<SeriesEntry>> _listings = new(TimeSpan.FromHours(12), 500, StringComparer.OrdinalIgnoreCase);
     private readonly AudibleSource _audible;
     private readonly BookService _books;
@@ -38,6 +27,16 @@ public sealed class SeriesLookup
         _audible = audible;
         _books = books;
         _logger = logger;
+    }
+
+    /// <summary>
+    /// Gets or sets how long a series listing is kept. It changes when a new book is announced, so half a day is fine;
+    /// the books you own are compared fresh on every request. Each listing costs Audible at least three calls.
+    /// </summary>
+    public TimeSpan ListingLifetime
+    {
+        get => _listings.Lifetime;
+        set => _listings.Lifetime = value;
     }
 
     public async Task<List<MissingBookDto>> MissingAsync(User user, string series, string? author, CancellationToken ct)

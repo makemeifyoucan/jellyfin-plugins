@@ -83,11 +83,14 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public UserExclusions[] ExcludedForUsers { get; set; } = Array.Empty<UserExclusions>();
 
+    // ---- Display: buttons, books per home row, card and text sizes ----
+    /// <summary>Gets or sets a value indicating whether audiobook pages get DogEar's Listen and Chapters buttons.</summary>
     public bool ShowDetailButtons { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether the native now-playing bar's Stop button stays visible on narrow screens.</summary>
     public bool AlwaysShowNativeStopButton { get; set; } = true;
 
+    /// <summary>Gets or sets how many books each of DogEar's home rows shows (1 to 50).</summary>
     public int HomeShelfLimit { get; set; } = 12;
 
     /// <summary>Gets or sets the card size: jellyfin (the same as Jellyfin's own cards), medium, large, xlarge.</summary>

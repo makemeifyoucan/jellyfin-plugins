@@ -4,62 +4,18 @@ using System.Collections.Generic;
 namespace Jellyfin.Plugin.DogEar.Playback;
 
 /// <summary>
-/// What we know about one file of a book for one user.
-/// </summary>
-public sealed class FileProgressInput
-{
-    public long RuntimeTicks { get; set; }
-
-    /// <summary>Gets or sets the position recorded by this plugin (exact, ignores Jellyfin's resume thresholds).</summary>
-    public long? TrackedPositionTicks { get; set; }
-
-    public bool TrackedFinished { get; set; }
-
-    public DateTime? TrackedUpdatedUtc { get; set; }
-
-    /// <summary>Gets or sets Jellyfin's own saved position.</summary>
-    public long JellyfinPositionTicks { get; set; }
-
-    public bool JellyfinPlayed { get; set; }
-
-    public DateTime? JellyfinLastPlayedUtc { get; set; }
-}
-
-/// <summary>
-/// Where a user should continue a book.
-/// </summary>
-public sealed class ResumePoint
-{
-    public int FileIndex { get; set; }
-
-    public long PositionTicks { get; set; }
-
-    public long BookPositionTicks { get; set; }
-
-    public long BookDurationTicks { get; set; }
-
-    public bool IsStarted { get; set; }
-
-    public bool IsFinished { get; set; }
-
-    public DateTime? LastActivityUtc { get; set; }
-
-    /// <summary>Gets whether the book is started and not finished.</summary>
-    public bool IsInProgress => IsStarted && !IsFinished;
-
-    /// <summary>Gets whether the user has listened to the book at all.</summary>
-    public bool IsListened => IsStarted || IsFinished;
-
-    public double Percent => BookDurationTicks <= 0 ? 0 : Math.Clamp(100.0 * BookPositionTicks / BookDurationTicks, 0, 100);
-}
-
-/// <summary>
 /// Works out book-level progress from per-file progress. Pure so it can be unit tested.
 /// </summary>
 public static class ResumeCalculator
 {
     /// <summary>Within this distance of the end a file counts as finished.</summary>
     public static readonly long EndToleranceTicks = TimeSpan.FromSeconds(3).Ticks;
+
+    /// <summary>
+    /// Whether a position is at the end of a file of this length, within <see cref="EndToleranceTicks"/>. A file whose
+    /// length isn't known (0) never is.
+    /// </summary>
+    public static bool AtEnd(long pos, long runtime) => runtime > 0 && pos >= runtime - EndToleranceTicks;
 
     public static ResumePoint Calculate(IReadOnlyList<FileProgressInput> files)
     {
@@ -114,7 +70,7 @@ public static class ResumeCalculator
 
         result.IsStarted = true;
         var runtime = files[lastIndex].RuntimeTicks;
-        var atEnd = lastFinished || (runtime > 0 && lastPos >= runtime - EndToleranceTicks);
+        var atEnd = lastFinished || AtEnd(lastPos, runtime);
 
         if (atEnd)
         {
@@ -164,7 +120,7 @@ public static class ResumeCalculator
         }
     }
 
-    private static void Effective(FileProgressInput f, out long pos, out bool finished, out DateTime? time)
+    internal static void Effective(FileProgressInput f, out long pos, out bool finished, out DateTime? time)
     {
         // The plugin's own record is exact, so it wins whenever there is one. Jellyfin's played flag and dates follow its
         // own rules (an audiobook counts as played in its last 5 minutes, and the date moves with every report, paused

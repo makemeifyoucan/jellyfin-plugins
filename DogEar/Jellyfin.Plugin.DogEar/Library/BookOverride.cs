@@ -1,0 +1,117 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json.Serialization;
+using MediaBrowser.Model.Entities;
+
+namespace Jellyfin.Plugin.DogEar.Library;
+
+/// <summary>
+/// Edits to the fields that normally come from the folder layout. Null means "not overridden";
+/// an empty Series means "not part of a series".
+/// </summary>
+public sealed class BookOverride
+{
+    public string? Title { get; set; }
+
+    public string? Author { get; set; }
+
+    public string? Series { get; set; }
+
+    public decimal? SeriesIndex { get; set; }
+
+    /// <summary>Gets or sets the year from an edit: 0 when the edit emptied it, over the year Jellyfin has.</summary>
+    public int? Year { get; set; }
+
+    // The rest of the edit, kept so it can be re-applied when a rename re-creates the Jellyfin item.
+    public bool HasItemEdits { get; set; }
+
+    public string? Overview { get; set; }
+
+    public string[]? Genres { get; set; }
+
+    public string[]? Narrators { get; set; }
+
+    public string? Publisher { get; set; }
+
+    public string? Asin { get; set; }
+
+    /// <summary>Gets or sets a copy of an uploaded cover in the plugin's data folder.</summary>
+    public string? CoverFile { get; set; }
+
+    public string? CoverUrl { get; set; }
+
+    /// <summary>Gets whether the book has a cover of its own (uploaded, or picked from a URL).</summary>
+    [JsonIgnore]
+    public bool HasOwnCover => CoverFile is not null || CoverUrl is not null;
+
+    /// <summary>Gets or sets the size of the book's first file (follows renames and moves).</summary>
+    public long? FirstFileSize { get; set; }
+
+    public string? FirstFileName { get; set; }
+
+    [JsonIgnore]
+    public FileKey? FirstFile => FileKey.Of(FirstFileSize, FirstFileName);
+
+    /// <summary>Ties the override to the book's first file, keeping an earlier tie unless <paramref name="replace"/>.</summary>
+    public void TieTo(FileKey? first, bool replace = false)
+    {
+        FirstFileSize = replace ? first?.Size : FirstFileSize ?? first?.Size;
+        FirstFileName = replace ? first?.Name : FirstFileName ?? first?.Name;
+    }
+
+    /// <summary>Gets or sets the chapters an admin edited.</summary>
+    public ChapterEdit? Chapters { get; set; }
+
+    /// <summary>
+    /// The admin's chapters while they fit the book: its files are the ones they were set on, in the same order, by size
+    /// (as a rename is followed: a renamed file still fits). A file added, removed or replaced since: they don't (markers
+    /// kept by file number would land on another file).
+    /// </summary>
+    public ChapterEdit? ChaptersFor(Book book) => Chapters is { } c && c.Fits(book.FileKeys()) ? c : null;
+
+    /// <summary>A copy to change: the stored ones are only replaced, under the store's lock.</summary>
+    public BookOverride Copy()
+    {
+        var c = (BookOverride)MemberwiseClone();
+        c.Genres = Genres?.ToArray();
+        c.Narrators = Narrators?.ToArray();
+        c.Chapters = Chapters?.Copy();
+        return c;
+    }
+}
+
+/// <summary>An admin's chapters for a book, by file index.</summary>
+public sealed class ChapterEdit
+{
+    /// <summary>Gets or sets the book's files (size and name) when its chapters were edited, in order; matched by size.</summary>
+    public List<FileKey?> Files { get; set; } = new();
+
+    /// <summary>Gets or sets the edited files' markers, in order. A file's list is replaced, never changed.</summary>
+    public Dictionary<int, IReadOnlyList<ChapterMark>>? Marks { get; set; }
+
+    /// <summary>Gets or sets titles for the files of a book whose chapters are its files.</summary>
+    public Dictionary<int, string>? Titles { get; set; }
+
+    [JsonIgnore]
+    public bool IsEmpty => Marks is not { Count: > 0 } && Titles is not { Count: > 0 };
+
+    /// <summary>Whether these are the files the chapters were set on: as many, in the same order, by size.</summary>
+    public bool Fits(IReadOnlyList<FileKey?> keys) => Files.Count == keys.Count && Files.Select((k, i) => k?.Size == keys[i]?.Size).All(same => same);
+
+    public ChapterEdit Copy() => new()
+    {
+        Files = Files.ToList(),
+        Marks = Marks is null ? null : new(Marks),
+        Titles = Titles is null ? null : new(Titles)
+    };
+}
+
+/// <summary>A chapter marker an admin set: where it starts in its file, and its title.</summary>
+public sealed class ChapterMark
+{
+    public long Start { get; init; }
+
+    public string Title { get; init; } = string.Empty;
+
+    public ChapterInfo ToInfo() => new() { StartPositionTicks = Start, Name = Title };
+}
