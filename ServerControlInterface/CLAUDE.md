@@ -24,6 +24,11 @@ on an older commit, use a worktree at that commit (`git worktree add <dir> <comm
 
 ## Its code
 
+- C#: a type per file, except small types only one other type uses (the root's rule) and the types of one JSON shape
+  (an answer the API sends, or a file the plugin stores), which share a file named after the shape's root, so the whole
+  shape reads in one place: `Health/HealthReport.cs`, `Restart/ServerSnapshot.cs`, `Sessions/SessionsSnapshot.cs`,
+  `Logs/LogPage.cs`, `Maintenance/MaintenanceState.cs`. A type that two shapes hold (`MaintenanceLine`, in the
+  server's snapshot and in maintenance mode's answer) has a file of its own.
 - `Web/sci.js` opens with a map of its sections and the dialog's sub-sections: keep it in step with the headers.
 - The browser functions sci.js wraps are in its *wraps* section, each wrapped once, and the other sections add
   handlers to its tables (`REQUEST_HANDLERS`, `SOCKET_HANDLERS`). A section adds a handler there; it never wraps a
