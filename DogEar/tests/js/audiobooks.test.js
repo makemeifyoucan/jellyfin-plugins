@@ -5788,8 +5788,7 @@ function jellyfinBar(w, pm, player) {
     // hands its plugins), the page's history, a browser's media session, the Android app's NativeShell and
     // NavigationHelper, and the now-playing bar's slider. Each function a script puts in one of their properties goes
     // on top of that property's wraps, and comes off when the property is set back to what the script found there
-    // (player.js wraps two for a moment: Events.trigger until jellyfin-web asks for the player, appRouter.back during a
-    // stop's listeners); Object.defineProperty is watched for them too. A function is a script's when it comes from the
+    // (player.js's appRouter.back, during a stop's listeners); Object.defineProperty is watched for them too. A function is a script's when it comes from the
     // page (the scripts run in it; jsdom's functions and these tests' come from Node) and its source is in that
     // script's text. Then the page, every prototype and those objects are searched for any other function of DogEar's.
     // Through a book's play and the bar, Now Playing and home, the page hidden and back from the browser's cache, a
@@ -5888,8 +5887,8 @@ function jellyfinBar(w, pm, player) {
             'player.js: playbackManager.play', 'player.js: playbackManager.stop', 'player.js: playbackManager.seek',
             'player.js: playbackManager.nextTrack', 'player.js: playbackManager.previousTrack',
             'player.js: playbackManager.setCurrentPlaylistItem',
-            // its 'playbackstop' listeners called one by one (and, for a moment, the plugin list watched), and whether
-            // one of them went back
+            // one wrapper for its 'playbackstop' listeners called one by one and, until jellyfin-web asks for the
+            // player, the plugin list watched; and whether one of a stop's listeners went back
             'player.js: Events.trigger', 'player.js: appRouter.back',
             // audiobooks.js: the chapter on Jellyfin's own controls (the now-playing bar, the lock screen, the
             // notification)
