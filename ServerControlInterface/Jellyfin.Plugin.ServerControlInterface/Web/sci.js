@@ -136,6 +136,11 @@
         }
     }
 
+    // A request that carries no sign-in: answered whatever became of the page's.
+    function get(path) {
+        return nativeFetch(base + path, { cache: 'no-store' });
+    }
+
     function api(path, options) {
         options = options || {};
         var headers = { Accept: 'application/json' };
@@ -229,7 +234,6 @@
             '.sciDialog h2{margin:0 0 .6em;font-size:1.4em;font-weight:600}',
             '.sciDialog h3{margin:1em 0 .4em;font-size:1em;font-weight:600}',
             '.sciNow ul{margin:.2em 0;padding-left:1.2em}',
-            '.sciOptions{margin:0;padding:0}',
             '.sciOption{display:flex;gap:.7em;align-items:flex-start;padding:.55em .4em;border-radius:4px;cursor:pointer}',
             '.sciOption:hover,.sciOption:focus-visible{background:var(--jf-palette-action-hover,rgba(255,255,255,.08));outline:none}',
             '.sciOption .material-icons{flex:none;font-size:1.4em;color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
@@ -416,22 +420,10 @@
 
     // ---------------------------------------------------------------- restart requests
 
-    function isPost(method) {
-        return /^post$/i.test(method || '');
-    }
-
+    // 'restart' or 'shutdown' for a request asking for one, else null.
     function requestKind(method, url) {
-        if (!isPost(method)) {
-            return null;
-        }
-        var path = String(url || '').split('?')[0];
-        if (/\/System\/Restart$/i.test(path)) {
-            return 'restart';
-        }
-        if (/\/System\/Shutdown$/i.test(path)) {
-            return 'shutdown';
-        }
-        return null;
+        var m = /^post$/i.test(method || '') && /\/System\/(Restart|Shutdown)$/i.exec(String(url || '').split('?')[0]);
+        return m ? m[1].toLowerCase() : null;
     }
 
     // A restart or shutdown asked for from anywhere in the web client: a restart is held for the dialog, and either is
@@ -478,8 +470,8 @@
 
     function watchSocket(ws) {
         ws.addEventListener('message', function (ev) {
-            if (typeof ev.data !== 'string' || ev.data.indexOf('Server') < 0) {
-                return;
+            if (typeof ev.data !== 'string' || !/"Server(Restarting|ShuttingDown)"/.test(ev.data)) {
+                return; // most messages (sessions, every few seconds on the dashboard) aren't parsed
             }
             var m;
             try {
@@ -505,7 +497,7 @@
         if (mon || admin !== true) {
             return;
         }
-        nativeFetch(base + 'ServerControlInterface/Ping', { cache: 'no-store' }).then(function (r) {
+        get('ServerControlInterface/Ping').then(function (r) {
             if (r.status === 503 || r.status === 502 || r.status === 504) {
                 follow('lost');
             }
@@ -570,13 +562,13 @@
             return;
         }
         var asked = mon;
-        nativeFetch(base + 'ServerControlInterface/Ping?t=' + Date.now(), { cache: 'no-store' }).then(function (r) {
+        get('ServerControlInterface/Ping?t=' + Date.now()).then(function (r) {
             if (r.status === 503) {
                 return 'starting'; // Jellyfin's own startup page
             }
             if (r.status === 404) {
                 // The server is up without this plugin (removed, or it failed to load): its own answer decides.
-                return nativeFetch(base + 'System/Info/Public', { cache: 'no-store' }).then(function (p) {
+                return get('System/Info/Public').then(function (p) {
                     return p.ok ? { bootId: null, ready: true, without: true } : 'starting';
                 });
             }
@@ -832,7 +824,7 @@
                 which.timer = setTimeout(pollMaintenance, T.maintPoll);
             }
         };
-        nativeFetch(base + 'ServerControlInterface/Maintenance', { cache: 'no-store' }).then(json).then(function (m) {
+        get('ServerControlInterface/Maintenance').then(json).then(function (m) {
             if (maint !== which) {
                 return;
             }
@@ -873,7 +865,7 @@
         if (!OPT.maint || token()) {
             return;
         }
-        nativeFetch(base + 'ServerControlInterface/Maintenance', { cache: 'no-store' }).then(json).then(function (m) {
+        get('ServerControlInterface/Maintenance').then(json).then(function (m) {
             if (!m || !m.On || token() || mon) {
                 return;
             }
@@ -889,7 +881,7 @@
 
     // ---------------------------------------------------------------- the card
 
-    var STEPS = [['stopping', 'Shutting down'], ['offline', 'Offline'], ['starting', 'Starting'], ['back', 'Back']];
+    var STEPS = ['Shutting down', 'Offline', 'Starting', 'Back'];
 
     function clock(ms) {
         var s = Math.max(0, Math.floor(ms / 1000));
@@ -1022,7 +1014,7 @@
             : (mon.phase === 'norestart' ? 'sciBad' : '');
         var steps = phaseAt === undefined || mon.kind === 'lost' && phaseAt < 3 ? '' : '<ol class="sciSteps">' + STEPS.map(function (s, i) {
             var cls = i < phaseAt || (i === 3 && phaseAt === 3) ? 'sciDone' : i === phaseAt ? 'sciNow' : '';
-            return '<li class="' + cls + '"' + (i === phaseAt ? ' aria-current="step"' : '') + '>' + s[1] + '</li>';
+            return '<li class="' + cls + '"' + (i === phaseAt ? ' aria-current="step"' : '') + '>' + s + '</li>';
         }).join('') + '</ol>';
         var actions = '';
         if (mon.phase === 'back' && mon.reloadAt) {
@@ -1231,8 +1223,8 @@
                 return '<div class="sciOption" role="radio" tabindex="-1" aria-checked="false" data-mode="' + m[0] + '">' +
                     '<span class="material-icons" aria-hidden="true">radio_button_unchecked</span><div class="sciOptionText"><div>' + m[1] + '</div>' +
                     '<div class="sciMuted" data-part="desc-' + m[0] + '">' + m[2] + '</div>' +
-                    (m[0] === 'countdown' ? '<label class="sciField">Minutes <input type="number" min="1" max="1440" data-part="minutes"></label>' : '') +
-                    (m[0] === 'at' ? '<label class="sciField">Time <input type="time" data-part="time"></label>' : '') +
+                    (m[0] === 'countdown' ? '<label class="sciField">Minutes <input type="number" min="1" max="1440" value="5" data-part="minutes"></label>' : '') +
+                    (m[0] === 'at' ? '<label class="sciField">Time <input type="time" value="04:00" data-part="time"></label>' : '') +
                     '</div></div>';
             }).join('') + '</div>' +
             '<label class="sciField" data-part="messageBox"><span class="sciMuted">Message on viewers\' screens, after the time left</span>' +
@@ -1344,8 +1336,6 @@
         try {
             document.body.appendChild(root);
             document.addEventListener('keydown', d.onKey, true);
-            d.part.minutes.value = 5;
-            d.part.time.value = '04:00';
             root.addEventListener('click', function (e) {
                 onDialogClick(d, e);
             });
@@ -1604,7 +1594,7 @@
                 return;
             }
             if (!knownBoot) {
-                nativeFetch(base + 'ServerControlInterface/Ping', { cache: 'no-store' }).then(json).then(function (p) {
+                get('ServerControlInterface/Ping').then(json).then(function (p) {
                     knownBoot = knownBoot || p.bootId;
                 }, function () { /* asked again later */ });
             }
@@ -1637,11 +1627,8 @@
     }, T.statusEvery);
 
     window.ServerControlInterface = {
-        openRestartDialog: function (mode) {
-            return tryOpenDialog(mode); // false: it couldn't open (the settings page then asks as Jellyfin does)
-        },
+        openRestartDialog: tryOpenDialog, // false: it couldn't open (the settings page then asks as Jellyfin does)
         refresh: loadStatus,
-        options: OPT,
         state: function () {
             return { admin: admin, knownBoot: knownBoot, mon: mon, status: status, dialog: !!dialog, maintenance: !!maint };
         }
