@@ -6580,7 +6580,7 @@
     // may show, not the cached books, the rows, nor where their items lead.
     function forgetUser() {
         clearTimeout(configRetry.timer);
-        configRetry = { at: 0, ms: 1000, timer: null };
+        configRetry = { ms: 1000, timer: null };
         sleepPrefs = { loaded: false, timer: null, bedtime: null };
         resolveCache = {};
         resolvePending = {};
@@ -6603,8 +6603,8 @@
 
     // After a failed load of the settings a hidden page waits before asking again, on a timer of its own: 1 s, then 2,
     // 4 ... up to a minute. A shown page asks again each time (each second, each page), and as soon as a hidden page
-    // shows.
-    var configRetry = { at: 0, ms: 1000, timer: null };
+    // shows; a sign-in and a page change ask at once, hidden or not.
+    var configRetry = { ms: 1000, timer: null };
 
     // Jellyfin's sign-in without a reload (a sign-in, a session restored once the server answers, another user or
     // server): this user's settings are asked for at once, a hidden page too. jellyfin-web sends it from its own promise
@@ -6632,12 +6632,6 @@
         knownUser = uid;
         if (uid === userId || configLoading) {
             return true; // this user's settings are loaded, or on their way (a failed request clears userId to retry)
-        }
-        // After a failed load a hidden page waits (1 s, doubling up to a minute); a shown page, where DogEar is seen
-        // missing, asks again each time (each second, each page). No wait outlasts its backoff: the clock set back.
-        var wait = configRetry.at - Date.now();
-        if (document.hidden && wait > 0 && wait <= configRetry.ms) {
-            return true;
         }
         userId = uid;
         configLoading = true;
@@ -6710,17 +6704,12 @@
         var retryIn = 1000;
         if (document.hidden) {
             retryIn = configRetry.ms;
-            configRetry.at = Date.now() + retryIn;
             configRetry.ms = Math.min(retryIn * 2, 60000);
         } else {
-            configRetry.at = 0; // asked again each time: should the page hide, its first wait is 1 s
-            configRetry.ms = 1000;
+            configRetry.ms = 1000; // asked again each time: should the page hide, its first wait is 1 s
         }
         clearTimeout(configRetry.timer);
-        configRetry.timer = setTimeout(function () {
-            configRetry.at = 0; // its wait is over, whatever the clock says
-            start();
-        }, retryIn);
+        configRetry.timer = setTimeout(start, retryIn);
     }
 
     // ---- boot: the styles, the hooks, the page watcher and the 1 s timer

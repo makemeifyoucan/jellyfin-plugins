@@ -1317,6 +1317,20 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... the same user signing in again on a hidden page while a refusal's wait runs (a session restored
+    // once the server answers, after the settings were refused while it was down): asked for at once, not after the wait
+    {
+        const config = refusingConfig(2);
+        const { w, deps } = await setup('#/home', { __before: config.before });
+        await waitFor(() => config.asks === 2, 2500); // refused twice: the next wait is 4 s
+        await wait(100);
+        const before = config.asks;
+        deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user1', ServerId: 'srv1' }]);
+        await wait(100);
+        check('hidden page, settings refused, the same user signs in again: asked for at once', config.asks === before + 1, config.asks - before);
+        w.close();
+    }
+
     // ---------------- ... another user signing in on a hidden page without a reload (Jellyfin's sign-in, a session
     // restored once the server answers): their settings are asked for at once
     {
