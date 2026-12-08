@@ -1,4 +1,5 @@
 using System;
+using Jellyfin.Plugin.ServerControlInterface.Health;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
 using Jellyfin.Plugin.ServerControlInterface.Web;
@@ -20,11 +21,13 @@ public sealed class ServerControlController : ControllerBase
 
     private readonly RestartService _restart;
     private readonly MaintenanceService _maintenance;
+    private readonly HealthService _health;
 
-    public ServerControlController(RestartService restart, MaintenanceService maintenance)
+    public ServerControlController(RestartService restart, MaintenanceService maintenance, HealthService health)
     {
         _restart = restart;
         _maintenance = maintenance;
+        _health = health;
     }
 
     /// <summary>
@@ -65,7 +68,7 @@ public sealed class ServerControlController : ControllerBase
         return Ok(new { bootId = _restart.BootId, ready = _restart.ReadyUtc is not null });
     }
 
-    /// <summary>What is happening on the server: streams, tasks, plugins waiting for a restart, the scheduled restart, the last restarts.</summary>
+    /// <summary>What is happening on the server: streams, tasks, plugins waiting for a restart, the scheduled restart, the last restarts, maintenance mode, the health alerts.</summary>
     [HttpGet("Status")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult<ServerSnapshot> Status()
@@ -73,6 +76,7 @@ public sealed class ServerControlController : ControllerBase
         Response.Headers.CacheControl = "no-store";
         var snapshot = _restart.Snapshot();
         snapshot.Maintenance = _maintenance.Line();
+        snapshot.Alerts = Plugin.Config.HealthAlerts ? _health.Alerts : null;
         return snapshot;
     }
 

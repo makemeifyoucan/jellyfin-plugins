@@ -48,7 +48,7 @@ async function open(status, opts = {}) {
         processPluginConfigurationUpdateResult: () => { shown.loading--; shown.saved++; },
         alert: m => shown.alerts.push(m)
     };
-    const config = Object.assign({ ReplaceRestartButton: true, ShowRestartCard: false, ReloadWhenBack: true, CountdownMinutes: 10, ViewerMessage: 'Back soon.' }, opts.config);
+    const config = Object.assign({ ReplaceRestartButton: true, ShowRestartCard: false, ReloadWhenBack: true, HealthAlerts: false, CountdownMinutes: 10, ViewerMessage: 'Back soon.' }, opts.config);
     w.ApiClient = {
         getUrl: p => 'http://srv/' + p,
         getJSON: () => {
@@ -93,7 +93,7 @@ async function open(status, opts = {}) {
     {
         const { doc, shown, errors } = await open(fullStatus, { withScript: true });
         check('settings: loaded, spinner gone', doc.querySelector('#ReplaceRestartButton').checked && !doc.querySelector('#ShowRestartCard').checked &&
-            doc.querySelector('#ReloadWhenBack').checked && doc.querySelector('#CountdownMinutes').value === '10' &&
+            doc.querySelector('#ReloadWhenBack').checked && !doc.querySelector('#HealthAlerts').checked && doc.querySelector('#CountdownMinutes').value === '10' &&
             doc.querySelector('#ViewerMessage').value === 'Back soon.' && shown.loading === 0, shown.loading);
         const plan = doc.querySelector('#sciPlan').textContent;
         check('plan: the scheduled restart, in words, with a dot', /When nobody is watching: waiting for 1 stream/.test(plan) && /Asked by admin/.test(plan) &&
@@ -132,13 +132,20 @@ async function open(status, opts = {}) {
         check('empty: no errors', errors.length === 0, errors.join(' | '));
         doc.querySelector('#CountdownMinutes').value = '99999';
         doc.querySelector('#ShowRestartCard').checked = true;
+        doc.querySelector('#HealthAlerts').checked = true;
         doc.querySelector('#ViewerMessage').value = '  Hello  ';
         doc.querySelector('#ServerControlInterfaceForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
         await wait(50);
         check('save: saved, spinner gone', shown.saved === 1 && shown.loading === 0, JSON.stringify(shown));
         check('save: values kept in range and trimmed', shown.updated.CountdownMinutes === 1440 && shown.updated.ShowRestartCard === true && shown.updated.ViewerMessage === 'Hello', JSON.stringify(shown.updated));
+        check('save: the health alerts switch', shown.updated.HealthAlerts === true, JSON.stringify(shown.updated));
         doc.querySelector('#sciRestart').click();
         check('Restart… without the page script: asks first (declined: nothing sent)', shown.ajax.length === 0 && shown.asked === 1);
+    }
+    {
+        // Settings saved by 0.1.0.0 have no HealthAlerts: on, as the server reads them.
+        const { doc } = await open({ History: [], Plan: null }, { config: { HealthAlerts: undefined } });
+        check('settings: the health alerts on when the settings don\'t name them', doc.querySelector('#HealthAlerts').checked);
     }
     {
         // The page script's dialog failing to open: the page asks as it would without it.

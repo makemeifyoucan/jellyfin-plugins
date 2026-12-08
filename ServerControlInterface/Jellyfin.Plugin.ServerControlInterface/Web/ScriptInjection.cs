@@ -101,8 +101,8 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
         return idx < 0 ? html + tag : html.Insert(idx, tag);
     }
 
-    /// <summary>Gets a value indicating whether the page needs the script at all: maintenance mode needs it for its screen.</summary>
-    public static bool Wanted(PluginConfiguration config, bool maintenance = false) => maintenance || config.ReplaceRestartButton || config.ShowRestartCard;
+    /// <summary>Gets a value indicating whether the page needs the script at all: maintenance mode needs it for its screen, the health alerts for their card.</summary>
+    public static bool Wanted(PluginConfiguration config, bool maintenance = false) => maintenance || config.ReplaceRestartButton || config.ShowRestartCard || config.HealthAlerts;
 
     /// <summary>
     /// The edited page's ETag, from its bytes, so it changes exactly when the page does (the settings and maintenance mode

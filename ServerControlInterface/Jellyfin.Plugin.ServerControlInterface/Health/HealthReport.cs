@@ -37,6 +37,9 @@ public sealed class HealthReport
 
     public int UncleanStarts { get; set; }
 
+    /// <summary>Gets or sets when the newest of those starts was, or null.</summary>
+    public DateTime? LastUncleanStartUtc { get; set; }
+
     /// <summary>Gets or sets since when maintenance mode is on, or null when off.</summary>
     public DateTime? MaintenanceSinceUtc { get; set; }
 }
@@ -50,6 +53,12 @@ public sealed class Finding
     public string Area { get; set; } = string.Empty;
 
     public string Text { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets what it is about, for the dashboard's alerts: the same until it changes, so an alert dismissed stays
+    /// quiet until then. Null for what isn't alerted: a restart waiting, maintenance mode, the log.
+    /// </summary>
+    public string? Key { get; set; }
 }
 
 public enum Level

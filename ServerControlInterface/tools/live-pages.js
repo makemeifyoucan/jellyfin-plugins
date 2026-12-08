@@ -211,6 +211,23 @@ function getPage(headers, where = '/web/') {
             check(`${device}: server facts: version and ffmpeg`, /12\.\d+\.\d+/.test(server) && /ffmpeg/.test(server), server);
             await page.screenshot({ path: path.join(out, `${device}-health.png`), fullPage: true });
 
+            // The health alerts: the look above set them (the check every 5 minutes sets the same), /Status sends them, and
+            // the dashboard's pages show them in the corner card until dismissed on this device.
+            if (device === 'desktop') {
+                const alerts = (await api('GET', '/ServerControlInterface/Status', { token })).Alerts || [];
+                check('alerts: /Status has the removed library folder, a problem', alerts.some(a => a.Problem && /SCI Gone/.test(a.Text) && /^missing:/.test(a.Key)),
+                    alerts.map(a => a.Key).join(' | '));
+                await page.goto(BASE + '#/dashboard', { waitUntil: 'networkidle' });
+                const card = await page.waitForFunction(() => { const c = document.getElementById('sciCard'); return c && /Server health/.test(c.textContent); }, null, { timeout: 15000 })
+                    .then(() => page.locator('#sciCard').textContent(), () => '');
+                check('alerts: the dashboard\'s card says so', /Server health: \d+ problems?/.test(card) && /SCI Gone/.test(card), card);
+                await page.screenshot({ path: path.join(out, 'desktop-alerts.png') });
+                await page.click('#sciCard [data-sci="alertsSeen"]');
+                await page.reload({ waitUntil: 'networkidle' });
+                await page.waitForTimeout(1500);
+                check('alerts: dismissed, not back after a reload', await page.locator('#sciCard').count() === 0, await page.locator('#sciCard').count() ? await page.locator('#sciCard').textContent() : '');
+            }
+
             // Server log: the newest entries of today's log; search and the level filter go to the server; following
             // shows a failed sign-in as it comes in.
             await page.goto(BASE + '#/configurationpage?name=ServerControlLog', { waitUntil: 'networkidle' });

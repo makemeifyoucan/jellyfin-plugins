@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Security.Claims;
 using System.Text.Json;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Api;
 using Jellyfin.Plugin.ServerControlInterface.Health;
 using Jellyfin.Plugin.ServerControlInterface.Logs;
@@ -148,7 +149,7 @@ static class Services
         TwoCopies.StateFile(root, "history.json", "[]");
         var list = new ChangingList(new LocalPlugin("/plugins/Broken_1.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "Broken", Version = "1.0.0.0", Status = PluginStatus.Malfunctioned }));
         var restart = Restart(paths, Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? list : null), true);
-        var pingApi = new ServerControlController(restart, Maintenance(paths))
+        var pingApi = new ServerControlController(restart, Maintenance(paths), Health(paths, NoPlugins, NoStorage))
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -216,6 +217,40 @@ static class Services
         check("health: a day's log rolled over (log_yyyyMMdd_001.log): its newest part read", rolled.LogErrors.Any(g => g.Message == "In the newest part"), rolledErrors);
         check("health: right after a roll, the fatal error written just before it (in the part before the newest) is reported",
             rolled.LogErrors.Any(g => g.Fatal && g.Message == "Just before the roll") && rolled.Findings.Any(f => f.Area == "Log" && f.Level == Level.Error), rolledErrors);
+
+        // The health alerts' check, every few minutes: the quick parts, not the log (tens of MB). What it finds is what
+        // /Status sends the dashboard's pages, and a look at the health page sets the same. Switched off: no check, and
+        // /Status sends none.
+        var broken = new LocalPlugin("/plugins/Broken_1.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "Broken", Version = "1.0.0.0", Status = PluginStatus.Malfunctioned });
+        var withBroken = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { broken } : null);
+        var watcher = Health(TwoCopies.PathsIn(root), withBroken, NoStorage);
+        var quick = await watcher.CheckAsync(false);
+        await watcher.WatchAsync();
+        var watched = string.Join(" | ", watcher.Alerts.Select(a => $"{a.Key} {a.Problem} {a.Text}"));
+        check("alerts: the check every few minutes leaves the log alone, and keeps what it found, worst first, to tell",
+            quick.LogErrors.Count == 0 && watcher.Alerts.Count == 2 && watcher.Alerts.All(a => a.Problem)
+            && watcher.Alerts.Any(a => a.Key == "plugin:Broken:1.0.0.0:Malfunctioned" && a.Text.StartsWith("Broken 1.0.0.0 failed to load", StringComparison.Ordinal))
+            && watcher.Alerts.Any(a => a.Key == "ffmpeg"), watched);
+        var full = await watcher.CheckAsync();
+        check("alerts: a look at the health page reads the log too, and sets the same alerts",
+            full.LogErrors.Any(g => g.Fatal) && string.Join(" | ", watcher.Alerts.Select(a => $"{a.Key} {a.Problem} {a.Text}")) == watched, string.Join(" | ", full.LogErrors.Select(g => g.Message)));
+        var statusApi = new ServerControlController(Restart(TwoCopies.PathsIn(root), NoPlugins, false), Maintenance(TwoCopies.PathsIn(root)), watcher)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        check("alerts: /Status sends them", statusApi.Status().Value?.Alerts is { Count: 2 } sent && sent.SequenceEqual(watcher.Alerts), null);
+        var unwatched = Health(TwoCopies.PathsIn(root), withBroken, NoStorage);
+        Plugin.Config.HealthAlerts = false;
+        try
+        {
+            await unwatched.WatchAsync();
+            check("alerts: switched off: no check every few minutes, and none in /Status",
+                unwatched.Alerts.Count == 0 && statusApi.Status().Value is { Alerts: null }, string.Join(" | ", unwatched.Alerts.Select(a => a.Key)));
+        }
+        finally
+        {
+            Plugin.Config.HealthAlerts = true;
+        }
 
         // The Server log page takes the first file of the list as the newest, and the server picks its own newest by the
         // write time, then the name: files with one write time (a copy, a restore) listed in that order too. Made in an
@@ -304,7 +339,7 @@ static class Services
             $"sent={sent?.Value} stop={stop} told={string.Join(",", told)} stopped={string.Join(",", stopped)}");
 
         var restart = Restart(paths, NoPlugins, false);
-        var serverApi = new ServerControlController(restart, maintenance) { ControllerContext = Context() };
+        var serverApi = new ServerControlController(restart, maintenance, Health(paths, NoPlugins, NoStorage)) { ControllerContext = Context() };
         var planned = serverApi.Restart(new RestartRequest { Mode = "idle" }) as OkObjectResult;
         check("api: an API key's restart plan names nobody (not \"\")", planned?.Value is PlanLine { By: null }, (planned?.Value as PlanLine)?.By ?? "no plan");
         restart.Cancel();
@@ -462,7 +497,7 @@ static class Services
 
         restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it would warn at its first check
         Private(restart, "OnTick")();
-        var api = new ServerControlController(restart, Maintenance(TwoCopies.PathsIn(root))) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+        var api = new ServerControlController(restart, Maintenance(TwoCopies.PathsIn(root)), Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage)) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
         var answer = api.Restart(new RestartRequest { Mode = "countdown", Minutes = 10 }) as ObjectResult;
         check("restart: ...and a plan asked for after it is refused: none in place, no warning of a restart while the server restarts, 409 from the API",
             restart.Plan is null && warned().Length == 0 && answer?.StatusCode == StatusCodes.Status409Conflict,
@@ -494,7 +529,7 @@ static class Services
 
         // The dialog's Now, or the settings page's Restart: answered as a plan is then, not 204 for a restart that
         // doesn't come.
-        var api = new ServerControlController(due, Maintenance(TwoCopies.PathsIn(root))) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+        var api = new ServerControlController(due, Maintenance(TwoCopies.PathsIn(root)), Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage)) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
         var now = api.Restart(new RestartRequest { Mode = "now" });
         await Task.Delay(700); // a restart follows its ask within 500 ms
         check("restart: ...and a restart now asked for then restarts nothing: 409 from the API, saying why",

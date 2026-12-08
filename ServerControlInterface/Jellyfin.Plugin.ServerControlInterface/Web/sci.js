@@ -10,6 +10,8 @@
  *   down, offline, starting, back. Then it reports how long it took and any plugin that failed to load, and reloads
  *   the page so it runs the server's current scripts.
  *
+ * - Health alerts: the server checks its health every few minutes, and administrators' dashboard pages say in the
+ *   corner when a check turns bad, until it is dismissed on that device or changes.
  * - Maintenance mode: while it is on, the server refuses everyone but administrators (403, marked X-Sci-Maintenance).
  *   A page that gets such an answer shows the maintenance screen with the administrator's message, asks every 10
  *   seconds whether it is over, and then returns to where it was. The sign-in page says so before anyone tries.
@@ -25,10 +27,11 @@
  * - restart requests: holding the web client's restart requests for the dialog, and noticing a restart begin.
  * - following a restart: its stages from the server's Ping, the reload once it is back, the report.
  * - maintenance mode: the maintenance screen, its polling, and the notice on the sign-in page.
- * - the card: the corner card for a restart, a scheduled restart and maintenance mode; sci-status for the settings page.
+ * - the card: the corner card for a restart, a scheduled restart, maintenance mode and the health alerts; sci-status for
+ *   the settings page.
  *   - the restart card: a restart's stages, what it says, the clock, and the tab's title.
- *   - its buttons: reload, stay, done, hide, cancel a scheduled restart, turn maintenance mode off.
- *   - a scheduled restart and maintenance mode: their card on the dashboard's pages, and sci-status.
+ *   - its buttons: reload, stay, done, hide, cancel a scheduled restart, turn maintenance mode off, the health alerts'.
+ *   - a scheduled restart, maintenance mode and the health alerts: their card on the dashboard's pages, and sci-status.
  * - the dialog: the Restart dialog.
  *   - what it shows: what is happening on the server, the choices and what each would do.
  *   - opening it, choosing, sending: the keyboard, a held request let go or cancelled, the server's answer.
@@ -50,7 +53,7 @@
         maint: params.get('m') === '1'
     };
     // Timings, in milliseconds; tests shorten them.
-    var T = Object.assign({ poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000 },
+    var T = Object.assign({ poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000 },
         window.SCI_TEST_TIMING || {});
     var at = src.indexOf('ServerControlInterface/');
     var base = at > 0 ? src.slice(0, at) : location.origin + '/';
@@ -58,6 +61,7 @@
     var PREFS = 'sci-prefs';
     var MAINT_RETURN = 'sci-maintenance-return';
     var MARK = 'X-Sci-Maintenance';
+    var HEALTH_PAGE = '#/configurationpage?name=ServerControlHealth';
     var ACTIVE = { stopping: 1, offline: 1, starting: 1 };
     var OUR_TITLE = /^[↻✓⚠] /; // the tab's title while it follows a restart
 
@@ -68,6 +72,7 @@
     var adminFor = null; // the user it was found for
     var knownBoot = null;
     var status = null; // the latest /Status
+    var statusAt = 0; // when it came
     var mon = null; // the restart being followed
     var timer = null;
     var ticks = 0; // tick()'s looks so far
@@ -218,6 +223,7 @@
     function loadStatus() {
         return api('ServerControlInterface/Status').then(json).then(function (s) {
             status = s;
+            statusAt = Date.now();
             sawBoot(s && s.BootId);
             renderPlan();
             return s;
@@ -1218,6 +1224,15 @@
             });
         } else if (what === 'planNow') {
             tryOpenDialog('now');
+        } else if (what === 'alertsOpen') {
+            location.hash = HEALTH_PAGE;
+        } else if (what === 'alertsSeen') {
+            var p = prefs();
+            p.alertsSeen = (p.alertsSeen || []).concat(alertsToShow().map(function (a) {
+                return a.Key;
+            }));
+            savePrefs(p);
+            renderPlan();
         } else if (what === 'maintOff') {
             b.disabled = true;
             api('ServerControlInterface/Maintenance', { method: 'DELETE' }).then(json).then(function (line) {
@@ -1231,7 +1246,7 @@
         }
     }
 
-    // -------------------------------- a scheduled restart and maintenance mode
+    // -------------------------------- a scheduled restart, maintenance mode and the health alerts
 
     function maintenanceWords(m) {
         var since = m.SinceUtc ? new Date(m.SinceUtc) : null;
@@ -1257,7 +1272,45 @@
         }
     }
 
-    // A scheduled restart and maintenance mode, in the corner of the dashboard's pages while nothing else is there.
+    // The health alerts not dismissed on this device, but not on the health page, which shows them. A dismissed key the
+    // server no longer sends is forgotten, so the same finding coming back shows again: only against a list it sent, not
+    // before the first /Status of a page load or with the alerts off.
+    function alertsToShow() {
+        var all = status && status.Alerts;
+        if (!all || /[?&]name=ServerControlHealth(&|$)/.test(location.hash)) {
+            return [];
+        }
+        var p = prefs();
+        var seen = (p.alertsSeen || []).filter(function (k) {
+            return all.some(function (a) {
+                return a.Key === k;
+            });
+        });
+        if (seen.length !== (p.alertsSeen || []).length) {
+            p.alertsSeen = seen;
+            savePrefs(p);
+        }
+        return all.filter(function (a) {
+            return seen.indexOf(a.Key) < 0;
+        });
+    }
+
+    function alertsHtml(alerts, second) {
+        var problems = alerts.filter(function (a) {
+            return a.Problem;
+        }).length;
+        var looks = alerts.length - problems;
+        return '<div class="sciHead' + (second ? ' sciSecond' : '') + '"><span class="sciDot' + (problems ? ' sciBad' : '') + '"></span><b>Server health: ' +
+            [problems ? plural(problems, 'problem', 'problems') : '', looks ? plural(looks, 'thing', 'things') + ' to look at' : ''].filter(Boolean).join(' and ') +
+            '</b></div><div class="sciDetail">' + alerts.slice(0, 3).map(function (a) {
+                return '<p>' + esc(a.Text) + '</p>';
+            }).join('') + (alerts.length > 3 ? '<p class="sciMuted">And ' + (alerts.length - 3) + ' more on the Server health page.</p>' : '') + '</div>' +
+            '<div class="sciActions"><button type="button" class="sciButton" data-sci="alertsSeen">Dismiss</button>' +
+            '<button type="button" class="sciButton sciPrimary" data-sci="alertsOpen">Open Server health</button></div>';
+    }
+
+    // A scheduled restart, maintenance mode and the health alerts, in the corner of the dashboard's pages while nothing
+    // else is there.
     function renderPlan() {
         tell();
         if (mon || cardHidden) {
@@ -1265,7 +1318,8 @@
         }
         var plan = status && status.Plan;
         var m = maintenanceOn();
-        if ((!plan && !m) || admin !== true || !onAdminPage()) {
+        var alerts = alertsToShow();
+        if ((!plan && !m && !alerts.length) || admin !== true || !onAdminPage()) {
             var shown = document.querySelector('#sciCard:not([data-notice])'); // the sign-in page's notice stays
             if (shown) {
                 shown.remove();
@@ -1287,6 +1341,9 @@
                 (plan.By ? '<p class="sciMuted">Asked by ' + esc(plan.By) + '. The server keeps it; this page can close.</p>' : '') + '</div>' +
                 '<div class="sciActions"><button type="button" class="sciButton" data-sci="cancelPlan">Cancel restart</button>' +
                 '<button type="button" class="sciButton" data-sci="planNow">Restart now…</button></div>';
+        }
+        if (alerts.length) {
+            html += alertsHtml(alerts, !!html);
         }
         var el = cardEl();
         el.removeAttribute('data-notice');
@@ -1798,8 +1855,10 @@
     }
     window.addEventListener('hashchange', moved);
     window.addEventListener('popstate', moved);
+    // A scheduled restart and maintenance mode change soon; the health alerts are checked every few minutes.
     setInterval(function () {
-        if (!document.hidden && admin === true && onAdminPage() && !mon && (status && (status.Plan || maintenanceOn()))) {
+        if (!document.hidden && admin === true && onAdminPage() && !mon && status
+            && (status.Plan || maintenanceOn() || (status.Alerts && Date.now() - statusAt >= T.alertsEvery))) {
             loadStatus().catch(function () { /* next time */ });
         }
     }, T.statusEvery);

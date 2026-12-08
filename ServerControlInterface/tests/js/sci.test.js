@@ -93,7 +93,7 @@ function statusOf(server) {
         BootId: server.boot, InContainer: true, PendingRestart: server.waiting.length > 0,
         WaitingPlugins: server.waiting, FailedPlugins: server.failed, Streams: server.streams, Tasks: server.tasks,
         Plan: server.plan, TypicalSeconds: server.typical, History: server.history,
-        CountdownMinutes: 7, ViewerMessage: 'Back soon.', Maintenance: server.maint
+        CountdownMinutes: 7, ViewerMessage: 'Back soon.', Maintenance: server.maint, Alerts: server.alerts
     };
 }
 
@@ -101,7 +101,7 @@ function statusOf(server) {
 function makeServer() {
     return {
         boot: 'boot-1', state: 'up', admin: true, token: 'tok', userId: 'u1', waiting: [{ Name: 'DogEar', Version: '0.9.2.0', Status: 'Restart' }], failed: [],
-        streams: [], tasks: [], plan: null, typical: 20, history: [], requests: [], restartRequests: 0, maint: null
+        streams: [], tasks: [], plan: null, typical: 20, history: [], requests: [], restartRequests: 0, maint: null, alerts: null
     };
 }
 
@@ -212,6 +212,9 @@ async function open(opts = {}) {
             w.SCI_TEST_TIMING = Object.assign({ poll: 20, reloadIn: 120, reportFor: 300, noRestartAfter: 300, lostCheck: 20, statusEvery: 100000, maintPoll: 30 }, opts.timing);
             if (opts.session) {
                 w.sessionStorage.setItem('sci-restart', JSON.stringify(opts.session));
+            }
+            if (opts.prefs) {
+                w.localStorage.setItem('sci-prefs', JSON.stringify(opts.prefs));
             }
             // Signed in as server.userId with server.token: a test signs in as someone else by changing them.
             w.ApiClient = {
@@ -1370,6 +1373,106 @@ async function restartThrough(t, opts = {}) {
         heardAt.push(heard);
         check('card: sci-status on window when the plan or maintenance mode it knows changes, and only then',
             heardAt.join() === '0,1,2,2,3,5', heardAt.join());
+        await shut(t);
+    }
+
+    // The health alerts: what the server's check every few minutes found, on administrators' dashboard pages until
+    // dismissed on this device.
+    {
+        const server = makeServer();
+        const disk = { Key: 'disk:media:Error', Problem: true, Text: 'Low disk: /media has 2 GB left.' };
+        const folder = { Key: 'missing:Movies:/media/movies', Problem: true, Text: 'Movies: /media/movies is missing.' };
+        const task = { Key: 'task:Scan:1', Problem: false, Text: 'Scan media library failed at 03:00.' };
+        server.alerts = [disk, folder, task];
+        const t = await open({ server });
+        const seen = () => (JSON.parse(t.w.localStorage.getItem('sci-prefs') || '{}').alertsSeen || []).join();
+        await until(() => t.card() && /Server health/.test(t.card().textContent));
+        const texts = () => Array.from(t.card().querySelectorAll('.sciDetail p')).map(p => p.textContent);
+        check('alerts: the card on a dashboard page, with what is wrong',
+            t.card().querySelector('b').textContent === 'Server health: 2 problems and 1 thing to look at' && texts().join('|') ===
+            [disk.Text, folder.Text, task.Text].join('|') && !!t.card().querySelector('.sciDot.sciBad'), t.card().textContent);
+        server.alerts = [disk, folder, task, { Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
+        await t.w.ServerControlInterface.refresh();
+        check('alerts: three, then how many more', texts().length === 4 && texts()[3] === 'And 1 more on the Server health page.', texts().join('|'));
+        server.alerts = [task];
+        await t.w.ServerControlInterface.refresh();
+        check('alerts: only things to look at: no red dot', /Server health: 1 thing to look at$/.test(t.card().querySelector('b').textContent) &&
+            !t.card().querySelector('.sciBad') && !!t.card().querySelector('.sciDot'), t.card().innerHTML);
+        server.alerts = [disk, task];
+        await t.w.ServerControlInterface.refresh();
+        t.click(t.card().querySelector('[data-sci="alertsSeen"]'));
+        check('alerts: Dismiss hides them, kept on this device', !t.card() && seen() === 'disk:media:Error,task:Scan:1', seen());
+        await t.w.ServerControlInterface.refresh();
+        check('alerts: dismissed: not back on the next look', !t.card());
+        server.alerts = [disk, task, folder];
+        await t.w.ServerControlInterface.refresh();
+        check('alerts: a new one shows alone', !!t.card() && texts().join('|') === folder.Text, t.card() && t.card().textContent);
+        server.alerts = [task, folder];
+        await t.w.ServerControlInterface.refresh();
+        check('alerts: one the server no longer sends is forgotten', seen() === 'task:Scan:1', seen());
+        server.alerts = [disk, task, folder];
+        await t.w.ServerControlInterface.refresh();
+        check('alerts: and shows again when it comes back', texts().join('|') === [disk.Text, folder.Text].join('|'), texts().join('|'));
+        t.click(t.card().querySelector('[data-sci="alertsOpen"]'));
+        await until(() => !t.card());
+        check('alerts: Open Server health goes to it, which shows them itself', t.w.location.hash === '#/configurationpage?name=ServerControlHealth' &&
+            !t.card(), t.w.location.hash);
+        t.w.location.hash = '#/home';
+        await wait(60);
+        check('alerts: not off the dashboard\'s pages', !t.card());
+        t.w.location.hash = '#/dashboard';
+        await until(() => t.card() && /Server health/.test(t.card().textContent));
+        server.plan = { Mode: 'idle', By: 'admin' };
+        await t.w.ServerControlInterface.refresh();
+        const heads = Array.from(t.card().querySelectorAll('.sciHead b')).map(b => b.textContent);
+        check('alerts: below a scheduled restart', heads.length === 2 && heads[0] === 'Restart scheduled' && /^Server health/.test(heads[1]) &&
+            !!t.card().querySelectorAll('.sciHead')[1].classList.contains('sciSecond'), heads.join('|'));
+        await shut(t);
+    }
+    {
+        // Dismissed before this page load: still dismissed once a dashboard page's /Status comes, not forgotten on a page
+        // before it (jellyfin-web opens on its home page or a route of its own before the dashboard).
+        const server = makeServer();
+        server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
+        const t = await open({ server, hash: '#/home', prefs: { alertsSeen: ['ffmpeg'] } });
+        t.w.location.hash = '#/dashboard';
+        await until(() => server.requests.some(r => /\/Status/.test(r.url)));
+        await wait(60);
+        check('alerts: dismissed on an earlier page load: still dismissed', !t.card() && t.w.localStorage.getItem('sci-prefs') === '{"alertsSeen":["ffmpeg"]}',
+            t.w.localStorage.getItem('sci-prefs'));
+        await shut(t);
+    }
+    {
+        const server = makeServer();
+        server.admin = false;
+        server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
+        const t = await open({ server });
+        await wait(60);
+        check('alerts: not for someone who isn\'t an administrator', !t.card() && !server.requests.some(r => /\/Status/.test(r.url)));
+        await shut(t);
+    }
+    {
+        // The server's switch off: no alerts, and no look every few minutes for them.
+        const server = makeServer();
+        const t = await open({ server, timing: { statusEvery: 20, alertsEvery: 60 } });
+        await until(() => server.requests.some(r => /\/Status/.test(r.url)));
+        await wait(200);
+        const looks = server.requests.filter(r => /\/Status/.test(r.url)).length;
+        check('alerts: switched off on the server: no card, and no look for them', !t.card() && looks === 1, looks);
+        await shut(t);
+    }
+    {
+        // On: looked for again every few minutes (alertsEvery), on the dashboard's pages, not more often.
+        const server = makeServer();
+        server.alerts = [];
+        const t = await open({ server, timing: { statusEvery: 20, alertsEvery: 150 } });
+        await until(() => server.requests.some(r => /\/Status/.test(r.url)));
+        server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
+        const from = Date.now();
+        await until(() => t.card() && /Server health/.test(t.card().textContent), 2000);
+        const took = Date.now() - from;
+        const looks = server.requests.filter(r => /\/Status/.test(r.url)).length;
+        check('alerts: a new one shows on the next look, every few minutes', took >= 100 && looks === 2, took + ' ms, ' + looks + ' looks');
         await shut(t);
     }
 

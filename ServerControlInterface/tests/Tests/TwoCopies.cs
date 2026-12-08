@@ -19,6 +19,7 @@ using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Model.Activity;
@@ -445,6 +446,7 @@ static class TwoCopies
         services.AddSingleton(Services.NoSessions);
         services.AddSingleton(Fake<IUserManager>.Of((_, _) => null));
         services.AddSingleton(Fake<IActivityManager>.Of((_, _) => null));
+        services.AddSingleton(Fake<IMediaEncoder>.Of((_, _) => null));
         // Every token is a viewer's, not an administrator's: the one kind of request maintenance mode refuses.
         services.AddSingleton(Fake<IAuthorizationContext>.Of((_, _) => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "viewer-tv" })));
         services.AddSingleton(Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new NetworkConfiguration() : null));

@@ -4,7 +4,7 @@ Admin control of a Jellyfin server from its dashboard, in five parts. **Restarti
 restarts, without cutting anyone off by surprise, and a card in the corner tells you when it's back. **Sessions**: who
 is playing what, how the server delivers it and why it converts, with the server's load, and a way to stop playback or
 message everyone. **Server health**: what needs a look, from full disks to missing library folders and errors in the
-log. **Server log**: Jellyfin's log to search, filter and follow, each error with its exception. **Maintenance mode**:
+log, and a card on the dashboard when something turns bad. **Server log**: Jellyfin's log to search, filter and follow, each error with its exception. **Maintenance mode**:
 only administrators can use Jellyfin while you work on it; everyone else sees your message.
 Only administrators see any of it (but the maintenance screen).
 
@@ -83,6 +83,7 @@ While Jellyfin is down:
 | Ask when and how to restart (the dialog) | On |
 | Follow restarts in a corner card | On |
 | Reload the page when Jellyfin is back | On |
+| Say when a health check turns bad (the health alerts) | On |
 | Minutes of warning the dialog offers | 5 |
 | Message on viewers' screens | "Jellyfin is restarting for maintenance and will be back in a minute or two." |
 
@@ -128,6 +129,15 @@ worst first, each with what to do about it; then the detail:
   aside), how many times and when last, with the exception's first line. Fatal ones are a problem.
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
+
+**Health alerts.** While Jellyfin runs, the server also checks the quick parts every 5 minutes (the first a minute
+after it starts): the disks, the library folders, the plugins that failed to load, the scheduled tasks that failed,
+ffmpeg and the starts without a clean stop; not the log, which can be tens of MB. When something is found, the
+dashboard's pages say so to administrators, in a card in the corner: *Server health: 1 problem*, the first three
+findings, **Dismiss** and **Open Server health**. Dismissed, a finding stays quiet on that device until it changes (a
+disk from low to full, a task failing again, another unclean start) or goes away and comes back. Not in it: a plugin
+waiting for a restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own) and
+the log's errors (only on the page). Turned off in the settings: no check in the background, and no card.
 
 ## Server log
 
@@ -184,13 +194,14 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - Sessions comes from Jellyfin's session manager, with the CPU of Jellyfin and its ffmpeg processes measured over the
   time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup. Health
   uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of the day's log
-  files.
+  files. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
+  pages in `Status`, which they ask for every 5 minutes; a device keeps the keys it dismissed in its local storage.
 - The page half is one script added to jellyfin-web's `index.html` as it is served (nothing on disk changes). It
   listens to jellyfin-web's live connection for the server's restart and shutdown messages, takes the Restart button's
   click before Jellyfin's handler, and holds restart requests. During a restart it asks `Ping` once a second, and at
   once when the tab comes back to the front. The script goes out without its comments and compressed once at the
   smallest size (about 13 KB with Brotli), and each device keeps it for a year, until the plugin's next version.
-- With both the dialog and the card off, nothing is added to the page.
+- With the dialog, the card and the health alerts all off, nothing is added to the page.
 - The edited page goes out as Jellyfin's own does: compressed (Brotli or gzip, as the device asks; about 1.5 KB), with
   an ETag of its own, and as a "not modified" answer when a device reloads a page it already has.
 - **Two copies at once.** Installing an older version over a newer one makes Jellyfin 12.4 load both, for one start:

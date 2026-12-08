@@ -32,7 +32,8 @@ Check("inject: once", ScriptInjectionStartupFilter.Inject(injected, "0.1.0.0", c
 var off = new PluginConfiguration { ReplaceRestartButton = false, ReloadWhenBack = false };
 Check("inject: switches off pass as 0", ScriptInjectionStartupFilter.Inject(Page, "1", off).Contains("replace=0&card=1&reload=0", StringComparison.Ordinal));
 Check("inject: wanted with either part on", ScriptInjectionStartupFilter.Wanted(config) && ScriptInjectionStartupFilter.Wanted(off));
-Check("inject: not wanted with both parts off", !ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }));
+Check("inject: not wanted with every part off", !ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false, HealthAlerts = false }));
+Check("inject: wanted for the health alerts alone", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }));
 Check("inject: no head -> before </body>", ScriptInjectionStartupFilter.Inject("<body><p>x</p></body>", "2", config).EndsWith("</script></body>", StringComparison.Ordinal));
 Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButton && config.ShowRestartCard && config.ReloadWhenBack && config.CountdownMinutes == 5 && config.ViewerMessage.Length > 0);
 
@@ -123,14 +124,14 @@ Check("coding: plain for no header, identity, a refusal, or a header that doesn'
     Coding() is null && Coding("") is null && Coding("identity") is null && Coding("gzip;q=0, *") is null && Coding("*;q=0") is null && Coding("br;q=x") is null);
 Check("coding: the body for each", served.For(new[] { "br" }).Body == served.Brotli && served.For(new[] { "gzip" }).Body == served.Gzip && served.For(Array.Empty<string>()).Body == served.Plain);
 
-var scriptApi = new Jellyfin.Plugin.ServerControlInterface.Api.ServerControlController(null!, null!) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+var scriptApi = new Jellyfin.Plugin.ServerControlInterface.Api.ServerControlController(null!, null!, null!) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
 scriptApi.Request.Headers.AcceptEncoding = "gzip, deflate, br";
 scriptApi.Request.QueryString = new QueryString("?v=0.1.0.0");
 var sent = scriptApi.GetScript() as Microsoft.AspNetCore.Mvc.FileContentResult;
 Check("endpoint: Brotli, with Vary and a year's cache", sent?.FileContents == served.Brotli && scriptApi.Response.Headers.ContentEncoding == "br"
     && scriptApi.Response.Headers.Vary == "Accept-Encoding" && scriptApi.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal)
     && sent.ContentType == "application/javascript; charset=utf-8", $"{scriptApi.Response.Headers.ContentEncoding} {scriptApi.Response.Headers.Vary}");
-scriptApi = new Jellyfin.Plugin.ServerControlInterface.Api.ServerControlController(null!, null!) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+scriptApi = new Jellyfin.Plugin.ServerControlInterface.Api.ServerControlController(null!, null!, null!) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
 sent = scriptApi.GetScript() as Microsoft.AspNetCore.Mvc.FileContentResult;
 Check("endpoint: plain without Accept-Encoding, not cached without ?v", sent?.FileContents == served.Plain && string.IsNullOrEmpty(scriptApi.Response.Headers.ContentEncoding)
     && scriptApi.Response.Headers.CacheControl == "no-cache");
@@ -373,6 +374,25 @@ Check("findings: plugins", found.Any(f => f.Text.StartsWith("Broken 1.0 failed t
 Check("findings: a pending restart isn't said twice when a plugin explains it", !found.Any(f => f.Text.StartsWith("Jellyfin needs a restart", StringComparison.Ordinal)));
 Check("findings: pending restart alone", HealthService.Findings(fine, Array.Empty<(string, string, PluginStatus)>(), true).Single().Text.StartsWith("Jellyfin needs a restart", StringComparison.Ordinal));
 Check("findings: tasks, crashes, fatal errors", found.Any(f => f.Text.Contains("Scan Media Library", StringComparison.Ordinal)) && found.Any(f => f.Text.StartsWith("Jellyfin started 2 times", StringComparison.Ordinal)) && found.Any(f => f.Text.Contains("3 fatal errors", StringComparison.Ordinal)));
+// The health alerts tell a device about a finding once, by its key: the same finding keeps its key from one check to
+// the next, and a new one (a disk gone from low to full, another failure of a task, another unclean start) gets a new one.
+// A restart waiting, maintenance mode and the log have none: the card says the first two, and the log isn't read then.
+string KeyOf(List<Finding> fs, string start) => fs.FirstOrDefault(f => f.Text.StartsWith(start, StringComparison.Ordinal))?.Key ?? "none";
+Check("alerts: a key for each finding that alerts, none for a plugin waiting for a restart or the log",
+    found.Where(f => f.Key is null).Select(f => f.Area).OrderBy(a => a).SequenceEqual(new[] { "Log", "Plugins" }) && KeyOf(found, "New 2.0") == "none",
+    string.Join(" | ", found.Select(f => $"{f.Area}: {f.Key}")));
+Check("alerts: no key for a restart waiting or maintenance mode", HealthService.Findings(fine, Array.Empty<(string, string, PluginStatus)>(), true).Single().Key is null && MaintenanceKey() is null);
+string? MaintenanceKey() => HealthService.Findings(new HealthReport { FfmpegPath = "/ffmpeg", MaintenanceSinceUtc = DateTime.UtcNow }, Array.Empty<(string, string, PluginStatus)>(), false).Single().Key;
+HealthReport Disk(long free, Level level) => new() { FfmpegPath = "/ffmpeg", Disks = { new DiskLine { Id = "d1", FreeBytes = free, TotalBytes = 100 * G, Level = level, Folders = { new FolderLine { Label = "Movies" } } } } };
+string DiskKey(long free, Level level) => HealthService.Findings(Disk(free, level), Array.Empty<(string, string, PluginStatus)>(), false).Single().Key!;
+Check("alerts: a disk's key stays as its free space changes, and changes with its level",
+    DiskKey(G, Level.Error) == DiskKey(G / 2, Level.Error) && DiskKey(G, Level.Error) != DiskKey(4 * G, Level.Warning), DiskKey(G, Level.Error) + " " + DiskKey(4 * G, Level.Warning));
+string TaskKey(DateTime end) => HealthService.Findings(new HealthReport { FfmpegPath = "/ffmpeg", FailedTasks = { new TaskFailure { Name = "Scan", EndUtc = end } } }, Array.Empty<(string, string, PluginStatus)>(), false).Single().Key!;
+string UncleanKey(int count, DateTime last) => HealthService.Findings(new HealthReport { FfmpegPath = "/ffmpeg", UncleanStarts = count, LastUncleanStartUtc = last }, Array.Empty<(string, string, PluginStatus)>(), false).Single().Key!;
+string PluginKey(string version) => HealthService.Findings(fine, new[] { ("Broken", version, PluginStatus.Malfunctioned) }, false).Single().Key!;
+Check("alerts: another failure of a task, another unclean start or another version failing to load is told again",
+    TaskKey(t0) != TaskKey(t0.AddDays(1)) && TaskKey(t0) == TaskKey(t0) && UncleanKey(2, t0) == UncleanKey(1, t0) && UncleanKey(2, t0) != UncleanKey(3, t0.AddHours(1))
+    && PluginKey("1.0") != PluginKey("1.1"), $"{TaskKey(t0)} {UncleanKey(2, t0)} {PluginKey("1.0")}");
 var hjson = JsonSerializer.Serialize(new HealthReport());
 Check("health: serialises", hjson.Contains("\"Findings\"", StringComparison.Ordinal));
 
@@ -423,7 +443,7 @@ var headerToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary { ["Aut
 var queryToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary(), new QueryCollection(new Dictionary<string, StringValues> { ["ApiKey"] = "abc" }));
 Check("maint: the token from a header or the query, none without", noToken is null && headerToken is not null && queryToken is not null && headerToken != queryToken);
 Check("maint: the script added with m=1 while on", ScriptInjectionStartupFilter.Inject(Page, "1", config, true).Contains("reload=1&m=1\"", StringComparison.Ordinal) && !injected.Contains("m=1", StringComparison.Ordinal));
-Check("maint: the script is wanted while on, even with both parts off", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }, true));
+Check("maint: the script is wanted while on, even with every part off", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false, HealthAlerts = false }, true));
 var maintReport = new HealthReport { FfmpegPath = "/ffmpeg", CheckedUtc = t0, MaintenanceSinceUtc = t0.AddHours(-30) };
 var maintFinding = HealthService.Findings(maintReport, Array.Empty<(string, string, PluginStatus)>(), false).Single();
 Check("health: maintenance mode on is a thing to look at, with how long when long", maintFinding.Level == Level.Warning && maintFinding.Text.StartsWith("Maintenance mode is on for 30 hours", StringComparison.Ordinal), maintFinding.Text);
