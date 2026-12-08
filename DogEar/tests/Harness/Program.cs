@@ -394,9 +394,9 @@ await app.StopAsync();
 string WrongAnswers(Func<string, bool> accepts, params (string Header, bool Takes)[] cases)
     => string.Join("; ", cases.Where(c => accepts(c.Header) != c.Takes).Select(c => $"\"{c.Header}\" should be {c.Takes}"));
 var wrongBrotli = WrongAnswers(ClientController.AcceptsBrotli, ("gzip, deflate, br, zstd", true), ("BR;q=0.5", true), ("*;q=0, br", true),
-    ("br;q=0.5, gzip;q=0.5", true), ("br;q=0.5, *", true), ("br;q=0, gzip", false), ("br; q=0.000", false), ("gzip;q=1.0, br;q=0.1", false),
+    ("br;q=0.5, gzip;q=0.5", true), ("br, *", true), ("br;q=0, gzip", false), ("br;q=0.5, *", false), ("br; q=0.000", false), ("gzip;q=1.0, br;q=0.1", false),
     ("*", false), ("gzip", false), ("brotli", false), (string.Empty, false));
-Check("Accept-Encoding: br taken by name, in any case, with a q above 0 and none lower than gzip's (Brotli on a tie); not by \"*\", q=0 or a header that can't be read",
+Check("Accept-Encoding: br taken by name, in any case, with a q above 0 and none lower than gzip's or else \"*\"'s (Brotli on a tie); not by \"*\", q=0 or a header that can't be read",
     wrongBrotli.Length == 0, wrongBrotli);
 var wrongGzip = WrongAnswers(ClientController.AcceptsGzip, ("gzip, deflate", true), ("GZIP;q=0.001", true), ("*", true), ("*;q=0, gzip", true),
     ("gzip;q=0, *", false), ("*;q=0", false), ("br", false), ("identity", false), (string.Empty, false));

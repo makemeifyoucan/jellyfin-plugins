@@ -53,12 +53,13 @@ const countCalls = (obj, name, match = () => true) => {
     return () => n;
 };
 const favoritesLookups = doc => countCalls(doc, 'querySelectorAll', sel => /favoritesTab/.test(sel)); // watchFavorites'
-// watchFavorites' lookup throwing from now on (another script's broken DOM): a function that puts it back.
-const failFavorites = doc => {
+// watchFavorites' lookup throwing from now on (another script's broken DOM), what thrown() gives: a function that puts
+// it back.
+const failFavorites = (doc, thrown = () => new Error('a wrapper failed')) => {
     const querySelectorAll = doc.querySelectorAll;
     doc.querySelectorAll = function (sel) {
         if (/favoritesTab/.test(sel)) {
-            throw new Error('a wrapper failed');
+            throw thrown();
         }
         return querySelectorAll.apply(this, arguments);
     };
@@ -1144,16 +1145,17 @@ function jellyfinBar(w, pm, player) {
     }
 
     // ---------------- a check of the page that throws at each DOM change (another script's broken DOM, here the
-    // Favorites tab's): the checks after it still run (the stop button put back as Jellyfin redraws its bar)
-    {
+    // Favorites tab's), an error or a value with no text (no prototype): the checks after it still run (the stop button
+    // put back as Jellyfin redraws its bar)
+    for (const [kind, thrown] of [['an error', undefined], ['a value with no text', () => Object.create(null)]]) {
         const { w, doc } = await setup('#/home');
         await wait(1100);
-        const restoreFavorites = failFavorites(doc);
+        const restoreFavorites = failFavorites(doc, thrown);
         doc.querySelector('.nowPlayingBarRight .abp-native-stop').remove();
         await wait(150); // the DOM change's check (which only that check puts back)
         const back = !!doc.querySelector('.nowPlayingBarRight .abp-native-stop');
         restoreFavorites();
-        check('a check of the page throwing at each DOM change: the checks after it still run', back);
+        check(`a check of the page throwing ${kind} at each DOM change: the checks after it still run`, back);
         w.close();
     }
 
@@ -1232,9 +1234,50 @@ function jellyfinBar(w, pm, player) {
         Object.defineProperty(backdrop, 'classList', { get() { throw new Error('a wrapper failed'); } });
         await wait(3100); // the rows fetched more than 3 s ago: the home's route asks again
         const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        const container = [...doc.querySelectorAll('.dialogContainer')].pop();
         w.location.hash = '#/home';
         await wait(300);
         check('a dialog throwing as a page change closes it: the page change\'s route still runs (the home rows asked for)', homeAsks() > asked, asked + ' ' + homeAsks());
+        check('... and the dialog gone from the page all the same', !backdrop.isConnected && !container.isConnected);
+        w.close();
+    }
+
+    // ---------------- a dialog of DogEar's that throws as jellyfin-web adds an entry of its own at the same page (the
+    // header's Home on the home page): jellyfin-web's pushState comes back, and the dialog goes all the same
+    {
+        const { w, doc } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="sleep"]').click();
+        await wait(20);
+        const backdrop = [...doc.querySelectorAll('.dialogBackdrop')].pop(), container = [...doc.querySelectorAll('.dialogContainer')].pop();
+        Object.defineProperty(backdrop, 'classList', { get() { throw new Error('a wrapper failed'); } });
+        let escaped = null;
+        try {
+            w.history.pushState({}, '', w.location.href);
+        } catch (e) {
+            escaped = e;
+        }
+        await wait(200);
+        check('a dialog throwing as jellyfin-web adds an entry at the same page: its pushState comes back, the dialog gone',
+            escaped === null && !backdrop.isConnected && !container.isConnected, String(escaped));
+        w.close();
+    }
+
+    // ---------------- the now-playing bar's check throwing (another script's wrapper of the bar's title): a page change's
+    // route runs the rest (the home rows asked for again on the way home)
+    {
+        const { w, doc, calls } = await setup('#/home');
+        await wait(3200); // the rows fetched more than 3 s ago: the home's route asks again
+        const info = doc.querySelector('.nowPlayingBarInfoContainer');
+        Object.defineProperty(info, 'title', { get() { throw new Error('a wrapper failed'); }, set() { throw new Error('a wrapper failed'); }, configurable: true });
+        w.location.hash = '#/movies';
+        await wait(200);
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        w.location.hash = '#/home';
+        await wait(300);
+        delete info.title;
+        check('the bar\'s check throwing: a page change\'s route runs the rest (the home rows asked for)', homeAsks() > asked, asked + ' ' + homeAsks());
         w.close();
     }
 
@@ -2496,21 +2539,27 @@ function jellyfinBar(w, pm, player) {
     }
 
     // ---------------- a step of the page's checks that throws each time (another script's broken DOM, here the Favorites
-    // tab's): its error in the diagnostics once, not once a run, so they keep what came before it; again a minute on
+    // tab's), two errors by turns: each in the diagnostics once, not once a run, so they keep what came before them;
+    // again a minute on, and again with the clock set back
     {
         const { w, calls, doc } = await setup('#/home', { __noPlayer: true });
         await wait(900);
-        const restoreFavorites = failFavorites(doc);
-        await wait(3200); // three runs of the 1 s timer
+        let message = null, n = 0;
+        const restoreFavorites = failFavorites(doc, () => new Error(message || (n++ % 2 ? 'B' : 'A')));
+        await wait(3200); // three runs of the 1 s timer, and the DOM changes'
+        message = 'A';
         const realNow = w.Date.now.bind(w.Date);
         w.Date.now = () => realNow() + 61000;
+        await wait(1100);
+        w.Date.now = () => realNow() - 600000; // the device's clock corrected
         await wait(1100);
         restoreFavorites();
         await playFromLibrary(doc, 'book2'); // no DogEar player: reported to the server log, with the diagnostics
         await wait(600);
         const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
-        const logged = report ? report.body.Events.filter(e => / favorites Error: a wrapper failed$/.test(e)).length : -1;
-        check('a page check throwing at each run: its error in the diagnostics once, and again a minute on', logged === 2, report && report.body.Events.join('\n'));
+        const logged = which => (report ? report.body.Events.filter(e => new RegExp(' favorites Error: ' + which + '$').test(e)).length : -1);
+        check('a page check throwing at each run, two errors by turns: each in the diagnostics once, again a minute on and with the clock set back',
+            logged('A') === 3 && logged('B') === 1, report && report.body.Events.join('\n'));
         w.close();
     }
 

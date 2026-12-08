@@ -177,17 +177,28 @@
     }
 
     // Runs fn with its error kept from the caller (jellyfin-web's start of playback, the settings' arrival): logged, and
-    // still reported a turn later, as a listener's error is. Gives fn's answer (undefined when it threw). A step's error
-    // is logged when it isn't the last one logged for that step, or a minute on: a step that throws each time (each
-    // second, each DOM change) would otherwise fill the 150 lines the diagnostics keep, and lose what came before it.
-    var failures = Object.create(null); // what → the last error logged for it, and when
+    // still reported a turn later, as a listener's error is. Gives fn's answer (undefined when it threw). An error is
+    // logged once a minute at most for each step and message: a step that throws each time (each second, each DOM
+    // change), or two that share a name, would otherwise fill the 150 lines the diagnostics keep, and lose what came
+    // before them. A clock set back logs it again.
+    var failures = Object.create(null), failureCount = 0; // what and error → when it was last logged
     function safely(what, fn) {
         try {
             return fn();
         } catch (e) {
-            var said = String(e), last = failures[what], now = Date.now();
-            if (!last || last.said !== said || now - last.at >= 60000) {
-                failures[what] = { said: said, at: now };
+            var said;
+            try {
+                said = String(e);
+            } catch (x) {
+                said = 'an error with no text'; // an object that can't be a string (no prototype, a revoked Proxy)
+            }
+            var key = what + ': ' + said, now = Date.now(), at = failures[key];
+            if (at === undefined || now - at >= 60000 || now < at) {
+                if (at === undefined && ++failureCount > 100) {
+                    failures = Object.create(null); // errors whose text keeps changing: kept to a hundred
+                    failureCount = 1;
+                }
+                failures[key] = now;
                 diag(what, said);
             }
             setTimeout(function () { throw e; }, 0);
@@ -3302,19 +3313,21 @@
         var chain = historyChain();
         var has = {};
         chain.forEach(function (c) { has[c.key] = true; });
+        // Each through safely, as in onLocation: this runs inside jellyfin-web's own pushState and replaceState (see
+        // watchNavigation), which one that throws would break, and the rest would stay open.
         dialogs.slice().reverse().forEach(function (d) {
             if (d.entry && !has[d.key]) {
-                dropDialog(d);
+                safely('page change', function () { dropDialog(d); });
             }
         });
         screens.slice().reverse().forEach(function (s) {
             if (!s.bound && !has[s.key]) {
-                dropScreen(s, true);
+                safely('page change', function () { dropScreen(s, true); });
             }
         });
         chain.forEach(function (c) {
             if (c.kind !== 'dialog' && SCREENS[c.kind] && !closedKeys[c.key] && !screens.some(function (s) { return s.key === c.key; })) {
-                openScreen(c.kind, c.arg, { key: c.key, replay: true });
+                safely('page change', function () { openScreen(c.kind, c.arg, { key: c.key, replay: true }); });
             }
         });
     }
@@ -3569,14 +3582,19 @@
         }
         dialogs.splice(i, 1);
         d.closed = true;
-        d.backdrop.classList.remove('dialogBackdropOpened');
-        d.el.style.animation = 'scaledown 120ms ease-out normal both';
-        setTimeout(function () {
-            d.backdrop.remove();
-            d.container.remove();
-        }, 150);
-        if (d.onClose) {
-            d.onClose(d.result);
+        try {
+            d.backdrop.classList.remove('dialogBackdropOpened');
+            d.el.style.animation = 'scaledown 120ms ease-out normal both';
+        } finally {
+            // Gone, and its caller told, whatever its closing animation threw (another script's broken DOM): it is
+            // closed already, so nothing could close it again, and it would cover the page.
+            setTimeout(function () {
+                d.backdrop.remove();
+                d.container.remove();
+            }, 150);
+            if (d.onClose) {
+                d.onClose(d.result);
+            }
         }
     }
 
@@ -6446,6 +6464,7 @@
         if (!cfg) {
             return;
         }
+        // Each step through safely: one that throws (another script's broken DOM) leaves the others to run.
         safely('android hooks', hookAndroid);
         // Links from the settings page's health report: #/home?abpBook=<id>
         var linked = /[?&]abpBook=([0-9a-fA-F-]{32,36})/.exec(location.hash);
@@ -6453,21 +6472,21 @@
             location.replace(location.href.replace(/([?&])abpBook=[^&]*&?/, '$1').replace(/[?&]$/, ''));
             setTimeout(function () { openBook(normId(linked[1])); }, 300);
         }
-        updateBar();
+        safely('bar', updateBar);
         if (isHome()) {
             // One page load reaches here several times (settings arriving, Jellyfin's viewshow): rows fetched in the
             // last 3 s with no change reported since are current.
             if (shelfStale || Date.now() - shelfAt > 3000) {
                 shelfStale = false;
-                refreshShelf();
+                safely('home rows', refreshShelf);
             }
             // Jellyfin's later changes to the page (its sections arriving or rebuilt) are the page watcher's (boot).
-            placeShelf();
+            safely('home rows', placeShelf);
         }
         if (detailAsk && !detailAsk.book) {
             detailAsk = null; // a page that wasn't a book's, or couldn't be asked about, is asked about again on a new visit
         }
-        detailButtons();
+        safely('book buttons', detailButtons);
     }
 
     // Jellyfin's router changes pages with pushState, which fires no event; catch it right away so the plugin's pages
