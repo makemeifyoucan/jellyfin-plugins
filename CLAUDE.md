@@ -202,13 +202,15 @@ Server code that runs on every request returns after one switch or path check wh
 - **Reorganize** when it is due: a map out of step with its headers, a script past 500 lines without one, a section past
   300 lines without sub-sections, two concerns in one section, a C# file against the type-per-file rule (above), a
   plugin's first release, a batch of more than 1,000 lines (above). Only those last two hold a release: their
-  reorganize comes before the next version commit. The others go in the plugin's next reorganize, whenever it comes. A
-  reorganize is a batch of its own, right after a batch's last review round, so the next batch's diff starts after it.
+  reorganize comes before the next version commit. The others are due the next time a batch changes that file: its
+  reorganize follows that batch's last review round, and a release doesn't wait for it. A file nobody changes keeps
+  its debt harmlessly; one that changes gets it paid. A reorganize is a batch of its own, right after a batch's last
+  review round, so the next batch's diff starts after it.
   Only once every lane's work is stacked on your branch and no other open branch changes the same files (`git fetch`,
   then `git diff --stat origin/main...<branch> -- <files>` for each branch in `git branch -r --no-merged origin/main`):
   a reorganization conflicts with every parallel edit to them. When such a branch holds up a release, merge it first if
   it is yours; if it is another conversation's, tell the user, who chooses between waiting for it and releasing without
-  the reorganize.
+  the reorganize (it then comes before the following version commit).
   Never between a version commit and its manifest. A reorganization the tool checks in full needs no `/code-review`;
   files it can't check (CSS, HTML, a moved shell script) take a `medium` review.
 
