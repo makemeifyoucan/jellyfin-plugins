@@ -194,4 +194,4 @@ async function open(answers) {
     check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
-})();
+})().catch(e => { console.error(e); process.exit(2); }); // a crash fails the suite: unhandledRejection is caught above

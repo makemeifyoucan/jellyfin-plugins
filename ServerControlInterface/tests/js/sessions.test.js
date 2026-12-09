@@ -69,7 +69,14 @@ async function open(answers, opts = {}) {
     for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
     w.document.querySelector('#SciSessionsPage').dispatchEvent(new w.Event('pageshow'));
     await wait(50);
-    return { w, doc: w.document, shown, errors, close: () => { w.document.querySelector('#SciSessionsPage').dispatchEvent(new w.Event('pagehide')); setTimeout(() => w.close(), 80); } };
+    // The next /Sessions request, once made, answered with x (shown.hold set), and its answer drawn.
+    const answer = async x => {
+        const n = shown.held.length;
+        await until(() => shown.held.length === n + 1);
+        shown.held[n](x);
+        await wait(10);
+    };
+    return { w, doc: w.document, shown, answer, errors, close: () => { w.document.querySelector('#SciSessionsPage').dispatchEvent(new w.Event('pagehide')); setTimeout(() => w.close(), 80); } };
 }
 
 (async () => {
@@ -96,8 +103,11 @@ async function open(answers, opts = {}) {
         rows[0].querySelector('[data-stop]').click();
         const form = doc.querySelector('[data-stopform="s1"]');
         check('stop: a form opens under the row, focused on the message', !!form && doc.activeElement === form.querySelector('[data-stopmessage]'));
+        form.querySelector('[data-keep]').focus();
         form.querySelector('[data-keep]').click();
         check('stop: Keep playing closes it, nothing sent', !doc.querySelector('[data-stopform]') && shown.ajax.length === 0);
+        check('stop: Keep playing (a keyboard\'s, a TV remote\'s) puts the focus back on that session\'s Stop…', doc.activeElement === doc.querySelector('[data-stop="s1"]'),
+            doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
         doc.querySelector('[data-stop="s1"]').click();
         doc.querySelector('[data-stopmessage]').value = '  Time for bed  ';
         doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
@@ -126,9 +136,17 @@ async function open(answers, opts = {}) {
     {
         const { w, doc, shown, close } = await open(full, { ajaxFails: true });
         doc.querySelector('[data-stop="s1"]').click();
+        const press = doc.querySelector('[data-stopform] [type="submit"]');
+        press.focus();
         doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        // A browser takes the focus from the button once the submit disables it; jsdom blurs no disabled button.
+        press.disabled = false;
+        press.blur();
+        press.disabled = true;
         await wait(20);
         check('stop failed: says so', shown.alerts.length === 1 && /didn't stop/.test(shown.alerts[0]));
+        check('stop failed: the focus, lost with the disabled Stop playback, goes back to that session\'s Stop…', doc.activeElement === doc.querySelector('[data-stop="s1"]'),
+            doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
         doc.querySelector('#sciMessageText').value = 'x';
         doc.querySelector('#sciMessageForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
         await wait(20);
@@ -343,22 +361,119 @@ async function open(answers, opts = {}) {
         const one = { Load: {}, Playing: 2, Sessions: [sam, Object.assign({ Playing: { Title: 'A Film', How: 'DirectPlay' } }, alex)] };
         const two = { Load: {}, Playing: 1, Sessions: [sam, alex] };
         const three = { Load: {}, Playing: 2, Sessions: [sam, alex, { Id: 's3', User: 'Kim', Device: 'Laptop', CanControl: true, LastActivityUtc: now, Playing: { Title: 'New stream', How: 'DirectPlay' } }] };
-        const { doc, shown, errors, close } = await open(one, { every: 30 });
+        const { doc, shown, answer, errors, close } = await open(one, { every: 30 });
         shown.hold = true;
         doc.querySelector('[data-stop="s1"]').click();
-        const held = shown.held.length;
-        await until(() => shown.held.length === held + 1);
-        shown.held[held](two);
-        await wait(10);
+        await answer(two);
         const stale = doc.querySelector('[data-stop="s2"]');
         check('stop on a stale row: the open form kept the stopped session\'s row', !!stale && !!doc.querySelector('[data-stopform="s1"]'));
         if (stale) { stale.click(); }
-        await until(() => shown.held.length === held + 2);
-        shown.held[held + 1](three);
-        await wait(10);
+        await answer(three);
         const playing = doc.querySelector('#sciPlaying').textContent;
         check('stop on a stale row whose session stopped: the Playing table goes on updating (the new stream shown)', /New stream/.test(playing) && !/A Film/.test(playing) &&
             !doc.querySelector('[data-stopform]') && errors.length === 0, playing.slice(0, 200));
+        close();
+    }
+    {
+        // Refreshes, each answered by the test: the same answer draws the same, a changed one shows in every part, a failed
+        // one says so, and the answer after it draws every part again (also when it is the one drawn before the failure).
+        const later = JSON.parse(JSON.stringify(full));
+        later.Playing = 4;
+        later.Sessions[0].Playing.PositionTicks = 759 * T;
+        later.Sessions[3].LastActivityUtc = iso(Date.now() - 7200000);
+        const { doc, shown, answer, errors, close } = await open(full, { every: 20 });
+        const parts = () => ['#sciLoad', '#sciLoadNote', '#sciPlaying', '#sciIdle'].map(id => doc.querySelector(id).innerHTML);
+        const nodes = () => ['#sciLoad div', '#sciPlaying table', '#sciIdle table'].map(sel => doc.querySelector(sel));
+        shown.hold = true;
+        const before = parts(), kept = nodes();
+        await answer(full);
+        check('refresh: the same answer draws the same, every part left as it was (the same elements)', JSON.stringify(parts()) === JSON.stringify(before) &&
+            nodes().every((n, i) => n && n === kept[i]));
+        await answer(later);
+        const after = parts();
+        check('refresh: a changed answer shows in every part', /Playing4/.test(doc.querySelector('#sciLoad').textContent) &&
+            /12:39 of 45:00/.test(doc.querySelector('#sciPlaying').textContent) && /2h 0m ago/.test(doc.querySelector('#sciIdle').textContent), after.join(' | ').slice(0, 300));
+        await answer(new Error('500'));
+        check('refresh failed: says so, the other parts emptied', /Couldn't load the sessions/.test(doc.querySelector('#sciPlaying').textContent) &&
+            doc.querySelector('#sciLoad').innerHTML === '' && doc.querySelector('#sciIdle').innerHTML === '');
+        await answer(later);
+        check('refresh after a failure: the answer drawn before it is drawn again in every part', JSON.stringify(parts()) === JSON.stringify(after) && errors.length === 0);
+        close();
+    }
+    {
+        // Focus kept where a refresh can't take it: in the message box (outside the parts drawn), and not moved onto another
+        // session's Stop… once the focused one's session has stopped.
+        const later = JSON.parse(JSON.stringify(full));
+        later.Sessions[0].Playing.PositionTicks = 759 * T;
+        const gone = JSON.parse(JSON.stringify(later));
+        delete gone.Sessions[2].Playing;
+        const { doc, shown, answer, errors, close } = await open(full, { every: 20 });
+        shown.hold = true;
+        doc.querySelector('#sciMessageText').focus();
+        await answer(later);
+        check('focus: in the message box, a refresh leaves it there', doc.activeElement === doc.querySelector('#sciMessageText'));
+        doc.querySelector('[data-stop="s3"]').focus();
+        await answer(gone);
+        check('focus: on a Stop… whose session stopped, not moved onto another session\'s', !doc.querySelector('[data-stop="s3"]') &&
+            !(doc.activeElement && doc.activeElement.hasAttribute('data-stop')) && errors.length === 0, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        close();
+    }
+    {
+        // A failed refresh takes the table, and the focus on a Stop… with it: the next answer gives it back.
+        const { doc, shown, answer, errors, close } = await open(full, { every: 20 });
+        shown.hold = true;
+        doc.querySelector('[data-stop="s3"]').focus();
+        await answer(new Error('500'));
+        const gone = !doc.querySelector('[data-stop]');
+        await answer(full);
+        check('focus: on a Stop… a failed refresh took away, given back by the next answer', gone && doc.activeElement === doc.querySelector('[data-stop="s3"]') && errors.length === 0,
+            doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        close();
+    }
+    {
+        // A Stop that fails after the page was left: no focus moved on the hidden page.
+        const { w, doc, shown, close } = await open(full, { ajaxFails: true, ajaxDelay: 30 });
+        doc.querySelector('[data-stop="s1"]').click();
+        const press = doc.querySelector('[data-stopform] [type="submit"]');
+        press.focus();
+        doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        press.disabled = false; // as above: the focus a browser takes from the disabled button
+        press.blur();
+        press.disabled = true;
+        doc.querySelector('#SciSessionsPage').dispatchEvent(new w.Event('pagehide'));
+        await wait(80);
+        check('stop failed after the page was left: no focus moved there', shown.alerts.length === 1 && doc.activeElement === doc.body, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        close();
+    }
+    {
+        // A keyboard or TV remote on a Stop… button: a refresh that changes nothing, or only where something plays, leaves
+        // the button (and the focus) alone, and one that changes the table (another session starts above it) puts the focus
+        // back on that session's Stop….
+        const moved = JSON.parse(JSON.stringify(full));
+        moved.Sessions[0].Playing.PositionTicks = 759 * T;
+        Object.assign(moved.Sessions[1].Playing, { Paused: false, PositionTicks: 60 * T }); // 'Paused', now '1:00'
+        const later = JSON.parse(JSON.stringify(moved));
+        later.Sessions.unshift({ Id: 's5', User: 'Max', Device: 'Tablet', CanControl: true, LastActivityUtc: iso(Date.now()), Playing: { Title: 'New stream', How: 'DirectPlay' } });
+        const { w, doc, shown, answer, errors, close } = await open(full, { every: 20 });
+        const focusedWith = []; // each focus() call's options
+        const focus = w.HTMLElement.prototype.focus;
+        w.HTMLElement.prototype.focus = function (o) { focusedWith.push(o); return focus.call(this, o); };
+        shown.hold = true;
+        const button = doc.querySelector('[data-stop="s3"]');
+        button.focus();
+        await answer(full);
+        await answer(full);
+        check('focus: on a Stop…, two refreshes that change nothing leave it there', doc.activeElement === button && button.isConnected, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        await answer(moved);
+        const rows = doc.querySelectorAll('#sciPlaying tbody tr');
+        check('focus: on a Stop…, a refresh where only positions move on leaves it there, the new positions shown in place', doc.activeElement === button && button.isConnected &&
+            /12:39 of 45:00/.test(rows[0].textContent) && /1:00/.test(rows[1].textContent) && !/Paused/.test(rows[1].textContent), doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        await answer(later);
+        const now = doc.querySelector('[data-stop="s3"]');
+        check('focus: on a Stop…, a refresh that changes the table puts it back on that session\'s Stop…', /New stream/.test(doc.querySelector('#sciPlaying').textContent) &&
+            !button.isConnected && doc.activeElement === now && errors.length === 0, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        const put = focusedWith[focusedWith.length - 1];
+        check('focus: put back without scrolling to it (the page may have been scrolled away from it)', focusedWith.length === 2 && !!put && put.preventScroll === true, JSON.stringify(focusedWith));
         close();
     }
     {
@@ -403,4 +518,4 @@ async function open(answers, opts = {}) {
     check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
-})();
+})().catch(e => { console.error(e); process.exit(2); }); // a crash fails the suite: unhandledRejection is caught above

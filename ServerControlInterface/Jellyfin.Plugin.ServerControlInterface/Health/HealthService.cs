@@ -321,6 +321,9 @@ public sealed class HealthService : IHostedService, IDisposable
                 .OrderByDescending(t => t.EndUtc).ToList()
         };
 
+        // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer.
+        var log = readLog ? Task.Run(() => ReadLog(now)) : null;
+
         // One storage check at a time: one on a drive or share that doesn't answer holds its thread until it does, and a
         // look while it hangs waits on the same check rather than hold another thread.
         Task<List<FolderLine>> storage;
@@ -350,9 +353,9 @@ public sealed class HealthService : IHostedService, IDisposable
             report.Missing = folders.Where(f => !f.Found).ToList();
         }
 
-        if (readLog)
+        if (log is not null)
         {
-            (report.LogErrors, report.LogFatal) = await Task.Run(() => ReadLog(now)).ConfigureAwait(false);
+            (report.LogErrors, report.LogFatal) = await log.ConfigureAwait(false);
         }
 
         // A list that can't be read for now (an install changing it) shows no plugins until the next look.
