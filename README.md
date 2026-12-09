@@ -66,6 +66,7 @@ step 2), so a release is seen working beside the others.
 ```
 JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # Jellyfin 12.4 at http://127.0.0.1:8096, one plugin installed
 JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page in the real dashboard, desktop and phone
+./tools/live-media.py                                 # test media and their libraries (--sets ...,livetv for the guide)
 node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget <first>,<later> --android
 ./tools/live-server.sh                                # every plugin installed: the final check before a release
 ./tools/live-server.sh stop
@@ -86,6 +87,12 @@ on, say), and `--init-module <file>` does the same from a Node module that works
 `page`, the function the page runs, and `arg`, what `page` is called with or a function that returns it (the fix ids
 read from the plugin's script, say). It runs with the plugin alone, or with `--together` and every plugin installed in
 the final check before a release.
+`live-media.py` gives the server something to play: short files made with ffmpeg under `/tmp/jellyfin-live/media`
+(movies, among them one with an external subtitle and one mkv with two audio tracks; a series of six 8 s episodes; an
+album; DogEar's three books, one an `.m4b` with chapters; with `--sets` naming `livetv`, 24 channels and a guide with
+programmes on both sides of now), a library for each set, and a wait for the scan. It makes only what is missing, so it
+can run before every check, and writes `media/items.json`, each item's id by its path under `media/` (ids follow the
+path, so they stay the same from container to container). `--files-only` makes the files alone.
 Device behaviour (the Android app, TVs) still needs real devices.
 
 ## Releasing

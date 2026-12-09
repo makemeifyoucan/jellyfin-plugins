@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+# Test media for the live checks: short files made with ffmpeg under $JELLYFIN_LIVE_DIR/media, a library for each set
+# on the server tools/live-server.sh runs, a wait for the scan, and a map of the items' ids for probes to read.
+#
+#   ./tools/live-server.sh
+#   ./tools/live-media.py                      movies, shows, music and books
+#   ./tools/live-media.py --sets movies,livetv
+#   ./tools/live-media.py --files-only         the files alone, no server
+#
+# Run it again at any time: it makes only the files that are missing, adds only the libraries that are missing, and
+# scans only a library that gained files. The names and folders stay the same from run to run, and Jellyfin's item ids
+# follow the path, so they do too. $JELLYFIN_LIVE_DIR/media/items.json maps each item's path under media/ (a Live TV
+# channel's is livetv/<its name>) to its { "Id", "Name", "Type" }, for every set on the server.
+#
+# The sets, and what they are for:
+# - movies: Alpha, Bravo and Charlie (2020-2022), 20 s mp4s with a poster, for home rows, resume and cards; Alpha has
+#   an external English subtitle. Delta (2023), 60 s of mkv with two audio tracks (English, French): Direct Play gives
+#   way to a transcode, and an audio change makes a new stream.
+# - shows: Test Show (2022), Season 01, six 8 s episodes: episode ends, Next Up, several episodes in a row.
+# - music: Test Artist, Test Album: Test Track (180 s) and Tracks One to Three (40 s each), numbered 1 to 4.
+# - books: DogEar's live check (DogEar/tools/live-player.js) finds them by title. Live Author: Long Book (two 165 s
+#   MP3s), Multi Book (two 60 s MP3s) and Live Book (one 60 s .m4b with chapters at 0, 20 and 45 s, the last titled
+#   "Afterword").
+# - livetv (only when named): 24 channels from an M3U tuner and an XMLTV guide of 40 programmes each, from 3 hours ago,
+#   rewritten on every run so the guide always has programmes on both sides of now; then Jellyfin's guide refresh.
+#
+# JELLYFIN_LIVE_DIR (default /tmp/jellyfin-live) and JELLYFIN_LIVE_PASSWORD (default "live-test"), as live-server.sh.
+import argparse
+import datetime
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DIR = pathlib.Path(os.environ.get('JELLYFIN_LIVE_DIR', '/tmp/jellyfin-live'))
+PASSWORD = os.environ.get('JELLYFIN_LIVE_PASSWORD', 'live-test')
+BASE = 'http://127.0.0.1:8096'
+AUTH = 'MediaBrowser Client="live-media", Device="container", DeviceId="jellyfin-plugins-media", Version="1.0"'
+SETS = ['movies', 'shows', 'music', 'books', 'livetv']
+DEFAULT_SETS = ['movies', 'shows', 'music', 'books']
+LIBRARIES = {'movies': ('Movies', 'movies'), 'shows': ('Shows', 'tvshows'), 'music': ('Music', 'music'),
+             'books': ('Books', 'books')}
+MEDIA_SUFFIXES = {'.mp4', '.mkv', '.mp3', '.m4b'}
+CHANNELS = 24
+
+
+# ==== The files =======================================================================================================
+
+def ffmpeg(*args):
+    return ['ffmpeg', '-loglevel', 'error', '-y', *args]
+
+
+def tone(hz, seconds):
+    return ['-f', 'lavfi', '-i', f'sine=frequency={hz}:sample_rate=22050:duration={seconds}']
+
+
+def tags(**values):
+    return [arg for key, value in values.items() for arg in ('-metadata', f'{key}={value}')]
+
+
+def video(size, rate, seconds, hz):
+    return ['-f', 'lavfi', '-i', f'testsrc=size={size}:rate={rate}:duration={seconds}', *tone(hz, seconds)]
+
+
+H264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac']
+
+
+def chapters_file(path):
+    marks = [(0, 20000, 'Chapter 1'), (20000, 45000, 'Chapter 2'), (45000, 60000, 'Afterword')]
+    lines = [';FFMETADATA1', 'title=Live Book', 'artist=Live Author', 'album_artist=Live Author', 'album=Live Book']
+    for start, end, title in marks:
+        lines += ['[CHAPTER]', 'TIMEBASE=1/1000', f'START={start}', f'END={end}', f'title={title}']
+    path.write_text('\n'.join(lines) + '\n')
+
+
+# Each set's files: (path under media/<set>/, how to make it). A command is ffmpeg's arguments ahead of its output;
+# a function writes the file itself.
+def files(name):
+    if name == 'movies':
+        out = []
+        for i, title in enumerate(['Alpha (2020)', 'Bravo (2021)', 'Charlie (2022)']):
+            out.append((f'{title}/{title}.mp4', ffmpeg(*video('320x240', 10, 20, 440 + 110 * i), *H264)))
+            out.append((f'{title}/poster.jpg', ffmpeg('-f', 'lavfi', '-i', f'color=c=0x{335577 + 0x101000 * i:06x}:size=400x600',
+                                                       '-frames:v', '1')))
+        out.append(('Alpha (2020)/Alpha (2020).en.srt',
+                    lambda p: p.write_text('1\n00:00:01,000 --> 00:00:19,000\nHello subtitles\n\n')))
+        out.append(('Delta (2023)/Delta (2023).mkv', ffmpeg(
+            *video('640x360', 25, 60, 440), *tone(660, 60), '-map', '0', '-map', '1', '-map', '2', *H264,
+            '-metadata:s:a:0', 'language=eng', '-metadata:s:a:0', 'title=English',
+            '-metadata:s:a:1', 'language=fre', '-metadata:s:a:1', 'title=French')))
+        return out
+    if name == 'shows':
+        return [(f'Test Show (2022)/Season 01/Test Show (2022) - S01E0{e}.mp4',
+                 ffmpeg(*video('640x360', 24, 8, 400 + 50 * e), *H264, '-shortest')) for e in range(1, 7)]
+    if name == 'music':
+        album = dict(artist='Test Artist', album_artist='Test Artist', album='Test Album')
+        tracks = [('Test Track', 180, 440)] + [(f'Track {t}', 40, 300 + 100 * i) for i, t in enumerate(['One', 'Two', 'Three'], 1)]
+        return [(f'Test Artist/Test Album/0{n} - {title}.mp3',
+                 ffmpeg(*tone(hz, seconds), '-ac', '2', '-b:a', '64k', *tags(title=title, track=n, **album)))
+                for n, (title, seconds, hz) in enumerate(tracks, 1)]
+    if name == 'books':
+        def part(book, n, title, seconds, hz):
+            return (f'Live Author/{book}/0{n} {title}.mp3', ffmpeg(*tone(hz, seconds), '-ac', '1', '-b:a', '32k', *tags(
+                title=title, album=book, artist='Live Author', album_artist='Live Author', track=n)))
+
+        def m4b(path):
+            meta = path.with_name('.chapters.txt')
+            chapters_file(meta)
+            try:
+                run(ffmpeg(*tone(500, 60), '-i', str(meta), '-map', '0', '-map_metadata', '1', '-map_chapters', '1',
+                           '-ac', '1', '-c:a', 'aac', '-b:a', '32k', '-f', 'mp4', str(path)))
+            finally:
+                meta.unlink(missing_ok=True)
+        return [part('Long Book', 1, 'Part One', 165, 330), part('Long Book', 2, 'Part Two', 165, 440),
+                part('Multi Book', 1, 'First', 60, 550), part('Multi Book', 2, 'Second', 60, 660),
+                ('Live Author/Live Book/Live Book.m4b', m4b)]
+    return [('channels.m3u', channels_m3u)]
+
+
+def channels_m3u(path):
+    lines = ['#EXTM3U']
+    for n in range(1, CHANNELS + 1):
+        lines += [f'#EXTINF:-1 tvg-id="ch{n}" tvg-chno="{n}" tvg-name="Channel {n}",Channel {n}',
+                  f'{BASE}/none{n}.ts']
+    path.write_text('\n'.join(lines) + '\n')
+
+
+# Rewritten on every run: programmes of 30 or 60 minutes from 3 hours ago, in UTC with +0000 (other offsets have left
+# the guide empty around now).
+def guide_xml(path):
+    start = datetime.datetime.now(datetime.timezone.utc).replace(minute=0, second=0, microsecond=0) - datetime.timedelta(hours=3)
+    stamp = lambda t: t.strftime('%Y%m%d%H%M%S +0000')
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<tv generator-info-name="live-media">']
+    lines += [f'  <channel id="ch{n}"><display-name>Channel {n}</display-name></channel>' for n in range(1, CHANNELS + 1)]
+    for n in range(1, CHANNELS + 1):
+        t = start
+        for p in range(1, 41):
+            end = t + datetime.timedelta(minutes=30 if (n + p) % 3 else 60)
+            lines.append(f'  <programme start="{stamp(t)}" stop="{stamp(end)}" channel="ch{n}">'
+                         f'<title>Programme {p} on {n}</title><desc>A programme for the guide.</desc></programme>')
+            t = end
+    lines.append('</tv>')
+    write_atomically(path, lambda p: p.write_text('\n'.join(lines) + '\n'))
+
+
+def run(cmd):
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode:
+        raise SystemExit(f'ffmpeg failed ({result.returncode}): {" ".join(cmd)}\n{result.stderr.strip()}')
+
+
+# Made under a hidden name in the same folder (Jellyfin skips those) and then renamed, so a run cut short leaves no
+# half-made file that the next run would take as done.
+def write_atomically(path, make):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name('.part-' + path.name)
+    try:
+        if callable(make):
+            make(part)
+        else:
+            run(make + [str(part)])
+        os.replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+# The set's missing files, made; returns their paths.
+def make_set(name):
+    made = []
+    for rel, make in files(name):
+        path = DIR / 'media' / name / rel
+        if not path.exists():
+            write_atomically(path, make)
+            made.append(path)
+    if name == 'livetv':
+        guide_xml(DIR / 'media' / name / 'guide.xml')
+    return made
+
+
+# ==== The server ======================================================================================================
+
+def call(method, path, token=None, body=None):
+    headers = {'Authorization': AUTH + (f', Token="{token}"' if token else '')}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers['Content-Type'] = 'application/json'
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as res:
+            text = res.read()
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f'{method} {path}: HTTP {e.code} {e.read().decode(errors="replace")[:300]}')
+    except urllib.error.URLError as e:
+        raise SystemExit(f'{method} {path}: {e.reason} (is ./tools/live-server.sh running?)')
+    return json.loads(text) if text.strip() else None
+
+
+def sign_in():
+    return call('POST', '/Users/AuthenticateByName', body={'Username': 'admin', 'Pw': PASSWORD})['AccessToken']
+
+
+def wait(what, done, timeout=120, step=2):
+    deadline = time.monotonic() + timeout
+    while True:
+        result = done()
+        if result:
+            return result
+        if time.monotonic() > deadline:
+            raise SystemExit(f'{what}: not done after {timeout} s')
+        time.sleep(step)
+
+
+def folders(token):
+    return {f['Name']: f for f in call('GET', '/Library/VirtualFolders', token)}
+
+
+def items(token, parent):
+    q = urllib.parse.urlencode({'ParentId': parent, 'Recursive': 'true', 'Fields': 'Path'})
+    return call('GET', f'/Items?{q}', token)['Items']
+
+
+# The library's media files that Jellyfin has as items (the library's own folder, and an album's or a series', aren't).
+def scanned(token, parent):
+    return {i['Path']: i['Id'] for i in items(token, parent) if pathlib.PurePath(i.get('Path') or '').suffix in MEDIA_SUFFIXES}
+
+
+def media_files(name):
+    return {str(p) for p in (DIR / 'media' / name).rglob('*') if p.suffix in MEDIA_SUFFIXES and not p.name.startswith('.')}
+
+
+# The sets' libraries, added when missing, then one scan when any was added or lacks a file. Added without their own
+# scan: Jellyfin drops a library's scan while another runs, even one only finishing its post-scan tasks, so a second
+# library added right after the first is never scanned (LibraryManager.StartScanInBackground, LibraryManager.cs:3939).
+# A file made beside an item already scanned (Alpha's subtitle, a poster) shows only after that item's own refresh.
+def libraries(token, names, made):
+    have = folders(token)
+    for name in names:
+        title, kind = LIBRARIES[name]
+        path = str(DIR / 'media' / name)
+        if title in have and path not in have[title].get('Locations', []):
+            raise SystemExit(f'library {title} exists without {path}: remove it, or use another JELLYFIN_LIVE_DIR')
+        if title not in have:
+            q = urllib.parse.urlencode({'name': title, 'collectionType': kind, 'refreshLibrary': 'false'})
+            call('POST', f'/Library/VirtualFolders?{q}', token, {'LibraryOptions': {'PathInfos': [{'Path': path}]}})
+            print(f'added library {title}')
+    ids = {name: wait(f'library {LIBRARIES[name][0]}', lambda: folders(token).get(LIBRARIES[name][0], {}).get('ItemId'))
+           for name in names}
+    before = {name: scanned(token, ids[name]) for name in names}
+    if any(media_files(name) - before[name].keys() for name in names):
+        call('POST', '/Library/Refresh', token)
+    for name in names:
+        want = media_files(name)
+        found = wait(f'scan of {LIBRARIES[name][0]} ({len(want)} files)',
+                     lambda: (lambda s: s if want <= s.keys() else None)(scanned(token, ids[name])))
+        for path in {str(p.parent) for p in made[name] if p.suffix not in MEDIA_SUFFIXES}:
+            for item_path, item_id in found.items():
+                if item_path in before[name] and str(pathlib.PurePath(item_path).parent) == path:
+                    q = urllib.parse.urlencode({'MetadataRefreshMode': 'Default', 'ImageRefreshMode': 'Default'})
+                    call('POST', f'/Items/{item_id}/Refresh?{q}', token)
+        print(f'{LIBRARIES[name][0]}: {len(found)} files scanned')
+
+
+def livetv(token):
+    config = call('GET', '/System/Configuration/livetv', token)
+    m3u, xml = str(DIR / 'media' / 'livetv' / 'channels.m3u'), str(DIR / 'media' / 'livetv' / 'guide.xml')
+    if not any(t.get('Url') == m3u for t in config.get('TunerHosts', [])):
+        call('POST', '/LiveTv/TunerHosts', token, {'Type': 'm3u', 'Url': m3u, 'FriendlyName': 'Live test channels'})
+        print('added the M3U tuner')
+    if not any(p.get('Path') == xml for p in config.get('ListingProviders', [])):
+        call('POST', '/LiveTv/ListingProviders?validateListings=false&validateLogin=false', token,
+             {'Type': 'xmltv', 'Path': xml, 'EnableAllTuners': True})
+        print('added the XMLTV guide')
+    task = next(t for t in call('GET', '/ScheduledTasks', token) if t.get('Key') == 'RefreshGuide')
+    call('POST', f'/ScheduledTasks/Running/{task["Id"]}', token)
+    time.sleep(2)
+    wait('the guide refresh', lambda: call('GET', f'/ScheduledTasks/{task["Id"]}', token)['State'] == 'Idle', timeout=180, step=4)
+    channels = call('GET', '/LiveTv/Channels?Limit=0', token)['TotalRecordCount']
+    upcoming = call('GET', '/LiveTv/Programs?HasAired=false&Limit=0', token)['TotalRecordCount']
+    if channels < CHANNELS or not upcoming:
+        raise SystemExit(f'Live TV: {channels} channels, {upcoming} programmes to come after the guide refresh')
+    print(f'Live TV: {channels} channels, {upcoming} programmes to come')
+
+
+# media/items.json: every item in this tool's libraries (whichever sets this run named), by its path under media/,
+# and each Live TV channel as livetv/<its name>.
+def item_map(token):
+    media = str(DIR / 'media') + '/'
+    out = {}
+    have = folders(token)
+    for title, _ in LIBRARIES.values():
+        for item in items(token, have[title]['ItemId']) if title in have else []:
+            if (item.get('Path') or '').startswith(media):
+                out[item['Path'][len(media):]] = {'Id': item['Id'], 'Name': item['Name'], 'Type': item['Type']}
+    for channel in call('GET', '/LiveTv/Channels', token)['Items']:
+        out[f'livetv/{channel["Name"]}'] = {'Id': channel['Id'], 'Name': channel['Name'], 'Type': channel['Type']}
+    path = DIR / 'media' / 'items.json'
+    write_atomically(path, lambda p: p.write_text(json.dumps(dict(sorted(out.items())), indent=2) + '\n'))
+    print(f'{len(out)} items: {path}')
+
+
+# ==== The run =========================================================================================================
+
+def main():
+    ap = argparse.ArgumentParser(description='Test media for the live checks (tools/live-server.sh).')
+    ap.add_argument('--sets', default=','.join(DEFAULT_SETS),
+                    help=f'comma-separated, of {", ".join(SETS)} (default: {",".join(DEFAULT_SETS)})')
+    ap.add_argument('--files-only', action='store_true', help='make the files, and leave the server alone')
+    args = ap.parse_args()
+    sets = [s for s in args.sets.split(',') if s]
+    unknown = [s for s in sets if s not in SETS]
+    if unknown or not sets:
+        ap.error(f'--sets: unknown {", ".join(unknown) or "(none given)"}; the sets are {", ".join(SETS)}')
+    if not shutil.which('ffmpeg'):
+        raise SystemExit('needs ffmpeg')
+
+    made = {}
+    for name in sets:
+        made[name] = make_set(name)
+        print(f'{name}: {len(made[name])} files made' + (', the guide rewritten' if name == 'livetv' else ''))
+    if args.files_only:
+        return
+
+    token = sign_in()
+    libraries(token, [name for name in sets if name in LIBRARIES], made)
+    if 'livetv' in sets:
+        livetv(token)
+    item_map(token)
+
+
+if __name__ == '__main__':
+    main()
