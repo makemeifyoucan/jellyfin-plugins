@@ -362,6 +362,60 @@ async function open(answers, opts = {}) {
         close();
     }
     {
+        // Refreshes, each answered by the test: the same answer draws the same, a changed one shows in every part, a failed
+        // one says so, and the answer after it draws every part again (also when it is the one drawn before the failure).
+        const later = JSON.parse(JSON.stringify(full));
+        later.Playing = 4;
+        later.Sessions[0].Playing.PositionTicks = 759 * T;
+        later.Sessions[3].LastActivityUtc = iso(Date.now() - 7200000);
+        const { doc, shown, errors, close } = await open(full, { every: 20 });
+        const parts = () => ['#sciLoad', '#sciLoadNote', '#sciPlaying', '#sciIdle'].map(id => doc.querySelector(id).innerHTML);
+        const answer = async x => {
+            const n = shown.held.length;
+            await until(() => shown.held.length === n + 1);
+            shown.held[n](x);
+            await wait(10);
+        };
+        shown.hold = true;
+        const before = parts();
+        await answer(full);
+        check('refresh: the same answer draws the same', JSON.stringify(parts()) === JSON.stringify(before));
+        await answer(later);
+        const after = parts();
+        check('refresh: a changed answer shows in every part', /Playing4/.test(doc.querySelector('#sciLoad').textContent) &&
+            /12:39 of 45:00/.test(doc.querySelector('#sciPlaying').textContent) && /2h 0m ago/.test(doc.querySelector('#sciIdle').textContent), after.join(' | ').slice(0, 300));
+        await answer(new Error('500'));
+        check('refresh failed: says so, the other parts emptied', /Couldn't load the sessions/.test(doc.querySelector('#sciPlaying').textContent) &&
+            doc.querySelector('#sciLoad').innerHTML === '' && doc.querySelector('#sciIdle').innerHTML === '');
+        await answer(later);
+        check('refresh after a failure: the answer drawn before it is drawn again in every part', JSON.stringify(parts()) === JSON.stringify(after) && errors.length === 0);
+        close();
+    }
+    {
+        // Focus kept where a refresh can't take it: in the message box (outside the parts drawn), and not moved onto another
+        // session's Stop… once the focused one's session has stopped.
+        const later = JSON.parse(JSON.stringify(full));
+        later.Sessions[0].Playing.PositionTicks = 759 * T;
+        const gone = JSON.parse(JSON.stringify(later));
+        delete gone.Sessions[2].Playing;
+        const { doc, shown, errors, close } = await open(full, { every: 20 });
+        const answer = async x => {
+            const n = shown.held.length;
+            await until(() => shown.held.length === n + 1);
+            shown.held[n](x);
+            await wait(10);
+        };
+        shown.hold = true;
+        doc.querySelector('#sciMessageText').focus();
+        await answer(later);
+        check('focus: in the message box, a refresh leaves it there', doc.activeElement === doc.querySelector('#sciMessageText'));
+        doc.querySelector('[data-stop="s3"]').focus();
+        await answer(gone);
+        check('focus: on a Stop… whose session stopped, not moved onto another session\'s', !doc.querySelector('[data-stop="s3"]') &&
+            !(doc.activeElement && doc.activeElement.hasAttribute('data-stop')) && errors.length === 0, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        close();
+    }
+    {
         // A conversion Jellyfin says little about: what is known is named, the rest is "converted" or left out.
         const sparse = {
             Load: {}, Playing: 2, Transcoding: 2,
