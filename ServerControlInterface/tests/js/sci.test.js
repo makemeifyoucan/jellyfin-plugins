@@ -659,6 +659,46 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
+        // The Restart dialog holding Jellyfin's request, the connection dropped, then the server saying it restarts:
+        // the restart is under way, so the dialog closes and the request it held is cancelled.
+        const t = await open();
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        xhr.abort = () => { xhr.aborted = true; };
+        xhr.send();
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        t.server.state = 'down';
+        ws.dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card() && /Lost the connection/.test(t.card().textContent));
+        announce(t);
+        await until(() => t.card() && /restarting/.test(t.card().textContent));
+        check('lost: ...then the server saying it restarts closes the dialog, cancelling its request', !t.dialog() && !!xhr.aborted && t.xhrSent.length === 0,
+            !!t.dialog() + ' ' + xhr.aborted + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // The same dialog, the connection dropped, then the server back as a new start, unannounced (it restarted all the
+        // same): the dialog closes, cancelling its request, so the reload's countdown and its Stay aren't under it.
+        const t = await open({ timing: { reloadIn: 2500 } });
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        xhr.abort = () => { xhr.aborted = true; };
+        xhr.send();
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        t.server.state = 'down';
+        ws.dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card() && /Lost the connection/.test(t.card().textContent));
+        t.server.boot = 'boot-2';
+        t.server.state = 'up';
+        await until(() => t.card() && t.card().querySelector('[data-sci="stay"]'), 1000);
+        check('lost: ...or back as a new start: the dialog closes, cancelling its request, and the reload\'s Stay is on top', !t.dialog() && !!xhr.aborted &&
+            !!t.card() && !!t.card().querySelector('[data-sci="stay"]'), !!t.dialog() + ' ' + xhr.aborted + ' ' + (t.card() && t.card().textContent));
+        if (t.card() && t.card().querySelector('[data-sci="stay"]')) {
+            t.click(t.card().querySelector('[data-sci="stay"]'));
+        }
+        await shut(t);
+    }
+    {
         // The restart never happens: the server keeps answering as the same start.
         const t = await open();
         t.w.ServerControlInterface.openRestartDialog('now');
@@ -1560,6 +1600,35 @@ async function restartThrough(t, opts = {}) {
         const kept = t.card() && t.card().querySelector('[data-sci="cancelPlan"]');
         check('alerts: their words changing leave the plan\'s part as it is: a Cancel that failed still says so',
             kept === b && /Didn't cancel/.test(kept.textContent) && /4\.1 GB/.test(t.card().textContent), t.card() && t.card().textContent);
+        await shut(t);
+    }
+    {
+        // The card's buttons pressed from the keyboard until nothing is left on it (alerts dismissed, the plan cancelled,
+        // maintenance mode turned off): with the card gone, focus is left where it fell, nothing on the page takes it.
+        const server = makeServer();
+        const alert = k => ({ Key: k, Problem: true, Text: k + ' is wrong.' });
+        server.alerts = ['A', 'B', 'C', 'D'].map(alert);
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server });
+        await until(() => t.card() && /Server health/.test(t.card().textContent) && /Restart scheduled/.test(t.card().textContent));
+        const press = sel => {
+            const b = t.card().querySelector(sel);
+            b.focus();
+            t.click(b);
+        };
+        const where = () => (t.doc.activeElement ? t.doc.activeElement.outerHTML.slice(0, 60) : 'none');
+        press('[data-sci="alertsSeen"]');
+        press('[data-sci="alertsSeen"]');
+        server.alerts = ['E', 'F'].map(alert);
+        await t.w.ServerControlInterface.refresh();
+        press('[data-sci="cancelPlan"]');
+        await until(() => !/Restart scheduled/.test(t.card().textContent));
+        server.maint = Object.assign({}, maintOn);
+        await t.w.ServerControlInterface.refresh();
+        press('[data-sci="maintOff"]');
+        await until(() => !/Maintenance mode is on/.test(t.card().textContent));
+        press('[data-sci="alertsSeen"]');
+        check('focus: the card gone with the last Dismiss: left where it fell', !t.card() && t.doc.activeElement === t.doc.body, where());
         await shut(t);
     }
 
