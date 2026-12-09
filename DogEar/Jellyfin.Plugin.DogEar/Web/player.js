@@ -32,8 +32,9 @@
  *                       what jellyfin-web asks of a player · the voice boost's sound path
  *   Jellyfin's bugs     the sound path's sleep (Android) · the Android app's audio output ·
  *                       a book started without a tap · a leftover player after a video · changes of item ·
- *                       a stop between two items · a stop during a stream change · a failing 'playbackstop' listener ·
- *                       the TV remote's Pause key · KDE Plasma's media controls · set up as the player is made
+ *                       a stop between two items · a stop during a stream change · a pause between two files ·
+ *                       a failing 'playbackstop' listener · the TV remote's Pause key · KDE Plasma's media controls ·
+ *                       set up as the player is made
  *   for DogEar          what audiobooks.js asks of the player, then hub.ready
  *   registration        (the name jellyfin-web asks for, on window) when jellyfin-web leaves it out
  *   the device profile  appHost's, for the files this player plays (getDeviceProfile)
@@ -163,7 +164,7 @@
         var absolute = null;      // whether a transcode's clock starts at the file's (true) or at 0; null: not known yet
         var pendingStartS = null; // direct play: the start position, until the element has gone there
         var startSeek = false;    // the element is seeking to that start (its 'seeking' is queued): no seek of the listener's
-        var seekTo = null;        // {ms, from, at, element, late}: a seek on its way (see "where a seek lands")
+        var seekTo = null;        // {ms, from, at, element, n, late}: a seek on its way (see "where a seek lands")
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
         var pausedAt = 0;         // when the listener paused (smart rewind)
@@ -317,6 +318,14 @@
             if (Math.abs((el.currentTime || 0) - s) >= 0.5) {
                 startSeek = true;
                 el.currentTime = s;
+            }
+        }
+
+        function otherOrigin(url) {
+            try {
+                return new URL(url, location.href).origin !== location.origin;
+            } catch (e) {
+                return true;
             }
         }
 
@@ -488,7 +497,7 @@
         // isn't played (staleChange).
         var SEEK_LANDS_MS = 15000;
         var seeksWatched = null;
-        var seeksAsked = [], seeksMade = 0, seekLanded = 0; // the start's latest seeks (numbered), the last landed
+        var changesAsked = [], seeksMade = 0; // stream changes asked under the start loaded, unanswered (staleChange)
 
         // A place in the file, in ticks: the element's time in direct play, otherwise a new stream from there.
         function seekFile(ticks) {
@@ -509,7 +518,6 @@
         function seeking(ms, own) {
             var s = seekOnItsWay();
             seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: Date.now(), element: !!own, n: ++seeksMade };
-            seeksAsked = seeksAsked.slice(-9).concat(seekTo);
             pausedAt = 0;
         }
 
@@ -530,9 +538,13 @@
         }
 
         function landed(s, atMs) {
-            seekLanded = s.n;
+            supersede(s.n);
             log('seeked', { fromS: Math.round(s.from / 100) / 10, toS: Math.round(atMs / 100) / 10 });
             tellDogEar('seeked', { from: Math.floor(s.from * TICKS_PER_MS), to: Math.floor(atMs * TICKS_PER_MS) });
+        }
+
+        function supersede(n) {
+            changesAsked = changesAsked.filter(function (c) { return c.n > n; });
         }
 
         // Whether the old stream's end or error (what) waits for a seek's new stream. jellyfin-web sets isChangingStream
@@ -586,6 +598,9 @@
         };
 
         self.getDeviceProfile = function (item, options) {
+            if (options && opts) {
+                changesAsked.push({ ms: placeMs(), n: ++seeksMade });
+            }
             var base = appHost && typeof appHost.getDeviceProfile === 'function' ? appHost.getDeviceProfile(item, options) : null;
             return Promise.resolve(base).then(deviceProfile);
         };
@@ -604,7 +619,7 @@
             watchSeeks();
             if (!streamChange(streamInfo)) {
                 seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands (below)
-                seeksAsked = [];
+                changesAsked = [];
             }
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
@@ -623,10 +638,10 @@
             }
             log('play', { item: streamInfo.item && streamInfo.item.Id, method: streamInfo.playMethod, startS: Math.round(startTicks / TICKS) });
             // As Jellyfin's own player: CORS for the server's files, so Web Audio can read them (the sound path), and none
-            // for a remote source, whose site may not allow it. Once routed, though, the element stays routed, and media
+            // for a remote site, which may not allow it. Once routed, though, the element stays routed, and media
             // fetched without CORS would reach the path as silence: a remote source then asks for CORS too, and where its
             // site refuses, it fails to load and jellyfin-web plays it through the server instead.
-            var remote = streamInfo.mediaSource && streamInfo.mediaSource.IsRemote;
+            var remote = streamInfo.mediaSource && streamInfo.mediaSource.IsRemote && otherOrigin(streamInfo.url);
             if (remote && !graph) {
                 a.removeAttribute('crossorigin');
             } else {
@@ -640,7 +655,7 @@
             a.src = streamInfo.url + (pendingStartS ? '#t=' + pendingStartS : '');
             applyRate();
             applyVolume();
-            var p = a.play();
+            var p = pauseNext ? (pauseNext = false) : a.play();
             var failed = new Promise(function (resolve, reject) {
                 failStart = function (code) {
                     var e = new Error('media error ' + code);
@@ -772,12 +787,13 @@
         };
 
         self.pause = function () {
-            if (el) {
+            if (!betweenFiles(true) && el) {
                 el.pause();
             }
         };
 
         self.unpause = function () {
+            betweenFiles(false);
             if (el && opts) {
                 var p = el.play();
                 if (p && p.catch) {
@@ -792,7 +808,7 @@
         };
 
         self.paused = function () {
-            return el && opts ? el.paused : false;
+            return el && opts ? el.paused : pauseNext;
         };
 
         // Jellyfin's own speed controls (its menu, the speed keys, a remote's command): kept for the book by DogEar.
@@ -1260,6 +1276,7 @@
                 }
                 var at = Date.now(), m = beginMove(), result;
                 playsUnderWay.push(at);
+                pauseNext = false;
                 var settled = function () {
                     var i = playsUnderWay.indexOf(at);
                     if (i >= 0) {
@@ -1297,10 +1314,11 @@
                         cancelledAfterLetGo(pm);
                     }
                     changeAt = 0;
+                    pauseNext = false;
                     // The move's end, unless a play asked of playbackManager is still under way: this may be an
                     // older play's start, failure or cancel, and the move a newer one's. Each such play ends its own
-                    // (settled).
-                    if (!playsUnderWay.length) {
+                    // (settled). Nor a move a Stop ended.
+                    if (!changeUnderWay() && !(move && move.stopped)) {
                         move = null;
                     }
                 });
@@ -1366,6 +1384,7 @@
         function endChange() {
             var m = moveUnderWay();
             lastStop = Date.now();
+            pauseNext = false;
             if (!changeUnderWay() && !m) {
                 return false;
             }
@@ -1422,7 +1441,9 @@
         // `playbackmanager.js` stop, line 4087), so nothing would reset the queue, announce the stop or hide the bar.
         // And while this player's stream starts with no player current (a book started from idle: a player becomes
         // current only as its start is reported, line 3387), a Stop naming none that overtook its play goes to this
-        // player too, so the play() it interrupts is left unanswered (see "a stop between two items").
+        // player too, so the play() it interrupts is left unanswered (see "a stop between two items"). A theme song's
+        // stop on a page change (themeMediaPlayer.js stopIfPlaying) names none too and can't be told apart: it counts
+        // as a Stop, since a Stop lost would play the book after the listener stopped it.
         function watchStop(pm) {
             var stop = pm.stop;
             if (typeof stop !== 'function') {
@@ -1466,18 +1487,20 @@
         // 1800-1806). A Stop in that time goes unheard: onPlaybackStopped returns at once while the flag is set
         // (line 3558: no stop report, no 'playbackstop', the session stays), and then the new stream plays anyway, after
         // the listener stopped it. A Stop pressed before the flag is set is heard, and then the new stream plays all the
-        // same. So a stop here clears the flag first (jellyfin-web hears it), and a stream change that lands when this
-        // player holds nothing, or another file, isn't played (play), whatever jellyfin-web set it as. Nor is one asked
-        // under another play of the file: jellyfin-web builds a change from the item of the play it was asked under
-        // (lines 1716 and 1754), which a new start of the file has fetched again. Nor one of a seek that a newer seek
-        // has landed after (see "where a seek lands"). Each is logged as not played.
+        // same. So a stop here clears the flag first (jellyfin-web hears it), and a change plays (play) only if asked
+        // since the file started and after the last seek that landed: changeStream first asks getDeviceProfile with
+        // options (line 1718, its only such call), from the player's place (placeMs; lines 2290-2303). Not one asked
+        // before a Stop and a new start (of the same item object too: itemDetails/index.js 1974-1977), or before a
+        // newer landing: logged.
         function staleChange(streamInfo) {
-            var item = streamInfo.item, ms = (streamInfo.playerStartPositionTicks || 0) / TICKS_PER_MS;
-            var asked = seeksAsked.filter(function (s) { return Math.abs(s.ms - ms) < 1000; }).pop();
-            var stale = !opts || (item && opts.item && item !== opts.item) ? 'stream change after a stop'
-                : !!asked && asked.n < seekLanded ? 'an older seek\'s stream change' : '';
+            var ms = (streamInfo.playerStartPositionTicks || 0) / TICKS_PER_MS;
+            var asked = changesAsked.filter(function (c) { return Math.abs(c.ms - ms) < 1000; })[0];
+            if (asked) {
+                supersede(asked.n);
+            }
+            var stale = !opts ? 'stream change after a stop' : asked ? '' : 'stream change of an earlier start or seek';
             if (stale) {
-                log(stale + ': not played', { item: item && item.Id });
+                log(stale + ': not played', { item: streamInfo.item && streamInfo.item.Id });
             }
             return !!stale;
         }
@@ -1486,6 +1509,23 @@
         // has resetSubtitleOffset set to false (playbackmanager.js:1757).
         function streamChange(streamInfo) {
             return streamInfo.resetSubtitleOffset === false;
+        }
+
+        // ---- a pause between two files
+
+        // Jellyfin's Pause while the book changes files would pause the empty element (`playbackmanager.js` playPause,
+        // 12.4 lines 4109-4133): the next file starts paused instead (play). A play takes it back; the change's end, a
+        // Stop or a new play forgets it.
+        var pauseNext = false;
+
+        // A pause (paused) or play between two files, kept and told; false when not between two files.
+        function betweenFiles(paused) {
+            if (opts || !(paused ? changeUnderWay() : pauseNext)) {
+                return false;
+            }
+            pauseNext = paused;
+            fire(paused ? 'pause' : 'unpause');
+            return true;
         }
 
         // ---- a failing 'playbackstop' listener (Now Playing on phones)
