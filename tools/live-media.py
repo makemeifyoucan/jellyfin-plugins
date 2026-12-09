@@ -54,8 +54,9 @@ CHANNELS = 24
 
 # ==== The files =======================================================================================================
 
+# -nostdin: several run at once, and each would otherwise read the terminal (a "q" typed there ends an encode early).
 def ffmpeg(*args):
-    return ['ffmpeg', '-loglevel', 'error', '-y', *args]
+    return ['ffmpeg', '-nostdin', '-loglevel', 'error', '-y', *args]
 
 
 def tone(hz, seconds):
@@ -191,7 +192,8 @@ def write_atomically(path, make):
 def make_sets(names):
     jobs = [(name, MEDIA / name / rel, make) for name in names for rel, make in FILES[name]()]
     jobs = [job for job in jobs if not job[1].exists()]
-    pool = concurrent.futures.ThreadPoolExecutor(min(4, len(os.sched_getaffinity(0))))
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1  # Linux has it
+    pool = concurrent.futures.ThreadPoolExecutor(min(4, cpus))
     try:
         for future in [pool.submit(write_atomically, path, make) for _, path, make in jobs]:
             future.result()
@@ -304,17 +306,20 @@ def livetv(token):
              {'Type': 'xmltv', 'Path': xml, 'EnableAllTuners': True})
         print('added the XMLTV guide')
     task = next(t for t in call('GET', '/ScheduledTasks', token) if t.get('Key') == 'RefreshGuide')
-    # A run that starts after this request: Jellyfin ignores a request to run the task while it runs (one it queued
-    # itself when the tuner or the guide was added, reading the guide as it was), and answers 204 all the same
-    # (ScheduledTaskWorker.ExecuteInternal, ScheduledTaskWorker.cs:304). So the request is made again whenever the task
-    # is idle without such a run. Times compared to the second, as UTC text (Jellyfin's run on this container's clock).
-    asked = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=1)).strftime('%Y-%m-%dT%H:%M:%S')
+    # A run that starts after this request and completes: Jellyfin ignores a request to run the task while it runs (one
+    # it queued itself when the tuner or the guide was added, reading the guide as it was), and answers 204 all the same
+    # (ScheduledTaskWorker.ExecuteInternal, ScheduledTaskWorker.cs:304); adding the guide cancels a run the tuner's
+    # addition started (CancelIfRunningAndQueue, ListingsManager.cs:81). So the request is made again whenever the task
+    # is idle without such a run. Times compared as UTC text to the microsecond (Jellyfin runs on this container's
+    # clock, and writes seven digits of a second, so a run that starts in the same microsecond counts).
+    asked = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')
 
     def refreshed():
         state = call('GET', f'/ScheduledTasks/{task["Id"]}', token)
         if state['State'] != 'Idle':
             return False
-        if ((state.get('LastExecutionResult') or {}).get('StartTimeUtc') or '')[:19] >= asked:
+        last = state.get('LastExecutionResult') or {}
+        if (last.get('StartTimeUtc') or '')[:26] >= asked and last.get('Status') == 'Completed':
             return True
         call('POST', f'/ScheduledTasks/Running/{task["Id"]}', token)
         return False

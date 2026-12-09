@@ -16,7 +16,7 @@ function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : JSON.stringify(detail)); }
 }
 
-if (spawnSync('ffprobe', ['-version']).status !== 0 || spawnSync('python3', ['--version']).status !== 0) {
+if ([['ffmpeg', '-version'], ['ffprobe', '-version'], ['python3', '--version']].some(([tool, arg]) => spawnSync(tool, [arg]).status !== 0)) {
     console.log('live-media: skipped (needs python3 and ffmpeg)');
     process.exit(0);
 }
@@ -68,7 +68,7 @@ check('Alpha: about 20 s', near(alpha, 20), alpha.format.duration);
 const colour = (file) => [...spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
     .stdout];
 const posters = ['Alpha (2020)', 'Bravo (2021)', 'Charlie (2022)'].map((m) => colour(path.join(all.media, 'movies', m, 'poster.jpg')));
-check('the posters: #335577, #436577 and #536577', posters.every((rgb, i) => [0x33 + 0x10 * i, 0x55 + 0x10 * i, 0x77]
+check('the posters: #335577, #436577 and #537577', posters.every((rgb, i) => [0x33 + 0x10 * i, 0x55 + 0x10 * i, 0x77]
     .every((want, c) => Math.abs(rgb[c] - want) <= 6)), posters);
 const episode = probe(path.join(all.media, 'shows/Test Show (2022)/Season 01/Test Show (2022) - S01E03.mp4'), '-show_format');
 check('an episode: about 8 s', near(episode, 8), episode.format.duration);
@@ -133,6 +133,13 @@ const none = run(['--files-only', '--sets', ',']);
 check('no set at all: refused (exit 2)', none.status === 2 && /none given/.test(none.out), none.out);
 
 // ---- Files made side by side ----
+
+// Keys on the terminal don't reach ffmpeg: a "q" there would end an encode early.
+const keys = path.join(scratch, 'keys');
+const typed = spawnSync('python3', [TOOL, '--files-only', '--sets', 'music'],
+    { input: 'q'.repeat(1000) + '\n', env: { ...process.env, JELLYFIN_LIVE_DIR: keys }, encoding: 'utf8' });
+check('"q" on stdin: every track made, whole', typed.status === 0
+    && near(probe(path.join(keys, 'media/music/Test Artist/Test Album/01 - Test Track.mp3'), '-show_format'), 180), typed.stderr);
 
 const twice = run(['--files-only', '--sets', 'livetv,shows,livetv']);
 check('a set named twice: made once, and reported once', twice.status === 0
