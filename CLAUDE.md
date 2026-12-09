@@ -136,10 +136,10 @@ not the check: "both copies load at every start" was copied into three plugins' 
 1. **Look it up** in the ledger (*Web Client Fixes: the bug ledger*, below): by issue, then the whole collection for the
    symptom. Skip a `rejected` bug unless something changed, and say what.
 2. **See the bug** before writing the fix: in Jellyfin's code (`../jellyfin/`; the file and line go in the fix's
-   comment) and live, in Jellyfin 12.4 with your plugin alone. Check the newest Jellyfin too (the latest stable
-   release, or the latest release candidate when one is out: README *Checking against Jellyfin's next version*), and
-   say in the fix's ledger entry whether it is already fixed there, so a bug Jellyfin has fixed isn't worked around
-   unasked.
+   comment) and live, in the current stable Jellyfin (*The cloud environment*, below) with your plugin alone. A
+   Jellyfin bug is also checked on the latest release candidate when one is out and the bug's code changed in it
+   (README *Checking against Jellyfin's next version*, through the lock): its ledger entry says whether the RC fixes
+   it, and one the RC fixes still gets its fix for the stable release unless the user says otherwise.
 3. **Write a test and show it fails on the old code** (your plugin's `CLAUDE.md` says how to run its tests on another
    version). A test that passes there doesn't pin the fix down: change it until it fails.
 4. **Touch only your own players and elements** (*One plugin per conversation*, above).
@@ -309,8 +309,11 @@ starts). Its setup script installs the .NET 10 SDK and the repository's npm pack
 `v12.4`) in `../jellyfin/`, for checking a bug against Jellyfin's code and citing its file and line, and downloads the
 Jellyfin 12.4 server to `/tmp/jellyfin-live` (where `tools/live-server.sh` looks by default). Its network allows
 GitHub, `repo.jellyfin.org` and all twelve of Jellyfin's download mirrors, so `tools/live-server.sh` can run a real
-Jellyfin. Live checks log refused requests to `www.gstatic.com` (jellyfin-web's Chromecast script and fonts) and to
-Jellyfin's movie metadata providers: harmless, and left blocked on purpose. A conversation in the Default environment
+Jellyfin. Tests, builds and live checks run on the current stable release, 12.4 today: when Jellyfin ships a new one,
+the All plugins conversation moves the setup script, `tools/live-server.sh`'s default and the citations' source to it.
+Only a bug is also checked on a release candidate (fix step 2). Live checks log refused requests to `www.gstatic.com`
+(jellyfin-web's Chromecast script and fonts) and to Jellyfin's movie metadata providers: harmless, and left blocked on
+purpose. A conversation in the Default environment
 lacks these: say so to the user rather than working around it.
 
 jellyfin-web's own tests or build: its `npm ci` stops on `classlist.js`, a GitHub archive download (for old browsers)
