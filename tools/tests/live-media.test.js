@@ -145,17 +145,22 @@ const twice = run(['--files-only', '--sets', 'livetv,shows,livetv']);
 check('a set named twice: made once, and reported once', twice.status === 0
     && JSON.stringify(sets(twice.out)) === JSON.stringify(['livetv', 'shows']) && /livetv: 1 files made/.test(twice.out), twice.out);
 
-// A failing ffmpeg (a stand-in that logs each run and fails after a moment): the run stops with its error, and the
-// encodes still waiting are cancelled rather than run one after another to the end.
+// A failing ffmpeg: a stand-in that logs each run, and fails, the first after 2 s, the second at once, the others after
+// 1 s. The run stops with the second's error as it comes, not when the first is done, and the encodes still waiting
+// are cancelled: the four the pool started, and the one the second's worker picks up before the cancel.
 const bin = path.join(scratch, 'bin');
 fs.mkdirSync(bin);
-fs.writeFileSync(path.join(bin, 'ffmpeg'), `#!/bin/sh\necho run >> "${path.join(scratch, 'ffmpeg.log')}"\nsleep 0.2\necho broken >&2\nexit 1\n`, { mode: 0o755 });
+const mark = (n) => path.join(scratch, `run-${n}`);
+fs.writeFileSync(path.join(bin, 'ffmpeg'), [
+    '#!/bin/sh', `echo run >> "${path.join(scratch, 'ffmpeg.log')}"`,
+    `if mkdir "${mark(1)}" 2>/dev/null; then sleep 2; elif mkdir "${mark(2)}" 2>/dev/null; then :; else sleep 1; fi`,
+    'echo broken >&2', 'exit 1', ''].join('\n'), { mode: 0o755 });
 const broken = spawnSync('python3', [TOOL, '--files-only'], {
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, JELLYFIN_LIVE_DIR: path.join(scratch, 'broken') }, encoding: 'utf8' });
 const runs = fs.readFileSync(path.join(scratch, 'ffmpeg.log'), 'utf8').split('\n').filter(Boolean).length;
 check('a failing ffmpeg: exits 1 with its error', broken.status === 1 && /ffmpeg failed \(1\)/.test(broken.stderr) && /broken/.test(broken.stderr),
     broken.stderr);
-check('a failing ffmpeg: no more than a pool of runs, not all 22', runs <= 8, runs);
+check('a failing ffmpeg: stopped at the first failure, with no more than a pool of runs and one', runs <= 5, runs);
 check('a failing ffmpeg: nothing from ffmpeg kept, and nothing part-made', list(path.join(scratch, 'broken'))
     .every((f) => !/\.(mp4|mkv|mp3|m4b|jpg)$/.test(f) && !path.basename(f).startsWith('.')), list(path.join(scratch, 'broken')));
 

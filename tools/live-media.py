@@ -147,7 +147,8 @@ def stamp(t):
 
 
 # Rewritten on every run: programmes of 30 or 60 minutes from 3 hours ago, in UTC with +0000 (other offsets have left
-# the guide empty around now).
+# the guide empty around now). Jellyfin reads it afresh when the guide is added, and otherwise once its own copy is an
+# hour old (XmlTvListingsProvider.cs:71): either way, a guide that runs from 3 hours back to over a day ahead.
 def guide_xml():
     start = datetime.datetime.now(datetime.timezone.utc).replace(minute=0, second=0, microsecond=0) - datetime.timedelta(hours=3)
     lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<tv generator-info-name="live-media">']
@@ -194,13 +195,14 @@ def make_sets(names):
     jobs = [job for job in jobs if not job[1].exists()]
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1  # Linux has it
     pool = concurrent.futures.ThreadPoolExecutor(min(4, cpus))
+    futures = [pool.submit(write_atomically, path, make) for _, path, make in jobs]
     try:
-        for future in [pool.submit(write_atomically, path, make) for _, path, make in jobs]:
-            future.result()
-    except BaseException:
+        concurrent.futures.wait(futures, return_when=concurrent.futures.FIRST_EXCEPTION)
+        for future in futures:
+            if future.done():
+                future.result()
+    finally:
         pool.shutdown(cancel_futures=True)
-        raise
-    pool.shutdown()
     if 'livetv' in names:
         guide_xml()
     return {name: [path for n, path, _ in jobs if n == name] for name in names}
@@ -245,13 +247,47 @@ def folders(token):
 
 
 def items(token, parent):
-    q = urllib.parse.urlencode({'ParentId': parent, 'Recursive': 'true', 'Fields': 'Path'})
+    q = urllib.parse.urlencode({'ParentId': parent, 'Recursive': 'true', 'Fields': 'Path,MediaStreams'})
     return call('GET', f'/Items?{q}', token)['Items']
 
 
 # The library's media files that Jellyfin has as items (the library's own folder, and an album's or a series', aren't).
 def scanned(token, parent):
-    return {i['Path']: i['Id'] for i in items(token, parent) if pathlib.PurePath(i.get('Path') or '').suffix in MEDIA_SUFFIXES}
+    return {i['Path']: i for i in items(token, parent) if pathlib.PurePath(i.get('Path') or '').suffix in MEDIA_SUFFIXES}
+
+
+# Now as UTC text to the microsecond, as Jellyfin's times compare (it writes seven digits of a second: compare [:26]).
+def utc_text():
+    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')
+
+
+# A scheduled task (by its key), run, and waited for until a run that started after this request has completed.
+# Jellyfin ignores a request to run a task while it runs (one it queued itself, a guide refresh when the tuner or the
+# guide was added, say, reading the guide as it was) and answers 204 all the same (ScheduledTaskWorker.ExecuteInternal,
+# ScheduledTaskWorker.cs:304), and adding the guide cancels a run the tuner's addition started (CancelIfRunningAndQueue,
+# ListingsManager.cs:81): so the request is made again whenever the task is idle without such a run. Jellyfin runs on
+# this container's clock. A run that fails three times stops with its error.
+def run_task(token, key, what, timeout=180):
+    task = next((t for t in call('GET', '/ScheduledTasks', token) if t.get('Key') == key), None)
+    if not task:
+        raise SystemExit(f'{what}: Jellyfin lists no scheduled task {key}')
+    asked, failed = utc_text(), {}
+
+    def done():
+        state = call('GET', f'/ScheduledTasks/{task["Id"]}', token)
+        if state['State'] != 'Idle':
+            return False
+        last = state.get('LastExecutionResult') or {}
+        if (last.get('StartTimeUtc') or '')[:26] >= asked:
+            if last.get('Status') == 'Completed':
+                return True
+            if last.get('Status') == 'Failed':
+                failed[last['StartTimeUtc']] = last
+                if len(failed) >= 3:
+                    raise SystemExit(f'{what}: failed three times: {last.get("ErrorMessage") or "(no message)"}')
+        call('POST', f'/ScheduledTasks/Running/{task["Id"]}', token)
+        return False
+    wait(what, done, timeout)
 
 
 def media_files(name):
@@ -261,8 +297,9 @@ def media_files(name):
 # The sets' libraries, added when missing, then one scan of every library when any lacks a file. Added without their own
 # scan: Jellyfin drops a library's scan while another runs, even one only finishing its post-scan tasks, so a second
 # library added right after the first is never scanned (LibraryManager.StartScanInBackground, LibraryManager.cs:3939).
-# A file made beside an item already scanned (Alpha's subtitle, a poster) shows only after that item's own refresh.
-def libraries(token, names, made):
+# The scan is waited for to its end, not only until the items exist: Jellyfin saves new items first and reads their
+# streams, lengths and chapters later in the same scan.
+def libraries(token, names):
     have = folders(token)
     for name in names:
         title, kind = LIBRARIES[name]
@@ -276,22 +313,40 @@ def libraries(token, names, made):
     ids = {name: wait(f'library {LIBRARIES[name][0]}', lambda: folders(token).get(LIBRARIES[name][0], {}).get('ItemId'))
            for name in names}
     before = {name: scanned(token, ids[name]) for name in names}
-    refresh = any(media_files(name) - before[name].keys() for name in names)
-    if refresh:
-        call('POST', '/Library/Refresh', token)
-    item_refresh = urllib.parse.urlencode({'MetadataRefreshMode': 'Default', 'ImageRefreshMode': 'Default'})
+    if any(media_files(name) - before[name].keys() for name in names):
+        run_task(token, 'RefreshLibrary', 'the library scan')
     for name in names:
         title, want = LIBRARIES[name][0], media_files(name)
-
-        def complete():
-            found = scanned(token, ids[name])
-            return found if want <= found.keys() else None
-        found = wait(f'scan of {title} ({len(want)} files)', complete) if refresh else before[name]
-        beside = {str(p.parent) for p in made[name] if p.suffix not in MEDIA_SUFFIXES}
-        for item_path, item_id in found.items():
-            if item_path in before[name] and str(pathlib.PurePath(item_path).parent) in beside:
-                call('POST', f'/Items/{item_id}/Refresh?{item_refresh}', token)
+        found = scanned(token, ids[name])
+        if not want <= found.keys():
+            raise SystemExit(f'scan of {title}: {len(want - found.keys())} of its {len(want)} files not found')
+        sidecars(token, found)
         print(f'{title}: {len(found)} files scanned')
+
+
+# What an item lacks of the files beside it: a subtitle it doesn't list among its streams, a poster without its image.
+def unlisted(item):
+    folder = pathlib.Path(item['Path']).parent
+    subtitles = {s.get('Path') for s in item.get('MediaStreams') or [] if s.get('IsExternal')}
+    return [p.name for p in folder.iterdir() if not p.name.startswith('.') and (
+        p.suffix == '.srt' and str(p) not in subtitles or p.name == 'poster.jpg' and 'Primary' not in (item.get('ImageTags') or {}))]
+
+
+# A file beside an item it already has (Alpha's subtitle, a poster) shows only after that item's own refresh, which a
+# library scan doesn't do: refreshed, and waited for until the item lists it. Decided from what Jellyfin lists, so a
+# file an earlier run made (--files-only, or with the server down) counts too.
+def sidecars(token, found):
+    stale = {item['Id']: item['Path'] for item in found.values() if unlisted(item)}
+    if not stale:
+        return
+    q = urllib.parse.urlencode({'MetadataRefreshMode': 'Default', 'ImageRefreshMode': 'Default'})
+    for item_id in stale:
+        call('POST', f'/Items/{item_id}/Refresh?{q}', token)
+
+    def done():
+        q = urllib.parse.urlencode({'Ids': ','.join(stale), 'Fields': 'Path,MediaStreams'})
+        return not any(unlisted(item) for item in call('GET', f'/Items?{q}', token)['Items'])
+    wait(f'the refresh of {", ".join(sorted(pathlib.PurePath(p).name for p in stale.values()))}', done)
 
 
 def livetv(token):
@@ -305,25 +360,7 @@ def livetv(token):
         call('POST', '/LiveTv/ListingProviders?validateListings=false&validateLogin=false', token,
              {'Type': 'xmltv', 'Path': xml, 'EnableAllTuners': True})
         print('added the XMLTV guide')
-    task = next(t for t in call('GET', '/ScheduledTasks', token) if t.get('Key') == 'RefreshGuide')
-    # A run that starts after this request and completes: Jellyfin ignores a request to run the task while it runs (one
-    # it queued itself when the tuner or the guide was added, reading the guide as it was), and answers 204 all the same
-    # (ScheduledTaskWorker.ExecuteInternal, ScheduledTaskWorker.cs:304); adding the guide cancels a run the tuner's
-    # addition started (CancelIfRunningAndQueue, ListingsManager.cs:81). So the request is made again whenever the task
-    # is idle without such a run. Times compared as UTC text to the microsecond (Jellyfin runs on this container's
-    # clock, and writes seven digits of a second, so a run that starts in the same microsecond counts).
-    asked = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')
-
-    def refreshed():
-        state = call('GET', f'/ScheduledTasks/{task["Id"]}', token)
-        if state['State'] != 'Idle':
-            return False
-        last = state.get('LastExecutionResult') or {}
-        if (last.get('StartTimeUtc') or '')[:26] >= asked and last.get('Status') == 'Completed':
-            return True
-        call('POST', f'/ScheduledTasks/Running/{task["Id"]}', token)
-        return False
-    wait('the guide refresh', refreshed, timeout=180)
+    run_task(token, 'RefreshGuide', 'the guide refresh')
     channels = call('GET', '/LiveTv/Channels?Limit=0', token)['TotalRecordCount']
     upcoming = call('GET', '/LiveTv/Programs?HasAired=false&Limit=0', token)['TotalRecordCount']
     if channels < CHANNELS or not upcoming:
@@ -370,7 +407,7 @@ def main():
         return
 
     token = sign_in()
-    libraries(token, [name for name in sets if name in LIBRARIES], made)
+    libraries(token, [name for name in sets if name in LIBRARIES])
     if 'livetv' in sets:
         livetv(token)
     item_map(token)
