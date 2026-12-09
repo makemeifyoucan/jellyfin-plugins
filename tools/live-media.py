@@ -9,10 +9,12 @@
 #
 # Run it again at any time: it makes only the files that are missing, adds only the libraries that are missing, and
 # scans only when a library lacks a file. A missing file another live folder beside this one already has (the stable
-# server's /tmp/jellyfin-live, or a development build's /tmp/jellyfin-live-<build>) is hard-linked from there instead of
-# made again, so a new build's folder takes seconds. The names and folders stay the same from run to run, and Jellyfin's item ids
-# follow the path, so they do too. $JELLYFIN_LIVE_DIR/media/items.json maps each item's path under media/ (a Live TV
-# channel's is livetv/<its name>) to its { "Id", "Name", "Type" }, for every set on the server.
+# server's /tmp/jellyfin-live, or a development build's /tmp/jellyfin-live-<build>: live-server.sh's names) is
+# hard-linked from there instead of made again, so a new build's folder takes seconds; a file is matched by its path, so
+# after changing how one is made, remove it from every jellyfin-live* folder. The names and folders stay the same from
+# run to run, and Jellyfin's item ids follow the path, so they do too. $JELLYFIN_LIVE_DIR/media/items.json maps each
+# item's path under media/ (a Live TV channel's is livetv/<its name>) to its { "Id", "Name", "Type" }, for every set on
+# the server.
 #
 # The sets, and what they are for:
 # - movies: Alpha, Bravo and Charlie (2020-2022), 20 s mp4s with a poster, for home rows, resume and cards; Alpha has
@@ -189,32 +191,38 @@ def write_atomically(path, make):
         part.unlink(missing_ok=True)
 
 
-# A missing file from the other live folders beside this one (jellyfin-live*), hard-linked: each was made by this
-# script, under the same name, and only ever appears whole (write_atomically). Returns the folder it came from, or None.
-def link_from_other(path):
+# A missing file from one of the other live folders (the jellyfin-live* folders beside this one), hard-linked: each
+# was made by this script, under the same name, and only ever appears whole (write_atomically). Returns the folder it
+# came from, or None.
+def link_from_other(path, others):
     rel = path.relative_to(MEDIA)
-    for other in sorted(DIR.parent.glob('jellyfin-live*')):
+    for other in others:
         source = other / 'media' / rel
-        if other != DIR and source.is_file():
+        if source.is_file():
             path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 os.link(source, path)
                 return other
             except OSError:  # another file system, or the file came meanwhile: made or kept as usual
-                return None
+                break
     return None
 
 
 # The sets' missing files, linked from another live folder where it has them (above), and the rest made side by side
 # (each ffmpeg run is short and mostly start-up, and libx264 adds threads of its own, so a few at a time: the CPUs this
-# process may use, at most 4); returns each set's paths made and linked, and where the links came from. The first
-# failure cancels the runs still waiting.
+# process may use, at most 4); returns each set's paths made, and the folder each link came from. The first failure
+# cancels the runs still waiting.
 def make_sets(names):
-    jobs = [(name, MEDIA / name / rel, make) for name in names for rel, make in FILES[name]()]
-    jobs = [job for job in jobs if not job[1].exists()]
-    sources = [link_from_other(path) for _, path, _ in jobs]
-    links = {name: [(path, source) for (n, path, _), source in zip(jobs, sources) if n == name and source] for name in names}
-    jobs = [job for job, source in zip(jobs, sources) if not source]
+    others = [other for other in sorted(DIR.parent.glob('jellyfin-live*')) if other != DIR]
+    links, jobs = {name: [] for name in names}, []
+    for name, path, make in [(name, MEDIA / name / rel, make) for name in names for rel, make in FILES[name]()]:
+        if path.exists():
+            continue
+        source = link_from_other(path, others)
+        if source:
+            links[name].append(source)
+        else:
+            jobs.append((name, path, make))
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1  # Linux has it
     pool = concurrent.futures.ThreadPoolExecutor(min(4, cpus))
     futures = [pool.submit(write_atomically, path, make) for _, path, make in jobs]
@@ -424,7 +432,7 @@ def main():
 
     made, links = make_sets(sets)
     for name in sets:
-        sources = sorted({str(source) for _, source in links[name]})
+        sources = sorted({str(source) for source in links[name]})
         print(f'{name}: {len(made[name])} files made'
               + (f', {len(links[name])} linked from {", ".join(sources)}' if links[name] else '')
               + (', the guide rewritten' if name == 'livetv' else ''))

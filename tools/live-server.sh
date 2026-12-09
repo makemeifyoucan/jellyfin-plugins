@@ -13,7 +13,8 @@
 # JELLYFIN_VERSION may also name a development build (README, *Checking against Jellyfin's next version*): "unstable"
 # (the latest weekly build), "unstable-<YYYYMMDDHH>" (one of them), or a release candidate such as "13.0-rc1" (found
 # under repo.jellyfin.org's preview/). Each runs in a folder of its own (default /tmp/jellyfin-live-<build>), so the
-# stable server's data stays as it is. One server runs at a time: starting one, or stop, stops whichever runs.
+# stable server's data stays as it is; live-media.py shares its files between the jellyfin-live* folders. One server
+# runs at a time: starting one, or stop, stops whichever runs.
 # JELLYFIN_LIVE_PLUGINS (default: all): the plugin folders to install, space-separated, e.g. "DogEar" to check one
 # plugin alone; the others are removed from the server.
 set -euo pipefail

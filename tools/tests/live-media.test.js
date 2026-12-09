@@ -22,9 +22,9 @@ if ([['ffmpeg', '-version'], ['ffprobe', '-version'], ['python3', '--version']].
 }
 
 let dirs = 0;
-function run(args, dir) {
+function run(args, dir, env) {
     dir = dir || path.join(scratch, 'live-' + dirs++);
-    const r = spawnSync('python3', [TOOL, ...args], { env: { ...process.env, JELLYFIN_LIVE_DIR: dir }, encoding: 'utf8' });
+    const r = spawnSync('python3', [TOOL, ...args], { env: { ...process.env, JELLYFIN_LIVE_DIR: dir, ...env }, encoding: 'utf8' });
     return { dir, media: path.join(dir, 'media'), status: r.status, out: r.stdout + r.stderr };
 }
 const list = (root) => fs.existsSync(root)
@@ -173,12 +173,11 @@ const stable = path.join(share, 'jellyfin-live');
 fs.mkdirSync(stable, { recursive: true });
 spawnSync('cp', ['-al', all.media, stable]);
 const rc = path.join(share, 'jellyfin-live-13.0-rc1');
-const linked = spawnSync('python3', [TOOL, '--files-only', '--sets', 'movies,shows,music,books,livetv'], {
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, JELLYFIN_LIVE_DIR: rc }, encoding: 'utf8' });
+const linked = run(['--files-only', '--sets', 'movies,shows,music,books,livetv'], rc, { PATH: `${bin}:${process.env.PATH}` });
 const ino = (dir, f) => fs.statSync(path.join(dir, 'media', f)).ino;
 const madeHere = list(path.join(rc, 'media'));
-check('another build\'s folder: every file linked, no ffmpeg run', linked.status === 0 && /movies: 0 files made, 8 linked from /.test(linked.stdout)
-    && /livetv: 0 files made, 1 linked from .*, the guide rewritten/.test(linked.stdout), linked.stdout + linked.stderr);
+check('another build\'s folder: every file linked, no ffmpeg run', linked.status === 0 && /movies: 0 files made, 8 linked from /.test(linked.out)
+    && /livetv: 0 files made, 1 linked from .*, the guide rewritten/.test(linked.out), linked.out);
 check('another build\'s folder: the same files, the guide its own', JSON.stringify(madeHere) === JSON.stringify(list(all.media))
     && madeHere.every((f) => (f === 'livetv/guide.xml') !== (ino(rc, f) === ino(stable, f))), madeHere);
 // What no other folder has is made; the rest comes from whichever has it.
