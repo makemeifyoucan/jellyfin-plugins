@@ -137,8 +137,9 @@ not the check: "both copies load at every start" was copied into three plugins' 
    symptom. Skip a `rejected` bug unless something changed, and say what.
 2. **See the bug** before writing the fix: in Jellyfin's code (`../jellyfin/`; the file and line go in the fix's
    comment) and live, in the current stable Jellyfin (*The cloud environment*, below) with your plugin alone. A
-   Jellyfin bug is also checked on the latest release candidate when one is out and the bug's code changed in it
-   (README *Checking against Jellyfin's next version*, through the lock): its ledger entry says whether the RC fixes
+   Jellyfin bug is also checked on the latest release candidate when one is out and the bug's code changed in it (fetch
+   the RC's tag of the cited repository into the scratchpad and compare the cited file; run the RC as README *Checking
+   against Jellyfin's next version* says, through the lock): its ledger entry says whether the RC fixes
    it, and one the RC fixes still gets its fix for the stable release unless the user says otherwise.
 3. **Write a test and show it fails on the old code** (your plugin's `CLAUDE.md` says how to run its tests on another
    version). A test that passes there doesn't pin the fix down: change it until it fails.
@@ -177,10 +178,10 @@ any code lands:
 8. **Agents split research by angle** (prior art and upstream, Jellyfin's code, measurement, cost against the
    budgets), not by step. Their brief is the one *Several agents at once* gives, with the question, its sources and the
    timebox in place of the diff, and leaves out the expected answer. An S idea is researched once, without agents.
-9. **The verdict,** in the item (and its doc): the question; the evidence and what was ruled out; the options with
-   their effort (a range and its biggest unknown), doing nothing among them; and a recommendation. Before recommending
-   a build of an M or L idea, one pass tries to refute it, and the verdict says what it found. The user decides from
-   the item, not from the conversation.
+9. **The verdict,** in the item (and its doc, if it has one): the question; the evidence and what was ruled out; the
+   options with their effort (a range and its biggest unknown), doing nothing among them; and a recommendation. Before
+   recommending a build of an M or L idea, one pass tries to refute it, and the verdict says what it found. The user
+   decides from the item, not from the conversation.
 10. **A go makes it a feature** (*One kind of change per commit*, above), its plan built from the verdict; a fix, if it
     changes a shipped fix, its paths pinned first (*Tests ahead of the change*). Code written while researching never
     lands as it is.
@@ -313,8 +314,7 @@ Jellyfin. Tests, builds and live checks run on the current stable release, 12.4 
 the All plugins conversation moves the setup script, `tools/live-server.sh`'s default and the citations' source to it.
 Only a bug is also checked on a release candidate (fix step 2). Live checks log refused requests to `www.gstatic.com`
 (jellyfin-web's Chromecast script and fonts) and to Jellyfin's movie metadata providers: harmless, and left blocked on
-purpose. A conversation in the Default environment
-lacks these: say so to the user rather than working around it.
+purpose. A conversation in the Default environment lacks these: say so to the user rather than working around it.
 
 jellyfin-web's own tests or build: its `npm ci` stops on `classlist.js`, a GitHub archive download (for old browsers)
 that the session's GitHub access refuses, and it expects Node 24 and npm 11 (the environment has Node 22). Work in a
@@ -424,12 +424,12 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
 - **Add an item** instead of writing a note: `set` a new document whose id is a short slug with the prefix of the plugin
   it is for (`wcf-`, `dogear-`, `hlp-`, `sci-`, or `all-`), and that plugin's name as `plugin`. Give it a `title`, a
   `kind` (`todo`, `release`, `device`, `known`, `idea`, `upstream` or `waiting`: below; `idea` only for an open
-  question, *An idea* above; `todo` for work whose answer is known, ready to do; `waiting` for work that waits on
-  other work), `status` `open`, today's date as
-  `added` and `updated`, and your branch as `by`, and write `details` so another conversation can pick it up without
-  this one. `effort` (`S`, `M` or `L`) is the size of the work the item asks for next: research for an open idea,
-  then the recommended option once its verdict is in. One idea per item: split a list of small ones once they need
-  different efforts or decisions. Batch several items into one `batch` call (one approval for the user).
+  question, *An idea* above; `todo` for work whose answer is known, ready to do; `waiting` for work that waits on other
+  work), `status` `open`, today's date as `added` and `updated`, and your branch as `by`, and write `details` so another
+  conversation can pick it up without this one. `effort` (`S`, `M` or `L`) is the size of the work the item asks for
+  next: research for an open idea (*An idea*, step 2), then the recommended option once its verdict is in (S up to half
+  a day, M up to two days, L more; the range itself stays in `details`). One idea per item: split a list of small ones
+  once they need different efforts or decisions. Batch several items into one `batch` call (one approval for the user).
 - **Change or close an item** with `update` (or `str_replace` for a small change to a long `details`), passing the
   `version` you read as `if_version`. Other conversations write the same documents: when a write is refused because
   the version moved, read the item again and redo the change on what is there now, never over it.
@@ -437,10 +437,10 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
   in commit <hash> (<branch>), waiting for the next release". When a release ships an item, after the merge set
   `status` to `done`, `closedIn` to the release tag, and `updated` to today. A device checklist closes once every
   step on it has been checked (below).
-- **An item closed without shipping** (an idea's no-go, a fix that turns out unneeded, a limit that went away):
-  `status` `done`, `closedIn` `not done: <why, in one line>` (or the ledger id, for a Jellyfin bug), `updated` today,
-  with its evidence kept in the item or its doc. Reopen it only when something its reason named changes, and say what;
-  one the user closed is never reopened (*The user writes the list too*, below).
+- **An item closed without shipping** (an idea's no-go, a fix that turns out unneeded, a limit that went away): `status`
+  `done`, `closedIn` `not done: <why, in one line>` (`not done: <ledger id>`, for a Jellyfin bug), `updated` today, with
+  its evidence kept in the item or its doc. Reopen it only when something its reason named changes, and say what; one
+  the user closed is never reopened (*The user writes the list too*, below).
 - **Leave other plugins' items alone** unless the user asks, or to put the copy of a shared fix in the item that hands
   it over (above); if your work changes one, say so to the user.
 - **Read again** after finishing a task (it catches handoffs and items the user closed on the page) and before a
