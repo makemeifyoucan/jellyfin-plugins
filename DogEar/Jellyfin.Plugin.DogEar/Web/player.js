@@ -321,14 +321,6 @@
             }
         }
 
-        function otherOrigin(url) {
-            try {
-                return new URL(url, location.href).origin !== location.origin;
-            } catch (e) {
-                return true;
-            }
-        }
-
         // ---- smart rewind
 
         // Smart rewind: on resuming after a pause, back a little, more the longer the break (DogEar's settings). Here, at
@@ -700,6 +692,14 @@
             });
         };
 
+        function otherOrigin(url) {
+            try {
+                return new URL(url, location.href).origin !== location.origin;
+            } catch (e) {
+                return true;
+            }
+        }
+
         self.stop = function (destroyPlayer) {
             if (el && opts) {
                 if (self.isChangingStream) {
@@ -785,6 +785,8 @@
         self.currentSrc = function () {
             return opts ? opts.url : null;
         };
+
+        // ---- what jellyfin-web asks of a player: its controls
 
         self.pause = function () {
             if (!betweenFiles(true) && el) {
