@@ -1,0 +1,150 @@
+'use strict';
+// The virtual clock for jsdom suites (virtual-clock.js) on its own: Node's order of timers, the windows' clocks, its
+// guards and its switches. The guards and switches run in child processes, each a few lines on the clock.
+// npm ci (once, at the repository root), then: node tests/js/virtual-clock.test.js
+const clock = require('./virtual-clock');
+const { spawnSync } = require('child_process');
+const { JSDOM } = require('jsdom');
+
+let pass = 0, fail = 0, lastCheck = 'none yet';
+function check(name, ok, detail) {
+    lastCheck = name;
+    if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + JSON.stringify(detail) : '')); }
+}
+// A promise rejected with nothing to catch it is a failed check, and the run goes on.
+process.on('unhandledRejection', e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, (e && e.stack) || e));
+// A run that stops before its end would end with exit code 0 and no summary line.
+process.on('beforeExit', () => {
+    check(`the run reaches its end (it stopped after "${lastCheck}")`, false);
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exit(1);
+});
+const wait = ms => new Promise(r => setTimeout(r, ms));
+// A script run in a child process with the clock required first: its exit code, stdout and stderr.
+const child = (code, env) => {
+    const r = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(require.resolve('./virtual-clock'))});\n${code}`],
+        { cwd: __dirname, env: Object.assign({}, process.env, env), encoding: 'utf8', timeout: 60000 });
+    return { status: r.status, out: r.stdout, err: r.stderr };
+};
+
+(async () => {
+    check('installed: it says so', clock.installed === true);
+    {
+        const timers = require('timers');
+        check('the timers module\'s functions are the clock\'s (for code that sets its timers through it)', timers.setTimeout === setTimeout &&
+            timers.setInterval === setInterval && timers.clearTimeout === clearTimeout && timers.clearInterval === clearInterval);
+    }
+
+    // ---- Node's order
+    {
+        const ran = [];
+        const iv = setInterval(() => {
+            ran.push('iv');
+            setTimeout(() => ran.push('inner'), 10);
+            if (ran.filter(x => x === 'iv').length === 2) { clearInterval(iv); }
+        }, 10);
+        setTimeout(() => ran.push('a300'), 300);
+        setTimeout(() => ran.push('b100'), 100);
+        setTimeout(() => ran.push('f1'), 50);
+        setTimeout(() => ran.push('f2'), 50);
+        setTimeout(() => ran.push('zero'), 0);
+        await wait(400);
+        check('order: by due time; the same delay in the order set; an interval set again after its run, as Node does',
+            ran.join() === 'zero,iv,inner,iv,inner,f1,f2,b100,a300', ran.join());
+    }
+    {
+        const ran = [];
+        [0, -5, NaN, 2 ** 31, 'x'].forEach((ms, i) => setTimeout(() => ran.push(i), ms));
+        setTimeout(() => ran.push('one'), 1);
+        await wait(5);
+        check('delays outside 1 ms to 2^31-1 ms are 1 ms, as Node\'s', ran.join() === '0,1,2,3,4,one', ran.join());
+    }
+    {
+        const ran = [];
+        const t = setTimeout(() => ran.push('numeric'), 5);
+        clearTimeout(+t);
+        const r = setTimeout(() => ran.push('at ' + (Date.now() - t0)), 200);
+        const t0 = Date.now();
+        setTimeout(() => r.refresh(), 150);
+        await wait(400);
+        check('clearTimeout with the numeric id clears it; refresh sets it again from now', ran.join() === 'at 350', ran.join());
+        check('a timer has ref, unref, hasRef and close', typeof t.ref === 'function' && t.unref() === t && t.hasRef() === true && t.close() === t);
+    }
+    {
+        const t0 = Date.now(), p0 = performance.now();
+        const seen = [];
+        setTimeout(() => { seen.push(Date.now() - t0, performance.now() - p0); }, 1000);
+        await wait(1000);
+        check('Date.now and performance.now move with the timers, and stand still between them', seen.join() === '1000,1000' && Date.now() - t0 === 1000, seen);
+    }
+    {
+        const ran = [];
+        setTimeout(() => { Promise.resolve().then(() => ran.push('microtask')).then(() => ran.push('and its next')); }, 10);
+        setTimeout(() => ran.push('next timer'), 10);
+        await wait(20);
+        check('a timer\'s promises settle before the next timer runs', ran.join() === 'microtask,and its next,next timer', ran.join());
+    }
+
+    // ---- windows
+    {
+        const a = new JSDOM('<p>a</p>', { runScripts: 'outside-only' }).window;
+        check('a window made: its performance.now at 0, its Date.now the clock\'s', a.performance.now() === 0 && a.Date.now === Date.now);
+        let parsed = null;
+        const b = new JSDOM('<p>b</p>', { runScripts: 'outside-only', beforeParse: w => { parsed = w.Date.now(); } }).window;
+        check('a window\'s own beforeParse still runs, after its clock is set', parsed === Date.now(), parsed);
+        const ran = [];
+        a.setTimeout(() => ran.push('a30'), 30);
+        b.setTimeout(() => ran.push('b10'), 10);
+        a.eval('setTimeout(() => window.__ran = Date.now(), 20)');
+        const t0 = Date.now();
+        await wait(40);
+        check('two windows\' timers run in one order by due time, on the clock', ran.join() === 'b10,a30' && a.__ran - t0 === 20, { ran, at: a.__ran - t0 });
+        check('a window\'s performance.now follows the clock', a.performance.now() === 40, a.performance.now());
+        a.close();
+        b.close();
+    }
+
+    // ---- guards and switches, in child processes
+    {
+        const r = child('const net = require("net"); const s = net.createServer().listen(0); setTimeout(() => s.close(), 10);');
+        check('real work pending (a socket) stops the run with a reason', r.status !== 0 && /real work pending \(.*TCP/.test(r.err), r.err.slice(0, 300));
+    }
+    {
+        const r = child('setInterval(() => {}, 1000); new Promise(() => {}).then(() => {});');
+        check('page time past the cap stops the run, naming the timers still set and where', r.status !== 0 && /page time passed 60 min/.test(r.err) && /every 1000 ms, set .*\[eval\]/.test(r.err), r.err.slice(0, 400));
+    }
+    {
+        const r = child('const { JSDOM } = require("jsdom"); setTimeout = (fn, ms) => 0; new JSDOM("<p>x</p>", { runScripts: "outside-only" });');
+        check('a window whose timers don\'t reach the clock stops the run', r.status !== 0 && /not on the virtual clock/.test(r.err), r.err.slice(0, 300));
+    }
+    {
+        const r = child('setTimeout(() => {}, 5000);');
+        check('nothing on stdout; one summary line on stderr', r.status === 0 && r.out === '' && /^virtual-clock: 5\.0 s of page time in .* 1 timers run\n$/.test(r.err), r);
+    }
+    {
+        const r = child('console.log(require("./virtual-clock").installed, setTimeout.name);', { VCLOCK_OFF: '1' });
+        check('VCLOCK_OFF=1: not installed, Node\'s own timers in place', r.status === 0 && r.out.trim() === 'false setTimeout' && r.err === '', r);
+    }
+    {
+        const order = env => child('const ran = []; setTimeout(() => ran.push("x"), 20); setTimeout(() => setTimeout(() => ran.push("y"), 10), 10); ' +
+            'setTimeout(() => ran.push("b"), 25); setTimeout(() => ran.push("c"), 25); setTimeout(() => console.log(ran.join()), 40);', env).out.trim();
+        check('VCLOCK_FLIP=1: timers due together with different delays run the other way round; one delay\'s keep their order',
+            order({}) === 'x,y,b,c' && order({ VCLOCK_FLIP: '1' }) === 'y,x,b,c', [order({}), order({ VCLOCK_FLIP: '1' })]);
+        const at = env => child('const t0 = Date.now(); setTimeout(() => console.log(Date.now() - t0), 100);', env).out.trim();
+        check('VCLOCK_LATE=5: every timer 5 ms late', at({ VCLOCK_LATE: '5' }) === '105', at({ VCLOCK_LATE: '5' }));
+        const j = [1, 2, 3, 4].map(s => at({ VCLOCK_JITTER: '3', VCLOCK_SEED: String(s) }));
+        check('VCLOCK_JITTER=3: 0 to 3 ms late, the same for one seed', j.every(v => v >= 100 && v <= 103) && new Set(j).size > 1 &&
+            at({ VCLOCK_JITTER: '3', VCLOCK_SEED: '2' }) === j[1], j);
+        const sameDelay = env => child('const ran = []; for (let i = 0; i < 6; i++) { setTimeout(() => ran.push(i), 100); } ' +
+            'setTimeout(() => console.log(ran.join()), 200);', env).out.trim();
+        const orders = [1, 2, 3, 4].map(s => sameDelay({ VCLOCK_JITTER: '3', VCLOCK_SEED: String(s) }));
+        check('VCLOCK_JITTER=3: timers of one delay still run in the order set, as Node runs them', orders.every(o => o === '0,1,2,3,4,5'), orders);
+        // two timers due together: the second runs as late as the first one's run took
+        const cpu = env => child('const t0 = Date.now(); setTimeout(() => {}, 10); setTimeout(() => console.log(Date.now() - t0), 10);', env).out.trim();
+        const c = [1, 2, 3, 4].map(s => Number(cpu({ VCLOCK_CPU: '5', VCLOCK_SEED: String(s) })));
+        check('VCLOCK_CPU=5: time passes while a timer runs (0 to 5 ms each)', cpu({}) === '10' && c.every(v => v >= 10 && v <= 15) && c.some(v => v > 10), c);
+    }
+
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(2); });

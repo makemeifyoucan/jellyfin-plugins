@@ -3,6 +3,9 @@
 // element: a book plays on the page through Jellyfin's queue and DogEar's player, as in a browser, and audiobooks.js
 // follows it through window.__dogearPlayer.
 'use strict';
+// First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on a virtual
+// clock (virtual-clock.js says how; VCLOCK_OFF=1 runs on real time).
+require('./virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');

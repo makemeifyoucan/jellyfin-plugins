@@ -1,0 +1,180 @@
+// A virtual clock for jsdom test suites. Required first, before jsdom, it takes over Node's setTimeout, setInterval and
+// their clears (the globals and the timers module's), Date.now and performance.now, once for the whole process. jsdom's
+// windows look these up at each call (jsdom's Window.js, the window's setTimeout; Performance-impl.js, now()), so every
+// window's timers, jsdom's own events, fakes' timers, libraries that look the globals up when they set a timer, and the
+// suite's own waits all run on it unchanged, however many windows are open at once. Time moves only when the process is
+// idle: a real setImmediate runs one due timer at a time, by due time and then in the order they were set (as Node runs
+// them), so microtasks and MutationObservers settle between two timers as they do on real time, and a suite that slept
+// for minutes runs in seconds, the same way each time.
+//
+// Kept real: setImmediate, queueMicrotask, process.nextTick and new Date().
+// require('./virtual-clock').installed says whether it is on; VCLOCK_OFF=1 leaves real time in place. Switches that
+// shake the schedule, so a test that passes only at the clock's exact times shows up (run new timing tests under each):
+//   VCLOCK_FLIP=1       timers due at the same time with different delays run in the opposite order
+//   VCLOCK_LATE=<ms>    every timer fires that much late
+//   VCLOCK_JITTER=<ms>  each timer fires 0 to that much late (seeded; in order within one delay, as Node keeps it)
+//   VCLOCK_CPU=<ms>     each timer's run takes 0 to that much (seeded): time passes while a timer runs
+//   VCLOCK_SEED=<n>     the seed for the two above
+// It writes nothing on stdout (a build may read a suite's last line) and one summary line on stderr at exit.
+'use strict';
+module.exports = { installed: !process.env.VCLOCK_OFF };
+if (module.exports.installed) {
+    install();
+}
+
+function install() {
+    const timers = require('timers');
+    const jsdom = require('jsdom');
+    const realSetImmediate = setImmediate;
+    const epoch = Date.now(), perfBase = Math.floor(performance.now()), started = process.hrtime.bigint();
+    const env = name => Number(process.env[name] || 0);
+    const FLIP = !!process.env.VCLOCK_FLIP, LATE = env('VCLOCK_LATE'), JITTER = env('VCLOCK_JITTER');
+    const CPU = env('VCLOCK_CPU');
+    // Page time after which a test is taken to wait for something that never comes: with a window's timers still
+    // running, the clock would otherwise move on for ever.
+    const CAP = 60 * 60000;
+    // What a process waiting only on the clock holds: stdio and the pump. Anything else (a socket, a DNS lookup, a file
+    // read, a real timer) would finish on real time while the clock races ahead of it.
+    const IDLE = new Set(['PipeWrap', 'TTYWrap', 'WriteWrap', 'Immediate']);
+    let seed = env('VCLOCK_SEED') || 1, now = 0, seq = 0, ids = 0, armed = false, runs = 0;
+    const set = new Map(); // id -> Timeout
+    const lastDue = new Map(); // delay -> the latest due time given to it, so the switches keep one delay's order
+    const random = max => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return max ? seed % (max + 1) : 0;
+    };
+    // Node's delay: outside 1..2^31-1, 1 ms (lib/internal/timers.js, Timeout).
+    const delayOf = ms => {
+        ms = Number(ms);
+        return ms >= 1 && ms <= 2147483647 ? Math.floor(ms) : 1;
+    };
+
+    // Node's Timeout, as far as tests use it: a numeric id (clearTimeout(+t) works), refresh and the ref calls.
+    class Timeout {
+        constructor(fn, ms, args, repeat) {
+            if (typeof fn !== 'function') {
+                throw new TypeError('The "callback" argument must be of type function');
+            }
+            Object.assign(this, { _id: ++ids, _fn: fn, _args: args, _ms: delayOf(ms), _repeat: repeat });
+            this._where = new Error('set here'); // its stack is read only when the cap is hit
+            this.refresh();
+        }
+        refresh() {
+            const due = Math.max(now + this._ms + LATE + random(JITTER), lastDue.get(this._ms) || 0);
+            lastDue.set(this._ms, due);
+            Object.assign(this, { _due: due, _seq: ++seq });
+            set.set(this._id, this);
+            arm();
+            return this;
+        }
+        ref() { return this; }
+        unref() { return this; }
+        hasRef() { return true; }
+        close() { clear(this); return this; }
+        [Symbol.toPrimitive]() { return this._id; }
+    }
+    function clear(t) {
+        if (t != null) {
+            set.delete(typeof t === 'object' ? t._id : Number(t));
+        }
+    }
+    function arm() {
+        if (!armed && set.size) {
+            armed = true;
+            realSetImmediate(step);
+        }
+    }
+    // Which of two timers runs first: the one due first; at the same time, the one set first (VCLOCK_FLIP: the one set
+    // last, between different delays).
+    function first(a, b) {
+        if (a._due !== b._due) {
+            return a._due < b._due ? a : b;
+        }
+        return (FLIP && a._ms !== b._ms ? a._seq > b._seq : a._seq < b._seq) ? a : b;
+    }
+    function step() {
+        armed = false;
+        idleOrThrow();
+        let next = null;
+        for (const t of set.values()) {
+            next = next ? first(next, t) : t;
+        }
+        if (!next) {
+            return;
+        }
+        now = Math.max(now, next._due);
+        if (now > CAP) {
+            runaway();
+        }
+        runs++;
+        if (!next._repeat) {
+            set.delete(next._id);
+        }
+        try {
+            next._fn(...next._args);
+        } finally {
+            now += random(CPU);
+            if (next._repeat && set.has(next._id)) {
+                next.refresh(); // an interval is set again after its run, as Node's is
+            }
+            arm();
+        }
+    }
+    function idleOrThrow() {
+        const busy = process.getActiveResourcesInfo().filter(r => !IDLE.has(r));
+        if (busy.length) {
+            throw new Error(`virtual-clock: real work pending (${busy.join(', ')}), which the clock would race past: ` +
+                'fake it, or run this suite with VCLOCK_OFF=1');
+        }
+    }
+    function runaway() {
+        // where a timer was set: the first frame outside this file and the packages
+        const frame = e => (e.stack.split('\n').slice(2)
+            .find(l => !l.includes(__filename) && !l.includes('node_modules')) || '?').trim();
+        const left = [...set.values()].slice(0, 10)
+            .map(t => `\n  ${t._repeat ? 'every' : 'in'} ${t._ms} ms, set ${frame(t._where)}`);
+        throw new Error(`virtual-clock: page time passed ${CAP / 60000} min, so a test waits for something that ` +
+            `never comes (or left a window open); timers still set:${left.join('')}`);
+    }
+
+    const setTimeoutV = (fn, ms, ...args) => new Timeout(fn, ms, args, false);
+    const setIntervalV = (fn, ms, ...args) => new Timeout(fn, ms, args, true);
+    globalThis.setTimeout = timers.setTimeout = setTimeoutV;
+    globalThis.setInterval = timers.setInterval = setIntervalV;
+    globalThis.clearTimeout = globalThis.clearInterval = timers.clearTimeout = timers.clearInterval = clear;
+    Date.now = () => epoch + now;
+    performance.now = () => perfBase + now;
+
+    // Each window's wall clock is the virtual one too (its Date is its own realm's), set before any script or test
+    // reads it. A window whose timers or performance.now don't reach the clock (no time passes while it is made) stops
+    // the run: a jsdom that kept its own would leave the tests sleeping on real time against a virtual Date.now.
+    const { JSDOM } = jsdom;
+    jsdom.JSDOM = class extends JSDOM {
+        constructor(html, options = {}) {
+            super(html, Object.assign({}, options, {
+                beforeParse(window) {
+                    onClock(window);
+                    if (options.beforeParse) {
+                        options.beforeParse(window);
+                    }
+                }
+            }));
+        }
+    };
+    function onClock(window) {
+        if (window.Date) {
+            window.Date.now = Date.now;
+        }
+        const before = ids;
+        window.clearTimeout(window.setTimeout(() => {}, 0));
+        if (ids !== before + 1 || globalThis.setTimeout !== setTimeoutV || window.performance.now() !== 0) {
+            throw new Error('virtual-clock: a window\'s timers or clock are not on the virtual clock');
+        }
+    }
+
+    process.on('exit', () => {
+        const real = Number(process.hrtime.bigint() - started) / 1e9;
+        process.stderr.write(`virtual-clock: ${(now / 1000).toFixed(1)} s of page time in ${real.toFixed(1)} s, ` +
+            `${runs} timers run\n`);
+    });
+}
