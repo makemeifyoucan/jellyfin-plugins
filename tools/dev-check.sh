@@ -1,0 +1,89 @@
+#!/bin/bash
+# Every plugin on a development build of Jellyfin, a release candidate first (README, *Checking against Jellyfin's next
+# version*): each plugin compiled against the build's DLLs, then the zips in artifacts/ (built against the stable
+# version, as users would install them) installed together on it, each loaded, test media scanned, every settings page
+# opened in desktop and phone sizes.
+#
+#   ./build.sh                                                   (the zips the server installs)
+#   flock -o <lock> ./tools/dev-check.sh 13.0-rc1                (or unstable, unstable-<YYYYMMDDHH>)
+#
+# The compile runs in a temporary git worktree of HEAD, removed afterwards, so artifacts/ and each plugin's bin and obj
+# stay as they are. The server runs in the build's own folder (tools/live-server.sh), and is stopped however the check
+# ends. Prints each check's result, and exits 1 when one failed. A plugin's own checks on the build (Web Client Fixes'
+# fixes on its jellyfin-web, DogEar's player) are its own conversation's, with that plugin alone.
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+case "${1:-}" in
+    unstable | unstable-[0-9]* | *-rc[0-9]*) ;;
+    *) echo "usage: $0 <unstable | unstable-YYYYMMDDHH | VERSION-rcN>: a development build of Jellyfin"; exit 2 ;;
+esac
+export JELLYFIN_VERSION=$1
+unset JELLYFIN_LIVE_PLUGINS
+WORKTREE=$(mktemp -d)
+rmdir "$WORKTREE"
+cleanup() {
+    ./tools/live-server.sh stop >/dev/null
+    [ -d "$WORKTREE" ] && git worktree remove --force "$WORKTREE"
+}
+trap cleanup EXIT
+
+FAILED=()
+result() { # name, exit status
+    if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; FAILED+=("$1"); fi
+}
+
+# The server, with every plugin's zip: its last line names the build and its folder ("Jellyfin <build> at ...; log:
+# <folder>/server.log").
+out=$(./tools/live-server.sh 2>&1)
+status=$?
+echo "$out" | sed 's/^/  /'
+result "the server starts, every plugin installed" $status
+[ $status = 0 ] || exit 1
+BUILD=$(echo "$out" | sed -n 's/^Jellyfin \([^ ]*\) at .*/\1/p' | tail -n 1)
+export JELLYFIN_LIVE_DIR=$(echo "$out" | sed -n 's/.*; log: \(.*\)\/server\.log$/\1/p' | tail -n 1)
+DLLS="$JELLYFIN_LIVE_DIR/server/jellyfin"
+
+# Each plugin loaded: Jellyfin lists it as Active (not NotSupported, Malfunctioned or missing).
+python3 - "$ROOT" <<'EOF'
+import json, os, pathlib, re, sys, urllib.request
+base, auth = 'http://127.0.0.1:8096', 'MediaBrowser Client="dev-check", Device="container", DeviceId="jellyfin-plugins-dev", Version="1.0"'
+def call(path, token=None, body=None):
+    req = urllib.request.Request(base + path, data=body and json.dumps(body).encode(), method='POST' if body else 'GET',
+                                 headers={'Authorization': auth + (f', Token="{token}"' if token else ''), 'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=60) as res:
+        return json.load(res)
+token = call('/Users/AuthenticateByName', body={'Username': 'admin', 'Pw': os.environ.get('JELLYFIN_LIVE_PASSWORD', 'live-test')})['AccessToken']
+loaded = {p['Name']: p for p in call('/Plugins', token)}
+bad = 0
+for yaml in sorted(pathlib.Path(sys.argv[1]).glob('*/build.yaml')):
+    name = re.search(r'^name: *"(.*)"', yaml.read_text(), re.M).group(1)
+    status = loaded.get(name, {}).get('Status', 'not listed')
+    print(f'  {name}: {status}')
+    bad += status != 'Active'
+sys.exit(1 if bad else 0)
+EOF
+result "every plugin loaded (Active)" $?
+
+# Each plugin compiled against the build's own DLLs, in a worktree of HEAD.
+git worktree add -q --detach "$WORKTREE" HEAD
+for project in "$WORKTREE"/*/Jellyfin.Plugin.*/*.csproj; do
+    name=$(basename "$(dirname "$(dirname "$project")")")
+    log=$(dotnet build "$project" -c Release -p:JellyfinRefDir="$DLLS" -nologo -v q 2>&1)
+    status=$?
+    [ $status = 0 ] || echo "$log" | grep -E 'error' | sed "s|$WORKTREE/||; s/^/  /" | sort -u | head -n 20
+    result "$name compiles against $BUILD" $status
+done
+
+# The shared test media, scanned on the build, and every plugin's settings page.
+./tools/live-media.py --sets movies,shows,music,books,livetv 2>&1 | sed 's/^/  /'
+result "test media made and scanned (tools/live-media.py)" "${PIPESTATUS[0]}"
+node tools/live-pages.js "$JELLYFIN_LIVE_DIR/pages" 2>&1 | sed 's/^/  /'
+result "every settings page opens (tools/live-pages.js, screenshots in $JELLYFIN_LIVE_DIR/pages)" "${PIPESTATUS[0]}"
+
+if [ ${#FAILED[@]} -gt 0 ]; then
+    echo "Jellyfin $BUILD: ${#FAILED[@]} check(s) failed"
+    exit 1
+fi
+echo "Jellyfin $BUILD: every check passed"

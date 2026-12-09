@@ -96,6 +96,31 @@ its path under `media/` (ids follow the path, so they stay the same from contain
 the files alone.
 Device behaviour (the Android app, TVs) still needs real devices.
 
+### Checking against Jellyfin's next version
+
+Users run Jellyfin's current stable version, so every release is checked on it (12.4 today), never on a development
+build. Jellyfin's next version is checked on its **release candidates** first: an RC is feature-frozen and is what
+users will get, and Jellyfin has spent weeks on them (12.0 had seven, over eleven weeks), time to fix a plugin or report
+a bug before the release. Its weekly **unstable** builds are checked only when something calls for it: before a plugin
+release that starts using a jellyfin-web function or server interface, to confirm that Jellyfin fixed a bug a fix
+works around before it is retired, or when a Jellyfin change touches what the plugins use (the plugin interfaces,
+plugin loading, how `index.html` is served). A plugin built for 12 loads on a newer server (Jellyfin loads it when its
+`targetAbi` is no newer than the server, `PluginManager.cs:755`), so only running it there shows what changed under it.
+
+```
+./build.sh                                            # the zips, as users install them
+./tools/dev-check.sh 13.0-rc1                         # or unstable, unstable-<YYYYMMDDHH>
+JELLYFIN_VERSION=13.0-rc1 ./tools/live-server.sh      # the same build, for a plugin's own checks
+```
+
+`dev-check.sh` compiles each plugin against the build's own DLLs (in a temporary worktree, so `artifacts/` stays as it
+is), installs every plugin's zip on it, and checks that each loads, that `live-media.py`'s media is scanned, and that
+every settings page opens. `live-server.sh` takes the build as `JELLYFIN_VERSION`: `unstable` (the latest weekly build),
+`unstable-<YYYYMMDDHH>`, or a release candidate, looked up under `repo.jellyfin.org`'s `preview/`; each runs in a folder
+of its own (`/tmp/jellyfin-live-<build>`), so the stable server's data stays as it is. A weekly scheduled check in the
+All plugins conversation watches for release candidates (Plugin TODOs, `all-jellyfin-next-watch`) and, at each one, runs
+`dev-check.sh` and hands each plugin its own checks on it, with that plugin alone.
+
 ## Releasing
 
 Each plugin version is its own GitHub release, tagged `<plugin>-<version>` (for example `dogear-0.5.0.0`), with the

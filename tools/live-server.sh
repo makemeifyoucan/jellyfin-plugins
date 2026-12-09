@@ -10,21 +10,43 @@
 # Needs repo.jellyfin.org and Jellyfin's download mirrors (the jellyfin-plugins cloud environment allows them).
 # JELLYFIN_VERSION (default 12.4), JELLYFIN_LIVE_DIR (default /tmp/jellyfin-live), JELLYFIN_LIVE_PASSWORD (default
 # "live-test": a throwaway account on a server that only this container can reach).
+# JELLYFIN_VERSION may also name a development build (README, *Checking against Jellyfin's next version*): "unstable"
+# (the latest weekly build), "unstable-<YYYYMMDDHH>" (one of them), or a release candidate such as "13.0-rc1" (found
+# under repo.jellyfin.org's preview/). Each runs in a folder of its own (default /tmp/jellyfin-live-<build>), so the
+# stable server's data stays as it is. One server runs at a time: starting one, or stop, stops whichever runs.
 # JELLYFIN_LIVE_PLUGINS (default: all): the plugin folders to install, space-separated, e.g. "DogEar" to check one
 # plugin alone; the others are removed from the server.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 VERSION=${JELLYFIN_VERSION:-12.4}
-DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live}
+REPO=https://repo.jellyfin.org/files/server/linux
+# The folders a listing on repo.jellyfin.org links to, one a line.
+listing() { curl -fsSL --max-time 60 "$1" | grep -oE 'href="[^"./][^"]*"' | sed 's/^href="//; s/"$//'; }
+if [ "$VERSION" = unstable ] && [ "${1:-start}" != stop ]; then
+    latest=$(listing "$REPO/unstable/" | grep -E '^[0-9]{10}/$' | sort | tail -n 1)
+    [ -n "$latest" ] || { echo "no unstable build listed at $REPO/unstable/"; exit 1; }
+    VERSION=unstable-${latest%/}
+fi
+case $VERSION in
+    unstable*|*-rc*) DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live-$VERSION} ;;
+    *) DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live} ;;
+esac
+PIDFILE=/tmp/jellyfin-live.pid
 PASSWORD=${JELLYFIN_LIVE_PASSWORD:-live-test}
 BASE=http://127.0.0.1:8096
 AUTH='MediaBrowser Client="live-server", Device="container", DeviceId="jellyfin-plugins-live", Version="1.0"'
 BIN="$DIR/server/jellyfin/jellyfin"
 
+# Whichever server this script started, from any folder: the one in $PIDFILE, and any from this folder.
 stop() {
-    if pkill -f "$BIN" 2>/dev/null; then
-        for _ in $(seq 1 20); do pgrep -f "$BIN" >/dev/null || break; sleep 0.5; done
+    local pids
+    pids=$( { [ -f "$PIDFILE" ] && cat "$PIDFILE"; pgrep -f "$BIN"; true; } 2>/dev/null | sort -u)
+    pids=$(for pid in $pids; do grep -qa -- '--datadir' "/proc/$pid/cmdline" 2>/dev/null && echo "$pid"; done)
+    rm -f "$PIDFILE"
+    if [ -n "$pids" ]; then
+        kill $pids 2>/dev/null || true
+        for _ in $(seq 1 20); do kill -0 $pids 2>/dev/null || break; sleep 0.5; done
         echo "Jellyfin stopped"
     fi
 }
@@ -39,7 +61,16 @@ fi
 mkdir -p "$DIR"
 TAR="$DIR/jellyfin_$VERSION-amd64.tar.gz"
 if [ ! -s "$TAR" ]; then
-    URL="https://repo.jellyfin.org/files/server/linux/stable/v$VERSION/amd64/jellyfin_$VERSION-amd64.tar.gz"
+    case $VERSION in
+        unstable-*) URL="$REPO/unstable/${VERSION#unstable-}/amd64/jellyfin_${VERSION#unstable-}-amd64.tar.gz" ;;
+        # A release candidate: its folder under preview/, and the amd64 tarball in it (the layout is Jellyfin's to pick).
+        *-rc*)
+            folder=$(listing "$REPO/preview/" | grep -F -- "$VERSION" | head -n 1)
+            file=${folder:+$(listing "$REPO/preview/${folder}amd64/" | grep -E 'amd64\.tar\.gz$' | head -n 1)}
+            [ -n "$file" ] || { echo "no $VERSION build under $REPO/preview/ (it lists: $(listing "$REPO/preview/" | tr '\n' ' '))"; exit 1; }
+            URL="$REPO/preview/${folder}amd64/$file" ;;
+        *) URL="$REPO/stable/v$VERSION/amd64/jellyfin_$VERSION-amd64.tar.gz" ;;
+    esac
     for try in 1 2 3 4 5; do
         curl -fsSL --max-time 600 -o "$TAR.part" "$URL" && mv "$TAR.part" "$TAR" && break
         echo "download failed (try $try), retrying"
@@ -86,6 +117,7 @@ done
 FFMPEG=$(command -v ffmpeg || true)
 nohup "$BIN" --datadir "$DIR/data" --cachedir "$DIR/cache" --logdir "$DIR/log" \
     --webdir "$DIR/server/jellyfin/jellyfin-web" ${FFMPEG:+--ffmpeg "$FFMPEG"} > "$DIR/server.log" 2>&1 &
+echo $! > "$PIDFILE"
 
 # Jellyfin answers once early in its startup and then refuses for a moment: wait for its own "Startup complete".
 up() { grep -q "Startup complete" "$DIR/server.log" 2>/dev/null && curl -fs -o /dev/null "$BASE/System/Info/Public"; }

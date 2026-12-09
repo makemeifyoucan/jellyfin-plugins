@@ -263,6 +263,13 @@ Checked on jellyfin-web's main (13.0.0, December 2026) with Node 22: `npm ci` ta
 passes (236 tests), and `npm run build:development` builds in about a minute. The `sed` line matters only to a build:
 the tests don't load `src/lib/legacy/index.ts`.
 
+Jellyfin's next version (README *Checking against Jellyfin's next version*): release candidates are the main check, its
+weekly unstable builds only when something calls for it, and a release is still checked on the current stable version
+alone. At each release candidate the All plugins conversation runs `tools/dev-check.sh` and hands each plugin an item
+for its own checks on it (`<prefix>-rc-<version>`): Web Client Fixes, whether each fix's bug is still there and its
+patch still applies on the RC's jellyfin-web; the others, their own live checks. What fails there becomes Plugin TODOs
+work, and holds up no release.
+
 Check a settings page or a device script you change in a real Jellyfin, with your plugin alone
 (`JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh`, then `node tools/live-pages.js <dir>`, and the plugin's own
 live checks where it has them, such as `node DogEar/tools/live-player.js`; README *Checking the plugins in a real
