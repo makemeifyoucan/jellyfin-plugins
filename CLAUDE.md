@@ -210,7 +210,10 @@ Server code that runs on every request returns after one switch or path check wh
   tests, tools or docs alone; `max` only when the user asks. Apply the findings yourself, not with `--fix`: confirm
   each one (a test that fails, or a probe), and name any you skip and why.
 - **Another round** of `/code-review`, on the batch with its review fixes, while the last round found a bug (a test
-  that could never fail counts; a nit doesn't). Fix what a third round finds, then stop and tell the user.
+  that could never fail counts; a nit doesn't). Fix what a third round finds, then stop and tell the user. A bug a
+  simplify brought in counts like any other, and is fixed by undoing that part of the simplify (back to the code before
+  it, which adds nothing new for the next round to read), not by a fix on top; the review fix's message says what the
+  simplify's proof missed.
 - **The whole plugin:** `/code-review <level> <Folder>/` over all of its code, one run per lane for a plugin over 2,000
   lines, before its first release, after a batch whose fix and feature commits change more than 1,000 lines, and when
   the user asks: whole-plugin reviews have found bugs in code that had shipped for weeks. Before a first release, in
