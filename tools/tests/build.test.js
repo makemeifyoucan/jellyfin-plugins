@@ -64,7 +64,7 @@ function build(dir, env) {
         ? fs.readFileSync(path.join(scratch, 'calls.log'), 'utf8').trim().split('\n') : [];
     return { status: r.status, out: r.stdout, err: r.stderr, calls, logs: fs.readdirSync(logs) };
 }
-const keptLog = (out, name) => (out.match(new RegExp(`the whole output: (\\S*${name}\\S*)`)) || [])[1];
+const keptLog = (out, name) => (out.match(new RegExp(`its stdout: (\\S*${name}\\S*)`)) || [])[1];
 
 // ---- every suite passes ----
 
@@ -94,8 +94,23 @@ check('failures: exit 1, nothing packaged, each failing suite named at the end',
     !r.calls.includes('package') && /Fake\/tests\/Tests\n/.test(r.err) && r.err.includes('Fake/tests/js/a.test.js') &&
     !r.err.includes('b.test.js'), r);
 const kept = keptLog(r.out, 'Fake_tests_Tests');
-check('a failing suite\'s whole output is kept in the log it names', kept && fs.existsSync(kept) &&
+check('a failing suite\'s whole stdout is kept in the log it names', kept && fs.existsSync(kept) &&
     fs.readFileSync(kept, 'utf8').includes('noise 1'), { kept, out: r.out });
+check('only the failing suites\' logs are kept', kept && JSON.stringify(fs.readdirSync(path.dirname(kept)).sort()) ===
+    JSON.stringify(['Fake_tests_Tests.log', 'Fake_tests_js_a.test.js.log']), kept && fs.readdirSync(path.dirname(kept)));
+
+// ---- a long list of FAIL lines is cut at 40; FAIL lines and then a crash: no summary line ----
+
+r = build(repo({
+    'Fake/tests/js/a.test.js': suite('many', Array.from({ length: 50 }, (_, i) => `FAIL check ${i + 1}`)),
+    'Fake/tests/js/b.test.js': suite('early', ['FAIL before the crash', 'loading page 3'], true),
+}));
+check('50 FAIL lines: the first 40, and how many more are in the log', r.out.includes('FAIL check 40\n') &&
+    !r.out.includes('FAIL check 41') && r.out.includes('and 10 more FAIL lines in its log') &&
+    r.out.includes('many: 0 passed, 50 failed'), r.out);
+check('FAIL lines and then a crash: says it stopped early, not its last line as the summary',
+    r.out.includes('FAIL before the crash') && r.out.includes('it stopped early') && !r.out.includes('loading page 3'),
+    r.out);
 
 // ---- a crash prints no FAIL line: the end of its output is shown ----
 
@@ -103,7 +118,7 @@ r = build(repo({
     'Fake/tests/js/a.test.js': suite('crash', ['before the crash'], true),
 }));
 check('a suite that fails with no FAIL line: the end of its output, exit 1', r.status === 1 &&
-    r.out.includes('before the crash') && /exit 1; the whole output/.test(r.out) && r.err.includes('crashed'), r);
+    r.out.includes('before the crash') && /exit 1; its stdout: /.test(r.out) && r.err.includes('crashed'), r);
 
 // ---- the tools' suites: all run, and a failure stops the build before it builds anything ----
 

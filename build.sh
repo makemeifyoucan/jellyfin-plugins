@@ -39,29 +39,38 @@ if [[ " ${PACKAGE_ARGS[*]} " == *" --release "* && " ${PACKAGE_ARGS[*]} " != *" 
     exit 2
 fi
 
-# A test suite's output goes to a log. A passing suite shows its last line ("N passed, M failed"); a failing one shows
-# its FAIL lines and that last line, or the log's end when it printed no FAIL line (a compile error, a crash), and
-# keeps the log. The build goes on to the next suite and stops after the group (stop_on_failures), so one run names
-# every suite that fails. Each suite's stderr still goes to the terminal.
+# A test suite's stdout goes to a log; its stderr still goes to the terminal. A passing suite shows its last line ("N
+# passed, M failed") and its log is deleted. A failing one shows its first 40 FAIL lines and that last line (or says
+# there is none: it stopped early), or the log's last 40 lines when it printed no FAIL line (a compile error, a crash),
+# and keeps its log. The build goes on to the next suite and stops after the group (stop_on_failures), so one run names
+# every suite that fails.
 LOGS=$(mktemp -d "${TMPDIR:-/tmp}/build-tests.XXXXXX")
 FAILED=()
 trap '[ ${#FAILED[@]} -gt 0 ] || rm -rf "$LOGS"' EXIT
 run_suite() {  # run_suite NAME DIR COMMAND...: COMMAND runs in DIR
-    local name=$1 dir=$2 log status=0
+    local name=$1 dir=$2 log status=0 fails last
     shift 2
     log="$LOGS/${name//\//_}.log"
     echo "== $name"
     (cd "$dir" && "$@") >"$log" || status=$?
+    last=$(tail -n 1 "$log")
     if [ "$status" = 0 ]; then
-        tail -n 1 "$log"
+        echo "$last"
+        rm "$log"
         return
     fi
-    if grep '^FAIL' "$log"; then
-        tail -n 1 "$log" | grep -v '^FAIL' || true
+    fails=$(grep -c '^FAIL' "$log" || true)
+    if [ "$fails" -gt 0 ]; then
+        grep -m 40 '^FAIL' "$log"
+        [ "$fails" -le 40 ] || echo "   ... and $((fails - 40)) more FAIL lines in its log"
+        case $last in
+            *' passed, '*' failed') echo "$last" ;;
+            *) echo "   (no \"N passed, M failed\" line: it stopped early)" ;;
+        esac
     else
         tail -n 40 "$log"
     fi
-    echo "   exit $status; the whole output: $log"
+    echo "   exit $status; its stdout: $log"
     FAILED+=("$name")
 }
 stop_on_failures() {
