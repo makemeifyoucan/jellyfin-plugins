@@ -142,9 +142,14 @@ function install() {
         }
     }
     function runaway() {
-        // where a timer was set: the first frame outside this file and the packages
-        const frame = e => (e.stack.split('\n').slice(2)
-            .find(l => !l.includes(__filename) && !l.includes('node_modules')) || '?').trim();
+        // Where a timer was set: the first frame outside this file, Node's own and the packages, or else the first
+        // package's. A window's setInterval is a chain of timeouts that jsdom sets again from its own code, so where it
+        // was first set is gone: jsdom's frame at least says whose timer it is.
+        const frame = e => {
+            const outside = e.stack.split('\n').slice(1).map(l => l.trim())
+                .filter(l => !l.includes(__filename) && !/\(node:|^at node:/.test(l));
+            return outside.find(l => !l.includes('node_modules')) || outside[0] || '?';
+        };
         const left = [...set.values()].slice(0, 10)
             .map(t => `\n  ${t._repeat ? 'every' : 'in'} ${t._ms} ms, set ${frame(t._where)}`);
         throw new Error(`virtual-clock: page time passed ${CAP / 60000} min since the last progress (a check), so a ` +

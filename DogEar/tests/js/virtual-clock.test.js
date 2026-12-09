@@ -149,6 +149,12 @@ const child = (code, env) => {
         check('page time past the cap stops the run, naming the timers still set and where', r.status !== 0 && /page time passed 60 min/.test(r.err) && /every 1000 ms, set .*\[eval\]/.test(r.err), r.err.slice(0, 400));
     }
     {
+        // a window's interval runs as timeouts that jsdom sets again each time, from its own code
+        const r = child('const { JSDOM } = require("jsdom"); new JSDOM("", { runScripts: "outside-only" }).window.eval("setInterval(() => {}, 1000)");');
+        check('past the cap, a window\'s interval is named by jsdom\'s frame, not Node\'s', r.status !== 0 && /in 1000 ms, set at \S+ \(.*jsdom.*Window\.js/.test(r.err) &&
+            !/node:internal/.test(r.err.split('\n').filter(l => /^  (in|every) /.test(l)).join()), r.err.slice(0, 400));
+    }
+    {
         // progress every 50 minutes for 200, then a wait that never ends after the last
         const ok = child('let n = 0; const iv = setInterval(() => { require("./virtual-clock").progress(); if (++n === 4) { clearInterval(iv); console.log("done"); } }, 50 * 60000);');
         const hang = child('setInterval(() => {}, 1000); setTimeout(() => require("./virtual-clock").progress(), 50 * 60000);');
