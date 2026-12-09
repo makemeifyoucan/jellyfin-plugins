@@ -14,7 +14,7 @@
  *   corner when a check turns bad, until it is dismissed on that device or changes.
  * - Maintenance mode: while it is on, the server refuses everyone but administrators (403, marked X-Sci-Maintenance).
  *   A page that gets such an answer shows the maintenance screen with the administrator's message, asks every 10
- *   seconds whether it is over, and then returns to where it was. The sign-in page says so before anyone tries.
+ *   seconds whether it is over (not while the page is hidden), and then returns to where it was. The sign-in page says so before anyone tries.
  *
  * During a restart the server can't serve anything, so everything here runs in the page from before: the card asks
  * the server's Ping every second, and tells a restarted server from one that never went down by the id each start
@@ -979,7 +979,7 @@
         document.body.appendChild(el);
         // jellyfin-web keeps trying behind it: its loading spinner (z-index 9999999) would show through.
         document.documentElement.classList.add('sciMaintaining');
-        maint = { el: el, timer: null };
+        maint = { el: el, timer: null, looks: 0 };
         el.querySelector('.sciDialog').focus();
         pollMaintenance();
     }
@@ -994,15 +994,29 @@
         maint = null;
     }
 
+    // Not while the page is hidden: a viewer's tab left on the screen would ask every 10 seconds for days. Shown again,
+    // it looks at once (below). Only the latest look goes on: one sent on showing makes one still on its way stale.
     function pollMaintenance() {
         var which = maint;
+        if (!which) {
+            return;
+        }
+        clearTimeout(which.timer);
+        which.timer = null;
+        if (document.hidden) {
+            return;
+        }
+        var n = ++which.looks;
+        var stale = function () {
+            return maint !== which || n !== which.looks;
+        };
         var again = function () {
-            if (maint === which) {
+            if (!stale()) {
                 which.timer = setTimeout(pollMaintenance, T.maintPoll);
             }
         };
         get('ServerControlInterface/Maintenance').then(json).then(function (m) {
-            if (maint !== which) {
+            if (stale()) {
                 return;
             }
             if (m && m.On) {
@@ -1018,7 +1032,7 @@
         }, function (e) {
             // A restart during maintenance: keep waiting. Back without this plugin (removed, or it failed to load): over.
             (e && e.status === 404 ? get('System/Info/Public') : Promise.reject()).then(function (p) {
-                if (p.ok && maint === which) {
+                if (p.ok && !stale()) {
                     endMaintenance();
                 } else {
                     again();
@@ -1026,6 +1040,12 @@
             }).catch(again);
         });
     }
+
+    document.addEventListener('visibilitychange', function () {
+        if (maint && !document.hidden) {
+            pollMaintenance();
+        }
+    });
 
     // Over: back to the page it was on, signed in as before (nothing signed anyone out), loaded afresh.
     function endMaintenance() {
