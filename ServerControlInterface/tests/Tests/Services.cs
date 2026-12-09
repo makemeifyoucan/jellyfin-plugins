@@ -21,6 +21,8 @@ using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Net;
@@ -28,6 +30,7 @@ using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Activity;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Session;
 using MediaBrowser.Model.System;
@@ -468,6 +471,40 @@ static class Services
         var seen = $"Transcoding={Count("Transcoding")} TranscodeBitrate={Count("TranscodeBitrate")} AudioTranscoding={Count("AudioTranscoding")}";
         check("sessions: only the video converted counts as converting, and its bitrate alone; the two streams converting only their audio apart",
             Count("Transcoding") == 1 && Count("TranscodeBitrate") == 8_000_000 && Count("AudioTranscoding") == 2, seen);
+
+        // A playing file's streams (its codecs, the page's "from"): read from Jellyfin (a database query) once while it
+        // plays, not at every look; once it has stopped, read again when it plays again.
+        var asked = 0;
+        var mediaSources = BaseItem.MediaSourceManager;
+        BaseItem.MediaSourceManager = Fake<IMediaSourceManager>.Of((m, _) =>
+        {
+            if (m.Name != nameof(IMediaSourceManager.GetMediaStreams))
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref asked);
+            return new List<MediaStream> { new() { Type = MediaStreamType.Video, Codec = "hevc", Width = 3840, Height = 2160 } };
+        });
+        try
+        {
+            var film = Playing("film");
+            film.FullNowPlayingItem = new Movie { Id = Guid.NewGuid(), Name = "Film" };
+            var now = new[] { film };
+            var watching = Sessions(Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? now : null));
+            var looks = new List<SessionsSnapshot> { await watching.SnapshotAsync(), await watching.SnapshotAsync() };
+            var askedWhilePlaying = asked;
+            now = Array.Empty<SessionInfo>();
+            await watching.SnapshotAsync();
+            now = new[] { film };
+            looks.Add(await watching.SnapshotAsync());
+            check("sessions: a playing file's streams read once while it plays, not at every look; again once it plays again",
+                askedWhilePlaying == 1 && asked == 2 && looks.All(l => l.Sessions.Single().Playing?.FromVideoCodec == "hevc"), $"asked {askedWhilePlaying} times while it played, {asked} in all");
+        }
+        finally
+        {
+            BaseItem.MediaSourceManager = mediaSources;
+        }
 
         var marked = string.Join(",", Restart(TwoCopies.PathsIn(root), NoPlugins, false, sessions).Snapshot().Streams.Select(x => x.Transcoding ? "converting" : "not"));
         check("restart: the card marks the three conversions, not the song repackaged (it has no video to convert)", marked == "converting,converting,converting,not", marked);

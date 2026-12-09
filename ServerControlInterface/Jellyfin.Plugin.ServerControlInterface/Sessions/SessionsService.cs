@@ -6,6 +6,7 @@ using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Common.Net;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Entities;
@@ -22,6 +23,10 @@ public sealed class SessionsService
     private readonly INetworkManager _network;
     private readonly ILogger<SessionsService> _logger;
     private readonly ServerLoad _load = new();
+
+    // The streams of the items playing at the last look, by item id: each item's are read once while it plays, not at
+    // every look (each a database query, every 5 seconds while the Sessions page is open).
+    private Dictionary<Guid, IReadOnlyList<MediaStream>> _streams = new();
 
     public SessionsService(ISessionManager sessions, IMediaEncoder encoder, INetworkManager network, ILogger<SessionsService> logger)
     {
@@ -63,7 +68,24 @@ public sealed class SessionsService
     {
         var ffmpegName = string.IsNullOrEmpty(_encoder.EncoderPath) ? "ffmpeg" : Path.GetFileNameWithoutExtension(_encoder.EncoderPath);
         var load = await _load.SampleAsync(ffmpegName).ConfigureAwait(false);
-        var lines = _sessions.Sessions.Where(s => s.IsActive).OrderBy(s => s.NowPlayingItem is null).ThenBy(s => s.UserName).Select(Line).ToList();
+        var known = _streams;
+        var playing = new Dictionary<Guid, IReadOnlyList<MediaStream>>();
+        IReadOnlyList<MediaStream> StreamsOf(BaseItem item)
+        {
+            if (!playing.TryGetValue(item.Id, out var streams))
+            {
+                streams = known.TryGetValue(item.Id, out var read) ? read : item.GetMediaStreams();
+                if (streams.Count > 0)
+                {
+                    playing[item.Id] = streams; // none yet (a file not probed yet) is asked again
+                }
+            }
+
+            return streams;
+        }
+
+        var lines = _sessions.Sessions.Where(s => s.IsActive).OrderBy(s => s.NowPlayingItem is null).ThenBy(s => s.UserName).Select(s => Line(s, StreamsOf)).ToList();
+        _streams = playing;
         return new SessionsSnapshot
         {
             Load = load,
@@ -126,7 +148,7 @@ public sealed class SessionsService
         return true;
     }
 
-    private SessionLine Line(SessionInfo s)
+    private SessionLine Line(SessionInfo s, Func<BaseItem, IReadOnlyList<MediaStream>> streamsOf)
     {
         var line = new SessionLine
         {
@@ -173,7 +195,7 @@ public sealed class SessionsService
 
         try
         {
-            var streams = s.FullNowPlayingItem?.GetMediaStreams() ?? new List<MediaStream>();
+            var streams = s.FullNowPlayingItem is { } full ? streamsOf(full) : Array.Empty<MediaStream>();
             var video = streams.FirstOrDefault(m => m.Type == MediaStreamType.Video);
             var audio = streams.FirstOrDefault(m => m.Type == MediaStreamType.Audio && m.IsDefault) ?? streams.FirstOrDefault(m => m.Type == MediaStreamType.Audio);
             playing.FromVideoCodec = video?.Codec;
