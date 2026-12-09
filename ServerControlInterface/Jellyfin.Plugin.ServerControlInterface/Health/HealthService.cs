@@ -337,7 +337,11 @@ public sealed class HealthService : IHostedService, IDisposable
             storage = _storage;
         }
 
-        if (await Task.WhenAny(storage, Task.Delay(StorageWait)).ConfigureAwait(false) != storage)
+        // The wait's timer stopped once the check answers, so a quick look leaves no 10 s timer behind.
+        using var waiting = new CancellationTokenSource();
+        var answered = await Task.WhenAny(storage, Task.Delay(StorageWait, waiting.Token)).ConfigureAwait(false) == storage;
+        await waiting.CancelAsync().ConfigureAwait(false);
+        if (!answered)
         {
             report.StorageTimedOut = true;
         }
@@ -430,7 +434,6 @@ public sealed class HealthService : IHostedService, IDisposable
     // The latest error groups, and the fatal entries counted before the list is cut.
     private (List<LogGroup> Groups, int Fatal) ReadLog(DateTime nowUtc)
     {
-        var lines = new List<string>();
         List<string> names;
         try
         {
@@ -442,39 +445,74 @@ public sealed class HealthService : IHostedService, IDisposable
             names = new List<string>();
         }
 
+        var groups = HealthRules.ScanLog(LogLines(names), nowUtc.AddHours(-24));
+        return (groups.Take(50).ToList(), groups.Sum(g => g.FatalCount));
+    }
+
+    // The files' lines, the oldest file first, read as the scan asks for them: up to a few megabytes a file, not kept.
+    private IEnumerable<string> LogLines(List<string> names)
+    {
         foreach (var name in Enumerable.Reverse(names))
         {
             var path = Path.Combine(_paths.LogDirectoryPath, name);
-            try
+            using var reader = OpenTail(path);
+            if (reader is null)
             {
-                if (!File.Exists(path))
-                {
-                    continue;
-                }
-
-                // Jellyfin keeps writing the file: read it shared, from its last few megabytes.
-                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                var skip = Math.Max(0, stream.Length - LogTailBytes);
-                stream.Seek(skip, SeekOrigin.Begin);
-                using var reader = new StreamReader(stream, Encoding.UTF8);
-                if (skip > 0)
-                {
-                    reader.ReadLine(); // the cut line
-                }
-
-                string? line;
-                while ((line = reader.ReadLine()) is not null)
-                {
-                    lines.Add(line);
-                }
+                continue;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+
+            while (true)
             {
-                _logger.LogDebug(ex, "Server Control Interface: couldn't read {Path}", path);
+                string? line;
+                try
+                {
+                    line = reader.ReadLine();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogDebug(ex, "Server Control Interface: couldn't read {Path}", path);
+                    break;
+                }
+
+                if (line is null)
+                {
+                    break;
+                }
+
+                yield return line;
             }
         }
+    }
 
-        var groups = HealthRules.ScanLog(lines, nowUtc.AddHours(-24));
-        return (groups.Take(50).ToList(), groups.Sum(g => g.FatalCount));
+    // Jellyfin keeps writing the file: read it shared, from its last few megabytes. Null when it's gone or can't be read.
+    private StreamReader? OpenTail(string path)
+    {
+        FileStream? stream = null;
+        StreamReader? reader = null;
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
+            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var skip = Math.Max(0, stream.Length - LogTailBytes);
+            stream.Seek(skip, SeekOrigin.Begin);
+            reader = new StreamReader(stream, Encoding.UTF8);
+            if (skip > 0)
+            {
+                reader.ReadLine(); // the cut line
+            }
+
+            return reader;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            reader?.Dispose();
+            stream?.Dispose();
+            _logger.LogDebug(ex, "Server Control Interface: couldn't read {Path}", path);
+            return null;
+        }
     }
 }
