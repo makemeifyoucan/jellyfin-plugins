@@ -328,8 +328,9 @@
                         // Nor once Follow is off: its marks are gone, and nothing more comes in.
                         if (!visible || !q('sciFollow').checked || mine !== asking || from !== followFrom || !r) { return; }
                         // More was written than one answer holds (it has the newest): the list read again, so Show older
-                        // reaches the rest.
-                        if (r.More) { return load(); }
+                        // reaches the rest. So too when the file ends before where following went on from (LogReader then
+                        // answers its size): it was cut back or replaced, and what is shown of it may be gone.
+                        if (r.More || r.Last < from) { return load(); }
                         var fresh = list(r.Entries);
                         var knew = {};
                         entries.forEach(function (e) { knew[e.Offset] = e; });

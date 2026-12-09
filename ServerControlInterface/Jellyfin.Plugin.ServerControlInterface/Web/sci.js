@@ -996,14 +996,15 @@
     }
 
     // Not while the page is hidden: a viewer's tab left on the screen would ask every 10 seconds for days. Shown again,
-    // it looks at once (below). Only the latest look goes on: one sent on showing makes one still on its way stale.
+    // it looks at once (below). But the first look goes even then: it alone puts the administrator's message on the
+    // screen, there when it is shown. Only the latest look goes on: one sent on showing makes one still on its way stale.
     function pollMaintenance() {
         var which = maint;
         if (!which) {
             return;
         }
         clearTimeout(which.timer);
-        if (document.hidden) {
+        if (document.hidden && which.looks) {
             return;
         }
         var n = ++which.looks;

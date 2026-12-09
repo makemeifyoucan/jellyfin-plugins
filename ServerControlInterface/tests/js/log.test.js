@@ -202,6 +202,25 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         close();
     }
     {
+        // The followed file cut back in place (copied away and emptied, or replaced by a shorter one): the server answers
+        // nothing from past its end, and the list is read again, so none of the gone entries stays on the page.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log = server.log.slice(0, 4);
+        await wait(120);
+        const texts = () => rows().map(r => r.querySelector('.sciMessage').textContent).join('|');
+        check('follow, the file cut back: the list read again, the gone entry not left', texts() === 'Slow start|Error downloading image' &&
+            doc.querySelector('#sciFollow').checked, texts());
+        server.log = [];
+        await wait(120);
+        check('follow, the file emptied: says so, nothing of the old list, Show older gone', rows().length === 0 && doc.querySelector('#sciSummary').textContent === 'The file is empty.' &&
+            doc.querySelector('#sciOlder').classList.contains('hide') && errors.length === 0, texts() + ' / ' + doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
         // Following a quiet log: the rows shown stay the same (an open Details stays open, the place read too), and a new
         // entry comes in on top of them.
         const server = makeServer();

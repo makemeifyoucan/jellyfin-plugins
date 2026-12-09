@@ -176,8 +176,9 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   restricted" answer (the one a parental access schedule gives), and signing in says "You are not authorized to access
   the server at this time". Nobody is signed out.
 - **In the web client and the Android app**, viewers see a maintenance screen with your message (and until when). It
-  asks every 10 seconds whether it's over, then returns to the page they were on, still signed in. The sign-in page says
-  maintenance is on before anyone tries; *Sign in as an administrator* gets past the screen, to the sign-in page.
+  asks every 10 seconds whether it's over (not while it's in the background: it asks once it's shown again), then
+  returns to the page they were on, still signed in. The sign-in page says maintenance is on before anyone tries;
+  *Sign in as an administrator* gets past the screen, to the sign-in page.
 - **It stays on through restarts**: turn it on, restart and work, then turn it off. While it's on, a card in the corner
   of the dashboard's pages says so, with **Turn off**; the Restart dialog says it stays on; Server health lists it; and
   Dashboard › Activity records when it went on and off, and who did it.

@@ -1268,6 +1268,31 @@ async function restartThrough(t, opts = {}) {
         check('maintenance: a look answering after a newer one doesn\'t put back its older message', /Five more minutes/.test(text), text);
         server.maint = { On: false };
         await until(() => !t.doc.getElementById('sciMaintenance'), 1000);
+        check('maintenance, hidden and shown: no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // The screen put up while the page is hidden (a background tab's refused request): its first look still goes, so
+        // the administrator's message is there when it is shown; the next wait for it to be shown.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = Object.assign({}, maintOn);
+        server.refuse = true;
+        const t = await open({ server, hash: '#/home', timing: { maintPoll: 100 } });
+        const looks = () => server.requests.filter(r => /ServerControlInterface\/Maintenance/.test(r.url) && r.method === 'GET').length;
+        Object.defineProperty(t.doc, 'hidden', { configurable: true, get: () => true });
+        await t.w.fetch('http://srv/Items?ParentId=1');
+        const message = () => t.doc.querySelector('#sciMaintenance [data-part="message"]');
+        await until(() => message() && message().textContent, 500);
+        await wait(350);
+        check('maintenance, the screen put up while hidden: the message there, one look, none more while hidden', !!message() &&
+            message().textContent === maintOn.Message && looks() === 1, (message() && message().textContent) + ' / ' + looks());
+        delete t.doc.hidden;
+        server.maint = { On: false };
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
+        await until(() => !t.doc.getElementById('sciMaintenance'), 1000);
+        check('maintenance, the screen put up while hidden: shown, it looks, and goes once it is over; no errors', !t.doc.getElementById('sciMaintenance') &&
+            t.errors.length === 0, t.errors.join(' | '));
         await shut(t);
     }
     {
