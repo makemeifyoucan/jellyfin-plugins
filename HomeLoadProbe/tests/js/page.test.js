@@ -20,9 +20,10 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 const unhandled = [];
 let errorsNow = null;
 process.on('unhandledRejection', e => {
-    unhandled.push(String(e));
+    const said = (e && e.stack) || String(e);
+    unhandled.push(said);
     if (errorsNow) {
-        errorsNow.push('unhandled: ' + String(e));
+        errorsNow.push('unhandled: ' + said);
     }
 });
 
@@ -105,12 +106,13 @@ async function open(samples, opts = {}) {
         check('save: saved, spinner gone', shown.saved === 1 && shown.loading === 0, JSON.stringify(shown));
     }
     {
-        const { doc, shown } = await open([], { saveFails: true });
+        const { doc, shown, errors } = await open([], { saveFails: true });
         doc.querySelector('#HomeLoadProbeForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
         await wait(50);
-        check('failed save: spinner gone', shown.saved === 0 && shown.loading === 0, JSON.stringify(shown));
+        check('failed save: spinner gone, no errors', shown.saved === 0 && shown.loading === 0 && errors.length === 0, JSON.stringify(shown) + ' ' + errors.join(' | '));
     }
 
+    await wait(200); // a rejection the last case's page leaves a little later still counts
     check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
