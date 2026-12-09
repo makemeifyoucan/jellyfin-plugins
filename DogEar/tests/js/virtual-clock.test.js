@@ -268,6 +268,8 @@ const child = (code, env) => {
             .map(([k, v]) => { const r = child('', { [k]: v }); return r.status !== 0 && r.err.includes(`virtual-clock: ${k} takes a whole number`) ? 'stops' : r; });
         check('a switch that isn\'t a whole number, 0 or more (VCLOCK_JITTER and VCLOCK_CPU at most 32767), stops the run; empty is not set',
             odd.every(v => v === 'stops') && at({ VCLOCK_LATE: '' }) === '100', odd);
+        const typo = child('', { VCLOCK_JITER: '3' });
+        check('a VCLOCK_ name that isn\'t a switch (VCLOCK_JITER) stops the run', typo.status !== 0 && typo.err.includes('virtual-clock: no switch VCLOCK_JITER'), typo);
         const j = bySeed(at, { VCLOCK_JITTER: '3' });
         check('VCLOCK_JITTER=3: 0 to 3 ms late, the same for one seed', j.every(v => v >= 100 && v <= 103) && new Set(j).size > 1 &&
             at({ VCLOCK_JITTER: '3', VCLOCK_SEED: '2' }) === j[1], j);

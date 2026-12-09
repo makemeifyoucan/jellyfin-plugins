@@ -23,10 +23,15 @@
 //   VCLOCK_CPU=<ms>     each timer's run takes 0 to that much (seeded): time passes while a timer runs
 //   VCLOCK_SEED=<n>     the seed for the two above (1 if not set)
 // Each takes a whole number, 0 or more (VCLOCK_JITTER and VCLOCK_CPU at most 32767, the seeded numbers' range):
-// anything else stops the run, as a switch left unread (VCLOCK_OFF=true, VCLOCK_FLIP=yes) would run checks that check
-// nothing.
+// anything else stops the run, and so does a VCLOCK_ name not listed here, as a switch left unread (VCLOCK_OFF=true,
+// VCLOCK_FLIP=yes, VCLOCK_JITER=3) would run checks that check nothing.
 // It writes nothing on stdout (a build may read a suite's last line) and one summary line on stderr at exit.
 'use strict';
+const SWITCHES = ['VCLOCK_OFF', 'VCLOCK_FLIP', 'VCLOCK_LATE', 'VCLOCK_JITTER', 'VCLOCK_CPU', 'VCLOCK_SEED'];
+const unknown = Object.keys(process.env).filter(k => k.startsWith('VCLOCK_') && !SWITCHES.includes(k));
+if (unknown.length) {
+    throw new Error(`virtual-clock: no switch ${unknown.join(', ')} (there are ${SWITCHES.join(', ')})`);
+}
 module.exports = { installed: !(env('VCLOCK_OFF') > 0), progress() {} };
 if (module.exports.installed) {
     install();
