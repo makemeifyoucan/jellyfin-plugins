@@ -43,8 +43,8 @@ async function open(status, opts = {}) {
     const w = dom.window;
     const shown = { loading: 0, alerts: [], saved: 0, ajax: [], updated: null, opened: 0, cornered: 0, gets: 0 };
     // state.hold: each /Status request waits for the test to answer it (state.held[i](status or Error)); state.holdConfig the
-    // same for each settings read (state.heldConfig[i](settings or Error)).
-    const state = { status, loadFails: opts.loadFails || 0, hold: false, held: [], holdConfig: false, heldConfig: [] };
+    // same for each settings read (state.heldConfig[i](settings or Error)). state.known: the state the page script knows.
+    const state = { status, loadFails: opts.loadFails || 0, hold: false, held: [], holdConfig: false, heldConfig: [], known: null };
     w.Dashboard = {
         showLoadingMsg: () => { shown.loading++; },
         hideLoadingMsg: () => { shown.loading--; },
@@ -74,11 +74,20 @@ async function open(status, opts = {}) {
             return status ? Promise.reject(Object.assign(new Error(String(status)), { status })) : Promise.resolve();
         }
     };
+    // opts.knows: the page script says what it knows (state(), as sci.js does), and its refresh() reads the server's state
+    // that many ms later and sends sci-status, as sci.js does on a change.
     if (opts.withScript) {
         w.ServerControlInterface = {
             openRestartDialog: () => { shown.opened++; return opts.dialogFails ? false : true; },
-            refresh: () => { shown.cornered++; return Promise.resolve(); }
+            refresh: () => {
+                shown.cornered++;
+                return !opts.knows ? Promise.resolve() : wait(opts.knows).then(() => {
+                    state.known = JSON.parse(JSON.stringify(state.status));
+                    w.dispatchEvent(new w.Event('sci-status'));
+                });
+            }
         };
+        if (opts.knows) { w.ServerControlInterface.state = () => ({ admin: true, status: state.known }); }
     }
     w.confirm = () => { shown.asked = (shown.asked || 0) + 1; return !!opts.confirm; };
     const errors = [];
@@ -211,6 +220,23 @@ async function open(status, opts = {}) {
         const left = shown.gets;
         await wait(80);
         check('sci-status while a refresh is out, then the page left: nothing more asked', shown.gets === left, shown.gets - left);
+    }
+    {
+        // The same with a page script that says what it knows: the refresh out answered with the state from before the
+        // change it knows of, so asked once more.
+        const { w, doc, shown, state } = await open({ History: [], Plan: null }, { withScript: true, delay: 30, knows: 5 });
+        const gets = shown.gets;
+        doc.querySelector('#sciRefresh').click();
+        state.status = state.known = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(100);
+        check('sci-status while a refresh is out, the page script knowing the new state: asked once more, the new state drawn', shown.gets === gets + 2 &&
+            /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent), (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent);
+        state.status = state.known = { History: [], Plan: null, Streams: [], Tasks: [] };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(60);
+        check('sci-status, the page script knowing a state the page doesn\'t show: asked, drawn', shown.gets === gets + 3 &&
+            !/When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) && doc.querySelector('#sciCancel').classList.contains('hide'), (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent);
     }
     {
         // Two refreshes out (an action's and a sci-status one, or Refresh pressed twice), the second answering first: the
