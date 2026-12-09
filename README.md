@@ -161,9 +161,9 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
 2. The final check, where every plugin is built and tested together (again in step 3 if `main` moved): `./build.sh
    --manifest --release <Folder>` (one `--release` for each plugin released) builds them all, runs every test (the
    side-by-side ones included), adds the new version to `manifest.json`, and writes the zip and its release notes to
-   `artifacts/`. A release that changes a settings page or a device script is also checked live with every plugin
-   installed (`./tools/live-server.sh`). Until a plugin's `targetAbi` is raised to the current stable Jellyfin, its
-   release is also checked live on the previous stable version (`JELLYFIN_VERSION=<old>`, in a folder of its own).
+   `artifacts/`. A release that changes a settings page, a device script or server code is also checked live with every
+   plugin installed (`./tools/live-server.sh`). Until a plugin's `targetAbi` is raised to the current stable Jellyfin,
+   its release is also checked live on the previous stable version (`JELLYFIN_VERSION=<old>`, in a folder of its own).
    Versions already listed are left alone. A plugin `--release` names whose build changed under its listed version, or
    didn't change at all, stops it and asks for a new version number; another plugin's changed build only gets a warning,
    as not released (a plugin changes after its release until its next version is set). Run it once per version
