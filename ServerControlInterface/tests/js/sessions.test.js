@@ -69,7 +69,14 @@ async function open(answers, opts = {}) {
     for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
     w.document.querySelector('#SciSessionsPage').dispatchEvent(new w.Event('pageshow'));
     await wait(50);
-    return { w, doc: w.document, shown, errors, close: () => { w.document.querySelector('#SciSessionsPage').dispatchEvent(new w.Event('pagehide')); setTimeout(() => w.close(), 80); } };
+    // The next /Sessions request, once made, answered with x (shown.hold set), and its answer drawn.
+    const answer = async x => {
+        const n = shown.held.length;
+        await until(() => shown.held.length === n + 1);
+        shown.held[n](x);
+        await wait(10);
+    };
+    return { w, doc: w.document, shown, answer, errors, close: () => { w.document.querySelector('#SciSessionsPage').dispatchEvent(new w.Event('pagehide')); setTimeout(() => w.close(), 80); } };
 }
 
 (async () => {
@@ -343,19 +350,14 @@ async function open(answers, opts = {}) {
         const one = { Load: {}, Playing: 2, Sessions: [sam, Object.assign({ Playing: { Title: 'A Film', How: 'DirectPlay' } }, alex)] };
         const two = { Load: {}, Playing: 1, Sessions: [sam, alex] };
         const three = { Load: {}, Playing: 2, Sessions: [sam, alex, { Id: 's3', User: 'Kim', Device: 'Laptop', CanControl: true, LastActivityUtc: now, Playing: { Title: 'New stream', How: 'DirectPlay' } }] };
-        const { doc, shown, errors, close } = await open(one, { every: 30 });
+        const { doc, shown, answer, errors, close } = await open(one, { every: 30 });
         shown.hold = true;
         doc.querySelector('[data-stop="s1"]').click();
-        const held = shown.held.length;
-        await until(() => shown.held.length === held + 1);
-        shown.held[held](two);
-        await wait(10);
+        await answer(two);
         const stale = doc.querySelector('[data-stop="s2"]');
         check('stop on a stale row: the open form kept the stopped session\'s row', !!stale && !!doc.querySelector('[data-stopform="s1"]'));
         if (stale) { stale.click(); }
-        await until(() => shown.held.length === held + 2);
-        shown.held[held + 1](three);
-        await wait(10);
+        await answer(three);
         const playing = doc.querySelector('#sciPlaying').textContent;
         check('stop on a stale row whose session stopped: the Playing table goes on updating (the new stream shown)', /New stream/.test(playing) && !/A Film/.test(playing) &&
             !doc.querySelector('[data-stopform]') && errors.length === 0, playing.slice(0, 200));
@@ -368,14 +370,8 @@ async function open(answers, opts = {}) {
         later.Playing = 4;
         later.Sessions[0].Playing.PositionTicks = 759 * T;
         later.Sessions[3].LastActivityUtc = iso(Date.now() - 7200000);
-        const { doc, shown, errors, close } = await open(full, { every: 20 });
+        const { doc, shown, answer, errors, close } = await open(full, { every: 20 });
         const parts = () => ['#sciLoad', '#sciLoadNote', '#sciPlaying', '#sciIdle'].map(id => doc.querySelector(id).innerHTML);
-        const answer = async x => {
-            const n = shown.held.length;
-            await until(() => shown.held.length === n + 1);
-            shown.held[n](x);
-            await wait(10);
-        };
         shown.hold = true;
         const before = parts();
         await answer(full);
@@ -398,13 +394,7 @@ async function open(answers, opts = {}) {
         later.Sessions[0].Playing.PositionTicks = 759 * T;
         const gone = JSON.parse(JSON.stringify(later));
         delete gone.Sessions[2].Playing;
-        const { doc, shown, errors, close } = await open(full, { every: 20 });
-        const answer = async x => {
-            const n = shown.held.length;
-            await until(() => shown.held.length === n + 1);
-            shown.held[n](x);
-            await wait(10);
-        };
+        const { doc, shown, answer, errors, close } = await open(full, { every: 20 });
         shown.hold = true;
         doc.querySelector('#sciMessageText').focus();
         await answer(later);
@@ -422,13 +412,7 @@ async function open(answers, opts = {}) {
         const later = JSON.parse(JSON.stringify(full));
         later.Sessions[0].Playing.PositionTicks = 759 * T;
         later.Sessions.unshift({ Id: 's5', User: 'Max', Device: 'Tablet', CanControl: true, LastActivityUtc: iso(Date.now()), Playing: { Title: 'New stream', How: 'DirectPlay' } });
-        const { doc, shown, errors, close } = await open(full, { every: 20 });
-        const answer = async x => {
-            const n = shown.held.length;
-            await until(() => shown.held.length === n + 1);
-            shown.held[n](x);
-            await wait(10);
-        };
+        const { doc, shown, answer, errors, close } = await open(full, { every: 20 });
         shown.hold = true;
         const button = doc.querySelector('[data-stop="s3"]');
         button.focus();

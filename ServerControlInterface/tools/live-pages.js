@@ -73,7 +73,7 @@ async function setUp() {
     await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
     await sleep(1000);
     await api('POST', '/Sessions/Playing', { token, body: { ItemId: item.Id, PositionTicks: 300000000, PlayMethod: 'DirectPlay', CanSeek: true } });
-    return { token, item, socket, received };
+    return { token, socket, received };
 }
 
 async function signIn(page) {

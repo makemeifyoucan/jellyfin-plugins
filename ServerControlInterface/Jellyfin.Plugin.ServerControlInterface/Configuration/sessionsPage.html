@@ -90,10 +90,10 @@
             var EVERY = window.SCI_TEST_SESSIONS_EVERY || 5000;
 
             function q(id) { return page.querySelector('#' + id); }
-            // A part drawn again only when its HTML changed (or always): drawn whole every 5 seconds, it would take the focus
+            // A part drawn again only when its HTML changed: drawn whole every 5 seconds, it would take the focus
             // from a button in it (a keyboard's, a TV remote's) and have a screen reader read it again. Whether it was drawn.
-            function put(id, html, always) {
-                if (!always && last[id] === html) { return false; }
+            function put(id, html) {
+                if (last[id] === html) { return false; }
                 last[id] = html;
                 q(id).innerHTML = html;
                 return true;
@@ -272,14 +272,13 @@
                 q('sciLoadNote').textContent = note.join(' ');
             }
 
-            // always: drawn even when its HTML is the same (Stop… pressed again on the open form's row draws a fresh form).
-            function drawPlaying(always) {
+            function drawPlaying() {
                 var playing = list(data.Sessions).filter(function (s) { return s && s.Playing; });
                 // Stop… pressed on a row the open form kept from updating, its session stopped since: no row for the form,
                 // so it goes, or draw() would leave the table alone from then on.
                 if (!playing.some(function (s) { return s.Id === stopping; })) { stopping = null; }
                 if (!playing.length) {
-                    put('sciPlaying', '<p class="sciNothing">Nobody is playing anything.</p>', always);
+                    put('sciPlaying', '<p class="sciNothing">Nobody is playing anything.</p>');
                     return;
                 }
                 var rows = [];
@@ -296,7 +295,7 @@
                 // A Stop… button with the focus: the same session's gets it back once the table is drawn again.
                 var focused = document.activeElement;
                 var had = focused && q('sciPlaying').contains(focused) ? focused.getAttribute('data-stop') : null;
-                if (!put('sciPlaying', table(['Who', 'Playing', 'How', ''], rows), always)) { return; }
+                if (!put('sciPlaying', table(['Who', 'Playing', 'How', ''], rows))) { return; }
                 var input = q('sciPlaying').querySelector('[data-stopmessage]');
                 if (input) {
                     input.focus();
@@ -361,12 +360,13 @@
                 var open = e.target.closest('[data-stop]');
                 if (open) {
                     stopping = open.getAttribute('data-stop');
-                    drawPlaying(true);
+                    last.sciPlaying = null; // drawn even when it is the same: pressed again on the open form's row, a fresh form
+                    drawPlaying();
                     return;
                 }
                 if (e.target.closest('[data-keep]')) {
                     stopping = null;
-                    drawPlaying(true);
+                    drawPlaying();
                 }
             });
             q('sciPlaying').addEventListener('submit', function (e) {
