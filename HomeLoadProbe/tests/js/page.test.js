@@ -14,6 +14,18 @@ function check(name, ok, detail) {
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
+// A page script's rejected promise nobody handles. jsdom (24.1.3, Node 22) never fires unhandledrejection on the window:
+// it reaches only Node's own event, which would otherwise end the suite with no FAIL line and no count. Each one goes in
+// the open case's errors, and a last check counts them all.
+const unhandled = [];
+let errorsNow = null;
+process.on('unhandledRejection', e => {
+    unhandled.push(String(e));
+    if (errorsNow) {
+        errorsNow.push('unhandled: ' + String(e));
+    }
+});
+
 const good = (device, homeDone, active) => ({
     received: '2026-11-30T10:00:00Z', device, cache: 'warm', client: { browser: 'Firefox', os: 'Linux', layout: 'desktop' },
     t: { fcp: 300, firstRow: 600, homeDone, lcp: 700, audiobooksRows: active ? 650 : undefined }, long: { totalMs: 40 },
@@ -39,8 +51,8 @@ async function open(samples, opts = {}) {
         ajax: () => Promise.resolve()
     };
     const errors = [];
+    errorsNow = errors;
     w.addEventListener('error', e => errors.push(e.message));
-    w.onunhandledrejection = e => errors.push(String(e.reason));
     for (const s of w.document.querySelectorAll('script')) {
         w.eval(s.textContent);
     }
@@ -99,6 +111,7 @@ async function open(samples, opts = {}) {
         check('failed save: spinner gone', shown.saved === 0 && shown.loading === 0, JSON.stringify(shown));
     }
 
+    check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });
