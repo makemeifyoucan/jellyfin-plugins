@@ -120,6 +120,30 @@ r = build(repo({
 check('a suite that fails with no FAIL line: the end of its output, exit 1', r.status === 1 &&
     r.out.includes('before the crash') && /exit 1; its stdout: /.test(r.out) && r.err.includes('crashed'), r);
 
+// ---- a suite that exits 0 must still end with "N passed, 0 failed" ----
+
+// Exits 0 after printing `lines`, as a suite whose async chain never settles would (Node exits 0 with nothing left to
+// run, before the summary line).
+const quiet = (name, lines) => `const log = require('fs').appendFileSync;
+log(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'suite ${name}\\n');
+${lines.map((l) => `console.log(${JSON.stringify(l)});`).join('\n')}
+`;
+r = build(repo({
+    'Fake/tests/js/a.test.js': quiet('stopped', ['loading page 1']),
+    'Fake/tests/js/b.test.js': quiet('miscounted', ['2 passed, 1 failed']),
+    'Fake/tests/js/c.test.js': quiet('bare', ['3 passed, 0 failed · 41 KB']),
+    'Fake/tests/js/d.test.js': quiet('glued', ['3 passed, 0 failedness']),
+    'Fake/tests/js/e.test.js': quiet('skips', ['4 passed, 0 failed, 1 skipped']),
+}));
+check('exit 0 with no summary line: fails, says it stopped early, nothing packaged', r.status === 1 &&
+    r.out.includes('loading page 1') && /exit 0, with no "N passed, 0 failed" line/.test(r.out) &&
+    r.err.includes('Fake/tests/js/a.test.js') && !r.calls.includes('package'), r);
+check('exit 0 with failures in its summary line: fails', r.err.includes('Fake/tests/js/b.test.js'), r);
+check('a summary line with no name before it, and more after it, passes',
+    r.out.includes('3 passed, 0 failed · 41 KB') && !r.err.includes('c.test.js') &&
+    r.out.includes('4 passed, 0 failed, 1 skipped') && !r.err.includes('e.test.js'), r);
+check('a summary line with more glued to it fails', r.err.includes('Fake/tests/js/d.test.js'), r);
+
 // ---- the tools' suites: all run, and a failure stops the build before it builds anything ----
 
 r = build(repo({

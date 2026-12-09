@@ -39,11 +39,13 @@ if [[ " ${PACKAGE_ARGS[*]} " == *" --release "* && " ${PACKAGE_ARGS[*]} " != *" 
     exit 2
 fi
 
-# A test suite's stdout goes to a log; its stderr still goes to the terminal. A passing suite shows its last line ("N
-# passed, M failed") and its log is deleted. A failing one shows its first 40 FAIL lines and that last line (or says
-# there is none: it stopped early), or the log's last 40 lines when it printed no FAIL line (a compile error, a crash),
-# and keeps its log. The build goes on to the next suite and stops after the group (stop_on_failures), so one run names
-# every suite that fails.
+# A test suite's stdout goes to a log; its stderr still goes to the terminal. A suite passes when it exits 0 and its
+# last line is "N passed, 0 failed" (some print a "name: " first, or more after it: ", 1 skipped"): it shows that line
+# and its log is deleted. Exit 0 alone isn't enough: a JS suite whose async chain never settles lets Node exit 0 before
+# its summary line. A failing one shows its first 40 FAIL lines and that last line (or says there is none: it stopped
+# early), or the log's last 40 lines when it printed no FAIL line (a compile error, a crash, an early stop), and keeps
+# its log. The build goes on to the next suite and stops after the group (stop_on_failures), so one run names every
+# suite that fails.
 LOGS=$(mktemp -d "${TMPDIR:-/tmp}/build-tests.XXXXXX")
 FAILED=()
 trap '[ ${#FAILED[@]} -gt 0 ] || rm -rf "$LOGS"' EXIT
@@ -55,9 +57,12 @@ run_suite() {  # run_suite NAME DIR COMMAND...: COMMAND runs in DIR
     (cd "$dir" && "$@") >"$log" || status=$?
     last=$(tail -n 1 "$log")
     if [ "$status" = 0 ]; then
-        echo "$last"
-        rm "$log"
-        return
+        if [[ $last =~ (^|: )[0-9]+\ passed,\ 0\ failed([^[:alnum:]]|$) ]]; then
+            echo "$last"
+            rm "$log"
+            return
+        fi
+        echo "   exit 0, with no \"N passed, 0 failed\" line last: it stopped early, or miscounted"
     fi
     fails=$(grep -c '^FAIL' "$log" || true)
     if [ "$fails" -gt 0 ]; then
