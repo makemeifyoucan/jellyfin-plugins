@@ -170,8 +170,9 @@
                     html += '<p><span class="sciDot"></span>A drive or share didn\'t answer in time, so storage couldn\'t be checked.</p>';
                 }
                 html += '<div class="fieldDescription">The server\'s own folders need room for the database, images and conversions: a disk with any of them ' +
-                    'is a problem under 2 GB free, and worth a look under 10 GB or 5%. A disk with only libraries is a problem under 1 GB, and worth a ' +
-                    'look under 5 GB.</div>';
+                    'is a problem under 2 GB free, and worth a look under 10 GB or 5% (on a small disk, such as a RAM disk for conversions, under a ' +
+                    'tenth and a quarter of its size where those are less). A disk with only libraries is a problem under 1 GB, and worth a look ' +
+                    'under 5 GB.</div>';
                 q('sciStorage').innerHTML = html;
             }
 

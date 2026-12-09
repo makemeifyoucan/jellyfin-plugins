@@ -28,6 +28,9 @@ public sealed class HealthReport
 
     public List<LogGroup> LogErrors { get; set; } = new();
 
+    /// <summary>Gets or sets the fatal entries in the log's last 24 hours, all of them: LogErrors holds only the latest groups.</summary>
+    public int LogFatal { get; set; }
+
     public string? FfmpegPath { get; set; }
 
     public string? FfmpegVersion { get; set; }
@@ -135,5 +138,8 @@ public sealed class LogGroup
 
     public DateTime LastUtc { get; set; }
 
-    public bool Fatal { get; set; }
+    /// <summary>Gets or sets how many of its entries were fatal (a message Jellyfin logs as an error and as fatal has both).</summary>
+    public int FatalCount { get; set; }
+
+    public bool Fatal => FatalCount > 0;
 }

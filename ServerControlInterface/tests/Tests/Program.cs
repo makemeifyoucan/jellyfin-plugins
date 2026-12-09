@@ -304,6 +304,12 @@ Check("disk: server folders, plenty = ok", HealthRules.DiskLevel(100 * G, 500 * 
 Check("disk: libraries only, 3 GB = warning, 0.5 GB = error, 6 GB = ok", HealthRules.DiskLevel(3 * G, 8000 * G, false) == Level.Warning && HealthRules.DiskLevel(G / 2, 8000 * G, false) == Level.Error && HealthRules.DiskLevel(6 * G, 8000 * G, false) == Level.Ok);
 Check("disk: not measured = ok", HealthRules.DiskLevel(-1, 0, true) == Level.Ok);
 Check("disk: server folders on a disk of unknown size: the fixed limits", HealthRules.DiskLevel(8 * G, 0, true) == Level.Warning && HealthRules.DiskLevel(G, 0, true) == Level.Error);
+// A small disk kept for the server's folders (a 4 GB RAM disk for conversions, a 16 GB card): the limits are a tenth and a
+// quarter of its size, or it would never be clear of them.
+Check("disk: a small disk with server folders, against its size: 4 GB with 3 GB free = ok, 0.5 GB = warning, 0.25 GB = error; 16 GB with 8 GB free = ok",
+    HealthRules.DiskLevel(3 * G, 4 * G, true) == Level.Ok && HealthRules.DiskLevel(G / 2, 4 * G, true) == Level.Warning && HealthRules.DiskLevel(G / 4, 4 * G, true) == Level.Error
+    && HealthRules.DiskLevel(8 * G, 16 * G, true) == Level.Ok,
+    string.Join(",", HealthRules.DiskLevel(3 * G, 4 * G, true), HealthRules.DiskLevel(G / 2, 4 * G, true), HealthRules.DiskLevel(G / 4, 4 * G, true), HealthRules.DiskLevel(8 * G, 16 * G, true)));
 var folders = new List<FolderLine>
 {
     new() { Label = "Server data", Path = "/config", Server = true, DeviceId = "a", FreeBytes = 50 * G, UsedBytes = 50 * G },
@@ -336,12 +342,24 @@ Check("log: alike errors grouped, old ones and info left out", groups.Count == 2
 Check("log: latest first, fatal marked", groups[0].Fatal && groups[0].Source == "Main");
 var dl = groups[1];
 Check("log: count, short source, latest message", dl.Count == 2 && dl.Source == "ProviderManager" && dl.Message.Contains("2.jpg", StringComparison.Ordinal) && dl.LastUtc == new DateTime(2026, 12, 7, 8, 2, 0, DateTimeKind.Utc));
+var mixed = HealthRules.ScanLog(new[] { "[2026-12-07 08:00:00.000 +00:00] [ERR] [1] Main: Database is locked", "[2026-12-07 08:01:00.000 +00:00] [FTL] [1] Main: Database is locked" }, DateTime.MinValue);
+Check("log: a message logged as an error and as fatal: one group, one of its two entries fatal", mixed.Count == 1 && mixed[0].Count == 2 && mixed[0].FatalCount == 1 && mixed[0].Fatal,
+    string.Join(" | ", mixed.Select(g => $"{g.Count} {g.FatalCount}")));
 var withEx = HealthRules.ScanLog(log.Take(4), DateTime.MinValue);
 Check("log: the exception from the next line", withEx[0].Exception == "System.Net.Http.HttpRequestException: Connection refused (a:443)", withEx[0].Exception);
 var logFolder = new[] { "log_20261206.log", "log_20261206_001.log", "log_20261207.log", "log_20261207_001.log", "log_20261207_002.log", "log_20261208.log", "log_20261205_003.log", "log_20261207_x.log", "FFmpeg.Transcode-1.log" };
-Check("log: files, tomorrow to yesterday, each day's newest part and the one before (Jellyfin goes on in log_yyyyMMdd_001.log once a day's file reaches 100 MB: right after, the errors just written are in the part before)",
-    string.Join(",", HealthRules.LogFiles(logFolder, t0)) == "log_20261208.log,log_20261207_002.log,log_20261207_001.log,log_20261206_001.log,log_20261206.log" && HealthRules.LogFiles(Array.Empty<string>(), t0).Count == 0,
-    string.Join(",", HealthRules.LogFiles(logFolder, t0)));
+Check("log: files, today and yesterday, each day's newest part and the one before (Jellyfin goes on in log_yyyyMMdd_001.log once a day's file reaches 100 MB: right after, the errors just written are in the part before)",
+    string.Join(",", HealthRules.LogFiles(logFolder, t0, TimeZoneInfo.Utc)) == "log_20261207_002.log,log_20261207_001.log,log_20261206_001.log,log_20261206.log" && HealthRules.LogFiles(Array.Empty<string>(), t0, TimeZoneInfo.Utc).Count == 0,
+    string.Join(",", HealthRules.LogFiles(logFolder, t0, TimeZoneInfo.Utc)));
+// The files are named by the server's date: ahead of UTC, its today is UTC's tomorrow; behind it, until its midnight, its
+// yesterday is UTC's day before yesterday.
+var ahead = TimeZoneInfo.CreateCustomTimeZone("UTC+14", TimeSpan.FromHours(14), "UTC+14", "UTC+14");
+var behind = TimeZoneInfo.CreateCustomTimeZone("UTC-5", TimeSpan.FromHours(-5), "UTC-5", "UTC-5");
+var earlyUtc = new DateTime(2026, 12, 8, 2, 0, 0, DateTimeKind.Utc);
+Check("log: files by the server's date: at noon UTC 14 hours ahead, its today and yesterday (UTC's tomorrow and today); at 02:00 UTC 5 hours behind, its 7th and 6th",
+    string.Join(",", HealthRules.LogFiles(logFolder, t0, ahead)) == "log_20261208.log,log_20261207_002.log,log_20261207_001.log"
+    && string.Join(",", HealthRules.LogFiles(logFolder, earlyUtc, behind)) == "log_20261207_002.log,log_20261207_001.log,log_20261206_001.log,log_20261206.log",
+    string.Join(",", HealthRules.LogFiles(logFolder, t0, ahead)) + " / " + string.Join(",", HealthRules.LogFiles(logFolder, earlyUtc, behind)));
 
 // ---------------- Health: findings
 Check("size: words", HealthService.Size(812L * 1024 * 1024) == "812 MB" && HealthService.Size(4 * G + G / 5) == "4.2 GB" && HealthService.Size(1843L * G) == "1.8 TB");
@@ -353,7 +371,7 @@ var sick = new HealthReport
     Missing = { new FolderLine { Label = "Shows", Path = "/media/shows" } },
     FailedTasks = { new TaskFailure { Name = "Scan Media Library" } },
     UncleanStarts = 2,
-    LogErrors = { new LogGroup { Fatal = true, Count = 3 } },
+    LogFatal = 3,
 };
 var plugins = new[] { ("Broken", "1.0", PluginStatus.Malfunctioned), ("New", "2.0", PluginStatus.Restart), ("Fine", "1.0", PluginStatus.Active) };
 var found = HealthService.Findings(sick, plugins, true);

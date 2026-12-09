@@ -276,7 +276,7 @@ public sealed class HealthService : IHostedService, IDisposable
             };
         }
 
-        var fatal = r.LogErrors.Where(g => g.Fatal).Sum(g => g.Count);
+        var fatal = r.LogFatal;
         if (fatal > 0)
         {
             yield return new Finding { Level = Level.Error, Area = "Log", Text = fatal == 1 ? "The log has a fatal error in the last 24 hours." : $"The log has {fatal} fatal errors in the last 24 hours." };
@@ -351,7 +351,7 @@ public sealed class HealthService : IHostedService, IDisposable
 
         if (readLog)
         {
-            report.LogErrors = await Task.Run(() => ReadLog(now)).ConfigureAwait(false);
+            (report.LogErrors, report.LogFatal) = await Task.Run(() => ReadLog(now)).ConfigureAwait(false);
         }
 
         // A list that can't be read for now (an install changing it) shows no plugins until the next look.
@@ -381,19 +381,20 @@ public sealed class HealthService : IHostedService, IDisposable
     {
         var info = _system.GetSystemStorageInfo();
         var list = new List<FolderLine>();
-        void Add(string label, FolderStorageInfo? folder, bool server)
+        void Add(string label, FolderStorageInfo? folder, bool server, bool madeWhenNeeded = false)
         {
             if (folder is null || string.IsNullOrEmpty(folder.Path))
             {
                 return;
             }
 
+            var path = folder.ResolvedPath ?? folder.Path;
             list.Add(new FolderLine
             {
                 Label = label,
                 Path = folder.Path,
                 Server = server,
-                Found = Directory.Exists(folder.ResolvedPath ?? folder.Path),
+                Found = Directory.Exists(path) || (madeWhenNeeded && Path.GetDirectoryName(path) is { } parent && Directory.Exists(parent)),
                 FreeBytes = folder.FreeSpace,
                 UsedBytes = folder.UsedSpace,
                 DeviceId = folder.DeviceId,
@@ -404,7 +405,10 @@ public sealed class HealthService : IHostedService, IDisposable
         Add("Server data", info.ProgramDataFolder, true);
         Add("Metadata", info.InternalMetadataFolder, true);
         Add("Cache", info.CacheFolder, true);
-        Add("Image cache", info.ImageCacheFolder, true);
+        // Jellyfin makes the image cache when it first resizes an image (src/Jellyfin.Drawing.Skia/SkiaEncoder.cs:717),
+        // and Clean Cache Directory deletes it once it is empty (Emby.Server.Implementations/ScheduledTasks/Tasks/
+        // DeleteCacheFileTask.cs:139): it isn't missing while the folder it goes in is there.
+        Add("Image cache", info.ImageCacheFolder, true, madeWhenNeeded: true);
         Add("Transcodes", info.TranscodingTempFolder, true);
         Add("Logs", info.LogFolder, true);
         foreach (var library in info.Libraries ?? Array.Empty<LibraryStorageInfo>())
@@ -418,13 +422,14 @@ public sealed class HealthService : IHostedService, IDisposable
         return list;
     }
 
-    private List<LogGroup> ReadLog(DateTime nowUtc)
+    // The latest error groups, and the fatal entries counted before the list is cut.
+    private (List<LogGroup> Groups, int Fatal) ReadLog(DateTime nowUtc)
     {
         var lines = new List<string>();
         List<string> names;
         try
         {
-            names = HealthRules.LogFiles(Directory.EnumerateFiles(_paths.LogDirectoryPath, "log_*.log").Select(f => Path.GetFileName(f)), nowUtc);
+            names = HealthRules.LogFiles(Directory.EnumerateFiles(_paths.LogDirectoryPath, "log_*.log").Select(f => Path.GetFileName(f)), nowUtc, TimeZoneInfo.Local);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -464,6 +469,7 @@ public sealed class HealthService : IHostedService, IDisposable
             }
         }
 
-        return HealthRules.ScanLog(lines, nowUtc.AddHours(-24)).Take(50).ToList();
+        var groups = HealthRules.ScanLog(lines, nowUtc.AddHours(-24));
+        return (groups.Take(50).ToList(), groups.Sum(g => g.FatalCount));
     }
 }

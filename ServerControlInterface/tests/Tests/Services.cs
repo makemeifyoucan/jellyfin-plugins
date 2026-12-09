@@ -221,6 +221,42 @@ static class Services
         check("health: right after a roll, the fatal error written just before it (in the part before the newest) is reported",
             rolled.LogErrors.Any(g => g.Fatal && g.Message == "Just before the roll") && rolled.Findings.Any(f => f.Area == "Log" && f.Level == Level.Error), rolledErrors);
 
+        // A noisy day: a fatal error in the morning, then more distinct errors than the page lists. The fatal error is
+        // still said, and once: Jellyfin logged the same message as an error first.
+        var noisyRoot = Path.Combine(root, "noisy");
+        Directory.CreateDirectory(Path.Combine(noisyRoot, "log"));
+        var noisy = new System.Text.StringBuilder()
+            .Append(Error(now.AddHours(-10), "ERR", "Database is locked"))
+            .Append(Error(now.AddHours(-10).AddMinutes(1), "FTL", "Database is locked"));
+        for (var i = 0; i < 60; i++)
+        {
+            noisy.Append(Error(now.AddHours(-8).AddMinutes(i), "ERR", $"Failure in part {(char)('a' + (i / 26))}{(char)('a' + (i % 26))}"));
+        }
+
+        File.WriteAllText(Path.Combine(noisyRoot, "log", $"log_{TimeZoneInfo.ConvertTimeFromUtc(now, TimeZoneInfo.Local):yyyyMMdd}.log"), noisy.ToString());
+        var noisyReport = await Health(TwoCopies.PathsIn(noisyRoot), NoPlugins, NoStorage).CheckAsync();
+        check("health: a fatal error older than the errors the page lists is still said, and an error logged as fatal too counts once",
+            noisyReport.LogErrors.Count == 50 && noisyReport.Findings.Any(f => f.Area == "Log" && f.Text == "The log has a fatal error in the last 24 hours."),
+            $"{noisyReport.LogErrors.Count} groups; " + string.Join(" | ", noisyReport.Findings.Where(f => f.Area == "Log").Select(f => f.Text)));
+
+        // Jellyfin makes the image cache when it first resizes an image, and deletes it once it is empty: not missing
+        // while the cache folder is there. A library's folder that isn't there is.
+        var cacheRoot = Path.Combine(root, "cache");
+        Directory.CreateDirectory(cacheRoot);
+        FolderStorageInfo At(string path) => new() { Path = path, ResolvedPath = path, FreeSpace = 100 * HealthRules.GB, UsedSpace = 100 * HealthRules.GB, DeviceId = "disk" };
+        ISystemManager Folders(string cache)
+        {
+            var storage = Storage();
+            storage.CacheFolder = At(cache);
+            storage.ImageCacheFolder = At(Path.Combine(cache, "images"));
+            storage.Libraries = new[] { new LibraryStorageInfo { Id = Guid.NewGuid(), Name = "Shows", Folders = new[] { At(Path.Combine(root, "shows")) } } };
+            return Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? storage : null);
+        }
+        var missing = (await Health(TwoCopies.PathsIn(root), NoPlugins, Folders(cacheRoot)).CheckAsync(false)).Missing.Select(f => f.Label);
+        var cacheGone = (await Health(TwoCopies.PathsIn(root), NoPlugins, Folders(Path.Combine(root, "no-cache"))).CheckAsync(false)).Missing.Select(f => f.Label);
+        check("health: the image cache not made yet, or emptied, isn't missing while the cache folder is there; a library's folder is",
+            string.Join(",", missing) == "Shows" && string.Join(",", cacheGone) == "Cache,Image cache,Shows", string.Join(",", missing) + " / " + string.Join(",", cacheGone));
+
         // The health alerts' check, every few minutes: the quick parts, not the log (tens of MB). What it finds is what
         // /Status sends the dashboard's pages, and a look at the health page sets the same. Switched off: no check, and
         // /Status sends none.
