@@ -16,7 +16,7 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 case "${1:-}" in
-    unstable | unstable-[0-9]* | *-rc[0-9]*) ;;
+    unstable* | *-rc*) ;; # the names tools/live-server.sh takes as a development build
     *) echo "usage: $0 <unstable | unstable-YYYYMMDDHH | VERSION-rcN>: a development build of Jellyfin"; exit 2 ;;
 esac
 export JELLYFIN_VERSION=$1
