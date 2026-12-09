@@ -70,20 +70,26 @@ if (spawnSync('dotnet', ['--version']).status !== 0) {
 for (const file of ['Directory.Build.props', 'Directory.Build.targets']) {
     fs.writeFileSync(path.join(scratch, file), `<Project><Import Project="${path.join(ROOT, file)}" /></Project>\n`);
 }
-// Each with only the NuGet reference a new project might copy, unconditional (no --refdir block of its own).
-function project(rel) {
+// Each with only the NuGet reference a new project might copy, unconditional (no --refdir block of its own), or also
+// such a block (`own`), as the plugins had.
+function project(rel, own = '') {
     const file = path.join(scratch, rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
   <ItemGroup><PackageReference Include="Jellyfin.Controller" Version="12.0.0" /></ItemGroup>
-</Project>
+${own}</Project>
 `);
     return file;
 }
 const plugin = project('Fifth/Jellyfin.Plugin.Fifth/Jellyfin.Plugin.Fifth.csproj');
 const tests = project('Fifth/tests/Tests/Tests.csproj');
 const other = project('Fifth/Tools/Tools.csproj');
+const older = project('Sixth/Jellyfin.Plugin.Sixth/Jellyfin.Plugin.Sixth.csproj', `  <ItemGroup Condition="'$(JellyfinRefDir)' != ''">
+    <Reference Include="MediaBrowser.Controller"><HintPath>$(JellyfinRefDir)/../elsewhere/MediaBrowser.Controller.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="Jellyfin.Data"><HintPath>$(JellyfinRefDir)/../elsewhere/Jellyfin.Data.dll</HintPath></Reference>
+  </ItemGroup>
+`);
 // A folder that looks like Jellyfin's DLLs: evaluation only checks the names.
 const refdir = path.join(scratch, 'jellyfin');
 fs.mkdirSync(refdir);
@@ -111,6 +117,10 @@ r = items(tests, dir);
 check('a test project, --refdir: the DLLs, copied beside its build (it runs Jellyfin\'s code)', same(r.references.map((x) => x.Identity), given)
     && hints(r.references) && r.references.every((x) => x.Private === 'true'), r);
 check('a test project, --refdir: no Jellyfin package', r.packages.length === 0, r);
+r = items(older, dir);
+check('a plugin with --refdir References of its own: the DLLs once each, from the folder, not copied beside it',
+    r.references.length === given.length && same(r.references.map((x) => x.Identity), given)
+    && hints(r.references) && r.references.every((x) => x.Private === 'false'), r);
 r = items(other, dir);
 check('another project, --refdir: left as it is', same(r.packages, ['Jellyfin.Controller']) && r.references.length === 0, r);
 for (const [name, csproj] of [['a new plugin', plugin], ['a test project', tests]]) {
