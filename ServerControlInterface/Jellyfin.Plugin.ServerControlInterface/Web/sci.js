@@ -14,7 +14,8 @@
  *   corner when a check turns bad, until it is dismissed on that device or changes.
  * - Maintenance mode: while it is on, the server refuses everyone but administrators (403, marked X-Sci-Maintenance).
  *   A page that gets such an answer shows the maintenance screen with the administrator's message, asks every 10
- *   seconds whether it is over (not while the page is hidden), and then returns to where it was. The sign-in page says so before anyone tries.
+ *   seconds whether it is over (not while the page is hidden), and then returns to where it was. The sign-in page says
+ *   so before anyone tries.
  *
  * During a restart the server can't serve anything, so everything here runs in the page from before: the card asks
  * the server's Ping every second, and tells a restarted server from one that never went down by the id each start
