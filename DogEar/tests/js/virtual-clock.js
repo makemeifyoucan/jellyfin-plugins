@@ -49,13 +49,14 @@ function install() {
         return ms >= 1 && ms <= 2147483647 ? Math.floor(ms) : 1;
     };
 
-    // Node's Timeout, as far as tests use it: a numeric id (clearTimeout(+t) works), refresh and the ref calls.
+    // Node's Timeout, as far as tests use it: a numeric id (clearTimeout(+t) works), refresh, and the ref calls (an
+    // unref'd timer runs while something else holds the process, and holds nothing itself).
     class Timeout {
         constructor(fn, ms, args, repeat) {
             if (typeof fn !== 'function') {
                 throw new TypeError('The "callback" argument must be of type function');
             }
-            Object.assign(this, { _id: ++ids, _fn: fn, _args: args, _ms: delayOf(ms), _repeat: repeat });
+            Object.assign(this, { _id: ++ids, _fn: fn, _args: args, _ms: delayOf(ms), _repeat: repeat, _ref: true });
             this._where = new Error('set here'); // its stack is read only when the cap is hit
             this.refresh();
         }
@@ -67,9 +68,9 @@ function install() {
             arm();
             return this;
         }
-        ref() { return this; }
-        unref() { return this; }
-        hasRef() { return true; }
+        ref() { this._ref = true; arm(); return this; }
+        unref() { this._ref = false; return this; }
+        hasRef() { return this._ref; }
         close() { clear(this); return this; }
         [Symbol.toPrimitive]() { return this._id; }
     }
@@ -98,13 +99,19 @@ function install() {
     }
     function step() {
         armed = false;
-        idleOrThrow();
+        const busy = process.getActiveResourcesInfo().filter(r => !IDLE.has(r));
+        // Nothing set (a timer cleared before its turn), or only unref'd timers and nothing else to wait for: the clock
+        // holds the process no longer, as Node's timers wouldn't.
+        if (!set.size || (!busy.length && ![...set.values()].some(t => t._ref))) {
+            return;
+        }
+        if (busy.length) {
+            throw new Error(`virtual-clock: real work pending (${busy.join(', ')}), which the clock would race past: ` +
+                'fake it, or run this suite with VCLOCK_OFF=1');
+        }
         let next = null;
         for (const t of set.values()) {
             next = next ? first(next, t) : t;
-        }
-        if (!next) {
-            return;
         }
         now = Math.max(now, next._due);
         if (now > CAP) {
@@ -122,13 +129,6 @@ function install() {
                 next.refresh(); // an interval is set again after its run, as Node's is
             }
             arm();
-        }
-    }
-    function idleOrThrow() {
-        const busy = process.getActiveResourcesInfo().filter(r => !IDLE.has(r));
-        if (busy.length) {
-            throw new Error(`virtual-clock: real work pending (${busy.join(', ')}), which the clock would race past: ` +
-                'fake it, or run this suite with VCLOCK_OFF=1');
         }
     }
     function runaway() {

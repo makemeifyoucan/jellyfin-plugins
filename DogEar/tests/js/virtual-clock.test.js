@@ -68,7 +68,7 @@ const child = (code, env) => {
         setTimeout(() => r.refresh(), 150);
         await wait(400);
         check('clearTimeout with the numeric id clears it; refresh sets it again from now', ran.join() === 'at 350', ran.join());
-        check('a timer has ref, unref, hasRef and close', typeof t.ref === 'function' && t.unref() === t && t.hasRef() === true && t.close() === t);
+        check('a timer has ref, unref, hasRef and close', t.unref() === t && t.hasRef() === false && t.ref() === t && t.hasRef() === true && t.close() === t);
     }
     {
         const t0 = Date.now(), p0 = performance.now();
@@ -122,6 +122,16 @@ const child = (code, env) => {
         const r = child('const { JSDOM } = require("jsdom"); const real = Object.getPrototypeOf(performance).now; ' +
             'performance.now = () => real.call(performance); new JSDOM("<p>x</p>", { runScripts: "outside-only" });');
         check('a window whose performance.now doesn\'t follow the clock stops the run', r.status !== 0 && /not on the virtual clock/.test(r.err), r.err.slice(0, 300));
+    }
+    {
+        const r = child('setInterval(() => {}, 1000).unref(); setTimeout(() => console.log("done"), 10);');
+        check('an unref\'d timer holds nothing: the run ends after the last other one, as Node\'s does', r.status === 0 && r.out === 'done\n' && !/page time passed/.test(r.err), r);
+    }
+    {
+        // a timer set and cleared at once while a socket is open: the clock has nothing to run, so nothing to race past
+        const r = child('const s = require("net").createServer().listen(0, () => { clearTimeout(setTimeout(() => {}, 10)); ' +
+            'setImmediate(() => s.close(() => console.log("closed"))); });');
+        check('a timer cleared before its turn doesn\'t stop the run for real work pending', r.status === 0 && r.out === 'closed\n', r);
     }
     {
         const r = child('setTimeout(() => {}, 5000);');
