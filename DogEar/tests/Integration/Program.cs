@@ -62,6 +62,7 @@ var findByPathCalls = new HashSet<string>();
 var userData = new Dictionary<(Guid, Guid), UserItemData>();
 var sentPlay = new List<PlayRequest>();
 var sentState = new List<PlaystateRequest>();
+var sentLock = new object(); // what the monitor sends from its own thread is added under it (Record)
 var chapters = new Dictionary<Guid, IReadOnlyList<ChapterInfo>>
 {
     [phm.Id] = new[] { 0, 30, 70, 120 }.Select((m, i) => new ChapterInfo { StartPositionTicks = TimeSpan.FromMinutes(m).Ticks, Name = "Chapter " + (i + 1) }).ToList()
@@ -118,7 +119,7 @@ sessions = Fake<ISessionManager>.Create((m, a) => m.Name switch
     "SendPlaystateCommand" => Record(() => sentState.Add((PlaystateRequest)a![2]!)),
     _ => Common(m, a)
 });
-Task Record(Action act) { act(); return Task.CompletedTask; }
+Task Record(Action act) { lock (sentLock) { act(); } return Task.CompletedTask; }
 var images = Fake<IImageProcessor>.Create(Common);
 var tmp = Directory.CreateTempSubdirectory().FullName;
 var paths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? tmp : Common(m, a));
@@ -182,14 +183,18 @@ Check("zero report ignored", svc.GetResume(phmBook, user).PositionTicks == TimeS
 
 // ---------- auto-resume: native "Play" from the beginning on a single-file book
 // The monitor's waits for the player to load (1.5 s before a seek, 0.8 s before a folder's jump) shortened to 0.1 s:
-// the checks wait for what comes after them, and a check that nothing came waits five times that.
+// the checks wait for what comes after them, and a check that nothing came waits five times that. A wait reads the
+// list under the lock it was added under: List.Add counts an item before it stores it.
 var (seekDelay, replanDelay) = (PlaybackMonitor.SeekDelay, PlaybackMonitor.ReplanDelay);
+Check("monitor: waits 1.5 s for the player to load before a seek, 0.8 s before a folder's jump",
+    seekDelay == TimeSpan.FromMilliseconds(1500) && replanDelay == TimeSpan.FromMilliseconds(800), $"{seekDelay} {replanDelay}");
 PlaybackMonitor.SeekDelay = PlaybackMonitor.ReplanDelay = TimeSpan.FromMilliseconds(100);
+bool Sent(Func<bool> cond) => SpinWait.SpinUntil(() => { lock (sentLock) { return cond(); } }, 3000);
 var start = new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session };
 var seeksBefore = sentState.Count;
 Raise("PlaybackStart", start);
 Check("auto-resume waits for the player to load: no seek at once", sentState.Count == seeksBefore, sentState.Count.ToString());
-SpinWait.SpinUntil(() => sentState.Count > seeksBefore, 3000);
+Sent(() => sentState.Count > seeksBefore);
 var seek = sentState.LastOrDefault();
 Check("auto-resume seeks", seek is not null && seek.Command == PlaystateCommand.Seek && seek.SeekPositionTicks == TimeSpan.FromMinutes(2.5).Ticks - TimeSpan.FromSeconds(5).Ticks, seek?.SeekPositionTicks.ToString());
 
@@ -212,7 +217,7 @@ Check("multi resume point", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.Fr
 sentPlay.Clear();
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 Check("folder play waits for the player to load: no jump at once", sentPlay.Count == 0, sentPlay.Count.ToString());
-SpinWait.SpinUntil(() => sentPlay.Count > 0, 3000);
+Sent(() => sentPlay.Count > 0);
 Check("folder play jumps to file 2", sentPlay.Count == 1 && sentPlay[0].StartIndex == 1 && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks && sentPlay[0].ItemIds.Length == 3,
     sentPlay.Count == 0 ? "none" : $"{sentPlay[0].StartIndex} {sentPlay[0].StartPositionTicks}");
 // file 1's first seconds report progress before the jump lands (or for good, on a client that ignores it): the
@@ -1812,7 +1817,8 @@ var tally = index.FindByAnyId(tallyFile.Id)!;
 long HeardOf(Guid book) => listening.Snapshot(user.Id).Hours.Values.Sum(h => (long)h.GetValueOrDefault(book));
 PlaybackProgressEventArgs Report(double seconds, bool paused = false) => new() { Item = tallyFile, Users = new List<User> { user }, PlaybackPositionTicks = Sec(seconds), IsPaused = paused, PlaySessionId = "play1", Session = session };
 var listeningClock = PlaybackMonitor.ListeningClock;
-var tallyNow = DateTime.UtcNow;
+Check("monitor: counts by the real clock, in UTC", listeningClock() is var real && real.Kind == DateTimeKind.Utc && (real - DateTime.UtcNow).Duration() < TimeSpan.FromSeconds(1), listeningClock().ToString("o"));
+var tallyNow = DateTime.UtcNow.AddSeconds(-5); // in the past: what it records is never ahead of the real time
 PlaybackMonitor.ListeningClock = () => tallyNow;
 Raise("PlaybackProgress", Report(600));
 tallyNow += TimeSpan.FromSeconds(1.1);
