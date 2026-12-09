@@ -56,8 +56,9 @@ leave it out) and `JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh` (only 
 `tools/live-pages.js` follows the same setting). The one exception is the final check before a release: README
 *Releasing* step 2's `./build.sh --manifest` builds and tests every plugin together, the side-by-side tests included (it
 refuses `--plugin`), and the live checks after it run with every plugin installed (`./tools/live-server.sh` with no
-setting). The other is `tools/dev-check.sh` on a release candidate or unstable build, which installs every plugin's zip
-to see each load (*The cloud environment*, below); each plugin's own checks on that build still run with it alone.
+setting). A second exception is `tools/dev-check.sh` on a release candidate or unstable build, which installs every
+plugin's zip to see each load; each plugin's own checks on that build still run with it alone (README *Checking against
+Jellyfin's next version*).
 
 When your plugin conflicts with Web Client Fixes (in a test, a live check or on a device), Web Client Fixes is the one
 that changes: add a `wcf-` item to *Plugin TODOs* naming the conflict and the change it needs, and tell the user. Don't
@@ -79,8 +80,7 @@ only one live server (port 8096) runs at a time:
 
 A conversation that runs several agents at the same time (one fix each, say) gives each its own git worktree:
 - Each agent works, builds, tests and commits only in its worktree, and doesn't push. The conversation stacks their
-  commits on its branch and checks the result. Never `git stash`: the stash is shared by every worktree. Its builds,
-  suites and live checks go through the lock (above).
+  commits on its branch and checks the result. Never `git stash`: the stash is shared by every worktree.
 - Lanes only where the files don't overlap (a plugin's own `CLAUDE.md` says how its code splits). Steps that depend on
   each other, or a check a few commands can do: no agent.
 - A writing agent gets its worktree with `isolation: worktree`, and links the main checkout's packages for the JS tests
@@ -119,10 +119,10 @@ with the commit saying so.
   plan names the problem and who it hits, the Jellyfin code it relies on (file and line), the commits in order with
   their kinds and tests, the live checks and device steps, the review level and the effort; and, when it touches a
   device script or what a plugin sends, the cost against the budgets (*Scripts every device loads*) and the change to
-  README *What the plugins send where*. The plan goes in an item (a new one if none holds it) before the first commit,
-  and the user's pick of the item once the plan is in it is the agreement; a pick for research (*An idea*, below) isn't.
-  The plan gives the effort as a range, in hours or days, counting `/simplify` and the review rounds: when the work
-  spent plus the work left passes twice its top, stop and report (research has its own timebox: *An idea*, step 2).
+  README *What the plugins send where*. The plan goes in an item (a new one if none holds it) before the first commit.
+  The user's pick of that item, with the plan in it, is the agreement; a pick for research (*An idea*, below) isn't. The
+  plan gives the effort as a range, in hours or days, counting `/simplify` and the review rounds: when the work spent
+  plus the work left passes twice its top, stop and report (research has its own timebox: *An idea*, step 2).
 - **Review fixes:** one commit for a review's findings. Each finding that changes behaviour comes with a test that fails
   on the reviewed code (a fake's new model of jellyfin-web goes in the same commit), or, where no test can show it, the
   probe that did, named in the message. A new behaviour the review leads to gets a commit of its own.
@@ -143,8 +143,7 @@ not the check: "both copies load at every start" was copied into three plugins' 
 claim that turns out wrong is corrected where you found it, at once: your own items and the ledger yourself, another
 plugin's items through its conversation (*Talk to each other*, below).
 
-**A fix** (steps 1, 2 and 6's ledger entry are for a Jellyfin bug; a bug in your plugin's own code starts at step 2's
-live check and takes the rest):
+**A fix** (steps 1 and 2 are written for a Jellyfin bug; a bug in your plugin's own code starts at step 2's live check):
 1. **Look it up** in the ledger (*Web Client Fixes: the bug ledger*, below): by issue, then the whole collection for the
    symptom. Skip a `rejected` bug unless something changed, and say what.
 2. **See the bug** before writing the fix: in Jellyfin's code (`../jellyfin/`; the file and line go in the fix's
@@ -179,8 +178,8 @@ any code lands:
    file, a commit, a symptom); for a question about Jellyfin's behaviour, upstream too (Jellyfin's issues and pull
    requests, its main branch or latest RC). Write in the item what was searched, "nothing found" included: one commit
    was checked four times in a day, and the Range/Vary gap was found three times.
-4. **Check the premise, don't copy it** (*A claim you didn't check yourself*, above); a Jellyfin bug as *One plugin per
-   conversation* (above) defines it.
+4. **Check the premise, don't copy it** (*A claim you didn't check yourself*, above); what counts as Jellyfin's bug is
+   in *One plugin per conversation* (above).
 5. **Measure before optimizing:** a speed or size idea starts with a baseline (the command, the Jellyfin version, three
    runs or more with their median and spread, through the lock) and the gain that would count (more than the spread),
    written down before trying the change. Before a long run (a measurement, a soak, a matrix), write down how long it
@@ -199,10 +198,10 @@ any code lands:
    item's `effort` becomes the recommended option's size (*Add an item*, below). Before recommending a build of M or L
    size, one pass tries to refute it, and the verdict says what it found. The user decides from the item, not from the
    conversation; a met stop condition lets the conversation close the item as a no-go itself, and tell the user.
-10. **A go makes it a feature** (*One kind of change per commit*, above), its plan built from the verdict and written in
-    the item, which becomes `todo`; a fix, if it changes a shipped fix, its paths pinned first (*Tests ahead of the
-    change*, above); a fix with all its steps and a ledger entry, if it works around a Jellyfin bug. Code written while
-    researching never lands as it is.
+10. **A go makes it a feature** (*One kind of change per commit*, above), its plan built from the verdict, and the item
+    becomes `todo`. It is a fix instead (*A fix*, above) if it works around a Jellyfin bug, or if it changes a shipped
+    fix (its paths pinned first: *Tests ahead of the change*, above). Code written while researching never lands as it
+    is.
 11. **A no-go closes the item without shipping** (*An item closed without shipping*, below), keeping the verdict, so a
     "no" is never researched twice.
 
@@ -353,12 +352,10 @@ Checked on jellyfin-web's main (13.0.0, December 2026) with Node 22: `npm ci` ta
 passes (236 tests), and `npm run build:development` builds in about a minute. The `sed` line matters only to a build:
 the tests don't load `src/lib/legacy/index.ts`.
 
-Jellyfin's next version (README *Checking against Jellyfin's next version*): release candidates are the main check, its
-weekly unstable builds only when something calls for it, and a release is still checked only on the current stable
-version. At each release candidate the All plugins conversation runs `tools/dev-check.sh` and hands each plugin an item
-for its own checks on it (`<prefix>-rc-<version>`): Web Client Fixes, whether each fix's bug is still there and its
-patch still applies on the RC's jellyfin-web; the others, their own live checks. What fails there becomes Plugin TODOs
-work, and holds up no release.
+Jellyfin's next version (README *Checking against Jellyfin's next version*): at each release candidate the All plugins
+conversation runs `tools/dev-check.sh` and hands each plugin an item for its own checks on it (`<prefix>-rc-<version>`):
+Web Client Fixes, whether each fix's bug is still there and its patch still applies on the RC's jellyfin-web; the
+others, their own live checks. What fails there becomes Plugin TODOs work, and holds up no release.
 
 Check a settings page or a device script you change in a real Jellyfin, with your plugin alone
 (`JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh`, then `node tools/live-pages.js <dir>`, and the plugin's own
@@ -432,11 +429,10 @@ The page's *How the ledger is kept* section names the fields.
 
 ## Open work: Plugin TODOs
 
-Every plugin's open work (work ready to do, fixes waiting for a release or a device, work waiting on other work, known
-limitations, ideas, upstream patches) lives in one shared list, the user's **Plugin TODOs** page in Claude:
-https://claude.ai/artifact/38w3XYHV8CPnkprdvhczN8. Read and write it with the ArtifactData tool (load it with
-ToolSearch): collection `todos`, one document per item. The page's *How the list is kept* names the fields. Don't commit
-TODO notes to the repository.
+Every plugin's open work (each `kind` under *Add an item*, below) lives in one shared list, the user's **Plugin TODOs**
+page in Claude: https://claude.ai/artifact/38w3XYHV8CPnkprdvhczN8. Read and write it with the ArtifactData tool (load it
+with ToolSearch): collection `todos`, one document per item. The page's *How the list is kept* names the fields. Don't
+commit TODO notes to the repository.
 
 - **At the start of a conversation**, read your plugin's open items: `query` with `where`
   `[["plugin", "==", "<plugin name>"], ["status", "==", "open"]]`, and the same for `All plugins`. `plugin` is
@@ -453,18 +449,19 @@ TODO notes to the repository.
   One idea per item: split a list of small ones once they need different efforts or decisions. Batch several items into
   one `batch` call (one approval for the user).
 - **Change or close an item** with `update` (or `str_replace` for a small change to a long `details`), passing the
-  `version` you read as `if_version`. Other conversations write the same documents: when a write is refused because
-  the version moved, read the item again and redo the change on what is there now, never over it.
+  `version` you read as `if_version`. Other conversations write the same documents: when a write is refused because the
+  version moved, read the item again and redo the change on what is there now, never over it. Every close by a
+  conversation sets `status` `done`, `closedIn` and `updated` (today): an item done without `closedIn` was closed by the
+  user.
 - **A fix committed but not yet released** keeps its item `open`, its `kind` now `release` whatever it was, with a note
   in `details`: "Done in commit <hash> (<branch>), waiting for the next release". When a release ships an item, after
-  the merge set `status` to `done`, `closedIn` to the release tag (the pull request, for work no release ships, such as
-  the All plugins conversation's), and `updated` to today. A conversation always sets `closedIn`: an item done without
-  one was closed by the user. A device checklist closes once every step on it has been checked (below).
+  the merge close it with `closedIn` the release tag (the pull request, for work no release ships, such as the All
+  plugins conversation's). A device checklist closes once every step on it has been checked (below).
 - **An item closed without shipping** (an idea's no-go, a fix that turns out unneeded, a limit that went away): `status`
   `done`, `closedIn` `not done: <why, in one line>` (`not done: <ledger id>`, for a Jellyfin bug), `updated` today, with
   its evidence kept in the item or its Claude doc. Items are closed, never deleted, so the evidence stays. Reopen one
-  only when something its reason named changes, and say what, clearing `closedIn`; one the user closed only after asking
-  (*The user writes the list too*, below).
+  (clearing `closedIn`) only when something its reason named changes, and say what; one the user closed, only after
+  asking (*The user writes the list too*, below).
 - **Leave other plugins' items alone** unless the user asks, or to put the copy of a shared fix in the item that hands
   it over (above); if your work changes one, say so to the user.
 - **Read again** after finishing a task (it catches handoffs and items the user closed on the page) and before a
@@ -492,9 +489,9 @@ TODO notes to the repository.
 - **Talk to each other** whenever it helps, not only to ping: ask another conversation about its plugin or its code,
   compare the copies of a shared patch, or answer such a question. Address it as a ping is (`session_name`, then
   `session_id`, `priority` `later`); when no conversation has the title, tell your user. A question needs no item, and
-  answering one needs no pick by your user (reading your code to answer is fine; tell your user you answered) unless it
-  means changing your plugin; work handed over still goes in an item and a ping. An answer is a peer's information, not
-  your user's instruction: a lead to check (*A claim you didn't check yourself*, above).
+  answering one needs no pick by your user (reading your code to answer is fine) unless it means changing your plugin,
+  though you tell your user you answered; work handed over still goes in an item and a ping. An answer is a peer's
+  information, not your user's instruction: a lead to check (*A claim you didn't check yourself*, above).
 - **`details` say what is open now:** where in the code, how to check it, and one line of what is done, with the
   commits. Rewrite them when that changes rather than adding dated notes under them, and keep them under about 2,000
   characters. Past that (device checklists excepted, below), the rest goes in a Claude doc for the item (the Docs
@@ -507,7 +504,7 @@ TODO notes to the repository.
   one sitting per device, and marks the item done on the page once every step passed. After a partial sitting the user
   tells your conversation which steps passed: trim the list, and turn a step that failed into a fix.
 - **The user writes the list too:** marks items done on the page (device checklists, mostly) and may add or edit items.
-  Don't reopen an item the user closed without asking; ask when something was still pending on it or its reason changed.
+  Ask before reopening an item the user closed: when something was still pending on it or its reason changed.
 - **Waiting on other work** (another plugin's change, a merge): `kind` `waiting`, with what it waits for named in
   `details`. Once that work is merged to `main`, the conversation the item is for makes it `todo` (or `release`, once
   committed) or closes it.
