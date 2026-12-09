@@ -176,8 +176,9 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   restricted" answer (the one a parental access schedule gives), and signing in says "You are not authorized to access
   the server at this time". Nobody is signed out.
 - **In the web client and the Android app**, viewers see a maintenance screen with your message (and until when). It
-  asks every 10 seconds whether it's over, then returns to the page they were on, still signed in. The sign-in page says
-  maintenance is on before anyone tries; *Sign in as an administrator* gets past the screen, to the sign-in page.
+  asks every 10 seconds whether it's over (not while it's in the background: it asks once it's shown again), then
+  returns to the page they were on, still signed in. The sign-in page says maintenance is on before anyone tries;
+  *Sign in as an administrator* gets past the screen, to the sign-in page.
 - **It stays on through restarts**: turn it on, restart and work, then turn it off. While it's on, a card in the corner
   of the dashboard's pages says so, with **Turn off**; the Restart dialog says it stays on; Server health lists it; and
   Dashboard › Activity records when it went on and off, and who did it.
@@ -244,15 +245,22 @@ node ServerControlInterface/tools/live-maintenance.js out
 restarts with the Restart button, Now. It watches the card through each stage, the page's own reload and the report
 after it, and saves screenshots.
 
-`live-pages.js` gives the server something to show: a short video made with ffmpeg in a new library, a second
-"device" (with a live connection, as a real app has) that says it plays it, and a library whose folder is then removed.
-On a desktop and a phone it checks the menu, the Sessions page (the load, the player, Stop with a message and Message
-everyone, both received by the device) and Server health (the missing folder, the disks, the server's facts), saves
-screenshots, and removes the libraries again.
+`live-pages.js` and `live-maintenance.js` run `tools/live-media.py --sets movies` first (the repository's shared live
+media, README *Checking the plugins in a real Jellyfin*: it makes only what is missing, so on a server that has it they
+start at once) and read the films' ids from its `items.json`; their "devices" only say they play a film, so its length
+doesn't matter.
 
-`live-maintenance.js` makes a viewer (a user who isn't an administrator) and two short videos. The administrator turns
-maintenance mode on from the settings page; the check confirms the viewer's playing device got the message and the stop
-command, that the server refuses the viewer's sign-in, requests and streams but not the web client or the
-administrator, that the viewer's open page shows the maintenance screen and the sign-in page the notice, that it stays
-on through a restart, and that turning it off from the corner card returns the viewer's page, still signed in. Then it
-checks *Can finish* (the playing device gets in until it plays another item) and the activity log.
+`live-pages.js` gives the server something to show: a second "device" (with a live connection, as a real app has) that
+says it plays Delta, one of the shared films, and a library of its own whose folder is then removed. On a desktop and a
+phone it checks the menu, the Sessions page (the load, the player, Stop with a message and Message everyone, both
+received by the device) and Server health (the missing folder, the disks, the server's facts), saves screenshots, and
+removes its library again (the shared Movies library stays). Its play marks Delta played for the administrator, so it
+ends by putting it back to unplayed, which it checks.
+
+`live-maintenance.js` makes a viewer (a user who isn't an administrator), whose devices say they play Alpha and Bravo,
+two of the shared films (which marks them played for that viewer alone, a user only this check uses). The administrator turns maintenance mode on from the settings page; the check confirms the
+viewer's playing device got the message and the stop command, that the server refuses the viewer's sign-in, requests and
+streams but not the web client or the administrator, that the viewer's open page shows the maintenance screen and the
+sign-in page the notice, that it stays on through a restart, and that turning it off from the corner card returns the
+viewer's page, still signed in. Then it checks *Can finish* (the playing device gets in until it plays another item) and
+the activity log.

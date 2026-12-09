@@ -173,9 +173,17 @@ public sealed class SessionsService
 
         try
         {
-            var streams = s.FullNowPlayingItem?.GetMediaStreams() ?? new List<MediaStream>();
+            // The streams of the version playing, which Jellyfin keeps on the session as it starts
+            // (SessionManager.GetItemInfo, Emby.Server.Implementations/Session/SessionManager.cs:1969-1973): no database
+            // query at each look. Jellyfin builds them again only for another item, so a client that changes version without
+            // a stop keeps the first one's. Without them (no media source; none in a source Jellyfin doesn't probe as it
+            // starts, a channel's or a .strm's, or a file not probed yet), the item's own, asked at each look.
+            IReadOnlyList<MediaStream> streams = item.MediaStreams is { Length: > 0 } held ? held : s.FullNowPlayingItem?.GetMediaStreams() ?? Array.Empty<MediaStream>();
             var video = streams.FirstOrDefault(m => m.Type == MediaStreamType.Video);
-            var audio = streams.FirstOrDefault(m => m.Type == MediaStreamType.Audio && m.IsDefault) ?? streams.FirstOrDefault(m => m.Type == MediaStreamType.Audio);
+            // The audio track chosen, else the default one, else the first.
+            var chosen = s.PlayState?.AudioStreamIndex;
+            var audio = streams.FirstOrDefault(m => m.Type == MediaStreamType.Audio && m.Index == chosen)
+                ?? streams.FirstOrDefault(m => m.Type == MediaStreamType.Audio && m.IsDefault) ?? streams.FirstOrDefault(m => m.Type == MediaStreamType.Audio);
             playing.FromVideoCodec = video?.Codec;
             playing.FromWidth = video?.Width;
             playing.FromHeight = video?.Height;

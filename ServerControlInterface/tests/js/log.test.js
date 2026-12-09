@@ -63,8 +63,9 @@ function makeServer() {
             if (after !== null) { found = found.filter(e => e.Offset >= +after); }
             if (before !== null) { found = found.filter(e => e.Offset < +before); }
             const page = found.slice(-limit).reverse();
-            return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: this.log.length ? this.log[this.log.length - 1].Offset : 0,
-                Cut: after === null && !!this.cut });
+            const last = this.log.length ? this.log[this.log.length - 1].Offset : 0;
+            return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: last,
+                Size: this.log.length ? last + 50 + (this.log[this.log.length - 1].Detail || '').length : 0, Cut: after === null && !!this.cut });
         }
     };
 }
@@ -164,6 +165,189 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         await wait(120);
         check('follow off: no more asking, marks gone', server.asked.length === n && !doc.querySelector('.sciNew'));
         check('follow: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        // Following draws only what changed: what it shows is what the whole list read again shows (a new entry, the last
+        // one grown, the marks), and new entries come into an empty file's page.
+        const server = makeServer();
+        server.limit = 10;
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log[4].Detail = 'grew';
+        server.log.push(entry(500, 'Error', 'New error'));
+        await until(() => rows().length === 6);
+        server.log.push(entry(510, 'Warning', 'Newer'));
+        await until(() => rows().length === 7);
+        await wait(60);
+        const followed = doc.querySelector('#sciEntries').innerHTML;
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('follow: the rows drawn as the whole list read again draws them', rows().length === 7 && rows()[0].classList.contains('sciNew') &&
+            doc.querySelector('#sciEntries').innerHTML === followed && errors.length === 0, rows().map(r => r.textContent.slice(0, 20) + ':' + r.className).join(' / '));
+        close();
+    }
+    {
+        const server = makeServer();
+        server.log = [];
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log.push(entry(0, 'Information', 'First line'), entry(100, 'Error', 'Second line'));
+        await until(() => rows().length === 2);
+        check('follow: an empty file\'s first entries drawn, marked', rows().length === 2 && /Second line/.test(rows()[0].textContent) && rows()[0].classList.contains('sciNew') &&
+            /^2 entries\./.test(doc.querySelector('#sciSummary').textContent) && errors.length === 0, doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // The followed file cut back in place (copied away and emptied, or replaced by a shorter one): the server answers
+        // nothing from past its end, and the list is read again, so none of the gone entries stays on the page.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log = server.log.slice(0, 4);
+        await wait(120);
+        const texts = () => rows().map(r => r.querySelector('.sciMessage').textContent).join('|');
+        check('follow, the file cut back: the list read again, the gone entry not left', texts() === 'Slow start|Error downloading image' &&
+            doc.querySelector('#sciFollow').checked, texts());
+        // Following begins again in it, as in a new day's file: what is written after is marked, also once read again.
+        server.log.push(entry(310, 'Error', 'After the cut'));
+        await until(() => /After the cut/.test(texts()));
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        const marked = () => rows().map(r => r.querySelector('.sciMessage').textContent + (r.classList.contains('sciNew') ? '*' : '')).join('|');
+        check('follow, the file cut back: what is written after it marked, also when the list is read again', marked() === 'After the cut*|Slow start', marked());
+        server.log = [];
+        await wait(120);
+        check('follow, the file emptied: says so, nothing of the old list, Show older gone', rows().length === 0 && doc.querySelector('#sciSummary').textContent === 'The file is empty.' &&
+            doc.querySelector('#sciOlder').classList.contains('hide') && errors.length === 0, texts() + ' / ' + doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // A file of one entry emptied while followed: the answer from its only entry's offset says nothing new (no entry,
+        // the same Last), but the file is smaller than it was, so the list is read again.
+        const server = makeServer();
+        server.log = [entry(0, 'Information', 'Only line')];
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log = [];
+        await wait(120);
+        check('follow, a file of one entry emptied: read again, says so', rows().length === 0 && doc.querySelector('#sciSummary').textContent === 'The file is empty.' &&
+            errors.length === 0, rows().length + ' / ' + doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // Words typed in the search box while following: until their list is read (after the pause in typing), the list
+        // shown is still followed as it was read, so nothing asked with the new words is put onto it.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(60);
+        const n = server.asked.length;
+        doc.querySelector('#sciSearch').value = 'zzz';
+        doc.querySelector('#sciSearch').dispatchEvent(new w.Event('input'));
+        await wait(300);
+        const typed = server.asked.slice(n).filter(u => u.pathname.endsWith('/Log'));
+        const early = typed.filter(u => u.searchParams.get('q') === 'zzz').length, followed = typed.filter(u => u.searchParams.has('after') && !u.searchParams.get('q')).length;
+        await wait(250);
+        check('follow while words are typed: followed as it was read until they are, then their list', early === 0 && followed >= 3 && rows().length === 0 &&
+            /^No entries: matching "zzz"\./.test(doc.querySelector('#sciSummary').textContent) &&
+            server.asked.slice(n).some(u => u.searchParams.has('after') && u.searchParams.get('q') === 'zzz') && errors.length === 0,
+            early + ' / ' + followed + ' / ' + doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // A filter set while following, a follow sent while its list was being read and answering after it: that follow,
+        // asked with the list shown before, isn't put onto the new one (no debug entry in a list of errors).
+        const server = makeServer();
+        server.log.push(entry(500, 'Debug', 'Debug at the end'));
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(60);
+        let changed = false;
+        server.delay = u => !u.pathname.endsWith('/Log') ? 0 : u.searchParams.has('after') ? 200 : 300;
+        server.onAsk = u => {
+            if (!changed && u.searchParams.has('after')) {
+                changed = true;
+                setTimeout(() => {
+                    doc.querySelector('#sciLevel').value = 'Error';
+                    doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+                }, 0);
+            }
+        };
+        await until(() => changed);
+        await wait(700);
+        const texts = rows().map(r => r.querySelector('.sciMessage').textContent).join('|');
+        check('a filter set while following, a follow sent before its list answered: not put onto it', changed && texts === 'Database is locked|Error downloading image' &&
+            errors.length === 0, texts);
+        close();
+    }
+    {
+        // Two follows out at once (one slow from before the list was read again answers between them, so a second goes
+        // while the first of the new list's is out), the newer, read after the last entry grew, answering first: the
+        // older one's smaller file isn't taken for a cut (the list not read again, its marks kept), nor its shorter entry
+        // put back.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log.push(entry(500, 'Error', 'New since following'));
+        await until(() => rows()[0] && /New since following/.test(rows()[0].textContent));
+        const plan = [[0, 300], [400, 0], [0, 20]]; // each follow asked next: held (read as asked) or delayed (read as answered), ms
+        let delay = 0, asks = 0, reads = 0;
+        server.hold = u => {
+            if (!u.searchParams.has('after')) { return 0; }
+            const p = plan.shift() || [0, 0];
+            delay = p[1];
+            return p[0];
+        };
+        server.delay = u => u.searchParams.has('after') ? delay : 0;
+        server.onAsk = u => {
+            if (u.pathname.endsWith('/Log') && !u.searchParams.has('after')) { reads++; }
+            if (!u.searchParams.has('after')) { return; }
+            asks++;
+            if (asks === 1) { setTimeout(() => doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change')), 0); }
+            if (asks === 3) { server.log[server.log.length - 1].Detail = 'System.Exception: grew\n   at Z()'; }
+        };
+        await until(() => asks >= 4, 1500);
+        await wait(300);
+        const top = rows()[0];
+        check('two follows out, the newer answering first after the last entry grew: no read again, the mark and the grown entry kept', asks >= 4 && reads === 1 &&
+            !!top && /New since following/.test(top.textContent) && top.classList.contains('sciNew') && /grew/.test(top.textContent) && errors.length === 0,
+            asks + ' / ' + reads + ' / ' + (top && top.textContent.slice(0, 60) + ':' + top.className));
+        close();
+    }
+    {
+        // Following a quiet log: the rows shown stay the same (an open Details stays open, the place read too), and a new
+        // entry comes in on top of them.
+        const server = makeServer();
+        server.log[4].Detail = 'System.Exception: locked\n   at Y()';
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        const before = rows();
+        before[0].querySelector('details').open = true;
+        const n = follows(server).length;
+        await until(() => follows(server).length >= n + 3);
+        await wait(10);
+        check('follow, nothing new: the rows shown stay (an open Details stays open)', follows(server).length >= n + 3 && rows().length === 2 &&
+            rows().every((r, i) => r === before[i]) && rows()[0].querySelector('details').open, follows(server).length - n + ' / ' + rows().map((r, i) => r === before[i]).join(','));
+        server.log.push(entry(500, 'Error', 'New error'));
+        await until(() => rows().length === 3);
+        check('follow, a new entry: on top, marked, the rows below the same (an open Details stays open)', rows().length === 3 && /New error/.test(rows()[0].textContent) &&
+            rows()[0].classList.contains('sciNew') && rows()[1] === before[0] && rows()[2] === before[1] && rows()[1].querySelector('details').open && errors.length === 0,
+            rows().map(r => r.textContent.slice(0, 20)).join(' / '));
         close();
     }
     {
@@ -517,4 +701,4 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
     check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
-})();
+})().catch(e => { console.error(e); process.exit(2); }); // a crash fails the suite: unhandledRejection is caught above

@@ -7,11 +7,13 @@
 // - the sign-in page says so; it stays on through a restart; the activity log records it;
 // - "finish": a device playing may finish that item, and is kept out once it plays another;
 // - "now": a playing device gets the message and the stop command.
+// The devices say they play Alpha and Bravo, two films of the shared live media (tools/live-media.py's movies, which it
+// runs first: it makes only what is missing); nothing streams, so the films' length doesn't matter.
 //   JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
 //   node ServerControlInterface/tools/live-maintenance.js <out-dir>
-// Uses the Playwright that comes with the cloud container, and ffmpeg from the PATH.
+// Uses the Playwright that comes with the cloud container, and tools/live-media.py (ffmpeg from the PATH) with the same
+// JELLYFIN_LIVE_DIR.
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
@@ -55,27 +57,27 @@ async function player(token, device) {
     return { received, socket, play: item => api('POST', '/Sessions/Playing', { device, token, body: { ItemId: item, PositionTicks: 100000000, PlayMethod: 'DirectPlay', CanSeek: true } }) };
 }
 
+// The shared live media's movies (README, *Checking the plugins in a real Jellyfin*): the files and the Movies library,
+// scanned to the end, made or added only when missing; then each item's id by its path under media/.
+function liveMovies() {
+    execFileSync(path.join(__dirname, '../../tools/live-media.py'), ['--sets', 'movies'], { stdio: ['ignore', 2, 2] });
+    const dir = path.resolve(process.env.JELLYFIN_LIVE_DIR || '/tmp/jellyfin-live');
+    return JSON.parse(fs.readFileSync(path.join(dir, 'media', 'items.json'), 'utf8'));
+}
+
 async function setUp(admin) {
     const users = await api('GET', '/Users', { token: admin });
     let viewer = users.find(u => u.Name === VIEWER);
     if (!viewer) {
         viewer = await api('POST', '/Users/New', { token: admin, body: { Name: VIEWER, Password: VIEWER_PASSWORD } });
     }
-    const media = fs.mkdtempSync(path.join(os.tmpdir(), 'sci-live-maint-'));
-    for (const name of ['First Film (2026)', 'Second Film (2026)']) {
-        fs.mkdirSync(path.join(media, name));
-        execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=24', '-t', '60', '-c:v', 'libx264', '-preset', 'ultrafast', path.join(media, name, name + '.mkv')]);
-    }
-    const libs = await api('GET', '/Library/VirtualFolders', { token: admin });
-    if (libs.some(f => f.Name === 'SCI Maintenance')) { await api('DELETE', '/Library/VirtualFolders?name=SCI%20Maintenance', { token: admin }); }
-    await api('POST', '/Library/VirtualFolders?name=SCI%20Maintenance&collectionType=movies&refreshLibrary=true', { token: admin, body: { LibraryOptions: { PathInfos: [{ Path: media }] } } });
-    let items = [];
-    for (let i = 0; i < 60 && items.length < 2; i++) {
-        await sleep(1000);
-        items = (await api('GET', '/Items?recursive=true&includeItemTypes=Movie&searchTerm=Film', { token: admin })).Items || [];
-    }
-    if (items.length < 2) { throw new Error('the test films never appeared'); }
-    return { media, items: items.map(i => i.Id) };
+    const movies = liveMovies();
+    const items = ['Alpha (2020)/Alpha (2020).mp4', 'Bravo (2021)/Bravo (2021).mp4'].map(file => {
+        const item = movies['movies/' + file];
+        if (!item) { throw new Error('tools/live-media.py lists no ' + file); }
+        return item.Id;
+    });
+    return { items };
 }
 
 async function browserSignIn(page, name, pw) {
@@ -99,7 +101,7 @@ async function browserSignIn(page, name, pw) {
     fs.mkdirSync(out, { recursive: true });
     const admin = await signIn('admin', PASSWORD, 'Check');
     await api('DELETE', '/ServerControlInterface/Maintenance', { token: admin });
-    const { media, items } = await setUp(admin);
+    const { items } = await setUp(admin);
     const browser = await chromium.launch();
     const errors = [];
     try {
@@ -243,8 +245,6 @@ async function browserSignIn(page, name, pw) {
     } finally {
         await browser.close();
         await api('DELETE', '/ServerControlInterface/Maintenance', { token: admin }).catch(() => null);
-        await api('DELETE', '/Library/VirtualFolders?name=SCI%20Maintenance', { token: admin }).catch(() => null);
-        fs.rmSync(media, { recursive: true, force: true });
     }
     console.log(failed ? `\n${failed} failed` : '\nall passed');
     process.exit(failed ? 1 : 0);
