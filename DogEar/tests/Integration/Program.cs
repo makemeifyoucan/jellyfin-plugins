@@ -369,6 +369,11 @@ catch (Exception ex)
 Check("a cover from an address past the plugin's 16 MB cap on answers is refused, not read whole: the cover stays as it was",
     hugeEnd == nameof(System.Net.Http.HttpRequestException) && savedImages.Count == hugeImages && overrides.Get(edited.Key)?.CoverUrl == "https://example.org/c.jpg",
     $"{hugeEnd} {savedImages.Count - hugeImages} {overrides.Get(edited.Key)?.CoverUrl}");
+// Jellyfin's default client connects as the rest of Jellyfin does (over IPv4 alone while "Enable IPv6" is off:
+// Jellyfin.Server/Startup.cs:88-108, src/Jellyfin.Networking/HappyEyeballs/HttpClientExtension.cs:55-67); the sources'
+// client has .NET's own handler, which tries the host's addresses in DNS order
+Check("a cover from an address is downloaded with Jellyfin's own client, which follows its network settings",
+    coverAsked >= 0 && imageHosts.Clients[coverAsked] == MediaBrowser.Common.Net.NamedClient.Default, coverAsked >= 0 ? imageHosts.Clients[coverAsked] : "not asked");
 
 // ---------- 1.2: fingerprints
 Check("file keys", mist.Keys.Count == 3 && mist.Keys[1]!.Size == 27_300_002 && mist.Keys[1]!.Name == "02 chapter one.mp3");
@@ -1615,6 +1620,27 @@ overrides.Set(relisten.Key, new BookOverride { CoverFile = keptCover });
 svc.ForgetItemEdits(index.GetBook(relisten.Id)!, coverReplaced: true);
 Check("identify with a cover over a cover-only edit: its copy and record go", !File.Exists(keptCover) && overrides.Get(relisten.Key) is not { CoverFile: not null });
 
+// "overwrite" on, a cover uploaded while the scan downloads the match's (the edit endpoints don't wait for the scan):
+// whether to keep the admin's cover is asked again once the image is in, so the upload stays the cover
+var raceImages = savedImages.Count;
+var raceGate = imageHosts.Hold();
+ResponseCache.Clear();
+var raceScan = coverProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
+await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+await svc.SaveCoverAsync(index.GetBook(relisten.Id)!, new MemoryStream(new byte[] { 5, 6, 7 }), "image/png", default);
+var raceUpload = overrides.Get(relisten.Key)?.CoverFile;
+imageHosts.Gate = null;
+raceGate.SetResult(); // the cover's host answers
+var raceMatched = await raceScan;
+Check("overwrite: a cover uploaded while the scan downloads the match's stays the cover",
+    raceMatched && savedImages.Count == raceImages + 1 && raceUpload is not null && overrides.Get(relisten.Key)?.CoverFile == raceUpload && File.Exists(raceUpload),
+    $"{raceMatched} {string.Join(",", savedImages.Skip(raceImages))} {overrides.Get(relisten.Key)?.CoverFile}");
+overrides.Set(relisten.Key, new BookOverride()); // the upload's record and copy go, for the checks below
+if (raceUpload is not null)
+{
+    File.Delete(raceUpload);
+}
+
 // ---------- the player's settings name only the libraries the user can open
 var outsider = new User("outsider", "Default", "Default");
 TestRoot.NoAccess.Add(outsider.Id);
@@ -2440,9 +2466,41 @@ Check("cover upload cut off while Jellyfin writes the image: given no token, the
 Check("cover from an address cut off while Jellyfin writes it: the same", cutWritingUrl && !cutWritingUrlToken.CanBeCanceled && overrides.Get(cutBook.Key)?.CoverUrl == "https://example.org/dawn-2.jpg",
     $"{cutWritingUrl} {cutWritingUrlToken.CanBeCanceled} {overrides.Get(cutBook.Key)?.CoverUrl}");
 
+// Identify cut off during its match's cover download (the tab reloaded while a slow host answers), then a cover
+// uploaded: the match is still saved whole, without its cover, whose download stops with the request, so it can't land
+// over the upload afterwards and have the upload's kept copy forgotten
+ResponseCache.Clear();
+var abandonEdits = new EditController(svc, users, MetaWith(coverHttp)) { ControllerContext = controller.ControllerContext };
+using (var abandonIdentify = new CancellationTokenSource())
+{
+    var (abandonIdImages, abandonIdSaves) = (savedImages.Count, SavesOf(cutFile.Id));
+    var abandonIdGate = imageHosts.Hold();
+    var abandonedId = abandonEdits.ApplyMetadata(cutBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL7W" }, abandonIdentify.Token);
+    await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+    abandonIdentify.Cancel();
+    await svc.SaveCoverAsync(cutBook, new MemoryStream(new byte[] { 7, 8, 9 }), "image/png", default);
+    var abandonIdUpload = overrides.Get(cutBook.Key)?.CoverFile;
+    imageHosts.Gate = null;
+    abandonIdGate.SetResult(); // the slow host answers
+    string abandonIdEnd;
+    try
+    {
+        abandonIdEnd = (await abandonedId).GetType().Name;
+    }
+    catch (OperationCanceledException ex)
+    {
+        abandonIdEnd = ex.GetType().Name;
+    }
+
+    Check("Identify cut off during its cover's download, then a cover uploaded: the match saved whole without its cover, the upload stays the cover with its copy",
+        abandonIdEnd == nameof(Microsoft.AspNetCore.Mvc.NoContentResult) && cutFile.Overview == "Breq was a ship." && SavesOf(cutFile.Id) >= abandonIdSaves + 2
+        && savedImages.Count == abandonIdImages + 1 && overrides.Get(cutBook.Key)?.CoverFile is { } abandonIdKept && abandonIdKept == abandonIdUpload && File.Exists(abandonIdKept),
+        $"{abandonIdEnd} {cutFile.Overview} {SavesOf(cutFile.Id) - abandonIdSaves} {savedImages.Count - abandonIdImages} {overrides.Get(cutBook.Key)?.CoverFile} {File.Exists(abandonIdUpload ?? "")}");
+}
+
 // ---------- a cover download that hits HttpClient's own timeout (a TaskCanceledException, nothing cancelled): the match
 // is saved without the cover, in Identify as in the scheduled scan, which goes on to the next book; the timeout is the
-// plugin's client's, not Jellyfin's 100 s
+// plugin's (its sources'), set on Jellyfin's client, not that client's own 100 s
 imageHosts.Hanging = "covers.openlibrary.org";
 ResponseCache.Clear();
 var slowEdits = new EditController(svc, users, MetaWith(coverHttp)) { ControllerContext = controller.ControllerContext };
@@ -2541,6 +2599,35 @@ Check("rename: an edit whose cover address times out moves with the book, and th
 var renameWaits = WaitsSince(slowRenameWaits);
 Check("Identify and a rename with a cover host that doesn't answer: given up at the plugin's timeout too, not Jellyfin's 100 s",
     identifyWaits.Count == 1 && renameWaits.Count == 1 && identifyWaits.Concat(renameWaits).All(s => s == pluginTimeout.TotalSeconds), $"{string.Join(",", identifyWaits)} | {string.Join(",", renameWaits)}");
+// Jellyfin's own image refresh of a single-file book downloads the covers the provider offers through it: made as
+// Jellyfin makes providers, from its services (ActivatorUtilities)
+var refreshServices = new ServiceCollection().AddSingleton(imageHttp).AddSingleton(covers).AddSingleton(MetaWith(coverHttp)).AddSingleton(index).BuildServiceProvider();
+var refresh = (IRemoteImageProvider)ActivatorUtilities.CreateInstance(refreshServices, typeof(AudioBookProvider), NullLogger<AudioBookProvider>.Instance);
+using (var refreshAnswer = await refresh.GetImageResponse("https://example.org/refresh.jpg", default))
+{
+    var refreshAsked = imageHosts.Requested.LastIndexOf("https://example.org/refresh.jpg");
+    Check("Jellyfin's image refresh asks for a cover as an image, not as the sources' JSON", refreshAsked >= 0 && refreshAnswer.IsSuccessStatusCode && imageHosts.Accepts[refreshAsked] == "image/*",
+        refreshAsked >= 0 ? $"Accept '{imageHosts.Accepts[refreshAsked]}'" : "not asked");
+    imageHosts.Hanging = "slow.example.org";
+    var refreshWaits = imageHosts.TimedOut.Count;
+    string refreshSlow;
+    try
+    {
+        using var never = await refresh.GetImageResponse("https://slow.example.org/refresh.jpg", default);
+        refreshSlow = "answered";
+    }
+    catch (OperationCanceledException ex)
+    {
+        refreshSlow = ex.GetType().Name;
+    }
+
+    imageHosts.Hanging = null;
+    var refreshWait = WaitsSince(refreshWaits);
+    Check("Jellyfin's image refresh downloads a cover with Jellyfin's own client too, given up at the plugin's timeout",
+        refreshAsked >= 0 && imageHosts.Clients[refreshAsked] == MediaBrowser.Common.Net.NamedClient.Default && refreshSlow == nameof(TaskCanceledException) && refreshWait is [var refreshSeconds] && refreshSeconds == pluginTimeout.TotalSeconds,
+        $"{(refreshAsked >= 0 ? imageHosts.Clients[refreshAsked] : "not asked")} {refreshSlow} {string.Join(",", refreshWait)}");
+}
+
 // A book played without a date, as a convert now keeps it, renamed: Jellyfin's new item gets the played mark, no date
 var undatedFile = Ab($"{Root}/Ann Leckie/Provenance/Provenance.m4b", 500, mixed: false, name: "Provenance"); undatedFile.Size = 35_000_004;
 allItems.Add(undatedFile);

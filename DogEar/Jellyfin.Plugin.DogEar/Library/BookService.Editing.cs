@@ -84,7 +84,7 @@ public sealed partial class BookService
     /// <summary>
     /// Puts a stored edit (and cover) back onto a book whose Jellyfin item was re-created, e.g. after a rename. Whole once
     /// started, so it takes no token: the edit and the cover are written whatever happens to the caller (a cover's
-    /// download ends at the plugin's client's timeout: <see cref="Metadata.CoverDownloader"/>).
+    /// download ends at the sources' timeout: <see cref="Metadata.CoverDownloader"/>).
     /// </summary>
     public async Task ReapplyAsync(Book book, BookOverride o)
     {

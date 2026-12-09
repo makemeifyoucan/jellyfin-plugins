@@ -86,10 +86,11 @@ public sealed class BookProcessor
         var c = await _metadata.FindBestAsync(book.Title, book.Author, folder.ProviderIds, ct).ConfigureAwait(false);
         if (c is not null)
         {
-            // A cover an admin uploaded or set from a URL stays, even with "overwrite" on.
+            // A cover an admin uploaded or set from a URL stays, even with "overwrite" on, and so does one set while the
+            // match's downloads (the edit endpoints don't wait for the gate): it is asked again once the image is in.
             var o = _overrides.Get(book.Key);
-            var ownCover = o is { HasOwnCover: true };
-            await _metadata.ApplyAsync(folder, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct, keepCover: ownCover, keepAsin: o is { HasItemEdits: true }).ConfigureAwait(false);
+            await _metadata.ApplyAsync(folder, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct,
+                keepCover: () => _overrides.Get(book.Key) is { HasOwnCover: true }, keepAsin: o is { HasItemEdits: true }).ConfigureAwait(false);
         }
 
         _state.MarkTried(attempt, complete: Complete(folder));

@@ -23,14 +23,14 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
 {
     private readonly BookMetadataService _metadata;
     private readonly BookIndex _index;
-    private readonly IHttpClientFactory _http;
+    private readonly CoverDownloader _covers;
     private readonly ILogger<AudioBookProvider> _logger;
 
-    public AudioBookProvider(BookMetadataService metadata, BookIndex index, IHttpClientFactory http, ILogger<AudioBookProvider> logger)
+    public AudioBookProvider(BookMetadataService metadata, BookIndex index, CoverDownloader covers, ILogger<AudioBookProvider> logger)
     {
         _metadata = metadata;
         _index = index;
-        _http = http;
+        _covers = covers;
         _logger = logger;
     }
 
@@ -147,9 +147,15 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         return list;
     }
 
+    /// <summary>
+    /// Jellyfin's own image refresh downloads a cover offered above through this: as the plugin's other cover downloads,
+    /// as an image, with Jellyfin's client and the sources' timeout (<see cref="CoverDownloader"/>). A timeout reaches
+    /// Jellyfin as a TaskCanceledException, which its ItemImageProvider rethrows (`ItemImageProvider.cs:336-338`), as it
+    /// does for every remote image provider's.
+    /// </summary>
     public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken)
     {
-        return _http.CreateClient(SourceBase.HttpClientName).GetAsync(new Uri(url), cancellationToken);
+        return _covers.GetImageAsync(url, cancellationToken);
     }
 
     private (string Title, string? Author) Describe(SongInfo info)

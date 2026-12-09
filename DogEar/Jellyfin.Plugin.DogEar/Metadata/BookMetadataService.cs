@@ -163,11 +163,14 @@ public sealed class BookMetadataService
     /// Copies a match onto a library item (used for multi-file book folders, which Jellyfin's provider pipeline skips).
     /// <see cref="ApplyMode.Replace"/> (Identify) replaces what the previous match brought, clearing what the new one
     /// lacks, so a wrong book's year, people, publisher, ids or description don't stay behind. <paramref name="keepCover"/>:
-    /// the book has a cover an admin chose (uploaded or from a URL), which automatic runs leave alone.
+    /// whether the book has a cover an admin chose (uploaded or from a URL), which automatic runs leave alone; asked before
+    /// the cover's download and again once the image is in, so a cover set during the download stays.
     /// <paramref name="keepAsin"/>: an admin edited the book, so automatic runs leave its ASIN as the edit set it.
+    /// <paramref name="coverCt"/>: the cover download's token, when it isn't <paramref name="ct"/> (Identify, whose writes
+    /// go on whole): cut off by it, the download stops and the match is saved without the cover.
     /// </summary>
     /// <returns>Whether the match's cover was saved.</returns>
-    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, bool keepCover = false, bool keepAsin = false)
+    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, Func<bool>? keepCover = null, bool keepAsin = false, CancellationToken? coverCt = null)
     {
         var replace = mode == ApplyMode.Replace;
         var overwrite = mode != ApplyMode.Fill;
@@ -230,18 +233,25 @@ public sealed class BookMetadataService
         }
 
         var coverSaved = false;
-        if (!string.IsNullOrEmpty(c.CoverUrl) && (overwrite || !item.HasImage(ImageType.Primary, 0)) && !keepCover)
+        var downloadCt = coverCt ?? ct;
+        bool CoverWanted() => (overwrite || !item.HasImage(ImageType.Primary, 0)) && keepCover?.Invoke() != true;
+        if (!string.IsNullOrEmpty(c.CoverUrl) && CoverWanted())
         {
             try
             {
-                await _covers.SaveAsync(item, c.CoverUrl, ct).ConfigureAwait(false);
-                coverSaved = true;
+                coverSaved = await _covers.SaveAsync(item, c.CoverUrl, downloadCt, CoverWanted).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (downloadCt.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                // Identify's request was cut off during the download: the match is saved without the cover, whose image
+                // can't land later over a cover set since.
+                _logger.LogDebug("The cover download for {Name} stopped with its request", item.Name);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                // The download's own timeout (the plugin's client's: CoverDownloader) is a TaskCanceledException too, with
-                // the caller's token not cancelled: the match is saved without the cover rather than left in memory after
-                // the people (Identify), or ending the scheduled scan there.
+                // The download's own timeout (CoverDownloader's) is a TaskCanceledException too, with the caller's token
+                // not cancelled: the match is saved without the cover rather than left in memory after the people
+                // (Identify), or ending the scheduled scan there.
                 _logger.LogWarning(ex, "Could not download cover for {Name}", item.Name);
             }
         }
