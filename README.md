@@ -179,9 +179,10 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
    artifacts/<tag>.notes.md --prerelease`. On the website: *Target*, the *Branches* tab, the pull request's branch.
 6. Check the release: its tag points at the head commit, and its zip's MD5 matches `manifest.json`.
 7. Merge the pull request with a merge commit (not squash or rebase, which would leave the tagged commit outside
-   `main`'s history). If `main` moved after the release was created, merge anyway: the merge commit brings it in. Only a
-   conflict means a new release: the user deletes the release and its tag, the branch merges `main` as in step 3 (the
-   same zip), and steps 5 and 6 run again at the new head commit. Only now does Jellyfin see the new version.
+   `main`'s history). Only now does Jellyfin see the new version. If `main` moved after the release was created, merge
+   anyway: the merge commit brings it in. Only a conflict means a new release: the user deletes the release and its tag,
+   the branch merges `main` as in step 3 (keeping this release's `manifest.json` entry, and the same zip), and steps 5
+   and 6 run again at the new head commit.
 8. Check `main`: the tagged commit is in its history, its `manifest.json` lists the version, and the zip downloaded
    through that entry's `sourceUrl` has the listed MD5.
 
