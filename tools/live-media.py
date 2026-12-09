@@ -38,7 +38,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-DIR = pathlib.Path(os.environ.get('JELLYFIN_LIVE_DIR', '/tmp/jellyfin-live'))
+# Absolute: Jellyfin reads a library's path from its own working folder, and its items' paths are compared with these.
+DIR = pathlib.Path(os.environ.get('JELLYFIN_LIVE_DIR', '/tmp/jellyfin-live')).resolve()
 MEDIA = DIR / 'media'
 PASSWORD = os.environ.get('JELLYFIN_LIVE_PASSWORD', 'live-test')
 BASE = 'http://127.0.0.1:8096'
@@ -82,7 +83,7 @@ def movie_files():
     out = []
     for i, title in enumerate(['Alpha (2020)', 'Bravo (2021)', 'Charlie (2022)']):
         out.append((f'{title}/{title}.mp4', ffmpeg(*video('320x240', 10, 20, 440 + 110 * i), *H264)))
-        out.append((f'{title}/poster.jpg', ffmpeg('-f', 'lavfi', '-i', f'color=c=0x{335577 + 0x101000 * i:06x}:size=400x600',
+        out.append((f'{title}/poster.jpg', ffmpeg('-f', 'lavfi', '-i', f'color=c=0x{0x335577 + 0x101000 * i:06x}:size=400x600',
                                                    '-frames:v', '1')))
     out.append(('Alpha (2020)/Alpha (2020).en.srt', text('1', '00:00:01,000 --> 00:00:19,000', 'Hello subtitles', '')))
     out.append(('Delta (2023)/Delta (2023).mkv', ffmpeg(
@@ -303,9 +304,21 @@ def livetv(token):
              {'Type': 'xmltv', 'Path': xml, 'EnableAllTuners': True})
         print('added the XMLTV guide')
     task = next(t for t in call('GET', '/ScheduledTasks', token) if t.get('Key') == 'RefreshGuide')
-    call('POST', f'/ScheduledTasks/Running/{task["Id"]}', token)
-    time.sleep(2)
-    wait('the guide refresh', lambda: call('GET', f'/ScheduledTasks/{task["Id"]}', token)['State'] == 'Idle', timeout=180, step=4)
+    # A run that starts after this request: Jellyfin ignores a request to run the task while it runs (one it queued
+    # itself when the tuner or the guide was added, reading the guide as it was), and answers 204 all the same
+    # (ScheduledTaskWorker.ExecuteInternal, ScheduledTaskWorker.cs:304). So the request is made again whenever the task
+    # is idle without such a run. Times compared to the second, as UTC text (Jellyfin's run on this container's clock).
+    asked = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=1)).strftime('%Y-%m-%dT%H:%M:%S')
+
+    def refreshed():
+        state = call('GET', f'/ScheduledTasks/{task["Id"]}', token)
+        if state['State'] != 'Idle':
+            return False
+        if ((state.get('LastExecutionResult') or {}).get('StartTimeUtc') or '')[:19] >= asked:
+            return True
+        call('POST', f'/ScheduledTasks/Running/{task["Id"]}', token)
+        return False
+    wait('the guide refresh', refreshed, timeout=180)
     channels = call('GET', '/LiveTv/Channels?Limit=0', token)['TotalRecordCount']
     upcoming = call('GET', '/LiveTv/Programs?HasAired=false&Limit=0', token)['TotalRecordCount']
     if channels < CHANNELS or not upcoming:

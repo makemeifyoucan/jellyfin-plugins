@@ -64,6 +64,12 @@ check('Delta: h264 video and two audio tracks, English and French', delta.stream
 check('Delta: about 60 s', near(delta, 60), delta.format.duration);
 const alpha = probe(path.join(all.media, 'movies/Alpha (2020)/Alpha (2020).mp4'), '-show_format');
 check('Alpha: about 20 s', near(alpha, 20), alpha.format.duration);
+// A poster's colour, as one averaged pixel (JPEG moves it a little).
+const colour = (file) => [...spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+    .stdout];
+const posters = ['Alpha (2020)', 'Bravo (2021)', 'Charlie (2022)'].map((m) => colour(path.join(all.media, 'movies', m, 'poster.jpg')));
+check('the posters: #335577, #436577 and #536577', posters.every((rgb, i) => [0x33 + 0x10 * i, 0x55 + 0x10 * i, 0x77]
+    .every((want, c) => Math.abs(rgb[c] - want) <= 6)), posters);
 const episode = probe(path.join(all.media, 'shows/Test Show (2022)/Season 01/Test Show (2022) - S01E03.mp4'), '-show_format');
 check('an episode: about 8 s', near(episode, 8), episode.format.duration);
 
