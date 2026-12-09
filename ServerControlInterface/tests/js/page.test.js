@@ -44,7 +44,10 @@ async function open(status, opts = {}) {
     const shown = { loading: 0, alerts: [], saved: 0, ajax: [], updated: null, opened: 0, cornered: 0, gets: 0 };
     // state.hold: each /Status request waits for the test to answer it (state.held[i](status or Error)); state.holdConfig the
     // same for each settings read (state.heldConfig[i](settings or Error)). state.known: the state the page script knows.
-    const state = { status, loadFails: opts.loadFails || 0, hold: false, held: [], holdConfig: false, heldConfig: [], known: null };
+    // state.holdScript: each refresh() of the page script waits for the test (state.scriptHeld[i](answer)), then answers
+    // with that answer without keeping it, as sci.js's loadStatus does when a newer look of its own is out or the sign-in
+    // changed since it asked: its state stays as it was, and it sends no sci-status.
+    const state = { status, loadFails: opts.loadFails || 0, hold: false, held: [], holdConfig: false, heldConfig: [], known: null, holdScript: false, scriptHeld: [] };
     w.Dashboard = {
         showLoadingMsg: () => { shown.loading++; },
         hideLoadingMsg: () => { shown.loading--; },
@@ -83,6 +86,12 @@ async function open(status, opts = {}) {
             refresh: () => {
                 shown.cornered++;
                 if (opts.scriptFails) { return Promise.reject(new Error('500')); }
+                if (state.holdScript) {
+                    return new Promise(resolve => state.scriptHeld.push(answer => {
+                        shown.gets++;
+                        resolve(JSON.parse(JSON.stringify(answer)));
+                    }));
+                }
                 return !opts.knows ? Promise.resolve() : wait(opts.knows).then(() => {
                     shown.gets++; // its own /Status request, to the same server
                     state.known = JSON.parse(JSON.stringify(state.status));
@@ -307,6 +316,66 @@ async function open(status, opts = {}) {
         await wait(20);
         check('the corner card turning maintenance mode off in place after a sci-status: the page follows', /Off\./.test(doc.querySelector('#sciMaint').textContent) &&
             doc.querySelector('#sciMaintOff').classList.contains('hide') && errors.length === 0, doc.querySelector('#sciMaint').textContent);
+    }
+    {
+        // The page's Refresh drawing what changed since the page script's last look (a plugin waiting for a restart, a
+        // restart listed), then the corner card cancelling in place: the page takes the plan from the page script, and
+        // keeps the rest of its own newer answer.
+        const plan = { Mode: 'idle', By: 'admin' };
+        const { w, doc, shown, state, errors } = await open({ History: [], Plan: plan, Streams: [], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
+        state.known = JSON.parse(JSON.stringify(state.status)); // the page script's look, which it tells of
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(10);
+        state.status = Object.assign({}, state.status, {
+            WaitingPlugins: [{ Name: 'DogEar', Version: '1.0', Status: 'Restart' }],
+            History: [{ StoppedUtc: iso(now - 60000), ReadyUtc: iso(now - 35000), Seconds: 25, Kind: 'restart', FailedPlugins: [] }]
+        });
+        doc.querySelector('#sciRefresh').click();
+        await wait(10);
+        const gets = shown.gets;
+        state.known.Plan = state.status.Plan = null; // the card's Cancel
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        const planText = doc.querySelector('#sciPlan').textContent;
+        check('the corner card cancelling in place after the page\'s Refresh drew a newer state: the plan followed, the newer plugins and restarts kept', /None\./.test(planText) &&
+            /Waiting for a restart: DogEar 1\.0/.test(planText) && doc.querySelector('#sciCancel').classList.contains('hide') &&
+            doc.querySelectorAll('#sciHistory tbody tr').length === 1 && shown.gets === gets && errors.length === 0,
+            planText + ' / ' + doc.querySelectorAll('#sciHistory tbody tr').length + ' / ' + (shown.gets - gets));
+    }
+    {
+        // sci-status while the page has no state to draw the plan over (its first answer failed): the page asks.
+        const { w, doc, shown, state, errors } = await open(new Error('500'), { withScript: true, knows: 5 });
+        const failed = /Couldn't load/.test(doc.querySelector('#sciPlan').textContent);
+        const gets = shown.gets;
+        state.status = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [], WaitingPlugins: [{ Name: 'DogEar', Version: '1.0', Status: 'Restart' }] };
+        state.known = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        const planText = doc.querySelector('#sciPlan').textContent;
+        check('sci-status while the page has no state: asked, the server\'s state drawn', failed && shown.gets === gets + 1 &&
+            /When nobody is watching/.test(planText) && /Waiting for a restart: DogEar 1\.0/.test(planText) && errors.length === 0,
+            failed + ' / ' + (shown.gets - gets) + ' / ' + planText);
+    }
+    {
+        // After the page's action, the page script's refresh answering with an answer it didn't keep: a look of its own,
+        // sent after the page's, was kept (and told of) first, and has a plugin waiting that the page's older answer
+        // lacks. The page asks rather than drawing the dropped answer.
+        const { w, doc, shown, state, errors } = await open({ History: [], Maintenance: { On: true, Message: 'Moving' } }, { withScript: true, knows: 5 });
+        state.holdScript = true;
+        const older = { History: [], Maintenance: { On: false, Message: 'Moving' } };
+        state.status = older;
+        doc.querySelector('#sciMaintOff').click();
+        await wait(10);
+        const gets = shown.gets;
+        state.status = Object.assign({}, older, { WaitingPlugins: [{ Name: 'DogEar', Version: '1.0', Status: 'Restart' }] });
+        state.known = JSON.parse(JSON.stringify(state.status)); // the page script's newer look, kept
+        w.dispatchEvent(new w.Event('sci-status'));
+        state.scriptHeld[0](older); // the page's, answered after it and not kept
+        await wait(20);
+        check('after an action, the page script answering with a state it didn\'t keep: the page asks, the newer state drawn', state.scriptHeld.length === 1 &&
+            shown.gets === gets + 2 && /Waiting for a restart: DogEar 1\.0/.test(doc.querySelector('#sciPlan').textContent) &&
+            /Off\./.test(doc.querySelector('#sciMaint').textContent) && shown.loading === 0 && errors.length === 0,
+            (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent + ' / ' + doc.querySelector('#sciMaint').textContent);
     }
     {
         // The page script's refresh failing, or answering nothing (an older page script): the page asks the server itself.

@@ -296,9 +296,10 @@
                 drawMaintenance();
             }
 
-            // The page script's state, copied: its corner card sets the plan and maintenance mode on the one it keeps in place
-            // (a plan cancelled, maintenance mode turned off), which would leave the page's copy equal to it, and the change
-            // never drawn. Only those top-level fields are set there, so a shallow copy keeps the page's apart.
+            // A state copied, so the page's is never the page script's own object: its corner card sets the plan and maintenance
+            // mode on the one it keeps in place (a plan cancelled, maintenance mode turned off), which would leave the page's
+            // equal to it, and the change never drawn. Only those top-level fields are set there, so a shallow copy keeps the
+            // page's apart.
             function copy(s) {
                 var c = {};
                 for (var k in s) {
@@ -311,8 +312,10 @@
 
             // corner: after an action of the page's. The page script's corner card shows the scheduled restart and maintenance
             // mode too, so it follows at once: the page script reads the server's state and the page draws its answer, rather
-            // than asking for the same state again. Asked here without the page script, when its refresh fails, or when it
-            // answers nothing (an older page script).
+            // than asking for the same state again. Only an answer it kept (its state is that object): it answers with one it
+            // drops too (sci.js's loadStatus: a newer look of its own out, or the sign-in changed since it asked), which may be
+            // older than what it keeps. Asked here without the page script, when its refresh fails, when it answers nothing
+            // (an older page script), or with an answer it didn't keep.
             function refresh(corner) {
                 var mine = ++asked;
                 refreshing++;
@@ -332,25 +335,33 @@
                 }
                 var sci = corner && window.ServerControlInterface;
                 var read = sci && sci.refresh
-                    ? sci.refresh().then(function (s) { return s && typeof s === 'object' ? copy(s) : ask(); }, ask)
+                    ? sci.refresh().then(function (s) { return s && typeof s === 'object' && s === knownStatus() ? copy(s) : ask(); }, ask)
                     : ask();
                 return read.then(settle, function () { settle(null); });
             }
 
             // The page script's word that the plan or maintenance mode changed (its dialog scheduled a restart, its card
             // cancelled one, or its look saw the change). It says so only on a change, so following it can't loop. The page
-            // draws what the page script knows, which it has just read; it asks only when the page script has no state to
-            // give (an older one, or none read yet). A refresh already out is left to settle first (above).
+            // draws the plan and maintenance mode the page script knows, over its own state: the rest of the page script's
+            // state is from its last look, which may be older than the page's last answer (its Refresh), and its card's
+            // Cancel and Turn off change only those two, in place. It asks when the page script has no state to give (an
+            // older one, or none read yet), or the page has none to draw them over. A refresh already out is left to settle
+            // first (above).
             function onStatus() {
                 if (refreshing) {
                     again = true;
                     return;
                 }
                 var known = knownStatus();
-                if (!known) {
+                if (!known || !status) {
                     refresh();
                 } else if (!shows(known)) {
-                    show(copy(known)); // no refresh is out, so no older answer can be drawn over it
+                    // A new object, so the page's never is the page script's own; no refresh is out, so no older answer
+                    // can be drawn over it.
+                    var next = copy(status);
+                    next.Plan = known.Plan;
+                    next.Maintenance = known.Maintenance;
+                    show(next);
                 }
             }
 
