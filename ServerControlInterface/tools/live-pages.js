@@ -1,13 +1,14 @@
 'use strict';
 // Opens the plugin's Sessions, Server health and Server log pages in the real Jellyfin tools/live-server.sh started, on desktop and
-// phone, with something on them: a short video (made with ffmpeg) in a new library, a second "device" that says it
-// plays it, and a second library whose folder is removed afterwards, so Server health has a missing folder to report.
-// Then it stops that playback from the Sessions page and sends a message to everyone, searches, filters and follows the
-// server log, and saves screenshots.
+// phone, with something on them: a second "device" that says it plays Delta, the 60 s film of the shared live media
+// (tools/live-media.py's movies, which it runs first: it makes only what is missing), and a library of its own whose
+// folder is removed afterwards, so Server health has a missing folder to report. Then it stops that playback from the
+// Sessions page and sends a message to everyone, searches, filters and follows the server log, and saves screenshots.
 //   JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
 //   node ServerControlInterface/tools/live-pages.js <out-dir>
 // (or every plugin installed, for the check before a release: leave JELLYFIN_LIVE_PLUGINS unset for both)
-// Uses the Playwright that comes with the cloud container, and ffmpeg from the PATH.
+// Uses the Playwright that comes with the cloud container, and tools/live-media.py (ffmpeg from the PATH) with the same
+// JELLYFIN_LIVE_DIR.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -43,31 +44,28 @@ async function api(method, url, { device = 'Test TV', token, body } = {}) {
     return text ? JSON.parse(text) : null;
 }
 
+// The shared live media's movies (README, *Checking the plugins in a real Jellyfin*): the files and the Movies library,
+// scanned to the end, made or added only when missing; then each item's id by its path under media/.
+function liveMovies() {
+    execFileSync(path.join(__dirname, '../../tools/live-media.py'), ['--sets', 'movies'], { stdio: ['ignore', 2, 2] });
+    const dir = path.resolve(process.env.JELLYFIN_LIVE_DIR || '/tmp/jellyfin-live');
+    return JSON.parse(fs.readFileSync(path.join(dir, 'media', 'items.json'), 'utf8'));
+}
+
 async function setUp() {
-    const media = fs.mkdtempSync(path.join(os.tmpdir(), 'sci-live-media-'));
-    const movies = path.join(media, 'movies'), gone = path.join(media, 'gone');
-    fs.mkdirSync(path.join(movies, 'Test Film (2026)'), { recursive: true });
-    fs.mkdirSync(gone);
-    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=24', '-f', 'lavfi', '-i', 'sine=frequency=440',
-        '-t', '120', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-shortest', path.join(movies, 'Test Film (2026)', 'Test Film (2026).mkv')]);
+    const item = liveMovies()['movies/Delta (2023)/Delta (2023).mkv'];
+    if (!item) { throw new Error('tools/live-media.py lists no Delta (2023)'); }
+    // SCI's own: a library whose folder is gone, for Server health.
+    const gone = fs.mkdtempSync(path.join(os.tmpdir(), 'sci-live-gone-'));
     const login = await api('POST', '/Users/AuthenticateByName', { body: { Username: 'admin', Pw: PASSWORD } });
     const token = login.AccessToken;
     const existing = await api('GET', '/Library/VirtualFolders', { token });
-    for (const name of ['SCI Movies', 'SCI Gone']) {
-        if (existing.some(f => f.Name === name)) { await api('DELETE', `/Library/VirtualFolders?name=${encodeURIComponent(name)}`, { token }); }
-    }
-    await api('POST', `/Library/VirtualFolders?name=SCI%20Movies&collectionType=movies&refreshLibrary=true`, { token, body: { LibraryOptions: { PathInfos: [{ Path: movies }] } } });
+    if (existing.some(f => f.Name === 'SCI Gone')) { await api('DELETE', '/Library/VirtualFolders?name=SCI%20Gone', { token }); }
     await api('POST', `/Library/VirtualFolders?name=SCI%20Gone&collectionType=movies&refreshLibrary=false`, { token, body: { LibraryOptions: { PathInfos: [{ Path: gone }] } } });
     fs.rmSync(gone, { recursive: true });
-    let item = null;
-    for (let i = 0; i < 60 && !item; i++) {
-        await sleep(1000);
-        const found = await api('GET', `/Items?recursive=true&includeItemTypes=Movie&searchTerm=Test%20Film`, { token });
-        item = found.Items && found.Items[0];
-    }
-    if (!item) { throw new Error('the test film never appeared in the library'); }
-    // A second device says it plays the film: a session with something playing, as a real app's would be. Its
-    // WebSocket is how Jellyfin sends it commands, so the check sees the Stop and the messages arrive.
+    // A second device says it plays Delta, 30 s in: a session with something playing, as a real app's would be (it only
+    // says so, and nothing streams, so the film's length only shows on the page). Its WebSocket is how Jellyfin sends
+    // it commands, so the check sees the Stop and the messages arrive.
     await api('POST', '/Sessions/Capabilities/Full', { token, body: { PlayableMediaTypes: ['Video'], SupportedCommands: ['DisplayMessage'], SupportsMediaControl: true } });
     const received = [];
     const socket = new WebSocket(`ws://127.0.0.1:8096/socket?ApiKey=${token}&deviceId=sci-live-TestTV`);
@@ -75,7 +73,7 @@ async function setUp() {
     await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
     await sleep(1000);
     await api('POST', '/Sessions/Playing', { token, body: { ItemId: item.Id, PositionTicks: 300000000, PlayMethod: 'DirectPlay', CanSeek: true } });
-    return { token, item, media, socket, received };
+    return { token, item, socket, received };
 }
 
 async function signIn(page) {
@@ -114,7 +112,7 @@ function getPage(headers, where = '/web/') {
 
 (async () => {
     fs.mkdirSync(out, { recursive: true });
-    const { token, media, socket, received } = await setUp();
+    const { token, socket, received } = await setUp();
 
     // The edited index.html goes out as Jellyfin's own would: Brotli, an ETag, and a 304 on a reload.
     const br = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' });
@@ -171,7 +169,7 @@ function getPage(headers, where = '/web/') {
             } else {
                 check(`${device}: Sessions shows the load tiles`, /Playing\s*1/.test(tiles) && /Jellyfin CPU\s*\d+%/.test(tiles) && /Memory free\s*[\d.]+ (GB|MB)/.test(tiles), tiles);
                 const playing = await page.locator('#SciSessionsPage #sciPlaying').textContent();
-                check(`${device}: the test device plays the film, directly, and takes commands`, !/Takes no commands/.test(playing) && /Test TV/.test(playing) && /Test Film/.test(playing) && /0:\d\d of 2:00/.test(playing) && /Direct play/.test(playing), playing);
+                check(`${device}: the test device plays the film, directly, and takes commands`, !/Takes no commands/.test(playing) && /Test TV/.test(playing) && /Delta/.test(playing) && /0:\d\d of 1:00/.test(playing) && /Direct play/.test(playing), playing);
                 const idle = await page.locator('#SciSessionsPage #sciIdle').textContent();
                 check(`${device}: the browser itself is signed in, not playing`, /admin/.test(idle), idle);
                 await page.screenshot({ path: path.join(out, `${device}-sessions.png`), fullPage: true });
@@ -274,10 +272,8 @@ function getPage(headers, where = '/web/') {
     } finally {
         await browser.close();
         socket.close();
-        for (const name of ['SCI Movies', 'SCI Gone']) {
-            await api('DELETE', `/Library/VirtualFolders?name=${encodeURIComponent(name)}`, { token }).catch(() => null);
-        }
-        fs.rmSync(media, { recursive: true, force: true });
+        // The shared Movies library stays, for the next check.
+        await api('DELETE', '/Library/VirtualFolders?name=SCI%20Gone', { token }).catch(() => null);
     }
     console.log(failed ? `\n${failed} failed` : '\nall passed');
     process.exit(failed ? 1 : 0);

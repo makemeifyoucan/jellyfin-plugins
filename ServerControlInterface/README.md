@@ -245,15 +245,21 @@ node ServerControlInterface/tools/live-maintenance.js out
 restarts with the Restart button, Now. It watches the card through each stage, the page's own reload and the report
 after it, and saves screenshots.
 
-`live-pages.js` gives the server something to show: a short video made with ffmpeg in a new library, a second
-"device" (with a live connection, as a real app has) that says it plays it, and a library whose folder is then removed.
-On a desktop and a phone it checks the menu, the Sessions page (the load, the player, Stop with a message and Message
-everyone, both received by the device) and Server health (the missing folder, the disks, the server's facts), saves
-screenshots, and removes the libraries again.
+`live-pages.js` and `live-maintenance.js` run `tools/live-media.py --sets movies` first (the repository's shared live
+media, README *Checking the plugins in a real Jellyfin*: it makes only what is missing, so on a server that has it they
+start at once) and read the films' ids from its `items.json`; their "devices" only say they play a film, so its length
+doesn't matter.
 
-`live-maintenance.js` makes a viewer (a user who isn't an administrator) and two short videos. The administrator turns
-maintenance mode on from the settings page; the check confirms the viewer's playing device got the message and the stop
-command, that the server refuses the viewer's sign-in, requests and streams but not the web client or the
-administrator, that the viewer's open page shows the maintenance screen and the sign-in page the notice, that it stays
-on through a restart, and that turning it off from the corner card returns the viewer's page, still signed in. Then it
-checks *Can finish* (the playing device gets in until it plays another item) and the activity log.
+`live-pages.js` gives the server something to show: a second "device" (with a live connection, as a real app has) that
+says it plays Delta, one of the shared films, and a library of its own whose folder is then removed. On a desktop and a
+phone it checks the menu, the Sessions page (the load, the player, Stop with a message and Message everyone, both
+received by the device) and Server health (the missing folder, the disks, the server's facts), saves screenshots, and
+removes its library again (the shared Movies library stays).
+
+`live-maintenance.js` makes a viewer (a user who isn't an administrator), whose devices say they play Alpha and Bravo,
+two of the shared films. The administrator turns maintenance mode on from the settings page; the check confirms the
+viewer's playing device got the message and the stop command, that the server refuses the viewer's sign-in, requests and
+streams but not the web client or the administrator, that the viewer's open page shows the maintenance screen and the
+sign-in page the notice, that it stays on through a restart, and that turning it off from the corner card returns the
+viewer's page, still signed in. Then it checks *Can finish* (the playing device gets in until it plays another item) and
+the activity log.
