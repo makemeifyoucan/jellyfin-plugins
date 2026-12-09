@@ -49,9 +49,11 @@ let runs = 0;
 function liveServer(version, dir) {
     fs.rmSync(downloads, { force: true });
     dir = dir || path.join(scratch, 'live-' + runs++);
+    // No plugin, whatever the caller's environment names: these runs check versions, and a plugin to install needs its
+    // zip in artifacts/ before live-server.sh gets that far (one built with ./build.sh --plugin may be all there is).
     const r = spawnSync('bash', [path.join(TOOLS, 'live-server.sh')], { encoding: 'utf8',
         env: { ...process.env, PATH: bin + ':' + process.env.PATH, JELLYFIN_VERSION: version, JELLYFIN_LIVE_DIR: dir,
-            JELLYFIN_LIVE_PLUGINS: '' } });
+            JELLYFIN_LIVE_PLUGINS: 'none' } });
     const got = fs.existsSync(downloads) ? fs.readFileSync(downloads, 'utf8').trim().split('\n') : [];
     return { status: r.status, out: r.stdout + r.stderr, downloads: got };
 }

@@ -43,10 +43,10 @@ if [ "${1:-start}" = stop ]; then
     exit 0
 fi
 
-# The plugins asked for, checked before anything is downloaded or stopped: a misspelt folder would otherwise be left
-# out like any other, and the server would start without the plugin it was meant to check. Names are split on any
-# whitespace, newlines included (read -d '' reads past the first line), lose a trailing "/" (shell completion, as
-# build.sh's --plugin), and only spaces is as unset.
+# The plugins asked for, checked before anything is downloaded or stopped: a misspelt folder would otherwise be left out
+# like any other, and the server would start without the plugin it was meant to check. Names are split on space, tab and
+# newline (read -d '' reads past the first line), lose a trailing "/" (shell completion, as build.sh's --plugin), and
+# only spaces is as unset. live-pages.js reads the same value the same way.
 FOLDERS=()
 for yaml in "$ROOT"/*/build.yaml; do FOLDERS+=("$(basename "$(dirname "$yaml")")"); done
 read -rd '' -a WANTED <<< "${JELLYFIN_LIVE_PLUGINS:-}" || true
@@ -61,6 +61,20 @@ if [ "${WANTED[*]}" != none ]; then
 fi
 # Whether a plugin folder is to be installed: every one when none is named.
 wanted() { [ ${#WANTED[@]} = 0 ] || [[ " ${WANTED[*]} " == *" $1 "* ]]; }
+# A plugin's zip for the version its build.yaml names: each one to install must be there before a running server is
+# stopped, so a missing one (another plugin's, after ./build.sh --plugin) leaves port 8096 as it was.
+zip_of() {
+    local slug version
+    slug=$(echo "$1" | tr '[:upper:]' '[:lower:]')
+    version=$(sed -n 's/^version: *"\(.*\)"/\1/p' "$ROOT/$1/build.yaml")
+    echo "$ROOT/artifacts/${slug}_$version.zip"
+}
+for folder in "${FOLDERS[@]}"; do
+    if wanted "$folder" && [ ! -f "$(zip_of "$folder")" ]; then
+        echo "missing $(zip_of "$folder"): run ./build.sh first" >&2
+        exit 1
+    fi
+done
 
 # The folders a listing on repo.jellyfin.org links to, one a line; none when it can't be read or lists nothing (it
 # never fails, so a lookup that finds nothing gets to its own message instead of ending the script under set -e).
@@ -148,8 +162,7 @@ for folder in "${FOLDERS[@]}"; do
         continue
     fi
     version=$(sed -n 's/^version: *"\(.*\)"/\1/p' "$yaml")
-    zip="$ROOT/artifacts/${slug}_$version.zip"
-    [ -f "$zip" ] || { echo "missing $zip: run ./build.sh first"; exit 1; }
+    zip=$(zip_of "$folder")
     remove_old
     python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$zip" "$DIR/data/plugins/${slug}_$version"
     echo "installed $folder $version"

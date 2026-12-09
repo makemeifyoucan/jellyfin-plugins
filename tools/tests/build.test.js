@@ -132,6 +132,8 @@ r = build(repo({
     'Fake/tests/js/c.test.js': quiet('bare', ['3 passed, 0 failed · 41 KB']),
     'Fake/tests/js/d.test.js': quiet('glued', ['3 passed, 0 failedness']),
     'Fake/tests/js/e.test.js': quiet('skips', ['4 passed, 0 failed, 1 skipped']),
+    'Fake/tests/js/f.test.js': quiet('underscored', ['3 passed, 0 failed_x']),
+    'Fake/tests/js/g.test.js': quiet('blank after', ['5 passed, 0 failed', '', '  ']),
 }));
 check('exit 0 with no summary line: fails, says it stopped early, nothing packaged', r.status === 1 &&
     r.out.includes('loading page 1') && /exit 0, with no "N passed, 0 failed" line/.test(r.out) &&
@@ -140,7 +142,10 @@ check('exit 0 with failures in its summary line: fails', r.err.includes('Fake/te
 check('a summary line with no name before it, and more after it, passes',
     r.out.includes('3 passed, 0 failed · 41 KB') && !r.err.includes('c.test.js') &&
     r.out.includes('4 passed, 0 failed, 1 skipped') && !r.err.includes('e.test.js'), r);
-check('a summary line with more glued to it fails', r.err.includes('Fake/tests/js/d.test.js'), r);
+check('a summary line with more glued to it fails', r.err.includes('Fake/tests/js/d.test.js') &&
+    r.err.includes('Fake/tests/js/f.test.js'), r);
+check('blank lines after the summary: it still passes, showing the summary', r.out.includes('5 passed, 0 failed') &&
+    !r.err.includes('g.test.js'), r);
 
 r = build(repo({ 'Fake/tests/js/a.test.js': quiet('sized', ['FAIL one check', '1 passed, 1 failed · 41 KB']) +
     'process.exit(1);\n' }));

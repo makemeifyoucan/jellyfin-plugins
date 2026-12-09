@@ -11,8 +11,11 @@ const out = path.resolve(process.argv[2] || 'live-pages');
 const BASE = 'http://127.0.0.1:8096/web/';
 const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
 const ROOT = path.join(__dirname, '..');
-const ONLY = (process.env.JELLYFIN_LIVE_PLUGINS || '').split(/\s+/).filter(Boolean).map(d => d.replace(/\/$/, ''));
-const FOLDERS = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml')));
+// Split on space, tab and newline, as bash's read in live-server.sh: a stray carriage return stays in its name, and
+// both tools refuse it.
+const ONLY = (process.env.JELLYFIN_LIVE_PLUGINS || '').split(/[ \t\n]+/).filter(Boolean).map(d => d.replace(/\/$/, ''));
+// The plugin folders as live-server.sh's "$ROOT"/*/build.yaml finds them: no hidden folder.
+const FOLDERS = fs.readdirSync(ROOT).filter(d => !d.startsWith('.') && fs.existsSync(path.join(ROOT, d, 'build.yaml')));
 if (ONLY.join(' ') === 'none') {
     console.log('JELLYFIN_LIVE_PLUGINS=none: no plugin is installed, so no settings page to check');
     process.exit(0);
