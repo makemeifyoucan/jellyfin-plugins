@@ -2790,7 +2790,7 @@
         if (mySession || !c || typeof c.getSessions !== 'function' || typeof c.deviceId !== 'function') {
             return Promise.resolve(mySession);
         }
-        return c.getSessions({ DeviceId: c.deviceId() }).then(function (list) {
+        return request(function () { return c.getSessions({ DeviceId: c.deviceId() }); }).then(function (list) {
             mySession = (list && list[0] && list[0].Id) || null;
             return mySession;
         }, function () {
@@ -4200,7 +4200,9 @@
         if (!c || !c.updateFavoriteStatus) {
             return Promise.resolve();
         }
-        return c.updateFavoriteStatus(c.getCurrentUserId(), b.Id, !b.IsFavorite).then(function () {
+        return request(function () {
+            return c.updateFavoriteStatus(c.getCurrentUserId(), b.Id, !b.IsFavorite);
+        }).then(function () {
             bookChanged(b.Id);
         }, function () { toast('Could not update favorites'); });
     }

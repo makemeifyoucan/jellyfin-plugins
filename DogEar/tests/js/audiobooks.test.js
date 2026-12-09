@@ -3711,6 +3711,35 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... ApiClient's getSessions throwing, or giving no promise, as the hello asks for this session's id
+    // (another script's wrapper, failing once): the hello sent 10 s on, as when that id isn't known yet
+    for (const how of ['throwing', 'giving no promise']) {
+        const { w, calls, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        const getSessions = w.ApiClient.getSessions;
+        let asked = 0;
+        w.ApiClient.getSessions = function () {
+            if (asked++) {
+                return getSessions.apply(this, arguments);
+            }
+            if (how === 'throwing') {
+                throw new Error('a wrapper failed');
+            }
+            return undefined;
+        };
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(300);
+        const first = hellosTo(calls, 'sessB');
+        shift = 11000; // 11 s on, by the page's clock
+        await waitFor(() => hellosTo(calls, 'sessB') === 1, 2500);
+        w.Date.now = realNow;
+        check(`cast: getSessions ${how} as the hello goes out: the hello sent 10 s on`, asked === 2 && first === 0 && hellosTo(calls, 'sessB') === 1,
+            { asked, first, hellos: hellosTo(calls, 'sessB') });
+        w.close();
+    }
+
     // ---------------- ... the device's clock set back (a TV or phone correcting its time): the book playing there
     // isn't moved back from where it last reported, and a book's details kept from before it are asked for again
     {
@@ -4662,6 +4691,19 @@ function jellyfinBar(w, pm, player) {
         media.finish(a); // the next file: its speed is the book's
         await wait(800);
         check('...with the speed set here, not the older one the server answered with', hub.item() && hub.item().Id === multiFiles[1].ItemId && a.playbackRate === 1.5, String(a.playbackRate));
+        w.close();
+    }
+
+    // ---------------- a favourite whose change can't go out (ApiClient's updateFavoriteStatus throwing: another script's
+    // wrapper): said so, as when the server refuses it
+    {
+        const { w, doc } = await setup('#/home');
+        w.ApiClient.updateFavoriteStatus = () => { throw new Error('a wrapper failed'); };
+        await wait(600);
+        doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] [data-card-act="favorite"]').click();
+        await wait(100);
+        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
+        check('updateFavoriteStatus throwing: "Could not update favorites"', /Could not update favorites/.test(toasts), toasts);
         w.close();
     }
 
