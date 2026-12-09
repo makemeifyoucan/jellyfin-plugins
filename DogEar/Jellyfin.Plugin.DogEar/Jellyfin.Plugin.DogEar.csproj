@@ -21,7 +21,9 @@
   </PropertyGroup>
 
   <!-- Default: compile against the official NuGet packages. Pinned to 12.0.0, the oldest supported Jellyfin: the DLL then
-       binds to any 12.x server (12.*, which picks the newest package, would require that version or later). -->
+       binds to any 12.x server (12.*, which picks the newest package, would require that version or later). Offline,
+       -p:JellyfinRefDir=<folder of Jellyfin's DLLs>: the repository's Directory.Build.targets compiles against that
+       folder. -->
   <ItemGroup Condition="'$(JellyfinRefDir)' == ''">
     <PackageReference Include="Jellyfin.Controller" Version="12.0.0">
       <ExcludeAssets>runtime</ExcludeAssets>
@@ -29,17 +31,6 @@
     <PackageReference Include="Jellyfin.Model" Version="12.0.0">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
-  </ItemGroup>
-
-  <!-- Offline: dotnet build -p:JellyfinRefDir=/path/to/jellyfin/dlls (e.g. the server's install folder). -->
-  <ItemGroup Condition="'$(JellyfinRefDir)' != ''">
-    <Reference Include="MediaBrowser.Controller"><HintPath>$(JellyfinRefDir)/MediaBrowser.Controller.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="MediaBrowser.Model"><HintPath>$(JellyfinRefDir)/MediaBrowser.Model.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="MediaBrowser.Common"><HintPath>$(JellyfinRefDir)/MediaBrowser.Common.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Jellyfin.Data"><HintPath>$(JellyfinRefDir)/Jellyfin.Data.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Jellyfin.Database.Implementations"><HintPath>$(JellyfinRefDir)/Jellyfin.Database.Implementations.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Jellyfin.Extensions"><HintPath>$(JellyfinRefDir)/Jellyfin.Extensions.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="Emby.Naming"><HintPath>$(JellyfinRefDir)/Emby.Naming.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 
   <ItemGroup>

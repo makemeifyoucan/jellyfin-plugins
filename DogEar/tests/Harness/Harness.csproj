@@ -15,13 +15,4 @@
   <ItemGroup Condition="'$(JellyfinRefDir)' == ''">
     <PackageReference Include="Jellyfin.Controller" Version="12.*" />
   </ItemGroup>
-  <ItemGroup Condition="'$(JellyfinRefDir)' != ''">
-    <Reference Include="MediaBrowser.Controller"><HintPath>$(JellyfinRefDir)/MediaBrowser.Controller.dll</HintPath></Reference>
-    <Reference Include="MediaBrowser.Model"><HintPath>$(JellyfinRefDir)/MediaBrowser.Model.dll</HintPath></Reference>
-    <Reference Include="MediaBrowser.Common"><HintPath>$(JellyfinRefDir)/MediaBrowser.Common.dll</HintPath></Reference>
-    <Reference Include="Jellyfin.Data"><HintPath>$(JellyfinRefDir)/Jellyfin.Data.dll</HintPath></Reference>
-    <Reference Include="Jellyfin.Database.Implementations"><HintPath>$(JellyfinRefDir)/Jellyfin.Database.Implementations.dll</HintPath></Reference>
-    <Reference Include="Jellyfin.Extensions"><HintPath>$(JellyfinRefDir)/Jellyfin.Extensions.dll</HintPath></Reference>
-    <Reference Include="Emby.Naming"><HintPath>$(JellyfinRefDir)/Emby.Naming.dll</HintPath></Reference>
-  </ItemGroup>
 </Project>
