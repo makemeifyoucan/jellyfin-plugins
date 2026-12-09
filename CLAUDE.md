@@ -24,18 +24,25 @@ plugins split by player, not by detecting each other:
   other plugin's wrapper keeps it (Web Client Fixes' `keepMarks`). Either one can load first.
 So both can run at the same time without either needing the other.
 
-A patch both plugins need is written twice, once in each plugin for its own players. The code is never shared, and
-neither conversation edits the other plugin's folder. Whichever plugin fixes it first hands the other a copy through
-*Plugin TODOs*:
+Code a plugin ships (its device scripts and server code) is never shared with another plugin, and no conversation edits
+another plugin's folder. A patch two plugins need is written in each, for its own players or pages, and handed over as a
+copy through *Plugin TODOs* (below): whichever plugin fixes it first adds an item for the other. A later change to a
+patch the other plugin also carries (a review fix, a change a new Jellyfin version needs) is handed over the same way:
+when the patch's ledger entry or its item names the other plugin's copy, add an item with the change. A patch every
+plugin needs gets an item for each and an `all-` item that tracks them, as with the Range and Vary gaps in each plugin's
+edit of Jellyfin's web page (Home Load Probe's `a1608d9` was the copy the others adapted; `all-index-range-head`).
+Build and test code that two or more plugins need goes in `tools/`, which the All plugins conversation keeps.
+
+The main case is Web Client Fixes and DogEar, split by player:
 - **DogEar first:** when the bug also hits Jellyfin's own players (it usually does), a `wcf-` item has Web Client Fixes
   fix it for them.
 - **Web Client Fixes first:** only when the bug also hits books in DogEar's player or pages, a `dogear-` item has DogEar
   fix it for its own player. A fix DogEar doesn't need gets no `dogear-` item: video, music, Jellyfin's pages and apps,
   or Jellyfin's audio player alone.
 
-Once the first fix is in, put a copy of it in that item: the commit, the code, its tests, and which parts are specific
-to its own players. The other conversation adapts the copy rather than pasting it. When it already has its own fix,
-it compares the two and takes what it missed. A fix only one plugin needs gets no copy.
+Once the first fix (or a later change) is in, put a copy of it in that item: the commit, the code, its tests, and which
+parts are specific to its own players or pages. The other conversation adapts the copy rather than pasting it. When it
+already has its own fix, it compares the two and takes what it missed. A fix only one plugin needs gets no copy.
 
 ## Each plugin alone; all together only for the final check before a release
 
