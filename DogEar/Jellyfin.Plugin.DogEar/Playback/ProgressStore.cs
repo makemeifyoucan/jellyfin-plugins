@@ -58,14 +58,18 @@ public sealed class ProgressStore : IDisposable
         return found;
     }
 
-    public void Set(Guid userId, Guid itemId, long positionTicks, bool finished, Library.FileKey? key = null)
+    /// <summary>
+    /// Records where the user is in a file, heard now, or at <paramref name="heardUtc"/>: a place moved to a new file
+    /// keeps when it was heard, so it doesn't become the latest activity.
+    /// </summary>
+    public void Set(Guid userId, Guid itemId, long positionTicks, bool finished, Library.FileKey? key = null, DateTime? heardUtc = null)
     {
         lock (_lock)
         {
             var u = GetOrCreate(userId);
             u.Items.TryGetValue(itemId, out var old);
             positionTicks = Math.Max(0, positionTicks);
-            if (old is not null && old.P == positionTicks && old.F == finished && (key is null || key == old.Key))
+            if (old is not null && old.P == positionTicks && old.F == finished && (key is null || key == old.Key) && (heardUtc is null || heardUtc == old.T))
             {
                 return; // a paused player keeps reporting the same position; nothing to save
             }
@@ -73,7 +77,7 @@ public sealed class ProgressStore : IDisposable
             var p = old?.Copy() ?? new TrackedPosition();
             p.P = positionTicks;
             p.F = finished;
-            p.T = DateTime.UtcNow;
+            p.T = heardUtc ?? DateTime.UtcNow;
             p.Follow(key);
             u.Items[itemId] = p;
             MarkDirty();

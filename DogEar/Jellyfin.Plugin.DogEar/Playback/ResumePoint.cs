@@ -19,6 +19,7 @@ public sealed class ResumePoint
 
     public bool IsFinished { get; set; }
 
+    /// <summary>Gets or sets when the book was last heard: null when that isn't known (never, or played in Jellyfin without a date).</summary>
     public DateTime? LastActivityUtc { get; set; }
 
     /// <summary>Gets whether the book is started and not finished.</summary>

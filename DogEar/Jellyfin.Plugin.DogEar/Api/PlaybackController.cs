@@ -87,7 +87,7 @@ public sealed class PlaybackController : DogEarControllerBase
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "DogEar: could not start '{Title}' on {Device}", book!.Title, session!.DeviceName);
+            _logger.LogWarning(ex, "DogEar: could not start '{Title}' on {Device}", book!.Title, LogText.Clean(session!.DeviceName, 100));
             plan.Error = ex.Message;
         }
         finally
@@ -158,8 +158,8 @@ public sealed class PlaybackController : DogEarControllerBase
         _logger.LogWarning(
             "DogEar diagnostics from {Device} ({Client} {Version}, user {User}): {Reason}\n{Agent}\n{Events}",
             LogText.Clean(session?.DeviceName ?? "unknown device", 100),
-            session?.Client,
-            session?.ApplicationVersion,
+            LogText.Clean(session?.Client, 100),
+            LogText.Clean(session?.ApplicationVersion, 100),
             user.Username,
             LogText.Clean(request.Reason, 200),
             LogText.Clean(request.UserAgent, 300),

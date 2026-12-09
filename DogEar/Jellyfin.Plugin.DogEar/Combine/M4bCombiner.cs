@@ -225,7 +225,18 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
 
         if (!oneFile)
         {
-            var probes = await ProbeAllAsync(book, ct).ConfigureAwait(false);
+            ProbeInfo?[] probes;
+            try
+            {
+                probes = await ProbeAllAsync(book, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // No ffprobe where Jellyfin's settings say, or output it can't parse: a message, as a job's probe gives.
+                _logger.LogWarning(ex, "DogEar: could not read the formats of '{Title}'", book.Title);
+                return "Could not read the book's files: " + ex.Message;
+            }
+
             if (CannotRead(book, probes) is { } unreadable)
             {
                 return unreadable + ".";

@@ -152,7 +152,10 @@ public sealed class EditController : DogEarControllerBase
             return NotFound("That result could not be loaded");
         }
 
-        var coverSaved = await _metadata.ApplyAsync(book!.Representative, c, ApplyMode.Replace, ct).ConfigureAwait(false);
+        // Once it starts writing, the match goes on whole, as Jellyfin's own Identify does
+        // (`Jellyfin.Api/Controllers/ItemLookupController.cs:279`): cut off after the people, the item would be changed
+        // in memory only, and the book's stored edits would stay to be put back over the match.
+        var coverSaved = await _metadata.ApplyAsync(book!.Representative, c, ApplyMode.Replace, CancellationToken.None).ConfigureAwait(false);
         Books.ForgetItemEdits(book, coverReplaced: coverSaved);
         Books.Index.Invalidate();
         return NoContent();

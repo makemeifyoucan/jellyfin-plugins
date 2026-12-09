@@ -120,16 +120,20 @@ public sealed partial class M4bCombiner
         }
 
         // A file kept as it was (already in the format) is in both lists: its entries stay, and the place set here is
-        // the latest, so the book resumes there.
+        // the latest, so the book resumes there: dated when it was last heard, or just past a later entry of another
+        // file. Not now: the book would become the latest activity of everyone who ever started it (Continue Listening
+        // and Listen again go by it). A time an older version recorded as year 1 (not known) is taken as now.
         var kept = book.Files.Select(f => f.Id).ToHashSet();
         var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
         foreach (var p in m.Positions)
         {
             var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
             var file = book.Files[index];
-            _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index));
+            var heard = ResumeCalculator.Known(p.LastActivityUtc) ?? DateTime.UtcNow;
+            var others = _store.Get(p.UserId, book.Files.Where(f => f.Id != file.Id).Select(f => f.Id).ToList()).Max(e => e?.T);
+            _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index), others >= heard ? others.Value.AddTicks(1) : heard);
             _store.Remove(p.UserId, gone);
-            WatchSync.Push(_users, _userData, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = p.LastActivityUtc });
+            WatchSync.Push(_users, _userData, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = heard });
         }
 
         foreach (var g in m.Bookmarks.GroupBy(b => b.UserId))

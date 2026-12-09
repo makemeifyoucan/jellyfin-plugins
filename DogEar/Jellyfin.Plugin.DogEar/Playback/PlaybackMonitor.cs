@@ -174,11 +174,11 @@ public sealed class PlaybackMonitor : IHostedService
             // Give the player a moment to load before seeking.
             await Task.Delay(SeekDelay).ConfigureAwait(false);
             await _books.SendPlaystateAsync(session, PlaystateCommand.Seek, ticks, CancellationToken.None).ConfigureAwait(false);
-            _logger.LogInformation("DogEar: resumed '{Name}' at {Position} on {Device}", name, TimeSpan.FromTicks(ticks), session.DeviceName);
+            _logger.LogInformation("DogEar: resumed '{Name}' at {Position} on {Device}", name, TimeSpan.FromTicks(ticks), DeviceOf(session));
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "DogEar: could not auto-resume on {Device} (client may not accept remote control)", session.DeviceName);
+            _logger.LogDebug(ex, "DogEar: could not auto-resume on {Device} (client may not accept remote control)", DeviceOf(session));
         }
     }
 
@@ -188,13 +188,16 @@ public sealed class PlaybackMonitor : IHostedService
         {
             await Task.Delay(ReplanDelay).ConfigureAwait(false);
             await _books.SendPlanAsync(session, userId, plan, CancellationToken.None).ConfigureAwait(false);
-            _logger.LogInformation("DogEar: resumed '{Title}' at file {Index} on {Device}", title, plan.StartIndex + 1, session.DeviceName);
+            _logger.LogInformation("DogEar: resumed '{Title}' at file {Index} on {Device}", title, plan.StartIndex + 1, DeviceOf(session));
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "DogEar: could not jump to resume point on {Device}", session.DeviceName);
+            _logger.LogDebug(ex, "DogEar: could not jump to resume point on {Device}", DeviceOf(session));
         }
     }
+
+    // The device's name as its client sent it (Jellyfin URL-decodes it), made fit for the log (Api.LogText).
+    private static string? DeviceOf(SessionInfo session) => Api.LogText.Clean(session.DeviceName, 100);
 
     private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e)
     {
