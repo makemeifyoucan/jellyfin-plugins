@@ -382,6 +382,7 @@ await Task.Delay(5100);
 var before = rebuilds;
 Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = "/media/Movies/Some Film" } });
 index.GetBooks();
+await Task.Delay(200); // Rebuilt is raised on a worker thread: a rebuild's count comes after GetBooks returns
 Check("changes in other libraries don't rebuild the index", rebuilds == before);
 Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = Root + "/Andy Weir" } });
 index.GetBooks();
