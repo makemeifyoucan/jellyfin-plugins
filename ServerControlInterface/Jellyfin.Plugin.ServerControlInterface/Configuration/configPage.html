@@ -296,9 +296,16 @@
                 drawMaintenance();
             }
 
-            // The page script's state, copied: its corner card edits the one it keeps in place (a plan cancelled, maintenance
-            // mode turned off), which would leave the page's copy equal to it, and the change never drawn.
-            function copy(s) { return JSON.parse(JSON.stringify(s)); }
+            // The page script's state, copied: its corner card sets the plan and maintenance mode on the one it keeps in place
+            // (a plan cancelled, maintenance mode turned off), which would leave the page's copy equal to it, and the change
+            // never drawn. Only those top-level fields are set there, so a shallow copy keeps the page's apart.
+            function copy(s) {
+                var c = {};
+                for (var k in s) {
+                    if (Object.prototype.hasOwnProperty.call(s, k)) { c[k] = s[k]; }
+                }
+                return c;
+            }
 
             function ask() { return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Status')); }
 
@@ -320,7 +327,7 @@
                     // shows what the page script knows: after the page's own action, both are the same answer.
                     if (again && !refreshing) {
                         again = false;
-                        if (!shows()) { refresh(); }
+                        if (!shows(knownStatus())) { refresh(); }
                     }
                 }
                 var sci = corner && window.ServerControlInterface;
@@ -342,7 +349,7 @@
                 var known = knownStatus();
                 if (!known) {
                     refresh();
-                } else if (!shows()) {
+                } else if (!shows(known)) {
                     show(copy(known)); // no refresh is out, so no older answer can be drawn over it
                 }
             }
@@ -355,8 +362,7 @@
             // The plan and maintenance mode drawn are those the page script knows (what its sci-status is about). False
             // without its word for them, or with nothing drawn. Whole, as its sci-status compares them: while maintenance
             // mode refuses requests, its count may have moved between the two answers.
-            function shows() {
-                var known = knownStatus();
+            function shows(known) {
                 return !!(status && known) && JSON.stringify([status.Plan, status.Maintenance]) === JSON.stringify([known.Plan, known.Maintenance]);
             }
 
@@ -455,7 +461,7 @@
                     if (gone && e && e.status === gone) { return true; }
                     Dashboard.alert(failed);
                     return false;
-                }).then(refresh).then(function () { Dashboard.hideLoadingMsg(); });
+                }).then(function (done) { return refresh(done); }).then(function () { Dashboard.hideLoadingMsg(); });
             }
 
             q('sciMaintOff').addEventListener('click', function () {

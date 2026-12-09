@@ -77,7 +77,7 @@ async function open(server, { listEvery = 1 } = {}) {
     const w = dom.window;
     const shown = { loading: 0 };
     w.SCI_TEST_LOG_EVERY = 40;
-    if (listEvery !== null) { w.SCI_TEST_LOG_LIST_EVERY = listEvery; }
+    w.SCI_TEST_LOG_LIST_EVERY = listEvery; // null: the page's own
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
     w.ApiClient = { getUrl: p => 'http://srv/' + p, getJSON: url => server.answer(url).then(x => JSON.parse(JSON.stringify(x))) };
     const errors = [];

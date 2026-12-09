@@ -337,11 +337,10 @@ public sealed class HealthService : IHostedService, IDisposable
             storage = _storage;
         }
 
-        // The wait's timer stopped once the check answers, so a quick look leaves no 10 s timer behind.
-        using var waiting = new CancellationTokenSource();
-        var answered = await Task.WhenAny(storage, Task.Delay(StorageWait, waiting.Token)).ConfigureAwait(false) == storage;
-        await waiting.CancelAsync().ConfigureAwait(false);
-        if (!answered)
+        // WaitAsync stops its timer once the check answers, so a quick look leaves no 10 s timer behind. Neither the wait
+        // running out nor the check's own failure throws here: both are read below.
+        await ((Task)storage).WaitAsync(StorageWait).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (!storage.IsCompleted)
         {
             report.StorageTimedOut = true;
         }
@@ -496,10 +495,10 @@ public sealed class HealthService : IHostedService, IDisposable
                 return null;
             }
 
-            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan);
             var skip = Math.Max(0, stream.Length - LogTailBytes);
             stream.Seek(skip, SeekOrigin.Begin);
-            reader = new StreamReader(stream, Encoding.UTF8);
+            reader = new StreamReader(stream, Encoding.UTF8, true, 65536);
             if (skip > 0)
             {
                 reader.ReadLine(); // the cut line

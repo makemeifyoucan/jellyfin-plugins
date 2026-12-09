@@ -244,20 +244,16 @@
             }
 
             // Following, only the rows that changed: a busy log isn't drawn whole (up to 2,000 rows) every 2 seconds, and
-            // the rows that stay are the same (an open Details stays open, the place read too). old's rows at from and past
-            // it were read again: each stays if it is drawn the same, else (it grew) the fresh one takes its place. Rows past
-            // the list's end go. False when the rows shown aren't old's (no table, or the words shown instead).
-            function followRows(old, fresh, from) {
+            // the rows that stay are the same (an open Details stays open, the place read too). old's first again rows were
+            // read again: each stays if it is drawn the same, else (it grew) the fresh one takes its place. Rows past the
+            // list's end go. False when the rows shown aren't old's (no table, or the words shown instead).
+            function followRows(old, fresh, again) {
                 var body = shownBody(old.length);
                 if (!body) { return false; }
-                var again = 0; // the newest first: old's read again are its first
-                while (again < old.length && old[again].Offset >= from) { again++; }
                 var below = body.rows[again] || null; // the first row that stays where it is
                 var shown = [].slice.call(body.rows, 0, again);
                 var cells = fresh.map(row);
-                var made = document.createElement('div');
-                made.innerHTML = table(HEADS, cells);
-                var drawn = [].slice.call(made.querySelector('tbody').rows);
+                var drawn = drawnRows(cells);
                 var rows = fresh.map(function (e, i) {
                     for (var j = 0; j < again; j++) {
                         if (old[j].Offset === e.Offset && JSON.stringify(row(old[j])) === JSON.stringify(cells[i])) { return shown[j]; }
@@ -280,11 +276,15 @@
             function addRows(n, added) {
                 var body = shownBody(n);
                 if (!body) { return false; }
-                var made = document.createElement('div');
-                made.innerHTML = table(HEADS, added.map(row));
-                var drawn = made.querySelector('tbody');
-                while (drawn.firstChild) { body.appendChild(drawn.firstChild); }
+                drawnRows(added.map(row)).forEach(function (tr) { body.appendChild(tr); });
                 return true;
+            }
+
+            // The rows a full draw makes of these cells, off the page: the rows put in place match a full draw's.
+            function drawnRows(cells) {
+                var made = document.createElement('div');
+                made.innerHTML = table(HEADS, cells);
+                return [].slice.call(made.querySelector('tbody').rows);
             }
 
             // Follow turned off: the marks taken off the rows shown, which stay as they are (an open Details stays open).
@@ -402,7 +402,7 @@
                         entries = kept.slice(0, room);
                         followFrom = r.Last;
                         fileSize = r.Size;
-                        if (fresh.length || dropped) { draw(followRows(old, fresh, from)); }
+                        if (fresh.length || dropped) { draw(followRows(old, fresh, again)); }
                         return newDay(mine);
                     }, function () { /* the server may be restarting: try again */ }).then(follow, follow);
                 }, EVERY);
