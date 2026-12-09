@@ -21,10 +21,17 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
         // The plugin's own name and version (not Jellyfin's), and a cap on answers: metadata replies are tens of
-        // kilobytes and covers a few megabytes, so anything far larger is a broken or hostile reply.
+        // kilobytes and covers a few megabytes, so anything far larger is a broken or hostile reply. With two copies
+        // loaded (see the remarks on Plugin) both configure this one named client, and each client made runs both
+        // copies' set-ups: only the copy that runs sets it up, or every lookup would send two User-Agents and Accepts.
         var version = typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
         serviceCollection.AddHttpClient(SourceBase.HttpClientName, c =>
         {
+            if (Plugin.StandsAside)
+            {
+                return;
+            }
+
             c.Timeout = TimeSpan.FromSeconds(15);
             c.MaxResponseContentBufferSize = 16 * 1024 * 1024;
             c.DefaultRequestHeaders.UserAgent.ParseAdd("Jellyfin-DogEar-Plugin/" + version);

@@ -18,8 +18,9 @@
  *              cards, rows and lists [cards · rows of cards · lists] · book actions · home rows · the Favorites tab ·
  *              the book page · a chapter's menu and the chapter editor · the series page · the library page ·
  *              listening stats · the player page [the player's menus] · the now-playing bar · up next ·
- *              edit metadata · identify · combine or convert · Jellyfin's own detail pages
- *   start-up   routing · sizes, styles and the stop button from the settings · live updates · start-up and boot
+ *              edit metadata · identify · combine or convert a book's files · Jellyfin's own detail pages
+ *   start-up   routing · sizes, styles and the stop button from the settings · live updates ·
+ *              start-up and boot [the user's settings · boot]
  */
 (function () {
     'use strict';
@@ -144,6 +145,22 @@
         return String(id || '').replace(/-/g, '').toLowerCase();
     }
 
+    // How long ago a time this page took (Date.now()) was, in ms. One ahead of the clock (set back since: a TV
+    // correcting its time) counts as long ago, or what waits for it to age would wait as long as the clock went back.
+    function elapsed(at) {
+        var now = Date.now();
+        return now < at ? Infinity : now - at;
+    }
+
+    // elapsed() for a wait that holds something back (o[key]: its start), checked over and over: one ahead of the clock
+    // starts again now, neither ending at once nor lasting as long as the clock went back. Not for a decision taken
+    // once, which the first check after a set back would take at 0 ms (stopDropped's also uses performance.now).
+    function waited(o, key) {
+        var now = Date.now();
+        o[key] = Math.min(o[key], now);
+        return now - o[key];
+    }
+
     // Comparers built once (localeCompare with options builds a collator per call): names as Jellyfin sorts them,
     // numbers in order ("Book 2" before "Book 10"), with case and accents ignored or not.
     function collator(options) {
@@ -175,9 +192,38 @@
         }
     }
 
+    // Runs fn with its error kept from the caller (jellyfin-web's start of playback, the settings' arrival): logged, and
+    // still reported a turn later, as a listener's error is. Gives fn's answer (undefined when it threw). A step logs
+    // each message once a minute at most, and three messages a minute at most: a step that throws each time (each
+    // second, each DOM change), two that share a name, or an error whose text changes each time would otherwise fill
+    // the 150 lines the diagnostics keep, and lose what came before them. A clock set back starts the minute again.
+    var failures = Object.create(null); // step's name → { at: its minute's start, said: messages logged in it, lines }
+    function safely(what, fn) {
+        try {
+            return fn();
+        } catch (e) {
+            var said;
+            try {
+                said = String(e);
+            } catch (x) {
+                said = 'an error with no text'; // an object that can't be a string (no prototype, a revoked Proxy)
+            }
+            var now = Date.now(), minute = failures[what];
+            if (!minute || elapsed(minute.at) >= 60000) {
+                minute = failures[what] = { at: now, said: Object.create(null), lines: 0 };
+            }
+            if (!minute.said[said] && minute.lines < 3) {
+                minute.said[said] = true;
+                minute.lines++;
+                diag(what, said);
+            }
+            setTimeout(function () { throw e; }, 0);
+        }
+    }
+
     // At most once every two minutes; it ends up in Jellyfin's log (Dashboard › Logs) as "DogEar diagnostics".
     function sendDiagnostics(reason) {
-        if (Date.now() - diagSentAt < 120000 || !client()) {
+        if (elapsed(diagSentAt) < 120000 || !client()) {
             return;
         }
         diagSentAt = Date.now();
@@ -189,6 +235,12 @@
 
     function client() {
         return window.ApiClient;
+    }
+
+    // Jellyfin's sign out keeps its ApiClient, with no user and no token.
+    function signedIn() {
+        var c = client();
+        return !!(c && c.getCurrentUserId && c.getCurrentUserId() && c.accessToken && c.accessToken());
     }
 
     function imageUrl(book, height) {
@@ -203,26 +255,50 @@
         return client().getUrl('Items/' + id + '/Images/Primary', q);
     }
 
+    // A request that can't go out (ApiClient's getUrl throws while it has no server address, another script's wrapper
+    // fails) fails as one that did, so what waits for its answer hears of it: the settings, the home rows and the
+    // favourites are marked as on their way while asked for, and a request that threw instead left them so for good.
+    // Its error is still reported a turn later, as a listener's is. One that gives no promise fails so too (start()
+    // threw at its then, the settings left on their way for good), and a promise with no catch becomes a native one.
+    function request(send) {
+        try {
+            var p = send();
+            if (!p || typeof p.then !== 'function') {
+                throw new TypeError('DogEar: no promise from the ApiClient');
+            }
+            return typeof p.catch === 'function' ? p : Promise.resolve(p);
+        } catch (e) {
+            setTimeout(function () { throw e; }, 0);
+            return Promise.reject(e);
+        }
+    }
+
     var api = {
         url: function (path, query) {
             return client().getUrl('Audiobooks/' + path, query);
         },
         get: function (path, query) {
-            return client().getJSON(api.url(path, query));
+            return request(function () {
+                return client().getJSON(api.url(path, query));
+            });
         },
         post: function (path, query, body, json) {
-            var req = { type: 'POST', url: api.url(path, query) };
-            if (body !== undefined) {
-                req.data = JSON.stringify(body);
-                req.contentType = 'application/json';
-            }
-            if (json) {
-                req.dataType = 'json';
-            }
-            return client().ajax(req);
+            return request(function () {
+                var req = { type: 'POST', url: api.url(path, query) };
+                if (body !== undefined) {
+                    req.data = JSON.stringify(body);
+                    req.contentType = 'application/json';
+                }
+                if (json) {
+                    req.dataType = 'json';
+                }
+                return client().ajax(req);
+            });
         },
         del: function (path) {
-            return client().ajax({ type: 'DELETE', url: api.url(path) });
+            return request(function () {
+                return client().ajax({ type: 'DELETE', url: api.url(path) });
+            });
         }
     };
 
@@ -236,9 +312,8 @@
     // while the new one loads. A copy older than that is never read again: each call drops those of every book, or each
     // book opened would stay in memory until sign-out (TV and desktop pages stay open for days).
     function loadDetail(bookId, force) {
-        var now = Date.now();
         Object.keys(detailCache).forEach(function (id) {
-            if (now - detailCache[id].t >= 15000) {
+            if (elapsed(detailCache[id].t) >= 15000) {
                 delete detailCache[id];
             }
         });
@@ -359,6 +434,7 @@
         hub.log = diag;
         hub.ready = function (player) {
             hookPlayer();
+            safely('sign-in hook', hookSignIn); // called as jellyfin-web makes DogEar's player: a throw would undo it
             watchQueue(player);
             tickSoon();
         };
@@ -474,12 +550,13 @@
 
     // ---- looking at the player
 
-    // Reads the live player state (see "when to look at the player" below), then sets when to look again.
+    // Reads the live player state (see "when to look at the player" below), then sets when to look again. Each step runs
+    // whatever the one before it threw (its error still reported): a write to the lock screen the Android app refuses
+    // still lets remotes watching hear of the change, and the next moment that matters is still woken for.
     function tick() {
-        lastTickAt = Date.now();
-        look();
-        syncMediaControls();
-        reportToWatchers();
+        safely('look', look);
+        safely('lock screen', syncMediaControls);
+        safely('remotes watching', reportToWatchers);
         scheduleWake();
     }
 
@@ -494,7 +571,7 @@
         if (!a) {
             // A stop is handled as Jellyfin stops (hookPlaybackEvents). Between two files the player holds nothing for
             // a moment (Jellyfin asks the server how to stream the next one): a switch on its way. Empty otherwise, it
-            // stopped without a word (the safety net).
+            // stopped without a word (found as the element empties).
             if (!switching()) {
                 onStopped();
             }
@@ -614,12 +691,15 @@
     // A start on its way that the listener's Stop or the book's end overtook (bookId: only a start of that book): over
     // at once. Its plan, should the server answer afterwards, isn't played (playBook). A play of it already on its way
     // to the player doesn't play either: the player refuses one a Stop overtook, and stopDropped stops one no Stop
-    // reached.
+    // reached. Timed by both clocks: performance.now, which a clock set back doesn't move, and Date.now, which moves on
+    // while a phone sleeps (performance.now stands still then). dropped is well above 0 by any Stop, as playBook's
+    // overtaken reads it as a flag.
     function dropPlan(bookId) {
         var p = state.planned;
         if (planPending() && (!bookId || p.book === normId(bookId))) {
             p.over = true;
-            p.dropped = Date.now();
+            p.dropped = performance.now();
+            p.droppedAt = Date.now();
         }
     }
 
@@ -630,7 +710,7 @@
     // (bookEnded), or the page's first.
     function stopDropped() {
         var p = state.planned;
-        if (p && p.dropped && Date.now() - p.dropped < 20000 && p.file && playingId() === p.file) {
+        if (p && p.dropped && performance.now() - p.dropped < 20000 && Date.now() - p.droppedAt < 20000 && p.file && playingId() === p.file) {
             p.dropped = 0;
             diag('start after it was dropped: stopped');
             askStop();
@@ -657,11 +737,12 @@
     // that matters: each check that waits names its moment (notYet), and nextMoment adds the timer's and the book's
     // (the next chapter, the sleep timer's end, the book's end, the up-next countdown). While credits are skipped the
     // book ends where its end credits start (that moment); otherwise its end is Jellyfin's stop at the end of its last
-    // file. While the player is open its time is shown each second of the stream (timeupdate). A slow check stays as a
-    // safety net, should an event be missed.
-    var SAFETY_MS = 10000;
+    // file. While the player is open on a shown page its time is shown each second of the stream (timeupdate), and its
+    // sleep timer's each second of the clock; a hidden page catches up as it shows (onVisibility). Whatever else
+    // changes what a look reads calls tickSoon, which looks again at once (the arrival of a book's details calls tick
+    // itself); nothing else looks at the player.
     var MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'seeked', 'ratechange', 'timeupdate'];
-    var lastTickAt = 0, tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [];
+    var tickQueued = false, wakeTimer = null, wakeAt = 0, shownSecond = -1, wakeTimes = [];
 
     // Whether a moment hasn't come yet. One that hasn't is a moment to look again (the soonest is woken for).
     function notYet(t) {
@@ -686,10 +767,10 @@
 
     onPlayer(MEDIA_EVENTS.join(' '), function (a, name) {
         if (name === 'timeupdate') {
-            // Only for a new second on the open player, or when a moment that matters is due and its timer hasn't
-            // fired (browsers hold timers back in pages in the background, not the element's events).
+            // Only for a new second on the open player of a shown page, or when a moment that matters is due and its
+            // timer hasn't fired (browsers hold timers back in pages in the background, not the element's events).
             var second = Math.floor(a.currentTime || 0);
-            if (!((playerScreen() && second !== shownSecond) || (wakeAt && Date.now() >= wakeAt))) {
+            if (!((!document.hidden && playerScreen() && second !== shownSecond) || (wakeAt && Date.now() >= wakeAt))) {
                 return;
             }
             shownSecond = second;
@@ -719,6 +800,15 @@
         events.on(pm, 'playbackstart', stopDropped);
         events.on(pm, 'playbackstart', function () {
             upNextQueue = null; // a play can replace Jellyfin's queue without a word to the player (see upNextFree)
+        });
+        // Jellyfin's choice of device (its cast menu, autocast.js at sign-in, the device controlled from here gone): the
+        // device controlled from here follows at once, hidden page or not. jellyfin-web announces it from inside its own
+        // start of playback, before it reports the start, and calls each handler without a catch (playbackmanager.js,
+        // setCurrentPlayerInternal 944-972; utils/events.ts): an error stays out of it, reported a turn later.
+        events.on(pm, 'playerchange', function () {
+            if (cfg) {
+                safely('device change', watchRemote);
+            }
         });
         events.on(pm, 'playbackstop', function (e, info) {
             var player = hub.player;
@@ -756,10 +846,10 @@
     }
 
     // How long until the next moment that matters, in ms (-1: none): those the checks named (notYet), the sleep timer
-    // (its fade, its end, its last minute, its label's seconds on the open player), and while playing the next chapter,
-    // the book's end and the up-next countdown (positions, at the element's speed). A moment a check named can have come
-    // by now (its timer fired a little early, as a busy machine's do, and the clock passed it while the player was looked
-    // at): it is due, and still woken for.
+    // (its fade, its end, its last minute, its label's seconds on the open player of a shown page), and while playing
+    // the next chapter, the book's end and the up-next countdown (positions, at the element's speed; its label's
+    // seconds on a shown page). A moment a check named can have come by now (its timer fired a little early, as a busy
+    // machine's do, and the clock passed it while the player was looked at): it is due, and still woken for.
     function nextMoment() {
         var now = Date.now();
         var at = wakeTimes.map(function (t) {
@@ -772,8 +862,8 @@
             var left = sleep.endAt - now;
             // The fade steps five times a second (the player's own volume, unreported and unsaved).
             at.push(left > 10000 ? sleep.endAt - 10000 : now + 200, sleep.endAt, sleep.endAt - 60000);
-            if (playerScreen()) {
-                at.push(now + (left > 0 ? left % 1000 || 1000 : 1000));
+            if (!document.hidden && playerScreen()) {
+                at.push(now + (left > 0 ? left % 1000 || 1000 : 1000)); // the label's next second
             }
         }
         var d = state.detail;
@@ -793,8 +883,8 @@
             marks.push(m.finish);
             if (autoNext(d)) {
                 marks.push(m.upNext, m.reset);
-                if (upNextShown()) {
-                    at.push(now + 1000);
+                if (!document.hidden && upNextShown()) {
+                    at.push(now + 1000); // its countdown's next second
                 }
             }
             marks.forEach(function (m) {
@@ -1048,8 +1138,8 @@
     // The credits chapter picked on purpose, as long as it holds (null once it doesn't): it plays until the position is
     // in a chapter that isn't credits, other than a moment before the one picked (a stream from its start can begin at
     // the frame before, a transcode's). Where the book plays each look keeps it (checkCreditsAndUpNext), paused too;
-    // on a device that controls another, where look doesn't run, each second's watch does (watchRemote), at the
-    // position reported from there. Next keeps it first, on either: it can come before them.
+    // on a device that controls another, where look doesn't run, watchRemote's own timer does, at the position reported
+    // from there. Next keeps it first, on either: it can come before them.
     function creditsPick(d) {
         var allowed = state.creditsAllowed, pick = allowed && chapters()[allowed.index];
         var c = currentChapter(), pos = bookPos();
@@ -1316,12 +1406,12 @@
             diag('reopen failed', String(e));
         }
         return new Promise(function (resolve) {
-            var started = Date.now();
+            var since = { at: Date.now() };
             (function check() {
                 if (connectionOpen()) {
-                    diag('connection open', { ms: Date.now() - started });
+                    diag('connection open', { ms: waited(since, 'at') });
                     resolve(true);
-                } else if (Date.now() - started > 4000) {
+                } else if (waited(since, 'at') > 4000) {
                     diag('connection still closed');
                     resolve(false);
                 } else {
@@ -1389,6 +1479,24 @@
 
     // ------------------------------------------------------------------ starting a book
 
+    // The Play request's query: where in the book, and who starts it.
+    function playQuery(opts, here) {
+        var q = {};
+        if (opts.chapterIndex != null) {
+            q.chapterIndex = opts.chapterIndex;
+        }
+        if (opts.bookPositionTicks != null) {
+            q.bookPositionTicks = Math.max(0, Math.floor(opts.bookPositionTicks));
+        }
+        if (opts.fromStart) {
+            q.fromStart = true;
+        }
+        if (here) {
+            q.deliver = false; // we start it here; the server only works out where
+        }
+        return q;
+    }
+
     function playBook(bookId, opts) {
         opts = opts || {};
         if (remoteDogEar()) {
@@ -1418,20 +1526,8 @@
             state.pos = there.pos;
             planned.placed = true;
         }
-        var q = {};
-        if (opts.chapterIndex != null) {
-            q.chapterIndex = opts.chapterIndex;
-        }
-        if (opts.bookPositionTicks != null) {
-            q.bookPositionTicks = Math.max(0, Math.floor(opts.bookPositionTicks));
-        }
-        if (opts.fromStart) {
-            q.fromStart = true;
-        }
         var pm = localPlayer();
-        if (pm) {
-            q.deliver = false; // we start it here; the server only works out where
-        }
+        var q = playQuery(opts, !!pm);
         // The player's sound path, wherever Android put it to sleep: woken while the tap still counts (the book plays
         // only once the server has answered). The player wakes it at every play too.
         hub.wake('play pressed');
@@ -1455,7 +1551,8 @@
                 planned.file = normId(plan.ItemIds[plan.StartIndex || 0]);
                 planned.same = planned.file === playingId();
             } else {
-                planned.at = 0; // nothing to wait for
+                planned.at = 0; // nothing to wait for: where the player is counts again
+                tickSoon();
             }
             if (plan && plan.Error) {
                 toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.' : 'Could not start playback: ' + plan.Error);
@@ -1499,6 +1596,7 @@
             });
         }, function () {
             planned.at = 0;
+            tickSoon();
             toast('Could not start playback');
         });
     }
@@ -1990,6 +2088,7 @@
             return false;
         }
         saveSettings(state.detail, { Boost: on });
+        tickSoon(); // remotes watching hear of it (no event of the element's tells, the book paused or not)
         return true;
     }
 
@@ -2076,7 +2175,8 @@
     }
 
     // The timer pauses with the book (a break doesn't use up the listening time left), and is over once the book has
-    // been paused this long: a timer found the next day would pause it at noon.
+    // been paused this long: a timer found the next day would pause it at noon. A pause from before the clock was set
+    // back isn't over: dropped by mistake, the timer would let the book play all night.
     var SLEEP_BREAK_MS = 15 * 60000;
 
     // The user's last timer (minutes, or 'chapter') and bedtime hour, kept on the server with the book settings: the
@@ -2123,6 +2223,7 @@
             }
         }
         render();
+        tickSoon(); // its moments are woken for (its last minute, its fade, its end), and remotes watching hear of it
     }
 
     // The timer an option sets: "End of chapter" ends with the chapter playing now; minutes set while the book is paused
@@ -2193,6 +2294,7 @@
             } catch (e) { /* not allowed */ }
         }
         render();
+        tickSoon(); // its new moments are woken for
     }
 
     function sleepEndsSoon(s) {
@@ -2215,10 +2317,10 @@
             return;
         }
         var now = Date.now();
-        if (strength < 12 || (shake.jolts.length && now - shake.jolts[shake.jolts.length - 1] < 150)) {
+        if (strength < 12 || (shake.jolts.length && elapsed(shake.jolts[shake.jolts.length - 1]) < 150)) {
             return;
         }
-        shake.jolts = shake.jolts.filter(function (t) { return now - t < 1500; }).concat(now);
+        shake.jolts = shake.jolts.filter(function (t) { return elapsed(t) < 1500; }).concat(now);
         if (shake.jolts.length >= 3 && sleepEndsSoon(shownSleep())) {
             shake.jolts = [];
             extendSleep();
@@ -2634,6 +2736,7 @@
     var REMOTE_GONE_MS = 10000;    // Jellyfin's session data showing nothing playing there this long: it stopped
     var TAB = Math.random().toString(36).slice(2, 10);
     var remote = null;   // here, controlling another device (see watchRemote)
+    var remoteTimer = null; // watchRemote's next run while it controls one
     var watchers = {};   // there, controlled from other devices: their session id -> what they call this one
     var reported = { key: null, at: 0, owed: false }; // the report last sent to them, when, and one held back
     var observed = null; // the position at the last look, to see a jump
@@ -2670,8 +2773,8 @@
     // remote knows it by (from). Resolves to 'sent', 'failed', or 'gone' (the server has no such session).
     function sendRemote(to, op, data, from) {
         var c = client();
-        if (!c || !to) {
-            return Promise.resolve('failed');
+        if (!c || !to || !signedIn()) {
+            return Promise.resolve('failed'); // signed out: no token to send it with (and Jellyfin ends the session)
         }
         return (from ? Promise.resolve(from) : ownSessionId()).then(function (me) {
             if (!me) {
@@ -2691,7 +2794,7 @@
         if (mySession || !c || typeof c.getSessions !== 'function' || typeof c.deviceId !== 'function') {
             return Promise.resolve(mySession);
         }
-        return c.getSessions({ DeviceId: c.deviceId() }).then(function (list) {
+        return request(function () { return c.getSessions({ DeviceId: c.deviceId() }); }).then(function (list) {
             mySession = (list && list[0] && list[0].Id) || null;
             return mySession;
         }, function () {
@@ -2699,9 +2802,10 @@
         });
     }
 
-    // A position, moved on at its speed since it was taken.
+    // A position, moved on at its speed since it was taken; held there while the clock is behind that time (set back
+    // since), which would otherwise move it back. The next report, or Jellyfin's session data, puts it right.
     function movedOn(r, since) {
-        return (r.pos || 0) + (r.paused ? 0 : (Date.now() - since) * (TICKS / 1000) * (r.rate || 1));
+        return (r.pos || 0) + (r.paused ? 0 : Math.max(0, Date.now() - since) * (TICKS / 1000) * (r.rate || 1));
     }
 
     // ---- on the playing device
@@ -2819,10 +2923,25 @@
         return playingHere() || remoteOn();
     }
 
-    // Each second: follows Jellyfin's choice of device (hello to DogEar on a new one), shows the book playing there,
-    // keeps its position by Jellyfin's session data, moves the shown position on, and keeps a credits pick by it.
+    // At Jellyfin's change of player (playerchange), once the settings come and each second of a shown page: follows
+    // Jellyfin's choice of device (hello to DogEar on a new one), shows the book playing there (on a shown page), keeps
+    // its position by Jellyfin's session data and a credits pick by it. While it controls a device it runs on a
+    // timer of its own: each second on a shown page, each 2 s on a hidden one, which still tells this browser's other
+    // pages each time that it controls that device (fromRemote there allows 5 s); a run that throws doesn't end it.
+    // Signed out (Jellyfin keeps its choice of device then), it lets the device go.
     function watchRemote() {
-        var p = remotePlayer(), now = Date.now();
+        clearTimeout(remoteTimer);
+        remoteTimer = null;
+        try {
+            followRemote();
+        } finally {
+            clearTimeout(remoteTimer); // set by a run within this one
+            remoteTimer = remote ? setTimeout(watchRemote, document.hidden ? 2000 : 1000) : null;
+        }
+    }
+
+    function followRemote() {
+        var p = signedIn() ? remotePlayer() : null, now = Date.now();
         if (remote && (!p || p.id !== remote.id)) {
             leaveRemote();
         }
@@ -2834,26 +2953,29 @@
                 session: null, sessionAt: now, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0, storedAt: 0 };
         }
         remote.name = p.name || remote.name;
-        if (now - remote.storedAt >= 2000) {
+        if (elapsed(remote.storedAt) >= 1500) {
             remote.storedAt = now;
-            store('remote.' + remote.id, now); // other pages here: this one controls it (fromRemote allows 5 s)
+            store('remote.' + remote.id, now); // other pages here: this one controls it (each 2 s: every other run when shown)
         }
         if (remote.helloDue && now >= remote.helloDue) {
             hello(remote);
         }
         followSession(now);
-        if (remote.last && remote.last.book && !remoteOn() && !remote.loading && now - remote.failedAt > 5000) {
+        if (remote.last && remote.last.book && !remoteOn() && !remote.loading && elapsed(remote.failedAt) > 5000) {
             showRemoteBook(); // its book didn't load: again
         }
         if (remoteOn()) {
             syncRemotePause();
             creditsPick(state.detail);
+            if (document.hidden) {
+                return; // nothing to redraw until it shows (onVisibility runs this again then)
+            }
             var page = topScreen();
             if (page && (page.kind === 'player' || (page.kind === 'book' && page.detail && page.detail.Book.Id === state.detail.Book.Id))) {
-                render(); // the time on the open player, the chapter playing on the book's page
+                safely('player', render); // the time on the open player, the chapter playing on the book's page
             }
-            paintBar(true);
-            updateShake();
+            safely('bar', function () { paintBar(true); }); // each redraw apart: one that throws leaves the next
+            safely('shake', updateShake);
         }
     }
 
@@ -2869,14 +2991,16 @@
     // Jellyfin's own data on the controlled device (the session player's state, as the server last sent it): the file
     // playing there, its position and pause, and when the device last reported them. Between the device's reports
     // Jellyfin 12's server moves the position on itself, at normal speed in whole seconds: only a new report (its time,
-    // LastPlaybackCheckIn) is news; without that time, any new position is.
+    // LastPlaybackCheckIn) is news; without that time, any new position is. Right after a switch the session player
+    // still holds the last device's data, until the server's next report (sessionPlayer/plugin.js 156-168, 303-305):
+    // another session's data is none.
     function remoteSession() {
         var pm = localPlayer(), player = pm && currentPlayer(pm), s = null;
         try {
             s = player && typeof player.getPlayerState === 'function' ? player.getPlayerState() : null;
         } catch (e) { /* none yet */ }
         var item = s && s.NowPlayingItem, ps = (s && s.PlayState) || {};
-        if (!item || !item.Id) {
+        if (!item || !item.Id || (s.Id && normId(s.Id) !== normId(remote.id))) {
             return null;
         }
         var r = { item: normId(item.Id), pos: ps.PositionTicks || 0, paused: !!ps.IsPaused };
@@ -2890,7 +3014,7 @@
     // stopped (its page closed or reloaded before DogEar there could say).
     function followSession(now) {
         var s = remoteSession(), key = s ? s.key : '';
-        var changed = key !== remote.session, settled = now - remote.got > SESSION_SETTLE_MS;
+        var changed = key !== remote.session, settled = waited(remote, 'got') > SESSION_SETTLE_MS;
         if (changed) {
             remote.session = key;
             remote.sessionAt = now;
@@ -2909,7 +3033,7 @@
                 remote.got = now;
             }
         } else if (s) {
-            if (remote.checked !== s.item && now - remote.itemAt >= HELLO_WAIT_MS) {
+            if (remote.checked !== s.item && elapsed(remote.itemAt) >= HELLO_WAIT_MS) {
                 var to = remote;
                 to.checked = s.item;
                 resolveItem(s.item).then(function (book) {
@@ -2920,7 +3044,7 @@
                     }
                 }, function () { /* not a book */ });
             }
-        } else if (remoteOn() && remote.sawItem && settled && now - remote.sessionAt >= REMOTE_GONE_MS) {
+        } else if (remoteOn() && remote.sawItem && waited(remote, 'sessionAt') >= REMOTE_GONE_MS && settled) {
             fromRemote(remote.id, { tab: remote.tab, book: null });
         }
     }
@@ -2928,6 +3052,8 @@
     function leaveRemote() {
         var id = remote.id;
         remote = null;
+        clearTimeout(remoteTimer);
+        remoteTimer = null;
         remoteStopped();
         store('remote.' + id, null);
         sendRemote(id, 'bye');
@@ -2946,11 +3072,11 @@
 
     // A report. From the device controlled here: shown, if it is from the page followed there, or another page there
     // playing a book while that one doesn't. From a device no longer controlled from here (a page here that did closed
-    // or reloaded): told bye, unless another page here controls it.
+    // or reloaded): told bye, unless another page here controls it (its time stored ahead of a clock set back counts).
     function fromRemote(from, r) {
         if (!remote || from !== remote.id) {
             var now = Date.now();
-            if (now - (Number(store('remote.' + from)) || 0) > 5000 && now - (byeAt[from] || 0) > 60000) {
+            if (now - (Number(store('remote.' + from)) || 0) > 5000 && elapsed(byeAt[from] || 0) > 60000) {
                 byeAt[from] = now;
                 sendRemote(from, 'bye');
             }
@@ -3110,24 +3236,15 @@
         return document.documentElement.classList.contains('layout-tv');
     }
 
-    // The first match that isn't in a page Jellyfin keeps hidden, nor in a tab that isn't showing. It asks the browser
-    // for no layout, so it is cheap enough for every DOM change (visible() is exact, but makes the browser lay the page
-    // out first).
+    // The first match that isn't in a page Jellyfin keeps hidden (viewContainer.js, beforeAnimate and afterAnimate, 169
+    // and 177: every page but the one showing gets 'hide'), nor in a tab that isn't showing. It asks the browser for no
+    // layout (offsetParent and getClientRects would have it lay the page out first), so it is cheap enough for every
+    // DOM change and timer tick.
     function shown(selector) {
         var list = document.querySelectorAll(selector);
         for (var i = 0; i < list.length; i++) {
             if (!list[i].closest('.hide, .pageTabContent:not(.is-active)')) {
                 return list[i];
-            }
-        }
-        return null;
-    }
-
-    function visible(selector) {
-        var nodes = document.querySelectorAll(selector);
-        for (var i = 0; i < nodes.length; i++) {
-            if (nodes[i].offsetParent !== null || nodes[i].getClientRects().length) {
-                return nodes[i];
             }
         }
         return null;
@@ -3240,19 +3357,21 @@
         var chain = historyChain();
         var has = {};
         chain.forEach(function (c) { has[c.key] = true; });
+        // Each through safely, as in onLocation: this runs inside jellyfin-web's own pushState and replaceState (see
+        // watchNavigation), which one that throws would break, and the rest would stay open.
         dialogs.slice().reverse().forEach(function (d) {
             if (d.entry && !has[d.key]) {
-                dropDialog(d);
+                safely('page change', function () { dropDialog(d); });
             }
         });
         screens.slice().reverse().forEach(function (s) {
             if (!s.bound && !has[s.key]) {
-                dropScreen(s, true);
+                safely('page change', function () { dropScreen(s, true); });
             }
         });
         chain.forEach(function (c) {
             if (c.kind !== 'dialog' && SCREENS[c.kind] && !closedKeys[c.key] && !screens.some(function (s) { return s.key === c.key; })) {
-                openScreen(c.kind, c.arg, { key: c.key, replay: true });
+                safely('page change', function () { openScreen(c.kind, c.arg, { key: c.key, replay: true }); });
             }
         });
     }
@@ -3263,10 +3382,13 @@
             return false;
         }
         pageHref = location.href;
-        dialogs.slice().reverse().forEach(dropDialog);
-        screens.slice().reverse().forEach(function (s) { dropScreen(s, false); });
+        // Each through safely: one that throws (another script's broken DOM) leaves the rest to close, and the page
+        // change still reported, so that its route runs (pageChecks, popstate, hashchange); the next call sees the same
+        // page and reports none.
+        dialogs.slice().reverse().forEach(function (d) { safely('page change', function () { dropDialog(d); }); });
+        screens.slice().reverse().forEach(function (s) { safely('page change', function () { dropScreen(s, false); }); });
         if (cfg) {
-            takeOver();
+            safely('take over', takeOver);
         }
         return true;
     }
@@ -3312,6 +3434,7 @@
     // opts.bound: the page stands in for the current route (no history entry of its own); opts.replay: reopened by
     // Back/Forward under its old key.
     function openScreen(kind, arg, opts) {
+        safely('android hooks', hookAndroid); // the app's back closes it (see hookAndroid)
         opts = opts || {};
         var s = { key: opts.key || newKey('p'), kind: kind, arg: arg || null, bound: !!opts.bound };
         s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '" data-abp-key="' + s.key + '"></div>');
@@ -3458,6 +3581,7 @@
     // Jellyfin's dialog: backdrop, container and the dialog itself, with its opening animation and a history entry.
     // opts: html, cls, size ('small' | 'fullscreen'), anchor (menus), animation, onClose
     function openDialog(opts) {
+        safely('android hooks', hookAndroid);
         var d = { key: newKey('d'), kind: 'dialog', onClose: opts.onClose };
         d.backdrop = el('<div class="dialogBackdrop"></div>');
         d.container = el('<div class="dialogContainer abp-ui"></div>');
@@ -3502,14 +3626,29 @@
         }
         dialogs.splice(i, 1);
         d.closed = true;
-        d.backdrop.classList.remove('dialogBackdropOpened');
-        d.el.style.animation = 'scaledown 120ms ease-out normal both';
-        setTimeout(function () {
-            d.backdrop.remove();
-            d.container.remove();
-        }, 150);
-        if (d.onClose) {
-            d.onClose(d.result);
+        try {
+            d.backdrop.classList.remove('dialogBackdropOpened');
+            d.el.style.animation = 'scaledown 120ms ease-out normal both';
+        } finally {
+            // Gone, and its caller told, whatever its closing animation threw (another script's broken DOM): it is
+            // closed already, so nothing could close it again, and it would cover the page.
+            setTimeout(function () {
+                // The dialog, then its backdrop, each whatever the other's removal threw; the first error reported.
+                var failed = null;
+                [d.container, d.backdrop].forEach(function (el) {
+                    try {
+                        el.remove();
+                    } catch (e) {
+                        failed = failed || e;
+                    }
+                });
+                if (failed) {
+                    throw failed;
+                }
+            }, 150);
+            if (d.onClose) {
+                d.onClose(d.result);
+            }
         }
     }
 
@@ -3684,7 +3823,7 @@
             '<textarea id="' + id + '" name="' + name + '" class="emby-textarea" rows="' + (rows || 4) + '">' + esc(value || '') + '</textarea></div>';
     }
 
-    // ---- Escape and the Android back button close the top one; the space bar types in fields
+    // ---- Escape and the Android back button: close the top one; the space bar types in fields
 
     // Closes the topmost plugin dialog or page (Escape, the Android back button). Returns true when something was closed.
     function closeTop() {
@@ -3716,6 +3855,9 @@
         }
     }, true);
 
+    // As each of DogEar's screens and dialogs opens, at each route, once the settings come and each second of a shown
+    // page: the app's NavigationHelper can come after this script starts, and a screen opened before it was hooked would
+    // leave the app at the back button.
     function hookAndroid() {
         var nav = window.NavigationHelper;
         // The Android app sends its back button / side swipe to NavigationHelper.goBack(), which exits the app when
@@ -4062,7 +4204,9 @@
         if (!c || !c.updateFavoriteStatus) {
             return Promise.resolve();
         }
-        return c.updateFavoriteStatus(c.getCurrentUserId(), b.Id, !b.IsFavorite).then(function () {
+        return request(function () {
+            return c.updateFavoriteStatus(c.getCurrentUserId(), b.Id, !b.IsFavorite);
+        }).then(function () {
             bookChanged(b.Id);
         }, function () { toast('Could not update favorites'); });
     }
@@ -4254,6 +4398,7 @@
                     fresh.Settings = state.detail.Settings;
                     state.detail = fresh;
                     render();
+                    tickSoon(); // its chapters, as the lock screen shows them and as moments to wake for
                 }
             }, function () {});
         }
@@ -4334,7 +4479,7 @@
         shelfLoading = true;
         shelfAt = Date.now();
         var forUser = knownUser;
-        var early = earlyHome && Date.now() - earlyHome.at < 15000 ? earlyHome.promise : null;
+        var early = earlyHome && elapsed(earlyHome.at) < 15000 ? earlyHome.promise : null;
         earlyHome = null; // used once; later refreshes ask again
         (early || api.get('Home', { limit: cfg.HomeShelfLimit })).then(function (home) {
             shelfLoading = false;
@@ -5501,7 +5646,7 @@
     }
 
     function render() {
-        updateBar();
+        safely('bar', updateBar); // its error (another script's wrapper of the bar's title) kept from the player's own
         syncPlayerRoute();
         var s = playerScreen();
         if (s && state.detail) {
@@ -6245,7 +6390,7 @@
         if (!id) {
             return;
         }
-        var bar = visible('.itemDetailPage .mainDetailButtons');
+        var bar = shown('.itemDetailPage .mainDetailButtons');
         if (!bar) {
             return;
         }
@@ -6375,27 +6520,29 @@
         if (!cfg) {
             return;
         }
+        // Each step through safely: one that throws (another script's broken DOM) leaves the others to run.
+        safely('android hooks', hookAndroid);
         // Links from the settings page's health report: #/home?abpBook=<id>
         var linked = /[?&]abpBook=([0-9a-fA-F-]{32,36})/.exec(location.hash);
         if (linked) {
             location.replace(location.href.replace(/([?&])abpBook=[^&]*&?/, '$1').replace(/[?&]$/, ''));
             setTimeout(function () { openBook(normId(linked[1])); }, 300);
         }
-        updateBar();
+        safely('bar', updateBar);
         if (isHome()) {
             // One page load reaches here several times (settings arriving, Jellyfin's viewshow): rows fetched in the
             // last 3 s with no change reported since are current.
-            if (shelfStale || Date.now() - shelfAt > 3000) {
+            if (shelfStale || elapsed(shelfAt) > 3000) {
                 shelfStale = false;
-                refreshShelf();
+                safely('home rows', refreshShelf);
             }
             // Jellyfin's later changes to the page (its sections arriving or rebuilt) are the page watcher's (boot).
-            placeShelf();
+            safely('home rows', placeShelf);
         }
         if (detailAsk && !detailAsk.book) {
             detailAsk = null; // a page that wasn't a book's, or couldn't be asked about, is asked about again on a new visit
         }
-        detailButtons();
+        safely('book buttons', detailButtons);
     }
 
     // Jellyfin's router changes pages with pushState, which fires no event; catch it right away so the plugin's pages
@@ -6492,7 +6639,7 @@
         if (!shelfStale || document.hidden || !isHome()) {
             return;
         }
-        var wait = Math.max(2500 - (Date.now() - shelfStale), LIVE_GAP - (Date.now() - liveAt));
+        var wait = Math.max(2500 - elapsed(shelfStale), LIVE_GAP - elapsed(liveAt));
         if (wait > 0) {
             liveTimer = setTimeout(refreshStaleShelf, wait);
             return;
@@ -6529,9 +6676,13 @@
 
     // ------------------------------------------------------------------ start-up and boot
 
+    // ---- the user's settings: asked for at start and at sign-in, and again after a failure
+
     // Someone else signed in without the page reloading (Jellyfin's sign out and in): nothing kept for the last user
     // may show, not the cached books, the rows, nor where their items lead.
     function forgetUser() {
+        clearTimeout(configRetry.timer);
+        configRetry = { ms: 1000, timer: null };
         sleepPrefs = { loaded: false, timer: null, bedtime: null };
         resolveCache = {};
         resolvePending = {};
@@ -6552,12 +6703,29 @@
         });
     }
 
+    // After a failed load of the settings a hidden page waits before asking again, on a timer of its own: 1 s, then 2,
+    // 4 ... up to a minute. A shown page asks again each time (each second, each page), and as soon as a hidden page
+    // shows; a page change and a sign-in ask at once, hidden or not (the sign-in once jellyfin-web has made DogEar's
+    // player, which hands over its ServerConnections: hookSignIn).
+    var configRetry = { ms: 1000, timer: null };
+
+    // Jellyfin's sign-in without a reload (a sign-in, a session restored once the server answers, another user or
+    // server): this user's settings are asked for at once, a hidden page too. jellyfin-web sends it from its own promise
+    // of the sign-in, which an error here would break (connectionManager.js, onLocalUserSignIn 202-212).
+    function hookSignIn() {
+        var sc = jellyfin('ServerConnections'), events = jellyfin('events');
+        if (!sc || !events || sc.__abpSignIn) {
+            return;
+        }
+        sc.__abpSignIn = true;
+        events.on(sc, 'localusersignedin', startOrRetry);
+    }
+
     function start() {
-        var c = client();
-        if (!c || !c.getCurrentUserId || !c.getCurrentUserId() || !c.accessToken || !c.accessToken()) {
+        if (!signedIn()) {
             return false;
         }
-        var uid = normId(c.getCurrentUserId());
+        var uid = normId(client().getCurrentUserId());
         if (knownUser && knownUser !== uid) {
             forgetUser();
         }
@@ -6573,29 +6741,93 @@
             earlyHome = { at: Date.now(), promise: api.get('Home') };
             earlyHome.promise.catch(function () {});
         }
-        api.get('Client/Config').then(function (conf) {
-            configLoading = false;
-            cfg = conf;
-            store('homeRows', homeRowsOn(conf) ? '1' : '0');
-            window.__audiobooksPlugin.version = conf.Version || window.__audiobooksPlugin.version;
-            applySizes();
-            nativeStopCss();
-            nativeRowsCss();
-            hookLiveUpdates();
-            hookRemote();
-            if (!watchEnvironment.done) {
-                watchEnvironment.done = true;
-                watchEnvironment();
-                watchAudioElement();
+        // An answer for a user who has since signed out (start() found someone else while it was on its way, or the
+        // ApiClient has: a start() that threw before it looked): the settings of the one signed in now are asked for
+        // instead.
+        var stale = function () {
+            var c = client(); // none after a server switch: stale, not an error
+            var current = c && typeof c.getCurrentUserId === 'function' ? safely('start', function () { return normId(c.getCurrentUserId()); }) : '';
+            if (knownUser === uid && current === uid) {
+                return false;
             }
-            takeOver();
-            onRoute();
-        }, function () {
             configLoading = false;
-            userId = null; // retry later (plugin disabled or not logged in yet)
+            userId = null;
+            startOrRetry();
+            return true;
+        };
+        api.get('Client/Config').then(function (conf) {
+            if (!stale()) {
+                settingsLoaded(conf);
+            }
+        }, function () {
+            if (!stale()) {
+                settingsFailed();
+            }
         });
         return true;
     }
+
+    // The settings came (start()): what waited for them.
+    function settingsLoaded(conf) {
+        configLoading = false;
+        clearTimeout(configRetry.timer);
+        configRetry.ms = 1000; // a later failure waits 1 s again
+        cfg = conf;
+        // Each step apart: one that throws leaves the rest to run, and nothing runs them again before the next load.
+        // First what waited for the settings: a look at the player (a book started before they came found none).
+        safely('look after settings', tickSoon);
+        safely('home rows setting', function () { store('homeRows', homeRowsOn(conf) ? '1' : '0'); });
+        safely('version', function () {
+            window.__audiobooksPlugin.version = conf.Version || window.__audiobooksPlugin.version;
+        });
+        safely('sizes', applySizes);
+        safely('stop button style', nativeStopCss);
+        safely('home rows style', nativeRowsCss);
+        safely('live updates', hookLiveUpdates);
+        safely('remote messages', hookRemote);
+        if (!watchEnvironment.done) {
+            watchEnvironment.done = true; // first: one that throws isn't run again, half done, at the next load
+            safely('page events', watchEnvironment);
+            safely('audio events', watchAudioElement);
+        }
+        // The page's own work.
+        safely('take over', takeOver);
+        safely('route', onRoute);
+        // What else waited for the settings: the Android app's hooks, and the device controlled from here (its
+        // answer to the hello comes through hookRemote's subscription, above).
+        safely('android hooks', hookAndroid);
+        safely('device after settings', watchRemote);
+    }
+
+    // The settings didn't come (start()): asked for again later.
+    function settingsFailed() {
+        configLoading = false;
+        userId = null; // retry later (plugin disabled or not logged in yet)
+        var retryIn = 1000;
+        if (document.hidden) {
+            retryIn = configRetry.ms;
+            configRetry.ms = Math.min(retryIn * 2, 60000);
+        } else {
+            configRetry.ms = 1000; // asked again each time: should the page hide, its first wait is 1 s
+        }
+        clearTimeout(configRetry.timer);
+        configRetry.timer = setTimeout(startOrRetry, retryIn);
+    }
+
+    // start() where nothing else asks for the settings soon (the retry, a stale answer, Jellyfin's sign-in, a page
+    // change, boot's last try): a throw counts as a failed load, so the retries go on (bare, it ended them: a hidden
+    // page asked again only once shown). Settings already in stay so: the retry asks again only for another user
+    // (cleared, they were asked for and taken again). Not with a load on its way, which settles itself: cleared under
+    // it, the settings were asked for twice.
+    function startOrRetry() {
+        if (safely('start', start) === undefined && !configLoading) {
+            var kept = userId;
+            settingsFailed();
+            userId = kept;
+        }
+    }
+
+    // ---- boot: the styles, the hooks, the page watcher and the 1 s timer
 
     // Jellyfin's styles for the components the plugin's screens use (jellyfin-fallback.css), then the plugin's own,
     // at the end of <head>: after Jellyfin's main stylesheet, before its theme and the stylesheets it loads later.
@@ -6627,7 +6859,10 @@
         // next run of the 1 s timer below (that wait put the rows up to a second behind Jellyfin's own).
         var tries = 0;
         var startSoon = setInterval(function () {
-            if (start() || ++tries > 1200) {
+            // A try that throws counts too (an ApiClient half made): uncounted, they would go on for the page's life.
+            // The last one hands a throw over to the settings' retries, as nothing else asks on a hidden page.
+            var last = ++tries > 1200;
+            if ((last ? startOrRetry() : safely('start', start)) || last) {
                 clearInterval(startSoon);
             }
         }, 50);
@@ -6638,7 +6873,7 @@
             syncHistory();
         });
         window.addEventListener('hashchange', function () {
-            start();
+            startOrRetry(); // one that throws leaves the page change below: some browsers send no popstate
             if (onLocation()) {
                 setTimeout(onRoute, 50);
             }
@@ -6663,56 +6898,123 @@
 
         // The home page re-renders its sections; keep the rows in place.
         // DOM changes arrive in bursts (clocks, progress bars); check at most once per 50 ms. Rows waiting for the page
-        // are the exception: they go up in the same change that brings Jellyfin's sections, so they show with Jellyfin's
-        // own rows (the 50 ms wait, behind Jellyfin drawing its page, put them up to a quarter of a second after on a
-        // phone). At most once per 50 ms too, in case something keeps taking them off again.
+        // are the exception: they go up in the same change that brings Jellyfin's sections, so they show with
+        // Jellyfin's own rows (the 50 ms wait, behind Jellyfin drawing its page, put them up to a quarter of a second
+        // after on a phone). At most once per 50 ms too, in case something keeps taking them off again. A hidden page
+        // isn't watched (onVisibility stops and starts it): it is checked as it shows, not at each change (Jellyfin's
+        // bar redraws each 700 ms while a book plays).
         var moQueued = false, placedAt = 0;
-        var mo = new MutationObserver(function (records) {
-            var waiting = Date.now() - placedAt > 50 && shelfWaiting(records);
+        pageWatcher = new MutationObserver(function (records) {
+            if (!moQueued) { // the checks first, set even when placing the rows below throws (another script's DOM)
+                moQueued = true;
+                setTimeout(function () {
+                    moQueued = false;
+                    pageChecks();
+                }, 50);
+            }
+            var waiting = elapsed(placedAt) > 50 && shelfWaiting(records);
             if (waiting) {
                 placedAt = Date.now();
                 placeShelf(waiting);
             }
-            if (moQueued) {
-                return;
-            }
-            moQueued = true;
-            setTimeout(function () {
-                moQueued = false;
-                if (onLocation()) {
-                    onRoute();
-                }
-                if (shelfMisplaced()) {
-                    placeShelf();
-                }
-                if (cfg) {
-                    watchFavorites();
-                    detailButtons();
-                }
-                mobileStopButton();
-                updateBar();
-            }, 50);
         });
-        mo.observe(document.body, { childList: true, subtree: true });
 
-        setInterval(function () {
-            if (!start()) {
-                return;
+        document.addEventListener('visibilitychange', onVisibility);
+        watchCacheRestore();
+        if (!document.hidden) {
+            secondTimer = setInterval(eachSecond, 1000);
+            pageWatcher.observe(document.body, { childList: true, subtree: true });
+        }
+    }
+
+    // What the page watcher checks after DOM changes, and as the page shows again: the plugin's pages for the route, the
+    // home rows' place, the Favorites tab and a book's buttons, the stop button and the now-playing bar. Each runs
+    // whatever the one before it threw (another script's broken DOM), its error still reported.
+    function pageChecks() {
+        if (safely('page change', onLocation)) {
+            safely('route', onRoute);
+        }
+        if (safely('home rows', shelfMisplaced)) {
+            safely('home rows', placeShelf);
+        }
+        if (cfg) {
+            safely('favorites', watchFavorites);
+            safely('book buttons', detailButtons);
+        }
+        safely('stop button', mobileStopButton);
+        safely('bar', updateBar);
+    }
+
+    // The 1 s timer runs only while the page shows (root CLAUDE.md, "Scripts every device loads"). As the page shows
+    // again, what it and the page's checks would have done while hidden is done at once: the settings asked for, the
+    // hooks, a look at the player, the device controlled from here, the page's buttons and rows. Back from the
+    // browser's cache (pageshow, persisted) that is done once: a visibilitychange can come before pageshow, after it,
+    // or not at all (a page frozen while shown), and whichever of them comes first catches up.
+    var secondTimer = null, pageWatcher = null; // pageWatcher: boot's, which watches the page while it shows
+    var caughtUp = false; // shown again since the last pagehide (which comes before every stay in the browser's cache)
+    function onVisibility() {
+        if (document.hidden) {
+            clearInterval(secondTimer);
+            secondTimer = null;
+            pageWatcher.disconnect();
+            return;
+        }
+        if (secondTimer) {
+            return;
+        }
+        caughtUp = true;
+        secondTimer = setInterval(eachSecond, 1000);
+        pageWatcher.observe(document.body, { childList: true, subtree: true });
+        if (cfg && remote) {
+            safely('remote', watchRemote); // eachSecond looks for a device only while none is controlled from here
+        }
+        safely('each second', eachSecond);
+        pageChecks(); // each of its steps in safely
+        if (cfg) {
+            tickSoon();
+        }
+    }
+
+    // Back from the browser's cache (pageshow, persisted): caught up unless a visibilitychange did since the browser's
+    // pagehide. Not jellyfin-web's own pagehide, which it sends from the page it leaves at every page change
+    // (viewManager.js:95, dispatchViewEvent, bubbling up to window).
+    function watchCacheRestore() {
+        window.addEventListener('pagehide', function (e) {
+            if (!(window.CustomEvent && e instanceof window.CustomEvent)) {
+                caughtUp = false;
             }
-            if (cfg) {
-                if (Date.now() - lastTickAt >= SAFETY_MS) {
-                    tick(); // the safety net (see "when to look at the player")
-                }
-                hookAndroid();
-                watchRemote();
-                watchFavorites(); // tab switches only change classes, which the DOM observer doesn't see
-                detailButtons();
-                // Live updates keep the rows current; polling is the fallback for when the connection is down.
-                if (isHome() && !document.hidden && Date.now() - shelfAt > (connectionOpen() ? 300000 : 60000)) {
-                    refreshShelf();
-                }
+        });
+        window.addEventListener('pageshow', function (e) {
+            if (e.persisted && !caughtUp) {
+                clearInterval(secondTimer); // still set on a page frozen while shown (no visibilitychange either way)
+                secondTimer = null;
+                onVisibility();
             }
-        }, 1000);
+        });
+    }
+
+    // The 1 s timer, on a shown page only (onVisibility). A hidden page (a locked phone, a tab in the background) is
+    // kept by the player's own events, watchRemote's own timer, the settings' retry and Jellyfin's sign-in (hookSignIn,
+    // with DogEar's player), and Jellyfin's choice of device reaching watchRemote by its playerchange. Each step runs
+    // whatever the one before it threw (another plugin's wrapper, another script's broken DOM), its error reported.
+    function eachSecond() {
+        if (!start()) {
+            return;
+        }
+        if (cfg) {
+            safely('android hooks', hookAndroid);
+            // A device chosen without a change of player (its commands known only later, say). Once one is controlled
+            // from here, watchRemote's own timer follows it.
+            if (!remote) {
+                safely('remote', watchRemote);
+            }
+            safely('favorites', watchFavorites); // tab switches only change classes, which the DOM observer doesn't see
+            safely('book buttons', detailButtons);
+            // Live updates keep the rows current; polling is the fallback for when the connection is down.
+            if (isHome() && elapsed(shelfAt) > (connectionOpen() ? 300000 : 60000)) {
+                refreshShelf();
+            }
+        }
     }
 
     if (document.readyState === 'loading') {

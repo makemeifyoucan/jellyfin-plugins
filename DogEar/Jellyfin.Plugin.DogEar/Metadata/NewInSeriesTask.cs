@@ -6,8 +6,11 @@ using MediaBrowser.Model.Tasks;
 
 namespace Jellyfin.Plugin.DogEar.Metadata;
 
-/// <summary>Once a day: new books in the series people are listening to (see <see cref="NewInSeries"/>).</summary>
-public sealed class NewInSeriesTask : IScheduledTask
+/// <summary>
+/// Once a day: new books in the series people are listening to (see <see cref="NewInSeries"/>). In a copy of the plugin
+/// that stands aside (see the remarks on <see cref="Plugin"/>), hidden and off: the other copy's runs.
+/// </summary>
+public sealed class NewInSeriesTask : IScheduledTask, IConfigurableScheduledTask
 {
     private readonly NewInSeries _newInSeries;
 
@@ -24,6 +27,12 @@ public sealed class NewInSeriesTask : IScheduledTask
 
     public string Category => "Library";
 
+    public bool IsHidden => Plugin.StandsAside;
+
+    public bool IsEnabled => !Plugin.StandsAside;
+
+    public bool IsLogged => true;
+
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
     {
         return new[] { new TaskTriggerInfo { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromDays(1).Ticks } };
@@ -31,7 +40,11 @@ public sealed class NewInSeriesTask : IScheduledTask
 
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        await _newInSeries.CheckAsync(cancellationToken).ConfigureAwait(false);
+        if (!Plugin.StandsAside)
+        {
+            await _newInSeries.CheckAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         progress.Report(100);
     }
 }

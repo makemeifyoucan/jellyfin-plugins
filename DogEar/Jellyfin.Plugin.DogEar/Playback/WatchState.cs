@@ -83,7 +83,9 @@ public sealed class WatchState : IDisposable
 
     private void OnSaved(object? sender, UserDataSaveEventArgs e)
     {
-        if (e.UserData is not { } ud)
+        // A copy of the plugin that stands aside (see the remarks on Plugin) keeps nothing: a Mark played would change its
+        // copy of the progress, which it would then save over the running copy's.
+        if (e.UserData is not { } ud || Plugin.StandsAside)
         {
             return;
         }
