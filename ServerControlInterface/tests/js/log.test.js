@@ -354,6 +354,33 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         close();
     }
     {
+        // Follow turned off: the marks are taken off the rows shown, which stay as they are (an open Details stays open,
+        // the place read too), rather than the whole list drawn again; the table is then what a full draw shows.
+        const server = makeServer();
+        server.log[4].Detail = 'System.Exception: locked\n   at Y()';
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log.push(entry(500, 'Error', 'New error'));
+        await until(() => rows().length === 3);
+        const before = rows();
+        before[1].querySelector('details').open = true;
+        const marked = !!before[0].classList.contains('sciNew');
+        doc.querySelector('#sciFollow').checked = false;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        const kept = rows().length === 3 && rows().every((r, i) => r === before[i]) && before[1].querySelector('details').open;
+        const unmarked = !doc.querySelector('#sciEntries .sciNew') && !/Following/.test(doc.querySelector('#sciSummary').textContent);
+        before[1].querySelector('details').open = false;
+        const shown = doc.querySelector('#sciEntries').innerHTML;
+        server.limit = 3;
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('follow off: the marks taken off the rows shown, which stay (an open Details stays open), as a full draw shows them', marked && kept && unmarked &&
+            doc.querySelector('#sciEntries').innerHTML === shown && errors.length === 0, marked + ' / ' + kept + ' / ' + unmarked + ' / ' + rows().map(r => r.textContent.slice(0, 20) + ':' + r.className).join(' / '));
+        close();
+    }
+    {
         // Follow turned off while a follow request is out (a slow server): its answer isn't merged, so nothing new comes in
         // marked after the marks went.
         const server = makeServer();
@@ -625,6 +652,31 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         check('back after a new day\'s file: Follow off and unchecked, not said, the old file not followed', doc.querySelector('#sciFile').value === today &&
             doc.querySelector('#sciFollow').disabled && !doc.querySelector('#sciFollow').checked && !/Following/.test(doc.querySelector('#sciSummary').textContent) &&
             follows(server).length === n, doc.querySelector('#sciSummary').textContent + ' / ' + (follows(server).length - n));
+        close();
+    }
+    {
+        // Show older adds the older rows below the ones shown, which stay as they are (an open Details stays open, the
+        // place read too), rather than the whole list drawn again; the table is then what a full draw shows.
+        const server = makeServer();
+        server.log[3].Detail = 'System.Exception: slow\n   at S()';
+        const { w, doc, errors, rows, close } = await open(server);
+        const before = rows();
+        before[1].querySelector('details').open = true;
+        doc.querySelector('#sciOlder').click();
+        await until(() => rows().length === 4);
+        const kept = rows()[0] === before[0] && rows()[1] === before[1] && before[1].querySelector('details').open && /Error downloading image/.test(rows()[2].textContent) &&
+            /^The newest 4 entries\./.test(doc.querySelector('#sciSummary').textContent) && !doc.querySelector('#sciOlder').classList.contains('hide');
+        doc.querySelector('#sciOlder').click();
+        await until(() => rows().length === 5);
+        const all = rows()[0] === before[0] && rows()[1] === before[1] && /Jellyfin version/.test(rows()[4].textContent) &&
+            /^5 entries\./.test(doc.querySelector('#sciSummary').textContent) && doc.querySelector('#sciOlder').classList.contains('hide');
+        before[1].querySelector('details').open = false;
+        const shown = doc.querySelector('#sciEntries').innerHTML;
+        server.limit = 10;
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('Show older: the older rows added below the ones shown, which stay (an open Details stays open), as a full draw shows them', kept && all &&
+            doc.querySelector('#sciEntries').innerHTML === shown && errors.length === 0, kept + ' / ' + all + ' / ' + rows().map(r => r.textContent.slice(0, 20)).join(' / '));
         close();
     }
     {
