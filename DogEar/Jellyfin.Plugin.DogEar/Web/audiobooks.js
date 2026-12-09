@@ -152,6 +152,14 @@
         return now < at ? Infinity : now - at;
     }
 
+    // elapsed() for a wait that holds something back (o[key]: its start): one ahead of the clock starts again now,
+    // neither ending at once nor lasting as long as the clock went back.
+    function waited(o, key) {
+        var now = Date.now();
+        o[key] = Math.min(o[key], now);
+        return now - o[key];
+    }
+
     // Comparers built once (localeCompare with options builds a collator per call): names as Jellyfin sorts them,
     // numbers in order ("Book 2" before "Book 10"), with case and accents ignored or not.
     function collator(options) {
@@ -249,10 +257,15 @@
     // A request that can't go out (ApiClient's getUrl throws while it has no server address, another script's wrapper
     // fails) fails as one that did, so what waits for its answer hears of it: the settings, the home rows and the
     // favourites are marked as on their way while asked for, and a request that threw instead left them so for good.
-    // Its error is still reported a turn later, as a listener's is.
+    // Its error is still reported a turn later, as a listener's is. One that gives no promise fails so too (start()
+    // threw at its then, the settings left on their way for good), and a promise with no catch becomes a native one.
     function request(send) {
         try {
-            return send();
+            var p = send();
+            if (!p || typeof p.then !== 'function') {
+                throw new TypeError('DogEar: no promise from the ApiClient');
+            }
+            return typeof p.catch === 'function' ? p : Promise.resolve(p);
         } catch (e) {
             setTimeout(function () { throw e; }, 0);
             return Promise.reject(e);
@@ -693,7 +706,7 @@
     // (bookEnded), or the page's first.
     function stopDropped() {
         var p = state.planned;
-        if (p && p.dropped && elapsed(p.dropped) < 20000 && p.file && playingId() === p.file) {
+        if (p && p.dropped && waited(p, 'dropped') < 20000 && p.file && playingId() === p.file) {
             p.dropped = 0;
             diag('start after it was dropped: stopped');
             askStop();
@@ -1389,12 +1402,12 @@
             diag('reopen failed', String(e));
         }
         return new Promise(function (resolve) {
-            var started = Date.now();
+            var since = { at: Date.now() };
             (function check() {
                 if (connectionOpen()) {
-                    diag('connection open', { ms: Date.now() - started });
+                    diag('connection open', { ms: waited(since, 'at') });
                     resolve(true);
-                } else if (elapsed(started) > 4000) {
+                } else if (waited(since, 'at') > 4000) {
                     diag('connection still closed');
                     resolve(false);
                 } else {
@@ -3027,7 +3040,7 @@
                     }
                 }, function () { /* not a book */ });
             }
-        } else if (remoteOn() && remote.sawItem && settled && elapsed(remote.sessionAt) >= REMOTE_GONE_MS) {
+        } else if (remoteOn() && remote.sawItem && settled && waited(remote, 'sessionAt') >= REMOTE_GONE_MS) {
             fromRemote(remote.id, { tab: remote.tab, book: null });
         }
     }
@@ -6796,8 +6809,9 @@
 
     // start() where nothing else asks for the settings soon (the retry, a stale answer, Jellyfin's sign-in): a throw
     // counts as a failed load, so the retries go on (bare, it ended them: a hidden page asked again only once shown).
+    // Not with a load on its way, which settles itself: cleared under it, the settings were asked for twice.
     function startOrRetry() {
-        if (safely('start', start) === undefined) {
+        if (safely('start', start) === undefined && !configLoading) {
             settingsFailed();
         }
     }

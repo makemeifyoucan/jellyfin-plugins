@@ -1039,9 +1039,10 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
-    {
+    for (const setBack of [false, true]) {
         // The book's end asks no Stop once Jellyfin has stopped at the end of its last file: a start into the book still
-        // on its way then (a chapter picked just before) is dropped, and stopped as it lands.
+        // on its way then (a chapter picked just before) is dropped, and stopped as it lands. Also with the device's clock
+        // set back in between (a TV or phone correcting its time): the drop isn't taken as long ago.
         const { w, doc, pm, pmOptions, hub, calls } = await setup('#/home');
         const a = await addAudio(w, multiFiles[2].ItemId, 4 * 60 + 50); // 4:50 into part 3, the last
         await wait(1300);
@@ -1050,10 +1051,16 @@ function jellyfinBar(w, pm, player) {
         doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
         await waitFor(() => pm.streamInfos.length === 1 && calls.some(c => c.path === 'Audiobooks/Books/book2/Play'));
         await wait(50);
+        const realNow = w.Date.now.bind(w.Date);
+        if (setBack) { // as Jellyfin stops, once DogEar has heard it (its listener is ahead of this one)
+            w.Events.on(pm, 'playbackstop', () => { w.Date.now = () => realNow() - 600000; });
+        }
         w.__t.media.finish(a); // part 3 ends: Jellyfin stops, nothing next, and the book has ended
         await waitFor(() => pm.stopCalls === 1, 3000);
         await wait(300);
-        check('the book\'s end while a start into it is on its way: the start stopped as it lands', pm.stopCalls === 1 && !hub.item() && pm.getCurrentPlayer() === null
+        w.Date.now = realNow;
+        check(`the book's end while a start into it is on its way${setBack ? ', the clock set back since' : ''}: the start stopped as it lands`,
+            pm.stopCalls === 1 && !hub.item() && pm.getCurrentPlayer() === null
             && calls.some(c => c.path === 'Audiobooks/Books/book2/Finished'), { stops: pm.stopCalls, item: hub.item() && hub.item().Id });
         w.close();
     }
@@ -1514,6 +1521,33 @@ function jellyfinBar(w, pm, player) {
         check('... the home rows\' request throwing before it goes out: asked for again on a later way home', thrown > 1 && homeAsks() > asked, thrown + ' ' + asked + ' ' + homeAsks());
         w.close();
     }
+    {
+        // ... the settings' request giving no promise (another script's wrapper of getJSON that doesn't hand its answer
+        // on): failed as one that threw, so asked for again, and the home rows come
+        let given = 0;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (/Client\/Config/.test(url) && !given++ ? undefined : getJSON(url));
+        } });
+        await waitFor(() => doc.querySelectorAll('.abp-shelf').length > 0, 3000);
+        check('... the settings\' request giving no promise: asked for again, and the home rows come', given > 1 && doc.querySelectorAll('.abp-shelf').length > 0, given);
+        w.close();
+    }
+    {
+        // ... the early home rows' giving a promise of another kind, with no catch (an older library's): taken as one, the
+        // settings asked for, and the rows come
+        const { w, doc, calls } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => {
+                const p = getJSON(url);
+                return /Audiobooks\/Home/.test(url) ? { then: (ok, no) => p.then(ok, no) } : p;
+            };
+        } });
+        await waitFor(() => doc.querySelectorAll('.abp-shelf').length > 0, 3000);
+        const asked = calls.some(c => c.path === 'Audiobooks/Client/Config');
+        check('... the home rows\' request giving a promise with no catch: the settings asked for, and the rows come', asked && doc.querySelectorAll('.abp-shelf').length > 0, asked);
+        w.close();
+    }
 
     // ---------------- ... the settings refused every time: asked again after 1, 2, 4 s ..., not each second, and at once
     // when the page shows
@@ -1908,6 +1942,26 @@ function jellyfinBar(w, pm, player) {
         deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user2', ServerId: 'srv1' }]);
         await waitFor(() => asks === 1, 2500);
         check('hidden page, another user signs in, start() throwing at the sign-in: their settings asked for a moment later', failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
+        w.close();
+    }
+    {
+        // ... the same user's sign-in while their settings are on their way, start() throwing at it (the same failing
+        // wrapper; the page shown): those settings, once they come, are taken, not asked for again
+        let asks = 0, failing = false, failed;
+        const { w, deps } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            failed = userIdThrowing(api, () => failing);
+            api.getJSON = url => {
+                if (!/Client\/Config/.test(url)) {
+                    return getJSON(url);
+                }
+                return ++asks === 1 ? wait(1000).then(() => getJSON(url)) : getJSON(url); // the first on its way for 1 s
+            };
+        } });
+        failing = true;
+        deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user1', ServerId: 'srv1' }]);
+        await wait(2500); // the answer, then the 1 s timer's runs
+        check('... the same user signs in while their settings are on their way, start() throwing at it: not asked for again', failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
         w.close();
     }
 
@@ -3687,6 +3741,35 @@ function jellyfinBar(w, pm, player) {
         check('cast: ... and a book\'s details kept from before it asked for again', asked === 1 && after === 2, asked + ' ' + after);
         w.close();
     }
+    {
+        // ... and as Jellyfin's session data shows nothing playing there (its page closed, or the data between two
+        // reports): the book there is taken as stopped 10 s on, not at once nor after as long as the clock went back
+        const subs = [];
+        let session = { Id: 'sessB', NowPlayingItem: { Id: B2 }, PlayState: { PositionTicks: 2 * MIN, IsPaused: false } };
+        const { w, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(() => session), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book2', pos: 7 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        await openQueue(w);
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        const shown = () => !!doc.querySelector('.abp-player .abp-remote');
+        await wait(1100); // a look at the session data, its book seen there
+        session = {};
+        await wait(1100); // nothing playing there, from this look
+        shift = -600000;
+        await wait(1100);
+        const atOnce = shown();
+        shift += 11000; // 11 s on
+        await wait(1100);
+        const later = shown();
+        w.Date.now = realNow;
+        check('cast: ... the clock set back as Jellyfin shows nothing playing there: not taken as stopped at once', atOnce);
+        check('cast: ... but 10 s after the set back', !later);
+        w.close();
+    }
 
     // ---------------- ... the user signs out (Jellyfin keeps its choice of device): the device let go, not followed on
     {
@@ -3917,6 +4000,30 @@ function jellyfinBar(w, pm, player) {
         await wait(900);
         check('browser: reconnects first, then plays', order.join(',') === 'reopen,play', order.join(','));
         check('browser: server delivers', calls.find(c => c.path === 'Audiobooks/Books/book2/Play').query.deliver === undefined);
+        w.close();
+    }
+    {
+        // ... the device's clock set back while it reopens (a TV or phone correcting its time): the connection, open a
+        // moment later, is waited for, not given up on at once with Play sent over a closed one
+        const order = [];
+        const { w, doc } = await setup('#/home', { __noPlayer: true });
+        let open = false;
+        const realNow = w.Date.now.bind(w.Date);
+        w.ApiClient.isWebSocketOpen = () => open;
+        w.ApiClient.ensureWebSocket = () => {
+            order.push('reopen');
+            setTimeout(() => { w.Date.now = () => realNow() - 600000; }, 100);
+            setTimeout(() => { open = true; }, 600);
+        };
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => { if (/\/Play/.test(req.url)) { order.push(open ? 'play' : 'play, closed'); } return ajax(req); };
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(1200);
+        w.Date.now = realNow;
+        check('browser: the clock set back while it reconnects: still reconnects first, then plays', order.join(',') === 'reopen,play', order.join(','));
         w.close();
     }
 
