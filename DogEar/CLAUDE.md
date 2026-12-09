@@ -14,16 +14,17 @@ worktree at the parent commit, with only the test file brought over.
 ## Tests on a virtual clock
 
 `tests/js/audiobooks.test.js` and `player.test.js` require `tests/js/virtual-clock.js` before jsdom. Every timer of the
-run (the scripts', the fakes', jsdom's and the tests' own), `Date.now` and `performance.now`, in every window, then run
-on a clock that moves to the next timer whenever the process is idle: minutes of page time take seconds, the same way
-each time. Its header says how; `tests/js/virtual-clock.test.js` tests it. `player.test.js`'s `setup()` keeps its own
-clock (`t.clock`) for the timers of a second or more.
+run (the scripts', the fakes', jsdom's and the tests' own), `Date.now` and `performance.now`, in every window (an
+iframe's keeps a real `Date.now`), then run on a clock that moves to the next timer whenever the process is idle:
+minutes of page time take seconds, the same way each time. Its header says how; `tests/js/virtual-clock.test.js` tests
+it. `player.test.js`'s `setup()` keeps its own clock (`t.clock`) for the timers of a second or more.
 - Wait as before, with `wait(ms)`, `turns()` and `waitFor(cond, ms)`. Give a wait the page time the code needs: a margin
   for a busy machine no longer buys anything. A check that something did *not* happen still waits past the timer that
   would do it.
-- `new Date()`, `setImmediate`, `queueMicrotask` and `process.nextTick` stay real. Real work (a socket, a file read, a
-  real timer) stops the run with "real work pending": fake it. A test that waits for something that never comes stops
-  the run after 60 minutes of page time, naming the timers still set and where each was set.
+- `new Date()`, `setImmediate`, `queueMicrotask`, `process.nextTick` and `timers/promises` stay real. Real work (a
+  socket, a file read, a real timer) stops the run with "real work pending": fake it. Each suite's `check()` calls the
+  clock's `progress()`: a test that waits for something that never comes stops the run after 60 minutes of page time
+  with no check, naming the timers still set and where each was set.
 - Run a new timing test under the switches too: `VCLOCK_FLIP=1`, `VCLOCK_LATE=1` and `5`, `VCLOCK_JITTER=3` and
   `VCLOCK_CPU=2` with `VCLOCK_SEED=1` to `3`. One that passes only at the clock's exact times fails under one of them:
   give it a margin.

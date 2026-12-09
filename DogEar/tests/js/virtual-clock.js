@@ -7,36 +7,42 @@
 // them), so microtasks and MutationObservers settle between two timers as they do on real time, and a suite that slept
 // for minutes runs in seconds, the same way each time.
 //
-// Kept real: setImmediate, queueMicrotask, process.nextTick and new Date().
+// Kept real: setImmediate, queueMicrotask, process.nextTick, new Date() and timers/promises (its timers are real work,
+// which stops the run). An iframe's window (jsdom makes it itself) keeps a real Date.now; its timers run on the clock.
+// require('./virtual-clock').progress(), from a suite's check(): a run stops once 60 minutes of page time pass without
+// it, taken as a test waiting for something that never comes (with no call, 60 minutes from the start).
 // require('./virtual-clock').installed says whether it is on; VCLOCK_OFF=1 leaves real time in place. Switches that
 // shake the schedule, so a test that passes only at the clock's exact times shows up (run new timing tests under each):
 //   VCLOCK_FLIP=1       timers due at the same time with different delays run in the opposite order (shorter first)
 //   VCLOCK_LATE=<ms>    every timer fires that much late
 //   VCLOCK_JITTER=<ms>  each timer fires 0 to that much late (seeded; in order within one delay, as Node keeps it)
 //   VCLOCK_CPU=<ms>     each timer's run takes 0 to that much (seeded): time passes while a timer runs
-//   VCLOCK_SEED=<n>     the seed for the two above
+//   VCLOCK_SEED=<n>     the seed for the two above (1 if not set)
 // It writes nothing on stdout (a build may read a suite's last line) and one summary line on stderr at exit.
 'use strict';
-module.exports = { installed: !process.env.VCLOCK_OFF };
+module.exports = { installed: !process.env.VCLOCK_OFF, progress() {} };
 if (module.exports.installed) {
     install();
 }
 
 function install() {
     const timers = require('timers');
+    const util = require('util');
     const jsdom = require('jsdom');
     const realSetImmediate = setImmediate;
     const epoch = Date.now(), perfBase = Math.floor(performance.now()), started = process.hrtime.bigint();
     const env = name => Number(process.env[name] || 0);
     const FLIP = !!process.env.VCLOCK_FLIP, LATE = env('VCLOCK_LATE'), JITTER = env('VCLOCK_JITTER');
     const CPU = env('VCLOCK_CPU');
-    // Page time after which a test is taken to wait for something that never comes: with a window's timers still
-    // running, the clock would otherwise move on for ever.
+    // Page time with no progress() after which a test is taken to wait for something that never comes: with a window's
+    // timers still running, the clock would otherwise move on for ever. Counted from the last progress, not from the
+    // start, so a suite's waits can add up past it.
     const CAP = 60 * 60000;
-    // What a process waiting only on the clock holds: stdio and the pump. Anything else (a socket, a DNS lookup, a file
-    // read, a real timer) would finish on real time while the clock races ahead of it.
+    // What a process waiting only on the clock holds: stdio, the pump and other immediates. Anything else (a socket, a
+    // DNS lookup, a file read, a real timer) would finish on real time while the clock races ahead of it.
     const IDLE = new Set(['PipeWrap', 'TTYWrap', 'WriteWrap', 'Immediate']);
-    let seed = env('VCLOCK_SEED') || 1, now = 0, seq = 0, ids = 0, armed = false, runs = 0;
+    let seed = process.env.VCLOCK_SEED ? env('VCLOCK_SEED') : 1, now = 0, mark = 0, seq = 0, ids = 0, armed = false;
+    let runs = 0;
     const set = new Map(); // id -> Timeout
     const lastDue = new Map(); // delay -> the latest due time given to it, so the switches keep one delay's order
     // 0 to max, seeded: C's rand, in 32-bit integers (in doubles the product lost its low bits, and every number after
@@ -45,10 +51,11 @@ function install() {
         seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
         return max ? (seed >>> 16) % (max + 1) : 0;
     };
-    // Node's delay: outside 1..2^31-1, 1 ms (lib/internal/timers.js, Timeout).
+    // Node's delay: outside 1..2^31-1, 1 ms (lib/internal/timers.js, Timeout). Node keeps a fraction and runs the
+    // timer once a whole number of milliseconds reaches it (listOnTimeout: diff < msecs waits): rounded up.
     const delayOf = ms => {
         ms = Number(ms);
-        return ms >= 1 && ms <= 2147483647 ? Math.floor(ms) : 1;
+        return ms >= 1 && ms <= 2147483647 ? Math.ceil(ms) : 1;
     };
 
     // Node's Timeout, as far as tests use it: a numeric id (clearTimeout(+t) works), refresh, and the ref calls (an
@@ -101,10 +108,11 @@ function install() {
     }
     function step() {
         armed = false;
-        const busy = process.getActiveResourcesInfo().filter(r => !IDLE.has(r));
-        // Nothing set (a timer cleared before its turn), or only unref'd timers and nothing else to wait for: the clock
-        // holds the process no longer, as Node's timers wouldn't.
-        if (!set.size || (!busy.length && ![...set.values()].some(t => t._ref))) {
+        const active = process.getActiveResourcesInfo();
+        const busy = active.filter(r => !IDLE.has(r));
+        // Nothing set (a timer cleared before its turn), or only unref'd timers and nothing else holding the process
+        // (no real work, no other immediate; the pump's own isn't listed while it runs): it may end, as Node's would.
+        if (!set.size || (!busy.length && !active.includes('Immediate') && ![...set.values()].some(t => t._ref))) {
             return;
         }
         if (busy.length) {
@@ -116,7 +124,7 @@ function install() {
             next = next ? first(next, t) : t;
         }
         now = Math.max(now, next._due);
-        if (now > CAP) {
+        if (now - mark > CAP) {
             runaway();
         }
         runs++;
@@ -139,17 +147,22 @@ function install() {
             .find(l => !l.includes(__filename) && !l.includes('node_modules')) || '?').trim();
         const left = [...set.values()].slice(0, 10)
             .map(t => `\n  ${t._repeat ? 'every' : 'in'} ${t._ms} ms, set ${frame(t._where)}`);
-        throw new Error(`virtual-clock: page time passed ${CAP / 60000} min, so a test waits for something that ` +
-            `never comes (or left a window open); timers still set:${left.join('')}`);
+        throw new Error(`virtual-clock: page time passed ${CAP / 60000} min since the last progress (a check), so a ` +
+            `test waits for something that never comes (or left a window open); timers still set:${left.join('')}`);
     }
 
     const setTimeoutV = (fn, ms, ...args) => new Timeout(fn, ms, args, false);
     const setIntervalV = (fn, ms, ...args) => new Timeout(fn, ms, args, true);
+    // util.promisify(setTimeout), as Node's setTimeout gives it
+    setTimeoutV[util.promisify.custom] = (ms, value) => new Promise(resolve => setTimeoutV(resolve, ms, value));
     globalThis.setTimeout = timers.setTimeout = setTimeoutV;
     globalThis.setInterval = timers.setInterval = setIntervalV;
     globalThis.clearTimeout = globalThis.clearInterval = timers.clearTimeout = timers.clearInterval = clear;
     Date.now = () => epoch + now;
     performance.now = () => perfBase + now;
+    module.exports.progress = () => {
+        mark = now;
+    };
 
     // Each window's wall clock is the virtual one too (its Date is its own realm's), set before any script or test
     // reads it. A window whose timers or performance.now don't reach the clock (no time passes while it is made) stops

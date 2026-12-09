@@ -2,8 +2,16 @@
 // The virtual clock for jsdom suites (virtual-clock.js) on its own: Node's order of timers, the windows' clocks, its
 // guards and its switches. The guards and switches run in child processes, each a few lines on the clock.
 // npm ci (once, at the repository root), then: node tests/js/virtual-clock.test.js
-const clock = require('./virtual-clock');
 const { spawnSync } = require('child_process');
+// The checks expect the clock as it is with no switch: run under one (a loop over every suite, say), the test runs
+// again without them, and its children with it.
+const switches = Object.keys(process.env).filter(k => k.startsWith('VCLOCK_'));
+if (switches.length) {
+    const env = Object.assign({}, process.env);
+    switches.forEach(k => delete env[k]);
+    process.exit(spawnSync(process.execPath, [__filename], { env, stdio: 'inherit' }).status ?? 1);
+}
+const clock = require('./virtual-clock');
 const { JSDOM } = require('jsdom');
 
 let pass = 0, fail = 0, lastCheck = 'none yet';
@@ -58,6 +66,18 @@ const child = (code, env) => {
         setTimeout(() => ran.push('one'), 1);
         await wait(5);
         check('delays outside 1 ms to 2^31-1 ms are 1 ms, as Node\'s', ran.join() === '0,1,2,3,4,one', ran.join());
+    }
+    {
+        const t0 = Date.now(), at = [];
+        [1.5, 1000 / 60].forEach(ms => setTimeout(() => at.push(Date.now() - t0), ms));
+        await wait(20);
+        check('a delay with a fraction runs at the next whole millisecond, as Node\'s (jsdom\'s animation frames: 16.7 ms)', at.join() === '2,17', at.join());
+    }
+    {
+        const t0 = Date.now();
+        let got;
+        try { got = await require('util').promisify(setTimeout)(50, 'v'); } catch (e) { got = e.message; }
+        check('util.promisify(setTimeout) waits on the clock, as Node\'s gives it', got === 'v' && Date.now() - t0 === 50, got);
     }
     {
         const ran = [];
@@ -129,6 +149,13 @@ const child = (code, env) => {
         check('page time past the cap stops the run, naming the timers still set and where', r.status !== 0 && /page time passed 60 min/.test(r.err) && /every 1000 ms, set .*\[eval\]/.test(r.err), r.err.slice(0, 400));
     }
     {
+        // progress every 50 minutes for 200, then a wait that never ends after the last
+        const ok = child('let n = 0; const iv = setInterval(() => { require("./virtual-clock").progress(); if (++n === 4) { clearInterval(iv); console.log("done"); } }, 50 * 60000);');
+        const hang = child('setInterval(() => {}, 1000); setTimeout(() => require("./virtual-clock").progress(), 50 * 60000);');
+        check('the cap counts from the last progress(), not from the start', ok.status === 0 && ok.out === 'done\n' &&
+            hang.status !== 0 && /^virtual-clock: 6601\.0 s of page time/.test(hang.err), [ok, hang.err.slice(0, 200)]);
+    }
+    {
         const r = child('const { JSDOM } = require("jsdom"); setTimeout = (fn, ms) => 0; new JSDOM("<p>x</p>", { runScripts: "outside-only" });');
         check('a window whose timers don\'t reach the clock stops the run', r.status !== 0 && /not on the virtual clock/.test(r.err), r.err.slice(0, 300));
     }
@@ -141,6 +168,12 @@ const child = (code, env) => {
     {
         const r = child('setInterval(() => {}, 1000).unref(); setTimeout(() => console.log("done"), 10);');
         check('an unref\'d timer holds nothing: the run ends after the last other one, as Node\'s does', r.status === 0 && r.out === 'done\n' && !/page time passed/.test(r.err), r);
+    }
+    {
+        // an immediate that waits for an unref'd timer, as on Node: the immediate holds the process, so the timer runs
+        const r = child('let done = false, spins = 0; setInterval(() => { done = true; }, 10).unref(); ' +
+            '(function spin() { if (done) { console.log("ran"); } else if (++spins < 100000) { setImmediate(spin); } else { console.log("never ran"); } })();');
+        check('an unref\'d timer runs while an immediate holds the process', r.status === 0 && r.out === 'ran\n', r);
     }
     {
         // a timer set and cleared at once while a socket is open: the clock has nothing to run, so nothing to race past
@@ -182,6 +215,8 @@ const child = (code, env) => {
         const rand = out('const late = []; for (let i = 1; i <= 4; i++) { const t0 = Date.now(); setTimeout(() => { late[i - 1] = Date.now() - t0 - 100 * i; }, 100 * i); } ' +
             'setTimeout(() => console.log(late.join()), 100000);', { VCLOCK_JITTER: '32767' });
         check('VCLOCK_JITTER: the numbers are the C standard\'s rand (seed 1: 16838, 5758, 10113, 17515)', rand === '16838,5758,10113,17515', rand);
+        const seed0 = out('const t0 = Date.now(); setTimeout(() => console.log(Date.now() - t0 - 100), 100);', { VCLOCK_JITTER: '32767', VCLOCK_SEED: '0' });
+        check('VCLOCK_SEED=0 is a seed of its own (C\'s rand from 0 starts at 0), not seed 1', seed0 === '0', seed0);
         const sameDelay = env => out('const ran = []; for (let i = 0; i < 6; i++) { setTimeout(() => ran.push(i), 100); } ' +
             'setTimeout(() => console.log(ran.join()), 200);', env);
         const orders = bySeed(sameDelay, { VCLOCK_JITTER: '3' });

@@ -5,7 +5,7 @@
 // First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on a virtual
 // clock (virtual-clock.js says how; VCLOCK_OFF=1 runs on real time). setup()'s own clock (t.clock) still holds the
 // timers of a second or more.
-require('./virtual-clock');
+const clock = require('./virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
@@ -20,6 +20,7 @@ const S = TICKS;
 let pass = 0, fail = 0, lastCheck = 'none yet';
 function check(name, ok, detail) {
     lastCheck = name;
+    clock.progress(); // the clock stops a run only after 60 minutes of page time with no check
     if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + JSON.stringify(detail) : '')); }
 }
 // A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a failed
