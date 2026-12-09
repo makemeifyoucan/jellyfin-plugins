@@ -1,0 +1,480 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.ServerControlInterface.Maintenance;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.System;
+using MediaBrowser.Model.Tasks;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Health;
+
+/// <summary>
+/// Checks the server: disks, library folders, plugins, scheduled tasks, ffmpeg, crashes and the log's errors. With the
+/// health alerts on, it also checks the quick parts (all but the log) every few minutes, and keeps what it found for the
+/// dashboard's pages to tell administrators (<see cref="Alerts"/>, in /Status).
+/// </summary>
+public sealed class HealthService : IHostedService, IDisposable
+{
+    /// <summary>The longest the storage check waits: a share that doesn't answer would otherwise hold the page.</summary>
+    public static readonly TimeSpan StorageWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>The most of each log file read, from its end.</summary>
+    public const int LogTailBytes = 4 * 1024 * 1024;
+
+    /// <summary>How often the alerts' check runs; the first is a minute after Jellyfin starts.</summary>
+    public static readonly TimeSpan AlertsEvery = TimeSpan.FromMinutes(5);
+
+    // The start of the keys of the findings a check can leave out (Publish).
+    private const string DiskKey = "disk:";
+    private const string MissingKey = "missing:";
+    private const string PluginKey = "plugin:";
+    private const string Earlier = " (From an earlier check.)";
+
+    private readonly ISystemManager _system;
+    private readonly IServerApplicationHost _host;
+    private readonly IPluginManager _plugins;
+    private readonly ITaskManager _tasks;
+    private readonly IMediaEncoder _encoder;
+    private readonly IServerConfigurationManager _config;
+    private readonly IApplicationPaths _paths;
+    private readonly RestartService _restart;
+    private readonly MaintenanceService _maintenance;
+    private readonly ILogger<HealthService> _logger;
+    private readonly object _storageLock = new();
+    private Task<List<FolderLine>>? _storage;
+    private volatile List<AlertLine>? _alerts; // none until the first check: a device takes a list as complete
+    private int _watching; // 1 while the alerts' check runs
+    private Timer? _timer;
+
+    public HealthService(
+        ISystemManager system,
+        IServerApplicationHost host,
+        IPluginManager plugins,
+        ITaskManager tasks,
+        IMediaEncoder encoder,
+        IServerConfigurationManager config,
+        IApplicationPaths paths,
+        RestartService restart,
+        MaintenanceService maintenance,
+        ILogger<HealthService> logger)
+    {
+        _system = system;
+        _host = host;
+        _plugins = plugins;
+        _tasks = tasks;
+        _encoder = encoder;
+        _config = config;
+        _paths = paths;
+        _restart = restart;
+        _maintenance = maintenance;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Gets what the last check found to tell administrators about: its findings with a key, worst first; null until the
+    /// first check, and once a tick or a check finds the alerts off. The alerts' check and a look at the health page
+    /// both set it, so the page and the dashboard's card agree. A part a check couldn't reach keeps the last check's
+    /// alerts, so the card still tells them, and a device keeps a dismissed key while the list holds it, and forgets it
+    /// after a day without it (<see cref="Publish"/>).
+    /// </summary>
+    public List<AlertLine>? Alerts => _alerts;
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        if (!Plugin.StandsAside) // another copy runs (see the remarks on Plugin): it checks
+        {
+            _timer = new Timer(_ => _ = WatchAsync(), null, TimeSpan.FromMinutes(1), AlertsEvery);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        StopTimer();
+        return Task.CompletedTask;
+    }
+
+    public void Dispose() => _timer?.Dispose();
+
+    // A tick queued as the server shuts down can find the timer disposed: it is stopped then anyway.
+    private void StopTimer()
+    {
+        try
+        {
+            _timer?.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// The alerts' check: the quick parts, one check at a time; none while the alerts are off, or before Jellyfin has
+    /// finished starting.
+    /// </summary>
+    public async Task WatchAsync()
+    {
+        if (Plugin.StandsAside)
+        {
+            StopTimer(); // started before the copies could be told apart (see the remarks on Plugin)
+            return;
+        }
+
+        if (!Plugin.Config.HealthAlerts)
+        {
+            _alerts = null; // turned on again after this, nothing from before is sent until the next check
+            return;
+        }
+
+        // Jellyfin starts its hosted services, this one's timer among them, before it adds its scheduled tasks and finds
+        // ffmpeg (Jellyfin.Server/Program.cs:235 and 253, ApplicationHost.cs:424-438): a check before then would say
+        // ffmpeg is missing and leave the tasks out.
+        if (!_host.CoreStartupHasCompleted || Interlocked.Exchange(ref _watching, 1) == 1)
+        {
+            return;
+        }
+
+        try
+        {
+            await CheckAsync(false).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Server Control Interface: the health alerts' check failed");
+        }
+        finally
+        {
+            Volatile.Write(ref _watching, 0);
+        }
+    }
+
+    /// <summary>The words for a number of bytes: "812 MB", "4.2 GB", "1.8 TB".</summary>
+    public static string Size(long bytes)
+    {
+        if (bytes >= 1024 * HealthRules.GB)
+        {
+            return (bytes / (1024.0 * HealthRules.GB)).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " TB";
+        }
+
+        return bytes >= HealthRules.GB
+            ? (bytes / (double)HealthRules.GB).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " GB"
+            : (bytes / (1024.0 * 1024)).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " MB";
+    }
+
+    /// <summary>The findings from what was checked, worst first. Pure, for tests.</summary>
+    public static List<Finding> Findings(HealthReport r, IEnumerable<(string Name, string Version, PluginStatus Status)> plugins, bool pendingRestart)
+        => StorageFindings(r).Concat(PluginFindings(plugins, pendingRestart)).Concat(ServerFindings(r)).OrderByDescending(x => x.Level).ToList();
+
+    private static IEnumerable<Finding> StorageFindings(HealthReport r)
+    {
+        foreach (var d in r.Disks.Where(d => d.Level != Level.Ok))
+        {
+            var names = string.Join(", ", d.Folders.Select(x => x.Label).Distinct());
+            yield return new Finding
+            {
+                Level = d.Level,
+                Area = "Storage",
+                Key = $"{DiskKey}{d.Id}:{d.Level}", // not its free space, which changes all the time
+                Text = $"The disk with {names} has {Size(d.FreeBytes)} free" + (d.TotalBytes > 0 ? $" of {Size(d.TotalBytes)}." : ".") +
+                    (d.Folders.Any(x => x.Label == "Transcodes") ? " Converting needs room there, or playback stops." : string.Empty)
+            };
+        }
+
+        foreach (var m in r.Missing)
+        {
+            yield return new Finding
+            {
+                Level = Level.Error,
+                Area = m.Server ? "Storage" : "Libraries",
+                Key = $"{MissingKey}{m.Label}:{m.Path}",
+                Text = $"{m.Label}: {m.Path} isn't there." + (m.Server ? string.Empty : " Is the drive or share mounted (in Docker, the volume)? Until it is, the library looks empty.")
+            };
+        }
+
+        if (r.StorageTimedOut)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Storage", Key = "storage:slow", Text = $"The storage check didn't finish within {StorageWait.TotalSeconds:0} seconds: a drive or share isn't answering." };
+        }
+
+        if (r.StorageError is { } error)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Storage", Key = "storage:failed", Text = $"The storage check failed ({error}): the disks and library folders weren't checked." };
+        }
+    }
+
+    private static IEnumerable<Finding> PluginFindings(IEnumerable<(string Name, string Version, PluginStatus Status)> plugins, bool pendingRestart)
+    {
+        foreach (var p in plugins)
+        {
+            if (PluginLine.IsFailed(p.Status))
+            {
+                yield return new Finding
+                {
+                    Level = Level.Error,
+                    Area = "Plugins",
+                    Key = $"{PluginKey}{p.Name}:{p.Version}:{p.Status}",
+                    Text = $"{p.Name} {p.Version} " + (p.Status == PluginStatus.NotSupported ? "isn't made for this Jellyfin version." : "failed to load.") + " Dashboard › Plugins shows it."
+                };
+            }
+            else if (PluginLine.IsWaiting(p.Status))
+            {
+                yield return new Finding { Level = Level.Warning, Area = "Plugins", Text = $"{p.Name} {p.Version} waits for a restart to be " + (p.Status == PluginStatus.Deleted ? "removed." : "loaded.") };
+            }
+        }
+
+        if (pendingRestart && !plugins.Any(p => PluginLine.IsWaiting(p.Status)))
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Restarts", Text = "Jellyfin needs a restart to apply changes." };
+        }
+    }
+
+    // Tasks, ffmpeg, unclean starts, maintenance mode and the log.
+    private static IEnumerable<Finding> ServerFindings(HealthReport r)
+    {
+        foreach (var t in r.FailedTasks)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Tasks", Key = $"task:{t.Name}:{t.EndUtc.Ticks}", Text = $"The scheduled task \"{t.Name}\" failed the last time it ran." };
+        }
+
+        if (string.IsNullOrEmpty(r.FfmpegPath))
+        {
+            yield return new Finding { Level = Level.Error, Area = "Transcoding", Key = "ffmpeg", Text = "ffmpeg wasn't found: videos that need converting won't play, and no thumbnails are made." };
+        }
+
+        if (r.UncleanStarts > 0)
+        {
+            yield return new Finding
+            {
+                Level = Level.Warning,
+                Area = "Restarts",
+                Key = $"unclean:{r.LastUncleanStartUtc?.Ticks}", // a new one, not the count, which old ones leave
+                Text = (r.UncleanStarts == 1 ? "Jellyfin started once" : $"Jellyfin started {r.UncleanStarts} times") +
+                    " without stopping cleanly in the last 30 days: a crash, a power cut, or the container being killed."
+            };
+        }
+
+        if (r.MaintenanceSinceUtc is { } since)
+        {
+            yield return new Finding
+            {
+                Level = Level.Warning,
+                Area = "Maintenance",
+                Text = "Maintenance mode is on" + (r.CheckedUtc - since >= TimeSpan.FromHours(12) ? $" for {(int)(r.CheckedUtc - since).TotalHours} hours" : string.Empty) +
+                    ": only administrators can use Jellyfin. Dashboard › Server Control Interface turns it off."
+            };
+        }
+
+        var fatal = r.LogFatal;
+        if (fatal > 0)
+        {
+            yield return new Finding { Level = Level.Error, Area = "Log", Text = fatal == 1 ? "The log has a fatal error in the last 24 hours." : $"The log has {fatal} fatal errors in the last 24 hours." };
+        }
+    }
+
+    /// <summary>
+    /// The alerts to tell: the findings with a key, worst first, and from the last check's alerts those of a part this one
+    /// couldn't check (the storage, when a drive or share didn't answer or the check failed; the plugins, when their list
+    /// couldn't be read), said to be from an earlier check. A device would otherwise take them as gone. Pure, for tests.
+    /// </summary>
+    public static List<AlertLine> Publish(IEnumerable<Finding> findings, List<AlertLine>? last, bool storageUnchecked, bool pluginsUnchecked)
+    {
+        bool Unchecked(AlertLine a) => (storageUnchecked && (a.Key.StartsWith(DiskKey, StringComparison.Ordinal) || a.Key.StartsWith(MissingKey, StringComparison.Ordinal)))
+            || (pluginsUnchecked && a.Key.StartsWith(PluginKey, StringComparison.Ordinal));
+        return findings.Where(f => f.Key is not null).Select(f => new AlertLine { Key = f.Key!, Problem = f.Level == Level.Error, Text = f.Text })
+            .Concat((last ?? new List<AlertLine>()).Where(Unchecked)
+                .Select(a => new AlertLine { Key = a.Key, Problem = a.Problem, Text = a.Text.EndsWith(Earlier, StringComparison.Ordinal) ? a.Text : a.Text + Earlier }))
+            .OrderByDescending(a => a.Problem).ToList();
+    }
+
+    /// <summary>Checks the server; the log only with <paramref name="readLog"/> (it reads up to a few tens of MB).</summary>
+    public async Task<HealthReport> CheckAsync(bool readLog = true)
+    {
+        var now = DateTime.UtcNow;
+        var unclean = _restart.History.Entries.Where(e => e.Kind == "unexpected" && e.ReadyUtc > now.AddDays(-30)).Select(e => e.ReadyUtc).ToList();
+        var report = new HealthReport
+        {
+            CheckedUtc = now,
+            FfmpegPath = _encoder.EncoderPath,
+            FfmpegVersion = _encoder.EncoderVersion?.ToString(),
+            HardwareAcceleration = HardwareAcceleration(),
+            ServerVersion = _host.ApplicationVersionString,
+            StartedUtc = _restart.StartedUtc,
+            UncleanStarts = unclean.Count,
+            LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
+            MaintenanceSinceUtc = _maintenance.IsOn ? _maintenance.Line().SinceUtc ?? now : null,
+            FailedTasks = _tasks.ScheduledTasks
+                .Where(t => t.LastExecutionResult?.Status == TaskCompletionStatus.Failed)
+                .Select(t => new TaskFailure { Name = t.Name, EndUtc = t.LastExecutionResult.EndTimeUtc, Error = t.LastExecutionResult.ErrorMessage })
+                .OrderByDescending(t => t.EndUtc).ToList()
+        };
+
+        // The log read alongside the storage check, which can wait up to StorageWait on a drive that doesn't answer.
+        var log = readLog ? Task.Run(() => ReadLog(now)) : null;
+
+        // One storage check at a time: one on a drive or share that doesn't answer holds its thread until it does, and a
+        // look while it hangs waits on the same check rather than hold another thread.
+        Task<List<FolderLine>> storage;
+        lock (_storageLock)
+        {
+            if (_storage is null || _storage.IsCompleted)
+            {
+                _storage = Task.Run(Folders);
+            }
+
+            storage = _storage;
+        }
+
+        if (await Task.WhenAny(storage, Task.Delay(StorageWait)).ConfigureAwait(false) != storage)
+        {
+            report.StorageTimedOut = true;
+        }
+        else if (storage.Exception is { } failed)
+        {
+            // Jellyfin's list of libraries can throw (SystemManager.cs:88-96): the rest is still checked.
+            report.StorageError = failed.GetBaseException().Message;
+        }
+        else
+        {
+            var folders = await storage.ConfigureAwait(false);
+            report.Disks = HealthRules.Disks(folders);
+            report.Missing = folders.Where(f => !f.Found).ToList();
+        }
+
+        if (log is not null)
+        {
+            (report.LogErrors, report.LogFatal) = await log.ConfigureAwait(false);
+        }
+
+        // A list that can't be read for now (an install changing it) shows no plugins until the next look.
+        var installed = Plugin.Installed(_plugins);
+        var plugins = (installed ?? Array.Empty<LocalPlugin>()).Select(p => (p.Name, p.Version.ToString(), p.Manifest.Status)).ToList();
+        report.Findings = Findings(report, plugins, _host.HasPendingRestart);
+        report.Errors = report.Findings.Count(x => x.Level == Level.Error);
+        report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);
+        // With the alerts off, nothing is kept to send at once when they are turned on again. Turned off and on within
+        // one tick (WatchAsync clears them too), the last check's are still sent until the next.
+        _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, installed is null) : null;
+        return report;
+    }
+
+    private string? HardwareAcceleration()
+    {
+        try
+        {
+            return _config.GetEncodingOptions().HardwareAccelerationType.ToString();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException)
+        {
+            return null;
+        }
+    }
+
+    private List<FolderLine> Folders()
+    {
+        var info = _system.GetSystemStorageInfo();
+        var list = new List<FolderLine>();
+        void Add(string label, FolderStorageInfo? folder, bool server, bool madeWhenNeeded = false)
+        {
+            if (folder is null || string.IsNullOrEmpty(folder.Path))
+            {
+                return;
+            }
+
+            var path = folder.ResolvedPath ?? folder.Path;
+            list.Add(new FolderLine
+            {
+                Label = label,
+                Path = folder.Path,
+                Server = server,
+                Found = Directory.Exists(path) || (madeWhenNeeded && Path.GetDirectoryName(path) is { } parent && Directory.Exists(parent)),
+                FreeBytes = folder.FreeSpace,
+                UsedBytes = folder.UsedSpace,
+                DeviceId = folder.DeviceId,
+                StorageType = folder.StorageType
+            });
+        }
+
+        Add("Server data", info.ProgramDataFolder, true);
+        Add("Metadata", info.InternalMetadataFolder, true);
+        Add("Cache", info.CacheFolder, true);
+        // Jellyfin makes the image cache when it first resizes an image (src/Jellyfin.Drawing.Skia/SkiaEncoder.cs:717),
+        // and Clean Cache Directory deletes it once it is empty (Emby.Server.Implementations/ScheduledTasks/Tasks/
+        // DeleteCacheFileTask.cs:139): it isn't missing while the folder it goes in is there.
+        Add("Image cache", info.ImageCacheFolder, true, madeWhenNeeded: true);
+        Add("Transcodes", info.TranscodingTempFolder, true);
+        Add("Logs", info.LogFolder, true);
+        foreach (var library in info.Libraries ?? Array.Empty<LibraryStorageInfo>())
+        {
+            foreach (var folder in library.Folders ?? Array.Empty<FolderStorageInfo>())
+            {
+                Add(library.Name, folder, false);
+            }
+        }
+
+        return list;
+    }
+
+    // The latest error groups, and the fatal entries counted before the list is cut.
+    private (List<LogGroup> Groups, int Fatal) ReadLog(DateTime nowUtc)
+    {
+        var lines = new List<string>();
+        List<string> names;
+        try
+        {
+            names = HealthRules.LogFiles(Directory.EnumerateFiles(_paths.LogDirectoryPath, "log_*.log").Select(f => Path.GetFileName(f)), nowUtc, TimeZoneInfo.Local);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Server Control Interface: couldn't list {Path}", _paths.LogDirectoryPath);
+            names = new List<string>();
+        }
+
+        foreach (var name in Enumerable.Reverse(names))
+        {
+            var path = Path.Combine(_paths.LogDirectoryPath, name);
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    continue;
+                }
+
+                // Jellyfin keeps writing the file: read it shared, from its last few megabytes.
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var skip = Math.Max(0, stream.Length - LogTailBytes);
+                stream.Seek(skip, SeekOrigin.Begin);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                if (skip > 0)
+                {
+                    reader.ReadLine(); // the cut line
+                }
+
+                string? line;
+                while ((line = reader.ReadLine()) is not null)
+                {
+                    lines.Add(line);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogDebug(ex, "Server Control Interface: couldn't read {Path}", path);
+            }
+        }
+
+        var groups = HealthRules.ScanLog(lines, nowUtc.AddHours(-24));
+        return (groups.Take(50).ToList(), groups.Sum(g => g.FatalCount));
+    }
+}

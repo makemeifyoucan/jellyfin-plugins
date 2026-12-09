@@ -15,6 +15,10 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "HomeLoadProbe", "HomeLoadPr
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Jellyfin.Plugin.HomeLoadProbe", "HomeLoadProbe\Jellyfin.Plugin.HomeLoadProbe\Jellyfin.Plugin.HomeLoadProbe.csproj", "{4A70D283-B876-459E-B51D-1E258D77EE59}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "ServerControlInterface", "ServerControlInterface", "{51BEFDAB-A220-B661-4AA1-5899BAECF152}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Jellyfin.Plugin.ServerControlInterface", "ServerControlInterface\Jellyfin.Plugin.ServerControlInterface\Jellyfin.Plugin.ServerControlInterface.csproj", "{A2A00191-93FA-41C7-92E9-C55310F06EC5}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -61,6 +65,18 @@ Global
 		{4A70D283-B876-459E-B51D-1E258D77EE59}.Release|x64.Build.0 = Release|Any CPU
 		{4A70D283-B876-459E-B51D-1E258D77EE59}.Release|x86.ActiveCfg = Release|Any CPU
 		{4A70D283-B876-459E-B51D-1E258D77EE59}.Release|x86.Build.0 = Release|Any CPU
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5}.Debug|x64.Build.0 = Debug|Any CPU
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5}.Debug|x86.Build.0 = Debug|Any CPU
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5}.Release|x64.ActiveCfg = Release|Any CPU
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5}.Release|x64.Build.0 = Release|Any CPU
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5}.Release|x86.ActiveCfg = Release|Any CPU
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -69,5 +85,6 @@ Global
 		{B9491D9F-43F9-40E6-9961-CE40FB2E9D74} = {FAE715F2-C3D7-B162-F519-260B0F856014}
 		{258427B6-1344-406B-9054-165E1A011C0D} = {C735F5A6-E114-3386-E835-E4721EA6A0A3}
 		{4A70D283-B876-459E-B51D-1E258D77EE59} = {2B361303-7F68-2F51-217A-BA27A924886E}
+		{A2A00191-93FA-41C7-92E9-C55310F06EC5} = {51BEFDAB-A220-B661-4AA1-5899BAECF152}
 	EndGlobalSection
 EndGlobal

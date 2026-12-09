@@ -10,21 +10,29 @@
 # Needs repo.jellyfin.org and Jellyfin's download mirrors (the jellyfin-plugins cloud environment allows them).
 # JELLYFIN_VERSION (default 12.4), JELLYFIN_LIVE_DIR (default /tmp/jellyfin-live), JELLYFIN_LIVE_PASSWORD (default
 # "live-test": a throwaway account on a server that only this container can reach).
+# JELLYFIN_VERSION may also name a development build (README, *Checking against Jellyfin's next version*): "unstable"
+# (the latest weekly build), "unstable-<YYYYMMDDHH>" (one of them), or a release candidate such as "13.0-rc1" (found
+# under repo.jellyfin.org's preview/). Each runs in a folder of its own (default /tmp/jellyfin-live-<build>), so the
+# stable server's data stays as it is; live-media.py shares its files between the jellyfin-live* folders. One server
+# runs at a time: starting one, or stop, stops whichever runs.
 # JELLYFIN_LIVE_PLUGINS (default: all): the plugin folders to install, space-separated, e.g. "DogEar" to check one
 # plugin alone; the others are removed from the server.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 VERSION=${JELLYFIN_VERSION:-12.4}
-DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live}
-PASSWORD=${JELLYFIN_LIVE_PASSWORD:-live-test}
-BASE=http://127.0.0.1:8096
-AUTH='MediaBrowser Client="live-server", Device="container", DeviceId="jellyfin-plugins-live", Version="1.0"'
-BIN="$DIR/server/jellyfin/jellyfin"
+REPO=https://repo.jellyfin.org/files/server/linux
 
+# Every live server, whichever folder and whichever script started it (ServerControlInterface's live-two-copies.sh
+# starts its own): they all run <folder>/server/jellyfin/jellyfin --datadir <folder>/data, and share port 8096.
 stop() {
-    if pkill -f "$BIN" 2>/dev/null; then
-        for _ in $(seq 1 20); do pgrep -f "$BIN" >/dev/null || break; sleep 0.5; done
+    local pids
+    pids=$(pgrep -f '^[^ ]*/server/jellyfin/jellyfin --datadir ' || true)
+    if [ -n "$pids" ]; then
+        kill $pids 2>/dev/null || true
+        for _ in $(seq 1 20); do kill -0 $pids 2>/dev/null || break; sleep 0.5; done
+        # One still running after 10 seconds would keep port 8096 from the next start.
+        kill -9 $pids 2>/dev/null || true
         echo "Jellyfin stopped"
     fi
 }
@@ -34,12 +42,55 @@ if [ "${1:-start}" = stop ]; then
     exit 0
 fi
 
+# The folders a listing on repo.jellyfin.org links to, one a line; none when it can't be read or lists nothing (it
+# never fails, so a lookup that finds nothing gets to its own message instead of ending the script under set -e).
+listing() { curl -fsSL --max-time 60 "$1" | grep -oE 'href="[^"./][^"]*"' | sed 's/^href="//; s/"$//' || true; }
+if [ "$VERSION" = unstable ]; then
+    latest=$(listing "$REPO/unstable/" | { grep -E '^[0-9]{10}/$' || true; } | sort | tail -n 1)
+    [ -n "$latest" ] || { echo "no unstable build listed at $REPO/unstable/"; exit 1; }
+    VERSION=unstable-${latest%/}
+fi
+case $VERSION in
+    unstable-*|*-rc*) DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live-$VERSION} ;;
+    *) DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live} ;;
+esac
+PASSWORD=${JELLYFIN_LIVE_PASSWORD:-live-test}
+BASE=http://127.0.0.1:8096
+AUTH='MediaBrowser Client="live-server", Device="container", DeviceId="jellyfin-plugins-live", Version="1.0"'
+BIN="$DIR/server/jellyfin/jellyfin"
+
+# A folder holds one build's data: Jellyfin migrates the database it finds to its own version, which an older build
+# can't read, so a development build shares its folder with no other build (a newer stable version is Jellyfin's own
+# upgrade, as users get it).
+development() { case $1 in unstable-*|*-rc*) true ;; *) false ;; esac; }
+was=$(cat "$DIR/server/.version" 2>/dev/null || true)
+if [ -n "$was" ] && [ "$was" != "$VERSION" ] && [ -d "$DIR/data" ] && { development "$was" || development "$VERSION"; }; then
+    echo "$DIR holds $was's data: start $VERSION in a folder of its own (JELLYFIN_LIVE_DIR), or remove that one"
+    exit 1
+fi
+
 # The server: Jellyfin's portable Linux build, with its web client. The download is redirected to a mirror near the
 # container; a mirror the network doesn't allow fails, and the next try usually lands on another.
 mkdir -p "$DIR"
 TAR="$DIR/jellyfin_$VERSION-amd64.tar.gz"
 if [ ! -s "$TAR" ]; then
-    URL="https://repo.jellyfin.org/files/server/linux/stable/v$VERSION/amd64/jellyfin_$VERSION-amd64.tar.gz"
+    case $VERSION in
+        # A weekly build: one the listing names (a mistyped or removed one would only fail five downloads).
+        unstable-*)
+            builds=$(listing "$REPO/unstable/")
+            echo "$builds" | grep -qxF -- "${VERSION#unstable-}/" ||
+                { echo "no $VERSION build under $REPO/unstable/ (the latest: $(echo "$builds" | grep -E '^[0-9]{10}/$' | sort | tail -n 3 | tr '\n' ' '))"; exit 1; }
+            URL="$REPO/unstable/${VERSION#unstable-}/amd64/jellyfin_${VERSION#unstable-}-amd64.tar.gz" ;;
+        # A release candidate: its folder under preview/, and the amd64 tarball in it (the layout is Jellyfin's to pick).
+        # The name is matched whole: 13.0-rc1 isn't in v13.0-rc10/ or v113.0-rc1/.
+        *-rc*)
+            previews=$(listing "$REPO/preview/")
+            folder=$(echo "$previews" | { grep -E -- "(^|[^0-9.])${VERSION//./\\.}([^0-9]|$)" || true; } | head -n 1)
+            file=${folder:+$(listing "$REPO/preview/${folder}amd64/" | { grep -E 'amd64\.tar\.gz$' || true; } | head -n 1)}
+            [ -n "$file" ] || { echo "no $VERSION build under $REPO/preview/ (it lists: $(echo "${previews:-nothing}" | tr '\n' ' '))"; exit 1; }
+            URL="$REPO/preview/${folder}amd64/$file" ;;
+        *) URL="$REPO/stable/v$VERSION/amd64/jellyfin_$VERSION-amd64.tar.gz" ;;
+    esac
     for try in 1 2 3 4 5; do
         curl -fsSL --max-time 600 -o "$TAR.part" "$URL" && mv "$TAR.part" "$TAR" && break
         echo "download failed (try $try), retrying"
@@ -47,7 +98,9 @@ if [ ! -s "$TAR" ]; then
     done
     [ -s "$TAR" ] || { echo "could not download Jellyfin $VERSION: is repo.jellyfin.org (and its mirrors) allowed?"; exit 1; }
 fi
-if [ ! -x "$BIN" ] || [ "$(cat "$DIR/server/.version" 2>/dev/null)" != "$VERSION" ]; then
+# Whichever server runs, stopped before its files are replaced.
+stop
+if [ ! -x "$BIN" ] || [ "$was" != "$VERSION" ]; then
     rm -rf "$DIR/server"
     mkdir -p "$DIR/server"
     tar -xzf "$TAR" -C "$DIR/server"
@@ -55,7 +108,6 @@ if [ ! -x "$BIN" ] || [ "$(cat "$DIR/server/.version" 2>/dev/null)" != "$VERSION
 fi
 
 # The plugins: each plugin's zip for the version its build.yaml names, fresh on every start.
-stop
 mkdir -p "$DIR/data/plugins" "$DIR/cache" "$DIR/log"
 # A plugin's folders from earlier starts: this script's (<slug>_<version>) and one Jellyfin installed itself from a
 # repository, which takes the plugin's name (Home Load Probe_1.0.5.0). Left there, Jellyfin loads it beside the fresh
@@ -113,6 +165,8 @@ for _ in $(seq 1 30); do
     sleep 2
 done
 [ -n "${token:-}" ] || { echo "couldn't sign in as admin; see $DIR/server.log"; exit 1; }
+# Jellyfin's own plugins carry the server's version (13.0.0.0 on 13.0.0), whatever JELLYFIN_VERSION named the build.
+server=$(curl -fs "$BASE/System/Info/Public" | python3 -c 'import json, sys; print(json.load(sys.stdin)["Version"])')
 curl -fs "$BASE/Plugins" -H "Authorization: $AUTH, Token=\"$token\"" |
-    python3 -c 'import json, sys; [print(" ", p["Name"], p["Version"], p["Status"]) for p in json.load(sys.stdin) if not p["Version"].startswith(sys.argv[1])]' "$VERSION"
+    python3 -c 'import json, sys; [print(" ", p["Name"], p["Version"], p["Status"]) for p in json.load(sys.stdin) if not p["Version"].startswith(sys.argv[1])]' "$server"
 echo "Jellyfin $VERSION at $BASE/web/ (admin / $PASSWORD); log: $DIR/server.log"

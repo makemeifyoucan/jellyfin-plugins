@@ -1,0 +1,424 @@
+// The plugin's settings page (configPage.html) in a simulated jellyfin-web dashboard (jsdom): settings loaded and
+// saved, the scheduled restart and the recent restarts drawn from the server's state, odd states included.
+// Run: node page.test.js (jsdom from the repository's node_modules)
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+
+const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/configPage.html'), 'utf8');
+
+let pass = 0, fail = 0;
+function check(name, ok, detail) {
+    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+// jsdom fires no unhandledrejection on the window: a promise the page leaves rejected (a request whose failure it doesn't
+// handle) reaches this process. Each counts as an error of the window opened last (its case's 'no errors' checks), and
+// the check at the end counts them all.
+const unhandled = [];
+let errorsNow = null;
+process.on('unhandledRejection', e => { unhandled.push(String(e)); if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); } });
+
+const now = Date.now();
+const iso = ms => new Date(ms).toISOString();
+const fullStatus = {
+    BootId: 'b', PendingRestart: true,
+    WaitingPlugins: [{ Name: 'DogEar', Version: '0.9.2.0', Status: 'Restart' }, { Name: 'Old', Version: '1.0', Status: 'Deleted' }],
+    FailedPlugins: [{ Name: 'Broken', Version: '2.0', Status: 'Malfunctioned' }],
+    Streams: [{ User: 'Sam' }], Tasks: [],
+    Plan: { Mode: 'idle', By: 'admin', CreatedUtc: iso(now) },
+    TypicalSeconds: 24.6,
+    History: [
+        { StoppedUtc: iso(now - 60000), ReadyUtc: iso(now - 35000), Seconds: 25, Kind: 'restart', By: 'admin', How: 'idle', FailedPlugins: ['Broken 2.0'] },
+        { StoppedUtc: iso(now - 7200000), ReadyUtc: iso(now - 7100000), Seconds: 100, Kind: 'shutdown', FailedPlugins: [] },
+        { StoppedUtc: null, ReadyUtc: iso(now - 9000000), Seconds: null, Kind: 'unexpected', FailedPlugins: [] },
+        { StoppedUtc: iso(now - 9900000), ReadyUtc: iso(now - 9890000), Seconds: 0.4, Kind: 'restart', FailedPlugins: [] },
+        { ReadyUtc: iso(now - 10000000), Kind: 'first', FailedPlugins: [] }
+    ]
+};
+
+async function open(status, opts = {}) {
+    const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=Server%20Control%20Interface', runScripts: 'outside-only', pretendToBeVisual: true });
+    const w = dom.window;
+    const shown = { loading: 0, alerts: [], saved: 0, ajax: [], updated: null, opened: 0, cornered: 0, gets: 0 };
+    // state.hold: each /Status request waits for the test to answer it (state.held[i](status or Error)); state.holdConfig the
+    // same for each settings read (state.heldConfig[i](settings or Error)). state.known: the state the page script knows.
+    const state = { status, loadFails: opts.loadFails || 0, hold: false, held: [], holdConfig: false, heldConfig: [], known: null };
+    w.Dashboard = {
+        showLoadingMsg: () => { shown.loading++; },
+        hideLoadingMsg: () => { shown.loading--; },
+        processPluginConfigurationUpdateResult: () => { shown.loading--; shown.saved++; },
+        alert: m => shown.alerts.push(m)
+    };
+    const config = Object.assign({ ReplaceRestartButton: true, ShowRestartCard: false, ReloadWhenBack: true, HealthAlerts: false, CountdownMinutes: 10, ViewerMessage: 'Back soon.' }, opts.config);
+    w.ApiClient = {
+        getUrl: p => 'http://srv/' + p,
+        getJSON: () => {
+            shown.gets++;
+            if (state.hold) {
+                return new Promise((resolve, reject) => state.held.push(a => a instanceof Error ? reject(a) : resolve(JSON.parse(JSON.stringify(a)))));
+            }
+            const s = state.status;
+            const answer = () => s instanceof Error ? Promise.reject(s) : Promise.resolve(JSON.parse(JSON.stringify(s)));
+            return opts.delay ? wait(opts.delay).then(answer) : answer();
+        },
+        getPluginConfiguration: () => state.holdConfig
+            ? new Promise((resolve, reject) => state.heldConfig.push(c => c instanceof Error ? reject(c) : resolve(Object.assign({}, config, c))))
+            : state.loadFails-- > 0 ? Promise.reject(new Error('500')) : Promise.resolve(Object.assign({}, config)),
+        updatePluginConfiguration: (id, c) => { shown.updated = c; return opts.saveFails ? Promise.reject(new Error('400')) : Promise.resolve({}); },
+        // A failed request rejects with the response, as jellyfin-apiclient's ajax does: its status (ajaxFails: true is a 500).
+        ajax: o => {
+            shown.ajax.push(o);
+            const status = opts.ajaxFails === true ? 500 : opts.ajaxFails;
+            return status ? Promise.reject(Object.assign(new Error(String(status)), { status })) : Promise.resolve();
+        }
+    };
+    // opts.knows: the page script says what it knows (state(), as sci.js does), and its refresh() reads the server's state
+    // that many ms later and sends sci-status, as sci.js does on a change.
+    if (opts.withScript) {
+        w.ServerControlInterface = {
+            openRestartDialog: () => { shown.opened++; return opts.dialogFails ? false : true; },
+            refresh: () => {
+                shown.cornered++;
+                return !opts.knows ? Promise.resolve() : wait(opts.knows).then(() => {
+                    state.known = JSON.parse(JSON.stringify(state.status));
+                    w.dispatchEvent(new w.Event('sci-status'));
+                });
+            }
+        };
+        if (opts.knows) { w.ServerControlInterface.state = () => ({ admin: true, status: state.known }); }
+    }
+    w.confirm = () => { shown.asked = (shown.asked || 0) + 1; return !!opts.confirm; };
+    const errors = [];
+    errorsNow = errors;
+    w.addEventListener('error', e => errors.push(e.message));
+    for (const s of w.document.querySelectorAll('script')) {
+        w.eval(s.textContent);
+    }
+    w.document.querySelector('#ServerControlInterfacePage').dispatchEvent(new w.Event('pageshow'));
+    await wait(50);
+    return { w, doc: w.document, shown, errors, state };
+}
+
+(async () => {
+    {
+        const { doc, shown, errors } = await open(fullStatus, { withScript: true });
+        check('settings: loaded, spinner gone', doc.querySelector('#ReplaceRestartButton').checked && !doc.querySelector('#ShowRestartCard').checked &&
+            doc.querySelector('#ReloadWhenBack').checked && !doc.querySelector('#HealthAlerts').checked && doc.querySelector('#CountdownMinutes').value === '10' &&
+            doc.querySelector('#ViewerMessage').value === 'Back soon.' && shown.loading === 0, shown.loading);
+        const plan = doc.querySelector('#sciPlan').textContent;
+        check('plan: the scheduled restart, in words, with a dot', /When nobody is watching: waiting for 1 stream/.test(plan) && /Asked by admin/.test(plan) &&
+            !!doc.querySelector('#sciPlan .sciDot'), plan);
+        check('plan: Cancel offered', !doc.querySelector('#sciCancel').classList.contains('hide'));
+        check('plan: plugins waiting, a removed one marked', /DogEar 0\.9\.2\.0, Old 1\.0 \(removed\)/.test(plan), plan);
+        check('plan: a failed plugin in error text', /Failed to load: Broken 2\.0/.test(doc.querySelector('#sciPlan .sciError').textContent));
+        const history = doc.querySelector('#sciHistory');
+        check('history: usual time', /Usually back in 25s/.test(history.textContent), history.textContent.slice(0, 100));
+        const rows = [...history.querySelectorAll('tbody tr')];
+        check('history: one row per restart', rows.length === 5);
+        check('history: how, in words', /Restart, when nobody was watching/.test(rows[0].textContent) && /Shut down, then started again/.test(rows[1].textContent) &&
+            /Started without stopping cleanly/.test(rows[2].textContent) && /First start with this plugin/.test(rows[4].textContent), rows.map(r => r.textContent).join(' / '));
+        check('history: a crash is error text', !!rows[2].querySelector('.sciError'));
+        check('history: durations as words with units', /25s/.test(rows[0].textContent) && /1m 40s/.test(rows[1].textContent) && /Under 1s/.test(rows[3].textContent));
+        check('history: no duration without a clean stop, faded', rows[2].cells[1].querySelector('.sciNothing') !== null);
+        check('history: failed plugins named, all loaded faded', /Failed: Broken 2\.0/.test(rows[0].textContent) && rows[1].querySelector('.sciNothing') && /All loaded/.test(rows[1].textContent));
+        check('history: each value cell names its column (shown on phones)', [...rows[0].querySelectorAll('.sciLabel')].map(l => l.textContent).join() === 'Took,How,Asked by,Plugins');
+        check('history: empty cells marked, so phones hide them', rows[1].cells[3].classList.contains('sciEmpty') && !rows[0].cells[3].classList.contains('sciEmpty'));
+        doc.querySelector('#sciRestart').click();
+        check('Restart… opens the page script\'s dialog', shown.opened === 1 && !shown.asked);
+        doc.querySelector('#sciCancel').click();
+        await wait(20);
+        check('Cancel restart: DELETE on the server', shown.ajax.length === 1 && shown.ajax[0].type === 'DELETE' && /ServerControlInterface\/Restart$/.test(shown.ajax[0].url));
+        check('Cancel restart: the page script\'s corner card follows at once (it said a restart was scheduled)', shown.cornered === 1, shown.cornered);
+        check('no errors', errors.length === 0, errors.join(' | '));
+        check('colours only from Jellyfin\'s theme (no inline colours, hex only as a theme variable\'s fallback)', !/style="[^"]*color/.test(html) &&
+            (html.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (html.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
+        check('design: one style block scoped under the page id', (html.match(/<style>/g) || []).length === 1 &&
+            html.split('<style>')[1].split('</style>')[0].split('\n').filter(l => /\{/.test(l) && !/@media/.test(l)).every(l => /#ServerControlInterfacePage/.test(l)));
+        // README Settings pages: each section a verticalSection verticalSection-extrabottompadding, the last before Save a
+        // plain verticalSection.
+        const sections = [...doc.querySelectorAll('#ServerControlInterfaceForm .verticalSection')];
+        check('design: every section before Save but the last with verticalSection-extrabottompadding, the last plain', sections.length > 1 &&
+            sections.slice(0, -1).every(s => s.classList.contains('verticalSection-extrabottompadding')) &&
+            !sections[sections.length - 1].classList.contains('verticalSection-extrabottompadding'), sections.map(s => s.className).join(' / '));
+        const intro = doc.querySelector('.sciIntro').textContent;
+        check('intro: the health alerts as what they are, a corner card (no sound)', /see in a corner card when a health check turns bad/.test(intro) && !/\bhear\b/.test(intro), intro);
+    }
+    {
+        const { doc, shown, errors } = await open({ History: [], Plan: null });
+        check('empty: no plan, faded', doc.querySelector('#sciPlan .sciNothing').textContent === 'None.' && doc.querySelector('#sciCancel').classList.contains('hide'));
+        check('empty: no restarts yet', /No restarts yet/.test(doc.querySelector('#sciHistory').textContent));
+        check('empty: no errors', errors.length === 0, errors.join(' | '));
+        doc.querySelector('#CountdownMinutes').value = '99999';
+        doc.querySelector('#ShowRestartCard').checked = true;
+        doc.querySelector('#HealthAlerts').checked = true;
+        doc.querySelector('#ViewerMessage').value = '  Hello  ';
+        doc.querySelector('#ServerControlInterfaceForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
+        await wait(50);
+        check('save: saved, spinner gone', shown.saved === 1 && shown.loading === 0, JSON.stringify(shown));
+        check('save: values kept in range and trimmed', shown.updated.CountdownMinutes === 1440 && shown.updated.ShowRestartCard === true && shown.updated.ViewerMessage === 'Hello', JSON.stringify(shown.updated));
+        check('save: the health alerts switch', shown.updated.HealthAlerts === true, JSON.stringify(shown.updated));
+        doc.querySelector('#sciRestart').click();
+        check('Restart… without the page script: asks first (declined: nothing sent)', shown.ajax.length === 0 && shown.asked === 1);
+    }
+    {
+        // The settings always name HealthAlerts: Jellyfin sends the ones Plugin.LoadSettings loaded, where a file saved by
+        // 0.1.0.0 gets it off with the dialog and the card both off, on otherwise (README's table). The page's `!== false`
+        // covers only an answer without it. Read off over a box ticked by an earlier read (shown again, the settings changed
+        // meanwhile): unticked.
+        const { w, doc, state } = await open({ History: [], Plan: null }, { config: { HealthAlerts: true } });
+        const box = doc.querySelector('#HealthAlerts');
+        const ticked = box.checked;
+        state.holdConfig = true;
+        const pageEl = doc.querySelector('#ServerControlInterfacePage');
+        pageEl.dispatchEvent(new w.Event('pagehide'));
+        pageEl.dispatchEvent(new w.Event('pageshow'));
+        state.heldConfig[0]({ HealthAlerts: false });
+        await wait(10);
+        check('settings: the health alerts read off over a ticked box: unticked', ticked && !box.checked, ticked + ' / ' + box.checked);
+    }
+    {
+        // The page script's dialog failing to open: the page asks as it would without it.
+        const { doc, shown, errors } = await open({ History: [], Plan: null }, { withScript: true, dialogFails: true });
+        doc.querySelector('#sciRestart').click();
+        check('Restart… when the page script\'s dialog can\'t open: asks first (declined: nothing sent)', shown.opened === 1 && shown.asked === 1 && shown.ajax.length === 0 && errors.length === 0);
+    }
+    {
+        // A restart scheduled through the page script's dialog: the page script says the state changed, the page follows.
+        const { w, doc, shown, state } = await open({ History: [], Plan: null }, { withScript: true });
+        doc.querySelector('#sciRestart').click();
+        state.status = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('the page script\'s sci-status: the scheduled restart shown, Cancel offered', shown.opened === 1 && /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) &&
+            !doc.querySelector('#sciCancel').classList.contains('hide'), doc.querySelector('#sciPlan').textContent);
+        const pageEl = doc.querySelector('#ServerControlInterfacePage');
+        pageEl.dispatchEvent(new w.Event('pagehide'));
+        const gets = shown.gets;
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('sci-status: not listened to once the page is left', shown.gets === gets, shown.gets - gets);
+    }
+    {
+        // sci-status while a refresh is out: that refresh may answer with the state from before the change, so the page
+        // asks once more when it settles (not at the same time).
+        const { w, doc, shown, state } = await open({ History: [], Plan: null }, { withScript: true, delay: 30 });
+        const gets = shown.gets;
+        doc.querySelector('#sciRefresh').click();
+        state.status = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(10);
+        check('sci-status while a refresh is out: no second request while it is out', shown.gets === gets + 1, shown.gets - gets);
+        await wait(80);
+        check('sci-status while a refresh is out, answered with the state from before: asked once more, the new state drawn', shown.gets === gets + 2 &&
+            /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) && !doc.querySelector('#sciCancel').classList.contains('hide'),
+            (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent);
+        doc.querySelector('#sciRefresh').click();
+        w.dispatchEvent(new w.Event('sci-status'));
+        doc.querySelector('#ServerControlInterfacePage').dispatchEvent(new w.Event('pagehide'));
+        const left = shown.gets;
+        await wait(80);
+        check('sci-status while a refresh is out, then the page left: nothing more asked', shown.gets === left, shown.gets - left);
+    }
+    {
+        // The same with a page script that says what it knows: the refresh out answered with the state from before the
+        // change it knows of, so asked once more.
+        const { w, doc, shown, state } = await open({ History: [], Plan: null }, { withScript: true, delay: 30, knows: 5 });
+        const gets = shown.gets;
+        doc.querySelector('#sciRefresh').click();
+        state.status = state.known = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(100);
+        check('sci-status while a refresh is out, the page script knowing the new state: asked once more, the new state drawn', shown.gets === gets + 2 &&
+            /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent), (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent);
+        state.status = state.known = { History: [], Plan: null, Streams: [], Tasks: [] };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(60);
+        check('sci-status, the page script knowing a state the page doesn\'t show: asked, drawn', shown.gets === gets + 3 &&
+            !/When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) && doc.querySelector('#sciCancel').classList.contains('hide'), (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent);
+    }
+    {
+        // An action on the page, with a page script that says what it knows: the page asks the server's state once. The
+        // page script's sci-status, for the change its corner card's look saw, asks nothing more once the page shows it:
+        // whether it comes while the page's refresh is out or after it.
+        const { w, doc, shown, state, errors } = await open({ History: [], Maintenance: { On: false } }, { withScript: true, delay: 30, knows: 5 });
+        let gets = shown.gets;
+        state.status = { History: [], Maintenance: { On: true, Message: 'Moving', Mode: 'new' } };
+        doc.querySelector('#sciMaintMessage').value = 'Moving';
+        doc.querySelector('#sciMaintForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(120);
+        check('maintenance on, the page script telling of it while the page\'s refresh is out: asked once', shown.gets === gets + 1 && shown.cornered === 1 &&
+            /Viewers see: Moving/.test(doc.querySelector('#sciMaint').textContent) && errors.length === 0, (shown.gets - gets) + ' / ' + doc.querySelector('#sciMaint').textContent);
+        const second = await open({ History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] }, { withScript: true, knows: 20 });
+        gets = second.shown.gets;
+        second.state.status = { History: [], Plan: null, Streams: [], Tasks: [] };
+        second.doc.querySelector('#sciCancel').click();
+        await wait(80);
+        check('Cancel restart, the page script telling of it after the page\'s refresh: asked once', second.shown.gets === gets + 1 && second.shown.cornered === 1 &&
+            second.doc.querySelector('#sciCancel').classList.contains('hide') && second.errors.length === 0, (second.shown.gets - gets) + ' / ' + second.doc.querySelector('#sciPlan').textContent);
+    }
+    {
+        // Two refreshes out (an action's and a sci-status one, or Refresh pressed twice), the second answering first: the
+        // first's older answer isn't drawn over it.
+        const { doc, state, errors } = await open({ History: [], Plan: null }, { withScript: true });
+        state.hold = true;
+        doc.querySelector('#sciRefresh').click();
+        doc.querySelector('#sciRefresh').click();
+        state.held[1]({ History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [], Maintenance: { On: true, Message: 'Moving' } });
+        await wait(10);
+        state.held[0]({ History: [], Plan: null, Maintenance: { On: false } });
+        await wait(10);
+        check('two refreshes out, the second answering first: the first\'s older answer not drawn over it', /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) &&
+            !doc.querySelector('#sciCancel').classList.contains('hide') && /Viewers see: Moving/.test(doc.querySelector('#sciMaint').textContent) && errors.length === 0,
+            doc.querySelector('#sciPlan').textContent + ' / ' + doc.querySelector('#sciMaint').textContent);
+    }
+    {
+        // Restart… without the page script, confirmed: says it is restarting, or that it didn't.
+        const { doc, errors } = await open({ History: [], Plan: null }, { confirm: true });
+        doc.querySelector('#sciRestart').click();
+        await wait(20);
+        check('Restart… without the page script, confirmed: says it is restarting', /Restarting now\./.test(doc.querySelector('#sciPlan').textContent) && !!doc.querySelector('#sciPlan .sciDot') &&
+            errors.length === 0, doc.querySelector('#sciPlan').textContent);
+    }
+    {
+        const { doc, shown, errors } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: true });
+        const before = unhandled.length;
+        doc.querySelector('#sciRestart').click();
+        await wait(20);
+        check('Restart… without the page script, the request failing: says so', shown.alerts.length === 1 && /didn't restart/.test(shown.alerts[0]) &&
+            unhandled.length === before && errors.length === 0, shown.alerts.join(' | ') + unhandled.slice(before).join(' | '));
+    }
+    {
+        // A restart already under way, or Jellyfin shutting down: the server's 409 is said as that, not as a failure.
+        const { doc, shown } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: 409 });
+        doc.querySelector('#sciRestart').click();
+        await wait(20);
+        check('Restart… without the page script, Jellyfin already restarting (409): says so, not "try again"',
+            shown.alerts.length === 1 && /already restarting or shutting down/.test(shown.alerts[0]), shown.alerts.join(' | '));
+    }
+    {
+        // The settings failing to load: said, and Save writes nothing until a load succeeds.
+        const { w, doc, shown } = await open({ History: [] }, { loadFails: 1 });
+        const save = doc.querySelector('#ServerControlInterfaceForm [type="submit"]');
+        check('settings failed to load: says so, Save off, spinner gone', shown.alerts.length === 1 && /settings couldn't be loaded/.test(shown.alerts[0]) && save.disabled &&
+            shown.loading === 0, shown.alerts.join(' | '));
+        doc.querySelector('#ServerControlInterfaceForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(30);
+        check('settings failed to load: Save writes nothing', shown.updated === null && shown.loading === 0, JSON.stringify(shown.updated));
+        doc.querySelector('#ServerControlInterfacePage').dispatchEvent(new w.Event('pageshow'));
+        await wait(30);
+        doc.querySelector('#ServerControlInterfaceForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(30);
+        check('settings loaded the next time: Save on, saves what was read', !save.disabled && shown.saved === 1 && shown.updated.ShowRestartCard === false &&
+            shown.updated.ReplaceRestartButton === true, JSON.stringify(shown.updated));
+    }
+    {
+        // Shown, left and shown again while the settings read is out: the first read, answering last, doesn't fill the form
+        // over the second's (and what was changed since), nor, failing last, say Save is off when it isn't.
+        const { w, doc, shown, state, errors } = await open({ History: [] }, { config: { ShowRestartCard: false } });
+        const pageEl = doc.querySelector('#ServerControlInterfacePage');
+        const save = doc.querySelector('#ServerControlInterfaceForm [type="submit"]');
+        const showAgain = () => { pageEl.dispatchEvent(new w.Event('pagehide')); pageEl.dispatchEvent(new w.Event('pageshow')); };
+        state.holdConfig = true;
+        showAgain();
+        showAgain();
+        state.heldConfig[1]({ ShowRestartCard: true });
+        await wait(10);
+        doc.querySelector('#ReplaceRestartButton').checked = false; // changed since
+        state.heldConfig[0]({ ShowRestartCard: false });
+        await wait(10);
+        check('shown again while the settings read is out, the first answering last: the form keeps the second\'s, and what was changed since', state.heldConfig.length === 2 &&
+            doc.querySelector('#ShowRestartCard').checked && !doc.querySelector('#ReplaceRestartButton').checked && !save.disabled,
+            doc.querySelector('#ShowRestartCard').checked + ' / ' + doc.querySelector('#ReplaceRestartButton').checked + ' / ' + save.disabled);
+        showAgain();
+        showAgain();
+        state.heldConfig[3]({});
+        await wait(10);
+        state.heldConfig[2](new Error('500'));
+        await wait(10);
+        check('shown again while the settings read is out, the first failing last: nothing said, Save stays on', shown.alerts.length === 0 && !save.disabled && errors.length === 0,
+            shown.alerts.join(' | ') + ' / ' + save.disabled);
+    }
+    {
+        // Odd answers: missing lists, wrong types, names with markup.
+        const odd = { Plan: { Mode: 'countdown', AtUtc: iso(now + 300000) }, Streams: 'x', WaitingPlugins: null, FailedPlugins: [{ Name: '<b>x</b>', Version: '1' }],
+            History: [{ Kind: 'restart', ReadyUtc: 'not a date', Seconds: 'soon', FailedPlugins: null, By: '<i>me</i>' }] };
+        const { doc, errors, shown } = await open(odd);
+        check('odd: still draws', /After warning viewers, at/.test(doc.querySelector('#sciPlan').textContent) && doc.querySelectorAll('#sciHistory tbody tr').length === 1);
+        check('odd: names escaped', !doc.querySelector('#sciPlan b') && !doc.querySelector('#sciHistory i') && /<i>me<\/i>/.test(doc.querySelector('#sciHistory').textContent));
+        check('odd: no errors, spinner gone', errors.length === 0 && shown.loading === 0, errors.join(' | '));
+    }
+    {
+        const { doc, errors, shown } = await open(new Error('500'));
+        check('server error: says so, settings still load', /Couldn't load the server's state/.test(doc.querySelector('#sciPlan').textContent) &&
+            doc.querySelector('#ReplaceRestartButton').checked && shown.loading === 0 && errors.length === 0, errors.join(' | '));
+    }
+    {
+        const { doc, shown } = await open({ History: [] }, { saveFails: true });
+        doc.querySelector('#ServerControlInterfaceForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
+        await wait(50);
+        check('failed save: spinner gone, says so', shown.saved === 0 && shown.loading === 0 && shown.alerts.length === 1, JSON.stringify(shown));
+    }
+
+    {
+        // Maintenance mode, off: the form, with the last message; turning it on.
+        const { doc, shown, errors } = await open({ History: [], Maintenance: { On: false, Message: 'Last time\'s words.' } }, { withScript: true });
+        check('maintenance off: says Off, faded, offers the form with the last message', doc.querySelector('#sciMaint .sciNothing').textContent === 'Off.' &&
+            !doc.querySelector('#sciMaintForm').classList.contains('hide') && doc.querySelector('#sciMaintOff').classList.contains('hide') &&
+            doc.querySelector('#sciMaintMessage').value === 'Last time\'s words.');
+        doc.querySelector('#sciMaintMessage').value = '  Moving the server  ';
+        doc.querySelector('#sciMaintMode').value = 'finish';
+        doc.querySelector('#sciMaintHours').value = '4';
+        doc.querySelector('#sciMaintForm').dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
+        await wait(30);
+        const sent = shown.ajax.find(a => a.type === 'POST');
+        check('maintenance on: POST with the message, the choice and the hours', !!sent && /ServerControlInterface\/Maintenance$/.test(sent.url) &&
+            JSON.stringify(JSON.parse(sent.data)) === JSON.stringify({ Message: 'Moving the server', Mode: 'finish', Hours: 4 }), sent && sent.data);
+        check('maintenance on: spinner gone, no errors', shown.loading === 0 && errors.length === 0, errors.join(' | '));
+    }
+    {
+        // Maintenance mode, on: the state in words, Turn off.
+        const m = { On: true, Message: '<b>Back</b> soon', SinceUtc: iso(now - 600000), By: 'admin', UntilUtc: iso(now + 3600000), Mode: 'finish', Finishing: ['Sam on TV: Pilot'], Refused: 12 };
+        const { doc, shown, errors } = await open({ History: [], Maintenance: m });
+        const text = doc.querySelector('#sciMaint').textContent;
+        check('maintenance on: since, by whom, with a dot', /^On since .*, by admin: only administrators can use Jellyfin\./.test(text) && !!doc.querySelector('#sciMaint .sciDot'), text);
+        check('maintenance on: the message escaped, the end, who finishes, how many kept out', /Viewers see: <b>Back<\/b> soon/.test(text) && !doc.querySelector('#sciMaint b') &&
+            /Turns off by itself/.test(text) && /Finishing what they watch: Sam on TV: Pilot/.test(text) && /Kept out 12 requests so far/.test(text), text);
+        check('maintenance on: Turn off offered, the form hidden', !doc.querySelector('#sciMaintOff').classList.contains('hide') && doc.querySelector('#sciMaintForm').classList.contains('hide'));
+        doc.querySelector('#sciMaintOff').click();
+        await wait(20);
+        check('maintenance off: DELETE', shown.ajax.some(a => a.type === 'DELETE' && /Maintenance$/.test(a.url)) && errors.length === 0);
+    }
+    {
+        // Turn off and Cancel restart failing (a 500): each said, the spinner gone, the state asked again.
+        const state = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [], Maintenance: { On: true, Message: 'Moving' } };
+        const { doc, shown, errors } = await open(state, { withScript: true, ajaxFails: 500 });
+        const gets = shown.gets;
+        doc.querySelector('#sciMaintOff').click();
+        await wait(20);
+        check('Turn off failing: says so, spinner gone, the state asked again', shown.alerts.length === 1 && /Maintenance mode didn't turn off/.test(shown.alerts[0]) &&
+            shown.loading === 0 && shown.gets === gets + 1 && errors.length === 0, shown.alerts.join(' | ') + ' / ' + shown.loading);
+        doc.querySelector('#sciCancel').click();
+        await wait(20);
+        check('Cancel restart failing: says so, spinner gone, the state asked again', shown.alerts.length === 2 && /scheduled restart wasn't cancelled/.test(shown.alerts[1]) &&
+            shown.loading === 0 && shown.gets === gets + 2 && errors.length === 0, shown.alerts.join(' | ') + ' / ' + shown.loading);
+    }
+    {
+        // Cancel restart answered 404: no plan left to cancel (the card or another page cancelled it, or it ran), as wanted.
+        const { doc, shown, errors } = await open({ History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] }, { withScript: true, ajaxFails: 404 });
+        doc.querySelector('#sciCancel').click();
+        await wait(20);
+        check('Cancel restart answered 404 (no plan left): nothing said, the corner card follows, spinner gone', shown.alerts.length === 0 && shown.cornered === 1 &&
+            shown.loading === 0 && errors.length === 0, shown.alerts.join(' | ') + ' / ' + shown.cornered);
+    }
+    {
+        const { doc } = await open({ History: [] });
+        check('maintenance: an older server without it shows nothing of it', doc.querySelector('#sciMaint').innerHTML === '' && doc.querySelector('#sciMaintForm').classList.contains('hide') &&
+            doc.querySelector('#sciMaintOff').classList.contains('hide'));
+    }
+
+    check('no request failed unhandled', unhandled.length === 0, unhandled.join(' | '));
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(2); });
