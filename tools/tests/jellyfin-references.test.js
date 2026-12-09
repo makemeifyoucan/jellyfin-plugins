@@ -6,8 +6,8 @@
 // - A made-up fifth plugin and a test project, in a scratch folder under the repository's obj/ (ignored by git; inside
 //   the repository, as the tests folder is found from it) importing its Directory.Build files, each with only its own
 //   NuGet reference, are evaluated by dotnet (no build): in --refdir mode they get the DLLs, the framework and no
-//   Jellyfin package; in the default mode, nothing changes; a folder without Jellyfin's DLLs, or without one of them,
-//   stops restore with an error naming it. The real plugins aren't evaluated, so no plugin's build depends on another's
+//   Jellyfin package; in the default mode, nothing changes; a folder without Jellyfin's DLLs stops restore with an error
+//   naming it, and one without one of them compiles without it, with a warning naming it. The real plugins aren't evaluated, so no plugin's build depends on another's
 //   project.
 // Needs dotnet for the second part (skipped without it). Run: node tools/tests/jellyfin-references.test.js
 'use strict';
@@ -21,6 +21,8 @@ const TARGETS = fs.readFileSync(path.join(ROOT, 'Directory.Build.targets'), 'utf
 fs.mkdirSync(path.join(ROOT, 'obj'), { recursive: true });
 const scratch = fs.mkdtempSync(path.join(ROOT, 'obj', 'jellyfin-references-test-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
+// Interrupted (Ctrl-C, a timeout), it still removes its folder from the checkout.
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(130));
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -78,7 +80,7 @@ for (const file of ['Directory.Build.props', 'Directory.Build.targets']) {
     fs.writeFileSync(path.join(scratch, file), `<Project><Import Project="${path.join(ROOT, file)}" /></Project>\n`);
 }
 // Each with only the NuGet reference a new project might copy, unconditional (no --refdir block of its own), or also
-// such a block (`own`), as the plugins had.
+// such a block and their own framework reference (`own`), as the plugins have.
 function project(rel, own = '') {
     const file = path.join(scratch, rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -96,7 +98,11 @@ const older = project('Sixth/Jellyfin.Plugin.Sixth/Jellyfin.Plugin.Sixth.csproj'
     <Reference Include="MediaBrowser.Controller"><HintPath>$(JellyfinRefDir)/../elsewhere/MediaBrowser.Controller.dll</HintPath><Private>true</Private></Reference>
     <Reference Include="Jellyfin.Data"><HintPath>$(JellyfinRefDir)/../elsewhere/Jellyfin.Data.dll</HintPath></Reference>
   </ItemGroup>
+  <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup>
 `);
+// The restores write the project's obj/: each on a project of its own, apart from the ones evaluated.
+const wrongProject = project('Restore/Jellyfin.Plugin.Wrong/Jellyfin.Plugin.Wrong.csproj');
+const shortProject = project('Restore/Jellyfin.Plugin.Short/Jellyfin.Plugin.Short.csproj');
 // A folder that looks like Jellyfin's DLLs: evaluation only checks the names.
 const refdir = path.join(scratch, 'jellyfin');
 fs.mkdirSync(refdir);
@@ -109,8 +115,8 @@ for (const name of given.slice(0, -1)) fs.writeFileSync(path.join(short, name + 
 // Each dotnet run is a cold start of a second or two, and none depends on another: they run at once.
 const dotnet = (args) => new Promise((resolve) => execFile('dotnet', args, { cwd: scratch, maxBuffer: 1 << 24 },
     (error, stdout, stderr) => resolve({ status: error ? error.code || 1 : 0, stdout, stderr })));
-async function items(csproj, props) {
-    const r = await dotnet(['msbuild', csproj, '-nologo', '-getItem:PackageReference', '-getItem:Reference', '-getItem:FrameworkReference', ...props]);
+async function items(csproj, props, target = []) {
+    const r = await dotnet(['msbuild', csproj, '-nologo', '-getItem:PackageReference', '-getItem:Reference', '-getItem:FrameworkReference', ...target, ...props]);
     try {
         const parsed = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))).Items;
         return { packages: (parsed.PackageReference || []).map((p) => p.Identity), references: parsed.Reference || [],
@@ -125,10 +131,11 @@ const hints = (refs) => refs.every((r) => path.normalize(r.HintPath) === path.jo
 const wrong = path.join(scratch, 'not-jellyfin');
 
 (async () => {
-    const [inPlugin, inTests, inOlder, inOther, defPlugin, defTests, restore, restoreShort] = await Promise.all([
+    const [inPlugin, inTests, inOlder, inOther, defPlugin, defTests, restore, restoreShort, inShort] = await Promise.all([
         items(plugin, dir), items(tests, dir), items(older, dir), items(other, dir), items(plugin, []), items(tests, []),
-        dotnet(['restore', plugin, '-nologo', '-p:JellyfinRefDir=' + wrong]),
-        dotnet(['restore', plugin, '-nologo', '-p:JellyfinRefDir=' + short])]);
+        dotnet(['restore', wrongProject, '-nologo', '-p:JellyfinRefDir=' + wrong]),
+        dotnet(['restore', shortProject, '-nologo', '-p:JellyfinRefDir=' + short]),
+        items(plugin, ['-p:JellyfinRefDir=' + short], ['-t:_JellyfinRefDirCheck'])]);
     for (const [name, r, copied] of [
         ['a new plugin, --refdir: the DLLs, from the folder, not copied beside it', inPlugin, 'false'],
         ['a test project, --refdir: the DLLs, copied beside its build (it runs Jellyfin\'s code)', inTests, 'true'],
@@ -136,7 +143,7 @@ const wrong = path.join(scratch, 'not-jellyfin');
         check(name, r.references.length === given.length && same(r.references.map((x) => x.Identity), given)
             && hints(r.references) && r.references.every((x) => x.Private === copied), r);
     }
-    for (const [name, r] of [['a new plugin', inPlugin], ['a test project', inTests]]) {
+    for (const [name, r] of [['a new plugin', inPlugin], ['a test project', inTests], ['a plugin with its own framework reference', inOlder]]) {
         check(`${name}, --refdir: the framework Jellyfin's packages brought, once`,
             framework.length > 0 && framework.every((f) => r.frameworks.filter((x) => x === f).length === 1), r);
     }
@@ -148,8 +155,11 @@ const wrong = path.join(scratch, 'not-jellyfin');
     }
     check('--refdir without Jellyfin\'s DLLs: restore stops, naming the folder', restore.status !== 0
         && restore.stdout.includes(path.join(wrong, 'MediaBrowser.Controller.dll')), restore.stdout.slice(-1500));
-    check('--refdir without one of Jellyfin\'s DLLs: restore stops, naming it', restoreShort.status !== 0
-        && restoreShort.stdout.includes(`has no ${given[given.length - 1]}.dll`), restoreShort.stdout.slice(-1500));
+    const lacking = given[given.length - 1];
+    check('--refdir without one of Jellyfin\'s DLLs: restore goes on, warning with its name', restoreShort.status === 0
+        && restoreShort.stdout.includes(`has no ${lacking}.dll, compiling without it`), restoreShort.stdout.slice(-1500));
+    check('--refdir without one of Jellyfin\'s DLLs: the others, without it', same(inShort.references.map((x) => x.Identity),
+        given.filter((g) => g !== lacking)), inShort);
 
     console.log(`jellyfin-references: ${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);

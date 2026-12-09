@@ -61,16 +61,20 @@
   </ItemGroup>
   <!-- A folder without Jellyfin's DLLs (a typo; a relative path, which MSBuild reads from each project's folder) would
        leave every reference unresolved, and a flood of compile errors that don't name it. A build of Jellyfin without
-       one of the DLLs (renamed, dropped: a development build, say) would leave that one unresolved, with only a warning
-       (MSB3245, which TreatWarningsAsErrors doesn't cover). -->
+       one of the DLLs (renamed, dropped: a development build, say) compiles without it, with a warning naming it, rather
+       than MSB3245's unresolved reference or stopping every plugin: a plugin that doesn't use it still gives its own
+       result (tools/dev-check.sh), and one that does fails on the types it needs. -->
   <Target Name="_JellyfinRefDirCheck" BeforeTargets="CollectPackageReferences;ResolveAssemblyReferences" Condition="'$(_JellyfinRefDirProject)' == 'true'">
     <ItemGroup>
       <_JellyfinRefDllMissing Include="@(_JellyfinRefDll)" Condition="!Exists('%(HintPath)')" />
     </ItemGroup>
     <Error Condition="!Exists('$(JellyfinRefDir)/MediaBrowser.Controller.dll')"
            Text="JellyfinRefDir: no $(JellyfinRefDir)/MediaBrowser.Controller.dll; give the folder that holds Jellyfin's DLLs (a Jellyfin server's install folder), as an absolute path" />
-    <Error Condition="Exists('$(JellyfinRefDir)/MediaBrowser.Controller.dll') And '@(_JellyfinRefDllMissing)' != ''"
-           Text="JellyfinRefDir: $(JellyfinRefDir) has no @(_JellyfinRefDllMissing->'%(Identity).dll', ', '); this Jellyfin's DLLs aren't the ones Directory.Build.targets lists (_JellyfinRefDll)" />
+    <Warning Condition="Exists('$(JellyfinRefDir)/MediaBrowser.Controller.dll') And '@(_JellyfinRefDllMissing)' != ''"
+             Text="JellyfinRefDir: $(JellyfinRefDir) has no @(_JellyfinRefDllMissing->'%(Identity).dll', ', '), compiling without it: this Jellyfin's DLLs aren't the ones Directory.Build.targets lists (_JellyfinRefDll)" />
+    <ItemGroup>
+      <Reference Remove="@(_JellyfinRefDllMissing)" />
+    </ItemGroup>
   </Target>
   <!-- Every project: the SDK writes bin/…/<project>.deps.json again only when the project files or the NuGet assets
        change (GenerateBuildDependencyFile's Inputs), not when a Reference comes or goes, and .NET loads only what
