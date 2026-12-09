@@ -16,7 +16,7 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 case "${1:-}" in
-    unstable* | *-rc*) ;; # the names tools/live-server.sh takes as a development build
+    unstable | unstable-* | *-rc*) ;; # the names tools/live-server.sh takes as a development build
     *) echo "usage: $0 <unstable | unstable-YYYYMMDDHH | VERSION-rcN>: a development build of Jellyfin"; exit 2 ;;
 esac
 export JELLYFIN_VERSION=$1
@@ -35,14 +35,15 @@ result() { # name, exit status
     if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; FAILED+=("$1"); fi
 }
 
-# The server, with every plugin's zip: its last line names its folder ("...; log: <folder>/server.log"), where it keeps
-# the build's name.
-out=$(./tools/live-server.sh 2>&1)
-status=$?
-echo "$out" | sed 's/^/  /'
+# The server, with every plugin's zip, its output shown as it comes (a new build's download takes minutes): its last
+# line names its folder ("...; log: <folder>/server.log"), where it keeps the build's name.
+out=$(mktemp)
+./tools/live-server.sh 2>&1 | tee "$out" | sed -u 's/^/  /'
+status=${PIPESTATUS[0]}
+export JELLYFIN_LIVE_DIR=$(sed -n 's/.*; log: \(.*\)\/server\.log$/\1/p' "$out" | tail -n 1)
+rm -f "$out"
 result "the server starts, every plugin installed" $status
 [ $status = 0 ] || exit 1
-export JELLYFIN_LIVE_DIR=$(echo "$out" | sed -n 's/.*; log: \(.*\)\/server\.log$/\1/p' | tail -n 1)
 BUILD=$(cat "$JELLYFIN_LIVE_DIR/server/.version")
 DLLS="$JELLYFIN_LIVE_DIR/server/jellyfin"
 

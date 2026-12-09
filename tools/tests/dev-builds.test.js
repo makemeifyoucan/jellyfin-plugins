@@ -40,9 +40,9 @@ function listing(rel, names) {
     write(path.join(site, rel, 'index.html'), names.map((n) => `<a href="${n}">${n}</a>`).join('\n') + '\n');
 }
 let runs = 0;
-function liveServer(version) {
+function liveServer(version, dir) {
     fs.rmSync(downloads, { force: true });
-    const dir = path.join(scratch, 'live-' + runs++);
+    dir = dir || path.join(scratch, 'live-' + runs++);
     const r = spawnSync('bash', [path.join(TOOLS, 'live-server.sh')], { encoding: 'utf8',
         env: { ...process.env, PATH: bin + ':' + process.env.PATH, JELLYFIN_VERSION: version, JELLYFIN_LIVE_DIR: dir } });
     const got = fs.existsSync(downloads) ? fs.readFileSync(downloads, 'utf8').trim().split('\n') : [];
@@ -81,6 +81,29 @@ listing('unstable/', ['latest-docs/']);
 r = liveServer('unstable');
 check('unstable with none listed: says so, exit 1', r.status === 1 && r.out.includes('no unstable build listed'), r);
 
+listing('unstable/', ['2026120716/']);
+listing('preview/', ['v13.0-rc1/', 'v13.0-rc10/']);
+for (const rc of ['13.0-rc1', '13.0-rc10']) listing(`preview/v${rc}/amd64/`, [`jellyfin_${rc}-amd64.tar.gz`]);
+
+// A folder holding another build's data: a development build's database, migrated by it, isn't started on by another
+// build, nor the stable data by a development build. Stable to stable (12.3 to 12.4) is Jellyfin's own upgrade.
+function used(version) {
+    const dir = path.join(scratch, 'live-' + runs++);
+    write(path.join(dir, 'server', '.version'), version + '\n');
+    fs.mkdirSync(path.join(dir, 'data'));
+    return dir;
+}
+for (const [was, now] of [['13.0-rc1', '12.4'], ['12.4', '13.0-rc1'], ['unstable-2026113016', 'unstable'],
+    ['13.0-rc1', '13.0-rc10']]) {
+    r = liveServer(now, used(was));
+    check(`${now} in ${was}'s folder: refused, saying why, exit 1`, r.status === 1 && r.downloads.length === 0 &&
+        r.out.includes(`holds ${was}'s data`), r);
+}
+r = liveServer('13.0-rc1', used('13.0-rc1'));
+check('the same build in its own folder: goes on', r.downloads.length === 1, r);
+r = liveServer('12.4', used('12.3'));
+check('a newer stable version in a stable folder: goes on', r.downloads.length === 1, r);
+
 // ---- dev-check.sh ----
 
 // A copy of the repository's tools with stand-ins for live-server.sh (it logs what it was given, and prints its last
@@ -97,10 +120,14 @@ echo "Jellyfin $JELLYFIN_VERSION at http://127.0.0.1:8096/web/ (admin / live-tes
 `, 0o755);
 write(path.join(root, 'tools', 'live-media.py'), '#!/bin/bash\nexit 0\n', 0o755);
 write(path.join(root, 'tools', 'live-pages.js'), '');
+// git finds no repository from the copy, whatever the caller's environment says.
+const gitless = { ...process.env, GIT_CEILING_DIRECTORIES: scratch };
+delete gitless.GIT_DIR;
+delete gitless.GIT_WORK_TREE;
 function devCheck(args, env) {
     fs.rmSync(given, { force: true });
     const r = spawnSync('bash', [path.join(root, 'tools', 'dev-check.sh'), ...args], { encoding: 'utf8', cwd: root,
-        env: { ...process.env, JELLYFIN_LIVE_PASSWORD: 'not-the-live-one', ...env } });
+        env: { ...gitless, JELLYFIN_LIVE_PASSWORD: 'not-the-live-one', ...env } });
     return { status: r.status, out: r.stdout + r.stderr, given: fs.existsSync(given) ? fs.readFileSync(given, 'utf8').trim() : '' };
 }
 
@@ -117,6 +144,10 @@ r = devCheck(['12.4']);
 check('dev-check: a stable version is refused, exit 2', r.status === 2 && r.given === '', r);
 r = devCheck([]);
 check('dev-check: no build named is refused, exit 2', r.status === 2 && r.given === '', r);
+for (const name of ['unstablee', 'unstable2026120716']) {
+    r = devCheck([name]);
+    check(`dev-check: ${name} isn't a build name, exit 2`, r.status === 2 && r.given === '', r);
+}
 r = devCheck(['13.0-rc.1']);
 check('dev-check: an RC spelled 13.0-rc.1 goes to live-server.sh', r.given === 'version=13.0-rc.1 dir=unset', r);
 

@@ -50,13 +50,23 @@ if [ "$VERSION" = unstable ]; then
     VERSION=unstable-${latest%/}
 fi
 case $VERSION in
-    unstable*|*-rc*) DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live-$VERSION} ;;
+    unstable-*|*-rc*) DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live-$VERSION} ;;
     *) DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live} ;;
 esac
 PASSWORD=${JELLYFIN_LIVE_PASSWORD:-live-test}
 BASE=http://127.0.0.1:8096
 AUTH='MediaBrowser Client="live-server", Device="container", DeviceId="jellyfin-plugins-live", Version="1.0"'
 BIN="$DIR/server/jellyfin/jellyfin"
+
+# A folder holds one build's data: Jellyfin migrates the database it finds to its own version, which an older build
+# can't read, so a development build shares its folder with no other build (a newer stable version is Jellyfin's own
+# upgrade, as users get it).
+development() { case $1 in unstable-*|*-rc*) true ;; *) false ;; esac; }
+was=$(cat "$DIR/server/.version" 2>/dev/null || true)
+if [ -n "$was" ] && [ "$was" != "$VERSION" ] && [ -d "$DIR/data" ] && { development "$was" || development "$VERSION"; }; then
+    echo "$DIR holds $was's data: start $VERSION in a folder of its own (JELLYFIN_LIVE_DIR), or remove that one"
+    exit 1
+fi
 
 # The server: Jellyfin's portable Linux build, with its web client. The download is redirected to a mirror near the
 # container; a mirror the network doesn't allow fails, and the next try usually lands on another.
@@ -82,7 +92,9 @@ if [ ! -s "$TAR" ]; then
     done
     [ -s "$TAR" ] || { echo "could not download Jellyfin $VERSION: is repo.jellyfin.org (and its mirrors) allowed?"; exit 1; }
 fi
-if [ ! -x "$BIN" ] || [ "$(cat "$DIR/server/.version" 2>/dev/null)" != "$VERSION" ]; then
+# Whichever server runs, stopped before its files are replaced.
+stop
+if [ ! -x "$BIN" ] || [ "$was" != "$VERSION" ]; then
     rm -rf "$DIR/server"
     mkdir -p "$DIR/server"
     tar -xzf "$TAR" -C "$DIR/server"
@@ -90,7 +102,6 @@ if [ ! -x "$BIN" ] || [ "$(cat "$DIR/server/.version" 2>/dev/null)" != "$VERSION
 fi
 
 # The plugins: each plugin's zip for the version its build.yaml names, fresh on every start.
-stop
 mkdir -p "$DIR/data/plugins" "$DIR/cache" "$DIR/log"
 # A plugin's folders from earlier starts: this script's (<slug>_<version>) and one Jellyfin installed itself from a
 # repository, which takes the plugin's name (Home Load Probe_1.0.5.0). Left there, Jellyfin loads it beside the fresh
