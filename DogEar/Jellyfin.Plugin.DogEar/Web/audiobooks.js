@@ -64,7 +64,7 @@
         fileIndex: 0,          // the place last known in the book (see place): a file of it,
         pos: 0,                // and the ticks into that file
         paused: true,
-        pauseNext: null,       // {plan}: a Pause tapped between two files (pauseBetween)
+        pauseNext: null,       // {plan, held}: a Pause kept for the file a start of DogEar's brings (keepPause)
         playing: false,        // something from a book is loaded in the player
         planned: null,         // {at, file, same, placed, over}: the last start playBook asked for (see planPending)
         resolving: false,      // the playing file's book is being loaded
@@ -305,15 +305,17 @@
 
     // ------------------------------------------------------------------ book data
 
-    // A book's requests on their way: {p: the newest, n: how many, done: it answered, fresh: sent in this turn}. A forced
-    // call shares it only while fresh (bookChanged's, for the player and the page): an older one may have left before the
+    // A book's requests on their way: {p: the newest, n: how many, k: how many sent, done: the newest answered,
+    // fresh: sent in this turn, got: {k, d}: the answer of the latest one sent that answered}. A forced call shares
+    // the newest only while fresh (bookChanged's, for the player and the page): an older one may have left before the
     // change.
     var detailPending = {};
 
     // A book's details, kept for 15 s. Forced: asked for again, and the copy kept is dropped at once, so nothing reads it
-    // while the new one loads; only the newest answer is kept, and an older request gives it (waiting for it), whatever
-    // emptied the cache. A copy older than that is never read again: each call drops those of every book, or each book
-    // opened would stay in memory until sign-out (TV and desktop pages stay open for days).
+    // while the new one loads; only the newest answer is kept. A request gives a later one's answer if it came first
+    // (whatever emptied the cache meanwhile), else its own: it never waits for a later one, nor fails with it. A copy
+    // older than 15 s is never read again: each call drops those of every book, or each book opened would stay in
+    // memory until sign-out (TV and desktop pages stay open for days).
     function loadDetail(bookId, force) {
         Object.keys(detailCache).forEach(function (id) {
             if (elapsed(detailCache[id].t) >= 15000) {
@@ -331,7 +333,8 @@
         }
         // The maps of the user who asked: an answer that arrives after someone else signed in goes nowhere (forgetUser).
         var cache = detailCache, pending = detailPending;
-        out = pending[bookId] = out || { n: 0 };
+        out = pending[bookId] = out || { n: 0, k: 0 };
+        var k = ++out.k;
         out.n++;
         out.done = false;
         out.fresh = true;
@@ -343,15 +346,21 @@
             out.done = out.done || out.p === p;
             return out.p === p;
         };
+        var later = function () {
+            return out.got && out.got.k > k;
+        };
         var p = out.p = api.get('Books/' + bookId).then(function (d) {
-            if (!newest()) {
-                return out.p;
+            if (newest()) {
+                cache[bookId] = { t: Date.now(), detail: d };
             }
-            cache[bookId] = { t: Date.now(), detail: d };
-            return d;
+            if (!later()) {
+                out.got = { k: k, d: d };
+            }
+            return out.got.d;
         }, function (err) {
-            if (!newest()) {
-                return out.p;
+            newest();
+            if (later()) {
+                return out.got.d;
             }
             throw err;
         });
@@ -659,9 +668,9 @@
 
         state.playing = true;
         // Until the player has switched to the file playBook planned, the old one is still loaded: the place is the one
-        // planned once known (place), and acting on the old one (credits, the end, the sleep timer) would act on the
-        // wrong place.
+        // planned once known (place), and the credits, the end and the sleep timer would act on the wrong place.
         if (planPending()) {
+            holdPause(a);
             render();
             return;
         }
@@ -675,7 +684,7 @@
         render();
     }
 
-    // Paused or playing (look, pauseBetween): the sleep timer stands still while paused, and bedtime's starts on play.
+    // Paused or playing (look, keepPause): the sleep timer stands still while paused, and bedtime's starts on play.
     function setPaused(paused) {
         var was = state.paused;
         state.paused = paused;
@@ -2003,18 +2012,44 @@
 
     // Play or pause while the book changes files, the player holding none or the old file (a start of DogEar's on its
     // way): a Pause is kept for the file that comes, a Play takes it back. Not a new start of the book: its start
-    // replaced Jellyfin's, and the book played on.
+    // replaced Jellyfin's, and the book played on. The player keeps it between two files, where Jellyfin's controls
+    // see it and can take it back (see "a pause between two files" in player.js).
     function pauseBetween() {
-        setPaused(!state.paused);
-        state.pauseNext = state.paused ? { plan: state.planned } : null;
-        if (state.paused) {
-            startWatch = null; // paused on purpose: no start-up retry
-        }
-        if (audioEl()) {
-            hub.player[state.paused ? 'pause' : 'unpause']();
-        }
+        keepPause(!state.paused);
+        hub.player[state.paused ? 'pause' : 'unpause']();
         render();
     }
+
+    // A start of DogEar's on its way has its Pause kept here too, as the start's play makes the player forget its own.
+    // held: the player holds the stream it paused (until it empties, below).
+    function keepPause(paused) {
+        setPaused(paused);
+        state.pauseNext = paused && planPending() ? { plan: state.planned, held: !!audioEl() } : null;
+        if (paused) {
+            startWatch = null; // paused on purpose: no start-up retry
+        }
+    }
+
+    // While a start of DogEar's is on its way (look), the listener's last Pause or Play of the file playing meanwhile
+    // stands, from DogEar's button or Jellyfin's controls (the element's own, unless it ended), and a Pause holds on
+    // the streams that come meanwhile (the book's next file, the start's): each is paused as it plays.
+    function holdPause(a) {
+        var kept = state.pauseNext;
+        if (kept && !kept.held) {
+            kept.held = true;
+            hub.player.pause();
+        } else if (a.paused !== state.paused && !a.ended) {
+            keepPause(a.paused);
+        }
+    }
+
+    // A new stream is told by the element emptying first, not by its URL (a start in the file playing can load the
+    // same one).
+    onPlayer('emptied', function () {
+        if (state.pauseNext) {
+            state.pauseNext.held = false;
+        }
+    });
 
     // That Pause, as the file that comes starts (look; a start's file, or its end): unless a start was asked for since,
     // which plays.
@@ -2181,8 +2216,9 @@
         } else {
             ok = applyBoost(on, true);
         }
+        // Refused with the book loaded: its stream can't be read (another site, no CORS), or the sound path failed.
         var why = !boostSupported() ? 'Voice boost isn\'t available in this browser'
-            : audioEl() ? 'Voice boost isn\'t available for this book' : 'Voice boost works once the book plays';
+            : audioEl() ? 'Voice boost couldn\'t be turned on' : 'Voice boost works once the book plays';
         toast(!ok ? why : on ? 'Voice boost on' : 'Voice boost off');
         render();
     }
@@ -3663,13 +3699,18 @@
         });
     }
 
-    // A page's load, settled only while its newest (an older one can answer last).
+    // A page's load, settled unless a later one has drawn (an older one can answer last): each answer shows as it
+    // comes, never one older than what the page shows.
     function newestLoad(s, request) {
         var n = s.loads = (s.loads || 0) + 1, never = new Promise(function () {});
         return request.then(function (data) {
-            return s.loads === n ? data : never;
+            if (n < s.drawn) {
+                return never;
+            }
+            s.drawn = n;
+            return data;
         }, function (err) {
-            return s.loads === n ? Promise.reject(err) : never;
+            return n < s.drawn ? never : Promise.reject(err);
         });
     }
 
@@ -3705,6 +3746,15 @@
         });
         d.el.addEventListener('focusin', inputFocus);
         d.el.addEventListener('focusout', inputFocus);
+        // Closing (Back, before its popstate: closeItem), it takes no more taps or submits: the first answer stands.
+        ['click', 'submit'].forEach(function (type) {
+            d.el.addEventListener(type, function (e) {
+                if (d.closing) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+            }, true);
+        });
         d.el.addEventListener('click', function (e) {
             if (e.target.closest('[data-act="close"], .btnCancel')) {
                 e.preventDefault();
@@ -3805,7 +3855,7 @@
             }
             d.el.addEventListener('click', function (e) {
                 var b = e.target.closest('.actionSheetMenuItem');
-                if (b && !d.closing) {
+                if (b) {
                     picked = b.getAttribute('data-id');
                     closeDialog(d);
                 }
@@ -3879,10 +3929,8 @@
             var input = d.el.querySelector('input');
             d.el.querySelector('form').addEventListener('submit', function (e) {
                 e.preventDefault();
-                if (!d.closing) {
-                    value = input.value;
-                    closeDialog(d);
-                }
+                value = input.value;
+                closeDialog(d);
             });
             setTimeout(function () {
                 try {

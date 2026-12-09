@@ -742,6 +742,30 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... but a load answering while a later one is still on its way shows: a search typed before the
+    // library page's first load answered (it asks for the narrators too, a slower load) showed "No audiobooks found"
+    // until that slower one came
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => {
+            const r = getJSON(url), u = new URL(url);
+            return u.pathname === '/Audiobooks/Books' ? r.then(x => wait(u.searchParams.get('people') === 'true' ? 4000 : 800).then(() => x)) : r;
+        };
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(100);
+        const browser = doc.querySelector('.abp-browser');
+        browser.querySelector('.abp-filter').value = 'mistborn';
+        browser.querySelector('.abp-filter').dispatchEvent(new w.Event('input'));
+        await wait(1500);
+        const cards = browser.querySelectorAll('.abp-card').length, text = browser.querySelector('.abp-groups').textContent.slice(0, 40);
+        await wait(4000);
+        check('a library search before its first load answered: the match shows with that answer, not "No audiobooks found" until the narrators come',
+            cards === 1 && browser.querySelectorAll('.abp-card').length === 1, { cards, text, later: browser.querySelectorAll('.abp-card').length });
+        w.close();
+    }
+
     // ---------------- 1.7.3: a load on home asks for the rows together with the settings, once
     {
         const { w, calls, doc } = await setup('#/home');
@@ -2681,6 +2705,24 @@ function jellyfinBar(w, pm, player) {
         check('a prompt\'s Back, then Save before its Back has come: not saved', saved === 0, saved);
         w.close();
     }
+    {
+        const { w, doc, calls } = await setup('#/home');
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'edit');
+        await wait(100);
+        const dlg = doc.querySelector('.abp-edit.formDialog');
+        dlg.querySelector('[name="Title"]').value = 'Oops';
+        dlg.querySelector('.btnCancel').click();
+        dlg.querySelector('form').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(400);
+        const saved = calls.filter(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Edit').length;
+        check('Edit metadata\'s Back, then Save before its Back has come: not saved, the dialog closed', saved === 0 && !doc.querySelector('.abp-edit'), { saved, open: !!doc.querySelector('.abp-edit') });
+        w.close();
+    }
 
     // ================================================================ 1.6
     const posted = (calls, path) => calls.filter(c => c.type === 'POST' && c.path === path);
@@ -3155,7 +3197,21 @@ function jellyfinBar(w, pm, player) {
         await openQueue(w);
         hub.boost = () => false;
         doc.querySelector('.abp-player [data-act="boost"]').click();
-        check('voice boost refused for the book\'s stream: not available for this book, not a browser without it', toasts.length === 1 && /available for this book/.test(toasts[0]), toasts.join(' | '));
+        check('voice boost refused for the book\'s stream: couldn\'t be turned on, not a browser without it', toasts.length === 1 && /couldn't be turned on/.test(toasts[0]), toasts.join(' | '));
+        w.close();
+    }
+    {
+        // ... and the sound path failing to build (the browser refusing a new AudioContext) for a book of the server's:
+        // not blamed on the book
+        const toasts = [];
+        const { w, doc, hub } = await setup('#/home', { __audio: true, __cfg: CFG16, __deps: { toast: text => toasts.push(text) } });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await openQueue(w);
+        w.AudioContext = function () { throw new Error('refused'); };
+        doc.querySelector('.abp-player [data-act="boost"]').click();
+        check('voice boost, the sound path failing: couldn\'t be turned on, not blamed on the book', toasts.length === 1 && /couldn't be turned on/.test(toasts[0])
+            && !/book/.test(toasts[0]) && !hub.boostOn(), toasts.join(' | '));
         w.close();
     }
 
@@ -3296,6 +3352,23 @@ function jellyfinBar(w, pm, player) {
         const before = asks();
         await wait(4500);
         check('combine status: one poll every 2 s after a failed one', asks() - before === 2, String(asks() - before));
+        w.close();
+    }
+    {
+        // Back, then Combine before its Back has come (a slow TV): nothing asked, and the dialog closes (its confirm took
+        // Back's history step, so the job was asked for and the Combine dialog stayed open for good)
+        const { w, calls, doc } = await setup('#/home', {
+            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book2/Combine': { State: 'none', FileCount: 3, CannotCombine: null, CannotConvert: null, Codecs: ['mp3'], OriginalFiles: 0, OriginalBytes: 0 },
+            'Audiobooks/Books': [multi.Book]
+        });
+        await wait(900);
+        const { box } = await openCombineScreen(doc, 'book2');
+        doc.querySelector('.abp-combine-dialog .btnCancel').click();
+        combineButton(box).click();
+        await wait(400);
+        const asked = !!doc.querySelector('.abp-confirm'), open = !!doc.querySelector('.abp-combine-dialog');
+        check('combine: Back, then Combine before its Back has come: nothing asked, the dialog closed', !asked && !open && !posted(calls, 'Audiobooks/Books/book2/Combine').length, { asked, open });
         w.close();
     }
 
@@ -5220,6 +5293,31 @@ function jellyfinBar(w, pm, player) {
             && !hub.element().paused, hub.element().paused);
         w.close();
     }
+    {
+        // DogEar's Pause, then Play from Jellyfin's own controls (the lock screen's play: playbackManager.unpause), both
+        // between two files: the player says paused meanwhile, and the next file plays (the Play was lost: the player
+        // knew nothing of the Pause, and DogEar paused the next file)
+        const { w, doc, calls, hub, media, deps, pm } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[0].ItemId, 4 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const release = gateNext(deps, multiFiles[1].ItemId);
+        media.finish(a);
+        await wait(300);
+        const between = !hub.item();
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        button().click();
+        await wait(100);
+        const told = hub.player.paused();
+        pm.unpause();
+        await wait(100);
+        release();
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[1].ItemId, 2000);
+        await wait(1000);
+        check('DogEar\'s Pause, then Jellyfin\'s Play, between two files: the next file plays', between && told && hub.item().Id === multiFiles[1].ItemId && !hub.element().paused
+            && button().title === 'Pause' && !posted(calls, 'Audiobooks/Books/book2/Play').length, { between, told, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
 
     // ---------------- Pause while a start of DogEar's is on its way, the old file still playing (a chapter or a bookmark in
     // another file, the credits skip, Up next): shown as paused at once, the file it starts paused as it plays, and no
@@ -5334,6 +5432,74 @@ function jellyfinBar(w, pm, player) {
         check('Pause while a start in the same file is on its way, the same stream URL: the new stream paused as it plays, one start', media.loads.length === loads + 1
             && a.src === src && a.paused && a.currentTime === 0 && button().title === 'Play' && starts === 1,
             { loads: media.loads.length - loads, same: a.src === src, paused: a.paused, t: a.currentTime, title: button().title, starts });
+        w.close();
+    }
+    {
+        // DogEar's Pause, then Play from Jellyfin's own controls, both while the start is on its way: shown as playing at
+        // once, then the new file plays (the Pause kept for it won: shown paused, the sleep timer held, the file paused)
+        const { w, doc, hub, pm } = await setup('#/home', { __play: slowPlay });
+        await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await wait(200);
+        button().click();
+        await wait(100);
+        pm.playPause();
+        await wait(100);
+        const oldPlays = !hub.element().paused, shown = button().title;
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[2].ItemId, 3000);
+        await wait(1000);
+        check('DogEar\'s Pause, then Jellyfin\'s Play, while a start is on its way: shown as playing, then the new file plays', oldPlays && shown === 'Pause'
+            && hub.item().Id === multiFiles[2].ItemId && !hub.element().paused && button().title === 'Pause', { oldPlays, shown, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
+    {
+        // Jellyfin's own Pause while the start is on its way: kept as DogEar's is (it was lost: shown as playing, and the
+        // new file played)
+        const { w, doc, hub, pm } = await setup('#/home', { __play: slowPlay });
+        await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await wait(200);
+        pm.playPause();
+        await wait(100);
+        const shown = button().title;
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[2].ItemId, 3000);
+        await wait(1000);
+        check('Jellyfin\'s Pause while a start is on its way: shown as paused, the new file paused as it plays', shown === 'Play'
+            && hub.item().Id === multiFiles[2].ItemId && hub.element().paused && button().title === 'Play', { shown, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
+    {
+        // Pause between two files of the old book while the start is on its way (a chapter tapped near the end of a file):
+        // the book's next file paused as it plays, then the new one (the next file played, shown as paused)
+        const slower = (plan, query) => new Promise(r => setTimeout(() => r(Object.assign(plan, { StartIndex: query.chapterIndex ? Number(query.chapterIndex) : 0 })), 2500));
+        const { w, doc, hub, deps, media } = await setup('#/home', { __play: slower });
+        const a = await addAudio(w, multiFiles[0].ItemId, 290);
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        const release = gateNext(deps, multiFiles[1].ItemId);
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await wait(100);
+        media.finish(a);
+        await wait(300);
+        const between = !hub.item();
+        button().click();
+        await wait(100);
+        release();
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[1].ItemId, 1000);
+        await wait(300);
+        const next = hub.item() && hub.item().Id, nextPaused = hub.element().paused, shown = button().title;
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[2].ItemId, 3000);
+        await wait(1000);
+        check('Pause between two files while a start is on its way: the next file paused as it plays, then the new one', between && next === multiFiles[1].ItemId && nextPaused
+            && shown === 'Play' && hub.item().Id === multiFiles[2].ItemId && hub.element().paused && button().title === 'Play',
+            { between, next, nextPaused, shown, paused: hub.element().paused, title: button().title });
         w.close();
     }
 
@@ -5495,6 +5661,57 @@ function jellyfinBar(w, pm, player) {
         doc.querySelector('.abp-player [data-mark="0"]').click();
         await wait(2000);
         check('...the player\'s copy: the first refresh\'s answer, coming last, doesn\'t draw over the second\'s', delays.length === 0 && !fav(), { delays: delays.length, fav: fav() });
+        w.close();
+    }
+    {
+        // ...the second refresh failing: the player shows the first one's answer (it kept the copy from before both)
+        const { w, doc, routes } = await setup('#/home');
+        const book = routes['Audiobooks/Books/book1'] = JSON.parse(JSON.stringify(single));
+        w.ApiClient.updateFavoriteStatus = (uid, id, fav) => { book.Book.IsFavorite = fav; return Promise.resolve({ IsFavorite: fav }); };
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const answers = ['slow', 'fail'], getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => {
+            const r = getJSON(url);
+            if (!/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) || !answers.length) {
+                return r;
+            }
+            return answers.shift() === 'slow' ? r.then(x => wait(1500).then(() => x)) : wait(100).then(() => Promise.reject(Object.assign(new Error('503'), { status: 503 })));
+        };
+        const fav = () => !!doc.querySelector('.abp-player .abp-fav-icon.ratingbutton-icon-withrating');
+        doc.querySelector('.abp-player [data-act="favorite"]').click();
+        await wait(300);
+        doc.querySelector('.abp-player [data-mark="0"]').click();
+        await wait(2000);
+        check('...the second refresh failing: the player shows the first one\'s answer', !answers.length && fav(), { answers: answers.length, fav: fav() });
+        w.close();
+    }
+
+    // ---------------- a later request for the playing book's details failing, or never answering (the book page opened as
+    // its file starts): the player shows the book from its own request (it had none until 5 s on, or for good)
+    for (const how of ['failing', 'never answering']) {
+        const { w, doc } = await setup('#/home');
+        await wait(500);
+        const getJSON = w.ApiClient.getJSON;
+        let n = 0;
+        w.ApiClient.getJSON = url => {
+            const r = getJSON(url);
+            if (!/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) || ++n > 2) {
+                return r;
+            }
+            // The player's request answers in 1.5 s; the book page's, 100 ms later, fails at once or never answers.
+            return n === 1 ? r.then(x => wait(1500).then(() => x))
+                : how === 'failing' ? wait(50).then(() => Promise.reject(Object.assign(new Error('503'), { status: 503 }))) : new Promise(() => {});
+        };
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(100);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(2000);
+        await openQueue(w);
+        const title = doc.querySelector('.abp-player .abp-title');
+        check(`a later request for the playing book's details ${how}: the player shows the book from its own`, n === 2 && !!title && title.textContent === 'Project Hail Mary'
+            && doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]').length === 3, { n, title: title && title.textContent });
         w.close();
     }
 
