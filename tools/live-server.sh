@@ -21,30 +21,12 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 VERSION=${JELLYFIN_VERSION:-12.4}
 REPO=https://repo.jellyfin.org/files/server/linux
-# The folders a listing on repo.jellyfin.org links to, one a line; none when it can't be read or lists nothing (it
-# never fails, so a lookup that finds nothing gets to its own message instead of ending the script under set -e).
-listing() { curl -fsSL --max-time 60 "$1" | grep -oE 'href="[^"./][^"]*"' | sed 's/^href="//; s/"$//' || true; }
-if [ "$VERSION" = unstable ] && [ "${1:-start}" != stop ]; then
-    latest=$(listing "$REPO/unstable/" | { grep -E '^[0-9]{10}/$' || true; } | sort | tail -n 1)
-    [ -n "$latest" ] || { echo "no unstable build listed at $REPO/unstable/"; exit 1; }
-    VERSION=unstable-${latest%/}
-fi
-case $VERSION in
-    unstable*|*-rc*) DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live-$VERSION} ;;
-    *) DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live} ;;
-esac
-PIDFILE=/tmp/jellyfin-live.pid
-PASSWORD=${JELLYFIN_LIVE_PASSWORD:-live-test}
-BASE=http://127.0.0.1:8096
-AUTH='MediaBrowser Client="live-server", Device="container", DeviceId="jellyfin-plugins-live", Version="1.0"'
-BIN="$DIR/server/jellyfin/jellyfin"
 
-# Whichever server this script started, from any folder: the one in $PIDFILE, and any from this folder.
+# Every live server, whichever folder and whichever script started it (ServerControlInterface's live-two-copies.sh
+# starts its own): they all run <folder>/server/jellyfin/jellyfin --datadir <folder>/data, and share port 8096.
 stop() {
     local pids
-    pids=$( { [ -f "$PIDFILE" ] && cat "$PIDFILE"; pgrep -f "$BIN"; true; } 2>/dev/null | sort -u)
-    pids=$(for pid in $pids; do grep -qa -- '--datadir' "/proc/$pid/cmdline" 2>/dev/null && echo "$pid"; done)
-    rm -f "$PIDFILE"
+    pids=$(pgrep -f '^[^ ]*/server/jellyfin/jellyfin --datadir ' || true)
     if [ -n "$pids" ]; then
         kill $pids 2>/dev/null || true
         for _ in $(seq 1 20); do kill -0 $pids 2>/dev/null || break; sleep 0.5; done
@@ -56,6 +38,23 @@ if [ "${1:-start}" = stop ]; then
     stop
     exit 0
 fi
+
+# The folders a listing on repo.jellyfin.org links to, one a line; none when it can't be read or lists nothing (it
+# never fails, so a lookup that finds nothing gets to its own message instead of ending the script under set -e).
+listing() { curl -fsSL --max-time 60 "$1" | grep -oE 'href="[^"./][^"]*"' | sed 's/^href="//; s/"$//' || true; }
+if [ "$VERSION" = unstable ]; then
+    latest=$(listing "$REPO/unstable/" | { grep -E '^[0-9]{10}/$' || true; } | sort | tail -n 1)
+    [ -n "$latest" ] || { echo "no unstable build listed at $REPO/unstable/"; exit 1; }
+    VERSION=unstable-${latest%/}
+fi
+case $VERSION in
+    unstable*|*-rc*) DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live-$VERSION} ;;
+    *) DIR=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live} ;;
+esac
+PASSWORD=${JELLYFIN_LIVE_PASSWORD:-live-test}
+BASE=http://127.0.0.1:8096
+AUTH='MediaBrowser Client="live-server", Device="container", DeviceId="jellyfin-plugins-live", Version="1.0"'
+BIN="$DIR/server/jellyfin/jellyfin"
 
 # The server: Jellyfin's portable Linux build, with its web client. The download is redirected to a mirror near the
 # container; a mirror the network doesn't allow fails, and the next try usually lands on another.
@@ -119,7 +118,6 @@ done
 FFMPEG=$(command -v ffmpeg || true)
 nohup "$BIN" --datadir "$DIR/data" --cachedir "$DIR/cache" --logdir "$DIR/log" \
     --webdir "$DIR/server/jellyfin/jellyfin-web" ${FFMPEG:+--ffmpeg "$FFMPEG"} > "$DIR/server.log" 2>&1 &
-echo $! > "$PIDFILE"
 
 # Jellyfin answers once early in its startup and then refuses for a moment: wait for its own "Startup complete".
 up() { grep -q "Startup complete" "$DIR/server.log" 2>/dev/null && curl -fs -o /dev/null "$BASE/System/Info/Public"; }
