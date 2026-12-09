@@ -10,10 +10,10 @@ Each plugin has its own conversation, and a conversation works only on its own p
 yours to do: add it to *Plugin TODOs* (below) for the conversation it belongs to, and tell the user you added it. A bug
 in Jellyfin itself (jellyfin-web, the server, the apps) goes to Web Client Fixes, whose conversation works around
 Jellyfin's bugs; work another plugin needs goes to that plugin; work every plugin needs goes to `All plugins`. The
-plugins are Web Client Fixes, DogEar, Home Load Probe and Server Control Interface. Something is Jellyfin's bug once it
-shows with no plugin installed, or, where only a plugin's own player or pages meet it, once Jellyfin's code shows it
-(file and line). One found only on a release candidate is routed the same way (*The cloud environment* says when it is
-fixed).
+plugins are Web Client Fixes, DogEar, Home Load Probe and Server Control Interface (a new one: README *Adding a
+plugin*). Something is Jellyfin's bug once it shows with no plugin installed, or, where only a plugin's own player or
+pages meet it, once Jellyfin's code shows it (file and line). One found only on a release candidate is routed the same
+way (*The cloud environment* says when it is fixed).
 
 The one exception is audiobooks. DogEar plays books in its own player and runs without Web Client Fixes, so a Jellyfin
 bug that hits books in DogEar's player or pages is fixed in DogEar, by DogEar's conversation. Look it up in the WCF Bug
@@ -107,15 +107,15 @@ worktree (a read-only one needs none):
 Every plugin's conversation changes its code this way. A plugin's own `CLAUDE.md`, in its folder, adds only what is its
 own: its tools and their commands, its files' layout, how to run its tests on another version, how its code splits into
 lanes, its budgets (*Scripts every device loads*, below), and which of its parts take an `xhigh` review. Shared files
-(`build.sh`, `tools/`, the root docs, except a plugin's own row in README's table and its bullet under *What the plugins
-send where*) are changed only by the All plugins conversation, or when the user asks, on a branch with no plugin code;
-the same commit kinds and test rules apply, and a moved shell script is proven by reading, with the commit saying so.
+(`build.sh`, `tools/`, the root docs, except a plugin's own row in README's table, its bullet under *What the plugins
+send where*, its entries in `.git-blame-ignore-revs` and `manifest.json`, and its project in `jellyfin-plugins.sln`) are
+changed only by the All plugins conversation, or when the user asks, on a branch with no plugin code; the same commit
+kinds and test rules apply, and a moved shell script is proven by reading, with the commit saying so.
 
 **One kind of change per commit:**
-- **Reorganize:** where code sits, comments, unused usings, layout. Nothing else, and proven (below) rather than read (a
-  split script is the one exception, below). Rewording comments (a cited Jellyfin file and line included) goes in a
-  reorganize of its own, which `.git-blame-ignore-revs` doesn't list: the tool can't tell a reworded comment from a
-  rewrapped one.
+- **Reorganize:** where code sits, comments, unused usings, layout. Nothing else, and proven by the tool where it can
+  check it (below), rather than read. Rewording comments (a cited Jellyfin file and line included) goes in a reorganize
+  of its own, which `.git-blame-ignore-revs` doesn't list: the tool can't tell a reworded comment from a rewrapped one.
 - **Simplify:** the same behaviour from different code: the test that pins the path down goes first (below), and still
   passes after it. Never inside a reorganize commit: a diff of moved code hides a rewrite. Read `/simplify`'s edits
   before committing them: undo each that changes behaviour, or take it as a fix with its test; a bug found while
@@ -157,13 +157,13 @@ with your plugin alone, without its no-plugin run or its release-candidate compa
    comment) and live, in the current stable Jellyfin (*The cloud environment*, below), with your plugin alone (on the
    code before the fix) and, to show it is Jellyfin's, with no plugin installed; a bug only a plugin's own player or
    pages meet is shown to be Jellyfin's by its code instead (*One plugin per conversation*, above). Where only a device
-   shows the bug, the user's report stands in for the live run: the commit names it, step 3's test models it, and a
-   device step confirms the fix. When a release candidate is out (an open `<prefix>-rc-<version>` item says so), clone
-   the cited repository at the RC's tag into the scratchpad (`git clone --depth 1 --branch <tag>`; never into
-   `../jellyfin/`, which stays at the stable version) and compare the cited file: run the RC live (README *Checking
-   against Jellyfin's next version*, through the lock) only when that file changed and the diff doesn't settle whether
-   the bug is still there. The ledger entry's notes say whether the RC fixes it; one the RC fixes still gets its fix for
-   the stable release unless the user says otherwise.
+   shows the bug, the user's report stands in for the live runs (Jellyfin's code, file and line, still shows it is
+   Jellyfin's): the commit names it, step 3's test models it, and a device step confirms the fix. When a release
+   candidate is out (an open `<prefix>-rc-<version>` item says so), clone the cited repository at the RC's tag into the
+   scratchpad (`git clone --depth 1 --branch <tag>`; never into `../jellyfin/`, which stays at the stable version) and
+   compare the cited file: run the RC live (README *Checking against Jellyfin's next version*, through the lock) only
+   when that file changed and the diff doesn't settle whether the bug is still there. The ledger entry's notes say
+   whether the RC fixes it; one the RC fixes still gets its fix for the stable release unless the user says otherwise.
 3. **Write a test and show it fails on the old code** (your plugin's `CLAUDE.md` says how to run its tests on another
    version). A test that passes there doesn't pin the fix down: change it until it fails.
 4. **Touch only your own players and elements** (*One plugin per conversation*, above).
@@ -269,9 +269,10 @@ Server code that runs on every request returns after one switch or path check wh
 **When to do what:**
 - **Every change:** build your plugin alone (`./build.sh --plugin <Folder>`).
 - **The live check alone,** when a page, a device script or server code changed: `JELLYFIN_LIVE_PLUGINS=<Folder>
-  ./tools/live-server.sh`, then `node tools/live-pages.js <dir>` and the plugin's own live checks (README *Checking the
-  plugins in a real Jellyfin*), per fix or once per batch on the stacked result before pushing. The pull request says
-  what it covered, alone and (before a release, with every plugin installed) together, and what still needs a device.
+  ./tools/live-server.sh`, then `JELLYFIN_LIVE_PLUGINS=<Folder> node tools/live-pages.js <dir>` and the plugin's own
+  live checks (README *Checking the plugins in a real Jellyfin*), per fix or once per batch on the stacked result before
+  pushing. The pull request says what it covered, alone and (before a release, with every plugin installed) together,
+  and what still needs a device.
 - **Every batch** (the commits since the last review round: a few fixes, a feature, a rewrite), before its pull request
   and at the latest before the version commit: `/simplify` on the batch's diff, tests and tools included, then
   `/code-review` on the same diff with the simplify's commits in, so it reads the final code. A review follows every
@@ -397,7 +398,8 @@ fields.
   to your branch.
 - When a release ships a fix, set its bug to `fixed` with `fix` and `since`. `status`, `fix` and `since` are Web Client
   Fixes': DogEar records its own fix only in the entry's `dogear` field (`fix`, `since`); for a bug the ledger has no
-  entry for yet, it sets a new one as `candidate`, for Web Client Fixes to judge.
+  entry for yet, it sets a new one with `status` `candidate` (the one status DogEar writes), and the `wcf-` item when
+  the bug also hits Jellyfin's own players (*One plugin per conversation*, above).
 - This is a record, not open work: the work itself still goes in *Plugin TODOs*.
 
 ## Open work: Plugin TODOs

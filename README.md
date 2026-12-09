@@ -163,13 +163,13 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
    side-by-side ones included), adds the new version to `manifest.json`, and writes the zip and its release notes to
    `artifacts/`. A release that changes a settings page, a device script or server code is also checked live with every
    plugin installed (`./tools/live-server.sh`). Until a plugin's `targetAbi` is raised to the current stable Jellyfin,
-   its release is also checked live on the previous stable version (`JELLYFIN_VERSION=<old>` with a `JELLYFIN_LIVE_DIR`
-   of its own: `tools/live-server.sh` doesn't stop an older stable build from opening the newer one's data, which it
-   can't read). Versions already listed are left alone. A plugin `--release` names whose build changed under its listed
-   version, or didn't change at all, stops it and asks for a new version number; another plugin's changed build only
-   gets a warning, as not released (a plugin changes after its release until its next version is set). Run it once per
-   version (packaging a new version stamps the time, so a second run gives a new checksum), and commit `manifest.json`
-   on the branch.
+   that check also runs on the previous stable version (`JELLYFIN_VERSION=<old>` with a `JELLYFIN_LIVE_DIR` of its own:
+   `tools/live-server.sh` doesn't stop an older stable build from opening the newer one's data, which it can't read).
+   Versions already listed are left alone. A plugin `--release` names whose build changed under its listed version, or
+   didn't change at all, stops it and asks for a new version number; another plugin's changed build only gets a warning,
+   as not released (a plugin changes after its release until its next version is set). Run it once per version
+   (packaging a new version stamps the time, so a second run gives a new checksum), and commit `manifest.json` on the
+   branch.
 3. If `main` has moved, merge it into the branch and run `./build.sh` again: the new version must report `unchanged`,
    the same zip `manifest.json` lists.
 4. Open a pull request.
@@ -182,7 +182,8 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
    `main`'s history). Only now does Jellyfin see the new version. If `main` moved after the release was created, merge
    anyway: the merge commit brings it in. Only a conflict means a new release: the user deletes the release and its tag,
    the branch merges `main` as in step 3 (keeping this release's `manifest.json` entry, and the same zip), and steps 5
-   and 6 run again at the new head commit.
+   and 6 run again at the new head commit. If the merged build no longer reports `unchanged`, the release starts again
+   from step 1 with a new version.
 8. Check `main`: the tagged commit is in its history, its `manifest.json` lists the version, and the zip downloaded
    through that entry's `sourceUrl` has the listed MD5.
 
