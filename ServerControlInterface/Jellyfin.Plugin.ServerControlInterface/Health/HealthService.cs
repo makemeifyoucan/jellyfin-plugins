@@ -85,7 +85,8 @@ public sealed class HealthService : IHostedService, IDisposable
     /// <summary>
     /// Gets what the last check found to tell administrators about: its findings with a key, worst first; null until the
     /// first check. The alerts' check and a look at the health page both set it, so the page and the dashboard's card
-    /// agree. A device forgets a dismissed key the list doesn't hold, so the list is always whole (<see cref="Publish"/>).
+    /// agree. A part a check couldn't reach keeps the last check's alerts, so the card still tells them, and a device
+    /// keeps a dismissed key while the list holds it, and forgets it after a day without it (<see cref="Publish"/>).
     /// </summary>
     public List<AlertLine>? Alerts => _alerts;
 

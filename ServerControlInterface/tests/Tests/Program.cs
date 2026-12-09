@@ -384,7 +384,8 @@ string PluginKey(string version) => KeyAlone(fine, ("Broken", version, PluginSta
 Check("alerts: another failure of a task, another unclean start or another version failing to load is told again",
     TaskKey(t0) != TaskKey(t0.AddDays(1)) && TaskKey(t0) == TaskKey(t0) && UncleanKey(2, t0) == UncleanKey(1, t0) && UncleanKey(2, t0) != UncleanKey(3, t0.AddHours(1))
     && PluginKey("1.0") != PluginKey("1.1"), $"{TaskKey(t0)} {UncleanKey(2, t0)} {PluginKey("1.0")}");
-// A device forgets a dismissed key the list doesn't hold: a part a check couldn't check keeps the last check's alerts.
+// A part a check couldn't reach keeps the last check's alerts, marked as from an earlier check, so the card still
+// tells them.
 var lastAlerts = new List<AlertLine>
 {
     new() { Key = "disk:d1:Warning", Text = "disk" }, new() { Key = "missing:Shows:/media/shows", Problem = true, Text = "missing" },
