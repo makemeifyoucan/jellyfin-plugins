@@ -3,14 +3,18 @@
 // windows look these up at each call (jsdom's Window.js, the window's setTimeout; Performance-impl.js, now()), so every
 // window's timers, jsdom's own events, fakes' timers, libraries that look the globals up when they set a timer, and the
 // suite's own waits all run on it unchanged, however many windows are open at once. Time moves only when the process is
-// idle: a real setImmediate runs one due timer at a time, by due time and then in the order they were set (as Node runs
-// them), so microtasks and MutationObservers settle between two timers as they do on real time, and a suite that slept
-// for minutes runs in seconds, the same way each time.
+// idle: a real setImmediate runs one due timer at a time, by due time and then in the order they were set, so
+// microtasks and MutationObservers settle between two timers as they do on real time, and a suite that slept for
+// minutes runs in seconds, the same way each time. That is Node's order, but for timers of two delays due at once,
+// which Node runs by whose delay's list is older (lib/internal/timers.js, compareTimersLists); VCLOCK_FLIP gives those
+// the other order.
 //
 // Kept real: setImmediate, queueMicrotask, process.nextTick, new Date() and timers/promises (its timers are real work,
 // which stops the run). An iframe's window (jsdom makes it itself) keeps a real Date.now; its timers run on the clock.
 // require('./virtual-clock').progress(), from a suite's check(): a run stops once 60 minutes of page time pass without
-// it, taken as a test waiting for something that never comes (with no call, 60 minutes from the start).
+// it, taken as a test waiting for something that never comes (with no call, 60 minutes from the start). Real work
+// pending (a socket, a file read) while any timer is set, an unref'd one too, stops the run, as the clock would race
+// past it.
 // require('./virtual-clock').installed says whether it is on; VCLOCK_OFF=1 leaves real time in place. Switches that
 // shake the schedule, so a test that passes only at the clock's exact times shows up (run new timing tests under each):
 //   VCLOCK_FLIP=1       timers due at the same time with different delays run in the opposite order (shorter first)
@@ -18,6 +22,7 @@
 //   VCLOCK_JITTER=<ms>  each timer fires 0 to that much late (seeded; in order within one delay, as Node keeps it)
 //   VCLOCK_CPU=<ms>     each timer's run takes 0 to that much (seeded): time passes while a timer runs
 //   VCLOCK_SEED=<n>     the seed for the two above (1 if not set)
+// Each takes a whole number, 0 or more: a fraction is dropped, a number below 0 is 0.
 // It writes nothing on stdout (a build may read a suite's last line) and one summary line on stderr at exit.
 'use strict';
 module.exports = { installed: !process.env.VCLOCK_OFF, progress() {} };
@@ -31,7 +36,8 @@ function install() {
     const jsdom = require('jsdom');
     const realSetImmediate = setImmediate;
     const epoch = Date.now(), perfBase = Math.floor(performance.now()), started = process.hrtime.bigint();
-    const env = name => Number(process.env[name] || 0);
+    // a whole number, 0 or more: a fraction in a due time would make Date.now a fraction
+    const env = name => Math.max(0, Math.floor(Number(process.env[name]) || 0));
     const FLIP = !!process.env.VCLOCK_FLIP, LATE = env('VCLOCK_LATE'), JITTER = env('VCLOCK_JITTER');
     const CPU = env('VCLOCK_CPU');
     // Page time with no progress() after which a test is taken to wait for something that never comes: with a window's
@@ -70,6 +76,9 @@ function install() {
             this.refresh();
         }
         refresh() {
+            if (this._cleared) {
+                return this; // a cleared timer stays cleared, as Node's (a fired one is set again)
+            }
             const due = Math.max(now + this._ms + LATE + random(JITTER), lastDue.get(this._ms) || 0);
             lastDue.set(this._ms, due);
             Object.assign(this, { _due: due, _seq: ++seq });
@@ -81,11 +90,15 @@ function install() {
         unref() { this._ref = false; return this; }
         hasRef() { return this._ref; }
         close() { clear(this); return this; }
-        [Symbol.toPrimitive]() { return this._id; }
+        [Symbol.toPrimitive]() { this._known = true; return this._id; }
     }
+    // By its id, a timer is cleared only once the id has been taken from it (+timer), as Node keeps knownTimersById: a
+    // number from elsewhere (a window's own handle, say) clears nothing.
     function clear(t) {
-        if (t != null) {
-            set.delete(typeof t === 'object' ? t._id : Number(t));
+        const timer = t instanceof Timeout ? t : set.get(Number(t));
+        if (timer && (timer === t || timer._known)) {
+            timer._cleared = true;
+            set.delete(timer._id);
         }
     }
     function arm() {
@@ -152,8 +165,9 @@ function install() {
         };
         const left = [...set.values()].slice(0, 10)
             .map(t => `\n  ${t._repeat ? 'every' : 'in'} ${t._ms} ms, set ${frame(t._where)}`);
-        throw new Error(`virtual-clock: page time passed ${CAP / 60000} min since the last progress (a check), so a ` +
-            `test waits for something that never comes (or left a window open); timers still set:${left.join('')}`);
+        throw new Error(`virtual-clock: page time passed ${CAP / 60000} min since the last progress (a passing ` +
+            'check), so a test waits for something that never comes (or left a window open); timers still set:' +
+            left.join(''));
     }
 
     const setTimeoutV = (fn, ms, ...args) => new Timeout(fn, ms, args, false);

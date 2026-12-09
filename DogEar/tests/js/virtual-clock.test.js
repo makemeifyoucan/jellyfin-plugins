@@ -88,6 +88,15 @@ const child = (code, env) => {
         setTimeout(() => r.refresh(), 150);
         await wait(400);
         check('clearTimeout with the numeric id clears it; refresh sets it again from now', ran.join() === 'at 350', ran.join());
+        const fired = [];
+        const cleared = setTimeout(() => fired.push('cleared'), 5);
+        clearTimeout(cleared);
+        cleared.refresh();
+        const once = setTimeout(() => fired.push('fired'), 5);
+        await wait(10);
+        once.refresh();
+        await wait(10);
+        check('refresh sets a fired timer again, not a cleared one, as Node\'s', fired.join() === 'fired,fired', fired.join());
         check('a timer has ref, unref, hasRef and close', t.unref() === t && t.hasRef() === false && t.ref() === t && t.hasRef() === true && t.close() === t);
     }
     {
@@ -176,6 +185,12 @@ const child = (code, env) => {
         check('an unref\'d timer holds nothing: the run ends after the last other one, as Node\'s does', r.status === 0 && r.out === 'done\n' && !/page time passed/.test(r.err), r);
     }
     {
+        // ids 1 to 50 cleared before b's is taken; then b by its id, as a string
+        const r = child('const ran = []; setTimeout(() => ran.push("a"), 10); const b = setTimeout(() => ran.push("b"), 10); ' +
+            'for (let h = 1; h <= 50; h++) { clearTimeout(h); } clearTimeout(String(+b)); setTimeout(() => console.log(ran.join() || "none"), 20);');
+        check('clearTimeout by a number clears only a timer whose id was taken from it (+timer), as Node\'s', r.out === 'a\n', r);
+    }
+    {
         // an immediate that waits for an unref'd timer, as on Node: the immediate holds the process, so the timer runs
         const r = child('let done = false, spins = 0; setInterval(() => { done = true; }, 10).unref(); ' +
             '(function spin() { if (done) { console.log("ran"); } else if (++spins < 100000) { setImmediate(spin); } else { console.log("never ran"); } })();');
@@ -207,6 +222,8 @@ const child = (code, env) => {
         const at = env => out('const t0 = Date.now(); setTimeout(() => console.log(Date.now() - t0), 100);', env);
         const late = at({ VCLOCK_LATE: '5' });
         check('VCLOCK_LATE=5: every timer 5 ms late', late === '105', late);
+        const odd = ['0.5', '-5', 'x'].map(v => at({ VCLOCK_LATE: v }));
+        check('a switch takes a whole number, 0 or more (VCLOCK_LATE=0.5, -5 and x: not late)', odd.join() === '100,100,100', odd);
         const j = bySeed(at, { VCLOCK_JITTER: '3' });
         check('VCLOCK_JITTER=3: 0 to 3 ms late, the same for one seed', j.every(v => v >= 100 && v <= 103) && new Set(j).size > 1 &&
             at({ VCLOCK_JITTER: '3', VCLOCK_SEED: '2' }) === j[1], j);

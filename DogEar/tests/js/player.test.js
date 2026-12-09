@@ -5,7 +5,7 @@
 // First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on a virtual
 // clock (virtual-clock.js says how; VCLOCK_OFF=1 runs on real time). setup()'s own clock (t.clock) still holds the
 // timers of a second or more.
-const clock = require('./virtual-clock');
+const virtualClock = require('./virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
@@ -20,8 +20,9 @@ const S = TICKS;
 let pass = 0, fail = 0, lastCheck = 'none yet';
 function check(name, ok, detail) {
     lastCheck = name;
-    clock.progress(); // the clock stops a run only after 60 minutes of page time with no check
-    if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + JSON.stringify(detail) : '')); }
+    // A passing check is progress: the clock stops a run after 60 minutes of page time with none (a failure is not one,
+    // so a rejection that comes back every tick can't keep a stuck run going).
+    if (ok) { pass++; virtualClock.progress(); } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + JSON.stringify(detail) : '')); }
 }
 // A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a failed
 // check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
