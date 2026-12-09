@@ -6745,23 +6745,26 @@
         clearTimeout(configRetry.timer);
         configRetry.ms = 1000; // a later failure waits 1 s again
         cfg = conf;
-        // What waited for the settings, first, so that nothing failing below keeps it waiting: a look at the player
-        // (a book that started before they came: its events found no settings to act on).
-        tickSoon();
-        store('homeRows', homeRowsOn(conf) ? '1' : '0');
-        window.__audiobooksPlugin.version = conf.Version || window.__audiobooksPlugin.version;
-        applySizes();
-        nativeStopCss();
-        nativeRowsCss();
-        hookLiveUpdates();
-        hookRemote();
+        // Each step through safely: one that throws (another script's broken DOM or <head>, a wrapper of jellyfin-web's
+        // Events failing) leaves the steps after it to run, its error still reported; nothing else runs them before the
+        // next load of the settings. First what waited for them: a look at the player (a book that started before they
+        // came: its events found no settings to act on).
+        safely('look after settings', tickSoon);
+        safely('home rows setting', function () { store('homeRows', homeRowsOn(conf) ? '1' : '0'); });
+        safely('version', function () {
+            window.__audiobooksPlugin.version = conf.Version || window.__audiobooksPlugin.version;
+        });
+        safely('sizes', applySizes);
+        safely('stop button style', nativeStopCss);
+        safely('home rows style', nativeRowsCss);
+        safely('live updates', hookLiveUpdates);
+        safely('remote messages', hookRemote);
         if (!watchEnvironment.done) {
-            watchEnvironment.done = true;
-            watchEnvironment();
-            watchAudioElement();
+            watchEnvironment.done = true; // first: one that throws isn't run again, half done, at the next load
+            safely('page events', watchEnvironment);
+            safely('audio events', watchAudioElement);
         }
-        // The page's own work, which an error on the page (another script's) can break: that error stays out of what
-        // follows, reported a turn later.
+        // The page's own work, which an error on the page (another script's) can break.
         safely('page after settings', function () {
             takeOver();
             onRoute();

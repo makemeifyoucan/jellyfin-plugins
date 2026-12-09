@@ -1222,6 +1222,50 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a step that throws as the settings come: the steps after it still run. <head> refusing the stop
+    // button's style (another script's wrapper of appendChild): Jellyfin's own Continue Listening still hidden, live
+    // updates and the remote's messages still subscribed, the home rows up at once (their route, before the 1 s timer)
+    {
+        const subs = [];
+        const { w, doc } = await setup('#/home', {
+            __api: () => ({ subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; } }),
+            __before: d => {
+                const appendChild = d.head.appendChild;
+                d.head.appendChild = function (node) {
+                    if (node && node.id === 'abp-stop-css') {
+                        throw new Error('a wrapper failed');
+                    }
+                    return appendChild.apply(this, arguments);
+                };
+            }
+        });
+        const after = {
+            rowsCss: !!doc.getElementById('abp-native-rows-css'),
+            live: subs.some(s => s.types.includes('UserDataChanged')),
+            remote: subs.some(s => s.types.includes('GeneralCommand')),
+            rows: !!doc.querySelector('.abp-shelf-cl .abp-card')
+        };
+        check('the stop button\'s style throwing as the settings come: the steps after it still run', after.rowsCss && after.live && after.remote && after.rows,
+            after);
+        w.close();
+    }
+    {
+        // ... jellyfin-web's Events refusing the connection's listener (watchEnvironment's, which logs its opening):
+        // the home rows still up at once
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const events = d.defaultView.Events, on = events.on;
+            events.on = function (obj, name) {
+                if (name === 'websocketopen') {
+                    throw new Error('a wrapper failed');
+                }
+                return on.apply(this, arguments);
+            };
+        } });
+        const rows = !!doc.querySelector('.abp-shelf-cl .abp-card');
+        check('... Events refusing the connection\'s listener as the settings come: the home rows still up at once', rows);
+        w.close();
+    }
+
     // ---------------- a dialog of DogEar's that throws as a page change closes it (another script's broken DOM): the page
     // change's route still runs (the home rows asked for again on the way home)
     {
