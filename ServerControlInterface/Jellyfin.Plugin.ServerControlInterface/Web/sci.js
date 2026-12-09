@@ -1002,7 +1002,6 @@
             return;
         }
         clearTimeout(which.timer);
-        which.timer = null;
         if (document.hidden) {
             return;
         }
@@ -1041,11 +1040,8 @@
         });
     }
 
-    document.addEventListener('visibilitychange', function () {
-        if (maint && !document.hidden) {
-            pollMaintenance();
-        }
-    });
+    // Hidden: its timer stops. Shown: a look at once.
+    document.addEventListener('visibilitychange', pollMaintenance);
 
     // Over: back to the page it was on, signed in as before (nothing signed anyone out), loaded afresh.
     function endMaintenance() {

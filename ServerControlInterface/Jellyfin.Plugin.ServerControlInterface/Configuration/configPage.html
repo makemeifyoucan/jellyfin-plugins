@@ -301,9 +301,9 @@
                         draw();
                         drawMaintenance();
                     }
-                    if (again && !refreshing) {
+                    if (again && !refreshing) { // the sci-status that waited for it
                         again = false;
-                        if (!shows()) { refresh(); }
+                        onStatus();
                     }
                 }
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Status')).then(settle, function () { settle(null); });

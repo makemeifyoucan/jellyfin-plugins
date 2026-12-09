@@ -214,10 +214,10 @@
                 q('sciFollow').disabled = !can;
             }
 
-            // rows: draws only the rows that changed, false when it can't; without it, the whole list is drawn.
-            function draw(rows) {
+            // kept: only the rows that changed were drawn (followRows); without it, the whole list is drawn.
+            function draw(kept) {
                 drawFollow();
-                if (!rows || !rows()) {
+                if (!kept) {
                     q('sciEntries').innerHTML = entries.length ? table(HEADS, entries.map(row)) : '';
                 }
                 q('sciSummary').textContent = summary();
@@ -236,24 +236,25 @@
                 var again = 0; // the newest first: old's read again are its first
                 while (again < old.length && old[again].Offset >= from) { again++; }
                 var below = body.rows[again] || null; // the first row that stays where it is
-                var shown = [].slice.call(body.rows, 0, again), stays = [];
+                var shown = [].slice.call(body.rows, 0, again);
+                var cells = fresh.map(row);
                 var made = document.createElement('div');
-                made.innerHTML = table(HEADS, fresh.map(row));
+                made.innerHTML = table(HEADS, cells);
                 var drawn = [].slice.call(made.querySelector('tbody').rows);
-                var same = function (a, b) { return JSON.stringify(row(a)) === JSON.stringify(row(b)); };
                 var rows = fresh.map(function (e, i) {
                     for (var j = 0; j < again; j++) {
-                        if (old[j].Offset === e.Offset && same(old[j], e)) { stays[j] = true; return shown[j]; }
+                        if (old[j].Offset === e.Offset && JSON.stringify(row(old[j])) === JSON.stringify(cells[i])) { return shown[j]; }
                     }
                     return drawn[i];
                 });
-                shown.forEach(function (tr, j) { if (!stays[j]) { body.removeChild(tr); } });
+                shown.forEach(function (tr) { if (rows.indexOf(tr) < 0) { body.removeChild(tr); } });
                 // Upwards from the rows that stay, a row already in its place not moved (moving it would take the focus).
                 for (var i = rows.length - 1; i >= 0; i--) {
                     if (rows[i].parentNode !== body || rows[i].nextSibling !== below) { body.insertBefore(rows[i], below); }
                     below = rows[i];
                 }
-                while (body.rows.length > entries.length) { body.deleteRow(-1); }
+                // Counted once: each row taken off would have the table's rows counted again.
+                for (var n = body.rows.length - entries.length; n > 0; n--) { body.removeChild(body.lastChild); }
                 return true;
             }
 
@@ -342,7 +343,7 @@
                         if (dropped) { more = true; }
                         entries = kept.slice(0, room);
                         followFrom = r.Last;
-                        if (fresh.length || dropped) { draw(function () { return followRows(old, fresh, from); }); }
+                        if (fresh.length || dropped) { draw(followRows(old, fresh, from)); }
                         return newDay(mine);
                     }, function () { /* the server may be restarting: try again */ }).then(follow, follow);
                 }, EVERY);
