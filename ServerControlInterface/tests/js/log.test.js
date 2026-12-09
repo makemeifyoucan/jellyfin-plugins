@@ -628,6 +628,29 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         close();
     }
     {
+        // The rows shown not the list's (one gone from the table): Follow turned off and Show older draw the whole list
+        // again, rather than unmarking or adding to rows that don't match it.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        const body = () => doc.querySelector('#sciEntries tbody');
+        const texts = () => rows().map(r => r.querySelector('.sciMessage').textContent).join('|');
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log.push(entry(500, 'Error', 'New error'));
+        await until(() => rows().length === 3);
+        body().removeChild(rows()[2]);
+        doc.querySelector('#sciFollow').checked = false;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        const off = texts() + (doc.querySelector('#sciEntries .sciNew') ? ' (marked)' : '');
+        body().removeChild(rows()[1]);
+        doc.querySelector('#sciOlder').click();
+        await until(() => rows().length === 5);
+        check('the rows shown not the list\'s: Follow off and Show older draw the whole list again', off === 'New error|Database is locked|Slow start' &&
+            texts() === 'New error|Database is locked|Slow start|Error downloading image|quiet' && errors.length === 0, off + ' / ' + texts());
+        close();
+    }
+    {
         // Show older pressed while a filter change loads: the older page asked against the old list isn't added to the new one.
         const server = makeServer();
         const { w, doc, rows, close } = await open(server);
