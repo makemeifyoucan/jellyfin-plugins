@@ -35,7 +35,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// is past that, the noted type is put back on those same objects where it is none, before any answer is written.
 /// Nothing else sets a noted one to none: a new type comes with a new object. While GetSessions runs, other readers can
 /// still see none. The switch is read at every MVC action; while it is on, an action costs a look at its name.
-/// Checking: a plain listing (no deviceId or controllableByUserId, so all the user's own sessions are in it) with a
+/// Checking: a plain listing (no deviceId, controllableByUserId or activeWithinSeconds, so all the user's own sessions are in it) with a
 /// transcode of theirs whose type isn't none: none after the action is the bug (and it is put back, as always); the same
 /// object with its type kept is a clean pass. Watching (off): the bug brings the fix back on, and the type is put back.
 /// Both recorded with the device from the listing's sign-in, as a device's report would be. Stepped in counts a device's
@@ -161,19 +161,22 @@ public sealed class SessionsHardwareFilter : IAsyncActionFilter
                 }
 
                 copied = true;
-                var plain = !http.Request.Query.ContainsKey("deviceId") && !http.Request.Query.ContainsKey("controllableByUserId");
-                if (Guid.TryParse(http.User.FindFirstValue(Claims.UserId), out var userId) && userId != Guid.Empty)
+
+                // A clean pass needs every session of the user's in the listing: no filter by device, by who may control
+                // it or by activity (a paused transcode can be left out, and so left alone).
+                var query = http.Request.Query;
+                var known = Guid.TryParse(http.User.FindFirstValue(Claims.UserId), out var userId) && userId != Guid.Empty;
+                var plain = known && !query.ContainsKey("deviceId") && !query.ContainsKey("controllableByUserId") && !query.ContainsKey("activeWithinSeconds");
+                foreach (var n in mine)
                 {
-                    foreach (var n in mine.Where(n => n.Session.UserId.Equals(Guid.Empty) || n.Session.ContainsUser(userId)))
+                    if (n.Info.HardwareAccelerationType == HardwareAccelerationType.none)
                     {
-                        if (n.Info.HardwareAccelerationType == HardwareAccelerationType.none)
-                        {
-                            cleared++;
-                        }
-                        else if (plain && ReferenceEquals(n.Session.TranscodingInfo, n.Info))
-                        {
-                            kept++; // the same object Jellyfin listed, left as it was
-                        }
+                        // Only a listing sets a noted one to none: other users' too, for a user who may control theirs.
+                        cleared++;
+                    }
+                    else if (plain && (n.Session.UserId.Equals(Guid.Empty) || n.Session.ContainsUser(userId)) && ReferenceEquals(n.Session.TranscodingInfo, n.Info))
+                    {
+                        kept++; // the user's own, the same object Jellyfin listed, left as it was
                     }
                 }
             }

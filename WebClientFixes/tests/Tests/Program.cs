@@ -1188,6 +1188,9 @@ using (var hwHttp = new HttpClient())
     hwWorld.Proceed.TrySetResult();
     var slowAnswer = await slow;
     Check("sessions-hardware: the type is back before the answer is written (a slow client doesn't keep it none for everyone), the answer still none", liveWhileWriting == "vaapi,qsv" && slowAnswer == "bob-tv=none" && HwLive() == "vaapi,qsv", $"while writing {liveWhileWriting}, answer {slowAnswer}");
+    var othersList = await HwAsk(bobId, "/Sessions?others=1&controllableByUserId=" + bobId.ToString("N"), device: "bob-remote");
+    var othersDetail = hwLog.Status().Single(x => x.Id == "sessions-hardware").LastDetail;
+    Check("sessions-hardware: a listing of other users' sessions too (a user who may control theirs): every type put back and counted", othersList == "bob-tv=none,alice-tv=none,admin-pc=-" && HwLive() == "vaapi,qsv" && othersDetail?.Contains("of 2 transcodes", StringComparison.Ordinal) == true, $"{othersList} live {HwLive()} detail {othersDetail}");
     var stepped = HwStepped();
     await HwAsk(bobId, "/Sessions/Playing");
     Check("sessions-hardware: another action isn't looked at (what it changed stays, nothing counted)", HwLive() == "none,qsv" && HwStepped() == stepped, HwLive());
@@ -1219,12 +1222,14 @@ using (var hwHttp = new HttpClient())
     stepped = HwStepped();
     await HwAsk(bobId, "/Sessions?fixed=1");
     var hwClean = S(hwRetire, "sessions-hardware");
-    await HwAsk(bobId, "/Sessions?fixed=1&controllableByUserId=" + bobId.ToString("N"));
-    await HwAsk(bobId, "/Sessions?fixed=1&deviceId=bob-tv-id");
+    // Each from a device of its own: a device's clean passes count once.
+    await HwAsk(bobId, "/Sessions?fixed=1&controllableByUserId=" + bobId.ToString("N"), device: "c1");
+    await HwAsk(bobId, "/Sessions?fixed=1&deviceId=bob-tv-id", device: "c2");
+    await HwAsk(bobId, "/Sessions?fixed=1&activeWithinSeconds=10", device: "c3");
     await HwAsk(hwAdminId, admin: true, device: "admin-pc");
     await HwAsk(aliceId, "/Sessions?fixed=1", device: "alice-phone");
     var hwNotClean = S(hwRetire, "sessions-hardware");
-    Check("sessions-hardware: checking, a plain listing that kept the user's type: a clean pass; filtered or an administrator's: nothing; another user's own: one more", hwChecking && hwClean.Mode == FixMode.Checking && hwClean.Clean == 1 && hwNotClean.Clean == 2 && hwNotClean.Mode == FixMode.Checking && HwStepped() == stepped, $"{hwChecking} {hwClean.Mode} {hwClean.Clean} then {hwNotClean.Clean}");
+    Check("sessions-hardware: checking, a plain listing that kept the user's type: a clean pass; filtered (device, control, activity) or an administrator's: nothing; another user's own: one more", hwChecking && hwClean.Mode == FixMode.Checking && hwClean.Clean == 1 && hwNotClean.Clean == 2 && hwNotClean.Mode == FixMode.Checking && HwStepped() == stepped, $"{hwChecking} {hwClean.Mode} {hwClean.Clean} then {hwNotClean.Clean}");
     await HwAsk(bobId);
     var hwBug = S(hwRetire, "sessions-hardware");
     Check("sessions-hardware: checking, a listing that cleared it: the bug (on until the next upgrade), and put back all the same", hwBug.Mode == FixMode.Active && hwBug.Reason!.Contains("on bob-phone: listing sessions as a user who isn't an administrator set a transcode's hardware acceleration to none", StringComparison.Ordinal) && HwLive() == "vaapi,qsv" && HwStepped() == stepped + 1, hwBug.Reason);
@@ -2226,7 +2231,8 @@ public sealed class SessionController : ControllerBase
     {
         var user = Guid.Parse(User.FindFirstValue("Jellyfin-UserId")!);
         var admin = User.IsInRole("Administrator");
-        var listed = _world.Sessions.Where(s => admin || s.UserId.Equals(user)).ToList();
+        var others = Request.Query.ContainsKey("others"); // a user with EnableRemoteControlOfOtherUsers, listing with controllableByUserId
+        var listed = _world.Sessions.Where(s => admin || others || s.UserId.Equals(user)).ToList();
         if (!admin && !Request.Query.ContainsKey("fixed"))
         {
             foreach (var t in listed.Select(s => s.TranscodingInfo).OfType<TranscodingInfo>())
