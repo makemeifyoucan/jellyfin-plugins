@@ -118,6 +118,12 @@ const child = (code, env) => {
         check('a window whose timers don\'t reach the clock stops the run', r.status !== 0 && /not on the virtual clock/.test(r.err), r.err.slice(0, 300));
     }
     {
+        // Node's own performance.now (the prototype's), as a jsdom that kept it from before the clock would use
+        const r = child('const { JSDOM } = require("jsdom"); const real = Object.getPrototypeOf(performance).now; ' +
+            'performance.now = () => real.call(performance); new JSDOM("<p>x</p>", { runScripts: "outside-only" });');
+        check('a window whose performance.now doesn\'t follow the clock stops the run', r.status !== 0 && /not on the virtual clock/.test(r.err), r.err.slice(0, 300));
+    }
+    {
         const r = child('setTimeout(() => {}, 5000);');
         check('nothing on stdout; one summary line on stderr', r.status === 0 && r.out === '' && /^virtual-clock: 5\.0 s of page time in .* 1 timers run\n$/.test(r.err), r);
     }
