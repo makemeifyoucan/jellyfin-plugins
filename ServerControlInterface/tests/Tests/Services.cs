@@ -501,11 +501,11 @@ static class Services
             check("sessions: a playing file's streams are the playing version's, kept on the session: no query at each look",
                 asked == 0 && looks.All(l => l.Sessions.Single().Playing is { FromVideoCodec: "h264", FromWidth: 1920 }), $"asked {asked} times, from {looks[0].Sessions.Single().Playing?.FromVideoCodec}");
             film.NowPlayingItem.MediaStreams = Array.Empty<MediaStream>();
-            await watching.SnapshotAsync();
-            check("sessions: none kept on the session (a file not probed when it started): no query at each look either", asked == 0, $"asked {asked} times");
-            film.NowPlayingItem.MediaStreams = null;
             var unprobed = await watching.SnapshotAsync();
-            check("sessions: without them (no media source), the item's own", asked == 1 && unprobed.Sessions.Single().Playing?.FromVideoCodec == "hevc", $"asked {asked} times");
+            film.NowPlayingItem.MediaStreams = null;
+            var noSource = await watching.SnapshotAsync();
+            check("sessions: without them (none in the source, a channel's say, or no media source), the item's own",
+                asked == 2 && new[] { unprobed, noSource }.All(l => l.Sessions.Single().Playing is { FromVideoCodec: "hevc", FromWidth: 3840 }), $"asked {asked} times");
             // The audio track chosen (a commentary, say), not the default one.
             film.NowPlayingItem.MediaStreams = new[]
             {
