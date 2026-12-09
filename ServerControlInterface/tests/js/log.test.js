@@ -167,6 +167,41 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         close();
     }
     {
+        // Following draws only what changed: what it shows is what the whole list read again shows (a new entry, the last
+        // one grown, the marks), and new entries come into an empty file's page.
+        const server = makeServer();
+        server.limit = 10;
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log[4].Detail = 'grew';
+        server.log.push(entry(500, 'Error', 'New error'));
+        await until(() => rows().length === 6);
+        server.log.push(entry(510, 'Warning', 'Newer'));
+        await until(() => rows().length === 7);
+        await wait(60);
+        const followed = doc.querySelector('#sciEntries').innerHTML;
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('follow: the rows drawn as the whole list read again draws them', rows().length === 7 && rows()[0].classList.contains('sciNew') &&
+            doc.querySelector('#sciEntries').innerHTML === followed && errors.length === 0, rows().map(r => r.textContent.slice(0, 20) + ':' + r.className).join(' / '));
+        close();
+    }
+    {
+        const server = makeServer();
+        server.log = [];
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log.push(entry(0, 'Information', 'First line'), entry(100, 'Error', 'Second line'));
+        await until(() => rows().length === 2);
+        check('follow: an empty file\'s first entries drawn, marked', rows().length === 2 && /Second line/.test(rows()[0].textContent) && rows()[0].classList.contains('sciNew') &&
+            /^2 entries\./.test(doc.querySelector('#sciSummary').textContent) && errors.length === 0, doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
         // Follow turned off while a follow request is out (a slow server): its answer isn't merged, so nothing new comes in
         // marked after the marks went.
         const server = makeServer();
