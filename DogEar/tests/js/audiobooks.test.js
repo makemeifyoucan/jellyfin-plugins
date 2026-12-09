@@ -5137,6 +5137,30 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- Pause while a start of DogEar's is on its way, the old file still playing (a chapter or a bookmark in
+    // another file, the credits skip, Up next)
+    const slowPlay = (plan, query) => new Promise(r => setTimeout(() => r(Object.assign(plan, { StartIndex: query.chapterIndex ? Number(query.chapterIndex) : 0 })), 1500));
+    {
+        // Pause, then Play, both while the start is on its way: the old file plays on, then the new one
+        const { w, doc, hub } = await setup('#/home', { __play: slowPlay });
+        await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await wait(200);
+        button().click();
+        await wait(100);
+        button().click();
+        await wait(100);
+        const oldPlays = !hub.element().paused;
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[2].ItemId, 3000);
+        await wait(1000);
+        check('Pause and Play while a start is on its way: the old file plays on, then the new one', oldPlays && hub.item().Id === multiFiles[2].ItemId
+            && !hub.element().paused && button().title === 'Pause', { oldPlays, paused: hub.element().paused });
+        w.close();
+    }
+
     // ---------------- after a book, an AudioBook file of no book DogEar knows (music never reaches DogEar's player: it
     // plays in Jellyfin's own): plain speed and sound; the book's timer ends
     {
