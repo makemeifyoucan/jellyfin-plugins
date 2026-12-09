@@ -242,6 +242,10 @@ async function open(opts = {}) {
             };
             w.WebSocket.OPEN = 1;
             surfacesBefore.set(w, surfacesOf(w));
+            // After the snapshot: what a test takes away here (an older engine's), it puts back as it was before it shuts.
+            if (opts.beforeScript) {
+                opts.beforeScript(w);
+            }
         }
     });
     const w = dom.window;
@@ -249,12 +253,22 @@ async function open(opts = {}) {
     const reactClicks = [];
     w.document.getElementById('reactRoot').addEventListener('click', e => reactClicks.push(e.target.id || e.target.tagName));
     await until(() => w.ServerControlInterface);
-    await until(() => w.ServerControlInterface.state().admin !== null);
+    await until(() => w.ServerControlInterface && w.ServerControlInterface.state().admin !== null);
     await wait(30);
     const card = () => w.document.getElementById('sciCard');
     const dialog = () => w.document.querySelector('.sciDialog');
     const click = el => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
     return { w, doc: w.document, server, errors, navigations, reactClicks, xhrSent, card, dialog, click, dom };
+}
+
+// An older engine, as the script finds it before jellyfin-web's polyfills: no URL searchParams (Chrome 51),
+// Object.assign (45), Element.closest (41) or fetch (42). Each is noted in taken as [object, key, descriptor], for the
+// test to put back as it was.
+function takeNewer(w, taken) {
+    [[w.URL.prototype, 'searchParams'], [w.Object, 'assign'], [w.Element.prototype, 'closest'], [w, 'fetch']].forEach(([obj, key]) => {
+        taken.push([obj, key, Object.getOwnPropertyDescriptor(obj, key)]);
+        delete obj[key];
+    });
 }
 
 // The server says it is restarting (or shutting down), on jellyfin-web's live connection.
@@ -628,8 +642,12 @@ async function restartThrough(t, opts = {}) {
         check('failed plugin: named', /A plugin failed to load/.test(t.card().textContent) && /Broken 1\.0\.0\.0/.test(t.card().textContent) &&
             !!t.card().querySelector('li.sciError'), t.card().textContent);
         check('failed plugin: title warns', /a plugin failed/.test(t.doc.title), t.doc.title);
-        t.click(t.card().querySelector('[data-sci="stay"]'));
+        const stay = t.card().querySelector('[data-sci="stay"]');
+        stay.focus();
+        t.click(stay);
         check('stay: no reload, the report stays', t.navigations.length === 0 && /Broken/.test(t.card().textContent) && !!t.card().querySelector('[data-sci="done"]'));
+        check('stay: focus moves to the report\'s Done, not to the top of the page', t.doc.activeElement === t.card().querySelector('[data-sci="done"]'),
+            t.doc.activeElement && t.doc.activeElement.outerHTML.slice(0, 60));
         await wait(400);
         check('stay: a report with a failure doesn\'t go away by itself', !!t.card());
         t.click(t.card().querySelector('[data-sci="done"]'));
@@ -659,8 +677,28 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
-        // The Restart dialog holding Jellyfin's request, the connection dropped, then the server saying it restarts:
-        // the restart is under way, so the dialog closes and the request it held is cancelled.
+        // A dropped connection (a moment without Wi-Fi) while the Restart dialog holds Jellyfin's request: the card says
+        // the connection is lost, then connected again, and the dialog stays open, the request still held for it.
+        const t = await open();
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        xhr.abort = () => { xhr.aborted = true; };
+        xhr.send();
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        t.server.state = 'down';
+        ws.dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card() && /Lost the connection/.test(t.card().textContent));
+        const lost = !!t.card() && /Lost the connection/.test(t.card().textContent) && !!t.dialog() && !xhr.aborted;
+        t.server.state = 'up';
+        await until(() => t.card() && /Connected again/.test(t.card().textContent));
+        check('lost: the Restart dialog stays open through a dropped connection, its request still held, while the card says lost, then connected again',
+            lost && /Connected again/.test(t.card().textContent) && !!t.dialog() && !xhr.aborted && t.xhrSent.length === 0,
+            lost + ' ' + !!t.dialog() + ' ' + xhr.aborted + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // ...and the server then saying it restarts, after all: the restart is under way, so the dialog closes and the
+        // request it held is cancelled.
         const t = await open();
         const xhr = new t.w.XMLHttpRequest();
         xhr.open('POST', 'http://srv/System/Restart');
@@ -677,8 +715,8 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
-        // The same dialog, the connection dropped, then the server back as a new start, unannounced (it restarted all the
-        // same): the dialog closes, cancelling its request, so the reload's countdown and its Stay aren't under it.
+        // ...or back as a new start, unannounced (it restarted all the same): the dialog closes, cancelling its request,
+        // so the reload's countdown and its Stay aren't under it.
         const t = await open({ timing: { reloadIn: 2500 } });
         const xhr = new t.w.XMLHttpRequest();
         xhr.open('POST', 'http://srv/System/Restart');
@@ -707,6 +745,26 @@ async function restartThrough(t, opts = {}) {
         await until(() => t.card() && /didn't restart/.test(t.card().textContent), 2000);
         check('no restart: says so after a while', /didn't restart/.test(t.card().textContent), t.card() && t.card().textContent);
         check('no restart: the tab has the page\'s own title back', t.doc.title === 'Dashboard', t.doc.title);
+        await shut(t);
+    }
+    {
+        // ...its card hidden: the card shows again to say so, and its Done ends the restart followed (until then nothing
+        // under it, a plan, maintenance mode or the health alerts, can show, and the look every 30 s waits).
+        const t = await open();
+        t.w.ServerControlInterface.openRestartDialog('now');
+        await until(() => t.dialog().querySelector('[data-act="go"]').textContent === 'Restart now');
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => t.card());
+        t.click(t.card().querySelector('[data-sci="hide"]'));
+        const hidden = !t.card();
+        await until(() => t.card(), 2000);
+        const said = t.card() ? t.card().textContent : 'no card';
+        const done = t.card() && t.card().querySelector('[data-sci="done"]');
+        if (done) {
+            t.click(done);
+        }
+        check('no restart, its card hidden: the card shows again to say so, and its Done ends the restart followed',
+            hidden && /didn't restart/.test(said) && t.w.ServerControlInterface.state().mon === null, hidden + ' ' + said);
         await shut(t);
     }
     {
@@ -1112,6 +1170,55 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
+        // An older engine jellyfin-web still supports (webOS 3 TVs run Chrome 38): the script runs before jellyfin-web's
+        // polyfills (src/lib/legacy/index.ts), so without URL's searchParams (Chrome 51), Object.assign (45),
+        // Element.closest (41) and fetch (42). It loads with no error and adds no fetch; with jellyfin-web's fetch there
+        // later (whatwg-fetch), a viewer's refusal shows the maintenance screen, which asks the server with it, and its
+        // button works with no closest.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = maintOn;
+        const taken = [];
+        const t = await open({ server, hash: '#/home', beforeScript: w => takeNewer(w, taken) });
+        const loaded = !!t.w.ServerControlInterface && t.errors.length === 0 && !('fetch' in t.w);
+        const [, , fetchWas] = taken.find(x => x[1] === 'fetch');
+        Object.defineProperty(t.w, 'fetch', fetchWas); // jellyfin-web's, once its scripts have run
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('GET', 'http://srv/Users/u1/Items');
+        xhr.send();
+        Object.defineProperty(xhr, 'status', { value: 403 });
+        xhr.getResponseHeader = name => (/x-sci-maintenance/i.test(name) ? '1' : null);
+        xhr.dispatchEvent(new t.w.Event('load'));
+        const screen = () => t.doc.getElementById('sciMaintenance');
+        const shown = await until(() => screen() && /back by 9/.test(screen().textContent), 1000);
+        if (screen()) {
+            t.click(screen().querySelector('[data-act="admin"]'));
+        }
+        const closed = !screen();
+        taken.forEach(([obj, key, desc]) => Object.defineProperty(obj, key, desc));
+        check('old engine: loads with no error and adds no fetch; a refusal shows the maintenance screen, which asks with jellyfin-web\'s fetch, and its button works',
+            loaded && shown && closed && t.errors.length === 0, [loaded, shown, closed, t.errors.join(' | ')].join(' '));
+        await shut(t);
+    }
+    {
+        // ...and on the sign-in page, served while maintenance mode is on: the notice, asked for with jellyfin-web's fetch
+        // once its scripts have run (here once the page has loaded, after the script would otherwise have started).
+        const server = makeServer();
+        server.maint = maintOn;
+        const taken = [];
+        const t = await open({ server, hash: '#/login', noToken: true, query: 'v=1&replace=1&card=1&reload=1&m=1', beforeScript: w => {
+            takeNewer(w, taken);
+            const [, , fetchWas] = taken.find(x => x[1] === 'fetch');
+            w.addEventListener('load', () => Object.defineProperty(w, 'fetch', fetchWas));
+        } });
+        await until(() => t.card());
+        const said = t.card() ? t.card().textContent : 'no card';
+        taken.forEach(([obj, key, desc]) => Object.defineProperty(obj, key, desc));
+        check('old engine: the sign-in page\'s notice, asked for once jellyfin-web\'s fetch is there', /Down for maintenance/.test(said) && t.errors.length === 0,
+            said + ' ' + t.errors.join(' | '));
+        await shut(t);
+    }
+    {
         // Sign in as an administrator chosen, then back where it was, still signed in as the viewer (the Back button):
         // refusals there show the screen again, which carries on by itself when maintenance ends.
         const server = makeServer();
@@ -1300,6 +1407,28 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
+        // × during the reload's countdown, maintenance mode on: the card under it shows, and stays as it is (the
+        // countdown's clock, armed before, doesn't take it away and draw it again a second later).
+        const server = makeServer();
+        server.maint = Object.assign({}, maintOn);
+        const t = await open({ server, timing: { reloadIn: 2500 } });
+        await until(() => t.card() && /Maintenance mode is on/.test(t.card().textContent));
+        announce(t);
+        await until(() => t.card() && /restarting/.test(t.card().textContent));
+        server.state = 'down';
+        await wait(60);
+        server.boot = 'boot-2';
+        server.state = 'up';
+        await until(() => t.card() && t.card().querySelector('[data-sci="stay"]'), 1000);
+        t.click(t.card().querySelector('[data-sci="hide"]'));
+        const drawn = t.card();
+        await wait(1200);
+        check('card: × during the reload\'s countdown: the card under it shows, and isn\'t taken away and drawn again',
+            !!drawn && /Maintenance mode is on/.test(drawn.textContent) && t.card() === drawn && t.navigations.length === 0,
+            (drawn && drawn.textContent) + ' / same: ' + (t.card() === drawn));
+        await shut(t);
+    }
+    {
         // Maintenance mode on since another day, and turning off on another: the card names each day, with its date (it
         // can run for over a week, and end 7 days ahead: MaintenanceRules.LongestUntil).
         const server = makeServer();
@@ -1348,6 +1477,21 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
+        // Reloaded after the card's reload, maintenance mode on, the health alerts off (no look every few minutes): once
+        // the report goes, the maintenance card shows, from the /Status asked for as the page loaded, under the report.
+        // jellyfin-web signs in after the script has started, as in a browser, where it runs before jellyfin-web's.
+        const server = makeServer();
+        server.maint = Object.assign({}, maintOn);
+        server.token = null;
+        setTimeout(() => { server.token = 'tok'; }, 100);
+        const t = await open({ server, timing: { reportFor: 1500 }, session: { kind: 'restart', startedAt: Date.now() - 30000, phase: 'report', seconds: 21, failed: [], stillWaiting: [] } });
+        const report = !!t.card() && /Jellyfin is back/.test(t.card().textContent);
+        await until(() => t.card() && /Maintenance mode is on/.test(t.card().textContent), 2500);
+        check('card: after the reload\'s report, the maintenance card shows', report && !!t.card() && /Maintenance mode is on/.test(t.card().textContent),
+            report + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
         // The sign-in page's notice hidden, then an administrator signs in: the dashboard's maintenance card shows.
         const server = makeServer();
         server.maint = Object.assign({}, maintOn);
@@ -1387,6 +1531,40 @@ async function restartThrough(t, opts = {}) {
         }
         await until(() => !t.card());
         check('card: ...and a plan already gone (404) counts as cancelled', !t.card() && !t.w.ServerControlInterface.state().status.Plan);
+        await shut(t);
+    }
+    {
+        // An older /Status answer doesn't undo a newer state (the look every 30 s, a page's and the alerts' can overlap):
+        // one sent before another that has answered, or before a plan was cancelled or maintenance mode turned off here.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server });
+        await until(() => t.card() && /Restart scheduled/.test(t.card().textContent));
+        const slowLook = () => {
+            server.statusDelay = 150;
+            const out = t.w.ServerControlInterface.refresh();
+            server.statusDelay = 0;
+            return out;
+        };
+        let out = slowLook(); // answers last, with the plan the server had then
+        server.plan = null;
+        await t.w.ServerControlInterface.refresh();
+        await out;
+        check('card: an older /Status answer, sent before another that has answered, is ignored', !t.card(), t.card() && t.card().textContent);
+        server.plan = { Mode: 'idle', By: 'admin' };
+        await t.w.ServerControlInterface.refresh();
+        out = slowLook();
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await until(() => !t.card());
+        await out;
+        check('card: ...and so is one sent before Cancel restart succeeded: the plan doesn\'t come back', !t.card(), t.card() && t.card().textContent);
+        server.maint = Object.assign({}, maintOn);
+        await t.w.ServerControlInterface.refresh();
+        out = slowLook();
+        t.click(t.card().querySelector('[data-sci="maintOff"]'));
+        await until(() => !t.card());
+        await out;
+        check('card: ...and one sent before Turn off succeeded: maintenance mode doesn\'t come back', !t.card(), t.card() && t.card().textContent);
         await shut(t);
     }
     {
@@ -1524,13 +1702,15 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
-        // Switched off (not in the script's address, as the server adds it): no look every few minutes for them.
+        // Switched off (not in the script's address, as the server adds it): no look every few minutes for them, even
+        // with some in the page's first /Status (the server sends none then: the card shows what it sends).
         const server = makeServer();
+        server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
         const t = await open({ server, timing: { statusEvery: 20, alertsEvery: 60 } });
         await until(() => statusReads(server) > 0);
         await wait(200);
         const looks = statusReads(server);
-        check('alerts: switched off: no card, and no look for them', !t.card() && looks === 1, looks);
+        check('alerts: switched off: the page\'s one look, none every few minutes after it, alerts or not', looks === 1, looks);
         await shut(t);
     }
     {
@@ -1603,14 +1783,32 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
-        // The card's buttons pressed from the keyboard until nothing is left on it (alerts dismissed, the plan cancelled,
-        // maintenance mode turned off): with the card gone, focus is left where it fell, nothing on the page takes it.
+        // From a dashboard page to the Server health page, which shows the alerts itself: the card's go at once, even
+        // when that page's /Status fails (a moment without the network).
+        const server = makeServer();
+        server.alerts = [{ Key: 'ffmpeg', Problem: true, Text: 'FFmpeg is missing.' }];
+        const t = await open({ server });
+        await until(() => t.card() && /Server health/.test(t.card().textContent));
+        server.statusFails = 1;
+        const before = statusReads(server);
+        t.w.location.hash = '#/configurationpage?name=ServerControlHealth';
+        await until(() => statusReads(server) > before);
+        await wait(50);
+        check('alerts: on the Server health page, the card\'s go at once, even when its /Status fails', !t.card() && server.statusFails === 0,
+            t.card() && t.card().textContent);
+        await shut(t);
+    }
+    {
+        // A button that rewrites the card leaves focus on it, so keyboard and screen reader users keep their place:
+        // Dismiss on the next alerts' Dismiss or, none left, the part above's first button; Cancel restart and Turn off,
+        // once the server has answered, on the alerts' Dismiss. With the card gone, focus is left where it fell.
         const server = makeServer();
         const alert = k => ({ Key: k, Problem: true, Text: k + ' is wrong.' });
         server.alerts = ['A', 'B', 'C', 'D'].map(alert);
         server.plan = { Mode: 'idle', By: 'admin' };
         const t = await open({ server });
         await until(() => t.card() && /Server health/.test(t.card().textContent) && /Restart scheduled/.test(t.card().textContent));
+        const focused = sel => !!t.card() && t.doc.activeElement === t.card().querySelector(sel);
         const press = sel => {
             const b = t.card().querySelector(sel);
             b.focus();
@@ -1618,15 +1816,19 @@ async function restartThrough(t, opts = {}) {
         };
         const where = () => (t.doc.activeElement ? t.doc.activeElement.outerHTML.slice(0, 60) : 'none');
         press('[data-sci="alertsSeen"]');
+        check('focus: Dismiss with more alerts: on their Dismiss', focused('[data-sci="alertsSeen"]') && /D is wrong/.test(t.card().textContent), where());
         press('[data-sci="alertsSeen"]');
+        check('focus: Dismiss of the last: on the part above\'s first button', focused('[data-sci="cancelPlan"]'), where());
         server.alerts = ['E', 'F'].map(alert);
         await t.w.ServerControlInterface.refresh();
         press('[data-sci="cancelPlan"]');
         await until(() => !/Restart scheduled/.test(t.card().textContent));
+        check('focus: Cancel restart, answered: on the alerts\' Dismiss', focused('[data-sci="alertsSeen"]'), where());
         server.maint = Object.assign({}, maintOn);
         await t.w.ServerControlInterface.refresh();
         press('[data-sci="maintOff"]');
         await until(() => !/Maintenance mode is on/.test(t.card().textContent));
+        check('focus: Turn off, answered: on the alerts\' Dismiss', focused('[data-sci="alertsSeen"]'), where());
         press('[data-sci="alertsSeen"]');
         check('focus: the card gone with the last Dismiss: left where it fell', !t.card() && t.doc.activeElement === t.doc.body, where());
         await shut(t);
@@ -1989,6 +2191,32 @@ async function restartThrough(t, opts = {}) {
         await until(() => t.w.ServerControlInterface.state().admin === false, 500);
         check('start: signing in as someone else is noticed with the next request: not an administrator, no plan card',
             t.w.ServerControlInterface.state().admin === false && !t.card(), JSON.stringify(t.w.ServerControlInterface.state().admin));
+        await shut(t);
+    }
+    {
+        // Signing out, then someone else signing in, in the same tab (jellyfin-web doesn't reload): nothing of the
+        // administrator's /Status is kept for them, nor taken from an answer still on its way.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        server.alerts = [{ Key: 'disk:media:Error', Problem: true, Text: 'Low disk: /media has 2 GB left.' }];
+        const t = await open({ server });
+        await until(() => t.card());
+        const state = () => t.w.ServerControlInterface.state();
+        const had = !!state().status;
+        server.statusDelay = 150;
+        t.w.ServerControlInterface.refresh().catch(() => {});
+        server.statusDelay = 0;
+        server.token = null;
+        await t.w.fetch('http://srv/System/Info/Public');
+        await wait(30);
+        const out = state().status;
+        server.userId = 'u2';
+        server.token = 'tok2';
+        server.admin = false;
+        await t.w.fetch('http://srv/System/Info/Public');
+        await wait(200);
+        check('start: signed out, then someone else signed in: nothing kept of the administrator\'s /Status, nor taken from an answer still on its way',
+            had && out === null && state().status === null && state().admin === false && !t.card(), had + ' ' + JSON.stringify(out) + ' ' + JSON.stringify(state().status));
         await shut(t);
     }
     {
