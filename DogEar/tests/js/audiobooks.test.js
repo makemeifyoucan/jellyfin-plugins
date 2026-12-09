@@ -688,6 +688,37 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... two favourites changed one after the other, the row's load for the first still on its way:
+    // the row asked for once more after it, which shows both (it kept showing the first change only)
+    {
+        const { w, doc, routes } = await setup('#/home?tab=1');
+        const favorites = routes['Audiobooks/Books'] = [single.Book, multi.Book, Object.assign({}, multi.Book, { Id: 'book9', Title: 'The Well of Ascension' })]
+            .map(b => Object.assign({}, b, { IsFavorite: true }));
+        // Each change here takes a book out of the favourites (the home rows' copies don't say they are favourites).
+        w.ApiClient.updateFavoriteStatus = (uid, id) => {
+            favorites.splice(favorites.findIndex(b => b.Id === id), 1);
+            return Promise.resolve({ IsFavorite: false });
+        };
+        await wait(600);
+        const home = doc.createElement('div');
+        home.className = 'homePage';
+        home.innerHTML = '<div class="tabContent" id="favoritesTab" data-index="1"><div class="sections"><div class="verticalSection"><div class="sectionTitleContainer">'
+            + '<a href="#/list?serverId=srv1&type=Book&IsFavorite=true" class="more"><h2 class="sectionTitle">Books</h2></a></div></div></div></div>';
+        doc.body.appendChild(home);
+        await wait(300);
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => { const r = getJSON(url); return /filter=favorites/.test(url) ? r.then(x => wait(400).then(() => x)) : r; };
+        const row = () => doc.querySelector('#favoritesTab .abp-shelf-fav');
+        const cards = () => [...row().querySelectorAll('.abp-card')].map(c => c.getAttribute('data-book')).join();
+        const had = cards();
+        row().querySelector('.abp-card[data-book="book1"] [data-card-act="favorite"]').click();
+        await wait(100);
+        row().querySelector('.abp-card[data-book="book2"] [data-card-act="favorite"]').click();
+        await wait(1500);
+        check('two favourites removed while the row\'s load for the first was on its way: the row shows both', had === 'book2,book9,book1' && cards() === 'book9', had + ' / ' + cards());
+        w.close();
+    }
+
     // ---------------- 1.7.3: a load on home asks for the rows together with the settings, once
     {
         const { w, calls, doc } = await setup('#/home');
@@ -916,6 +947,28 @@ function jellyfinBar(w, pm, player) {
         await wait(50);
         check('play button: a refused play stays with the player (it logs it), not sent on to Jellyfin again', asked.join() === 'pause,unpause,pause,unpause'
             && played.length === 0 && a.paused, { asked, played });
+        w.close();
+    }
+
+    // ---------------- Resume on Now Playing with a page of DogEar's over the player (Go to book): the player on top
+    // again, the page closed with its history entry, as Back would (the page stayed, and only Back reached the player)
+    {
+        const { w, doc } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'book');
+        await wait(300);
+        const player = doc.querySelector('.abp-player');
+        const covered = !!doc.querySelector('.abp-book:not(.hide)') && player.classList.contains('hide');
+        doc.querySelector('.abp-book [data-act="resume"]').click();
+        await wait(300);
+        const chain = ((w.history.state || {}).usr || {}).abp || [];
+        check('Resume on the book page over the player: the player on top again, the page closed with its history entry', covered
+            && !doc.querySelector('.abp-book') && !player.classList.contains('hide') && w.location.hash.startsWith('#/queue') && chain.length === 0,
+        { covered, book: !!doc.querySelector('.abp-book'), hidden: player.classList.contains('hide'), hash: w.location.hash, chain: chain.length });
         w.close();
     }
 
@@ -2327,6 +2380,32 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a change to a book while the home rows are on their way (a Favorite, then Mark played on another
+    // card): the rows asked for once more after them, which show it (they kept showing the first change only)
+    {
+        const { w, doc, routes } = await setup('#/home');
+        const rows = routes['Audiobooks/Home'] = JSON.parse(JSON.stringify(routes['Audiobooks/Home']));
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => {
+            if (/book1\/Finished/.test(req.url)) {
+                rows.ContinueListening = rows.ContinueListening.filter(b => b.Id !== 'book1'); // finished: out of Continue Listening
+            }
+            return ajax(req);
+        };
+        await wait(900);
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => { const r = getJSON(url); return /\/Audiobooks\/Home$/.test(new URL(url).pathname) ? r.then(x => wait(400).then(() => x)) : r; };
+        const cl = () => doc.querySelector('.abp-shelf-cl');
+        const had = !!cl().querySelector('.abp-card[data-book="book1"]');
+        cl().querySelector('.abp-card[data-book="book9"] [data-card-act="favorite"]').click();
+        await wait(100);
+        cl().querySelector('.abp-card[data-book="book1"] [data-card-act="played"]').click();
+        await wait(1500);
+        check('Mark played while the rows\' load for a Favorite was on its way: the rows show it', had && !cl().querySelector('.abp-card[data-book="book1"]')
+            && !!cl().querySelector('.abp-card[data-book="book9"]'), cl().textContent.slice(0, 120));
+        w.close();
+    }
+
     // ---------------- away from home the rows aren't fetched: a change there leaves them for the way back
     {
         const { w, calls, doc } = await setup('#/home');
@@ -2511,6 +2590,25 @@ function jellyfinBar(w, pm, player) {
         await wait(300);
         check('Android back on a screen opened right after the app\'s NavigationHelper came: the screen closes, the app stays', opened === 1 && doc.querySelectorAll('.abp-page').length === 0 && exits === 0,
             { opened, open: doc.querySelectorAll('.abp-page').length, exits });
+        w.close();
+    }
+
+    // ---------------- a menu item tapped twice before the menu's Back has come (a double tap, an OK pressed twice on a slow
+    // TV): Back once (twice closed the page under the menu too, and the item's page opened over the one before it)
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra .abp-card[data-book="book2"] .cardImageContainer').click();
+        await wait(300);
+        const gos = countCalls(w.history, 'go');
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        const item = [...doc.querySelectorAll('.abp-menu')].pop().querySelector('[data-id="series"]');
+        item.click();
+        item.click();
+        await wait(400);
+        check('a menu item tapped twice: Back once, its page over the book page', gos() === 1 && !!doc.querySelector('.abp-series:not(.hide)')
+            && !!doc.querySelector('.abp-book.hide'), { gos: gos(), series: !!doc.querySelector('.abp-series'), book: !!doc.querySelector('.abp-book') });
         w.close();
     }
 
@@ -2725,6 +2823,37 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- up next at 3x with a 10 s countdown: Jellyfin's queue read once, the countdown from 10 s. A seek
+    // back's reset, counted in the book's time, came after the countdown's start (above 1 + 15/countdown), and each look
+    // in between read the queue again, at once, with no countdown
+    {
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { 'Audiobooks/Books/book5': Object.assign({}, credits, { Settings: { Speed: 3 } }) }));
+        const reads = countCalls(t.pm, 'getPlaylist');
+        const a = await addAudio(t.w, CRED, 28 * 60 - 28); // 28 s of the book before the end credits: 9.3 s at 3x
+        await waitFor(() => !!upNextShown(t.doc), 2000);
+        await wait(500);
+        const banner = t.doc.querySelector('.abp-upnext');
+        check('up next at 3x with a 10 s countdown: Jellyfin\'s queue read once, the card from 10 s', a.playbackRate === 3 && reads() <= 2 && !!upNextShown(t.doc)
+            && /Up next in 10 s/.test(banner.textContent), { rate: a.playbackRate, reads: reads(), card: banner && banner.textContent });
+        t.w.close();
+    }
+
+    // ---------------- up next counting down, then paused and a seek back before it: the card goes (it stayed, frozen, and
+    // its Start now ended the book from wherever it was); paused in the book's last seconds, it counts down once it plays
+    {
+        const { w, doc, a } = await credBook(28 * 60 - 6, null, null, null, t => !!upNextShown(t.doc));
+        a.pause();
+        await turns();
+        await seekTo(w, a, 20 * 60);
+        check('up next counting down, paused, then a seek back: the card goes', !upNextShown(doc));
+        await seekTo(w, a, 28 * 60 - 5);
+        check('...paused in the book\'s last seconds: no countdown yet', !upNextShown(doc));
+        w.__t.player.unpause();
+        await waitFor(() => !!upNextShown(doc), 1000);
+        check('...which counts down once it plays', !!upNextShown(doc) && /Up next in [45] s/.test(upNextShown(doc).textContent), upNextShown(doc) && upNextShown(doc).textContent);
+        w.close();
+    }
+
     // ---------------- a moment a check waits for comes while the player is being looked at: still woken for
     // (a busy machine's timer fires a little early, and the clock has passed the moment by the time the next wake is
     // set): the book of a playing file that couldn't be loaded is asked for again 5 s on, not at some later look.
@@ -2924,6 +3053,25 @@ function jellyfinBar(w, pm, player) {
         await wait(1300);
         await openQueue(w);
         check('no Web Audio: no boost button', !doc.querySelector('.abp-player [data-act="boost"]'));
+        w.close();
+    }
+
+    // ---------------- voice boost tapped between two files (the player holds none until the next one is ready): not
+    // "isn't available in this browser"
+    {
+        const toasts = [];
+        const { w, doc, media, deps, hub } = await setup('#/home', { __audio: true, __cfg: CFG16, __deps: { toast: text => toasts.push(text) } });
+        const a = await addAudio(w, multiFiles[0].ItemId, 4 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const release = gateNext(deps, multiFiles[1].ItemId);
+        media.finish(a);
+        await wait(300);
+        const between = !hub.item();
+        doc.querySelector('.abp-player [data-act="boost"]').click();
+        check('voice boost between two files: the book isn\'t playing yet, not a browser without it', between && toasts.length === 1 && /once the book plays/.test(toasts[0]), toasts.join(' | '));
+        release();
+        await wait(500);
         w.close();
     }
 
@@ -3668,6 +3816,27 @@ function jellyfinBar(w, pm, player) {
         media.finish(b);
         await wait(800);
         check('cast there: the next file of the book isn\'t reported', hub.item() && hub.item().Id === B2 && reports().length === n, JSON.stringify(reports().slice(n)));
+        w.close();
+    }
+
+    // ---------------- ... a remote's play/pause between two files of the book playing here: the next file paused as it
+    // starts, not a new start of the book (whose start replaced Jellyfin's: the book played on)
+    {
+        const subs = [];
+        const { w, calls, hub, media, deps } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
+        const a = await addAudio(w, B1, 4 * 60);
+        await wait(1300);
+        const release = gateNext(deps, B2);
+        media.finish(a);
+        await wait(300);
+        const between = !hub.item();
+        castSend(subs, 'sessA', 'sessB', 'playpause', { book: 'book2' });
+        await wait(500);
+        release();
+        await waitFor(() => !!hub.item() && hub.item().Id === B2, 2000);
+        await wait(1000);
+        check('a remote\'s play/pause between two files: no new start, the next file paused as it starts', between && !posted(calls, 'Audiobooks/Books/book2/Play').length
+            && !!hub.item() && hub.item().Id === B2 && hub.element().paused, { between, plays: posted(calls, 'Audiobooks/Books/book2/Play').length, item: hub.item() && hub.item().Id, paused: hub.element().paused });
         w.close();
     }
 
@@ -4474,6 +4643,34 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... nor the last user's own settings: before the new user's come (here refused), no admin entries
+    // in a book's menu
+    {
+        let user = 'user1';
+        const { w, doc, deps } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getCurrentUserId = () => user;
+            api.getJSON = url => (/Client\/Config/.test(url) && user === 'user2' ? REFUSED() : getJSON(url));
+        } });
+        await wait(500);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        const menuIds = () => [...[...doc.querySelectorAll('.abp-menu')].pop().querySelectorAll('[data-id]')].map(b => b.getAttribute('data-id'));
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        const before = menuIds();
+        w.history.back();
+        await wait(250);
+        user = 'user2';
+        deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user2', ServerId: 'srv1' }]);
+        await wait(100);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        check('another user signed in, their settings not in: a book\'s menu has no admin entries', before.includes('edit') && !menuIds().includes('edit')
+            && !menuIds().includes('combine'), before.join() + ' / ' + menuIds().join());
+        w.close();
+    }
+
     // ================================================================ 1.8.2: the rows follow Jellyfin's home section order
     {
         // the order set in Settings › Home: Recently Added Media 2nd, Continue Listening 4th
@@ -4889,6 +5086,57 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- Pause between two files (Jellyfin getting the next one ready): the next file paused as it starts,
+    // not a new start of the book from the server's saved place (whose start replaced Jellyfin's: the book played on)
+    {
+        const { w, doc, calls, hub, media, deps } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[0].ItemId, 4 * 60);
+        await wait(1300);
+        await openQueue(w);
+        await setSleep(doc, '30');
+        const release = gateNext(deps, multiFiles[1].ItemId);
+        media.finish(a);
+        await wait(300);
+        const between = !hub.item();
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        const label = () => doc.querySelector('.abp-player .abp-sleep-label').textContent;
+        button().click();
+        await wait(100);
+        const shown = button().title, sleepAt = label();
+        await wait(2000);
+        release();
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[1].ItemId, 2000);
+        await wait(1000);
+        const plays = posted(calls, 'Audiobooks/Books/book2/Play').length;
+        check('Pause between two files: no new start of the book, the next file paused as it starts', between && plays === 0 && !!hub.item()
+            && hub.item().Id === multiFiles[1].ItemId && hub.element().paused, { between, plays, item: hub.item() && hub.item().Id, paused: hub.element().paused });
+        check('...shown as paused at once, the sleep timer standing still', shown === 'Play' && button().title === 'Play' && label() === sleepAt, { shown, now: button().title, sleepAt, label: label() });
+        button().click();
+        await wait(100);
+        check('...and Play plays it', !hub.element().paused && button().title === 'Pause');
+        w.close();
+    }
+    {
+        // Pause, then Play, both between two files: the next file plays
+        const { w, doc, calls, hub, media, deps } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[0].ItemId, 4 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const release = gateNext(deps, multiFiles[1].ItemId);
+        media.finish(a);
+        await wait(300);
+        doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(100);
+        doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(100);
+        release();
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[1].ItemId, 2000);
+        await wait(1000);
+        check('Pause and Play between two files: the next file plays, no new start', !posted(calls, 'Audiobooks/Books/book2/Play').length && !!hub.item()
+            && !hub.element().paused, hub.element().paused);
+        w.close();
+    }
+
     // ---------------- after a book, an AudioBook file of no book DogEar knows (music never reaches DogEar's player: it
     // plays in Jellyfin's own): plain speed and sound; the book's timer ends
     {
@@ -4935,6 +5183,56 @@ function jellyfinBar(w, pm, player) {
         media.finish(a); // the next file: its speed is the book's
         await wait(800);
         check('...with the speed set here, not the older one the server answered with', hub.item() && hub.item().Id === multiFiles[1].ItemId && a.playbackRate === 1.5, String(a.playbackRate));
+        w.close();
+    }
+
+    // ---------------- Favorite, then Mark played before the first refresh has answered: the page ends showing both (the
+    // second refresh shared the first one's request, which left before the finish was stored)
+    {
+        const { w, doc, routes } = await setup('#/home');
+        const book = routes['Audiobooks/Books/book1'] = JSON.parse(JSON.stringify(single));
+        w.ApiClient.updateFavoriteStatus = (uid, id, fav) => { book.Book.IsFavorite = fav; return Promise.resolve({ IsFavorite: fav }); };
+        const ajax = w.ApiClient.ajax, getJSON = w.ApiClient.getJSON;
+        w.ApiClient.ajax = req => {
+            if (/book1\/Finished/.test(req.url)) {
+                book.Book.Progress = Object.assign({}, book.Book.Progress, { IsFinished: true });
+            }
+            return ajax(req);
+        };
+        await wait(500);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        // The book's details answered 400 ms after they were asked for, as the server had them then.
+        w.ApiClient.getJSON = url => { const r = getJSON(url); return /\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) ? r.then(x => wait(400).then(() => x)) : r; };
+        const page = doc.querySelector('.abp-book');
+        page.querySelector('[data-act="favorite"]').click();
+        await wait(100);
+        page.querySelector('[data-act="played"]').click();
+        await wait(1200);
+        const played = page.querySelector('[data-act="played"]').title, fav = page.querySelector('[data-act="favorite"]').title;
+        check('Favorite, then Mark played before the refresh answered: the page shows both', /unplayed/i.test(played) && /remove/i.test(fav), played + ' / ' + fav);
+        w.close();
+    }
+
+    // ---------------- the last bookmark deleted on the book page: its section goes too (an empty "Bookmarks" stayed)
+    {
+        const { w, doc, routes } = await setup('#/home');
+        const book = routes['Audiobooks/Books/book1'] = Object.assign(JSON.parse(JSON.stringify(single)),
+            { Bookmarks: [{ Id: 'bm1', FileIndex: 0, PositionTicks: 5 * MIN, BookPositionTicks: 5 * MIN, Note: 'here' }] });
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => {
+            if (req.type === 'DELETE' && /Bookmarks\/bm1$/.test(req.url)) {
+                book.Bookmarks = [];
+            }
+            return ajax(req);
+        };
+        await wait(500);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        const had = !!doc.querySelector('.abp-book .abp-bookmarks [data-bm="bm1"]');
+        doc.querySelector('.abp-book .abp-bm-del').click();
+        await wait(300);
+        check('the last bookmark deleted: no Bookmarks section left', had && !doc.querySelector('.abp-book .abp-bookmarks'), { had, section: !!doc.querySelector('.abp-book .abp-bookmarks') });
         w.close();
     }
 
@@ -5026,18 +5324,19 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // A book whose opening credits are a file of their own.
+    const credA = 'eeee0001eeee0001eeee0001eeee0001', credB = 'eeee0002eeee0002eeee0002eeee0002';
+    const credMulti = {
+        Book: { Id: 'bookC', Title: 'Credits First', Author: 'X', DurationTicks: 11 * MIN, FileCount: 2, Progress: { IsStarted: false } },
+        Overview: null, Genres: [], People: [], HasEmbeddedChapters: false, ProviderIds: {}, Bookmarks: [],
+        Files: [{ Index: 0, ItemId: credA, Name: 'Opening Credits', RuntimeTicks: 1 * MIN, BookStartTicks: 0 }, { Index: 1, ItemId: credB, Name: 'Chapter 1', RuntimeTicks: 10 * MIN, BookStartTicks: 1 * MIN }],
+        Chapters: [
+            { Index: 0, Title: 'Opening Credits', FileIndex: 0, ItemId: credA, StartTicks: 0, BookStartTicks: 0, DurationTicks: 1 * MIN, IsCredits: true },
+            { Index: 1, Title: 'Chapter 1', FileIndex: 1, ItemId: credB, StartTicks: 0, BookStartTicks: 1 * MIN, DurationTicks: 10 * MIN }
+        ]
+    };
     // ---------------- skipping opening credits into the next file: asked for once while the player switches
     {
-        const credA = 'eeee0001eeee0001eeee0001eeee0001', credB = 'eeee0002eeee0002eeee0002eeee0002';
-        const credMulti = {
-            Book: { Id: 'bookC', Title: 'Credits First', Author: 'X', DurationTicks: 11 * MIN, FileCount: 2, Progress: { IsStarted: false } },
-            Overview: null, Genres: [], People: [], HasEmbeddedChapters: false, ProviderIds: {}, Bookmarks: [],
-            Files: [{ Index: 0, ItemId: credA, Name: 'Opening Credits', RuntimeTicks: 1 * MIN, BookStartTicks: 0 }, { Index: 1, ItemId: credB, Name: 'Chapter 1', RuntimeTicks: 10 * MIN, BookStartTicks: 1 * MIN }],
-            Chapters: [
-                { Index: 0, Title: 'Opening Credits', FileIndex: 0, ItemId: credA, StartTicks: 0, BookStartTicks: 0, DurationTicks: 1 * MIN, IsCredits: true },
-                { Index: 1, Title: 'Chapter 1', FileIndex: 1, ItemId: credB, StartTicks: 0, BookStartTicks: 1 * MIN, DurationTicks: 10 * MIN }
-            ]
-        };
         const { w, calls } = await setup('#/home', { 'Audiobooks/Books/bookC': credMulti, ['Audiobooks/Resolve/' + credA]: credMulti.Book, __cfg: CFG16, __play: (plan, query) => Object.assign(plan, { StartIndex: query.chapterIndex === '1' ? 1 : 0 }) });
         const { pm, pmOptions } = w.__t;
         const plays = [], play = pm.play;
@@ -5052,6 +5351,28 @@ function jellyfinBar(w, pm, player) {
         await wait(6000);
         const asked = posted(calls, 'Audiobooks/Books/bookC/Play').length;
         check('credits skip into another file: one Play while the player switches', asked === 1 && plays.length === 2 && plays[1].startIndex === 1, asked + ' ' + JSON.stringify(plays.slice(1)));
+        w.close();
+    }
+
+    // ---------------- ... and that start failing (offline, the server restarting): tried again 10 s on, not at the look
+    // its failure brings at once (a Play request and a toast at each look, until the credits ended)
+    {
+        let offline = true;
+        const toasts = [];
+        const { w, calls, hub } = await setup('#/home', { 'Audiobooks/Books/bookC': credMulti, ['Audiobooks/Resolve/' + credA]: credMulti.Book, __cfg: CFG16,
+            __deps: { toast: text => toasts.push(text) },
+            __play: (plan, query) => (offline ? Promise.reject(new TypeError('Failed to fetch')) : Object.assign(plan, { StartIndex: query.chapterIndex === '1' ? 1 : 0 })) });
+        const asked = () => posted(calls, 'Audiobooks/Books/bookC/Play').length;
+        const failed = () => toasts.filter(t => /Could not start playback/.test(t)).length;
+        await addAudio(w, credA, 5);
+        await wait(3000);
+        check('a credits skip whose start fails: one Play and one toast in 3 s, not one at each look', asked() === 1 && failed() === 1, { asked: asked(), toasts: failed() });
+        await wait(5500);
+        const before = asked();
+        offline = false;
+        await waitFor(() => !!hub.item() && hub.item().Id === credB, 4000);
+        check('...tried again 10 s after it failed, and on to chapter 1 once Play answers', before === 1 && asked() === 2 && failed() === 1 && !!hub.item() && hub.item().Id === credB,
+            { before, asked: asked(), toasts: failed(), item: hub.item() && hub.item().Id });
         w.close();
     }
 

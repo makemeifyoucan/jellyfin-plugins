@@ -64,6 +64,7 @@
         fileIndex: 0,          // the place last known in the book (see place): a file of it,
         pos: 0,                // and the ticks into that file
         paused: true,
+        pauseNext: null,       // {plan}: a Pause tapped between two files (pauseBetween)
         playing: false,        // something from a book is loaded in the player
         planned: null,         // {at, file, same, placed, over}: the last start playBook asked for (see planPending)
         resolving: false,      // the playing file's book is being loaded
@@ -79,7 +80,7 @@
     // Continue Listening (top of home), Recently Added (above Jellyfin's "Latest" rows), New in Your Series and Listen
     // Again (after them), Audiobooks (Favorites tab)
     var shelves = { cl: null, ra: null, ns: null, la: null, fav: null };
-    var shelfLoading = false;
+    var shelfLoading = false;  // or 'again': asked for meanwhile (refreshShelf)
     var earlyHome = null;      // {at, promise}: the home rows, asked for together with the settings when a load starts on home
     var shelfAt = 0; // last shelf refresh, so the periodic refresh doesn't repeat a fresh one
     var homeSections = null;   // the user's Jellyfin home sections in slot order, from the Home request (see homeSlot)
@@ -308,8 +309,9 @@
     // file); a request already on its way is shared instead of sent twice.
     var detailPending = {};
 
-    // A book's details, kept for 15 s. Forced: asked for again, and the copy kept is dropped at once, so nothing reads it
-    // while the new one loads. A copy older than that is never read again: each call drops those of every book, or each
+    // A book's details, kept for 15 s. Forced: asked for again, even with a request on its way (it may have left before
+    // the change to show), and the copy kept is dropped at once, so nothing reads it while the new one loads; only the
+    // newest answer is kept. A copy older than that is never read again: each call drops those of every book, or each
     // book opened would stay in memory until sign-out (TV and desktop pages stay open for days).
     function loadDetail(bookId, force) {
         Object.keys(detailCache).forEach(function (id) {
@@ -323,17 +325,22 @@
         } else if (c) {
             return Promise.resolve(c.detail);
         }
-        if (detailPending[bookId]) {
+        if (detailPending[bookId] && !force) {
             return detailPending[bookId];
         }
         // The maps of the user who asked: an answer that arrives after someone else signed in goes nowhere (forgetUser).
         var cache = detailCache, pending = detailPending;
         var p = pending[bookId] = api.get('Books/' + bookId).then(function (d) {
+            if (pending[bookId] !== p) {
+                return cache[bookId] ? cache[bookId].detail : d; // a newer one's, if it came first: not drawn over
+            }
             delete pending[bookId];
             cache[bookId] = { t: Date.now(), detail: d };
             return d;
         }, function (err) {
-            delete pending[bookId];
+            if (pending[bookId] === p) {
+                delete pending[bookId];
+            }
             throw err;
         });
         return p;
@@ -577,6 +584,7 @@
             }
             return;
         }
+        pauseAsTapped();
 
         var id = playingId();
         if (state.resolving) {
@@ -649,18 +657,22 @@
             seekLandedInPlan = false;
             sleepJumped(); // where the start has brought the player, a seek that landed on its way included (onSeeked)
         }
-        var wasPaused = state.paused, resumed = wasPaused && !a.paused;
-        state.paused = a.paused;
-        if (!wasPaused && a.paused) {
-            pauseSleep();
-        } else if (resumed) {
-            resumeSleep();
-            bedtimeSleep();
-        }
-
+        setPaused(a.paused);
         checkSleep();
         checkCreditsAndUpNext();
         render();
+    }
+
+    // Paused or playing (look, pauseBetween): the sleep timer stands still while paused, and bedtime's starts on play.
+    function setPaused(paused) {
+        var was = state.paused;
+        state.paused = paused;
+        if (!was && paused) {
+            pauseSleep();
+        } else if (was && !paused) {
+            resumeSleep();
+            bedtimeSleep();
+        }
     }
 
     // ---- a change on its way: a start playBook planned, or Jellyfin changing items
@@ -1082,6 +1094,7 @@
         }
         state.playing = false;
         state.paused = true;
+        state.pauseNext = null;
         hideUpNext();
         if (bookOver()) {
             bookEnded(queued); // played to the very end
@@ -1154,17 +1167,17 @@
     // credits start: it is marked finished there, then what Jellyfin's queue has after it plays, or the next book
     // starts, or playback stops (creditsEnd). Otherwise it ends with its last file, end credits included (the stop
     // there, onStopped). Up next counts down to the next book only while nothing else is queued after the book
-    // (upNextFree).
+    // (upNextFree). Paused, a seek back still hides and resets it; only a countdown waits for play.
     function checkCreditsAndUpNext() {
         var d = state.detail;
         if (!d) {
             return;
         }
         var allowed = creditsPick(d); // paused too: a seek can take the position out of the pick
-        if (state.paused) {
-            return;
-        }
         var c = currentChapter(), pos = bookPos();
+        if (skipTried && !(c && skipTried.book === d.Book.Id && skipTried.index === c.Index)) {
+            skipTried = null; // out of the chapter skipped from
+        }
         var credits = skippedCreditsStart(d) >= 0, m = endMoments(d);
         if (pos < m.reset) {
             state.endHandledFor = state.endHandledFor === d.Book.Id ? null : state.endHandledFor; // seeked back
@@ -1175,26 +1188,49 @@
         }
 
         var next = autoNext(d);
-        if (next && state.endHandledFor !== d.Book.Id && pos < m.end && pos >= m.upNext && upNextFree(d)) {
+        if (next && !state.paused && state.endHandledFor !== d.Book.Id && pos < m.end && pos >= m.upNext && upNextFree(d)) {
             showUpNext(next, Math.max(1, Math.ceil((m.end - pos) / rate() / TICKS)));
-        } else {
+        } else if (!state.paused || pos < m.upNext) {
             hideUpNext();
+        }
+        if (state.paused) {
+            return;
         }
 
         var to = skipCreditsTo(chapters());
         if (c && c.Index < to && !(allowed && allowed.index === c.Index)) {
-            goChapter(to, true); // opening credits: on to the first real chapter
+            if (skipNow(d, c)) {
+                goChapter(to, true); // opening credits: on to the first real chapter
+            }
         } else if (credits && pos >= m.finish) {
             creditsEnd(d); // the end credits: the book is over
         }
     }
 
+    var skipTried = null; // {book, index: the chapter skipped from, failed: when found still there, or 0}
+
+    // Whether to skip the opening credits from chapter c now. A skip that left the player there failed (its start
+    // refused, offline; looks come once it is over): tried again 10 s on, not at the look its failure brings at once (a
+    // Play and a toast each look).
+    function skipNow(d, c) {
+        var t = skipTried;
+        if (t && t.book === d.Book.Id && t.index === c.Index) {
+            t.failed = t.failed || Date.now();
+            if (notYet(t.failed + 10000)) {
+                return false;
+            }
+        }
+        skipTried = { book: d.Book.Id, index: c.Index, failed: 0 };
+        return true;
+    }
+
     // The book's end and the places before it that the loop wakes at (nextMoment) and acts on (checkCreditsAndUpNext):
     // where the book ends while end credits are skipped (just short of their start), where Up next starts counting
-    // down, and before which a seek back resets Up next.
+    // down, and before which a seek back resets Up next: 15 s of listening before it, at any speed (in book time, it
+    // came after the countdown's start past 1 + 15/countdown, and each look between them read Jellyfin's queue again).
     function endMoments(d) {
-        var end = bookEnd(d), cd = countdownSeconds();
-        return { end: end, finish: end - TICKS / 2, upNext: end - cd * rate() * TICKS, reset: end - (cd + 15) * TICKS };
+        var end = bookEnd(d), upNext = end - countdownSeconds() * rate() * TICKS;
+        return { end: end, finish: end - TICKS / 2, upNext: upNext, reset: upNext - 15 * rate() * TICKS };
     }
 
     // Seconds of "Up next" before the next book starts.
@@ -1934,7 +1970,9 @@
             return; // or another book does, still loading here
         }
         if (!audioEl()) {
-            if (state.detail) {
+            if (state.playing && switching()) {
+                pauseBetween();
+            } else if (state.detail) {
                 playBook(state.detail.Book.Id);
             }
             return;
@@ -1945,6 +1983,26 @@
             hub.player.unpause();
         } else {
             startWatch = null; // paused on purpose: no start-up retry
+            hub.player.pause();
+        }
+    }
+
+    // Play or pause while the book changes files, the player holding none: a Pause is kept for the file that comes, a
+    // Play takes it back. Not a new start of the book: its start replaced Jellyfin's, and the book played on.
+    function pauseBetween() {
+        setPaused(!state.paused);
+        state.pauseNext = state.paused ? { plan: state.planned } : null;
+        if (state.paused) {
+            startWatch = null; // paused on purpose: no start-up retry
+        }
+        render();
+    }
+
+    // That Pause, as the file that comes starts (look): unless a start was asked for since, which plays.
+    function pauseAsTapped() {
+        var tapped = state.pauseNext;
+        state.pauseNext = null;
+        if (tapped && tapped.plan === state.planned) {
             hub.player.pause();
         }
     }
@@ -2101,7 +2159,8 @@
         } else {
             ok = applyBoost(on, true);
         }
-        toast(!ok ? 'Voice boost isn\'t available in this browser' : on ? 'Voice boost on' : 'Voice boost off');
+        var why = boostSupported() && !audioEl() ? 'Voice boost works once the book plays' : 'Voice boost isn\'t available in this browser';
+        toast(!ok ? why : on ? 'Voice boost on' : 'Voice boost off');
         render();
     }
 
@@ -3328,14 +3387,16 @@
         }
     }
 
-    // Closes a page or dialog the way Back would, so the history stays in step; without an entry, directly.
+    // Closes a page or dialog the way Back would, so the history stays in step; without an entry, directly. Once: a
+    // second close before its popstate (a double tap) went back again, closing what is under it too.
     function closeItem(item) {
-        if (!item || item.closed) {
+        if (!item || item.closed || item.closing) {
             return;
         }
         var chain = historyChain();
         for (var i = chain.length - 1; item.entry && i >= 0; i--) {
             if (chain[i].key === item.key) {
+                item.closing = true;
                 window.history.go(i - chain.length);
                 return;
             }
@@ -3529,9 +3590,12 @@
         return /^#\/queue\b/i.test(hash);
     }
 
+    // On Now Playing, the player comes back on top: pages opened from it (Go to book) close as Back would.
     function openPlayer() {
         if (onQueueRoute(location.hash)) {
             syncPlayerRoute();
+            var player = findScreen('player');
+            closeItem(player && screens[screens.indexOf(player) + 1]);
             return;
         }
         var r = jellyfin('appRouter');
@@ -4467,9 +4531,14 @@
         shelfSoon = setTimeout(refreshShelf, 1500);
     }
 
-    // One request builds the rows. Titles as Jellyfin's own: "Continue Listening", "Recently Added in <library>".
+    // One request builds the rows. Titles as Jellyfin's own: "Continue Listening", "Recently Added in <library>". Asked
+    // for while on their way (which may have left before the change this is for), once more after them.
     function refreshShelf() {
-        if (!cfg || shelfLoading || !homeRowsOn(cfg)) {
+        if (shelfLoading) {
+            shelfLoading = 'again';
+            return;
+        }
+        if (!cfg || !homeRowsOn(cfg)) {
             return;
         }
         if (!isHome()) {
@@ -4482,7 +4551,7 @@
         var early = earlyHome && elapsed(earlyHome.at) < 15000 ? earlyHome.promise : null;
         earlyHome = null; // used once; later refreshes ask again
         (early || api.get('Home', { limit: cfg.HomeShelfLimit })).then(function (home) {
-            shelfLoading = false;
+            shelfLoaded();
             if (knownUser !== forUser) {
                 return; // asked for the user who has since signed out
             }
@@ -4497,9 +4566,15 @@
                 fillShelf('la', 'Listen Again', cfg.ShowListenAgainShelf ? home.ListenAgain || [] : [], 'finished');
             }
             placeShelf();
-        }, function () {
-            shelfLoading = false;
-        });
+        }, shelfLoaded);
+    }
+
+    function shelfLoaded() {
+        var again = shelfLoading === 'again';
+        shelfLoading = false;
+        if (again) {
+            refreshShelf();
+        }
     }
 
     // Jellyfin's home screen is a column of ten slots (.section0 … .section9, one more in the TV layout), filled in the
@@ -4646,20 +4721,24 @@
     // among its types, so the plugin adds an "Audiobooks" row in its markup, directly after Jellyfin's "Books" row.
 
     var FAVORITES_LIMIT = 20; // Jellyfin's favourites rows show 20 items
-    var favLoading = false, favVisible = false;
+    var favLoading = false, favVisible = false; // favLoading: as shelfLoading
 
     function favoritesTab() {
         return shown('.homePage #favoritesTab .sections');
     }
 
     function refreshFavorites() {
-        if (!cfg || favLoading) {
+        if (favLoading) {
+            favLoading = 'again';
+            return;
+        }
+        if (!cfg) {
             return;
         }
         favLoading = true;
         var forUser = knownUser;
         api.get('Books', { filter: 'favorites' }).then(function (books) {
-            favLoading = false;
+            favLoaded();
             if (knownUser !== forUser) {
                 return;
             }
@@ -4669,9 +4748,15 @@
             });
             fillShelf('fav', L('HeaderAudioBooks', 'Audiobooks'), books.slice(0, FAVORITES_LIMIT), 'favorites');
             placeFavorites();
-        }, function () {
-            favLoading = false;
-        });
+        }, favLoaded);
+    }
+
+    function favLoaded() {
+        var again = favLoading === 'again';
+        favLoading = false;
+        if (again) {
+            refreshFavorites();
+        }
     }
 
     function placeFavorites(tab) {
@@ -4869,7 +4954,7 @@
             var row = del.closest('[data-bm]');
             api.del('Books/' + b.Id + '/Bookmarks/' + row.getAttribute('data-bm')).then(function () {
                 row.remove();
-                delete detailCache[b.Id];
+                bookChanged(b.Id); // drawn again: the last one's section goes
             }, function () { toast('Could not delete the bookmark'); });
             return;
         }
@@ -6690,6 +6775,12 @@
         detailPending = {};
         locateCache = {};
         shelfBooks = {};
+        if (cfg) {
+            // Their own settings go too (admin entries, libraries); the rest, the same for all, stays for open pages.
+            cfg.IsAdmin = false;
+            cfg.LibraryIds = [];
+            cfg.LibraryName = null;
+        }
         earlyHome = null;
         shelfAt = 0;
         homeSections = null;
