@@ -135,6 +135,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a dashboard left open keeps up: its Devices list drops the sessions the server no longer lists as active, and its Activity list is fetched again when the server reports a new entry (jellyfin-web #7561).</summary>
     public bool FixDashboardLive { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether, after a user who isn't an administrator lists sessions, the server puts back the hardware acceleration Jellyfin set to none on their transcodes for everyone (the dashboard, other plugins).</summary>
+    public bool FixSessionsHardware { get; set; } = true;
+
     /// <summary>Gets or sets a value indicating whether, while the display language isn't the browser's, the server socket and the API client's requests ask the server for the display language, so its text (scheduled tasks, track names) isn't in the browser's (jellyfin #18516, jellyfin-web #8708).</summary>
     public bool FixUiLanguage { get; set; } = true;
 

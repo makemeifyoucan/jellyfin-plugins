@@ -603,6 +603,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="sessions-hardware">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixSessionsHardware"><span>Hardware acceleration gone from Sessions (dashboard)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">Once a user who isn't an administrator opens the cast menu or a remote control, the dashboard and other plugins' session lists stop showing the hardware acceleration their transcodes use.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin hides the hardware acceleration from users who aren't administrators when they list sessions, but it clears it on the server's own record of the transcode instead of on their copy, so everyone sees none until the transcode's next progress report, or for good once it is throttled or done. The fix has the server put it back as soon as such a list has been sent; that user still sees none, as Jellyfin means. On the server, for every app. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="home-rows">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
