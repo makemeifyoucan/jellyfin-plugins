@@ -21,6 +21,8 @@ using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Net;
@@ -28,6 +30,7 @@ using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Activity;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Session;
 using MediaBrowser.Model.System;
@@ -204,6 +207,37 @@ static class Services
         var reports = await Task.WhenAll(first, second);
         check("health: a look while the storage check still runs waits on that one rather than start another",
             calls == 1 && reports.All(r => !r.StorageTimedOut), $"storage checks={calls}");
+
+        // The log read while the storage check runs: a slow drive or share doesn't add its wait to the log's. Each waits
+        // here for the other to have begun (only reading the log asks for its folder), so in either order, one after the
+        // other, the first one's wait runs out.
+        using var logAsked = new ManualResetEventSlim();
+        using var storageAsked = new ManualResetEventSlim();
+        bool logSawStorage = false, storageSawLog = false;
+        var plainPaths = TwoCopies.PathsIn(root);
+        var askingPaths = Fake<IApplicationPaths>.Of((m, a) =>
+        {
+            if (m.Name == "get_LogDirectoryPath" && !logAsked.IsSet)
+            {
+                logAsked.Set();
+                logSawStorage = storageAsked.Wait(TimeSpan.FromSeconds(5));
+            }
+
+            return m.Invoke(plainPaths, a);
+        });
+        var waitsForLog = Fake<ISystemManager>.Of((m, _) =>
+        {
+            if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
+            {
+                return null;
+            }
+
+            storageAsked.Set();
+            storageSawLog = logAsked.Wait(TimeSpan.FromSeconds(5));
+            return Storage();
+        });
+        var overlapped = await Health(askingPaths, NoPlugins, waitsForLog).CheckAsync();
+        check("health: the log is read while the storage check runs (a slow drive adds nothing to the log's wait)", logSawStorage && storageSawLog && !overlapped.StorageTimedOut, $"the log saw the storage check begin: {logSawStorage}, the storage check saw the log: {storageSawLog}");
 
         // A day's log rolled over at 100 MB: the errors in its newest part, and in the part before (right after the roll,
         // the errors written just before it).
@@ -442,6 +476,53 @@ static class Services
         var seen = $"Transcoding={Count("Transcoding")} TranscodeBitrate={Count("TranscodeBitrate")} AudioTranscoding={Count("AudioTranscoding")}";
         check("sessions: only the video converted counts as converting, and its bitrate alone; the two streams converting only their audio apart",
             Count("Transcoding") == 1 && Count("TranscodeBitrate") == 8_000_000 && Count("AudioTranscoding") == 2, seen);
+
+        // A playing file's streams (its codecs, the page's "from"): those of the version playing, which Jellyfin keeps on
+        // the session, with no database query at each look; without them, the item's own (a query).
+        var asked = 0;
+        var mediaSources = BaseItem.MediaSourceManager;
+        BaseItem.MediaSourceManager = Fake<IMediaSourceManager>.Of((m, _) =>
+        {
+            if (m.Name != nameof(IMediaSourceManager.GetMediaStreams))
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref asked);
+            return new List<MediaStream> { new() { Type = MediaStreamType.Video, Codec = "hevc", Width = 3840, Height = 2160 } };
+        });
+        try
+        {
+            var film = Playing("film");
+            film.FullNowPlayingItem = new Movie { Id = film.NowPlayingItem.Id, Name = "Film" };
+            film.NowPlayingItem.MediaStreams = new[] { new MediaStream { Type = MediaStreamType.Video, Codec = "h264", Width = 1920, Height = 1080 } };
+            var watching = Sessions(Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? new[] { film } : null));
+            var looks = new[] { await watching.SnapshotAsync(), await watching.SnapshotAsync() };
+            check("sessions: a playing file's streams are the playing version's, kept on the session: no query at each look",
+                asked == 0 && looks.All(l => l.Sessions.Single().Playing is { FromVideoCodec: "h264", FromWidth: 1920 }), $"asked {asked} times, from {looks[0].Sessions.Single().Playing?.FromVideoCodec}");
+            film.NowPlayingItem.MediaStreams = Array.Empty<MediaStream>();
+            var unprobed = await watching.SnapshotAsync();
+            film.NowPlayingItem.MediaStreams = null;
+            var noSource = await watching.SnapshotAsync();
+            check("sessions: without them (none in the source, a channel's say, or no media source), the item's own",
+                asked == 2 && new[] { unprobed, noSource }.All(l => l.Sessions.Single().Playing is { FromVideoCodec: "hevc", FromWidth: 3840 }), $"asked {asked} times");
+            // The audio track chosen (a commentary, say), not the default one.
+            film.NowPlayingItem.MediaStreams = new[]
+            {
+                new MediaStream { Type = MediaStreamType.Audio, Index = 1, Codec = "truehd", Channels = 8, IsDefault = true },
+                new MediaStream { Type = MediaStreamType.Audio, Index = 2, Codec = "aac", Channels = 2 }
+            };
+            film.PlayState = new PlayerStateInfo { AudioStreamIndex = 2 };
+            var commentary = (await watching.SnapshotAsync()).Sessions.Single().Playing;
+            film.PlayState = new PlayerStateInfo();
+            var unsaid = (await watching.SnapshotAsync()).Sessions.Single().Playing;
+            check("sessions: the audio track chosen, else the default one", commentary is { FromAudioCodec: "aac", FromAudioChannels: 2 } && unsaid is { FromAudioCodec: "truehd" },
+                $"{commentary?.FromAudioCodec} / {unsaid?.FromAudioCodec}");
+        }
+        finally
+        {
+            BaseItem.MediaSourceManager = mediaSources;
+        }
 
         var marked = string.Join(",", Restart(TwoCopies.PathsIn(root), NoPlugins, false, sessions).Snapshot().Streams.Select(x => x.Transcoding ? "converting" : "not"));
         check("restart: the card marks the three conversions, not the song repackaged (it has no video to convert)", marked == "converting,converting,converting,not", marked);

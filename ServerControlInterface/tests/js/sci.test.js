@@ -138,7 +138,14 @@ function fakeFetch(server) {
         }
         if (/\/ServerControlInterface\/Maintenance/.test(url) && method === 'GET') {
             const m = server.maint;
-            return respond(200, m && m.On ? { On: true, Message: m.Message, UntilUtc: m.UntilUtc || null } : { On: false });
+            const body = m && m.On ? { On: true, Message: m.Message, UntilUtc: m.UntilUtc || null } : { On: false };
+            if (server.maintGetFails) { // the next look only: a blip
+                server.maintGetFails = false;
+                return respond(503, {});
+            }
+            const delay = server.maintGetDelay; // the next look only: read now, answered later
+            server.maintGetDelay = 0;
+            return delay ? wait(delay).then(() => respond(200, body)) : respond(200, body);
         }
         if (/\/ServerControlInterface\/Maintenance/.test(url) && method === 'DELETE') {
             const answer = () => {
@@ -1221,6 +1228,98 @@ async function restartThrough(t, opts = {}) {
         check('maintenance: over: back to the page it was on, loaded afresh', !t.doc.getElementById('sciMaintenance') && t.w.location.hash === '#/home' && t.navigations.length === 1 &&
             !t.w.sessionStorage.getItem('sci-maintenance-return'), t.w.location.hash + ' ' + t.navigations.length);
         check('maintenance: no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // Nothing asked while the page is hidden (a viewer's tab left on the screen would ask every 10 seconds for days).
+        // Shown again, it looks at once, and only one look goes on however often it is shown.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = Object.assign({}, maintOn);
+        server.refuse = true;
+        const t = await open({ server, hash: '#/home', timing: { maintPoll: 150 } });
+        await t.w.fetch('http://srv/Items?ParentId=1');
+        await until(() => t.doc.getElementById('sciMaintenance') && /back by 9/.test(t.doc.getElementById('sciMaintenance').textContent));
+        const looks = () => server.requests.filter(r => /ServerControlInterface\/Maintenance/.test(r.url) && r.method === 'GET').length;
+        Object.defineProperty(t.doc, 'hidden', { configurable: true, get: () => true });
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
+        await wait(20); // a look already on its way answers
+        const hiddenFrom = looks();
+        await wait(500);
+        const whileHidden = looks() - hiddenFrom;
+        server.maint = Object.assign({}, maintOn, { Message: 'Nearly done.' });
+        delete t.doc.hidden;
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
+        await until(() => /Nearly done/.test(t.doc.getElementById('sciMaintenance').textContent), 100);
+        const shown = /Nearly done/.test(t.doc.getElementById('sciMaintenance').textContent);
+        const shownFrom = looks();
+        await wait(470);
+        const afterShown = looks() - shownFrom;
+        check('maintenance: nothing asked while the page is hidden', whileHidden === 0, whileHidden);
+        check('maintenance: shown again, it looks at once, and one look goes on however often it is shown', shown && afterShown >= 2 && afterShown <= 4,
+            shown + ' ' + afterShown);
+        // A look still on its way when a newer one is sent, answering last: its older message isn't put back.
+        Object.defineProperty(t.doc, 'hidden', { configurable: true, get: () => true });
+        await wait(200); // the looks stop
+        delete t.doc.hidden;
+        server.maintGetDelay = 100;
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange')); // reads 'Nearly done.', answers in 100 ms
+        server.maint = Object.assign({}, maintOn, { Message: 'Five more minutes.' });
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange')); // reads the newer message, answers at once
+        await wait(125);
+        const text = t.doc.getElementById('sciMaintenance').textContent;
+        check('maintenance: a look answering after a newer one doesn\'t put back its older message', /Five more minutes/.test(text), text);
+        server.maint = { On: false };
+        await until(() => !t.doc.getElementById('sciMaintenance'), 1000);
+        check('maintenance, hidden and shown: no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // The screen put up while the page is hidden (a background tab's refused request): its first look still goes, so
+        // the administrator's message is there when it is shown; the next wait for it to be shown.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = Object.assign({}, maintOn);
+        server.refuse = true;
+        const t = await open({ server, hash: '#/home', timing: { maintPoll: 100 } });
+        const looks = () => server.requests.filter(r => /ServerControlInterface\/Maintenance/.test(r.url) && r.method === 'GET').length;
+        Object.defineProperty(t.doc, 'hidden', { configurable: true, get: () => true });
+        await t.w.fetch('http://srv/Items?ParentId=1');
+        const message = () => t.doc.querySelector('#sciMaintenance [data-part="message"]');
+        await until(() => message() && message().textContent, 500);
+        await wait(350);
+        check('maintenance, the screen put up while hidden: the message there, one look, none more while hidden', !!message() &&
+            message().textContent === maintOn.Message && looks() === 1, (message() && message().textContent) + ' / ' + looks());
+        delete t.doc.hidden;
+        server.maint = { On: false };
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
+        await until(() => !t.doc.getElementById('sciMaintenance'), 1000);
+        check('maintenance, the screen put up while hidden: shown, it looks, and goes once it is over; no errors', !t.doc.getElementById('sciMaintenance') &&
+            t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // The screen put up while hidden and shown at once: the look sent on showing fails (a blip as the device wakes), and
+        // the first look answers after it. Its message still goes on the empty screen; it only goes no further.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = Object.assign({}, maintOn);
+        server.refuse = true;
+        const t = await open({ server, hash: '#/home', timing: { maintPoll: 400 } });
+        Object.defineProperty(t.doc, 'hidden', { configurable: true, get: () => true });
+        server.maintGetDelay = 80;
+        await t.w.fetch('http://srv/Items?ParentId=1');
+        await until(() => t.doc.getElementById('sciMaintenance'), 500);
+        delete t.doc.hidden;
+        server.maintGetFails = true;
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
+        await wait(150);
+        const message = t.doc.querySelector('#sciMaintenance [data-part="message"]');
+        check('maintenance: the look on showing failing, the first answering after it: its message still on the empty screen', !!message &&
+            message.textContent === maintOn.Message && t.errors.length === 0, message && message.textContent);
+        server.maint = { On: false };
+        await until(() => !t.doc.getElementById('sciMaintenance'), 1500);
         await shut(t);
     }
     {
