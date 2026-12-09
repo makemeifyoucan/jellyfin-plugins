@@ -145,9 +145,8 @@
         return String(id || '').replace(/-/g, '').toLowerCase();
     }
 
-    // How long ago a time this page took (Date.now()) was, in ms; Infinity for one ahead of the clock. A device's clock
-    // set back (a TV or phone correcting its time) leaves the times taken before it ahead: what waits for one to be far
-    // enough behind (a cache's age, a wait between two asks) would otherwise wait for as long as the clock went back.
+    // How long ago a time this page took (Date.now()) was, in ms. One ahead of the clock (set back since: a TV
+    // correcting its time) counts as long ago, or what waits for it to age would wait as long as the clock went back.
     function elapsed(at) {
         var now = Date.now();
         return now < at ? Infinity : now - at;
@@ -2159,8 +2158,8 @@
     }
 
     // The timer pauses with the book (a break doesn't use up the listening time left), and is over once the book has
-    // been paused this long: a timer found the next day would pause it at noon. A pause the clock was set back since
-    // (pausedAt ahead of it) isn't over: a timer dropped by mistake would let the book play on all night.
+    // been paused this long: a timer found the next day would pause it at noon. A pause from before the clock was set
+    // back isn't over: dropped by mistake, the timer would let the book play all night.
     var SLEEP_BREAK_MS = 15 * 60000;
 
     // The user's last timer (minutes, or 'chapter') and bedtime hour, kept on the server with the book settings: the
@@ -6752,10 +6751,8 @@
         clearTimeout(configRetry.timer);
         configRetry.ms = 1000; // a later failure waits 1 s again
         cfg = conf;
-        // Each step through safely: one that throws (another script's broken DOM or <head>, a wrapper of jellyfin-web's
-        // Events failing) leaves the steps after it to run, its error still reported; nothing else runs them before the
-        // next load of the settings. First what waited for them: a look at the player (a book that started before they
-        // came: its events found no settings to act on).
+        // Each step apart: one that throws leaves the rest to run, and nothing runs them again before the next load.
+        // First what waited for the settings: a look at the player (a book started before they came found none).
         safely('look after settings', tickSoon);
         safely('home rows setting', function () { store('homeRows', homeRowsOn(conf) ? '1' : '0'); });
         safely('version', function () {
@@ -6771,7 +6768,7 @@
             safely('page events', watchEnvironment);
             safely('audio events', watchAudioElement);
         }
-        // The page's own work, which an error on the page (another script's) can break.
+        // The page's own work.
         safely('page after settings', function () {
             takeOver();
             onRoute();
@@ -6797,9 +6794,8 @@
         configRetry.timer = setTimeout(startOrRetry, retryIn);
     }
 
-    // start() where nothing else asks for the settings soon (the retry's timer, a stale answer, Jellyfin's sign-in):
-    // one that throws (an ApiClient half made, another script's wrapper of it) counts as a failed load, so a retry
-    // follows. Bare, a throw would end the asking, and a hidden page would ask again only once it showed.
+    // start() where nothing else asks for the settings soon (the retry, a stale answer, Jellyfin's sign-in): a throw
+    // counts as a failed load, so the retries go on (bare, it ended them: a hidden page asked again only once shown).
     function startOrRetry() {
         if (safely('start', start) === undefined) {
             settingsFailed();
