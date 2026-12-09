@@ -74,7 +74,12 @@ mkdir -p "$DIR"
 TAR="$DIR/jellyfin_$VERSION-amd64.tar.gz"
 if [ ! -s "$TAR" ]; then
     case $VERSION in
-        unstable-*) URL="$REPO/unstable/${VERSION#unstable-}/amd64/jellyfin_${VERSION#unstable-}-amd64.tar.gz" ;;
+        # A weekly build: one the listing names (a mistyped or removed one would only fail five downloads).
+        unstable-*)
+            builds=$(listing "$REPO/unstable/")
+            echo "$builds" | grep -qxF -- "${VERSION#unstable-}/" ||
+                { echo "no $VERSION build under $REPO/unstable/ (the latest: $(echo "$builds" | grep -E '^[0-9]{10}/$' | sort | tail -n 3 | tr '\n' ' '))"; exit 1; }
+            URL="$REPO/unstable/${VERSION#unstable-}/amd64/jellyfin_${VERSION#unstable-}-amd64.tar.gz" ;;
         # A release candidate: its folder under preview/, and the amd64 tarball in it (the layout is Jellyfin's to pick).
         # The name is matched whole: 13.0-rc1 isn't in v13.0-rc10/ or v113.0-rc1/.
         *-rc*)

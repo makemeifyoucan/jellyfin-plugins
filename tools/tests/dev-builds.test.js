@@ -1,7 +1,8 @@
 // Development builds: tools/live-server.sh finding a release candidate or an unstable build on repo.jellyfin.org (a
 // stand-in curl serves the listings, and its download makes a tarball tar refuses, so the script stops before it
-// starts or stops any server), and tools/dev-check.sh's own steps around stand-ins for live-server.sh and the live
-// tools. The real run is live: ./tools/dev-check.sh unstable. Run: node tools/tests/dev-builds.test.js
+// starts a server; a stand-in pgrep finds none to stop, so a live server running beside the tests is left alone), and
+// tools/dev-check.sh's own steps around stand-ins for live-server.sh and the live tools. The real run is live:
+// ./tools/dev-check.sh unstable. Run: node tools/tests/dev-builds.test.js
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -36,6 +37,11 @@ if [ -n "$out" ]; then echo "$rel" >> "${downloads}"; echo "not a tarball" > "$o
 [ -f "${site}/\${rel}index.html" ] || exit 22
 cat "${site}/\${rel}index.html"
 `, 0o755);
+write(path.join(bin, 'pgrep'), '#!/bin/bash\nexit 1\n', 0o755);
+// A process with a live server's command line, which stop would end: it must outlive the tests.
+const sentinel = spawnSync('perl', ['-v']).status === 0 && require('child_process').spawn('perl', ['-e',
+    `$0 = "${scratch}/sentinel/server/jellyfin/jellyfin --datadir ${scratch}/sentinel/data"; sleep 120`], { stdio: 'ignore' });
+process.on('exit', () => sentinel && sentinel.kill('SIGKILL'));
 function listing(rel, names) {
     write(path.join(site, rel, 'index.html'), names.map((n) => `<a href="${n}">${n}</a>`).join('\n') + '\n');
 }
@@ -80,6 +86,13 @@ check('unstable: the latest weekly build', JSON.stringify(r.downloads) ===
 listing('unstable/', ['latest-docs/']);
 r = liveServer('unstable');
 check('unstable with none listed: says so, exit 1', r.status === 1 && r.out.includes('no unstable build listed'), r);
+listing('unstable/', ['2026120716/']);
+r = liveServer('unstable-2026120717');
+check('an unstable build not listed: says so, exit 1, no download', r.status === 1 && r.downloads.length === 0 &&
+    r.out.includes('no unstable-2026120717 build under'), r);
+r = liveServer('unstable-2026120716');
+check('a listed unstable build: downloaded', JSON.stringify(r.downloads) ===
+    JSON.stringify(['unstable/2026120716/amd64/jellyfin_2026120716-amd64.tar.gz']), r);
 
 listing('unstable/', ['2026120716/']);
 listing('preview/', ['v13.0-rc1/', 'v13.0-rc10/']);
@@ -150,6 +163,10 @@ for (const name of ['unstablee', 'unstable2026120716']) {
 }
 r = devCheck(['13.0-rc.1']);
 check('dev-check: an RC spelled 13.0-rc.1 goes to live-server.sh', r.given === 'version=13.0-rc.1 dir=unset', r);
+
+// (Its state from /proc: the tests never yield to node's event loop, so a killed child is a zombie, not an exit.)
+const state = (pid) => { try { return fs.readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /, '')[0]; } catch { return 'gone'; } };
+if (sentinel) check('a live server running beside the tests is still running', 'RS'.includes(state(sentinel.pid)), state(sentinel.pid));
 
 console.log(`dev-builds: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
