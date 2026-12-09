@@ -11,7 +11,7 @@ const out = path.resolve(process.argv[2] || 'live-pages');
 const BASE = 'http://127.0.0.1:8096/web/';
 const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
 const ROOT = path.join(__dirname, '..');
-const ONLY = (process.env.JELLYFIN_LIVE_PLUGINS || '').split(/\s+/).filter(Boolean);
+const ONLY = (process.env.JELLYFIN_LIVE_PLUGINS || '').split(/\s+/).filter(Boolean).map(d => d.replace(/\/$/, ''));
 const FOLDERS = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml')));
 if (ONLY.join(' ') === 'none') {
     console.log('JELLYFIN_LIVE_PLUGINS=none: no plugin is installed, so no settings page to check');

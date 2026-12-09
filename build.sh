@@ -68,10 +68,11 @@ run_suite() {  # run_suite NAME DIR COMMAND...: COMMAND runs in DIR
     if [ "$fails" -gt 0 ]; then
         grep -m 40 '^FAIL' "$log"
         [ "$fails" -le 40 ] || echo "   ... and $((fails - 40)) more FAIL lines in its log"
-        case $last in
-            *' passed, '*' failed') echo "$last" ;;
-            *) echo "   (no \"N passed, M failed\" line: it stopped early)" ;;
-        esac
+        if [[ $last =~ (^|: )[0-9]+\ passed,\ [0-9]+\ failed([^[:alnum:]]|$) ]]; then
+            echo "$last"
+        else
+            echo "   (no \"N passed, M failed\" line: it stopped early)"
+        fi
     else
         tail -n 40 "$log"
     fi

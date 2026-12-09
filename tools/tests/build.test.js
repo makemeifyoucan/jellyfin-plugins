@@ -142,6 +142,11 @@ check('a summary line with no name before it, and more after it, passes',
     r.out.includes('4 passed, 0 failed, 1 skipped') && !r.err.includes('e.test.js'), r);
 check('a summary line with more glued to it fails', r.err.includes('Fake/tests/js/d.test.js'), r);
 
+r = build(repo({ 'Fake/tests/js/a.test.js': quiet('sized', ['FAIL one check', '1 passed, 1 failed · 41 KB']) +
+    'process.exit(1);\n' }));
+check('a failing suite whose summary has more after it: that summary, not "stopped early"', r.status === 1 &&
+    r.out.includes('1 passed, 1 failed · 41 KB') && !r.out.includes('stopped early'), r.out);
+
 // ---- the tools' suites: all run, and a failure stops the build before it builds anything ----
 
 r = build(repo({

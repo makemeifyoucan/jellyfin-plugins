@@ -50,7 +50,8 @@ function liveServer(version, dir) {
     fs.rmSync(downloads, { force: true });
     dir = dir || path.join(scratch, 'live-' + runs++);
     const r = spawnSync('bash', [path.join(TOOLS, 'live-server.sh')], { encoding: 'utf8',
-        env: { ...process.env, PATH: bin + ':' + process.env.PATH, JELLYFIN_VERSION: version, JELLYFIN_LIVE_DIR: dir } });
+        env: { ...process.env, PATH: bin + ':' + process.env.PATH, JELLYFIN_VERSION: version, JELLYFIN_LIVE_DIR: dir,
+            JELLYFIN_LIVE_PLUGINS: '' } });
     const got = fs.existsSync(downloads) ? fs.readFileSync(downloads, 'utf8').trim().split('\n') : [];
     return { status: r.status, out: r.stdout + r.stderr, downloads: got };
 }

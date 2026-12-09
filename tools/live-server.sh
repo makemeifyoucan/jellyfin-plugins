@@ -44,14 +44,17 @@ if [ "${1:-start}" = stop ]; then
 fi
 
 # The plugins asked for, checked before anything is downloaded or stopped: a misspelt folder would otherwise be left
-# out like any other, and the server would start without the plugin it was meant to check. Only spaces is as unset.
+# out like any other, and the server would start without the plugin it was meant to check. Names are split on any
+# whitespace, newlines included (read -d '' reads past the first line), lose a trailing "/" (shell completion, as
+# build.sh's --plugin), and only spaces is as unset.
 FOLDERS=()
 for yaml in "$ROOT"/*/build.yaml; do FOLDERS+=("$(basename "$(dirname "$yaml")")"); done
-read -ra WANTED <<< "${JELLYFIN_LIVE_PLUGINS:-}"
+read -rd '' -a WANTED <<< "${JELLYFIN_LIVE_PLUGINS:-}" || true
+WANTED=("${WANTED[@]%/}")
 if [ "${WANTED[*]}" != none ]; then
     for want in "${WANTED[@]}"; do
         if [ "$want" = none ] || [[ " ${FOLDERS[*]} " != *" $want "* ]]; then
-            echo "JELLYFIN_LIVE_PLUGINS: \"$want\" isn't a plugin folder (${FOLDERS[*]}), or \"none\" alone"
+            echo "JELLYFIN_LIVE_PLUGINS: \"$want\" isn't a plugin folder (${FOLDERS[*]}), or \"none\" alone" >&2
             exit 1
         fi
     done

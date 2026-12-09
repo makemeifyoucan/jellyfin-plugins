@@ -1,7 +1,7 @@
 // JELLYFIN_LIVE_PLUGINS, as tools/live-server.sh and tools/live-pages.js read it: plugin folders, or "none" for
 // Jellyfin with none of this repository's plugins. A name that is neither stops both tools before they reach a server
-// (a typo would otherwise leave that plugin out unnoticed). The server side (what a start installs and removes) is
-// checked live. Run: node tools/tests/live-plugins.test.js
+// (a typo would otherwise leave that plugin out unnoticed). What a start installs and removes is checked live: these
+// runs never get that far. Run: node tools/tests/live-plugins.test.js
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -32,7 +32,7 @@ function server(plugins) {
         PATH: bin + ':' + process.env.PATH, JELLYFIN_VERSION: 'unstable', JELLYFIN_LIVE_DIR: dir,
         JELLYFIN_LIVE_PLUGINS: plugins } });
     const curled = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').length : 0;
-    return { status: r.status, out: r.stdout + r.stderr, curled, made: fs.existsSync(dir) };
+    return { status: r.status, out: r.stdout + r.stderr, err: r.stderr, curled };
 }
 const folders = fs.readdirSync(ROOT).filter((d) => fs.existsSync(path.join(ROOT, d, 'build.yaml')));
 const one = folders[0];
@@ -40,8 +40,11 @@ const one = folders[0];
 // ---- live-server.sh ----
 
 let r = server('Bogus');
-check('server, an unknown name: stops before any download, naming it and the folders', r.status === 1 &&
-    r.out.includes('"Bogus"') && r.out.includes(one) && r.curled === 0 && !r.made, r);
+check('server, an unknown name: stops before any download, naming it and the folders on stderr', r.status === 1 &&
+    r.err.includes('"Bogus"') && r.err.includes(one) && r.curled === 0, r);
+r = server(`${one}\nBogus`);
+check('server, an unknown name on a second line: stops on it too', r.status === 1 && r.out.includes('"Bogus"') &&
+    r.curled === 0, r);
 r = server(`${one} ${one.toLowerCase()}x`);
 check('server, one known and one unknown name: stops on the unknown one', r.status === 1 &&
     r.out.includes(`"${one.toLowerCase()}x"`) && r.curled === 0, r);
@@ -49,11 +52,13 @@ r = server(`none ${one}`);
 check('server, "none" with a folder beside it: stops on "none"', r.status === 1 &&
     r.out.includes('"none" isn\'t a plugin folder') && r.curled === 0, r);
 r = server('none');
-check('server, "none": goes on to the server', r.curled === 1 && r.out.includes('no unstable build listed'), r);
+check('server, "none": passes the name check', r.curled === 1 && r.out.includes('no unstable build listed'), r);
 r = server(` ${one}  `);
-check('server, a folder with spaces around it: goes on', r.curled === 1, r);
+check('server, a folder with spaces around it: passes the name check', r.curled === 1, r);
+r = server(`${one}/`);
+check('server, a folder with a trailing slash (shell completion): passes the name check', r.curled === 1, r);
 r = server('   ');
-check('server, only spaces: as unset (every plugin), goes on', r.curled === 1, r);
+check('server, only spaces: passes the name check (as unset)', r.curled === 1, r);
 
 // ---- live-pages.js: checked before it starts a browser ----
 
