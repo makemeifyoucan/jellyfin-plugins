@@ -66,6 +66,7 @@ step 2), so a release is seen working beside the others.
 ```
 JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # Jellyfin 12.4 at http://127.0.0.1:8096, one plugin installed
 JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page in the real dashboard, desktop and phone
+./tools/live-media.py                                 # test media and their libraries (--sets ...,livetv for the guide)
 node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget <first>,<later> --android
 ./tools/live-server.sh                                # every plugin installed: the final check before a release
 ./tools/live-server.sh stop
@@ -86,7 +87,48 @@ on, say), and `--init-module <file>` does the same from a Node module that works
 `page`, the function the page runs, and `arg`, what `page` is called with or a function that returns it (the fix ids
 read from the plugin's script, say). It runs with the plugin alone, or with `--together` and every plugin installed in
 the final check before a release.
+`live-media.py` gives the server something to play: short files made with ffmpeg under `/tmp/jellyfin-live/media`
+(movies, among them one with an external subtitle and one mkv with two audio tracks; a series of six 8 s episodes; an
+album; DogEar's three books, one an `.m4b` with chapters; with `--sets` naming `livetv`, 24 channels and a guide with
+programmes on both sides of now), a library for each set (Live TV gets a tuner and a guide instead), and a wait for the
+scan. It makes only what is missing, so it can run before every check (a file another `jellyfin-live*` folder beside it
+already has is hard-linked from there, so a development build's folder takes the stable one's and the other way round:
+the folders share those files, which are never changed in place, and a file is matched by its path, so after changing
+how one is made, remove it from every such folder), and writes `media/items.json`, each item's id by its path under
+`media/` (ids follow the path, so they stay the same from container to container). `--files-only` makes the files alone.
 Device behaviour (the Android app, TVs) still needs real devices.
+
+### Checking against Jellyfin's next version
+
+Users run Jellyfin's current stable version, so every release is checked on it (12.4 today), never on a development
+build. Jellyfin's next version is checked on its **release candidates** first: an RC is feature-frozen and is what
+users will get, and Jellyfin has spent weeks on them (12.0 had seven, over eleven weeks), time to fix a plugin or report
+a bug before the release. Its weekly **unstable** builds are checked only when something calls for it: before a plugin
+release that starts using a jellyfin-web function or server interface, to confirm that Jellyfin fixed a bug a fix
+works around before it is retired, or when a Jellyfin change touches what the plugins use (the plugin interfaces,
+plugin loading, how `index.html` is served). A plugin built for 12 loads on a newer server (Jellyfin loads it when its
+`targetAbi` is no newer than the server, `PluginManager.cs:755`), so only running it there shows what changed under it.
+
+```
+./build.sh --no-tests                                 # the zips, as users install them
+./tools/dev-check.sh 13.0-rc1                         # or unstable, unstable-<YYYYMMDDHH>
+export JELLYFIN_VERSION=13.0-rc1 JELLYFIN_LIVE_DIR=/tmp/jellyfin-live-13.0-rc1   # a plugin's own checks on it:
+JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # that plugin alone, then its live checks
+unset JELLYFIN_VERSION JELLYFIN_LIVE_DIR              # back to the stable server
+```
+
+`dev-check.sh` compiles each plugin against the build's own DLLs (in a temporary worktree, so `artifacts/` stays as it
+is), installs every plugin's zip on it, and checks that each loads, that `live-media.py`'s media is scanned, and that
+every settings page opens. `live-server.sh` takes the build as `JELLYFIN_VERSION`: `unstable` (the latest weekly build),
+`unstable-<YYYYMMDDHH>`, or a release candidate, looked up under `repo.jellyfin.org`'s `preview/`; each runs in a folder
+of its own (`/tmp/jellyfin-live-<build>`), so the stable server's data stays as it is (it refuses a folder holding
+another build's data, which Jellyfin migrates to its own version). In a Claude session both go through the lock, as
+every live check does (CLAUDE.md). `dev-check.sh` ends by naming the build and its folder: a plugin's own checks on it
+set both, as above. `JELLYFIN_LIVE_DIR` is how the other live tools (`live-media.py`, a plugin's own) find that folder,
+and for `unstable` the build named (`unstable-<YYYYMMDDHH>`) keeps a weekly build that lands in between from starting
+another folder. A weekly scheduled check in the All plugins conversation watches for release candidates (Plugin TODOs,
+`all-jellyfin-next-watch`) and, at each one, runs `dev-check.sh` and hands each plugin its own checks on it, with that
+plugin alone.
 
 ## Releasing
 
