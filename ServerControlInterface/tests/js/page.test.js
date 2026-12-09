@@ -75,15 +75,18 @@ async function open(status, opts = {}) {
         }
     };
     // opts.knows: the page script says what it knows (state(), as sci.js does), and its refresh() reads the server's state
-    // that many ms later and sends sci-status, as sci.js does on a change.
+    // that many ms later, sends sci-status, as sci.js does on a change, and answers with the object it keeps (the one its
+    // corner card edits in place). opts.scriptFails: its refresh() fails (its request did).
     if (opts.withScript) {
         w.ServerControlInterface = {
             openRestartDialog: () => { shown.opened++; return opts.dialogFails ? false : true; },
             refresh: () => {
                 shown.cornered++;
+                if (opts.scriptFails) { return Promise.reject(new Error('500')); }
                 return !opts.knows ? Promise.resolve() : wait(opts.knows).then(() => {
                     state.known = JSON.parse(JSON.stringify(state.status));
                     w.dispatchEvent(new w.Event('sci-status'));
+                    return state.known;
                 });
             }
         };
@@ -257,6 +260,54 @@ async function open(status, opts = {}) {
         await wait(80);
         check('Cancel restart, the page script telling of it after the page\'s refresh: asked once', second.shown.gets === gets + 1 && second.shown.cornered === 1 &&
             second.doc.querySelector('#sciCancel').classList.contains('hide') && second.errors.length === 0, (second.shown.gets - gets) + ' / ' + second.doc.querySelector('#sciPlan').textContent);
+    }
+    {
+        // The page script's corner card acting after the page drew its state: it edits the object it keeps in place, then
+        // sends sci-status. The page follows, whether it drew that state after an action of its own or on a sci-status.
+        const plan = { Mode: 'idle', By: 'admin' };
+        const { w, doc, state, errors } = await open({ History: [], Plan: plan, Streams: [], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
+        state.status = { History: [], Plan: plan, Streams: [], Tasks: [], Maintenance: { On: true, Message: 'Moving' } };
+        doc.querySelector('#sciMaintMessage').value = 'Moving';
+        doc.querySelector('#sciMaintForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(40);
+        const on = /Viewers see: Moving/.test(doc.querySelector('#sciMaint').textContent);
+        state.known.Plan = state.status.Plan = null; // the card's Cancel
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('the corner card cancelling in place after the page\'s action: the page follows', on && /None\./.test(doc.querySelector('#sciPlan').textContent) &&
+            doc.querySelector('#sciCancel').classList.contains('hide') && errors.length === 0, on + ' / ' + doc.querySelector('#sciPlan').textContent);
+        state.known.Maintenance = state.status.Maintenance = { On: false, Message: 'Moving' }; // the card's Turn off
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('the corner card turning maintenance mode off in place after a sci-status: the page follows', /Off\./.test(doc.querySelector('#sciMaint').textContent) &&
+            doc.querySelector('#sciMaintOff').classList.contains('hide') && errors.length === 0, doc.querySelector('#sciMaint').textContent);
+    }
+    {
+        // The page script's refresh failing, or answering nothing (an older page script): the page asks the server itself.
+        const failing = await open({ History: [], Maintenance: { On: true, Message: 'Moving' } }, { withScript: true, knows: 5, scriptFails: true });
+        failing.state.status = { History: [], Maintenance: { On: false, Message: 'Moving' } };
+        failing.doc.querySelector('#sciMaintOff').click();
+        await wait(40);
+        check('Turn off, the page script\'s refresh failing: the page asks itself, Off drawn', failing.shown.cornered === 1 &&
+            /Off\./.test(failing.doc.querySelector('#sciMaint').textContent) && failing.shown.loading === 0 && failing.errors.length === 0,
+            failing.doc.querySelector('#sciMaint').textContent);
+        const older = await open({ History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] }, { withScript: true });
+        older.state.status = { History: [], Plan: null, Streams: [], Tasks: [] };
+        older.doc.querySelector('#sciCancel').click();
+        await wait(40);
+        check('Cancel restart, the page script\'s refresh answering nothing: the page asks itself, None drawn', older.shown.cornered === 1 &&
+            /None\./.test(older.doc.querySelector('#sciPlan').textContent) && older.doc.querySelector('#sciCancel').classList.contains('hide') && older.errors.length === 0,
+            older.doc.querySelector('#sciPlan').textContent);
+    }
+    {
+        // sci-status from a page script that has no state yet (none read, or cleared on a sign-out): the page asks.
+        const { w, doc, shown, state } = await open({ History: [], Plan: null }, { withScript: true, knows: 5 });
+        const gets = shown.gets;
+        state.status = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('sci-status, the page script with no state yet: asked, drawn', state.known === null && shown.gets === gets + 1 &&
+            /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent), (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent);
     }
     {
         // Two refreshes out (an action's and a sci-status one, or Refresh pressed twice), the second answering first: the
