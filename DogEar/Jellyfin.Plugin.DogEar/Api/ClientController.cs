@@ -83,9 +83,10 @@ public sealed class ClientController : DogEarControllerBase
 
     /// <summary>
     /// Whether an Accept-Encoding header takes Brotli: br named, with a q above 0 and none lower than gzip's, or else
-    /// "*"'s (as ASP.NET's response compression chooses: the highest q, Brotli on a tie). "*" alone is left to gzip,
-    /// which every device decodes. Read with ASP.NET's parser, as Jellyfin's response compression reads it. Pure, for
-    /// tests.
+    /// "*"'s. That follows the q values as RFC 9110 gives them (the highest wins; Brotli, the smaller, on a tie), which
+    /// ASP.NET's response compression doesn't always do: there "*" gives its q to every coding not named before it
+    /// ("*;q=0.8, br;q=0.5" gets Brotli), and to a coding refused with q=0 ("br;q=0.5, gzip;q=0, *" gets gzip). "*"
+    /// alone is left to gzip, which every device decodes. Read with ASP.NET's parser. Pure, for tests.
     /// </summary>
     public static bool AcceptsBrotli(string acceptEncoding)
     {

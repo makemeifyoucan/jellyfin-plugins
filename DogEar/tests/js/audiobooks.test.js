@@ -1264,6 +1264,25 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a menu of DogEar's whose closing animation throws, and whose backdrop's removal throws (another
+    // script's broken DOM): what was picked still counts (the sleep timer set), and the menu goes
+    {
+        const { w, doc } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="sleep"]').click();
+        await wait(20);
+        const backdrop = [...doc.querySelectorAll('.dialogBackdrop')].pop(), container = [...doc.querySelectorAll('.dialogContainer')].pop();
+        Object.defineProperty(backdrop, 'classList', { get() { throw new Error('a wrapper failed'); } });
+        backdrop.remove = () => { throw new Error('a wrapper failed'); };
+        await pick(doc, '30');
+        await wait(200);
+        const label = doc.querySelector('.abp-player .abp-sleep-label');
+        check('a menu whose closing animation throws: what was picked counts (the sleep timer set)', !!label && /^(30:00|29:5\d)$/.test(label.textContent), label && label.textContent);
+        check('... and, its backdrop\'s removal throwing too, the menu gone from the page all the same', !container.isConnected);
+        w.close();
+    }
+
     // ---------------- the now-playing bar's check throwing (another script's wrapper of the bar's title): a page change's
     // route runs the rest (the home rows asked for again on the way home)
     {
@@ -1278,6 +1297,22 @@ function jellyfinBar(w, pm, player) {
         await wait(300);
         delete info.title;
         check('the bar\'s check throwing: a page change\'s route runs the rest (the home rows asked for)', homeAsks() > asked, asked + ' ' + homeAsks());
+        w.close();
+    }
+
+    // ---------------- ... and as the player shows the book's progress: the player still follows it
+    {
+        const { w, doc } = await setup('#/home');
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const info = doc.querySelector('.nowPlayingBarInfoContainer');
+        Object.defineProperty(info, 'title', { get() { throw new Error('a wrapper failed'); }, set() { throw new Error('a wrapper failed'); }, configurable: true });
+        playTo(w, a, 15 * 60); // 5 min into chapter 2
+        await wait(1100);
+        const elapsed = doc.querySelector('.abp-player .abp-t-el').textContent;
+        delete info.title;
+        check('the bar\'s check throwing as the player shows the book: the player still follows it', elapsed === '5:00', elapsed);
         w.close();
     }
 
@@ -1355,6 +1390,49 @@ function jellyfinBar(w, pm, player) {
         await waitFor(() => bar() === 'Open the audiobook player', 4000);
         check('... an error on the page as the settings come: the book is still followed, and the error reported', threw && bar() === 'Open the audiobook player' && errors.some(m => /a wrapper failed/.test(m)),
             threw + ' ' + bar() + ' ' + JSON.stringify(errors));
+        w.close();
+    }
+
+    // ---------------- a request that throws before it goes out (ApiClient's getUrl with no server address yet, another
+    // script's wrapper): what waits for its answer isn't left waiting. The settings are asked for again, and the rows come
+    {
+        let thrown = 0;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && !thrown++) {
+                    throw new Error('serverAddress is yet not set');
+                }
+                return getJSON(url);
+            };
+        } });
+        await waitFor(() => doc.querySelectorAll('.abp-shelf').length > 0, 3000);
+        check('the settings\' request throwing before it goes out: asked for again, and the home rows come', thrown > 1 && doc.querySelectorAll('.abp-shelf').length > 0, thrown);
+        w.close();
+    }
+    {
+        // ... the home rows': asked for again on a later way home
+        const { w, calls } = await setup('#/home');
+        await wait(3200);
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length;
+        const api = w.ApiClient, getJSON = api.getJSON;
+        let thrown = 0;
+        api.getJSON = url => {
+            if (/Audiobooks\/Home/.test(url) && !thrown++) {
+                throw new Error('serverAddress is yet not set');
+            }
+            return getJSON(url);
+        };
+        w.location.hash = '#/movies';
+        await wait(200);
+        w.location.hash = '#/home';
+        await wait(3200); // asked for (it throws), and the 3 s before the rows are asked for again
+        const asked = homeAsks();
+        w.location.hash = '#/movies';
+        await wait(200);
+        w.location.hash = '#/home';
+        await wait(300);
+        check('... the home rows\' request throwing before it goes out: asked for again on a later way home', thrown > 1 && homeAsks() > asked, thrown + ' ' + asked + ' ' + homeAsks());
         w.close();
     }
 
@@ -2546,20 +2624,38 @@ function jellyfinBar(w, pm, player) {
         await wait(900);
         let message = null, n = 0;
         const restoreFavorites = failFavorites(doc, () => new Error(message || (n++ % 2 ? 'B' : 'A')));
-        await wait(3200); // three runs of the 1 s timer, and the DOM changes'
+        await wait(5200); // four runs of the 1 s timer at least, under load too
+        const runs = n;
         message = 'A';
-        const realNow = w.Date.now.bind(w.Date);
+        const realNow = w.Date.now;
         w.Date.now = () => realNow() + 61000;
-        await wait(1100);
+        await wait(2100); // a run of the 1 s timer at least, under load too
         w.Date.now = () => realNow() - 600000; // the device's clock corrected
-        await wait(1100);
+        await wait(2100);
         restoreFavorites();
+        w.Date.now = realNow; // the report's own timing by the real clock
         await playFromLibrary(doc, 'book2'); // no DogEar player: reported to the server log, with the diagnostics
         await wait(600);
         const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
         const logged = which => (report ? report.body.Events.filter(e => new RegExp(' favorites Error: ' + which + '$').test(e)).length : -1);
         check('a page check throwing at each run, two errors by turns: each in the diagnostics once, again a minute on and with the clock set back',
-            logged('A') === 3 && logged('B') === 1, report && report.body.Events.join('\n'));
+            runs >= 4 && logged('A') === 3 && logged('B') === 1, runs + ' runs\n' + (report && report.body.Events.join('\n')));
+        w.close();
+    }
+
+    // ---------------- ... an error whose text changes each time (an id or a time in it): three lines a minute, not one a run
+    {
+        const { w, calls, doc } = await setup('#/home', { __noPlayer: true });
+        await wait(900);
+        let n = 0;
+        const restoreFavorites = failFavorites(doc, () => new Error('E' + n++));
+        await wait(5200); // four runs of the 1 s timer at least, under load too
+        restoreFavorites();
+        await playFromLibrary(doc, 'book2');
+        await wait(600);
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        const lines = report ? report.body.Events.filter(e => / favorites Error: E\d+$/.test(e)).length : -1;
+        check('a page check throwing an error whose text changes each time: three lines in the diagnostics, not one a run', n >= 4 && lines === 3, n + ' runs, ' + lines + ' lines');
         w.close();
     }
 

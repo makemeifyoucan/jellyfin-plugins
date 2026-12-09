@@ -177,11 +177,11 @@
     }
 
     // Runs fn with its error kept from the caller (jellyfin-web's start of playback, the settings' arrival): logged, and
-    // still reported a turn later, as a listener's error is. Gives fn's answer (undefined when it threw). An error is
-    // logged once a minute at most for each step and message: a step that throws each time (each second, each DOM
-    // change), or two that share a name, would otherwise fill the 150 lines the diagnostics keep, and lose what came
-    // before them. A clock set back logs it again.
-    var failures = Object.create(null), failureCount = 0; // what and error → when it was last logged
+    // still reported a turn later, as a listener's error is. Gives fn's answer (undefined when it threw). A step logs
+    // each message once a minute at most, and three messages a minute at most: a step that throws each time (each
+    // second, each DOM change), two that share a name, or an error whose text changes each time would otherwise fill
+    // the 150 lines the diagnostics keep, and lose what came before them. A clock set back starts the minute again.
+    var failures = Object.create(null); // step's name → { at: its minute's start, said: messages logged in it, lines }
     function safely(what, fn) {
         try {
             return fn();
@@ -192,13 +192,13 @@
             } catch (x) {
                 said = 'an error with no text'; // an object that can't be a string (no prototype, a revoked Proxy)
             }
-            var key = what + ': ' + said, now = Date.now(), at = failures[key];
-            if (at === undefined || now - at >= 60000 || now < at) {
-                if (at === undefined && ++failureCount > 100) {
-                    failures = Object.create(null); // errors whose text keeps changing: kept to a hundred
-                    failureCount = 1;
-                }
-                failures[key] = now;
+            var now = Date.now(), minute = failures[what];
+            if (!minute || now - minute.at >= 60000 || now < minute.at) {
+                minute = failures[what] = { at: now, said: Object.create(null), lines: 0 };
+            }
+            if (!minute.said[said] && minute.lines < 3) {
+                minute.said[said] = true;
+                minute.lines++;
                 diag(what, said);
             }
             setTimeout(function () { throw e; }, 0);
@@ -239,26 +239,45 @@
         return client().getUrl('Items/' + id + '/Images/Primary', q);
     }
 
+    // A request that can't go out (ApiClient's getUrl throws while it has no server address, another script's wrapper
+    // fails) fails as one that did, so what waits for its answer hears of it: the settings, the home rows and the
+    // favourites are marked as on their way while asked for, and a request that threw instead left them so for good.
+    // Its error is still reported a turn later, as a listener's is.
+    function request(send) {
+        try {
+            return send();
+        } catch (e) {
+            setTimeout(function () { throw e; }, 0);
+            return Promise.reject(e);
+        }
+    }
+
     var api = {
         url: function (path, query) {
             return client().getUrl('Audiobooks/' + path, query);
         },
         get: function (path, query) {
-            return client().getJSON(api.url(path, query));
+            return request(function () {
+                return client().getJSON(api.url(path, query));
+            });
         },
         post: function (path, query, body, json) {
-            var req = { type: 'POST', url: api.url(path, query) };
-            if (body !== undefined) {
-                req.data = JSON.stringify(body);
-                req.contentType = 'application/json';
-            }
-            if (json) {
-                req.dataType = 'json';
-            }
-            return client().ajax(req);
+            return request(function () {
+                var req = { type: 'POST', url: api.url(path, query) };
+                if (body !== undefined) {
+                    req.data = JSON.stringify(body);
+                    req.contentType = 'application/json';
+                }
+                if (json) {
+                    req.dataType = 'json';
+                }
+                return client().ajax(req);
+            });
         },
         del: function (path) {
-            return client().ajax({ type: 'DELETE', url: api.url(path) });
+            return request(function () {
+                return client().ajax({ type: 'DELETE', url: api.url(path) });
+            });
         }
     };
 
@@ -3589,8 +3608,18 @@
             // Gone, and its caller told, whatever its closing animation threw (another script's broken DOM): it is
             // closed already, so nothing could close it again, and it would cover the page.
             setTimeout(function () {
-                d.backdrop.remove();
-                d.container.remove();
+                // The dialog, then its backdrop, each whatever the other's removal threw; the first error reported.
+                var failed = null;
+                [d.container, d.backdrop].forEach(function (el) {
+                    try {
+                        el.remove();
+                    } catch (e) {
+                        failed = failed || e;
+                    }
+                });
+                if (failed) {
+                    throw failed;
+                }
             }, 150);
             if (d.onClose) {
                 d.onClose(d.result);
@@ -5590,7 +5619,7 @@
     }
 
     function render() {
-        updateBar();
+        safely('bar', updateBar); // its error (another script's wrapper of the bar's title) kept from the player's own
         syncPlayerRoute();
         var s = playerScreen();
         if (s && state.detail) {
