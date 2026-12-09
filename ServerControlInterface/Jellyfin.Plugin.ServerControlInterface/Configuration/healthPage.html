@@ -158,7 +158,7 @@
                             }).join('')
                         ];
                     }));
-                } else if (!report.StorageTimedOut && !report.StorageError) {
+                } else if (!report.StorageTimedOut && report.StorageError == null) {
                     html += '<p class="sciNothing">No disks reported.</p>';
                 }
                 if (missing.length) {
@@ -168,6 +168,11 @@
                 }
                 if (report.StorageTimedOut) {
                     html += '<p><span class="sciDot"></span>A drive or share didn\'t answer in time, so storage couldn\'t be checked.</p>';
+                }
+                // The server sets it whenever the check failed (HealthService: `StorageError is { }`, which adds the finding at
+                // the top), an empty message included.
+                if (report.StorageError != null) {
+                    html += '<p class="sciNothing">The storage check failed: the disks and library folders weren\'t checked.</p>';
                 }
                 html += '<div class="fieldDescription">The server\'s own folders need room for the database, images and conversions: a disk with any of them ' +
                     'is a problem under 2 GB free, and worth a look under 10 GB or 5% (on a small disk, such as a RAM disk for conversions, under a ' +

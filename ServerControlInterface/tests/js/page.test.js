@@ -13,9 +13,12 @@ function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
-// A request the page sends without handling its failure rejects in this process, not in the test window.
+// jsdom fires no unhandledrejection on the window: a promise the page leaves rejected (a request whose failure it doesn't
+// handle) reaches this process. Each counts as an error of the window opened last (its case's 'no errors' checks), and
+// the check at the end counts them all.
 const unhandled = [];
-process.on('unhandledRejection', e => unhandled.push(String(e)));
+let errorsNow = null;
+process.on('unhandledRejection', e => { unhandled.push(String(e)); if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); } });
 
 const now = Date.now();
 const iso = ms => new Date(ms).toISOString();
@@ -79,8 +82,8 @@ async function open(status, opts = {}) {
     }
     w.confirm = () => { shown.asked = (shown.asked || 0) + 1; return !!opts.confirm; };
     const errors = [];
+    errorsNow = errors;
     w.addEventListener('error', e => errors.push(e.message));
-    w.onunhandledrejection = e => errors.push(String(e.reason));
     for (const s of w.document.querySelectorAll('script')) {
         w.eval(s.textContent);
     }
@@ -124,6 +127,14 @@ async function open(status, opts = {}) {
             (html.match(/#[0-9a-fA-F]{6}\b|rgba?\(/g) || []).length === (html.match(/var\(--jf-palette-[\w-]+, (#[0-9a-fA-F]{6}|rgba?\()/g) || []).length);
         check('design: one style block scoped under the page id', (html.match(/<style>/g) || []).length === 1 &&
             html.split('<style>')[1].split('</style>')[0].split('\n').filter(l => /\{/.test(l) && !/@media/.test(l)).every(l => /#ServerControlInterfacePage/.test(l)));
+        // README Settings pages: each section a verticalSection verticalSection-extrabottompadding, the last before Save a
+        // plain verticalSection.
+        const sections = [...doc.querySelectorAll('#ServerControlInterfaceForm .verticalSection')];
+        check('design: every section before Save but the last with verticalSection-extrabottompadding, the last plain', sections.length > 1 &&
+            sections.slice(0, -1).every(s => s.classList.contains('verticalSection-extrabottompadding')) &&
+            !sections[sections.length - 1].classList.contains('verticalSection-extrabottompadding'), sections.map(s => s.className).join(' / '));
+        const intro = doc.querySelector('.sciIntro').textContent;
+        check('intro: the health alerts as what they are, a corner card (no sound)', /see in a corner card when a health check turns bad/.test(intro) && !/\bhear\b/.test(intro), intro);
     }
     {
         const { doc, shown, errors } = await open({ History: [], Plan: null });
@@ -143,9 +154,20 @@ async function open(status, opts = {}) {
         check('Restart… without the page script: asks first (declined: nothing sent)', shown.ajax.length === 0 && shown.asked === 1);
     }
     {
-        // Settings saved by 0.1.0.0 have no HealthAlerts: on, as the server reads them.
-        const { doc } = await open({ History: [], Plan: null }, { config: { HealthAlerts: undefined } });
-        check('settings: the health alerts on when the settings don\'t name them', doc.querySelector('#HealthAlerts').checked);
+        // The settings always name HealthAlerts: Jellyfin sends the ones Plugin.LoadSettings loaded, where a file saved by
+        // 0.1.0.0 gets it off with the dialog and the card both off, on otherwise (README's table). The page's `!== false`
+        // covers only an answer without it. Read off over a box ticked by an earlier read (shown again, the settings changed
+        // meanwhile): unticked.
+        const { w, doc, state } = await open({ History: [], Plan: null }, { config: { HealthAlerts: true } });
+        const box = doc.querySelector('#HealthAlerts');
+        const ticked = box.checked;
+        state.holdConfig = true;
+        const pageEl = doc.querySelector('#ServerControlInterfacePage');
+        pageEl.dispatchEvent(new w.Event('pagehide'));
+        pageEl.dispatchEvent(new w.Event('pageshow'));
+        state.heldConfig[0]({ HealthAlerts: false });
+        await wait(10);
+        check('settings: the health alerts read off over a ticked box: unticked', ticked && !box.checked, ticked + ' / ' + box.checked);
     }
     {
         // The page script's dialog failing to open: the page asks as it would without it.
