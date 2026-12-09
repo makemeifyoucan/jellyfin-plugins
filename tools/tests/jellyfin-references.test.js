@@ -131,11 +131,13 @@ const hints = (refs) => refs.every((r) => path.normalize(r.HintPath) === path.jo
 const wrong = path.join(scratch, 'not-jellyfin');
 
 (async () => {
-    const [inPlugin, inTests, inOlder, inOther, defPlugin, defTests, restore, restoreShort, inShort] = await Promise.all([
+    const [inPlugin, inTests, inOlder, inOther, defPlugin, defTests, restore, restoreShort, inShort, inShortTests, checkShort] = await Promise.all([
         items(plugin, dir), items(tests, dir), items(older, dir), items(other, dir), items(plugin, []), items(tests, []),
         dotnet(['restore', wrongProject, '-nologo', '-p:JellyfinRefDir=' + wrong]),
         dotnet(['restore', shortProject, '-nologo', '-p:JellyfinRefDir=' + short]),
-        items(plugin, ['-p:JellyfinRefDir=' + short], ['-t:_JellyfinRefDirCheck'])]);
+        items(plugin, ['-p:JellyfinRefDir=' + short], ['-t:_JellyfinRefDirCheck']),
+        items(tests, ['-p:JellyfinRefDir=' + short], ['-t:_JellyfinRefDirCheck']),
+        dotnet(['msbuild', shortProject, '-nologo', '-t:_JellyfinRefDirCheck', '-p:JellyfinRefDir=' + short])]);
     for (const [name, r, copied] of [
         ['a new plugin, --refdir: the DLLs, from the folder, not copied beside it', inPlugin, 'false'],
         ['a test project, --refdir: the DLLs, copied beside its build (it runs Jellyfin\'s code)', inTests, 'true'],
@@ -156,10 +158,15 @@ const wrong = path.join(scratch, 'not-jellyfin');
     check('--refdir without Jellyfin\'s DLLs: restore stops, naming the folder', restore.status !== 0
         && restore.stdout.includes(path.join(wrong, 'MediaBrowser.Controller.dll')), restore.stdout.slice(-1500));
     const lacking = given[given.length - 1];
-    check('--refdir without one of Jellyfin\'s DLLs: restore goes on, warning with its name', restoreShort.status === 0
-        && restoreShort.stdout.includes(`has no ${lacking}.dll, compiling without it`), restoreShort.stdout.slice(-1500));
-    check('--refdir without one of Jellyfin\'s DLLs: the others, without it', same(inShort.references.map((x) => x.Identity),
-        given.filter((g) => g !== lacking)), inShort);
+    const warning = `has no ${lacking}.dll, compiling without it`;
+    check('--refdir without one of Jellyfin\'s DLLs: restore goes on, without the warning (the build gives it)',
+        restoreShort.status === 0 && !restoreShort.stdout.includes(warning), restoreShort.stdout.slice(-1500));
+    check('--refdir without one of Jellyfin\'s DLLs: the build warns, with its name', checkShort.status === 0
+        && checkShort.stdout.split('\n').filter((l) => l.includes(warning)).length === 1, checkShort.stdout.slice(-1500));
+    for (const [name, r, copied] of [['a plugin', inShort, 'false'], ['a test project', inShortTests, 'true']]) {
+        check(`--refdir without one of Jellyfin's DLLs, ${name}: the others, without it`, same(r.references.map((x) => x.Identity),
+            given.filter((g) => g !== lacking)) && r.references.every((x) => x.Private === copied), r);
+    }
 
     console.log(`jellyfin-references: ${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);

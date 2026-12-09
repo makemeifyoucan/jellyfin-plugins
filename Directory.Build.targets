@@ -70,7 +70,8 @@
     </ItemGroup>
     <Error Condition="!Exists('$(JellyfinRefDir)/MediaBrowser.Controller.dll')"
            Text="JellyfinRefDir: no $(JellyfinRefDir)/MediaBrowser.Controller.dll; give the folder that holds Jellyfin's DLLs (a Jellyfin server's install folder), as an absolute path" />
-    <Warning Condition="Exists('$(JellyfinRefDir)/MediaBrowser.Controller.dll') And '@(_JellyfinRefDllMissing)' != ''"
+    <!-- Once per project: in the build, not again in its restore. -->
+    <Warning Condition="Exists('$(JellyfinRefDir)/MediaBrowser.Controller.dll') And '@(_JellyfinRefDllMissing)' != '' And '$(MSBuildIsRestoring)' != 'true'"
              Text="JellyfinRefDir: $(JellyfinRefDir) has no @(_JellyfinRefDllMissing->'%(Identity).dll', ', '), compiling without it: this Jellyfin's DLLs aren't the ones Directory.Build.targets lists (_JellyfinRefDll)" />
     <ItemGroup>
       <Reference Remove="@(_JellyfinRefDllMissing)" />

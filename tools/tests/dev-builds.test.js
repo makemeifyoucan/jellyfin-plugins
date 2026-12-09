@@ -164,6 +164,28 @@ for (const name of ['unstablee', 'unstable2026120716']) {
 r = devCheck(['13.0-rc.1']);
 check('dev-check: an RC spelled 13.0-rc.1 goes to live-server.sh', r.given === 'version=13.0-rc.1 dir=unset', r);
 
+// The compile, in a git repository of two plugins, with a stand-in dotnet: Directory.Build.targets' warning (a DLL the
+// build lacks) is shown whether the compile passes or fails, and a failure's errors with it.
+const repo = path.join(scratch, 'repo');
+fs.cpSync(root, repo, { recursive: true });
+write(path.join(repo, 'Good', 'Jellyfin.Plugin.Good', 'Jellyfin.Plugin.Good.csproj'), '<Project />\n');
+write(path.join(repo, 'Bad', 'Jellyfin.Plugin.Bad', 'Jellyfin.Plugin.Bad.csproj'), '<Project />\n');
+const fakeDotnet = path.join(scratch, 'dotnet-bin');
+write(path.join(fakeDotnet, 'dotnet'), `#!/bin/bash
+echo "/x/Directory.Build.targets(70,5): warning : JellyfinRefDir: /dlls has no Jellyfin.Extensions.dll, compiling without it [$2]"
+case $2 in *Bad*) echo "/x/Bad.cs(1,1): error CS0246: The type or namespace name 'Extensions' could not be found"; exit 1 ;; esac
+`, 0o755);
+for (const g of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'two plugins']]) {
+    spawnSync('git', g, { cwd: repo, env: gitless });
+}
+r = spawnSync('bash', [path.join(repo, 'tools', 'dev-check.sh'), '13.0-rc2'], { encoding: 'utf8', cwd: repo,
+    env: { ...gitless, PATH: `${fakeDotnet}:${process.env.PATH}`, JELLYFIN_LIVE_PASSWORD: 'not-the-live-one' } });
+const compiled = r.stdout + r.stderr;
+const warned = (name) => new RegExp(`JellyfinRefDir: /dlls has no Jellyfin\\.Extensions\\.dll[^\\n]*${name}[^\\n]*\\n(?:  .*\\n)*(?:ok  |FAIL) ${name} compiles`).test(compiled);
+check('dev-check: a compile that passes shows the warning of a DLL the build lacks', warned('Good') && /ok {3}Good compiles against 13\.0-rc2/.test(compiled), compiled);
+check('dev-check: a compile that fails shows that warning and its errors', warned('Bad') && /error CS0246/.test(compiled)
+    && /FAIL Bad compiles against 13\.0-rc2/.test(compiled), compiled);
+
 // (Its state from /proc: the tests never yield to node's event loop, so a killed child is a zombie, not an exit.)
 const state = (pid) => { try { return fs.readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /, '')[0]; } catch { return 'gone'; } };
 if (sentinel) check('a live server running beside the tests is still running', 'RS'.includes(state(sentinel.pid)), state(sentinel.pid));
