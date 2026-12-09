@@ -205,6 +205,32 @@ static class Services
         check("health: a look while the storage check still runs waits on that one rather than start another",
             calls == 1 && reports.All(r => !r.StorageTimedOut), $"storage checks={calls}");
 
+        // The log read while the storage check runs: a slow drive or share doesn't add its wait to the log's. This storage
+        // check answers once the log's folder is asked for (only reading the log asks), so the two have to overlap.
+        using var logAsked = new ManualResetEventSlim();
+        var plainPaths = TwoCopies.PathsIn(root);
+        var askingPaths = Fake<IApplicationPaths>.Of((m, a) =>
+        {
+            if (m.Name == "get_LogDirectoryPath")
+            {
+                logAsked.Set();
+            }
+
+            return m.Invoke(plainPaths, a);
+        });
+        var waitsForLog = Fake<ISystemManager>.Of((m, _) =>
+        {
+            if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
+            {
+                return null;
+            }
+
+            logAsked.Wait(TimeSpan.FromSeconds(30));
+            return Storage();
+        });
+        var overlapped = await Health(askingPaths, NoPlugins, waitsForLog).CheckAsync();
+        check("health: the log is read while the storage check runs (a slow drive adds nothing to the log's wait)", !overlapped.StorageTimedOut, null);
+
         // A day's log rolled over at 100 MB: the errors in its newest part, and in the part before (right after the roll,
         // the errors written just before it).
         var logs = Path.Combine(root, "log");
