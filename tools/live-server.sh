@@ -135,8 +135,8 @@ remove_old() {
     [ -n "$name" ] && named=(-o -name "$(printf '%s' "$name" | sed 's/[][*?\\]/\\&/g')_*")
     find "$DIR/data/plugins" -maxdepth 1 \( -iname "${slug}_*" "${named[@]}" \) -exec rm -rf {} +
 }
-for yaml in "$ROOT"/*/build.yaml; do
-    folder=$(basename "$(dirname "$yaml")")
+for folder in "${FOLDERS[@]}"; do
+    yaml=$ROOT/$folder/build.yaml
     slug=$(echo "$folder" | tr '[:upper:]' '[:lower:]')
     name=$(sed -n 's/^name: *"\(.*\)"/\1/p' "$yaml")
     if ! wanted "$folder"; then

@@ -21,11 +21,15 @@ const write = (file, text, mode) => {
     fs.writeFileSync(file, text, { mode: mode || 0o644 });
 };
 
-// A suite that prints `lines`, then "N passed, M failed", and exits non-zero when any line is a FAIL.
-const suite = (name, lines, crash) => `const log = require('fs').appendFileSync;
+// Exits 0 after printing `lines`, as a suite whose async chain never settles would (Node exits 0 with nothing left to
+// run, before the summary line).
+const quiet = (name, lines) => `const log = require('fs').appendFileSync;
 log(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'suite ${name}\\n');
 ${lines.map((l) => `console.log(${JSON.stringify(l)});`).join('\n')}
-${crash ? 'throw new Error("crashed");' : ''}
+`;
+
+// A suite that prints `lines`, then "N passed, M failed", and exits non-zero when any line is a FAIL.
+const suite = (name, lines, crash) => quiet(name, lines) + `${crash ? 'throw new Error("crashed");' : ''}
 const failed = ${lines.filter((l) => l.startsWith('FAIL')).length};
 console.log('${name}: ' + (${lines.length} - failed) + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
@@ -122,12 +126,6 @@ check('a suite that fails with no FAIL line: the end of its output, exit 1', r.s
 
 // ---- a suite that exits 0 must still end with "N passed, 0 failed" ----
 
-// Exits 0 after printing `lines`, as a suite whose async chain never settles would (Node exits 0 with nothing left to
-// run, before the summary line).
-const quiet = (name, lines) => `const log = require('fs').appendFileSync;
-log(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'suite ${name}\\n');
-${lines.map((l) => `console.log(${JSON.stringify(l)});`).join('\n')}
-`;
 r = build(repo({
     'Fake/tests/js/a.test.js': quiet('stopped', ['loading page 1']),
     'Fake/tests/js/b.test.js': quiet('miscounted', ['2 passed, 1 failed']),

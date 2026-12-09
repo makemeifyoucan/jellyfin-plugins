@@ -6,13 +6,11 @@
 // Uses the Playwright that comes with the cloud container (require('playwright') works from any folder).
 const fs = require('fs');
 const path = require('path');
-const { chromium } = require('playwright');
 
 const out = path.resolve(process.argv[2] || 'live-pages');
 const BASE = 'http://127.0.0.1:8096/web/';
 const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
 const ROOT = path.join(__dirname, '..');
-// Each plugin's page is named after the plugin: the name in its build.yaml.
 const ONLY = (process.env.JELLYFIN_LIVE_PLUGINS || '').split(/\s+/).filter(Boolean);
 const FOLDERS = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml')));
 if (ONLY.join(' ') === 'none') {
@@ -25,8 +23,11 @@ if (unknown) {
     console.error(`JELLYFIN_LIVE_PLUGINS: "${unknown}" isn't a plugin folder (${FOLDERS.join(' ')}), or "none" alone`);
     process.exit(1);
 }
+// Each plugin's page is named after the plugin: the name in its build.yaml.
 const PAGES = FOLDERS.filter(d => !ONLY.length || ONLY.includes(d))
     .map(d => fs.readFileSync(path.join(ROOT, d, 'build.yaml'), 'utf8').match(/^name: *"(.*)"/m)[1]);
+// Loaded once there are pages to check: the checks above exit without a browser.
+const { chromium } = require('playwright');
 const DEVICES = [
     ['desktop', { viewport: { width: 1440, height: 1000 } }],
     ['phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]
