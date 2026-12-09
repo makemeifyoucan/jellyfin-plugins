@@ -8,7 +8,8 @@ differently.
 
 Each plugin has its own conversation, and a conversation works only on its own plugin. Work you find outside it is not
 yours to do: add it to *Plugin TODOs* (below) for the conversation it belongs to, and tell the user you added it. A bug
-in Jellyfin itself (jellyfin-web, the server, the apps) goes to Web Client Fixes, whose conversation works around
+in Jellyfin itself (jellyfin-web, the server, the apps: one it shows with no plugin installed, on the current stable
+release) goes to Web Client Fixes, whose conversation works around
 Jellyfin's bugs; work another plugin needs goes to that plugin; work every plugin needs goes to `All plugins`. The
 plugins are Web Client Fixes, DogEar, Home Load Probe and Server Control Interface.
 
@@ -65,10 +66,11 @@ work around it in your plugin.
 A conversation that runs several agents at the same time (one fix each, say) gives each its own git worktree:
 - Each agent works, builds, tests and commits only in its worktree, and doesn't push. The conversation stacks their
   commits on its branch and checks the result. Never `git stash`: the stash is shared by every worktree.
-- Full test suites (many are timing-based), `./build.sh` and the live checks take turns through one lock file, so a
-  timing test never runs under another agent's load and only one live server (port 8096) runs at a time. Use
-  `flock -o <lock> bash -c '…'`: without `-o`, the Jellyfin server that `tools/live-server.sh` starts holds the lock
-  after the run ends. A live check stops its server however it ends (`trap "./tools/live-server.sh stop" EXIT`).
+- Full test suites (many are timing-based), `./build.sh`, the live checks and any timing measurement take turns through
+  one lock file, so a timing test never runs under another agent's load and only one live server (port 8096) runs at a
+  time. Use `flock -o <lock> bash -c '…'`: without `-o`, the Jellyfin server that `tools/live-server.sh` starts holds
+  the lock after the run ends. A live check stops its server however it ends
+  (`trap "./tools/live-server.sh stop" EXIT`).
 - Run those in the background with a long `timeout`: a background Bash run is stopped after 30 minutes by default, and
   a full build with its suites, plus the wait for the lock, can take longer.
 - Lanes only where the files don't overlap (a plugin's own `CLAUDE.md` says how its code splits). Steps that depend on
@@ -104,8 +106,11 @@ with the commit saying so.
   passes after it. Never inside a reorganize commit: a diff of moved code hides a rewrite. Read `/simplify`'s edits
   before committing them: undo each that changes behaviour, or take it as a fix with its test; a bug found while
   simplifying is a fix too, in a commit of its own.
-- **Fix:** the steps below. **Feature:** a plan the user agrees to (for an idea, its step 10 below), then fix steps
-  3–7, its tests in its commit.
+- **Fix:** the steps below. **Feature:** a plan the user agrees to, then fix steps 3–7, its tests in its commit. The
+  plan names the problem and who it hits, the Jellyfin code it relies on (file and line), the commits in order with
+  their kinds and tests, the cost against the budgets (*Scripts every device loads*), the live checks and device steps,
+  any change to README *What the plugins send where*, the review level and the effort. When an item already holds all
+  that, the user's pick of it is the agreement. When the remaining effort grows past twice the plan's, stop and report.
 - **Review fixes:** one commit for a review's findings. Each finding that changes behaviour comes with a test that fails
   on the reviewed code (a fake's new model of jellyfin-web goes in the same commit), or, where no test can show it, the
   probe that did, named in the message. A new behaviour the review leads to gets a commit of its own.
@@ -119,11 +124,15 @@ with the commit saying so.
   simplify commit names its range. A reorganize keeps every suite's pass count, and so does a simplify unless its
   message says which tests it merged or split.
 
+**A claim you didn't check yourself** (in an item, a ledger entry, another plugin's notes or copy, a peer's message) is
+checked against Jellyfin's code (`../jellyfin/`, file and line) or a probe that could disprove it, before anything
+builds on it: "both copies load at every start" was copied into three plugins' items before a restart disproved it.
+
 **A fix:**
 1. **Look it up** in the ledger (*Web Client Fixes: the bug ledger*, below): by issue, then the whole collection for the
    symptom. Skip a `rejected` bug unless something changed, and say what.
 2. **See the bug** before writing the fix: in Jellyfin's code (`../jellyfin/`; the file and line go in the fix's
-   comment) and live, in Jellyfin 12.4 with your plugin alone.
+   comment) and live, in the current stable Jellyfin (12.4 today) with your plugin alone.
 3. **Write a test and show it fails on the old code** (your plugin's `CLAUDE.md` says how to run its tests on another
    version). A test that passes there doesn't pin the fix down: change it until it fails.
 4. **Touch only your own players and elements** (*One plugin per conversation*, above).
@@ -137,7 +146,7 @@ with the commit saying so.
 why something behaves as it does). Research starts when the user picks it and ends with a verdict in the item, before
 any code lands:
 1. **Is it an idea?** A known answer (a ready copy of another plugin's fix, a chore, work that waits on a merge) needs
-   no research: change its `kind` to `release` or `waiting`.
+   no research: give it the kind its state calls for (*Add an item*, below).
 2. **The question first,** in the item: the decision it feeds (build, drop, reshape), what result would settle it
    either way, and one to three stop conditions ("Jellyfin already does it", "less to gain than the run-to-run
    spread", "no repro in 30 minutes"). If no result would change the decision, say so and stop. The item's `effort`
@@ -147,19 +156,13 @@ any code lands:
    file, a commit, a symptom), and upstream (Jellyfin's issues and pull requests, its main branch or latest RC). Write
    in the item what was searched, "nothing found" included: one commit was checked four times in a day, and the
    Range/Vary gap was found three times.
-4. **Check the premise, don't copy it:** a claim about Jellyfin in an item, a ledger entry or another plugin's notes is
-   checked against the code (`../jellyfin/`, file and line) or a probe that could disprove it, before anything builds
-   on it ("both copies load at every start" was copied into three plugins' items before a restart disproved it). What
-   looks like Jellyfin's bug is shown on Jellyfin 12.4 with no plugin installed before it is called one; it is then
-   routed as *One plugin per conversation* says (above).
-5. **Measure before optimizing,** always through the lock: a speed or size idea starts with a baseline (the command,
-   the Jellyfin version, three runs or more with their median and spread) and the gain that would count (more than the
-   spread), written down before trying the change.
-6. **Write findings as they come** (research has no commits to hold them), in the item's `details`, never only in the
-   scratchpad: each verified claim with its file and line, or the probe's steps and result, precise enough to rerun;
-   anything inferred marked as inferred. Once they outgrow `details`, they move to a Claude doc for the idea (the Docs
-   connector; title `<item id>: <title>`): the item links the doc and keeps only the question, the verdict or what is
-   still open, and the effort; the doc holds the rest.
+4. **Check the premise, don't copy it** (*A claim you didn't check yourself*, above). What looks like Jellyfin's bug is
+   one only once shown with no plugin installed (*One plugin per conversation*, above).
+5. **Measure before optimizing:** a speed or size idea starts with a baseline (the command, the Jellyfin version, three
+   runs or more with their median and spread, through the lock) and the gain that would count (more than the spread),
+   written down before trying the change.
+6. **Write findings as they come** (*Write when you find it*, below): each verified claim with its file and line, or the
+   probe's steps and result, precise enough to rerun; anything inferred marked as inferred.
 7. **Park what is outside the question:** a finding beyond it becomes its own item at once (another plugin's, an
    `all-` item, or a new idea), with one line in the report. The question grows only with the user, as the timebox
    does.
@@ -170,15 +173,11 @@ any code lands:
    their effort (a range and its biggest unknown), doing nothing among them; and a recommendation. Before recommending
    a build of an M or L idea, one pass tries to refute it, and the verdict says what it found. The user decides from
    the item, not from the conversation.
-10. **A go makes it a feature** (a fix, if it changes a shipped fix, its paths pinned first: *Tests ahead of the
-    change*). The plan the user agrees to names the problem and who it hits, the Jellyfin code it relies on (file and
-    line), the commits in order with their kinds and tests, the cost against the budgets (*Scripts every device
-    loads*), the live checks and device steps, any change to README *What the plugins send where*, the review level and
-    the effort. When the item already holds all that, the user's pick is the agreement. Code written while researching
-    never lands as it is. When the build's remaining effort grows past twice the verdict's, stop and report.
-11. **A no-go closes the item:** `status` `done`, `closedIn` `not done: <why, in one line>` (or the ledger id, for a
-    Jellyfin bug), `updated` today, keeping the verdict in the item or its doc, so a "no" is never researched twice.
-    Reopen it only when something the verdict named changes, and say what.
+10. **A go makes it a feature** (*One kind of change per commit*, above), its plan built from the verdict; a fix, if it
+    changes a shipped fix, its paths pinned first (*Tests ahead of the change*). Code written while researching never
+    lands as it is.
+11. **A no-go closes the item without shipping** (*Plugin TODOs*, below), keeping the verdict, so a "no" is never
+    researched twice.
 
 **Proving a reorganization:** by a tool, not by reading the diff (reorganizations checked by reading have hidden real
 changes). `tools/check-moves.sh --plugin <Folder> <base> [<head>]` (no `<head>`: the working tree) checks every changed
@@ -413,7 +412,8 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
   exactly `Web Client Fixes`, `DogEar`, `Home Load Probe`, `Server Control Interface` or `All plugins`.
 - **Add an item** instead of writing a note: `set` a new document whose id is a short slug with the prefix of the plugin
   it is for (`wcf-`, `dogear-`, `hlp-`, `sci-`, or `all-`), and that plugin's name as `plugin`. Give it a `title`, a
-  `kind` (`release`, `device`, `known`, `idea`, `upstream` or `waiting`: below), `status` `open`, today's date as
+  `kind` (`release`, `device`, `known`, `idea`, `upstream` or `waiting`: below; `idea` only for an open question, *An
+  idea* above, and a known answer that waits on other work is `waiting`), `status` `open`, today's date as
   `added` and `updated`, and your branch as `by`, and write `details` so another conversation can pick it up without
   this one. `effort` (`S`, `M` or `L`) is the size of the work the item asks for next: research for an open idea,
   then the recommended option once its verdict is in. One idea per item: split a list of small ones once they need
@@ -425,14 +425,18 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
   in commit <hash> (<branch>), waiting for the next release". When a release ships an item, after the merge set
   `status` to `done`, `closedIn` to the release tag, and `updated` to today. A device checklist closes once every
   step on it has been checked (below).
+- **An item closed without shipping** (an idea's no-go, a fix that turns out unneeded, a limit that went away):
+  `status` `done`, `closedIn` `not done: <why, in one line>` (or the ledger id, for a Jellyfin bug), `updated` today,
+  with its evidence kept in the item or its doc. Reopen it only when something its reason named changes, and say what.
 - **Leave other plugins' items alone** unless the user asks, or to put the copy of a shared fix in the item that hands
   it over (above); if your work changes one, say so to the user.
 - **Read again** after finishing a task (it catches handoffs and items the user closed on the page) and before a
   release (to collect its `release` items and the steps for the device checklists). After reading at the start and
   after a task, list the two or three open items you would do next, with their `effort`, and wait for the user to pick.
 - **Write when you find it, not at the end:** work outside your plugin goes in an item at once, since a context summary
-  or a crash loses it otherwise. Writes made at the same moment go in one `batch`. No progress notes in the middle of a
-  task: the commits and the conversation hold those (research on an idea is the exception: *An idea*, step 6, above).
+  or a crash loses it otherwise. Writes made at the same moment go in one `batch`. No progress notes for work commits
+  will hold: the commits and the conversation hold those. Findings no commit holds yet (an idea's research, a long
+  investigation before a fix) go in the item as they come, never only in the scratchpad.
 - **Ping the conversation an item is for,** so it checks *Plugin TODOs*: each is titled with its plugin's name, or
   `All plugins`. `send_message` with `session_name` set to that title and no `session_id` sends nothing and returns
   its session id; then send with both, `priority` `later`. When several have the title, ask your user which; when none
@@ -453,7 +457,9 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
   over in an item first.
 - **`details` say what is open now:** where in the code, how to check it, and one line of what is done, with the
   commits. Rewrite them when that changes rather than adding dated notes under them, and keep them under about 2,000
-  characters.
+  characters. Past that, the rest goes in a Claude doc for the item (the Docs connector; title `<item id>: <title>`),
+  which the item links, keeping in `details` only what matters most now: the question or task, what is open, the
+  effort.
 - **Device checklists:** one open `device` item per plugin and device, with the id `<prefix>-device-<device>`
   (`wcf-device-android-app`, `-tv`, `-desktop`, `-browsers`, `-ios`, …). Each step says what to do and what the user
   should see, and names the version it shipped in; a checklist may run past 2,000 characters, a short paragraph a
