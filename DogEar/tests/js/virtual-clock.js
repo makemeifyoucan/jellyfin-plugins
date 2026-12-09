@@ -6,9 +6,12 @@
 // idle: a real setImmediate runs the next timer, by due time and then in the order they were set, so microtasks and
 // MutationObservers settle between two timers as they do on real time, and a suite that slept for minutes runs in
 // seconds, the same way each time. As Node's: timers due together run one after another from ticks, ahead of any
-// immediate, and the immediates queued meanwhile run before time moves on to a later timer. That is Node's order, but
-// for timers of two delays due at once, which Node runs by whose delay's list is older (lib/internal/timers.js,
-// compareTimersLists); VCLOCK_FLIP gives those the other order.
+// immediate, and the immediates queued meanwhile, and those they queue in turn, run before time moves on to a later
+// timer (up to 100 in a row: a chain that never ends gives way, as on real time it would within a few milliseconds).
+// That is Node's order but in two cases: timers of two delays due at once, which Node runs by whose delay's list is
+// older (lib/internal/timers.js, compareTimersLists; VCLOCK_FLIP gives those the other order), and an unref'd
+// immediate, which time can move on before (process.getActiveResourcesInfo, where the clock looks, lists only ref'd
+// immediates).
 //
 // Kept real: setImmediate, queueMicrotask, process.nextTick, new Date() and timers/promises (its timers are real work,
 // which stops the run). An iframe's window (jsdom makes it itself) keeps a real Date.now; its timers run on the clock.
@@ -67,7 +70,7 @@ function install() {
     // DNS lookup, a file read, a real timer) would finish on real time while the clock races ahead of it.
     const IDLE = new Set(['PipeWrap', 'TTYWrap', 'WriteWrap', 'Immediate']);
     let seed = process.env.VCLOCK_SEED ? env('VCLOCK_SEED') : 1, now = 0, mark = 0, seq = 0, ids = 0, armed = false;
-    let runs = 0, yielded = false;
+    let runs = 0, yields = 0;
     const set = new Map(); // id -> Timeout
     const lastDue = new Map(); // delay -> the latest due time given to it, so the switches keep one delay's order
     // 0 to max, seeded: C's rand, in 32-bit integers (in doubles the product lost its low bits, and every number after
@@ -144,9 +147,13 @@ function install() {
         }
         return a._seq < b._seq ? a : b;
     }
-    // Runs the next timer. phase: the time of the timer run just before, when another was due with it (below).
+    // Runs the next timer. phase: the time of the timer run just before, when another was due with it (below). armed
+    // says the pump is queued, so only the pump's own step clears it: a pump schedule() queued during a run of timers
+    // due together still waits behind the ticks, and a second one would take the first for an immediate pending.
     function step(phase) {
-        armed = false;
+        if (phase === undefined) {
+            armed = false;
+        }
         const active = process.getActiveResourcesInfo();
         const busy = active.filter(r => !IDLE.has(r));
         // Nothing set (a timer cleared before its turn), or only unref'd timers and nothing else holding the process
@@ -169,14 +176,14 @@ function install() {
             return;
         }
         // Immediates queued in the last timer's turn (by it, or by a microtask after it) run before time moves on, as
-        // Node's check phase comes before its next timer: the pump goes behind them, once in a row, so an endless chain
-        // of immediates can't hold time still.
-        if (next._due > now && active.includes('Immediate') && !yielded) {
-            yielded = true;
+        // Node's check phase comes before its next timer, and so do those they queue: the pump goes behind them, up to
+        // 100 times in a row, so an endless chain of immediates can't hold time still.
+        if (next._due > now && active.includes('Immediate') && yields < 100) {
+            yields++;
             arm();
             return;
         }
-        yielded = false;
+        yields = 0;
         now = Math.max(now, next._due);
         const start = now;
         if (now - mark > CAP) {
@@ -200,7 +207,6 @@ function install() {
                 // Another was due with it: Node runs every due timer before any immediate (lib/internal/timers.js,
                 // processTimers, then the check phase), with microtasks and ticks settled between them (runNextTicks).
                 // A tick queued from a microtask runs once the microtasks are all done, ahead of the immediates.
-                armed = true;
                 queueMicrotask(() => process.nextTick(step, at));
             } else {
                 arm();

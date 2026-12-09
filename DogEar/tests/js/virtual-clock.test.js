@@ -99,13 +99,32 @@ const child = (code, env) => {
         setTimeout(() => ran.push('y21'), 21);
         await wait(30);
         check('immediates queued in a timer\'s turn run before time moves on to a later timer, as Node\'s', ran.join() === 't1,imm1,x15,t2,imm2,y21', ran.join());
-        // and a chain of immediates that never ends holds time still no longer than a turn at a time
+        // and so do those they queue in turn, as on real time a short chain ends within the 5 ms
+        const chain = [];
+        setTimeout(() => {
+            chain.push('t1'); setTimeout(() => chain.push('x15'), 5);
+            setImmediate(() => { chain.push('imm1'); setImmediate(() => { chain.push('imm2'); setImmediate(() => chain.push('imm3')); }); });
+        }, 10);
+        await wait(30);
+        check('a chain of immediates a timer starts runs before time moves on, as Node\'s', chain.join() === 't1,imm1,imm2,imm3,x15', chain.join());
+        // but a chain that never ends gives way after 100 in a row, as on real time it would after a few milliseconds
         let spins = 0, fired = false;
-        const spin = () => { if (!fired && ++spins < 1000) { setImmediate(spin); } };
+        const spin = () => { if (!fired && ++spins < 100000) { setImmediate(spin); } };
         setTimeout(() => { fired = true; }, 10);
         setImmediate(spin);
         await wait(20);
-        check('a chain of immediates that never ends doesn\'t hold time still', fired && spins < 10, spins);
+        check('a chain of immediates that never ends doesn\'t hold time still', fired && spins <= 102, spins);
+    }
+    {
+        // A run of timers due together whose first sets a timer (its pump queued behind the ticks) leaves one pump, not
+        // two that take each other for immediates: an immediate a microtask queues after y50 still runs before z51, and
+        // an unref'd interval holds nothing once x40 has run.
+        const two = 'setTimeout(() => { ran.push("a10"); setTimeout(() => ran.push("x40"), 30); }, 10); setTimeout(() => ran.push("b10"), 10); ';
+        const order = child('const ran = []; ' + two + 'setTimeout(() => { ran.push("y50"); Promise.resolve().then(() => setImmediate(() => ran.push("imm"))); }, 50); ' +
+            'setTimeout(() => ran.push("z51"), 51); setTimeout(() => console.log(ran.join()), 100);');
+        check('after timers due together, an immediate queued after a timer\'s run still runs before time moves on, as Node\'s', order.out === 'a10,b10,x40,y50,imm,z51\n', order);
+        const held = child('const ran = []; let n = 0; ' + two + 'setInterval(() => { n++; }, 100).unref(); process.on("exit", () => console.log(ran.join(), n));');
+        check('after timers due together, an unref\'d interval still holds nothing, as Node\'s', held.status === 0 && held.out === 'a10,b10,x40 0\n', held);
     }
     {
         // Node drops a delay's fraction (lib/internal/timers.js, insert: MathTrunc): a 16.7 ms timer is in the 16 ms list,
