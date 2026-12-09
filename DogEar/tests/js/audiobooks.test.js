@@ -5974,9 +5974,10 @@ function jellyfinBar(w, pm, player) {
     // hands its plugins), the page's history, a browser's media session, the Android app's NativeShell and
     // NavigationHelper, and the now-playing bar's slider. Each function a script puts in one of their properties goes
     // on top of that property's wraps, and comes off when the property is set back to what the script found there
-    // (player.js's appRouter.back, during a stop's listeners); Object.defineProperty is watched for them too. A function is a script's when it comes from the
-    // page (the scripts run in it; jsdom's functions and these tests' come from Node) and its source is in that
-    // script's text. Then the page, every prototype and those objects are searched for any other function of DogEar's.
+    // (player.js's appRouter.back, during a stop's listeners); Object.defineProperty is watched for them too. A
+    // function is a script's when it comes from the page (the scripts run in it; jsdom's functions and these tests'
+    // come from Node) and its source is in that script's text. Then the page, every prototype and those objects are
+    // searched for any other function of DogEar's.
     // Through a book's play and the bar, Now Playing and home, the page hidden and back from the browser's cache, a
     // stop, and another book's play.
     {
