@@ -5271,6 +5271,71 @@ function jellyfinBar(w, pm, player) {
             && !hub.element().paused && button().title === 'Pause', { oldPlays, paused: hub.element().paused });
         w.close();
     }
+    {
+        // Jellyfin's own Pause, then Play (the lock screen, a headset: playbackManager.playPause), both while the start is
+        // on its way: the new file plays
+        const { w, doc, hub, pm } = await setup('#/home', { __play: slowPlay });
+        await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await wait(200);
+        pm.playPause();
+        await wait(100);
+        pm.playPause();
+        await wait(100);
+        const oldPlays = !hub.element().paused;
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[2].ItemId, 3000);
+        await wait(1000);
+        check('Jellyfin\'s Pause and Play while a start is on its way: the old file plays on, then the new one', oldPlays && hub.item().Id === multiFiles[2].ItemId
+            && !hub.element().paused && button().title === 'Pause', { oldPlays, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
+    {
+        // The old file's stream cut short while the start is on its way (a transcode stopped), nothing paused: the element
+        // waits at its end, paused but not by the listener, for jellyfin-web's new stream; then the new file plays
+        const { w, doc, hub, pm } = await setup('#/home', { __play: slowPlay });
+        const a = await addAudio(w, multiFiles[0].ItemId, 60, { method: 'Transcode' });
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await wait(100);
+        await playToEnd(w, a, 30);
+        await wait(100);
+        const shown = button().title;
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[2].ItemId, 3000);
+        await wait(1000);
+        check('a stream cut short while a start is on its way: not taken for a Pause, the new file plays', pm.errors.length === 1 && shown === 'Pause'
+            && hub.item().Id === multiFiles[2].ItemId && !hub.element().paused && button().title === 'Pause', { errors: pm.errors.length, shown, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
+    {
+        // Pause while a start in the file playing is on its way (Restart, its new stream the very URL of the one playing:
+        // both from the start of the file): the new stream paused as it plays, one start
+        const slow = plan => new Promise(r => setTimeout(() => r(plan), 1500));
+        const { w, doc, calls, hub, media } = await setup('#/home', { __play: slow });
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 0);
+        playTo(w, a, 120);
+        await wait(1300);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        doc.querySelector('.abp-book [data-act="restart"]').click();
+        await wait(50);
+        doc.querySelector('.abp-confirm [data-id="ok"]').click();
+        await wait(300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        const src = a.src, loads = media.loads.length;
+        button().click();
+        await wait(3000);
+        const starts = posted(calls, 'Audiobooks/Books/book1/Play').length;
+        check('Pause while a start in the same file is on its way, the same stream URL: the new stream paused as it plays, one start', media.loads.length === loads + 1
+            && a.src === src && a.paused && a.currentTime === 0 && button().title === 'Play' && starts === 1,
+            { loads: media.loads.length - loads, same: a.src === src, paused: a.paused, t: a.currentTime, title: button().title, starts });
+        w.close();
+    }
 
     // ---------------- after a book, an AudioBook file of no book DogEar knows (music never reaches DogEar's player: it
     // plays in Jellyfin's own): plain speed and sound; the book's timer ends
