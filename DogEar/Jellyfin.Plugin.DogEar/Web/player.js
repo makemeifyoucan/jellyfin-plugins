@@ -1292,15 +1292,16 @@
         // setCurrentPlaylistItem (something picked, DogEar's own start, Next, Previous, a queue entry: a move) each run
         // playInternal: the pre-play and network checks, then playAfterBitrateDetect, which stops the item playing
         // (onPlaybackChanging, its stop naming the new item), waits for the device profile, the user, the item and the
-        // server's PlaybackInfo, and only then calls the new item's player. When a file ends with another queued,
-        // jellyfin-web names the next item in its stop, keeps this player current and goes on a moment later
-        // (onPlaybackStopped: the user's settings, then nextTrack). A Stop (DogEar's, Jellyfin's, the Android
-        // notification's, a remote's) that comes before the item playing is stopped stops it, and the new one plays
-        // after. Once it is stopped, the Stop finds this player holding nothing: playbackManager.stop clears its
-        // _playNextAfterEnded and calls this player's stop, which has nothing to stop, so no 'stopped' goes out and
-        // nothing more happens (the queue kept, this player current), and the new item plays all the same. Where
-        // another player is current (a song before a book's file), the Stop goes to it, and the book's file plays after
-        // it too.
+        // server's PlaybackInfo, and only then calls the new item's player (`playbackmanager.js` playInternal,
+        // playAfterBitrateDetect: 12.4 lines 2403 and 2653, its stop at 2664, its play() at 2788). When a file ends with
+        // another queued, jellyfin-web names the next item in its stop, keeps this player current and goes on a moment
+        // later (onPlaybackStopped: the user's settings, then nextTrack, line 3620). A Stop (DogEar's, Jellyfin's, the
+        // Android notification's, a remote's) that comes before the item playing is stopped stops it, and the new one
+        // plays after. Once it is stopped, the Stop finds this player holding nothing: playbackManager.stop clears its
+        // _playNextAfterEnded and calls this player's stop (line 4087), which has nothing to stop, so no 'stopped' goes
+        // out and nothing more happens (the queue kept, this player current), and the new item plays all the same.
+        // Where another player is current (a song before a book's file), the Stop goes to it, and the book's file plays
+        // after it too.
         //
         // So a Stop (playbackManager.stop of the current player, whichever that is) ends the change of item and the
         // move under way (the latest, from its call until its new item starts, fails or is cancelled, 15 s at most):
@@ -1309,12 +1310,12 @@
         // the newer one wins). Nor, within the 15 s such a play takes at most, is a play of the item that the ended
         // change's stop named (jellyfin-web passes the queue's entry along), newer move or not. Neither is answered, as
         // jellyfin-web reports a start for every play() that settles, resolved or rejected (and tries a transcode after
-        // a rejection), and neither is a play that reached play() just before the Stop and was stopped before it
-        // played. Left pending, it is forgotten: the stream jellyfin-web set on this player is taken back, and the
-        // loading spinner it shows for that play hidden. A move begun after the Stop plays as usual (between two files
-        // the Stop has reset the queue, so jellyfin-web's own nextTrack finds nothing left to play). A Stop that
-        // reaches this player holding nothing sends 'stopped' again, and jellyfin-web, with nothing to play next now,
-        // stops as for any Stop: the stop reported again if it still holds the file (where it ended, as
+        // a rejection: lines 2788-2801), and neither is a play that reached play() just before the Stop and was stopped
+        // before it played. Left pending, it is forgotten: the stream jellyfin-web set on this player is taken back,
+        // and the loading spinner it shows for that play hidden. A move begun after the Stop plays as usual (between
+        // two files the Stop has reset the queue, so jellyfin-web's own nextTrack finds nothing left to play). A Stop
+        // that reaches this player holding nothing sends 'stopped' again, and jellyfin-web, with nothing to play next
+        // now, stops as for any Stop: the stop reported again if it still holds the file (where it ended, as
         // onPlaybackChanging's second report), the queue reset, 'playbackstop' with nothing next, this player dropped.
         // (jellyfin-web's own stops as it changes items come from onPlaybackChanging, not playbackManager.stop. This
         // player's stop is over at once, with no fade-out as Jellyfin's audio player has, so no Stop comes during it.)
@@ -1433,14 +1434,15 @@
 
         // ---- a stop during a stream change
 
-        // A seek in a transcode, or the retry after an error, has jellyfin-web change the stream (changeStream): it asks
-        // the server for the new stream, sets isChangingStream on the player (its getPlayerData is the player), waits for
-        // the old transcode to stop, plays the new stream and clears the flag when that play settles. A Stop in that time
-        // goes unheard: onPlaybackStopped returns at once while the flag is set (no stop report, no 'playbackstop', the
-        // session stays), and then the new stream plays anyway, after the listener stopped it. A Stop pressed before the
-        // flag is set is heard, and then the new stream plays all the same. So a stop here clears the flag first
-        // (jellyfin-web hears it), and a stream change that lands when this player holds nothing, or another file, isn't
-        // played (play), whatever jellyfin-web set it as.
+        // A seek in a transcode, or the retry after an error, has jellyfin-web change the stream (changeStream): it
+        // asks the server for the new stream, sets isChangingStream on the player (its getPlayerData is the player),
+        // waits for the old transcode to stop, plays the new stream and clears the flag when that play settles
+        // (`playbackmanager.js` changeStream, changeStreamToUrl, setSrcIntoPlayer: 12.4 lines 1703, 1779 and
+        // 1800-1806). A Stop in that time goes unheard: onPlaybackStopped returns at once while the flag is set
+        // (line 3558: no stop report, no 'playbackstop', the session stays), and then the new stream plays anyway, after
+        // the listener stopped it. A Stop pressed before the flag is set is heard, and then the new stream plays all the
+        // same. So a stop here clears the flag first (jellyfin-web hears it), and a stream change that lands when this
+        // player holds nothing, or another file, isn't played (play), whatever jellyfin-web set it as.
         function staleChange(streamInfo) {
             var item = streamInfo.item;
             return !opts || !!(item && opts.item && item.Id !== opts.item.Id);
@@ -1455,14 +1457,16 @@
         // ---- a failing 'playbackstop' listener (Now Playing on phones)
 
         // Phone layout: when playback stops while Now Playing is open, its 'playbackstop' listener on the player throws
-        // (remotecontrol.js updatePlayerState tests item !== null, true for undefined, then reads item.Type). Events.trigger
-        // calls listeners in a plain loop, so the throw escapes into playbackManager's stop handling, which fired it:
-        // playbackManager's own 'playbackstop' never goes out, this player stays current, and the now-playing bar comes
-        // back with the old book and a play button that does nothing; Now Playing's own step back is skipped too. Here the
-        // 'playbackstop' events of this player (its own, and playbackManager's naming it) call each listener on its own
-        // (a failure is still thrown, on its own, for the console), and when one failed and none went back, with nothing
-        // to play next and Now Playing open, the step back is taken. Events.trigger is shared by everything: this is a
-        // job of the script's one wrapper of it (onTrigger), and every other event goes on to the trigger it found.
+        // (`remotecontrol.js` onPlaybackStopped calls updatePlayerState with no item, which tests item !== null, true
+        // for undefined, then reads item.Type: 12.4 lines 566 and 289-290). Events.trigger calls listeners in a plain
+        // loop (`utils/events.ts` trigger, line 41), so the throw escapes into playbackManager's stop handling, which
+        // fired it: playbackManager's own 'playbackstop' never goes out, this player stays current, and the now-playing
+        // bar comes back with the old book and a play button that does nothing; Now Playing's own step back
+        // (`remotecontrol.js` line 567) is skipped too. Here the 'playbackstop' events of this player (its own, and
+        // playbackManager's naming it) call each listener on its own (a failure is still thrown, on its own, for the
+        // console), and when one failed and none went back, with nothing to play next and Now Playing open, the step
+        // back is taken. Events.trigger is shared by everything: this is a job of the script's one wrapper of it
+        // (onTrigger), and every other event goes on to the trigger it found.
         function guardStopEvents() {
             onTrigger(events, 'playbackstop', function (obj, args) {
                 var info = args && args[0];
