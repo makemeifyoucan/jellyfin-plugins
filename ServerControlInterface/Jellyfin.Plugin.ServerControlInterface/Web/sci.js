@@ -89,7 +89,8 @@
     var status = null; // the latest /Status
     var statusAt = 0; // when it was last asked for, answered or not (the alerts' look every few minutes)
     var statusAsked = 0; // loadStatus's latest request: only its answer is kept
-    var statusFloor = 0; // and none to a request up to this one, sent before a change made here (a cancel, a sign-out)
+    var statusFloor = 0; // and none to a request up to this one, sent before a sign-in or a sign-out
+    var statusTaken = 0; // the request whose answer status holds
     var alertsShown = []; // the keys of the alerts the card shows: Dismiss marks those
     var mon = null; // the restart being followed
     var timer = null;
@@ -134,14 +135,16 @@
         return n + ' ' + (n === 1 ? one : many);
     }
 
-    // A scheduled restart in words, for the card and the dialog.
-    function planWords(plan) {
+    // A scheduled restart in words, for the card and the dialog: what it waits for from the status given (the dialog's
+    // own), or else the shared one.
+    function planWords(plan, s) {
         if (!plan) {
             return '';
         }
+        s = s || status;
         if (plan.Mode === 'idle') {
-            var watching = status && status.Streams ? status.Streams.length : 0;
-            var tasks = status && status.Tasks ? status.Tasks.length : 0;
+            var watching = s && s.Streams ? s.Streams.length : 0;
+            var tasks = s && s.Tasks ? s.Tasks.length : 0;
             var waiting = [];
             if (watching) {
                 waiting.push(plural(watching, 'stream', 'streams'));
@@ -256,6 +259,7 @@
         return api('ServerControlInterface/Status').then(json).then(function (s) {
             if (mine === statusAsked && mine > statusFloor) {
                 status = s;
+                statusTaken = mine;
                 forgetAlerts(s && s.Alerts);
                 sawBoot(s && s.BootId);
                 renderPlan();
@@ -537,8 +541,8 @@
             return OPT.replace && admin !== false && requestKind(request.method, request.url) === 'restart' ? openDialog : null;
         },
         answered: function (request, status) {
-            if (!OPT.card || admin === false || !(status >= 200 && status < 300)) {
-                return; // follow() would do nothing, or no success (another script's fetch can answer with no status)
+            if (admin === false || !(status >= 200 && status < 300)) {
+                return; // no dialog held nor card shown, or no success (another script's fetch may answer with none)
             }
             var kind = requestKind(request.method, request.url);
             if (kind) {
@@ -699,9 +703,6 @@
             } else {
                 answered(answer);
             }
-            if (mon.kind === 'lost' && mon.phase === 'starting') {
-                closeDialog(true); // the dropped connection was a restart after all (as for follow and back)
-            }
         }, function () {
             if (!stale()) {
                 mon.wentDown = true;
@@ -746,6 +747,12 @@
             return;
         }
         if (!ping.ready) {
+            if (mon.kind === 'lost') {
+                // The plugin's own "not ready", from a new start (a proxy's bare 503 proves nothing): the dropped
+                // connection was a restart after all, followed as one from here; the dialog follow() left goes, once.
+                mon.kind = 'restart';
+                closeDialog(true);
+            }
             mon.wentDown = true;
             mon.phase = 'starting';
             return;
@@ -1267,13 +1274,11 @@
     }
 
     function onCardClick(e) {
-        var card = e.currentTarget;
         var b = closest(e.target, '[data-sci]');
         if (!b) {
             return;
         }
         var what = b.getAttribute('data-sci');
-        var asked = statusAsked; // the latest look before a change sent from here
         if (what === 'reload') {
             reloadNow();
         } else if (what === 'stay') {
@@ -1295,13 +1300,15 @@
                 if (!r.ok && r.status !== 404) { // 404: no plan left to cancel
                     throw new Error();
                 }
-                // A look sent before the cancel may have been answered before it; one sent since, after it.
-                statusFloor = Math.max(statusFloor, asked);
+                // A look sent before this answer may have been read before the cancel (the server takes requests in
+                // any order): one sent now is the latest, so none of those is kept, and it shows what came since
+                // (another administrator's plan, say), as for a plan made from the dialog.
                 if (status) {
                     status.Plan = null;
                 }
                 renderPlan();
                 keepFocus(b);
+                loadStatus().catch(function () { /* the next look */ });
             }).catch(function () {
                 b.disabled = false;
                 b.textContent = 'Didn\'t cancel. Try again';
@@ -1321,12 +1328,13 @@
         } else if (what === 'maintOff') {
             b.disabled = true;
             api('ServerControlInterface/Maintenance', { method: 'DELETE' }).then(json).then(function (line) {
-                statusFloor = Math.max(statusFloor, asked); // as for a cancel
+                // As for a cancel: shown at once, then a look sent now.
                 if (status) {
                     status.Maintenance = line;
                 }
                 renderPlan();
                 keepFocus(b);
+                loadStatus().catch(function () { /* the next look */ });
             }, function () {
                 b.disabled = false;
             });
@@ -1508,7 +1516,7 @@
             html += '<p>Jellyfin says a restart is needed to apply changes.</p>';
         }
         if (s.Plan) {
-            html += '<p>Already scheduled: ' + esc(planWords(s.Plan)) + '. This replaces it.</p>';
+            html += '<p>Already scheduled: ' + esc(planWords(s.Plan, s)) + '. This replaces it.</p>';
         }
         if (s.Maintenance && s.Maintenance.On) {
             html += '<p>Maintenance mode stays on through the restart: only administrators get back in.</p>';
@@ -1553,7 +1561,7 @@
     }
 
     function updateDialog(d) {
-        var s = d.status || status;
+        var s = d.status && d.asked > statusTaken ? d.status : status;
         var watching = s && s.Streams ? s.Streams.length : 0;
         d.part['desc-now'].textContent = watching
             ? 'Stops ' + plural(watching, 'stream', 'streams') + ' straight away.'
@@ -1581,11 +1589,13 @@
 
     // What is happening on the server, once it answers, and the choice that suits it if none is made yet.
     function fillDialog(d) {
-        loadStatus().then(function (s) {
+        var look = loadStatus();
+        d.asked = statusAsked; // its own look's: the dialog keeps its answer until a later one is kept
+        look.then(function (s) {
             if (dialog !== d) {
                 return;
             }
-            d.status = s; // its own: a later look may have failed, leaving the shared one older
+            d.status = s; // a later look may have failed, leaving the shared one older
             d.part.now.innerHTML = nowSummary(s);
             if (!d.typed) {
                 d.part.minutes.value = s.CountdownMinutes || 5;
@@ -1902,10 +1912,13 @@
 
     var seenHref; // the page and the sign-in the last prepare() was for
     var seenToken;
+    var seenAdmin; // and whether that page was an admin page
 
     function prepare() {
         var t = token();
+        var fromAdmin = seenAdmin;
         seenHref = location.href;
+        seenAdmin = onAdminPage();
         if (t !== seenToken) {
             // Signed in or out: asked again, nothing left hidden, and nothing kept of the last sign-in's /Status (an
             // administrator's), nor taken from one still on its way: jellyfin-web doesn't reload.
@@ -1929,10 +1942,11 @@
                     sawBoot(p.bootId);
                 }, function () { /* asked again later */ });
             }
-            // A card shown is drawn again at once for this page (off the dashboard none, on the Server health page no
-            // alerts); none is drawn from what this tab saw before it left the dashboard, which may be long gone. Then
-            // from the server's answer: also under a restart's card, for when that goes (after the reload's report, say).
-            if (document.querySelector('#sciCard:not([data-notice])')) {
+            // Drawn again at once for this page, from another admin page (the Server health page shows no card for its
+            // alerts) or with a card shown (off the dashboard none, on the Server health page no alerts); not from what
+            // this tab saw before it left the dashboard, which may be long gone. Then from the server's answer: also
+            // under a restart's card, for when that goes (after the reload's report, say).
+            if (fromAdmin || document.querySelector('#sciCard:not([data-notice])')) {
                 renderPlan();
             } else {
                 tell(); // as renderPlan does: the settings page hears of a sign-out's status cleared

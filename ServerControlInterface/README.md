@@ -119,10 +119,10 @@ worst first, each with what to do about it; then the detail:
 
 - **Storage:** each disk with the folders on it, the server's own (data, metadata, cache, images, transcodes, logs) and
   the libraries'. A disk with any of the server's folders is a problem under 2 GB free and worth a look under 10 GB or
-  5% (on a RAM disk for conversions, under a tenth and a quarter of its size where those are less): the database,
-  images and conversions need room. A disk with only libraries is a problem under 1 GB, worth a look under 5 GB. A
-  library folder that isn't there is a problem (in Docker, usually a volume that didn't mount), and a drive or share
-  that doesn't answer within 10 seconds is said so.
+  5% (for conversions on a Linux RAM disk, tmpfs: under a tenth and a quarter of its size where those are less): the
+  database, images and conversions need room. A disk with only libraries is a problem under 1 GB, worth a look
+  under 5 GB. A library folder that isn't there is a problem (in Docker, usually a volume that didn't mount), and a
+  drive or share that doesn't answer within 10 seconds is said so.
 - **Plugins** that failed to load or don't fit this Jellyfin, plugins waiting for a restart, and a restart Jellyfin is
   asking for.
 - **Scheduled tasks that failed** the last time they ran, with the error.

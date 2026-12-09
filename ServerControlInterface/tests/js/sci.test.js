@@ -133,7 +133,7 @@ function fakeFetch(server) {
             return respond(404, {});
         }
         if (/\/ServerControlInterface\/Ping/.test(url)) {
-            const answer = () => respond(200, { bootId: server.boot, ready: true });
+            const answer = () => respond(200, { bootId: server.boot, ready: server.pingReady !== false }); // false: a start not ready yet
             return server.pingDelay ? wait(server.pingDelay).then(answer) : answer();
         }
         if (/\/ServerControlInterface\/Maintenance/.test(url) && method === 'GET') {
@@ -141,8 +141,11 @@ function fakeFetch(server) {
             return respond(200, m && m.On ? { On: true, Message: m.Message, UntilUtc: m.UntilUtc || null } : { On: false });
         }
         if (/\/ServerControlInterface\/Maintenance/.test(url) && method === 'DELETE') {
-            server.maint = { On: false, Message: server.maint ? server.maint.Message : '' };
-            return respond(200, server.maint);
+            const answer = () => {
+                server.maint = { On: false, Message: server.maint ? server.maint.Message : '' };
+                return respond(200, server.maint);
+            };
+            return server.deleteDelay ? wait(server.deleteDelay).then(answer) : answer(); // the change made when it answers
         }
         if (server.refuse && /\/Items/.test(url)) {
             return respond(403, {}, server.refuse === 'plain' ? {} : { 'X-Sci-Maintenance': '1', 'X-Application-Error-Code': 'ParentalControl' });
@@ -184,10 +187,16 @@ function fakeFetch(server) {
         }
         if (/\/ServerControlInterface\/Restart/.test(url) && method === 'DELETE') {
             if (server.cancelStatus) {
+                if (server.cancelStatus === 404) {
+                    server.plan = null; // no plan left to cancel
+                }
                 return respond(server.cancelStatus, {});
             }
-            server.plan = null;
-            return respond(204, null);
+            const answer = () => {
+                server.plan = null;
+                return respond(204, null);
+            };
+            return server.deleteDelay ? wait(server.deleteDelay).then(answer) : answer();
         }
         if (/\/System\/Restart/.test(url) && method === 'POST') {
             server.restartRequests++;
@@ -730,8 +739,52 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
-        // ...or answering as starting (Jellyfin's 503 while it starts): a restart is under way after all, so the dialog
-        // closes and the request it held is cancelled (sent once the server is up, it would restart it again).
+        // ...and so does one another of the page's requests asked for, once the server accepts it (a shutdown, here).
+        const t = await open({ query: 'v=1&replace=1&card=0&reload=1' });
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        xhr.abort = () => { xhr.aborted = true; };
+        xhr.send();
+        const held = !!t.dialog();
+        const off = new t.w.XMLHttpRequest();
+        off.open('POST', 'http://srv/System/Shutdown');
+        off.send();
+        Object.defineProperty(off, 'status', { value: 204 });
+        off.getResponseHeader = () => null;
+        off.dispatchEvent(new t.w.Event('load'));
+        await wait(30);
+        check('card off: a shutdown the page sent, once accepted, closes the dialog, cancelling its request', held && !t.dialog() && !!xhr.aborted && !t.card() &&
+            t.xhrSent.length === 1, held + ' ' + !!t.dialog() + ' ' + xhr.aborted + ' ' + t.xhrSent.length);
+        await shut(t);
+    }
+    {
+        // ...or the plugin answering as a new start not ready yet: a restart is under way after all, so it is followed as
+        // one, and the dialog closes, cancelling the request it held (sent once the server is up, it would restart it
+        // again). Once: a dialog opened while it starts (to plan another for later, say) stays.
+        const t = await open();
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        xhr.abort = () => { xhr.aborted = true; };
+        xhr.send();
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        t.server.state = 'down';
+        ws.dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card() && /Lost the connection/.test(t.card().textContent));
+        Object.assign(t.server, { state: 'up', boot: 'boot-2', pingReady: false });
+        await until(() => t.card() && /Jellyfin is starting/.test(t.card().textContent));
+        check('lost: ...then the plugin answering not ready, from a new start: followed as a restart; the dialog closes, cancelling its request',
+            !t.dialog() && !!xhr.aborted && t.xhrSent.length === 0 && !!t.card().querySelector('.sciSteps'),
+            !!t.dialog() + ' ' + xhr.aborted + ' ' + (t.card() && t.card().innerHTML.slice(0, 200)));
+        t.w.ServerControlInterface.openRestartDialog();
+        await wait(100); // five looks
+        check('lost: ...once: a dialog opened while it starts stays', !!t.dialog() && /Jellyfin is starting/.test(t.card().textContent),
+            !!t.dialog() + ' ' + (t.card() && t.card().textContent));
+        t.dialog() && t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        await shut(t);
+    }
+    {
+        // ...but a bare 503 (a reverse proxy's, with Jellyfin out of its reach) proves no restart: the dialog and the
+        // request it holds stay, and the same start answering again says so.
         const t = await open();
         const xhr = new t.w.XMLHttpRequest();
         xhr.open('POST', 'http://srv/System/Restart');
@@ -743,8 +796,13 @@ async function restartThrough(t, opts = {}) {
         await until(() => t.card() && /Lost the connection/.test(t.card().textContent));
         t.server.state = 'starting';
         await until(() => t.card() && /Jellyfin is starting/.test(t.card().textContent));
-        check('lost: ...then the server answering as starting closes the dialog, cancelling its request', !t.dialog() && !!xhr.aborted && t.xhrSent.length === 0,
-            !!t.dialog() + ' ' + xhr.aborted + ' ' + (t.card() && t.card().textContent));
+        await wait(60);
+        const stayed = !!t.dialog() && !xhr.aborted;
+        t.server.state = 'up';
+        await until(() => t.card() && /Connected again/.test(t.card().textContent));
+        check('lost: ...but a bare 503 proves no restart: the dialog and its request stay, and the same start back says Connected again',
+            stayed && !!t.dialog() && !xhr.aborted && t.xhrSent.length === 0, stayed + ' ' + !!t.dialog() + ' ' + xhr.aborted + ' ' + (t.card() && t.card().textContent));
+        t.dialog() && t.click(t.dialog().querySelector('[data-act="cancel"]'));
         await shut(t);
     }
     {
@@ -1623,15 +1681,30 @@ async function restartThrough(t, opts = {}) {
         await until(() => !t.card());
         await out;
         check('card: ...and one sent before Turn off succeeded: maintenance mode doesn\'t come back', !t.card(), t.card() && t.card().textContent);
+        // One sent after the change was, but read by the server before it (it takes requests in any order): not kept either.
+        server.plan = { Mode: 'idle', By: 'admin' };
+        await t.w.ServerControlInterface.refresh();
+        server.deleteDelay = 60;
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        out = slowLook(); // read now, with the plan, and answered after the cancel
+        await out;
+        await wait(30);
+        check('card: ...and so is one sent after Cancel restart but read before it: the plan doesn\'t come back', !t.card(), t.card() && t.card().textContent);
+        server.maint = Object.assign({}, maintOn);
+        await t.w.ServerControlInterface.refresh();
+        t.click(t.card().querySelector('[data-sci="maintOff"]'));
+        out = slowLook();
+        await out;
+        await wait(30);
+        check('card: ...or after Turn off: maintenance mode doesn\'t come back', !t.card(), t.card() && t.card().textContent);
+        server.deleteDelay = 0;
         server.maint = Object.assign({}, maintOn);
         await t.w.ServerControlInterface.refresh();
         t.click(t.card().querySelector('[data-sci="maintOff"]'));
         server.plan = { Mode: 'idle', By: 'another admin' };
-        out = slowLook(); // sent after the Turn off was, so answered with what came after it
-        await out;
-        await wait(20);
-        check('card: ...but one sent after Turn off was sent is kept: another administrator\'s new plan shows', !!t.card() && /Restart scheduled/.test(t.card().textContent),
-            t.card() && t.card().textContent);
+        await until(() => t.card() && /Restart scheduled/.test(t.card().textContent), 1000);
+        check('card: ...but the look sent once Turn off was answered is kept: another administrator\'s new plan shows, maintenance mode off',
+            !!t.card() && /Restart scheduled/.test(t.card().textContent) && !/Maintenance mode is on/.test(t.card().textContent), t.card() && t.card().textContent);
         await shut(t);
     }
     {
@@ -1882,6 +1955,14 @@ async function restartThrough(t, opts = {}) {
         await wait(50);
         check('alerts: on the Server health page, the card\'s go at once, even when its /Status fails', !t.card() && server.statusFails === 0,
             t.card() && t.card().textContent);
+        // ...and back on another dashboard page they come again at once, from the status this tab holds.
+        server.statusFails = 1;
+        const back = statusReads(server);
+        t.w.location.hash = '#/dashboard';
+        await until(() => statusReads(server) > back);
+        await wait(50);
+        check('alerts: ...back from it on the dashboard, the card drawn again at once, even when its /Status fails',
+            !!t.card() && /FFmpeg is missing/.test(t.card().textContent) && server.statusFails === 0, t.card() ? t.card().textContent : 'no card');
         await shut(t);
     }
     {
@@ -1943,6 +2024,41 @@ async function restartThrough(t, opts = {}) {
         check('dialog: what Now stops, from its own answer when a look sent after it failed', go === 'Restart now, stopping 1 stream' && /Stops 1 stream/.test(t.dialog().textContent),
             go + ' / ' + t.dialog().textContent.slice(0, 200));
         t.dialog().querySelector('[data-act="cancel"]') && t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        await shut(t);
+    }
+    {
+        // ...and so is what the plan already scheduled waits for, in the same dialog.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server });
+        await until(() => t.card() && /Restart scheduled/.test(t.card().textContent));
+        server.streams = [{ User: 'Sam', Device: 'Living room TV', Title: 'Film', Transcoding: false }];
+        server.statusDelay = 100;
+        t.w.ServerControlInterface.openRestartDialog();
+        await wait(20);
+        server.statusFails = 1;
+        await t.w.ServerControlInterface.refresh().catch(() => {});
+        await until(() => /Sam/.test(t.dialog().textContent), 1000);
+        check('dialog: what the plan already scheduled waits for, from its own answer when a look sent after it failed',
+            /Already scheduled: When nobody is watching \(waiting for 1 stream\)/.test(t.dialog().textContent), t.dialog().textContent.slice(0, 300));
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        await shut(t);
+    }
+    {
+        // A look sent after the dialog's own and kept is newer: what Now stops is said from that one.
+        const server = makeServer();
+        const t = await open({ server });
+        await until(() => statusReads(server) > 0);
+        await wait(50);
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => /Nobody is watching/.test(t.dialog().textContent), 1000);
+        server.streams = [{ User: 'Sam', Device: 'Living room TV', Title: 'Film', Transcoding: false }];
+        await t.w.ServerControlInterface.refresh();
+        t.click(t.dialog().querySelector('[data-mode="now"]'));
+        const go = t.dialog().querySelector('[data-act="go"]').textContent;
+        check('dialog: what Now stops, from a look kept after its own', go === 'Restart now, stopping 1 stream' && /Stops 1 stream/.test(t.dialog().textContent),
+            go + ' / ' + t.dialog().textContent.slice(0, 200));
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
         await shut(t);
     }
     {
