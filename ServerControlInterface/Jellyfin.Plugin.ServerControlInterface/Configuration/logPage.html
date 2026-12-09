@@ -98,6 +98,7 @@
             var asking = 0; // the latest request: answers to older ones are dropped
             var listing = 0, listed = 0; // the files listed, numbered: an answer older than a list already read is dropped
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
+            var HEADS = ['Time', 'Level', 'Where', 'Message'];
             var LEVELS = {
                 Fatal: '<span class="sciError">Fatal</span>',
                 Error: '<span class="sciError">Error</span>',
@@ -213,13 +214,47 @@
                 q('sciFollow').disabled = !can;
             }
 
-            function draw() {
+            // rows: draws only the rows that changed, false when it can't; without it, the whole list is drawn.
+            function draw(rows) {
                 drawFollow();
-                q('sciEntries').innerHTML = entries.length ? table(['Time', 'Level', 'Where', 'Message'], entries.map(row)) : '';
+                if (!rows || !rows()) {
+                    q('sciEntries').innerHTML = entries.length ? table(HEADS, entries.map(row)) : '';
+                }
                 q('sciSummary').textContent = summary();
                 q('sciOlder').classList.toggle('hide', !more);
                 var file = q('sciFile').value;
                 q('sciRaw').setAttribute('href', file ? '#/dashboard/logs/' + encodeURIComponent(file) : '#/dashboard/logs');
+            }
+
+            // Following, only the rows that changed: a busy log isn't drawn whole (up to 2,000 rows) every 2 seconds, and
+            // the rows that stay are the same (an open Details stays open, the place read too). old's rows at from and past
+            // it were read again: each stays if it is drawn the same, else (it grew) the fresh one takes its place. Rows past
+            // the list's end go. False when the rows shown aren't old's (no table, or the words shown instead).
+            function followRows(old, fresh, from) {
+                var body = q('sciEntries').querySelector('tbody');
+                if (!body || body.rows.length !== old.length) { return false; }
+                var again = 0; // the newest first: old's read again are its first
+                while (again < old.length && old[again].Offset >= from) { again++; }
+                var below = body.rows[again] || null; // the first row that stays where it is
+                var shown = [].slice.call(body.rows, 0, again), stays = [];
+                var made = document.createElement('div');
+                made.innerHTML = table(HEADS, fresh.map(row));
+                var drawn = [].slice.call(made.querySelector('tbody').rows);
+                var same = function (a, b) { return JSON.stringify(row(a)) === JSON.stringify(row(b)); };
+                var rows = fresh.map(function (e, i) {
+                    for (var j = 0; j < again; j++) {
+                        if (old[j].Offset === e.Offset && same(old[j], e)) { stays[j] = true; return shown[j]; }
+                    }
+                    return drawn[i];
+                });
+                shown.forEach(function (tr, j) { if (!stays[j]) { body.removeChild(tr); } });
+                // Upwards from the rows that stay, a row already in its place not moved (moving it would take the focus).
+                for (var i = rows.length - 1; i >= 0; i--) {
+                    if (rows[i].parentNode !== body || rows[i].nextSibling !== below) { body.insertBefore(rows[i], below); }
+                    below = rows[i];
+                }
+                while (body.rows.length > entries.length) { body.deleteRow(-1); }
+                return true;
             }
 
             // No list: no file, or it couldn't be read. Nothing of the last one stays (Show older, the cut, where following
@@ -299,6 +334,7 @@
                         entries.forEach(function (e) { knew[e.Offset] = e; });
                         // New since following began stays marked, also when it is read again (it may have grown).
                         fresh.forEach(function (e) { e.fresh = !knew[e.Offset] || !!knew[e.Offset].fresh; });
+                        var old = entries;
                         var kept = fresh.concat(entries.filter(function (e) { return e.Offset < from; }));
                         // The newest KEEP, or as many as Show older brought past them.
                         var room = Math.max(KEEP, entries.length);
@@ -306,7 +342,7 @@
                         if (dropped) { more = true; }
                         entries = kept.slice(0, room);
                         followFrom = r.Last;
-                        if (fresh.length || dropped) { draw(); }
+                        if (fresh.length || dropped) { draw(function () { return followRows(old, fresh, from); }); }
                         return newDay(mine);
                     }, function () { /* the server may be restarting: try again */ }).then(follow, follow);
                 }, EVERY);

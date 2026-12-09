@@ -202,6 +202,29 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         close();
     }
     {
+        // Following a quiet log: the rows shown stay the same (an open Details stays open, the place read too), and a new
+        // entry comes in on top of them.
+        const server = makeServer();
+        server.log[4].Detail = 'System.Exception: locked\n   at Y()';
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        const before = rows();
+        before[0].querySelector('details').open = true;
+        const n = follows(server).length;
+        await until(() => follows(server).length >= n + 3);
+        await wait(10);
+        check('follow, nothing new: the rows shown stay (an open Details stays open)', follows(server).length >= n + 3 && rows().length === 2 &&
+            rows().every((r, i) => r === before[i]) && rows()[0].querySelector('details').open, follows(server).length - n + ' / ' + rows().map((r, i) => r === before[i]).join(','));
+        server.log.push(entry(500, 'Error', 'New error'));
+        await until(() => rows().length === 3);
+        check('follow, a new entry: on top, marked, the rows below the same (an open Details stays open)', rows().length === 3 && /New error/.test(rows()[0].textContent) &&
+            rows()[0].classList.contains('sciNew') && rows()[1] === before[0] && rows()[2] === before[1] && rows()[1].querySelector('details').open && errors.length === 0,
+            rows().map(r => r.textContent.slice(0, 20)).join(' / '));
+        close();
+    }
+    {
         // Follow turned off while a follow request is out (a slow server): its answer isn't merged, so nothing new comes in
         // marked after the marks went.
         const server = makeServer();
