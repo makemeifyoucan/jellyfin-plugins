@@ -303,6 +303,7 @@ Check("disk: server folders, under 5% = warning", HealthRules.DiskLevel(20 * G, 
 Check("disk: server folders, plenty = ok", HealthRules.DiskLevel(100 * G, 500 * G, true) == Level.Ok);
 Check("disk: libraries only, 3 GB = warning, 0.5 GB = error, 6 GB = ok", HealthRules.DiskLevel(3 * G, 8000 * G, false) == Level.Warning && HealthRules.DiskLevel(G / 2, 8000 * G, false) == Level.Error && HealthRules.DiskLevel(6 * G, 8000 * G, false) == Level.Ok);
 Check("disk: not measured = ok", HealthRules.DiskLevel(-1, 0, true) == Level.Ok);
+Check("disk: server folders on a disk of unknown size: the fixed limits", HealthRules.DiskLevel(8 * G, 0, true) == Level.Warning && HealthRules.DiskLevel(G, 0, true) == Level.Error);
 var folders = new List<FolderLine>
 {
     new() { Label = "Server data", Path = "/config", Server = true, DeviceId = "a", FreeBytes = 50 * G, UsedBytes = 50 * G },
