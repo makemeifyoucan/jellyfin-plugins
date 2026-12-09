@@ -132,23 +132,28 @@ const child = (code, env) => {
         check('VCLOCK_OFF=1: not installed, Node\'s own timers in place', r.status === 0 && r.out.trim() === 'false setTimeout' && r.err === '', r);
     }
     {
-        const order = env => child('const ran = []; setTimeout(() => ran.push("x"), 20); setTimeout(() => setTimeout(() => ran.push("y"), 10), 10); ' +
-            'setTimeout(() => ran.push("b"), 25); setTimeout(() => ran.push("c"), 25); setTimeout(() => console.log(ran.join()), 40);', env).out.trim();
+        // a child's stdout, trimmed; one child per seed, 1 to 4
+        const out = (code, env) => child(code, env).out.trim();
+        const bySeed = (f, env) => [1, 2, 3, 4].map(s => f({ ...env, VCLOCK_SEED: String(s) }));
+        const order = env => out('const ran = []; setTimeout(() => ran.push("x"), 20); setTimeout(() => setTimeout(() => ran.push("y"), 10), 10); ' +
+            'setTimeout(() => ran.push("b"), 25); setTimeout(() => ran.push("c"), 25); setTimeout(() => console.log(ran.join()), 40);', env);
+        const plain = order({}), flipped = order({ VCLOCK_FLIP: '1' });
         check('VCLOCK_FLIP=1: timers due together with different delays run the other way round; one delay\'s keep their order',
-            order({}) === 'x,y,b,c' && order({ VCLOCK_FLIP: '1' }) === 'y,x,b,c', [order({}), order({ VCLOCK_FLIP: '1' })]);
-        const at = env => child('const t0 = Date.now(); setTimeout(() => console.log(Date.now() - t0), 100);', env).out.trim();
-        check('VCLOCK_LATE=5: every timer 5 ms late', at({ VCLOCK_LATE: '5' }) === '105', at({ VCLOCK_LATE: '5' }));
-        const j = [1, 2, 3, 4].map(s => at({ VCLOCK_JITTER: '3', VCLOCK_SEED: String(s) }));
+            plain === 'x,y,b,c' && flipped === 'y,x,b,c', [plain, flipped]);
+        const at = env => out('const t0 = Date.now(); setTimeout(() => console.log(Date.now() - t0), 100);', env);
+        const late = at({ VCLOCK_LATE: '5' });
+        check('VCLOCK_LATE=5: every timer 5 ms late', late === '105', late);
+        const j = bySeed(at, { VCLOCK_JITTER: '3' });
         check('VCLOCK_JITTER=3: 0 to 3 ms late, the same for one seed', j.every(v => v >= 100 && v <= 103) && new Set(j).size > 1 &&
             at({ VCLOCK_JITTER: '3', VCLOCK_SEED: '2' }) === j[1], j);
-        const sameDelay = env => child('const ran = []; for (let i = 0; i < 6; i++) { setTimeout(() => ran.push(i), 100); } ' +
-            'setTimeout(() => console.log(ran.join()), 200);', env).out.trim();
-        const orders = [1, 2, 3, 4].map(s => sameDelay({ VCLOCK_JITTER: '3', VCLOCK_SEED: String(s) }));
+        const sameDelay = env => out('const ran = []; for (let i = 0; i < 6; i++) { setTimeout(() => ran.push(i), 100); } ' +
+            'setTimeout(() => console.log(ran.join()), 200);', env);
+        const orders = bySeed(sameDelay, { VCLOCK_JITTER: '3' });
         check('VCLOCK_JITTER=3: timers of one delay still run in the order set, as Node runs them', orders.every(o => o === '0,1,2,3,4,5'), orders);
         // two timers due together: the second runs as late as the first one's run took
-        const cpu = env => child('const t0 = Date.now(); setTimeout(() => {}, 10); setTimeout(() => console.log(Date.now() - t0), 10);', env).out.trim();
-        const c = [1, 2, 3, 4].map(s => Number(cpu({ VCLOCK_CPU: '5', VCLOCK_SEED: String(s) })));
-        check('VCLOCK_CPU=5: time passes while a timer runs (0 to 5 ms each)', cpu({}) === '10' && c.every(v => v >= 10 && v <= 15) && c.some(v => v > 10), c);
+        const cpu = env => Number(out('const t0 = Date.now(); setTimeout(() => {}, 10); setTimeout(() => console.log(Date.now() - t0), 10);', env));
+        const c = bySeed(cpu, { VCLOCK_CPU: '5' });
+        check('VCLOCK_CPU=5: time passes while a timer runs (0 to 5 ms each)', cpu({}) === 10 && c.every(v => v >= 10 && v <= 15) && c.some(v => v > 10), c);
     }
 
     console.log(`\n${pass} passed, ${fail} failed`);

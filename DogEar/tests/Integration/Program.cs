@@ -378,6 +378,7 @@ var rebuilds = 0;
 index.Rebuilt += (_, _) => Interlocked.Increment(ref rebuilds);
 index.Invalidate(); index.GetBooks();
 Check("book folders come from one query (no per-book lookups)", !findByPathCalls.Any(p => folders.Any(f => f.Path == p)) && index.GetBooks().Any(b => b.Representative is Folder f && folders.Contains(f)), string.Join(",", findByPathCalls) + " / " + string.Join(",", index.GetBooks().Select(b => b.Representative.GetType().Name + ":" + b.Representative.Path)));
+var rebuildInterval = BookIndex.MinRebuildInterval;
 BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
 await Task.Delay(200); // past it, and the rebuild above counted (in 200 ms, as below, not 5 s)
 var before = rebuilds;
@@ -389,7 +390,7 @@ Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = Root +
 index.GetBooks();
 await Task.Delay(200);
 Check("changes inside the audiobook folders do", rebuilds == before + 1);
-BookIndex.MinRebuildInterval = TimeSpan.FromSeconds(5);
+BookIndex.MinRebuildInterval = rebuildInterval;
 Check("managed path test", index.IsManagedPath(Root) && index.IsManagedPath(Root + "/x/y.m4b") && !index.IsManagedPath(Root + "x/y.m4b") && !index.IsManagedPath("/elsewhere/a.mp3"));
 
 var counter = new CountingHandler();

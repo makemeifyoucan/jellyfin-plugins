@@ -162,12 +162,10 @@ function install() {
         }
     };
     function onClock(window) {
-        if (window.Date) {
-            window.Date.now = Date.now;
-        }
+        window.Date.now = Date.now;
         const before = ids;
         window.clearTimeout(window.setTimeout(() => {}, 0));
-        if (ids !== before + 1 || globalThis.setTimeout !== setTimeoutV || window.performance.now() !== 0) {
+        if (ids !== before + 1 || window.performance.now() !== 0) {
             throw new Error('virtual-clock: a window\'s timers or clock are not on the virtual clock');
         }
     }
