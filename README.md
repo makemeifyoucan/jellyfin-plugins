@@ -91,9 +91,10 @@ the final check before a release.
 (movies, among them one with an external subtitle and one mkv with two audio tracks; a series of six 8 s episodes; an
 album; DogEar's three books, one an `.m4b` with chapters; with `--sets` naming `livetv`, 24 channels and a guide with
 programmes on both sides of now), a library for each set (Live TV gets a tuner and a guide instead), and a wait for the
-scan. It makes only what is missing, so it can run before every check, and writes `media/items.json`, each item's id by
-its path under `media/` (ids follow the path, so they stay the same from container to container). `--files-only` makes
-the files alone.
+scan. It makes only what is missing, so it can run before every check (a file another live folder beside it already has
+is hard-linked from there: a development build's folder takes the stable one's), and writes `media/items.json`, each
+item's id by its path under `media/` (ids follow the path, so they stay the same from container to container).
+`--files-only` makes the files alone.
 Device behaviour (the Android app, TVs) still needs real devices.
 
 ### Checking against Jellyfin's next version

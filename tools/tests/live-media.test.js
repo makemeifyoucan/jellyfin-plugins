@@ -164,5 +164,29 @@ check('a failing ffmpeg: stopped at the first failure, with no more than a pool 
 check('a failing ffmpeg: nothing from ffmpeg kept, and nothing part-made', list(path.join(scratch, 'broken'))
     .every((f) => !/\.(mp4|mkv|mp3|m4b|jpg)$/.test(f) && !path.basename(f).startsWith('.')), list(path.join(scratch, 'broken')));
 
+// ---- Files from another build's folder ----
+
+// A development build's folder (tools/live-server.sh's /tmp/jellyfin-live-<build>) takes the files another live folder
+// beside it already has, as hard links: the failing ffmpeg above is never run. The guide is still written afresh.
+const share = path.join(scratch, 'share');
+const stable = path.join(share, 'jellyfin-live');
+fs.mkdirSync(stable, { recursive: true });
+spawnSync('cp', ['-al', all.media, stable]);
+const rc = path.join(share, 'jellyfin-live-13.0-rc1');
+const linked = spawnSync('python3', [TOOL, '--files-only', '--sets', 'movies,shows,music,books,livetv'], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, JELLYFIN_LIVE_DIR: rc }, encoding: 'utf8' });
+const ino = (dir, f) => fs.statSync(path.join(dir, 'media', f)).ino;
+const madeHere = list(path.join(rc, 'media'));
+check('another build\'s folder: every file linked, no ffmpeg run', linked.status === 0 && /movies: 0 files made, 8 linked from /.test(linked.stdout)
+    && /livetv: 0 files made, 1 linked from .*, the guide rewritten/.test(linked.stdout), linked.stdout + linked.stderr);
+check('another build\'s folder: the same files, the guide its own', JSON.stringify(madeHere) === JSON.stringify(list(all.media))
+    && madeHere.every((f) => (f === 'livetv/guide.xml') !== (ino(rc, f) === ino(stable, f))), madeHere);
+// What no other folder has is made; the rest comes from whichever has it.
+for (const dir of [stable, rc]) fs.rmSync(path.join(dir, 'media', 'movies/Bravo (2021)/poster.jpg'));
+const unstable = path.join(share, 'jellyfin-live-unstable-2026120716');
+const partly = run(['--files-only', '--sets', 'movies'], unstable);
+check('a file no other folder has: made, the rest linked', partly.status === 0 && /movies: 1 files made, 7 linked from /.test(partly.out)
+    && fs.statSync(path.join(unstable, 'media', 'movies/Bravo (2021)/poster.jpg')).nlink === 1, partly.out);
+
 console.log(`live-media: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

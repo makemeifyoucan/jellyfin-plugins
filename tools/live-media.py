@@ -8,7 +8,9 @@
 #   ./tools/live-media.py --files-only         the files alone, no server
 #
 # Run it again at any time: it makes only the files that are missing, adds only the libraries that are missing, and
-# scans only when a library lacks a file. The names and folders stay the same from run to run, and Jellyfin's item ids
+# scans only when a library lacks a file. A missing file another live folder beside this one already has (the stable
+# server's /tmp/jellyfin-live, or a development build's /tmp/jellyfin-live-<build>) is hard-linked from there instead of
+# made again, so a new build's folder takes seconds. The names and folders stay the same from run to run, and Jellyfin's item ids
 # follow the path, so they do too. $JELLYFIN_LIVE_DIR/media/items.json maps each item's path under media/ (a Live TV
 # channel's is livetv/<its name>) to its { "Id", "Name", "Type" }, for every set on the server.
 #
@@ -187,12 +189,32 @@ def write_atomically(path, make):
         part.unlink(missing_ok=True)
 
 
-# The sets' missing files, made side by side (each ffmpeg run is short and mostly start-up, and libx264 adds threads of
-# its own, so a few at a time: the CPUs this process may use, at most 4); returns each set's new paths. The first
+# A missing file from the other live folders beside this one (jellyfin-live*), hard-linked: each was made by this
+# script, under the same name, and only ever appears whole (write_atomically). Returns the folder it came from, or None.
+def link_from_other(path):
+    rel = path.relative_to(MEDIA)
+    for other in sorted(DIR.parent.glob('jellyfin-live*')):
+        source = other / 'media' / rel
+        if other != DIR and source.is_file():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(source, path)
+                return other
+            except OSError:  # another file system, or the file came meanwhile: made or kept as usual
+                return None
+    return None
+
+
+# The sets' missing files, linked from another live folder where it has them (above), and the rest made side by side
+# (each ffmpeg run is short and mostly start-up, and libx264 adds threads of its own, so a few at a time: the CPUs this
+# process may use, at most 4); returns each set's paths made and linked, and where the links came from. The first
 # failure cancels the runs still waiting.
 def make_sets(names):
     jobs = [(name, MEDIA / name / rel, make) for name in names for rel, make in FILES[name]()]
     jobs = [job for job in jobs if not job[1].exists()]
+    sources = [link_from_other(path) for _, path, _ in jobs]
+    links = {name: [(path, source) for (n, path, _), source in zip(jobs, sources) if n == name and source] for name in names}
+    jobs = [job for job, source in zip(jobs, sources) if not source]
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1  # Linux has it
     pool = concurrent.futures.ThreadPoolExecutor(min(4, cpus))
     futures = [pool.submit(write_atomically, path, make) for _, path, make in jobs]
@@ -205,7 +227,7 @@ def make_sets(names):
         pool.shutdown(cancel_futures=True)
     if 'livetv' in names:
         guide_xml()
-    return {name: [path for n, path, _ in jobs if n == name] for name in names}
+    return {name: [path for n, path, _ in jobs if n == name] for name in names}, links
 
 
 # ==== The server ======================================================================================================
@@ -400,9 +422,12 @@ def main():
     if not shutil.which('ffmpeg'):
         raise SystemExit('needs ffmpeg')
 
-    made = make_sets(sets)
+    made, links = make_sets(sets)
     for name in sets:
-        print(f'{name}: {len(made[name])} files made' + (', the guide rewritten' if name == 'livetv' else ''))
+        sources = sorted({str(source) for _, source in links[name]})
+        print(f'{name}: {len(made[name])} files made'
+              + (f', {len(links[name])} linked from {", ".join(sources)}' if links[name] else '')
+              + (', the guide rewritten' if name == 'livetv' else ''))
     if args.files_only:
         return
 
