@@ -39,6 +39,40 @@ if [[ " ${PACKAGE_ARGS[*]} " == *" --release "* && " ${PACKAGE_ARGS[*]} " != *" 
     exit 2
 fi
 
+# A test suite's output goes to a log. A passing suite shows its last line ("N passed, M failed"); a failing one shows
+# its FAIL lines and that last line, or the log's end when it printed no FAIL line (a compile error, a crash), and
+# keeps the log. The build goes on to the next suite and stops after the group (stop_on_failures), so one run names
+# every suite that fails. Each suite's stderr still goes to the terminal.
+LOGS=$(mktemp -d "${TMPDIR:-/tmp}/build-tests.XXXXXX")
+FAILED=()
+trap '[ ${#FAILED[@]} -gt 0 ] || rm -rf "$LOGS"' EXIT
+run_suite() {  # run_suite NAME DIR COMMAND...: COMMAND runs in DIR
+    local name=$1 dir=$2 log status
+    shift 2
+    log="$LOGS/${name//\//_}.log"
+    echo "== $name"
+    if (cd "$dir" && "$@") >"$log"; then
+        tail -n 1 "$log"
+        return
+    else
+        status=$?
+    fi
+    if grep -q '^FAIL' "$log"; then
+        grep '^FAIL' "$log"
+        tail -n 1 "$log" | grep -v '^FAIL' || true
+    else
+        tail -n 40 "$log"
+    fi
+    echo "   exit $status; the whole output: $log"
+    FAILED+=("$name")
+}
+stop_on_failures() {
+    [ ${#FAILED[@]} -eq 0 ] && return
+    echo "${#FAILED[@]} suite(s) failed (logs in $LOGS):" >&2
+    printf '  %s\n' "${FAILED[@]}" >&2
+    exit 1
+}
+
 PROPS=(-c Release -nologo)
 [ -n "$REFDIR" ] && PROPS+=("-p:JellyfinRefDir=$REFDIR")
 
@@ -62,15 +96,15 @@ else
 fi
 
 if [ "$TESTS" = 1 ]; then
-    # What needs no build comes first, so a failure there stops the build at once: the npm packages (acorn for the
+    # What needs no build comes first, so a failure there stops the build before it builds anything: the npm packages (acorn for the
     # tools, jsdom for the browser tests), the repository's own tools (whichever plugins are built), and CLAUDE.md's
     # organization rules in each plugin's shipped scripts (maps, long sections, long functions): what the plugin's
     # tests/organization.json doesn't allow fails; with no such file yet, what is found is only printed.
     tools/npm-install.sh "$REFDIR"
     for suite in tools/tests/*.test.js; do
-        echo "== $suite"
-        node "$suite" | tail -n 1
+        run_suite "$suite" . node "$suite"
     done
+    stop_on_failures
     for plugin in "${PLUGINS[@]}"; do
         echo "== organization: $plugin"
         node tools/check-organization.js "$plugin"
@@ -86,21 +120,19 @@ for plugin in "${PLUGINS[@]}"; do
 done
 
 if [ "$TESTS" = 1 ]; then
-    # Each test program prints "N passed, M failed" and exits non-zero on a failure. Some open the built DLL by a
-    # relative path, so every suite runs from its own folder.
+    # Each test program prints a failing check as a line starting with FAIL, ends with "N passed, M failed", and exits
+    # non-zero on a failure. Some open the built DLL by a relative path, so every C# suite runs from its own folder.
     for plugin in "${PLUGINS[@]}"; do
         for csproj in "$plugin"/tests/*/*.csproj; do
-            suite="$(dirname "$csproj")"
-            echo "== $suite"
-            (cd "$suite" && dotnet run "${PROPS[@]}" | tail -n 1)
+            run_suite "$(dirname "$csproj")" "$(dirname "$csproj")" dotnet run "${PROPS[@]}"
         done
     done
     for plugin in "${PLUGINS[@]}"; do
         for suite in "$plugin"/tests/js/*.test.js; do
-            echo "== $suite"
-            node "$suite" | tail -n 1
+            run_suite "$suite" . node "$suite"
         done
     done
+    stop_on_failures
 fi
 
 python3 tools/package.py "${PACKAGE_ARGS[@]}"

@@ -168,8 +168,9 @@ Give it a top-level folder like the others: a `build.yaml` (name, a new GUID, ve
 the DLL under `artifacts`, and the `image` Jellyfin shows on its plugin pages: a 16:9 PNG in the folder, drawn in
 `tools/plugin-images.html` and rendered with `node tools/plugin-images.js`), the project in `Jellyfin.Plugin.<Name>/`
 (its NuGet `Jellyfin.Controller` reference only: `Directory.Build.targets` gives it the `--refdir` ones), and tests in
-`tests/<Suite>/` (a .NET program printing "N passed, M failed") and `tests/js/*.test.js`. `build.sh` and
-`tools/package.py` find it by its `build.yaml`. Add the project to the solution with `dotnet sln jellyfin-plugins.sln
+`tests/<Suite>/` (a .NET program) and `tests/js/*.test.js`: each prints a failing check on a line that starts with
+`FAIL`, ends with "N passed, M failed", and exits non-zero on a failure, which is what `build.sh` shows of it. `build.sh`
+and `tools/package.py` find it by its `build.yaml`. Add the project to the solution with `dotnet sln jellyfin-plugins.sln
 add <Folder>/Jellyfin.Plugin.<Name>` and a row to the table above. Its settings page follows *Settings pages* below,
 with a jsdom test of it in `tests/js/page.test.js` (it loads and saves the settings).
 

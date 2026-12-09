@@ -1,0 +1,117 @@
+// build.sh's test runs, on a copy of build.sh in a made-up repository: a plugin with stand-in suites, and stand-ins
+// for dotnet, tools/npm-install.sh, tools/check-organization.js and tools/package.py, each of which logs its call. A
+// failing suite shows its FAIL lines (or, with none, the end of its output) and names its kept log; the suites after
+// it still run; the build exits 1 before packaging. Run: node tools/tests/build.test.js
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const ROOT = path.join(__dirname, '..', '..');
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'build-test-'));
+process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
+
+let pass = 0, fail = 0;
+function check(name, ok, detail) {
+    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : JSON.stringify(detail)); }
+}
+const write = (file, text, mode) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text, { mode: mode || 0o644 });
+};
+
+// A suite that prints `lines`, then "N passed, M failed", and exits non-zero when any line is a FAIL.
+const suite = (name, lines, crash) => `const log = require('fs').appendFileSync;
+log(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'suite ${name}\\n');
+${lines.map((l) => `console.log(${JSON.stringify(l)});`).join('\n')}
+${crash ? 'throw new Error("crashed");' : ''}
+const failed = ${lines.filter((l) => l.startsWith('FAIL')).length};
+console.log('${name}: ' + (${lines.length} - failed) + ' passed, ' + failed + ' failed');
+process.exit(failed ? 1 : 0);
+`;
+
+let runs = 0;
+// A fresh repository: build.sh as it is now, one plugin (Fake), and the given suites (path → source).
+function repo(suites) {
+    const dir = path.join(scratch, 'repo-' + runs++);
+    write(path.join(dir, 'build.sh'), fs.readFileSync(path.join(ROOT, 'build.sh'), 'utf8'), 0o755);
+    write(path.join(dir, 'Fake', 'build.yaml'), 'name: Fake\n');
+    write(path.join(dir, 'tools', 'npm-install.sh'), '#!/bin/bash\n', 0o755);
+    write(path.join(dir, 'tools', 'check-organization.js'), '');
+    write(path.join(dir, 'tools', 'package.py'), `open(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'a').write('package\\n')\n`);
+    write(path.join(dir, 'Fake', 'Jellyfin.Plugin.Fake', 'Fake.csproj'), '');
+    for (const [rel, text] of Object.entries(suites)) write(path.join(dir, rel), text);
+    return dir;
+}
+// The stand-in dotnet: build is logged; run runs the folder's suite.js, as a test program would.
+const bin = path.join(scratch, 'bin');
+write(path.join(bin, 'dotnet'), `#!/bin/bash
+echo "dotnet $1 \${2:-}" >> "${path.join(scratch, 'calls.log')}"
+[ "$1" = run ] && exec node suite.js
+exit 0
+`, 0o755);
+const logs = path.join(scratch, 'tmp');
+fs.mkdirSync(logs);
+function build(dir) {
+    fs.rmSync(path.join(scratch, 'calls.log'), { force: true });
+    const r = spawnSync('bash', ['build.sh', '--plugin', 'Fake'], { cwd: dir, encoding: 'utf8',
+        env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: logs } });
+    const calls = fs.existsSync(path.join(scratch, 'calls.log'))
+        ? fs.readFileSync(path.join(scratch, 'calls.log'), 'utf8').trim().split('\n') : [];
+    return { status: r.status, out: r.stdout, err: r.stderr, calls, logs: fs.readdirSync(logs) };
+}
+const keptLog = (out, name) => (out.match(new RegExp(`the whole output: (\\S*${name}\\S*)`)) || [])[1];
+
+// ---- every suite passes ----
+
+let r = build(repo({
+    'tools/tests/a.test.js': suite('tools-a', ['ok line']),
+    'Fake/tests/Tests/Tests.csproj': '', 'Fake/tests/Tests/suite.js': suite('cs', ['cs ok']),
+    'Fake/tests/js/b.test.js': suite('js-b', []),
+}));
+check('all pass: exit 0, each suite shows only its last line, packaged', r.status === 0 &&
+    r.out.includes('tools-a: 1 passed, 0 failed') && !r.out.includes('ok line') && r.out.includes('cs: 1 passed') &&
+    r.out.includes('js-b: 0 passed') && r.calls[r.calls.length - 1] === 'package', r);
+check('all pass: no log is left behind', r.logs.length === 0, r.logs);
+
+// ---- plugin suites: a failure is shown, the rest still run, nothing is packaged ----
+
+r = build(repo({
+    'Fake/tests/Tests/Tests.csproj': '',
+    'Fake/tests/Tests/suite.js': suite('cs', ['noise 1', 'FAIL cs check one', 'noise 2', 'FAIL cs check two']),
+    'Fake/tests/js/a.test.js': suite('js-a', ['FAIL js-a check']),
+    'Fake/tests/js/b.test.js': suite('js-b', ['fine']),
+}));
+check('a failing suite: its FAIL lines and its last line, not its other output', r.out.includes('FAIL cs check one') &&
+    r.out.includes('FAIL cs check two') && r.out.includes('cs: 2 passed, 2 failed') && !r.out.includes('noise'), r);
+check('the suites after a failing one still run', r.calls.includes('suite js-a') && r.calls.includes('suite js-b') &&
+    r.out.includes('js-b: 1 passed, 0 failed'), r);
+check('failures: exit 1, nothing packaged, each failing suite named at the end', r.status === 1 &&
+    !r.calls.includes('package') && /Fake\/tests\/Tests\n/.test(r.err) && r.err.includes('Fake/tests/js/a.test.js') &&
+    !r.err.includes('b.test.js'), r);
+const kept = keptLog(r.out, 'Fake_tests_Tests');
+check('a failing suite\'s whole output is kept in the log it names', kept && fs.existsSync(kept) &&
+    fs.readFileSync(kept, 'utf8').includes('noise 1'), { kept, out: r.out });
+
+// ---- a crash prints no FAIL line: the end of its output is shown ----
+
+r = build(repo({
+    'Fake/tests/js/a.test.js': suite('crash', ['before the crash'], true),
+}));
+check('a suite that fails with no FAIL line: the end of its output, exit 1', r.status === 1 &&
+    r.out.includes('before the crash') && /exit 1; the whole output/.test(r.out) && r.err.includes('crashed'), r);
+
+// ---- the tools' suites: all run, and a failure stops the build before it builds anything ----
+
+r = build(repo({
+    'tools/tests/a.test.js': suite('tools-a', ['FAIL tools check']),
+    'tools/tests/b.test.js': suite('tools-b', []),
+    'Fake/tests/js/c.test.js': suite('js-c', []),
+}));
+check('a failing tools suite: shown, the next tools suite runs, then the build stops before building', r.status === 1 &&
+    r.out.includes('FAIL tools check') && r.calls.includes('suite tools-b') &&
+    !r.calls.some((c) => c.startsWith('dotnet')) && !r.calls.includes('suite js-c') && !r.calls.includes('package'), r);
+
+console.log(`build: ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
