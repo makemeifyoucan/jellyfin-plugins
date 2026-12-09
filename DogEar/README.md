@@ -184,7 +184,7 @@ This uses the `Jellyfin.Controller` / `Jellyfin.Model` 12.x NuGet packages. To b
 dotnet build ... -c Release -p:JellyfinRefDir=/path/to/jellyfin
 ```
 
-That path is the folder holding `MediaBrowser.Controller.dll`, e.g. `/jellyfin` inside the official container. Copy only `Jellyfin.Plugin.DogEar.dll` (plus `meta.json`) into the plugin folder.
+That path is the folder holding `MediaBrowser.Controller.dll`, as an absolute path (each project reads a relative one from its own folder), e.g. `/jellyfin` inside the official container. Copy only `Jellyfin.Plugin.DogEar.dll` (plus `meta.json`) into the plugin folder.
 
 Tests (build the plugin in Release first; the .NET tests take the same `-p:JellyfinRefDir=...` switch, or use NuGet without it):
 - `tests/Harness`: parsing, resume maths, chapter files, matching, and live HTTP tests of the page injection and of the scripts and styles as DogEar sends them, with the scripts' size budgets (run it from its own folder: `cd tests/Harness && dotnet run -c Release`)

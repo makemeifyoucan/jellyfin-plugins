@@ -21,9 +21,10 @@
   </PropertyGroup>
 
   <!-- Default: compile against the official NuGet packages. Pinned to 12.0.0, the oldest supported Jellyfin: the DLL then
-       binds to any 12.x server (12.*, which picks the newest package, would require that version or later). Offline,
-       -p:JellyfinRefDir=<folder of Jellyfin's DLLs>: the repository's Directory.Build.targets compiles against that
-       folder. -->
+       binds to any 12.x server (12.*, which picks the newest package, would require that version or later).
+       Against a folder of Jellyfin's DLLs (offline, build.sh's refdir mode, tools/dev-check.sh), -p:JellyfinRefDir=<its
+       absolute path, e.g. a server's install folder>: the repository's Directory.Build.targets gives the references.
+       -->
   <ItemGroup Condition="'$(JellyfinRefDir)' == ''">
     <PackageReference Include="Jellyfin.Controller" Version="12.0.0">
       <ExcludeAssets>runtime</ExcludeAssets>
