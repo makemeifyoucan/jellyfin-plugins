@@ -259,9 +259,9 @@ What counts, for each fix:
   them when checking and watching too): Jellyfin starting a fetch of a list on screen within a second is a clean pass
   (a handler of its own, run ahead of the fix's for the same message, included; the fix's own fetches don't count);
   none is the bug (and they are fetched, as the fix always does).
-- `sessions-hardware`: checked by the server itself, on a plain listing (no `deviceId` or `controllableByUserId`, so
-  every session of the user's is in it) by a user who isn't an administrator, with a transcode of theirs whose type
-  isn't `none`. The type `none` after Jellyfin's answer is the bug (and it is put back, as the fix always does); the
+- `sessions-hardware`: checked by the server itself, on a plain listing (no `deviceId`, `controllableByUserId` or
+  `activeWithinSeconds`, so every session of the user's is in it) by a user who isn't an administrator, with a transcode
+  of theirs whose type isn't `none`. The type `none` after Jellyfin's answer is the bug (and it is put back, as the fix always does); the
   same object with its type kept is a clean pass, counted for the device of the listing's sign-in. Watching, the bug
   brings the fix back on and the type is put back.
 - `home-rows`: a watch-status change: a `UserDataChanged` message from the server (heard through jellyfin-web's own

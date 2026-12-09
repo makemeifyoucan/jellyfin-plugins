@@ -35,9 +35,9 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// is past that, the noted type is put back on those same objects where it is none, before any answer is written.
 /// Nothing else sets a noted one to none: a new type comes with a new object. While GetSessions runs, other readers can
 /// still see none. The switch is read at every MVC action; while it is on, an action costs a look at its name.
-/// Checking: a plain listing (no deviceId, controllableByUserId or activeWithinSeconds, so all the user's own sessions are in it) with a
-/// transcode of theirs whose type isn't none: none after the action is the bug (and it is put back, as always); the same
-/// object with its type kept is a clean pass. Watching (off): the bug brings the fix back on, and the type is put back.
+/// Checking: a plain listing (no deviceId, controllableByUserId or activeWithinSeconds, so all the user's own sessions
+/// are in it) with a transcode of theirs whose type isn't none: none after the action is the bug (and it is put back, as
+/// always); the same object with its type kept is a clean pass. Watching (off): the bug brings the fix back on, and the type is put back.
 /// Both recorded with the device from the listing's sign-in, as a device's report would be. Stepped in counts a device's
 /// listings that cleared a type, once a minute: jellyfin-web asks again each time its cast menu opens.
 /// </summary>
