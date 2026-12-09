@@ -153,16 +153,24 @@ function install() {
     // reads it. A window whose timers or performance.now don't reach the clock (no time passes while it is made) stops
     // the run: a jsdom that kept its own would leave the tests sleeping on real time against a virtual Date.now.
     const { JSDOM } = jsdom;
+    const withClock = (options = {}) => Object.assign({}, options, {
+        beforeParse(window) {
+            onClock(window);
+            if (options.beforeParse) {
+                options.beforeParse(window);
+            }
+        }
+    });
     jsdom.JSDOM = class extends JSDOM {
-        constructor(html, options = {}) {
-            super(html, Object.assign({}, options, {
-                beforeParse(window) {
-                    onClock(window);
-                    if (options.beforeParse) {
-                        options.beforeParse(window);
-                    }
-                }
-            }));
+        constructor(html, options) {
+            super(html, withClock(options));
+        }
+        // jsdom's fromFile and fromURL make their window with jsdom's own class, not this one (jsdom's lib/api.js)
+        static fromFile(filename, options) {
+            return JSDOM.fromFile(filename, withClock(options));
+        }
+        static fromURL(url, options) {
+            return JSDOM.fromURL(url, withClock(options));
         }
     };
     function onClock(window) {

@@ -103,6 +103,21 @@ const child = (code, env) => {
         a.close();
         b.close();
     }
+    {
+        // a minute in, with no timer left, so the socket below has no timer to race
+        await wait(60000);
+        const scripts = { runScripts: 'outside-only' }; // a window of its own realm, with its own Date
+        const a = (await JSDOM.fromFile(__filename, scripts)).window;
+        const server = require('http').createServer((req, res) => res.end('<p>b</p>'));
+        await new Promise(r => server.listen(0, '127.0.0.1', r));
+        const b = (await JSDOM.fromURL(`http://127.0.0.1:${server.address().port}/`, scripts)).window;
+        server.closeAllConnections();
+        await new Promise(r => server.close(r));
+        const seen = [a, b].map(w => [w.Date.now() - Date.now(), w.performance.now()]);
+        check('windows from JSDOM.fromFile and fromURL are on the clock too', seen.join(';') === '0,0;0,0', seen);
+        a.close();
+        b.close();
+    }
 
     // ---- guards and switches, in child processes
     {
