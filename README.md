@@ -71,13 +71,15 @@ JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # Jellyfin 12.4 at http://
 JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page in the real dashboard, desktop and phone
 ./tools/live-media.py                                 # test media and their libraries (--sets ...,livetv for the guide)
 node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget <first>,<later> --android
+JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin installed: is the bug Jellyfin's own?
 ./tools/live-server.sh                                # every plugin installed: the final check before a release
 ./tools/live-server.sh stop
 ```
 
 `live-server.sh` downloads Jellyfin's portable Linux build (from `repo.jellyfin.org` and its mirrors), runs the
 first-run setup with a throwaway `admin` account, and installs each plugin's zip for the version its `build.yaml`
-names (only the plugins `JELLYFIN_LIVE_PLUGINS` names, when set, removing the others); it lists the plugins that loaded.
+names (only the plugin folders `JELLYFIN_LIVE_PLUGINS` names, when set, removing the others; `none` installs none, and
+a name that is no plugin folder stops it before it downloads or stops anything); it lists the plugins that loaded.
 `live-pages.js` signs in, opens each settings page, saves screenshots and fails on a page that doesn't open or a script
 error. `live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the
 CPU slowed 4 times) over first visits and reloads, as a browser and with `--android` as the app (the app's own scripts

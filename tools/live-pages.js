@@ -2,7 +2,7 @@
 // Signs in to the server tools/live-server.sh started and screenshots every plugin's settings page in Jellyfin's real
 // dashboard, on a desktop and a phone, and reports script errors on the way.
 //   node tools/live-pages.js <out-dir>     (JELLYFIN_LIVE_PASSWORD and JELLYFIN_LIVE_PLUGINS as for live-server.sh:
-//                                          only the plugins installed there)
+//                                          only the plugins installed there; "none" has no page to check)
 // Uses the Playwright that comes with the cloud container (require('playwright') works from any folder).
 const fs = require('fs');
 const path = require('path');
@@ -14,8 +14,18 @@ const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
 const ROOT = path.join(__dirname, '..');
 // Each plugin's page is named after the plugin: the name in its build.yaml.
 const ONLY = (process.env.JELLYFIN_LIVE_PLUGINS || '').split(/\s+/).filter(Boolean);
-const PAGES = fs.readdirSync(ROOT)
-    .filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml')) && (!ONLY.length || ONLY.includes(d)))
+const FOLDERS = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml')));
+if (ONLY.join(' ') === 'none') {
+    console.log('JELLYFIN_LIVE_PLUGINS=none: no plugin is installed, so no settings page to check');
+    process.exit(0);
+}
+// As live-server.sh: a name that is no plugin folder stops it, rather than checking fewer pages than asked for.
+const unknown = ONLY.find(d => !FOLDERS.includes(d));
+if (unknown) {
+    console.error(`JELLYFIN_LIVE_PLUGINS: "${unknown}" isn't a plugin folder (${FOLDERS.join(' ')}), or "none" alone`);
+    process.exit(1);
+}
+const PAGES = FOLDERS.filter(d => !ONLY.length || ONLY.includes(d))
     .map(d => fs.readFileSync(path.join(ROOT, d, 'build.yaml'), 'utf8').match(/^name: *"(.*)"/m)[1]);
 const DEVICES = [
     ['desktop', { viewport: { width: 1440, height: 1000 } }],

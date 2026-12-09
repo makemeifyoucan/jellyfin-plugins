@@ -151,15 +151,16 @@ with your plugin alone, without its no-plugin run or its release-candidate compa
    symptom. Skip a `rejected` bug unless something changed, and say what.
 2. **See the bug** before writing the fix: in Jellyfin's code (`../jellyfin/`; the file and line go in the fix's
    comment) and live, in the current stable Jellyfin (*The cloud environment*, below), with your plugin alone (on the
-   code before the fix) and, to show it is Jellyfin's, with no plugin installed; a bug only a plugin's own player or
-   pages meet is shown to be Jellyfin's by its code instead (*One plugin per conversation*, above). When a release
-   candidate is out, compare the cited file at the RC's tag (fetched into the scratchpad): run the RC live (README
-   *Checking against Jellyfin's next version*, through the lock) only when that file changed and the diff doesn't settle
-   whether the bug is still there. The ledger entry's notes say whether the RC fixes it; one the RC fixes still gets its
-   fix for the stable release unless the user says otherwise. A Jellyfin bug seen only on a release candidate is a
-   `waiting` item until that version is the stable one, unless the user picks it sooner; a plugin the release candidate
-   breaks (a patch that no longer applies, a player that fails) is `todo`, fixed before Jellyfin releases that version,
-   though it holds up no plugin release (README *Checking against Jellyfin's next version*).
+   code before the fix) and, to show it is Jellyfin's, with no plugin installed (`JELLYFIN_LIVE_PLUGINS=none`); a bug
+   only a plugin's own player or pages meet is shown to be Jellyfin's by its code instead (*One plugin per
+   conversation*, above). When a release candidate is out, compare the cited file at the RC's tag (fetched into the
+   scratchpad): run the RC live (README *Checking against Jellyfin's next version*, through the lock) only when that
+   file changed and the diff doesn't settle whether the bug is still there. The ledger entry's notes say whether the RC
+   fixes it; one the RC fixes still gets its fix for the stable release unless the user says otherwise. A Jellyfin bug
+   seen only on a release candidate is a `waiting` item until that version is the stable one, unless the user picks it
+   sooner; a plugin the release candidate breaks (a patch that no longer applies, a player that fails) is `todo`, fixed
+   before Jellyfin releases that version, though it holds up no plugin release (README *Checking against Jellyfin's next
+   version*).
 3. **Write a test and show it fails on the old code** (your plugin's `CLAUDE.md` says how to run its tests on another
    version). A test that passes there doesn't pin the fix down: change it until it fails.
 4. **Touch only your own players and elements** (*One plugin per conversation*, above).
