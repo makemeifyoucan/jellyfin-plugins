@@ -14,7 +14,8 @@
   </PropertyGroup>
 
   <!-- Default: compile against the official NuGet packages. Pinned to 12.0.0, the oldest supported Jellyfin: the DLL then
-       binds to any 12.x server (12.*, which picks the newest package, would require that version or later). -->
+       binds to any 12.x server (12.*, which picks the newest package, would require that version or later). Offline,
+       -p:JellyfinRefDir=<folder of Jellyfin's DLLs>: the repository's Directory.Build.targets compiles against that folder. -->
   <ItemGroup Condition="'$(JellyfinRefDir)' == ''">
     <PackageReference Include="Jellyfin.Controller" Version="12.0.0">
       <ExcludeAssets>runtime</ExcludeAssets>
