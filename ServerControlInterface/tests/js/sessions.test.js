@@ -409,11 +409,13 @@ async function open(answers, opts = {}) {
         close();
     }
     {
-        // A keyboard or TV remote on a Stop… button: a refresh that changes nothing leaves the button (and the focus) alone,
-        // and one that changes the table (a position moves on, another session starts above it) puts the focus back on
-        // that session's Stop….
-        const later = JSON.parse(JSON.stringify(full));
-        later.Sessions[0].Playing.PositionTicks = 759 * T;
+        // A keyboard or TV remote on a Stop… button: a refresh that changes nothing, or only where something plays, leaves
+        // the button (and the focus) alone, and one that changes the table (another session starts above it) puts the focus
+        // back on that session's Stop….
+        const moved = JSON.parse(JSON.stringify(full));
+        moved.Sessions[0].Playing.PositionTicks = 759 * T;
+        Object.assign(moved.Sessions[1].Playing, { Paused: false, PositionTicks: 60 * T }); // 'Paused', now '1:00'
+        const later = JSON.parse(JSON.stringify(moved));
         later.Sessions.unshift({ Id: 's5', User: 'Max', Device: 'Tablet', CanControl: true, LastActivityUtc: iso(Date.now()), Playing: { Title: 'New stream', How: 'DirectPlay' } });
         const { w, doc, shown, answer, errors, close } = await open(full, { every: 20 });
         const focusedWith = []; // each focus() call's options
@@ -425,6 +427,10 @@ async function open(answers, opts = {}) {
         await answer(full);
         await answer(full);
         check('focus: on a Stop…, two refreshes that change nothing leave it there', doc.activeElement === button && button.isConnected, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        await answer(moved);
+        const rows = doc.querySelectorAll('#sciPlaying tbody tr');
+        check('focus: on a Stop…, a refresh where only positions move on leaves it there, the new positions shown in place', doc.activeElement === button && button.isConnected &&
+            /12:39 of 45:00/.test(rows[0].textContent) && /1:00/.test(rows[1].textContent) && !/Paused/.test(rows[1].textContent), doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
         await answer(later);
         const now = doc.querySelector('[data-stop="s3"]');
         check('focus: on a Stop…, a refresh that changes the table puts it back on that session\'s Stop…', /New stream/.test(doc.querySelector('#sciPlaying').textContent) &&

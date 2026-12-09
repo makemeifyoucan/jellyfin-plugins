@@ -200,10 +200,15 @@
                     (s.Remote ? '<p class="secondaryText">Over the internet</p>' : '');
             }
 
-            function what(p) {
+            // The title, and where it is: that line moves on at every refresh while it plays, so it is left empty in the HTML
+            // (put() compares it) and its words go in where[id], set in place once the table is drawn or kept: a position
+            // moving on doesn't draw the table again (and take the Stop… a keyboard or a screen reader is on).
+            function what(p, id, where) {
                 var of = p.RuntimeTicks > 0 ? clock(p.RuntimeTicks) : null, at = of || p.PositionTicks > 0 ? clock(p.PositionTicks || 0) : null;
+                var line = at ? at + (of ? ' of ' + of : '') + (p.Paused ? ', paused' : '') : p.Paused ? 'Paused' : '';
+                if (line) { where[id] = line; }
                 return '<p>' + esc(p.Series ? p.Series + ' · ' + p.Title : p.Title || 'Something') + '</p>' +
-                    (at ? '<p class="secondaryText">' + at + (of ? ' of ' + of : '') + (p.Paused ? ', paused' : '') + '</p>' : p.Paused ? '<p class="secondaryText">Paused</p>' : '');
+                    (line ? '<p class="secondaryText" data-at="' + esc(id) + '"></p>' : '');
             }
 
             function from(c, w, h, extra) {
@@ -281,9 +286,9 @@
                     put('sciPlaying', '<p class="sciNothing">Nobody is playing anything.</p>');
                     return;
                 }
-                var rows = [];
+                var rows = [], where = {};
                 playing.forEach(function (s) {
-                    rows.push({ attrs: ' data-session="' + esc(s.Id) + '"', cells: [who(s), what(s.Playing), delivery(s.Playing, s.Remote),
+                    rows.push({ attrs: ' data-session="' + esc(s.Id) + '"', cells: [who(s), what(s.Playing, s.Id, where), delivery(s.Playing, s.Remote),
                         s.CanControl ? '<button is="emby-button" type="button" class="raised" data-stop="' + esc(s.Id) + '"><span>Stop…</span></button>' : '<span class="sciNothing">Takes no commands</span>'] });
                     if (stopping === s.Id) {
                         rows.push({ span: 4, cells: ['<form class="sciStop" data-stopform="' + esc(s.Id) + '"><div class="inputContainer">' +
@@ -296,7 +301,12 @@
                 // it back once the table is drawn again, without scrolling to it (the page may have been scrolled away).
                 var focused = document.activeElement, row = focused && q('sciPlaying').contains(focused) ? focused.closest('[data-stop], [data-stopform]') : null;
                 var had = row ? row.getAttribute('data-stop') || row.getAttribute('data-stopform') : null;
-                if (!put('sciPlaying', table(['Who', 'Playing', 'How', ''], rows))) { return; }
+                var drawn = put('sciPlaying', table(['Who', 'Playing', 'How', ''], rows));
+                [].forEach.call(q('sciPlaying').querySelectorAll('[data-at]'), function (line) {
+                    var words = where[line.getAttribute('data-at')] || '';
+                    if (line.textContent !== words) { line.textContent = words; }
+                });
+                if (!drawn) { return; }
                 var input = q('sciPlaying').querySelector('[data-stopmessage]');
                 if (input) {
                     input.focus();
