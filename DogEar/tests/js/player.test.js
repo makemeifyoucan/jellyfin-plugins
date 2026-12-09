@@ -2,6 +2,10 @@
 // DogEar's audio player inside jellyfin-web (Web/player.js) on its own, in jsdom: a browser's media element and
 // jellyfin-web's playbackManager are faked by fake-jellyfin.js.
 // npm ci (once, at the repository root), then: node tests/js/player.test.js
+// First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on a virtual
+// clock (virtual-clock.js says how; VCLOCK_OFF=1 runs on real time). setup()'s own clock (t.clock) still holds the
+// timers of a second or more.
+require('./virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
