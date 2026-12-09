@@ -147,13 +147,15 @@ var imageTokens = new List<CancellationToken>(); // the token each image save wa
 // was given (MediaBrowser.Providers/Manager/ImageSaver.cs:303).
 var cutWhileWriting = false;
 // Image addresses are reached through one IHttpClientFactory, the server's, as Jellyfin's and the plugin's clients reach
-// them (ImageHosts, at the end): the plugin's client with the timeout PluginServiceRegistrator gives it, Jellyfin's
-// default client with none of its own, so HttpClient's 100 s (Jellyfin.Server/Startup.cs:101-108).
+// them (ImageHosts, at the end), each request noting its client's name: the plugin's client set up as
+// PluginServiceRegistrator sets it up (its timeout, its cap on answers, its User-Agent and Accept), Jellyfin's default
+// client with no timeout or cap of its own, so HttpClient's 100 s and none (Jellyfin.Server/Startup.cs:101-108).
 var pluginServices = new ServiceCollection();
 new Jellyfin.Plugin.DogEar.PluginServiceRegistrator().RegisterServices(pluginServices, null!);
-var pluginTimeout = pluginServices.BuildServiceProvider().GetRequiredService<System.Net.Http.IHttpClientFactory>().CreateClient(SourceBase.HttpClientName).Timeout;
+var pluginClient = pluginServices.BuildServiceProvider().GetRequiredService<System.Net.Http.IHttpClientFactory>().CreateClient(SourceBase.HttpClientName);
+var pluginTimeout = pluginClient.Timeout;
 var imageHosts = new ImageHosts();
-var imageHttp = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => imageHosts.Client((string)a![0]! == SourceBase.HttpClientName ? pluginTimeout : TimeSpan.FromSeconds(100)));
+var imageHttp = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => imageHosts.Client((string)a![0]!, (string)a[0]! == SourceBase.HttpClientName ? pluginClient : null));
 Task WriteImage(CancellationToken imageToken)
 {
     abortRequest?.Cancel();
@@ -349,7 +351,24 @@ Check("overrides: moved onto a free path", overrides.Get("/x/rekey-free")?.Title
 var coverImages = savedImages.Count;
 await svc.SaveCoverFromUrlAsync(edited, "https://example.org/c.jpg", default);
 Check("cover saved", imageHosts.Requested.Contains("https://example.org/c.jpg") && savedImages.Count == coverImages + 1, string.Join(",", imageHosts.Requested));
-Check("a cover from an address is asked for as an image, not as the sources' JSON", imageHosts.Accepts[imageHosts.Requested.LastIndexOf("https://example.org/c.jpg")] == "image/*", imageHosts.Accepts[^1]);
+var coverAsked = imageHosts.Requested.LastIndexOf("https://example.org/c.jpg"); // -1 when it wasn't asked: one FAIL, not a crash
+Check("a cover from an address is asked for as an image, not as the sources' JSON", coverAsked >= 0 && imageHosts.Accepts[coverAsked] == "image/*",
+    coverAsked >= 0 ? imageHosts.Accepts[coverAsked] : "not asked");
+var hugeImages = savedImages.Count;
+string hugeEnd;
+try
+{
+    await svc.SaveCoverFromUrlAsync(edited, $"https://{ImageHosts.Huge}/c.jpg", default);
+    hugeEnd = "saved";
+}
+catch (Exception ex)
+{
+    hugeEnd = ex.GetType().Name;
+}
+
+Check("a cover from an address past the plugin's 16 MB cap on answers is refused, not read whole: the cover stays as it was",
+    hugeEnd == nameof(System.Net.Http.HttpRequestException) && savedImages.Count == hugeImages && overrides.Get(edited.Key)?.CoverUrl == "https://example.org/c.jpg",
+    $"{hugeEnd} {savedImages.Count - hugeImages} {overrides.Get(edited.Key)?.CoverUrl}");
 
 // ---------- 1.2: fingerprints
 Check("file keys", mist.Keys.Count == 3 && mist.Keys[1]!.Size == 27_300_002 && mist.Keys[1]!.Name == "02 chapter one.mp3");
@@ -2634,14 +2653,20 @@ public class StatusHandler : System.Net.Http.HttpMessageHandler
     }
 }
 
-// Image hosts, as an HttpClient with the given timeout reaches them. Every address answers a small JPEG, but: a request
-// to Hanging is taken and never answered, so its client's timeout ends it (not waited out: the time it would wait is
-// recorded in TimedOut, and the request ends as HttpClient ends one past its Timeout); after Hold, a request waits for
-// the gate it returns, or for its token, and Waiting is set once one does.
+// Image hosts, as the server's IHttpClientFactory's clients reach them: Client makes one by name, set up as the client
+// it is given is (the plugin's, as its registrator sets it up) or with HttpClient's defaults; the code that asked for it
+// may set its own timeout or cap before it sends, as HttpClient allows. Every address answers a small JPEG, but: a
+// request to Hanging is taken and never answered, so its client's timeout ends it (not waited out: the time it would
+// wait, its client's Timeout as it sends, is recorded in TimedOut, and the request ends as HttpClient ends one past its
+// Timeout, with a TaskCanceledException around a TimeoutException and the caller's token not cancelled); after Hold, a
+// request waits for the gate it returns, or for its token, and Waiting is set once one does. Huge's images are a byte
+// past the plugin's 16 MB cap on answers.
 public sealed class ImageHosts
 {
+    public const string Huge = "huge.example.org";
     public List<string> Requested { get; } = new();
     public List<string> Accepts { get; } = new(); // what each request asked for, by its Accept
+    public List<string> Clients { get; } = new(); // the name of each request's client, as the factory was asked for it
     public List<(string Url, double Seconds)> TimedOut { get; } = new();
     public string? Hanging { get; set; }
     public TaskCompletionSource? Gate { get; set; }
@@ -2652,18 +2677,38 @@ public sealed class ImageHosts
         return Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    public System.Net.Http.HttpClient Client(TimeSpan timeout) => new(new Handler(this, timeout)) { Timeout = timeout };
-
-    private sealed class Handler(ImageHosts hosts, TimeSpan timeout) : System.Net.Http.HttpMessageHandler
+    public System.Net.Http.HttpClient Client(string name, System.Net.Http.HttpClient? setUp)
     {
+        var handler = new Handler(this, name);
+        var client = handler.Client = new System.Net.Http.HttpClient(handler);
+        if (setUp is not null)
+        {
+            client.Timeout = setUp.Timeout;
+            client.MaxResponseContentBufferSize = setUp.MaxResponseContentBufferSize;
+            foreach (var header in setUp.DefaultRequestHeaders)
+            {
+                client.DefaultRequestHeaders.TryAddWithoutValidation(header.Key, header.Value);
+            }
+        }
+
+        return client;
+    }
+
+    private sealed class Handler(ImageHosts hosts, string name) : System.Net.Http.HttpMessageHandler
+    {
+        public System.Net.Http.HttpClient? Client { get; set; }
+
         protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var url = request.RequestUri!.ToString();
-            lock (hosts.Requested) { hosts.Requested.Add(url); hosts.Accepts.Add(request.Headers.Accept.ToString()); }
+            lock (hosts.Requested) { hosts.Requested.Add(url); hosts.Accepts.Add(request.Headers.Accept.ToString()); hosts.Clients.Add(name); }
             if (request.RequestUri.Host == hosts.Hanging)
             {
+                var timeout = Client!.Timeout;
                 lock (hosts.TimedOut) { hosts.TimedOut.Add((url, timeout.TotalSeconds)); }
-                throw new OperationCanceledException(); // with the caller's token not cancelled, HttpClient takes it as its timeout
+                // What HttpClient throws past its Timeout (HttpClient.HandleFailure): thrown here, by the handler, it reaches
+                // the caller as it is, as HttpClient passes on a cancellation it didn't cause.
+                throw new TaskCanceledException($"The request was canceled due to the configured HttpClient.Timeout of {timeout.TotalSeconds} seconds elapsing.", new TimeoutException());
             }
 
             if (hosts.Gate is { } gate)
@@ -2672,9 +2717,10 @@ public sealed class ImageHosts
                 await gate.Task.WaitAsync(cancellationToken);
             }
 
+            var image = request.RequestUri.Host == Huge ? new byte[(16 * 1024 * 1024) + 1] : new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 };
             return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
-                Content = new System.Net.Http.ByteArrayContent(new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 }) { Headers = { ContentType = new("image/jpeg") } }
+                Content = new System.Net.Http.ByteArrayContent(image) { Headers = { ContentType = new("image/jpeg") } }
             };
         }
     }
