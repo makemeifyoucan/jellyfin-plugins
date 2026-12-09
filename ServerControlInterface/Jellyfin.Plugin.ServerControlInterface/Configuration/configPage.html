@@ -311,9 +311,9 @@
 
             function ask() { return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Status')); }
 
-            // corner: after an action of the page's. The page script's corner card shows the scheduled restart and maintenance
-            // mode too, so it follows at once: the page script reads the server's state and the page draws its answer, rather
-            // than asking for the same state again. Only an answer it kept (its state is that object): it answers with one it
+            // corner: after an action of the page's, or for an idle plan new to the page (onStatus). The page script's corner
+            // card shows the scheduled restart and maintenance mode too, so it follows at once: the page script reads the
+            // server's state and the page draws its answer, rather than asking for the same state again. Only an answer it kept (its state is that object): it answers with one it
             // drops too (sci.js's loadStatus: a newer look of its own out, or the sign-in changed since it asked), which may be
             // older than what it keeps. Asked here without the page script, when its refresh fails, when it answers nothing
             // (an older page script), with an answer it didn't keep, or when it throws (the promise's executor catches it).
@@ -345,12 +345,14 @@
             // cancelled one or turned maintenance mode off, or its look saw the change). It says so only on a change, so
             // following it can't loop, and the page tells which of the two changed by keeping what it last told of (sci.js's
             // tell, which compares them the same way). The page takes only the one that changed, over its own state: the
-            // rest of the page script's state is from its last look, which may be older than the page's last answer (its
-            // Refresh), as the dialog and the card change the one they act on in place. An idle plan newly taken is read
-            // again through the page script instead: its words count the streams and tasks it waits for, which the dialog's
-            // plan set in place leaves as they were at that older look. It asks when the page script has no state to give
-            // (an older one, or none read yet), or the page has none to draw over. A refresh already out is left to settle
-            // first (above).
+            // rest of the page script's state may be from a look older than the page's last answer (its Refresh), as the
+            // card's Cancel and Turn off change the one they act on in place and tell of it at once (sci.js's cancelPlan and
+            // maintOff), and its dialog its plan when its own look fails (else that look, fresh, tells of it). An idle
+            // plan's words count the streams and tasks it waits for: with the same idle plan, its IdleSinceUtc moved, they
+            // are taken from the page script's state too (only a look moves it: the dialog and the card replace the whole
+            // plan, so that look is fresh); an idle plan new to the page is read again through the page script instead, as
+            // it may be one set in place on an older look. It asks when the page script has no state to give (an older one,
+            // or none read yet), or the page has none to draw over. A refresh already out is left to settle first (above).
             function onStatus() {
                 var known = knownStatus(), was = told;
                 told = toldOf(known);
@@ -370,10 +372,14 @@
                 var plan = JSON.stringify(next.Plan);
                 if (plan + JSON.stringify(next.Maintenance) === JSON.stringify(status.Plan) + JSON.stringify(status.Maintenance)) { return; }
                 if (next.Plan && next.Plan.Mode === 'idle' && plan !== JSON.stringify(status.Plan)) {
-                    refresh(true);
-                } else {
-                    show(next);
+                    if (!status.Plan || status.Plan.Mode !== 'idle' || status.Plan.CreatedUtc !== next.Plan.CreatedUtc) {
+                        refresh(true);
+                        return;
+                    }
+                    next.Streams = known.Streams;
+                    next.Tasks = known.Tasks;
                 }
+                show(next);
             }
 
             function toldOf(known) {

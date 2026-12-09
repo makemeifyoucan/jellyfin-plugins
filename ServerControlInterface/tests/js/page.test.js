@@ -345,8 +345,9 @@ async function open(status, opts = {}) {
     }
     {
         // A restart scheduled for when nobody is watching through the page script's dialog, which sets the plan in place
-        // on its last look (two streams then); one viewer has stopped since. The plan's words count the streams the server
-        // has now: the page asks the page script once, rather than taking the counts of that older look.
+        // on its last look (two streams then) and tells of it so when its own look fails; one viewer has stopped since.
+        // The plan's words count the streams the server has now: the page asks the page script once, rather than taking
+        // the counts of that older look.
         const { w, doc, shown, state, errors } = await open({ History: [], Plan: null, Streams: [{ User: 'Sam' }, { User: 'Ann' }], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
         state.known = JSON.parse(JSON.stringify(state.status)); // the page script's last look
         state.status = { History: [], Plan: null, Streams: [{ User: 'Sam' }], Tasks: [], Maintenance: { On: false } };
@@ -359,9 +360,28 @@ async function open(status, opts = {}) {
             shown.gets === gets + 1 && errors.length === 0, planText + ' / ' + (shown.gets - gets));
     }
     {
+        // The same idle plan, its IdleSinceUtc moved (the last viewer stopped), seen by the page script's poll: only a look
+        // changes it (the dialog and the card replace the whole plan), so that look's streams and tasks are as fresh as
+        // the plan. Drawn with them, nothing asked.
+        const plan = { Mode: 'idle', CreatedUtc: '2026-12-09T08:00:00Z', IdleSinceUtc: null, By: 'admin' };
+        const { w, doc, shown, state, errors } = await open({ History: [], Plan: plan, Streams: [{ User: 'Sam' }], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
+        state.known = JSON.parse(JSON.stringify(state.status)); // the page script's look, which it tells of
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(10);
+        const waiting = /waiting for 1 stream/.test(doc.querySelector('#sciPlan').textContent);
+        const gets = shown.gets, cornered = shown.cornered;
+        state.status = state.known = { History: [], Plan: Object.assign({}, plan, { IdleSinceUtc: '2026-12-09T09:00:00Z' }), Streams: [], Tasks: [], Maintenance: { On: false } };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        const planText = doc.querySelector('#sciPlan').textContent;
+        check('the same idle plan, its IdleSinceUtc moved: drawn with the look\'s streams and tasks, nothing asked', waiting && /about to restart/.test(planText) &&
+            shown.gets === gets && shown.cornered === cornered && errors.length === 0, waiting + ' / ' + planText + ' / ' + (shown.gets - gets));
+    }
+    {
         // Maintenance mode turned on elsewhere and shown by the page's Refresh, which the page script's older look hasn't
-        // seen; then its dialog schedules a restart in place. The page takes the plan it tells of, and keeps maintenance
-        // mode on: the page script's word was about the plan alone.
+        // seen; then a plan set in place (its dialog's, its own look failing; the card's Cancel and Turn off act the same
+        // way on theirs). The page takes the plan it tells of, and keeps maintenance mode on: the page script's word was
+        // about the plan alone.
         const { w, doc, shown, state, errors } = await open({ History: [], Plan: null, Streams: [], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
         state.known = JSON.parse(JSON.stringify(state.status)); // the page script's look, which it tells of
         w.dispatchEvent(new w.Event('sci-status'));
