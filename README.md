@@ -127,11 +127,11 @@ every settings page opens. `live-server.sh` takes the build as `JELLYFIN_VERSION
 of its own (`/tmp/jellyfin-live-<build>`), so the stable server's data stays as it is (it refuses a folder holding
 another build's data, which Jellyfin migrates to its own version). In a Claude session both go through the lock, as
 every live check does (CLAUDE.md *The lock*). `dev-check.sh` ends by naming the build and its folder: a plugin's own
-checks on it set both, as above. `JELLYFIN_LIVE_DIR` is how the other live tools (`live-media.py`, a plugin's own) find that folder,
-and for `unstable` the build named (`unstable-<YYYYMMDDHH>`) keeps a weekly build that lands in between from starting
-another folder. A weekly scheduled check in the All plugins conversation watches for release candidates (Plugin TODOs,
-`all-jellyfin-next-watch`) and, at each one, runs `dev-check.sh` and hands each plugin its own checks on it, with that
-plugin alone.
+checks on it set both, as above. `JELLYFIN_LIVE_DIR` is how the other live tools (`live-media.py`, a plugin's own)
+find that folder, and for `unstable` the build named (`unstable-<YYYYMMDDHH>`) keeps a weekly build that lands in
+between from starting another folder. A weekly scheduled check in the All plugins conversation watches for release
+candidates (Plugin TODOs, `all-jellyfin-next-watch`) and, at each one, runs `dev-check.sh` and hands each plugin its
+own checks on it, with that plugin alone.
 
 ## Releasing
 
