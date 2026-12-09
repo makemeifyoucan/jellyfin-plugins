@@ -154,7 +154,7 @@
 
     // elapsed() for a wait that holds something back (o[key]: its start), checked over and over: one ahead of the clock
     // starts again now, neither ending at once nor lasting as long as the clock went back. Not for a decision taken
-    // once, which the first check after a set back would take at 0 ms (stopDropped's uses performance.now).
+    // once, which the first check after a set back would take at 0 ms (stopDropped's also uses performance.now).
     function waited(o, key) {
         var now = Date.now();
         o[key] = Math.min(o[key], now);
@@ -691,13 +691,15 @@
     // A start on its way that the listener's Stop or the book's end overtook (bookId: only a start of that book): over
     // at once. Its plan, should the server answer afterwards, isn't played (playBook). A play of it already on its way
     // to the player doesn't play either: the player refuses one a Stop overtook, and stopDropped stops one no Stop
-    // reached. Timed by performance.now, which a clock set back doesn't move; well above 0 by any Stop, as playBook's
+    // reached. Timed by both clocks: performance.now, which a clock set back doesn't move, and Date.now, which moves on
+    // while a phone sleeps (performance.now stands still then). dropped is well above 0 by any Stop, as playBook's
     // overtaken reads it as a flag.
     function dropPlan(bookId) {
         var p = state.planned;
         if (planPending() && (!bookId || p.book === normId(bookId))) {
             p.over = true;
             p.dropped = performance.now();
+            p.droppedAt = Date.now();
         }
     }
 
@@ -708,7 +710,7 @@
     // (bookEnded), or the page's first.
     function stopDropped() {
         var p = state.planned;
-        if (p && p.dropped && performance.now() - p.dropped < 20000 && p.file && playingId() === p.file) {
+        if (p && p.dropped && performance.now() - p.dropped < 20000 && Date.now() - p.droppedAt < 20000 && p.file && playingId() === p.file) {
             p.dropped = 0;
             diag('start after it was dropped: stopped');
             askStop();
@@ -3012,7 +3014,7 @@
     // stopped (its page closed or reloaded before DogEar there could say).
     function followSession(now) {
         var s = remoteSession(), key = s ? s.key : '';
-        var changed = key !== remote.session, settled = elapsed(remote.got) > SESSION_SETTLE_MS;
+        var changed = key !== remote.session, settled = waited(remote, 'got') > SESSION_SETTLE_MS;
         if (changed) {
             remote.session = key;
             remote.sessionAt = now;
@@ -3042,7 +3044,7 @@
                     }
                 }, function () { /* not a book */ });
             }
-        } else if (remoteOn() && remote.sawItem && settled && waited(remote, 'sessionAt') >= REMOTE_GONE_MS) {
+        } else if (remoteOn() && remote.sawItem && waited(remote, 'sessionAt') >= REMOTE_GONE_MS && settled) {
             fromRemote(remote.id, { tab: remote.tab, book: null });
         }
     }
@@ -6743,7 +6745,8 @@
         // ApiClient has: a start() that threw before it looked): the settings of the one signed in now are asked for
         // instead.
         var stale = function () {
-            var current = safely('start', function () { return normId(client().getCurrentUserId()); });
+            var c = client(); // none after a server switch: stale, not an error
+            var current = c && typeof c.getCurrentUserId === 'function' ? safely('start', function () { return normId(c.getCurrentUserId()); }) : '';
             if (knownUser === uid && current === uid) {
                 return false;
             }
@@ -6788,10 +6791,8 @@
             safely('audio events', watchAudioElement);
         }
         // The page's own work.
-        safely('page after settings', function () {
-            takeOver();
-            onRoute();
-        });
+        safely('take over', takeOver);
+        safely('route', onRoute);
         // What else waited for the settings: the Android app's hooks, and the device controlled from here (its
         // answer to the hello comes through hookRemote's subscription, above).
         safely('android hooks', hookAndroid);
@@ -6815,11 +6816,14 @@
 
     // start() where nothing else asks for the settings soon (the retry, a stale answer, Jellyfin's sign-in, a page
     // change, boot's last try): a throw counts as a failed load, so the retries go on (bare, it ended them: a hidden
-    // page asked again only once shown). Not with a load on its way, which settles itself: cleared under it, the
-    // settings were asked for twice.
+    // page asked again only once shown). Settings already in stay so: the retry asks again only for another user
+    // (cleared, they were asked for and taken again). Not with a load on its way, which settles itself: cleared under
+    // it, the settings were asked for twice.
     function startOrRetry() {
         if (safely('start', start) === undefined && !configLoading) {
+            var kept = userId;
             settingsFailed();
+            userId = kept;
         }
     }
 

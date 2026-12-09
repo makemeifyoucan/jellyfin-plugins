@@ -1089,6 +1089,32 @@ function jellyfinBar(w, pm, player) {
             starts.length === 2 && pm.stopCalls === 1 && !!hub.item() && hub.item().Id === multiFiles[0].ItemId, { stops: pm.stopCalls, item: hub.item() && hub.item().Id });
         w.close();
     }
+    {
+        // ... and the phone asleep for an hour since (locked: the page's performance.now stands still while Date.now
+        // moves on), that file then played again through Jellyfin: not stopped
+        const { w, doc, pm, pmOptions, hub } = await setup('#/home');
+        await addAudio(w, multiFiles[1].ItemId, 10);
+        const starts = recordPlays(pm);
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        pmOptions.delay = 400; // jellyfin-web on its way to the file
+        player.querySelector('[data-act="back"]').click(); // to 4:40 in part 1
+        await waitFor(() => starts.length === 1);
+        player.querySelector('[data-act="stop"]').click();
+        await wait(1500); // the file arrives, and isn't played
+        const realNow = w.Date.now.bind(w.Date), realPerf = w.performance.now.bind(w.performance), perfAt = realPerf();
+        w.Date.now = () => realNow() + 3600000;
+        w.performance.now = () => perfAt + 1000;
+        pmOptions.delay = 0;
+        await addAudio(w, multiFiles[0].ItemId, 0);
+        await wait(300);
+        w.Date.now = realNow;
+        w.performance.now = realPerf;
+        check('a Stop while a start is on its way, the phone asleep for an hour, its file played again: not stopped',
+            starts.length === 2 && pm.stopCalls === 1 && !!hub.item() && hub.item().Id === multiFiles[0].ItemId, { stops: pm.stopCalls, item: hub.item() && hub.item().Id });
+        w.close();
+    }
 
     {
         // transcoded stream (started at 12:00): where it is comes from the player, a seek is a new stream from there
@@ -1330,6 +1356,26 @@ function jellyfinBar(w, pm, player) {
         const { w, doc } = await setup('#/home', { __before: refusingListener('websocketopen') });
         const rows = !!doc.querySelector('.abp-shelf-cl .abp-card');
         check('... Events refusing the connection\'s listener as the settings come: the home rows still up at once', rows);
+        w.close();
+    }
+    {
+        // ... the page's take-over throwing as the settings come (its first read of them; another script's wrapper of
+        // the answer failing): the home rows still up at once (the route, a step of its own)
+        let threw = 0;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (!/Client\/Config/.test(url) ? getJSON(url) : getJSON(url).then(conf => {
+                const open = conf.OpenLibrariesInBrowser;
+                return Object.defineProperty(conf, 'OpenLibrariesInBrowser', { get: () => {
+                    if (!threw++) {
+                        throw new Error('a wrapper failed');
+                    }
+                    return open;
+                } });
+            }));
+        } });
+        const rows = !!doc.querySelector('.abp-shelf-cl .abp-card');
+        check('... the take-over throwing as the settings come: the home rows still up at once', threw > 0 && rows, { threw, rows });
         w.close();
     }
 
@@ -1781,6 +1827,30 @@ function jellyfinBar(w, pm, player) {
             failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
         w.close();
     }
+    for (const at of ['a hash change', 'the same user\'s sign-in']) {
+        // ... but with the user's settings already in (a page change, or the same user signing in again): not asked for
+        // again
+        let asks = 0, failing = false, failed;
+        const { w, deps } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            failed = userIdThrowing(api, () => failing);
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url)) {
+                    asks++;
+                }
+                return getJSON(url);
+            };
+        } });
+        failing = true;
+        if (at === 'a hash change') {
+            w.location.hash = '#/home?u=1';
+        } else {
+            deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user1', ServerId: 'srv1' }]);
+        }
+        await wait(2500); // the 1 s timer's runs, and the retry's
+        check(`settings in, start() throwing at ${at}: not asked for again`, failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
+        w.close();
+    }
 
     // ---------------- another user signs in without a reload (Jellyfin's sign out and in), their settings refused and
     // the page hidden before they were asked for again: asked again
@@ -2075,6 +2145,25 @@ function jellyfinBar(w, pm, player) {
         await turns();
         check('hidden page, another user signs in while the first one\'s settings are on their way, start() throwing at it: those not taken, '
             + 'the second one\'s asked for', failed.threw === 1 && !taken && asks === 1, { threw: failed.threw, taken, asks });
+        w.close();
+    }
+    {
+        // ... the ApiClient gone while the settings are on their way (jellyfin-web between two servers): their answer
+        // isn't taken, and no error is reported for it
+        let taken = false;
+        const { w } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (!/Client\/Config/.test(url) ? getJSON(url)
+                : wait(1000).then(() => getJSON(url)).then(conf => Object.defineProperty(conf, 'CardScale', { get: () => { taken = true; return 2; } })));
+        } });
+        const errors = [];
+        w.addEventListener('error', e => errors.push(e.message));
+        delete w.ApiClient;
+        await wait(1000);
+        await turns();
+        check('hidden page, the ApiClient gone while the settings are on their way: not taken, no error reported', !taken && errors.length === 0,
+            { taken, errors });
         w.close();
     }
 
@@ -3910,6 +3999,32 @@ function jellyfinBar(w, pm, player) {
         w.Date.now = realNow;
         check('cast: ... the clock set back as Jellyfin shows nothing playing there: not taken as stopped at once', atOnce);
         check('cast: ... but 10 s after the set back', !later);
+        w.close();
+    }
+    {
+        // ... and just after the book there was paused from here: Jellyfin's session data from before the pause (still
+        // playing) isn't taken over the pause shown, as it isn't without the set back
+        const subs = [];
+        let session = { Id: 'sessB', NowPlayingItem: { Id: B2 }, PlayState: { PositionTicks: 2 * MIN, IsPaused: false }, LastPlaybackCheckIn: 'c1' };
+        const { w, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(() => session), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book2', pos: 7 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        await openQueue(w);
+        await wait(1100); // a look at the session data, as the report has it
+        const paused = () => /play_circle_filled/.test(doc.querySelector('.abp-player [data-act="play"] .material-icons').className);
+        doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(300);
+        const pausedHere = paused();
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 600000;
+        session = Object.assign({}, session, { PlayState: { PositionTicks: 2 * MIN + 2 * TICKS, IsPaused: false }, LastPlaybackCheckIn: 'c2' });
+        await wait(1100);
+        const after = paused();
+        w.Date.now = realNow;
+        check('cast: ... the clock set back just after a pause from here: session data from before it doesn\'t undo the pause shown', pausedHere && after,
+            { pausedHere, after });
         w.close();
     }
 
