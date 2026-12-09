@@ -1033,6 +1033,36 @@ function done(t, name) {
         check('direct, the element\'s own seek to the end: the next file plays', last(t.pm.streamInfos).item === B);
         done(t, 'seek: direct to the end');
     }
+    // The position jellyfin-web reads (currentTime, its getCurrentTicks: `playbackmanager.js`, 12.4 line 2295) is where a
+    // seek on its way goes too. Its fast-forward and rewind (the now-playing bar, the lock screen, the keyboard) go on
+    // from there with no player.fastForward (seekRelative, lines 3995-4016 and 1672).
+    {
+        const A = book('a1', 30), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 29.5);
+        t.pm.seekRelative(30 * S);
+        const between = t.pm.getCurrentTicks();
+        t.pm.seekRelative(30 * S);
+        check('two skips in a transcode within the server\'s round trip: the second goes on from where the first goes', between === 660 * S
+            && JSON.stringify(t.pm.changes.map(c => c.ticks / S)) === '[660,690]', { between: between / S, changes: t.pm.changes.map(c => c.ticks / S) });
+        g.release();
+        await turns();
+        check('two skips in a transcode within the server\'s round trip: lands where the second goes', t.hub.position() === 690 * S
+            && t.pm.getCurrentTicks() === 690 * S && last(t.rec.seeked).to === 690 * S, { pos: t.hub.position() / S, seeked: t.rec.seeked.map(s => s.to / S) });
+        done(t, 'seek: two skips on their way');
+    }
+    {
+        const { t } = await seekWithStreamHeld(10, 30, 20);
+        await t.pm.stop();
+        const stop = reportsOf(t, 'stopped', 'a1');
+        check('a Stop before a seek\'s stream comes (transcode): reported where the seek goes', stop.length === 1 && stop[0].PositionTicks === 20 * MIN,
+            stop.map(r => r.PositionTicks / S));
+        done(t, 'seek: stop before its stream');
+    }
 
     // ---------------------------------------------------------------- ends
     {
@@ -1402,6 +1432,52 @@ function done(t, name) {
         check('rewind (transcode): playing from there', t.hub.position() === 650 * S && t.player.paused() === false, t.hub.position());
         done(t, 'rewind transcode');
     }
+    {
+        // A seek asked while paused in a transcode (a new stream from there, which fires no 'seeking'), and Play pressed
+        // before that stream comes: the listener picked the place, so no rewind replaces the seek.
+        const A = book('a1', 60), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 0.5);
+        t.pm.pause();
+        await turns();
+        t.clock(120000);
+        t.pm.seek(25 * MIN);
+        t.pm.unpause();
+        await turns();
+        g.release();
+        await turns();
+        check('rewind (transcode): none after a seek asked while paused, its stream still on its way at Play', t.rec.rewindAsked.length === 0
+            && t.pm.changes.length === 1 && last(t.pm.streamInfos).playerStartPositionTicks === 25 * MIN && t.hub.position() === 25 * MIN
+            && t.rec.seeked.length === 1 && t.rec.seeked[0].to === 25 * MIN, { asked: t.rec.rewindAsked, changes: t.pm.changes.map(c => c.ticks / S) });
+        done(t, 'rewind transcode, seek while paused');
+    }
+    {
+        // A seek asked just before a pause, its stream still on its way when Play is pressed 6 s later: the rewind (3 s)
+        // goes back from where the seek goes, not from the old stream's place.
+        const A = book('a1', 60), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 0.5);
+        t.pm.seek(25 * MIN);
+        t.pm.pause();
+        await turns();
+        t.clock(6000);
+        t.pm.unpause();
+        await turns();
+        g.release();
+        await turns();
+        check('rewind (transcode): after a pause with a seek on its way, back from where the seek goes', JSON.stringify(t.rec.rewindAsked) === '[6000]'
+            && JSON.stringify(t.pm.changes.map(c => c.ticks / S)) === '[1500,1497]' && t.hub.position() === 1497 * S,
+        { asked: t.rec.rewindAsked, changes: t.pm.changes.map(c => c.ticks / S), pos: t.hub.position() / S });
+        done(t, 'rewind transcode, seek before the pause');
+    }
 
     // ---------------------------------------------------------------- crossOrigin
     {
@@ -1557,6 +1633,21 @@ function done(t, name) {
         await turns();
         check('boost (no Web Audio): not available', t.hub.boostAvailable() === false && t.hub.boost(true, true) === false);
         done(t, 'boost no Web Audio');
+    }
+    {
+        // A remote source loads without CORS (see crossOrigin), and Web Audio gets silence from media fetched so: no sound
+        // path is built for it, as for the Android app's route. The next file of the server's asks for CORS, and has it.
+        const R = book('r1', 30, { IsRemote: true }), A = book('a1', 30);
+        const t = await setup({ items: { r1: R, a1: A } });
+        await t.pm.play({ items: [R] });
+        await turns();
+        check('boost (a remote source, no CORS): refused, no sound path built', t.el().getAttribute('crossorigin') === null
+            && t.hub.boost(true, true) === false && t.hub.boostOn() === false && t.audio.sources === 0 && t.el().getAttribute('crossorigin') === null,
+        { sources: t.audio.sources, on: t.hub.boostOn() });
+        await t.pm.play({ items: [A] });
+        await turns();
+        check('boost (a remote source, no CORS): the next file of the server\'s has it', t.hub.boost(true, true) === true && t.hub.boostOn() === true && t.audio.sources === 1);
+        done(t, 'boost remote source');
     }
     {
         // Safari ignores an element's volume once it is routed into Web Audio: the volume goes on the path too.
@@ -2118,6 +2209,48 @@ function done(t, name) {
         done(t, 'stop during a play');
     }
     {
+        // Two plays asked one after the other from idle, the second's PlaybackInfo slower: the first one's start doesn't
+        // end the second one's move, and a Stop once the first plays still holds the second back.
+        const A0 = book('a0', 30), A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a0: A0, a1: A, b2: B }, profile: g.profile });
+        await t.pm.play({ items: [A0] });
+        await turns();
+        await t.pm.stop();
+        t.pm.play({ items: [A] });
+        t.pm.play({ items: [B] });
+        await turns();
+        const first = t.hub.item() === A && t.el().paused === false && t.pm.getCurrentPlayer() === t.player;
+        await t.pm.stop();
+        g.release();
+        await turns();
+        check('two plays from idle, a Stop once the first plays: the second, arriving, isn\'t played', first && t.hub.item() === null
+            && t.el().getAttribute('src') === null && reportsOf(t, 'start', 'b2').length === 0 && notPlayed(t) === 1 && t.pm.getCurrentPlayer() === null,
+        { first, item: t.hub.item() && t.hub.item().Id, starts: t.pm.reports.filter(r => r.kind === 'start').map(r => r.ItemId) });
+        done(t, 'stop after the first of two plays');
+    }
+    {
+        // Next pressed while a play asked of playbackManager loads (its metadata not in yet): Next stops that play's file
+        // (onPlaybackChanging), and jellyfin-web reports its start all the same (the play() interrupted, resolved). That
+        // start, while its play is still under way, doesn't end Next's move either: a Stop then holds the next file back.
+        const A1 = book('a1', 30), A2 = book('a2', 30), B = book('b2', 20), g = gatedNext('a2');
+        const t = await setup({ items: { a1: A1, a2: A2, b2: B }, profile: g.profile, durationOf: (url, id) => (id === 'b2' ? null : undefined) });
+        await t.pm.play({ items: [A1, A2] });
+        await turns();
+        t.pm.play({ items: [B] });
+        await turns();
+        const loading = t.hub.item() === B && t.el().readyState === 0;
+        t.pm.nextTrack();
+        await turns();
+        const startedB = reportsOf(t, 'start', 'b2').length === 1 && t.hub.item() === null;
+        await t.pm.stop();
+        g.release();
+        await turns();
+        check('Next while a play loads, a Stop after that play\'s start: the next file, arriving, isn\'t played', loading && startedB
+            && t.hub.item() === null && reportsOf(t, 'start', 'a2').length === 0 && notPlayed(t) === 1 && t.pm.getCurrentPlayer() === null,
+        { loading, startedB, item: t.hub.item() && t.hub.item().Id, starts: t.pm.reports.filter(r => r.kind === 'start').map(r => r.ItemId) });
+        done(t, 'stop after Next while a play loads');
+    }
+    {
         // Before onPlaybackChanging (jellyfin-web still fetching the items, checking the network): the file playing is
         // stopped as at any Stop, and the new one, coming after, isn't played. A play asked for after the Stop is the
         // listener's, and plays, before the one the Stop overtook arrives or after.
@@ -2190,6 +2323,31 @@ function done(t, name) {
             && last(t.pm.stops).nextItem === null && reportsOf(t, 'start', 'b2').length === 0 && t.hub.item() === null && notPlayed(t) === 1
             && starts.join() === 'a1 started,b2 interrupted', { loading, starts, current: !!t.pm.getCurrentPlayer() });
         done(t, 'stop as the file loads');
+    }
+    {
+        // ... from idle (a book played and stopped earlier on the page): no player is current until the file's play()
+        // settles, so jellyfin-web's Stop would call nobody (`playbackmanager.js` stop, 12.4 line 4087; a player becomes
+        // current only as its start is reported, line 3387): the Stop goes to this player all the same.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, durationOf: (url, id) => (id === 'b2' ? null : undefined) });
+        const starts = [];
+        t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        t.pm.play({ items: [B] });
+        await turns();
+        const loading = t.hub.item() === B && t.el().readyState === 0 && t.pm.getCurrentPlayer() === null;
+        await t.pm.stop();
+        if (t.el().getAttribute('src') !== null) {
+            t.media.metadata(t.el(), 1200); // the file loads, if it still may
+        }
+        await turns();
+        check('a Stop as the file loads from idle (no player current): stopped, its play() not answered', loading && t.pm.getCurrentPlayer() === null
+            && t.pm.stops.length === 2 && last(t.pm.stops).nextItem === null && reportsOf(t, 'start', 'b2').length === 0 && t.hub.item() === null
+            && t.el().paused === true && notPlayed(t) === 1 && starts.join() === 'a1 started,b2 interrupted',
+        { loading, starts, stops: t.pm.stops.length, current: !!t.pm.getCurrentPlayer() });
+        done(t, 'stop as the file loads from idle');
     }
     {
         // A Stop with no change of item on its way: stopped as ever, and the next play plays.
@@ -2388,6 +2546,53 @@ function done(t, name) {
         t.media.advance(el, 4.5);
         check('a stream change for another file: the reports follow the file playing', lastProgress(t).ItemId === 'b2' && near(lastProgress(t).PositionTicks, 5 * S), lastProgress(t));
         done(t, 'change for another file');
+    }
+    {
+        // A seek's stream change that lands once the same file has started again after a Stop (the book played again,
+        // its item fetched again): jellyfin-web builds the change from the item of the play it was asked under, and plays
+        // it whatever happened since (`playbackmanager.js` changeStream, setSrcIntoPlayer: 12.4 lines 1716, 1754, 1799).
+        const A = book('a1', 60), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [Object.assign({}, A)], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 4.5);
+        t.pm.seek(30 * MIN);
+        await t.pm.stop();
+        await t.pm.play({ items: [Object.assign({}, A)], startPositionTicks: 10 * MIN });
+        await turns();
+        const again = t.player.streamInfo, src = el.getAttribute('src');
+        g.release();
+        await turns();
+        check('a stream change of an earlier start of the same file: not played', t.pm.streamInfos.length === 3 && el.getAttribute('src') === src
+            && t.player.streamInfo === again && t.hub.position() === 10 * MIN && t.rec.seeked.length === 0
+            && logged(t, 'stream change after a stop: not played').length === 1, { pos: t.hub.position() / S, seeked: t.rec.seeked });
+        done(t, 'change of an earlier start of the file');
+    }
+    {
+        // Two seeks, the first one's server slower: the second lands with its stream, and the first one's stream, coming
+        // after that, isn't played (the place the listener picked last stays).
+        const A = book('a1', 30);
+        let changes = 0;
+        const g = gatedProfile((item, options) => !!options && ++changes === 1);
+        const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 4.5);
+        t.pm.seek(20 * MIN);
+        t.pm.seek(25 * MIN);
+        await turns();
+        const landed = t.pm.streamInfos.length === 2 && t.player.currentSrc() === t.pm.streamInfos[1].url && t.rec.seeked.length === 1;
+        g.release();
+        await turns();
+        check('an older seek\'s stream change, after a newer seek has landed: not played', landed && t.pm.streamInfos.length === 3
+            && t.player.currentSrc() === t.pm.streamInfos[1].url && t.player.streamInfo === t.pm.streamInfos[1] && t.hub.position() === 25 * MIN
+            && t.rec.seeked.length === 1 && logged(t, 'an older seek\'s stream change: not played').length === 1,
+        { landed, pos: t.hub.position() / S, seeked: t.rec.seeked.map(s => s.to / S) });
+        done(t, 'older seek\'s change after a newer one landed');
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a failing playbackstop listener

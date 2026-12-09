@@ -324,13 +324,14 @@
 
         // Smart rewind: on resuming after a pause, back a little, more the longer the break (DogEar's settings). Here, at
         // the element's play, every way of resuming gets it (the player, the now-playing bar, the lock screen, a headset).
+        // Back from where the player is (placeMs); none after a seek asked while paused (seeking).
         function rewindAfterPause() {
             var away = pausedAt ? Date.now() - pausedAt : 0;
             pausedAt = 0;
             var secs = away && opts && typeof hub.rewindSeconds === 'function' ? hub.rewindSeconds(away) : 0;
             if (secs > 0) {
                 log('rewind', { s: secs, awayS: Math.round(away / 1000) });
-                seekFile(Math.max(0, fileMs() - secs * 1000) * TICKS_PER_MS);
+                seekFile(Math.max(0, placeMs() - secs * 1000) * TICKS_PER_MS);
             }
         }
 
@@ -371,10 +372,11 @@
         }
 
         // jellyfin-web reads currentTime() for the stop report in its 'stopped' handler, and again when it starts the
-        // next file (onPlaybackChanging reports the stop a second time): both get where it stopped (finalAt).
+        // next file (onPlaybackChanging reports the stop a second time): both get where it stopped (finalAt), where a
+        // seek on its way goes.
         function stopped(atMs) {
             var src = opts.url;
-            finalAt = atMs != null ? atMs : fileMs();
+            finalAt = atMs != null ? atMs : placeMs();
             stopping = true;
             pausedAt = 0;
             el.pause();
@@ -471,8 +473,9 @@
         // ---- where a seek lands
 
         // A seek is known from the moment it is asked until it lands, and meanwhile the player is where it goes
-        // (hub.position): DogEar acts on the place picked, not on where the old stream still plays. The element's own
-        // seek (currentTime(ms), in direct play) lands at its 'seeked', and only that seek: not the element's way to a
+        // (hub.position, and placeMs for currentTime): DogEar acts on the place picked, and jellyfin-web reports it and
+        // skips on from it (seekRelative), not from where the old stream still plays. The element's own seek
+        // (currentTime(ms), in direct play) lands at its 'seeked', and only that seek: not the element's way to a
         // start. Any other lands at the play() of jellyfin-web's new stream from there (changeStream: a transcode's
         // seek, or one asked before the element could seek), which it asks the server for while the old stream plays
         // on, and which fires no 'seeking'. Every seek is seen: DogEar's and the player's own (seekFile), and
@@ -481,9 +484,11 @@
         // each as it lands (hub.seeked: from where, to where, in ticks). One that hasn't landed in 15 s is late (the
         // server is slow, or jellyfin-web got no stream): the player is where its stream is meanwhile, and the seek
         // still lands should its stream come. While a new stream is on its way, the old one running out or failing is
-        // no end of the file, nor an error (waitsForSeek).
+        // no end of the file, nor an error (waitsForSeek). A seek's stream that comes once a newer seek has landed
+        // isn't played (staleChange).
         var SEEK_LANDS_MS = 15000;
         var seeksWatched = null;
+        var seeksAsked = [], seeksMade = 0, seekLanded = 0; // the start's latest seeks (numbered), the last landed
 
         // A place in the file, in ticks: the element's time in direct play, otherwise a new stream from there.
         function seekFile(ticks) {
@@ -499,10 +504,20 @@
         }
 
         // A seek asked, to ms in the file (own: the element's own), from where the player is (where the seek before
-        // it goes, if one is on its way).
+        // it goes, if one is on its way). One asked while paused is the place the listener picked: no smart rewind from
+        // it (the element's 'seeking' says so too, but a new stream fires none).
         function seeking(ms, own) {
             var s = seekOnItsWay();
-            seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: Date.now(), element: !!own };
+            seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: Date.now(), element: !!own, n: ++seeksMade };
+            seeksAsked = seeksAsked.slice(-9).concat(seekTo);
+            pausedAt = 0;
+        }
+
+        // Where the player is, in ms (null when nothing plays): where a seek on its way goes while jellyfin-web gets a
+        // new stream from there, otherwise where the stream is (the element's own seek puts the element there at once).
+        function placeMs() {
+            var s = seekOnItsWay();
+            return s && !s.element ? s.ms : fileMs();
         }
 
         // The seek on its way (not late), or null.
@@ -515,6 +530,7 @@
         }
 
         function landed(s, atMs) {
+            seekLanded = s.n;
             log('seeked', { fromS: Math.round(s.from / 100) / 10, toS: Math.round(atMs / 100) / 10 });
             tellDogEar('seeked', { from: Math.floor(s.from * TICKS_PER_MS), to: Math.floor(atMs * TICKS_PER_MS) });
         }
@@ -577,7 +593,6 @@
         self.play = function (streamInfo) {
             if (streamChange(streamInfo) && staleChange(streamInfo)) {
                 // jellyfin-web made it the player's stream before play(): given back, so it reports nothing for it
-                log('stream change after a stop: not played', { item: streamInfo.item && streamInfo.item.Id });
                 self.streamInfo = opts;
                 return Promise.resolve();
             }
@@ -589,6 +604,7 @@
             watchSeeks();
             if (!streamChange(streamInfo)) {
                 seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands (below)
+                seeksAsked = [];
             }
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
@@ -700,8 +716,8 @@
             }
         };
 
-        // The stream's time in ms: jellyfin-web adds transcodingOffsetTicks to it (its getCurrentTicks). Set: a place in
-        // the file (its changeStream, only when seekable()).
+        // The stream's time in ms, where a seek on its way goes (placeMs): jellyfin-web adds transcodingOffsetTicks to
+        // it (its getCurrentTicks). Set: a place in the file (its changeStream, only when seekable()).
         self.currentTime = function (ms) {
             if (ms != null) {
                 if (opts && el) {
@@ -711,7 +727,7 @@
                 }
                 return undefined;
             }
-            var at = opts ? fileMs() : finalAt;
+            var at = opts ? placeMs() : finalAt;
             return at != null ? at - addedMs() : 0;
         };
 
@@ -1281,7 +1297,12 @@
                         cancelledAfterLetGo(pm);
                     }
                     changeAt = 0;
-                    move = null;
+                    // The move's end, unless a play asked of playbackManager is still under way: this may be an
+                    // older play's start, failure or cancel, and the move a newer one's. Each such play ends its own
+                    // (settled).
+                    if (!playsUnderWay.length) {
+                        move = null;
+                    }
                 });
             });
         }
@@ -1399,6 +1420,9 @@
         // player. A Stop then, naming this player or none, is the user's Stop of what plays, and goes to this player:
         // jellyfin-web's stop calls the player named, or the current one, and with none would call nobody (12.4
         // `playbackmanager.js` stop, line 4087), so nothing would reset the queue, announce the stop or hide the bar.
+        // And while this player's stream starts with no player current (a book started from idle: a player becomes
+        // current only as its start is reported, line 3387), a Stop naming none that overtook its play goes to this
+        // player too, so the play() it interrupts is left unanswered (see "a stop between two items").
         function watchStop(pm) {
             var stop = pm.stop;
             if (typeof stop !== 'function') {
@@ -1410,8 +1434,9 @@
             pm.stop = function (player) {
                 var letGoStop = (!player || player === self) && letGoUnderWay(pm);
                 stopAsked = !player || player === pm._currentPlayer || letGoStop ? endChange() : false;
+                var toSelf = letGoStop || (!player && !pm._currentPlayer && !!opts && !errorsLive && overtaken(opts));
                 try {
-                    return letGoStop ? stop.call(this, self) : stop.apply(this, arguments);
+                    return toSelf ? stop.call(this, self) : stop.apply(this, arguments);
                 } finally {
                     stopAsked = false;
                 }
@@ -1442,10 +1467,19 @@
         // (line 3558: no stop report, no 'playbackstop', the session stays), and then the new stream plays anyway, after
         // the listener stopped it. A Stop pressed before the flag is set is heard, and then the new stream plays all the
         // same. So a stop here clears the flag first (jellyfin-web hears it), and a stream change that lands when this
-        // player holds nothing, or another file, isn't played (play), whatever jellyfin-web set it as.
+        // player holds nothing, or another file, isn't played (play), whatever jellyfin-web set it as. Nor is one asked
+        // under another play of the file: jellyfin-web builds a change from the item of the play it was asked under
+        // (lines 1716 and 1754), which a new start of the file has fetched again. Nor one of a seek that a newer seek
+        // has landed after (see "where a seek lands"). Each is logged as not played.
         function staleChange(streamInfo) {
-            var item = streamInfo.item;
-            return !opts || !!(item && opts.item && item.Id !== opts.item.Id);
+            var item = streamInfo.item, ms = (streamInfo.playerStartPositionTicks || 0) / TICKS_PER_MS;
+            var asked = seeksAsked.filter(function (s) { return Math.abs(s.ms - ms) < 1000; }).pop();
+            var stale = !opts || (item && opts.item && item !== opts.item) ? 'stream change after a stop'
+                : !!asked && asked.n < seekLanded ? 'an older seek\'s stream change' : '';
+            if (stale) {
+                log(stale + ': not played', { item: item && item.Id });
+            }
+            return !!stale;
         }
 
         // Whether a play() is jellyfin-web's change of the stream playing (changeStream): the one play whose streamInfo
@@ -1663,7 +1697,8 @@
             applyVolume();
         };
 
-        // Voice boost on or off; false when it can't be (no Web Audio, iOS, or no sound path yet and not from a tap).
+        // Voice boost on or off; false when it can't be (no Web Audio, iOS, or no sound path yet and not from a tap, or
+        // while a remote source plays without CORS: the sound path would get silence from it, see play).
         hub.boost = function (on, fromTap) {
             if (!el || !boostAvailable()) {
                 return false;
@@ -1672,7 +1707,7 @@
                 if (!on) {
                     return true; // off already
                 }
-                if (!fromTap) {
+                if (!fromTap || (opts && !el.crossOrigin)) {
                     return false;
                 }
                 try {
