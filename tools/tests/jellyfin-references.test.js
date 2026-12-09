@@ -12,7 +12,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFile, spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..', '..');
 const TARGETS = fs.readFileSync(path.join(ROOT, 'Directory.Build.targets'), 'utf8');
@@ -27,9 +27,9 @@ const sorted = (list) => [...new Set(list)].sort();
 const same = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
 
 // What Directory.Build.targets names: the packages it removes, and the DLLs it gives, in --refdir mode.
-const removed = sorted((TARGETS.match(/<PackageReference Remove="([^"]+)"/) || [, ''])[1].split(';').filter(Boolean));
-const given = sorted([...TARGETS.matchAll(/<Reference Include="([^"]+)" HintPath="\$\(JellyfinRefDir\)\/\1\.dll"/g)].map((m) => m[1]));
-const referenceRemoved = sorted((TARGETS.match(/<Reference Remove="([^"]+)"/) || [, ''])[1].split(';').filter(Boolean));
+const list = (tag, attribute) => (TARGETS.match(new RegExp(`<${tag} ${attribute}="([^"]+)"`)) || [, ''])[1].split(';').filter(Boolean);
+const removed = list('PackageReference', 'Remove');
+const given = list('_JellyfinRefDll', 'Include');
 
 // ---- The list is Jellyfin.Controller's NuGet graph ----
 
@@ -58,7 +58,6 @@ for (const version of versions) {
     check(`Jellyfin.Controller ${version}: its packages are the ones --refdir removes`, same([...packages], removed), { packages: sorted([...packages]), removed });
     check(`Jellyfin.Controller ${version}: its DLLs are the ones --refdir gives`, same([...dlls], given), { dlls: sorted([...dlls]), given });
 }
-check('the DLLs --refdir gives are the References it removes first', given.length > 0 && same(given, referenceRemoved), { given, referenceRemoved });
 
 // ---- A new plugin and a test project, evaluated ----
 
@@ -95,44 +94,43 @@ const refdir = path.join(scratch, 'jellyfin');
 fs.mkdirSync(refdir);
 for (const name of given) fs.writeFileSync(path.join(refdir, name + '.dll'), '');
 
-function items(csproj, props) {
-    const r = spawnSync('dotnet', ['msbuild', csproj, '-nologo', '-getItem:PackageReference', '-getItem:Reference', ...props],
-        { encoding: 'utf8', cwd: scratch });
-    const out = r.stdout || '';
+// Each dotnet run is a cold start of a second or two, and none depends on another: they run at once.
+const dotnet = (args) => new Promise((resolve) => execFile('dotnet', args, { cwd: scratch, maxBuffer: 1 << 24 },
+    (error, stdout, stderr) => resolve({ status: error ? error.code || 1 : 0, stdout, stderr })));
+async function items(csproj, props) {
+    const r = await dotnet(['msbuild', csproj, '-nologo', '-getItem:PackageReference', '-getItem:Reference', ...props]);
     try {
-        const parsed = JSON.parse(out.slice(out.indexOf('{'))).Items;
+        const parsed = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))).Items;
         return { packages: (parsed.PackageReference || []).map((p) => p.Identity), references: parsed.Reference || [] };
     } catch {
-        return { error: out + (r.stderr || ''), packages: [], references: [] };
+        return { error: r.stdout + r.stderr, packages: [], references: [] };
     }
 }
 const dir = ['-p:JellyfinRefDir=' + refdir];
 const hints = (refs) => refs.every((r) => path.normalize(r.HintPath) === path.join(refdir, r.Identity + '.dll'));
-
-let r = items(plugin, dir);
-check('a new plugin, --refdir: the DLLs, from the folder, not copied beside it', same(r.references.map((x) => x.Identity), given)
-    && hints(r.references) && r.references.every((x) => x.Private === 'false'), r);
-check('a new plugin, --refdir: no Jellyfin package', r.packages.length === 0, r);
-r = items(tests, dir);
-check('a test project, --refdir: the DLLs, copied beside its build (it runs Jellyfin\'s code)', same(r.references.map((x) => x.Identity), given)
-    && hints(r.references) && r.references.every((x) => x.Private === 'true'), r);
-check('a test project, --refdir: no Jellyfin package', r.packages.length === 0, r);
-r = items(older, dir);
-check('a plugin with --refdir References of its own: the DLLs once each, from the folder, not copied beside it',
-    r.references.length === given.length && same(r.references.map((x) => x.Identity), given)
-    && hints(r.references) && r.references.every((x) => x.Private === 'false'), r);
-r = items(other, dir);
-check('another project, --refdir: left as it is', same(r.packages, ['Jellyfin.Controller']) && r.references.length === 0, r);
-for (const [name, csproj] of [['a new plugin', plugin], ['a test project', tests]]) {
-    r = items(csproj, []);
-    check(`${name}, default mode: its own package, nothing added`, same(r.packages, ['Jellyfin.Controller']) && r.references.length === 0, r);
-}
-
 // A folder without Jellyfin's DLLs (a typo, or a path relative to somewhere else) stops before restore, naming it.
 const wrong = path.join(scratch, 'not-jellyfin');
-const restore = spawnSync('dotnet', ['restore', plugin, '-nologo', '-p:JellyfinRefDir=' + wrong], { encoding: 'utf8', cwd: scratch });
-check('--refdir without Jellyfin\'s DLLs: restore stops, naming the folder', restore.status !== 0
-    && restore.stdout.includes(path.join(wrong, 'MediaBrowser.Controller.dll')), restore.stdout.slice(-1500));
 
-console.log(`jellyfin-references: ${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+(async () => {
+    const [inPlugin, inTests, inOlder, inOther, defPlugin, defTests, restore] = await Promise.all([
+        items(plugin, dir), items(tests, dir), items(older, dir), items(other, dir), items(plugin, []), items(tests, []),
+        dotnet(['restore', plugin, '-nologo', '-p:JellyfinRefDir=' + wrong])]);
+    for (const [name, r, copied] of [
+        ['a new plugin, --refdir: the DLLs, from the folder, not copied beside it', inPlugin, 'false'],
+        ['a test project, --refdir: the DLLs, copied beside its build (it runs Jellyfin\'s code)', inTests, 'true'],
+        ['a plugin with --refdir References of its own: the DLLs once each, from the folder, not copied beside it', inOlder, 'false']]) {
+        check(name, r.references.length === given.length && same(r.references.map((x) => x.Identity), given)
+            && hints(r.references) && r.references.every((x) => x.Private === copied), r);
+    }
+    check('a new plugin, --refdir: no Jellyfin package', inPlugin.packages.length === 0, inPlugin);
+    check('a test project, --refdir: no Jellyfin package', inTests.packages.length === 0, inTests);
+    check('another project, --refdir: left as it is', same(inOther.packages, ['Jellyfin.Controller']) && inOther.references.length === 0, inOther);
+    for (const [name, r] of [['a new plugin', defPlugin], ['a test project', defTests]]) {
+        check(`${name}, default mode: its own package, nothing added`, same(r.packages, ['Jellyfin.Controller']) && r.references.length === 0, r);
+    }
+    check('--refdir without Jellyfin\'s DLLs: restore stops, naming the folder', restore.status !== 0
+        && restore.stdout.includes(path.join(wrong, 'MediaBrowser.Controller.dll')), restore.stdout.slice(-1500));
+
+    console.log(`jellyfin-references: ${pass} passed, ${fail} failed`);
+    process.exit(fail ? 1 : 0);
+})();

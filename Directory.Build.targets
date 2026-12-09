@@ -11,7 +11,10 @@
        waits for a level): build past it with -p:TreatWarningsAsErrors=false until it is fixed.
        Set here, after the project file, so a plugin's own settings (GenerateDocumentationFile or
        TreatWarningsAsErrors false) don't turn these off. -->
-  <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('Jellyfin.Plugin.'))">
+  <PropertyGroup>
+    <_JellyfinPluginProject>$(MSBuildProjectName.StartsWith('Jellyfin.Plugin.'))</_JellyfinPluginProject>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(_JellyfinPluginProject)' == 'true'">
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <!-- The SDK has already turned GenerateDocumentationFile into this path by now, so a project that set it false
          needs the path itself. -->
@@ -22,7 +25,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904;NU1905</WarningsNotAsErrors>
   </PropertyGroup>
-  <ItemGroup Condition="$(MSBuildProjectName.StartsWith('Jellyfin.Plugin.'))">
+  <ItemGroup Condition="'$(_JellyfinPluginProject)' == 'true'">
     <!-- Hashed into obj/*.CoreCompileInputs.cache, which decides whether the compile is up to date. -->
     <CoreCompileCache Include="TreatWarningsAsErrors=$(TreatWarningsAsErrors)" />
   </ItemGroup>
@@ -37,23 +40,19 @@
        aren't: a plugin can't use them through NuGet either. The default mode, and what ships, are each project's own.
        A test project's copies stay beside its build, as it runs Jellyfin's code. Switching modes needs a restore
        (never no-restore): a project restored for NuGet still compiles against NuGet's DLLs. -->
-  <PropertyGroup>
-    <_JellyfinTestProject>false</_JellyfinTestProject>
+  <PropertyGroup Condition="'$(JellyfinRefDir)' != ''">
     <!-- A tests folder inside the repository (<Plugin>/tests/…): the path above it doesn't count. -->
-    <_JellyfinTestProject Condition="$([System.String]::Concat('/', $([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)')), '/').Replace('\', '/').Contains('/tests/'))">true</_JellyfinTestProject>
-    <_JellyfinRefDirProject Condition="'$(JellyfinRefDir)' != '' And ($(MSBuildProjectName.StartsWith('Jellyfin.Plugin.')) Or '$(_JellyfinTestProject)' == 'true')">true</_JellyfinRefDirProject>
+    <_JellyfinProjectPath>/$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)').Replace('\', '/'))/</_JellyfinProjectPath>
+    <_JellyfinTestProject>false</_JellyfinTestProject>
+    <_JellyfinTestProject Condition="$(_JellyfinProjectPath.Contains('/tests/'))">true</_JellyfinTestProject>
+    <_JellyfinRefDirProject Condition="'$(_JellyfinPluginProject)' == 'true' Or '$(_JellyfinTestProject)' == 'true'">true</_JellyfinRefDirProject>
   </PropertyGroup>
   <ItemGroup Condition="'$(_JellyfinRefDirProject)' == 'true'">
+    <_JellyfinRefDll Include="MediaBrowser.Controller;MediaBrowser.Model;MediaBrowser.Common;Jellyfin.Data;Jellyfin.Database.Implementations;Jellyfin.Extensions;Emby.Naming;Jellyfin.MediaEncoding.Keyframes"
+                     HintPath="$(JellyfinRefDir)/%(Identity).dll" Private="$(_JellyfinTestProject)" />
     <PackageReference Remove="Jellyfin.Controller;Jellyfin.Model;Jellyfin.Common;Jellyfin.Data;Jellyfin.Database.Implementations;Jellyfin.Extensions;Jellyfin.Naming;Jellyfin.MediaEncoding.Keyframes" />
-    <Reference Remove="MediaBrowser.Controller;MediaBrowser.Model;MediaBrowser.Common;Jellyfin.Data;Jellyfin.Database.Implementations;Jellyfin.Extensions;Emby.Naming;Jellyfin.MediaEncoding.Keyframes" />
-    <Reference Include="MediaBrowser.Controller" HintPath="$(JellyfinRefDir)/MediaBrowser.Controller.dll" Private="$(_JellyfinTestProject)" />
-    <Reference Include="MediaBrowser.Model" HintPath="$(JellyfinRefDir)/MediaBrowser.Model.dll" Private="$(_JellyfinTestProject)" />
-    <Reference Include="MediaBrowser.Common" HintPath="$(JellyfinRefDir)/MediaBrowser.Common.dll" Private="$(_JellyfinTestProject)" />
-    <Reference Include="Jellyfin.Data" HintPath="$(JellyfinRefDir)/Jellyfin.Data.dll" Private="$(_JellyfinTestProject)" />
-    <Reference Include="Jellyfin.Database.Implementations" HintPath="$(JellyfinRefDir)/Jellyfin.Database.Implementations.dll" Private="$(_JellyfinTestProject)" />
-    <Reference Include="Jellyfin.Extensions" HintPath="$(JellyfinRefDir)/Jellyfin.Extensions.dll" Private="$(_JellyfinTestProject)" />
-    <Reference Include="Emby.Naming" HintPath="$(JellyfinRefDir)/Emby.Naming.dll" Private="$(_JellyfinTestProject)" />
-    <Reference Include="Jellyfin.MediaEncoding.Keyframes" HintPath="$(JellyfinRefDir)/Jellyfin.MediaEncoding.Keyframes.dll" Private="$(_JellyfinTestProject)" />
+    <Reference Remove="@(_JellyfinRefDll)" />
+    <Reference Include="@(_JellyfinRefDll)" />
   </ItemGroup>
   <!-- A folder without Jellyfin's DLLs (a typo; a relative path, which MSBuild reads from each project's folder) would
        leave every reference unresolved, and a flood of compile errors that don't name it. -->
