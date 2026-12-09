@@ -24,14 +24,16 @@ plugins split by player, not by detecting each other:
   other plugin's wrapper keeps it (Web Client Fixes' `keepMarks`). Either one can load first.
 So both can run at the same time without either needing the other.
 
-Code a plugin ships (its device scripts and server code) is never shared with another plugin, and no conversation edits
-another plugin's folder. A patch two plugins need is written in each, for its own players or pages, and handed over as a
-copy through *Plugin TODOs* (below): whichever plugin fixes it first adds an item for the other. A later change to a
-patch the other plugin also carries (a review fix, a change a new Jellyfin version needs) is handed over the same way:
-when the patch's ledger entry or its item names the other plugin's copy, add an item with the change. A patch every
-plugin needs gets an item for each and an `all-` item that tracks them, as with the Range and Vary gaps in each plugin's
-edit of Jellyfin's web page (Home Load Probe's `a1608d9` was the copy the others adapted; `all-index-range-head`).
-Build and test code that two or more plugins need goes in `tools/`, which the All plugins conversation keeps.
+Code a plugin ships (its device scripts, settings pages and server code: what goes in its zip) is never shared with
+another plugin, and no conversation edits another plugin's folder. A patch two plugins need is written in each, for its
+own players or pages, and handed over as a copy through *Plugin TODOs* (below): whichever plugin fixes it first adds an
+item for the other. A later change to a patch the other plugin also carries (a review fix, a change a new Jellyfin
+version needs) is handed over the same way, with an item for the change: look for the other plugin's copy in the
+patch's ledger entry and in the items, closed ones included (search for its commit or the code it touches). A patch
+every plugin needs gets an item for each from the plugin that fixes it first, plus an `all-` item for the All plugins
+conversation that tracks them, as with the Range and Vary gaps in each plugin's edit of Jellyfin's web page (Home Load
+Probe's `a1608d9` was the copy the others adapted; `all-index-range-head`). Build and test code that two or more
+plugins need goes in `tools/`, which the All plugins conversation keeps.
 
 The main case is Web Client Fixes and DogEar, split by player:
 - **DogEar first:** when the bug also hits Jellyfin's own players (it usually does), a `wcf-` item has Web Client Fixes
