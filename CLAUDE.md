@@ -167,9 +167,10 @@ with your plugin alone, without its no-plugin run or its release-candidate compa
    version). A test that passes there doesn't pin the fix down: change it until it fails.
 4. **Touch only your own players and elements** (*One plugin per conversation*, above).
 5. **Run the live check alone** when *When to do what* (below) calls for one, and say what it covered.
-6. **Record it:** the ledger entry (for a Jellyfin bug); the item the fix came from (a new one if none holds it), its
-   `kind` now `release`, with the device steps for what only a device can show (the release moves them to the device
-   checklist: *Device checklists*, below), and the other plugin's copy when the bug hits both (above).
+6. **Record it:** the ledger entry (for a Jellyfin bug); the item the fix came from (a new one if none holds it; beside
+   an `upstream` item, which stays as it is), its `kind` now `release`, with the device steps for what only a device can
+   show (the release moves them to the device checklist: *Device checklists*, below), and the other plugin's copy when
+   the bug hits both (above).
 7. **Search for the same mistake elsewhere** in your plugin (the same call, pattern or assumption), and fix those too or
    say why they are fine. Do the same after a review finding.
 
@@ -218,18 +219,18 @@ any code lands:
 
 **Proving a reorganization:** by `tools/check-moves.sh --plugin <Folder> <base> [<head>]` (no `<head>`: the working
 tree), not by reading the diff. Read every changed file it lists as not checked (CSS, HTML, project files, tests' C#,
-README). README *Code organization* says what it compares and its limits. Where it exits 2 (a plugin's C# with a string
-literal that spans lines), read the C# and name it in the commit; run `--dll` through the lock.
-- What the tool rejects isn't a reorganization: a changed or moved statement, or a new helper, makes it a simplify. A
-  script split into a new file fails the tool (a new file, and statements gone from the old one): it is a reorganize
-  only when the commit names the split and the files were read, with a `medium` `/code-review`, and it is never listed
-  in `.git-blame-ignore-revs`.
+README). What it compares and its limits (a plugin's C# with a string literal that spans lines exits 2: read the C# and
+name it in the commit; `--dll`, through the lock): README *Code organization*.
+- What the tool rejects isn't a reorganization: a changed or moved statement, or a new helper, makes it a simplify. The
+  one exception: a script split into a new file fails the tool (a new file, and statements gone from the old one): it is
+  a reorganize only when the commit names the split and the files were read, with a `medium` `/code-review`, and it is
+  never listed in `.git-blame-ignore-revs`.
 - The root `.git-blame-ignore-revs` lists a commit (never a comment rewording, above) only when `tools/check-moves.sh
   --plugin <Folder> <commit>^ <commit>` says OK with nothing not checked, or its comment there names the files that were
   read, under a `# <Plugin>: <subject>` comment. It hides the whole commit from `git blame`; for a file split off from
   another, `git blame -C -C` follows the lines.
-- Then build and run the suites alone on the finished stack, with the same pass counts; the live check alone only when
-  a file the tool didn't check is a page or a device script.
+- Then build and run the suites alone on the finished stack, with the same pass counts; the live check alone only when a
+  file the tool didn't check is a page, a device script or server code.
 
 **Organization and readability** (the details, and what `tools/check-organization.js` checks: README *Code
 organization*):
@@ -269,7 +270,7 @@ Server code that runs on every request returns after one switch or path check wh
 - **The live check alone,** when a page, a device script or server code changed: `JELLYFIN_LIVE_PLUGINS=<Folder>
   ./tools/live-server.sh`, then `node tools/live-pages.js <dir>` and the plugin's own live checks (README *Checking the
   plugins in a real Jellyfin*), per fix or once per batch on the stacked result before pushing. The pull request says
-  what was checked live and what still needs a device, as the commit message does (above).
+  what it covered, alone and (before a release, with every plugin installed) together, and what still needs a device.
 - **Every batch** (the commits since the last review round: a few fixes, a feature, a rewrite), before its pull request
   and at the latest before the version commit: `/simplify` on the batch's diff, tests and tools included, then
   `/code-review` on the same diff with the simplify's commits in, so it reads the final code. A review follows every
@@ -289,25 +290,25 @@ Server code that runs on every request returns after one switch or path check wh
   the reviewed code as for any review fix; the message says what the simplify's proof missed. Where later commits build
   on that part, fix it on top instead, and say why.
 - **The whole plugin:** `/code-review <level> <Folder>/` over all of its code, one run per lane for a plugin over 2,000
-  lines, before its first release, after a batch whose fix and feature commits change more than 1,000 lines (counted as
-  for `/simplify`, above), and when the user asks. Before a first release, in this order, so the review comes after
-  every change it covers: the batch's last review round, a reorganize of what is due, a simplify of the whole plugin,
-  the whole plugin's review, then the version commit. After a 1,000-line batch, the same order without the simplify,
-  before the next version commit.
+  lines, before its first release, after a batch whose fix and feature commits change more than 1,000 lines (`git diff
+  --shortstat`, added plus removed), and when the user asks. Before a first release, in this order, so the review comes
+  after every change it covers: the batch's last review round, a reorganize of what is due, a simplify of the whole
+  plugin, the whole plugin's review, then the version commit. After a 1,000-line batch, the same order without the
+  simplify, before the next version commit.
 - **Reorganize** when it is due: a map out of step with its headers, a script past 500 lines without one, a section past
   300 lines without sub-sections, two concerns in one section, a C# file against the type-per-file rule (above), a
-  plugin's first release, a 1,000-line batch (above). Only those last two hold a release: their reorganize comes before
-  the next version commit. The others are due the next time a batch changes that file, in the reorganize right after
-  that batch, and a release doesn't wait for it: a file nobody changes keeps its debt harmlessly; one that changes gets
-  it paid. A reorganize is a batch of its own (no `/simplify`; its review is below), right after a batch's last review
-  round, so the next batch's diff starts after it. Only once every lane's work is stacked on your branch and no other
-  open branch changes the same files (`git fetch`, then `git diff --stat origin/main...<branch> -- <files>` for each
-  branch in `git branch -r --no-merged origin/main`): a reorganization conflicts with every parallel edit to them. When
-  such a branch holds up a release, merge it first if it is yours; if it is another conversation's, tell the user, who
-  chooses between waiting for it and releasing without the reorganize (it then comes before the following version
-  commit). A first release always waits for its reorganize. Never between a version commit and its manifest. A
-  reorganization the tool checks in full needs no `/code-review`; files it can't check (CSS, HTML, a moved shell script)
-  take a `medium` review.
+  plugin's first release, a batch whose fix and feature commits change more than 1,000 lines (above). Only those last
+  two hold a release: their reorganize comes before the next version commit. The others are due the next time a batch
+  changes that file, in the reorganize right after that batch, and a release doesn't wait for it: a file nobody changes
+  keeps its debt harmlessly; one that changes gets it paid. A reorganize is a batch of its own (no `/simplify`; its
+  review is below), right after a batch's last review round, so the next batch's diff starts after it. Only once every
+  lane's work is stacked on your branch and no other open branch changes the same files (`git fetch`, then `git diff
+  --stat origin/main...<branch> -- <files>` for each branch in `git branch -r --no-merged origin/main`): a
+  reorganization conflicts with every parallel edit to them. When such a branch holds up a release, merge it first if it
+  is yours; if it is another conversation's, tell the user, who chooses between waiting for it and releasing without the
+  reorganize (it then comes before the following version commit). A first release always waits for its reorganize. Never
+  between a version commit and its manifest. A reorganization the tool checks in full needs no `/code-review`; files it
+  can't check (CSS, HTML, a moved shell script) take a `medium` review.
 
 ## The cloud environment
 
@@ -320,10 +321,10 @@ in `../jellyfin/`, for checking a bug against Jellyfin's code and citing its fil
 Tests and live checks run on the current stable release, the version this environment installs (12.4 today): when
 Jellyfin ships a new one, the All plugins conversation moves the setup script, `tools/live-server.sh`'s default, the
 citations' source and README's version numbers to it, and pings each plugin that has a `waiting` item on that version. A
-conversation open across the move then removes `/tmp/jellyfin-live` (`tools/live-server.sh` refuses a folder that holds
-another version's data) or starts a new session, and clones `../jellyfin/` again at the new tag: the move's item says
-so. The move also asks the user whether to raise each plugin's `targetAbi`: until a plugin's is raised, its releases are
-also live-checked on the previous stable version (README *Releasing* step 2), and its workarounds for bugs the new
+conversation open across the move then clones `../jellyfin/` again at the new tag (or starts a new session): the move's
+item says so. `tools/live-server.sh` moves `/tmp/jellyfin-live` to the new version on its next start, as a user's server
+would. The move also asks the user whether to raise each plugin's `targetAbi`: until a plugin's is raised, its releases
+are also live-checked on the previous stable version (README *Releasing* step 2), and its workarounds for bugs the new
 version fixed stay. Within a fix, only the bug is also checked on a release candidate (fix step 2); what each release
 candidate brings is below. Live checks log refused requests to `www.gstatic.com` (jellyfin-web's Chromecast script and
 fonts) and to Jellyfin's movie metadata providers: harmless, and left blocked on purpose. A conversation in the Default
@@ -358,9 +359,10 @@ release. Follow README *Releasing*, every step, in order. In a Claude session:
 - **Never merge before the release exists and checks out** (README step 6: tag on the head commit, zip MD5 equal to
   `manifest.json`). Merge through the API with `merge_method=merge` and `sha` set to the head SHA from
   `git rev-parse HEAD`; never type a SHA by hand.
-- **`./build.sh --manifest --release <Folder>` once per version** (README step 2). Later rebuilds without `--manifest`
-  report it `unchanged` until the release; a plugin changed after its release reports that version `CHANGED` until its
-  next is set. Never overwrite a published version with `--replace`.
+- **`./build.sh --manifest --release <Folder>` once per version.** Later rebuilds without `--manifest` report it
+  `unchanged` until the release; a plugin changed after its release reports that version `CHANGED` until its next is
+  set. When `--manifest` stops on a plugin `--release` names (README step 2), bump its version; never `--replace` (which
+  overwrites a listed version) a published one.
 - **After merging**, verify README step 8, move the shipped items' device steps to their checklists and close the items
   (*Plugin TODOs*, below), set the ledger entries of the fixes it shipped to `fixed` with `fix` and `since` (DogEar: its
   `dogear` field; below), then fast-forward the working branch to `main`.
@@ -478,5 +480,6 @@ commit TODO notes to the repository.
 - **The user writes the list too:** marks items done on the page (device checklists, mostly) and may add or edit items
   (*Reopen*, above).
 - **Waiting on other work** (another plugin's change, a merge): `kind` `waiting`, with what it waits for named in
-  `details`. Once that work is in (merged to `main`, or, for a Jellyfin version, the environment moved to it), the
-  conversation the item is for makes it `todo` (or `release`, once committed) or closes it.
+  `details`. Once that work is in (merged to `main`; for a shared patch, its copy in the item, above; or, for a Jellyfin
+  version, the environment moved to it), the conversation the item is for makes it `todo` (or `release`, once committed)
+  or closes it.
