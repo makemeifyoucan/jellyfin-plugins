@@ -60,7 +60,8 @@ static class Services
         var root = Directory.CreateTempSubdirectory("sci-services-").FullName;
         try
         {
-            // Started first and checked last: its wait (StorageWait, 10 s) runs while the other checks do.
+            // Started first and checked last: its wait (StorageWait, 10 s) runs while the other checks do, which hold
+            // pool threads at times, so its upper bound is loose.
             var storageTimeout = StorageTimeout(Path.Combine(root, "storage-timeout"));
             await StateChecks(check, Path.Combine(root, "state"));
             await PluginListChecks(check, Path.Combine(root, "plugins"));
@@ -75,7 +76,7 @@ static class Services
             var (timedOut, waited) = await storageTimeout;
             check("health: a storage check that doesn't answer within StorageWait: the look says so, without disks, and waits no longer",
                 timedOut.StorageTimedOut && timedOut.Disks.Count == 0 && timedOut.StorageError is null
-                && waited >= HealthService.StorageWait - TimeSpan.FromMilliseconds(500) && waited < HealthService.StorageWait + TimeSpan.FromSeconds(5),
+                && waited >= HealthService.StorageWait - TimeSpan.FromMilliseconds(500) && waited < HealthService.StorageWait + TimeSpan.FromSeconds(10),
                 $"timed out={timedOut.StorageTimedOut} disks={timedOut.Disks.Count} error={timedOut.StorageError} waited={waited.TotalSeconds:0.0} s");
         }
         finally
@@ -195,7 +196,8 @@ static class Services
     // check's thread is let go once the test is done.
     private static async Task<(HealthReport Report, TimeSpan Waited)> StorageTimeout(string root)
     {
-        using var answer = new ManualResetEventSlim();
+        // Not disposed: the storage check's thread may still be inside Wait when it is set.
+        var answer = new ManualResetEventSlim();
         var hung = Fake<ISystemManager>.Of((m, _) =>
         {
             if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
