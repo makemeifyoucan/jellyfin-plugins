@@ -184,8 +184,11 @@ public sealed partial class BookService
             }
             else if (bookPositionTicks > acc)
             {
+                // Heard now, and after the files before it, even when it already holds this position (the same place set
+                // again after part of an earlier file was heard): Set keeps an unchanged entry's old time, and the
+                // book would then resume after the earlier file stamped above, at this file's start.
                 _justFinished.TryTake((user.Id, f.Id));
-                _store.Set(user.Id, f.Id, bookPositionTicks - acc, false, book.KeyAt(i));
+                _store.Set(user.Id, f.Id, bookPositionTicks - acc, false, book.KeyAt(i), DateTime.UtcNow);
                 SaveWatched(user, f, false, bookPositionTicks - acc, now, UserDataSaveReason.PlaybackProgress);
             }
             else

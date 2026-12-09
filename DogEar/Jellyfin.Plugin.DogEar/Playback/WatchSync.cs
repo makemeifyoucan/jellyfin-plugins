@@ -38,7 +38,12 @@ public static class WatchSync
                 return;
             }
 
-            ud.LastPlayedDate = pos.T;
+            // A time that isn't known (a book Jellyfin marks played without a date) dates nothing: not year 1.
+            if (ResumeCalculator.Known(pos.T) is { } heard)
+            {
+                ud.LastPlayedDate = heard;
+            }
+
             userData.SaveUserData(user, file, ud, UserDataSaveReason.Import, CancellationToken.None);
         }
         catch (Exception ex)

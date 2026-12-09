@@ -82,9 +82,10 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Puts a stored edit (and cover) back onto a book whose Jellyfin item was re-created, e.g. after a rename.
+    /// Puts a stored edit (and cover) back onto a book whose Jellyfin item was re-created, e.g. after a rename. Whole once
+    /// started, so it takes no token: the edit and the cover are written whatever happens to the caller.
     /// </summary>
-    public async Task ReapplyAsync(Book book, BookOverride o, CancellationToken ct)
+    public async Task ReapplyAsync(Book book, BookOverride o)
     {
         if (o.HasItemEdits)
         {
@@ -93,11 +94,11 @@ public sealed partial class BookService
 
         if (o.CoverFile is not null && System.IO.File.Exists(o.CoverFile))
         {
-            await SetCoverAsync(book, o.CoverFile, MimeFor(o.CoverFile), ct).ConfigureAwait(false);
+            await SetCoverAsync(book, o.CoverFile, MimeFor(o.CoverFile)).ConfigureAwait(false);
         }
         else if (!string.IsNullOrEmpty(o.CoverUrl))
         {
-            await SetCoverFromUrlAsync(book, o.CoverUrl, ct).ConfigureAwait(false);
+            await SetCoverFromUrlAsync(book, o.CoverUrl).ConfigureAwait(false);
         }
 
         _index.Invalidate();
@@ -325,7 +326,7 @@ public sealed partial class BookService
                 return false;
             }
 
-            await SetCoverAsync(book, copy, mimeType, ct).ConfigureAwait(false);
+            await SetCoverAsync(book, copy, mimeType).ConfigureAwait(false);
         }
         catch
         {
@@ -338,33 +339,41 @@ public sealed partial class BookService
         return true;
     }
 
+    /// <summary>Sets the image at the address as the cover. A request cut off before it starts changes nothing.</summary>
     public async Task SaveCoverFromUrlAsync(Book book, string url, CancellationToken ct)
     {
-        await SetCoverFromUrlAsync(book, url, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        await SetCoverFromUrlAsync(book, url).ConfigureAwait(false);
         RememberCover(book, null, url);
         _index.Invalidate();
     }
 
     /// <summary>
-    /// Makes the image file the book's cover in Jellyfin. Once Jellyfin has it, the item is saved whatever happens to the
-    /// request, as Jellyfin's own image upload does (`Jellyfin.Api/Controllers/ImageController.cs:380`): cut off there,
-    /// the item would have the new cover in memory only.
+    /// Makes the image file (the plugin's own copy) the book's cover in Jellyfin. Jellyfin writes it and the item is
+    /// saved whatever happens to the request, as Jellyfin's own image upload does
+    /// (`Jellyfin.Api/Controllers/ImageController.cs:379-380`): Jellyfin writes the image over the cover's file
+    /// (`MediaBrowser.Providers/Manager/ImageSaver.cs:293`, `:303`), so cut off part way, the book could keep a cut
+    /// cover file, and cut off after it, a new cover in memory only.
     /// </summary>
-    private async Task SetCoverAsync(Book book, string file, string mimeType, CancellationToken ct)
+    private async Task SetCoverAsync(Book book, string file, string mimeType)
     {
         var input = System.IO.File.OpenRead(file);
         await using (input.ConfigureAwait(false))
         {
-            await _providers.SaveImage(book.Representative, input, mimeType, ImageType.Primary, null, ct).ConfigureAwait(false);
+            await _providers.SaveImage(book.Representative, input, mimeType, ImageType.Primary, null, CancellationToken.None).ConfigureAwait(false);
         }
 
         await book.Representative.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, CancellationToken.None).ConfigureAwait(false);
     }
 
-    /// <summary>Makes the image at the address the book's cover in Jellyfin, saving the item as <see cref="SetCoverAsync"/> does.</summary>
-    private async Task SetCoverFromUrlAsync(Book book, string url, CancellationToken ct)
+    /// <summary>
+    /// Makes the image at the address the book's cover in Jellyfin, downloaded and saved whatever happens to the request,
+    /// as Jellyfin's own download of a cover does (`Jellyfin.Api/Controllers/RemoteImageController.cs:166`): one call
+    /// both downloads and writes it, and the write is what mustn't be cut off (<see cref="SetCoverAsync"/>).
+    /// </summary>
+    private async Task SetCoverFromUrlAsync(Book book, string url)
     {
-        await _providers.SaveImage(book.Representative, url, ImageType.Primary, null, ct).ConfigureAwait(false);
+        await _providers.SaveImage(book.Representative, url, ImageType.Primary, null, CancellationToken.None).ConfigureAwait(false);
         await book.Representative.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, CancellationToken.None).ConfigureAwait(false);
     }
 

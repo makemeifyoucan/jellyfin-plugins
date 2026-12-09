@@ -141,7 +141,26 @@ var overrides = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
 var index = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
 var store = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
 var savedImages = new List<string>();
-var providers = Fake<IProviderManager>.Create((m, a) => { if (m.Name == "SaveImage") { savedImages.Add(a![1]?.ToString() ?? "stream"); abortRequest?.Cancel(); return Task.CompletedTask; } return Common(m, a); });
+var imageTokens = new List<CancellationToken>(); // the token each image save was given
+// While cutWhileWriting is set, the request is cut off while Jellyfin writes the image, whose copy honours the token it
+// was given (MediaBrowser.Providers/Manager/ImageSaver.cs:303). An image address on slowImageHost hits HttpClient's own
+// timeout (Jellyfin's default client has 100 s): a TaskCanceledException with no token cancelled.
+var cutWhileWriting = false;
+string? slowImageHost = null;
+var providers = Fake<IProviderManager>.Create((m, a) =>
+{
+    if (m.Name != "SaveImage") { return Common(m, a); }
+    savedImages.Add(a![1]?.ToString() ?? "stream");
+    var imageToken = a[^1] is CancellationToken given ? given : default;
+    lock (imageTokens) { imageTokens.Add(imageToken); }
+    if (a[1] is string address && slowImageHost is not null && new Uri(address).Host == slowImageHost)
+    {
+        return Task.FromException(new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout of 100 seconds elapsing.", new TimeoutException()));
+    }
+
+    abortRequest?.Cancel();
+    return cutWhileWriting && imageToken.IsCancellationRequested ? Task.FromCanceled(imageToken) : Task.CompletedTask;
+});
 Jellyfin.Plugin.DogEar.Plugin.Config.SmartRewind = false; // the fixed-rewind checks below; smart rewind has its own
 var watch = new WatchState(userDataMgr, library, store, index, NullLogger<WatchState>.Instance);
 var listening = new ListeningLog(paths, NullLogger<ListeningLog>.Instance);
@@ -998,6 +1017,9 @@ store.Set(user.Id, mxItems[2].Id, TimeSpan.FromSeconds(1).Ticks, false); // hear
 Check("convert each: migration applied", await combiner.ApplyPendingAsync(new[] { mxNew }) == 1);
 Check("convert each: position moved to the same place in the new file", store.Get(user.Id, mxNewItems[1].Id)?.P == TimeSpan.FromSeconds(2).Ticks && store.Get(user.Id, mxItems[1].Id) is null
     && svc.GetResume(mxNew, user) is { FileIndex: 1, BookPositionTicks: var mxAt } && mxAt == TimeSpan.FromSeconds(8).Ticks);
+Check("convert each: Jellyfin gets the time the place is kept at (past the file heard meanwhile), so its own resume row agrees",
+    store.Get(user.Id, mxNewItems[1].Id) is { } mxPlace && mxPlace.T > store.Get(user.Id, mxItems[2].Id)!.T && userData[(user.Id, mxNewItems[1].Id)].LastPlayedDate == mxPlace.T,
+    $"{store.Get(user.Id, mxNewItems[1].Id)?.T:o} {store.Get(user.Id, mxItems[2].Id)?.T:o} {userData[(user.Id, mxNewItems[1].Id)].LastPlayedDate:o}");
 var mxMarks = store.GetBookmarks(user.Id, mxRep.Id);
 Check("convert each: bookmark follows its new file, the book keeps its voice boost", mxMarks.Count == 1 && mxMarks[0].FileIndex == 0 && mxMarks[0].PositionTicks == TimeSpan.FromSeconds(1).Ticks
     && mxMarks[0].Key?.Name == "01 one.mp3" && svc.ToDetail(mxNew, user).Settings is { Boost: true });
@@ -1034,7 +1056,27 @@ Check("follow files: an edit not set on the old files, or a migration from befor
 Check("convert each: originals of a book still in several files deleted", combiner.Status(mxNew).State == "done" && combiner.DeleteOriginals(mxNew) && !Directory.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder)));
 Check("convert each: after that, its screen offers the choices again, not the old result (the book kept its id)", combiner.Status(mxNew).State == "none" && combiner.Status(mxRep.Id).State == "none");
 
-// ---------- a migration an older version recorded with a time it didn't know (year 1): heard now, Jellyfin told so too
+// ---------- a book Jellyfin marks played without a date (imported), converted: when it was heard stays not known, so it
+// sorts last as before rather than becoming the latest finish, and Jellyfin's new file gets the played mark with no date
+var ndDir = Path.Combine(cvWork, "Author", "No Date");
+Directory.CreateDirectory(ndDir);
+var ndFile = Path.Combine(ndDir, "No Date.m4b");
+await Make(ndFile, "sine=frequency=330:duration=3", "-ac", "1", "-c:a", "aac", "-b:a", "64k", "-f", "mp4");
+var ndItem = FileItem(ndFile, 3, "No Date");
+var ndBook = OneFileBook(ndItem, ndDir, "No Date");
+userData[(user.Id, ndItem.Id)] = new UserItemData { Key = "nd", Played = true };
+Check("convert: a book played in Jellyfin without a date starts", await combiner.StartAsync(ndBook, false, AudioFormat.Mp3, default) is null);
+var ndStatus = await Done(ndBook.Id);
+var ndNewItem = FileItem(Path.Combine(ndDir, "No Date.mp3"), 3, "No Date");
+var ndApplied = ndStatus.State == "done" ? await combiner.ApplyPendingAsync(new[] { OneFileBook(ndNewItem, ndDir, "No Date") }) : 0;
+var ndResume = ndApplied == 1 ? svc.GetResume(OneFileBook(ndNewItem, ndDir, "No Date"), user) : null;
+var ndJf = userData.GetValueOrDefault((user.Id, ndNewItem.Id));
+Check("convert: a book played in Jellyfin without a date stays finished with when not known (not the latest finish), and Jellyfin gets no date",
+    ndResume is { IsFinished: true, LastActivityUtc: null } && ndJf is { Played: true, LastPlayedDate: null },
+    $"{ndStatus.State} {ndApplied} {ndResume?.LastActivityUtc:o} {ndJf?.Played} {ndJf?.LastPlayedDate:o}");
+
+// ---------- a migration an older version recorded with a time it didn't know (year 1, from the same case): still not
+// known, so the book sorts last as before (not heard now), and Jellyfin gets no date (not year 1)
 var yoDir = Directory.CreateTempSubdirectory().FullName;
 var yoPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? yoDir : Common(m, a));
 var yoItem = FileItem("/x/year-one/Year One.m4b", 10, "Year One");
@@ -1043,11 +1085,13 @@ yoPending.Positions.Add(new M4bCombiner.PendingPosition { UserId = user.Id, Fini
 new Jellyfin.Plugin.DogEar.Storage.JsonFile(yoPaths, "combine-pending.json", NullLogger.Instance).Write(JsonSerializer.Serialize(new[] { yoPending }));
 using (var yoCombiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, yoPaths, NullLogger<M4bCombiner>.Instance))
 {
-    var yoApplied = await yoCombiner.ApplyPendingAsync(new[] { new Book { Key = "/x/year-one", Id = yoItem.Id, LibraryId = libId, Representative = yoItem, Files = new[] { yoItem }, Title = "Year One", FolderTitle = "Year One", FolderPath = "/x/year-one", DateAdded = DateTime.UtcNow } });
+    var yoBook = new Book { Key = "/x/year-one", Id = yoItem.Id, LibraryId = libId, Representative = yoItem, Files = new[] { yoItem }, Title = "Year One", FolderTitle = "Year One", FolderPath = "/x/year-one", DateAdded = DateTime.UtcNow };
+    var yoApplied = await yoCombiner.ApplyPendingAsync(new[] { yoBook });
     var yoAt = store.Get(user.Id, yoItem.Id);
-    var yoJf = userData.GetValueOrDefault((user.Id, yoItem.Id))?.LastPlayedDate;
-    Check("an older version's migration with a time it didn't know: heard now, not in year 1, here and in Jellyfin",
-        yoApplied == 1 && yoAt is { F: true } && DateTime.UtcNow - yoAt.T < TimeSpan.FromMinutes(1) && yoJf is { } yoDate && DateTime.UtcNow - yoDate < TimeSpan.FromMinutes(1), $"{yoApplied} {yoAt?.T:o} {yoJf:o}");
+    var yoJf = userData.GetValueOrDefault((user.Id, yoItem.Id));
+    Check("an older version's migration with a time it didn't know: still not known (sorts last, not heard now), and Jellyfin gets no date (not year 1)",
+        yoApplied == 1 && yoAt is { F: true } && yoAt.T == ResumeCalculator.PlayedWithoutDate && svc.GetResume(yoBook, user).LastActivityUtc is null
+        && yoJf is { Played: true, LastPlayedDate: null }, $"{yoApplied} {yoAt?.T:o} {yoJf?.LastPlayedDate:o}");
 }
 
 Directory.Delete(yoDir, true);
@@ -1865,6 +1909,11 @@ Check("stats: days in the listener's time zone", ListeningStats.Compute(lateNigh
 Check("stats: the zone by name, else by offset, else UTC",
     ListeningStats.Zone("Europe/Berlin", 0).Id == "Europe/Berlin" && ListeningStats.Zone(null, 330).BaseUtcOffset == TimeSpan.FromMinutes(330)
     && ListeningStats.Zone("Nowhere/Atlantis", -300).BaseUtcOffset == TimeSpan.FromHours(-5) && ListeningStats.Zone(null, null) == TimeZoneInfo.Utc && ListeningStats.Zone(" ", 5000) == TimeZoneInfo.Utc);
+var yearOneFinish = new UserListening();
+yearOneFinish.Finished[bookA] = new List<DateTime> { ResumeCalculator.PlayedWithoutDate, day0 }; // 0.9.5.0 dated a finish so
+var yearOneRows = ListeningStats.Compute(yearOneFinish, TimeZoneInfo.Utc, day0.AddHours(15)).Stats.FinishedPerYear;
+Check("stats: a finish 0.9.5.0 dated year 1 (played in Jellyfin without a date) gets no year 1 row",
+    yearOneRows.Count == 1 && yearOneRows[0].Year == day0.Year && yearOneRows[0].Count == 1, string.Join(",", yearOneRows.Select(y => $"{y.Year}:{y.Count}")));
 
 // The monitor counts the time between a play session's reports, by its clock: moved on 1.1 s between them here
 var tallyFile = Ab($"{Root}/Martha Wells/All Systems Red/All Systems Red.m4b", 600, mixed: false, name: "All Systems Red"); tallyFile.Size = 99_000_001;
@@ -1965,6 +2014,16 @@ Raise("PlaybackProgress", Prog(exitFiles[1], 55));
 Check("finishes: ...and Jellyfin's reports for the parts it reopened count at once", ResumeOf(exit).BookPositionTicks == TimeSpan.FromMinutes(155).Ticks
     && !svc.JustFinished(user.Id, exitFiles[2].Id), $"{ResumeOf(exit).BookPositionTicks / TimeSpan.TicksPerMinute} {svc.JustFinished(user.Id, exitFiles[2].Id)}");
 svc.JustFinishedLifetime = exitWindow;
+// "Listened up to here" on the same chapter again, after part of an earlier file was heard: back at that place, though
+// its file already holds that position (the earlier file turned finished again mustn't be the latest)
+svc.SetPosition(exit, user, TimeSpan.FromMinutes(160).Ticks);
+await Task.Delay(20);
+svc.SetFileProgress(exit, user, exitFiles[0].Id, TimeSpan.FromMinutes(30).Ticks, false);
+await Task.Delay(20);
+svc.SetPosition(exit, user, TimeSpan.FromMinutes(160).Ticks);
+Check("\"listened up to\" the same place again after part 1 was heard: back at that place, not at the start of its file",
+    ResumeOf(exit) is { FileIndex: 1, PositionTicks: var exitAgain } && exitAgain == TimeSpan.FromMinutes(60).Ticks,
+    $"{ResumeOf(exit).FileIndex} {ResumeOf(exit).PositionTicks / TimeSpan.TicksPerMinute}");
 svc.MarkFinished(older, user);
 Check("finishes: other books show none", svc.ToDetail(phmBook2, user).Book.TimesFinished == 0 && Home(50, true).ContinueListening.All(b => b.TimesFinished == 0));
 
@@ -2264,7 +2323,7 @@ async Task<bool> CutOff(Func<CancellationToken, Task> request)
 var cutEdit = await CutOff(ct => svc.EditAsync(cutBook, new EditRequest { Title = "Dawn", Author = "Octavia E. Butler", Series = "Xenogenesis", SeriesIndex = 1 }, ct));
 Check("edit cut off at the people: the item saved whole, its fields locked, and the plugin's pages show it",
     cutEdit && cutFile.LockedFields.Contains(MetadataField.Cast) && index.GetBook(cutBook.Id)?.Series == "Xenogenesis", $"{cutEdit} {string.Join(",", cutFile.LockedFields)} {index.GetBook(cutBook.Id)?.Series}");
-var cutReapply = await CutOff(ct => svc.ReapplyAsync(cutBook, overrides.Get(cutBook.Key)!, ct));
+var cutReapply = await CutOff(_ => svc.ReapplyAsync(cutBook, overrides.Get(cutBook.Key)!));
 Check("an edit put back after a rename, cut off at the people (the server stopping): the item saved whole", cutReapply);
 var cutCover = await CutOff(ct => svc.SaveCoverAsync(cutBook, new MemoryStream(new byte[] { 1, 2, 3 }), "image/png", ct));
 Check("cover upload cut off once Jellyfin has the image: the item saved, the cover kept with the book", cutCover && File.Exists(overrides.Get(cutBook.Key)?.CoverFile ?? ""), $"{cutCover} {overrides.Get(cutBook.Key)?.CoverFile}");
@@ -2274,6 +2333,123 @@ ResponseCache.Clear();
 var cutEdits = new EditController(svc, users, MetaWith(olHttp)) { ControllerContext = controller.ControllerContext };
 var cutIdentify = await CutOff(ct => cutEdits.ApplyMetadata(cutBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, ct));
 Check("Identify cut off at the people: the match saved whole, the book's stored edits forgotten", cutIdentify && overrides.Get(cutBook.Key) is { HasItemEdits: false }, $"{cutIdentify} {overrides.Get(cutBook.Key)?.HasItemEdits}");
+// Cut off while Jellyfin writes the image over the cover's file: it is given no token to stop at, as with Jellyfin's own
+// upload (Jellyfin.Api/Controllers/ImageController.cs:379), so the image is written whole and the item saved
+CancellationToken LastImageToken() { lock (imageTokens) { return imageTokens[^1]; } }
+cutWhileWriting = true;
+var cutWriting = await CutOff(ct => svc.SaveCoverAsync(cutBook, new MemoryStream(new byte[] { 4, 5, 6 }), "image/png", ct));
+var cutWritingToken = LastImageToken();
+var cutWritingCover = overrides.Get(cutBook.Key)?.CoverFile;
+var cutWritingCoverKept = File.Exists(cutWritingCover ?? "");
+var cutWritingUrl = await CutOff(ct => svc.SaveCoverFromUrlAsync(cutBook, "https://example.org/dawn-2.jpg", ct));
+var cutWritingUrlToken = LastImageToken();
+cutWhileWriting = false;
+Check("cover upload cut off while Jellyfin writes the image: given no token, the image written whole, the item saved, the cover kept",
+    cutWriting && !cutWritingToken.CanBeCanceled && cutWritingCoverKept, $"{cutWriting} {cutWritingToken.CanBeCanceled} {cutWritingCover}");
+Check("cover from an address cut off while Jellyfin writes it: the same", cutWritingUrl && !cutWritingUrlToken.CanBeCanceled && overrides.Get(cutBook.Key)?.CoverUrl == "https://example.org/dawn-2.jpg",
+    $"{cutWritingUrl} {cutWritingUrlToken.CanBeCanceled} {overrides.Get(cutBook.Key)?.CoverUrl}");
+
+// ---------- a cover download that hits HttpClient's own timeout (a TaskCanceledException, nothing cancelled): the match
+// is saved without the cover, in Identify as in the scheduled scan, which goes on to the next book
+slowImageHost = "covers.openlibrary.org";
+ResponseCache.Clear();
+var slowEdits = new EditController(svc, users, MetaWith(coverHttp)) { ControllerContext = controller.ControllerContext };
+var slowIdentifyBefore = SavesOf(cutFile.Id);
+object? slowIdentify;
+try
+{
+    slowIdentify = await slowEdits.ApplyMetadata(cutBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL7W" }, default);
+}
+catch (OperationCanceledException ex)
+{
+    slowIdentify = ex;
+}
+
+Check("Identify with a cover that times out: the match saved without it", slowIdentify is Microsoft.AspNetCore.Mvc.NoContentResult && SavesOf(cutFile.Id) > slowIdentifyBefore && cutFile.Overview == "Breq was a ship.",
+    $"{slowIdentify?.GetType().Name} {cutFile.Overview}");
+var slowBooks = new[] { "Ancillary Justice", "Ancillary Sword" }.Select((title, n) =>
+{
+    var dir = $"{Root}/Ann Leckie/{title}";
+    var parts = Enumerable.Range(1, 2).Select(i => { var x = Ab($"{dir}/0{i} Part {i}.mp3", 60, name: "Part " + i); x.Size = 67_000_000 + 10 * n + i; return x; }).ToList();
+    return (Folder: new Folder { Id = Guid.NewGuid(), Path = dir, Name = title }, Parts: parts);
+}).ToList();
+List<BaseItem> SlowItems(InternalItemsQuery q) => q.ParentId != libId ? new List<BaseItem>()
+    : q.IncludeItemTypes.Contains(BaseItemKind.Folder) ? slowBooks.Select(b => (BaseItem)b.Folder).ToList() : slowBooks.SelectMany(b => b.Parts).Cast<BaseItem>().ToList();
+var slowLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name switch
+{
+    "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
+    "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => SlowItems(q),
+    "FindByPath" => slowBooks.Select(b => b.Folder).FirstOrDefault(f => f.Path == (string)a![0]!),
+    "GetItemById" when a!.Length == 1 && a[0] is Guid g => slowBooks.SelectMany(b => b.Parts.Cast<BaseItem>().Prepend(b.Folder)).FirstOrDefault(i => i.Id == g),
+    _ when m.Name.StartsWith("add_") || m.Name.StartsWith("remove_") => null, // the library's own events stay the main fake's
+    _ => Common(m, a)
+});
+var slowOpenLibrary = new RouteHandler(new Dictionary<string, string>
+{
+    ["/search.json"] = """{"docs":[{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":123},{"key":"/works/OL8W","title":"Ancillary Sword","author_name":["Ann Leckie"],"cover_i":124}]}""",
+    ["/works/OL7W.json"] = """{"title":"Ancillary Justice","description":"Breq was a ship.","covers":[123]}""",
+    ["/works/OL8W.json"] = """{"title":"Ancillary Sword","description":"Breq goes to Athoek.","covers":[124]}""",
+});
+var slowScanDir = Directory.CreateTempSubdirectory().FullName;
+var slowState = new ScanState(Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? slowScanDir : Common(m, a)), NullLogger<ScanState>.Instance);
+var slowIndex = new BookIndex(slowLibrary, overrides, NullLogger<BookIndex>.Instance);
+var slowScan = new AudiobookScanTask(slowIndex, new BookProcessor(MetaWith(slowOpenLibrary), overrides, chapterMgr, slowState, NullLogger<BookProcessor>.Instance), slowState, NullLogger<AudiobookScanTask>.Instance);
+var slowScanBefore = slowBooks.Select(b => SavesOf(b.Folder.Id)).ToList();
+ResponseCache.Clear();
+string slowScanEnd;
+try
+{
+    await slowScan.ExecuteAsync(new Progress<double>(), default);
+    slowScanEnd = "ran";
+}
+catch (OperationCanceledException ex)
+{
+    slowScanEnd = ex.GetType().Name;
+}
+
+slowImageHost = null;
+Check("the scheduled scan with covers that time out: each book's match saved without its cover, the scan going on to the next",
+    slowScanEnd == "ran" && slowBooks.Select((b, n) => SavesOf(b.Folder.Id) > slowScanBefore[n] && b.Folder.Overview is not null).All(saved => saved),
+    $"{slowScanEnd} {string.Join(" | ", slowBooks.Select(b => $"{b.Folder.Name}: {SavesOf(b.Folder.Id)} {b.Folder.Overview}"))}");
+slowIndex.Dispose();
+Directory.Delete(slowScanDir, true);
+// A rename: an edit whose cover address times out moves with the book, and the pass ends as usual (it went on past it)
+var slowCoverFile = Ab($"{Root}/Ann Leckie/Translation State/Translation State.m4b", 600, mixed: false, name: "Translation State"); slowCoverFile.Size = 35_000_003;
+allItems.Add(slowCoverFile);
+index.Invalidate();
+var slowCoverEdit = new BookOverride { CoverUrl = "https://slow.example.org/cover.jpg" };
+slowCoverEdit.TieTo(index.FindByAnyId(slowCoverFile.Id)!.KeyAt(0));
+overrides.Set(index.FindByAnyId(slowCoverFile.Id)!.Key, slowCoverEdit);
+var slowCoverMoved = Ab($"{Root}/Ann Leckie/Translation State (2023)/Translation State.m4b", 600, mixed: false, name: "Translation State"); slowCoverMoved.Size = 35_000_003;
+allItems.Remove(slowCoverFile); allItems.Add(slowCoverMoved);
+index.Invalidate();
+slowImageHost = "slow.example.org";
+string slowRename;
+try
+{
+    slowRename = (await renames.MigrateAsync()).ToString();
+}
+catch (OperationCanceledException ex)
+{
+    slowRename = ex.GetType().Name;
+}
+
+slowImageHost = null;
+Check("rename: an edit whose cover address times out moves with the book, and the pass ends as usual",
+    int.TryParse(slowRename, out var slowMoved) && slowMoved > 0 && overrides.Get(index.FindByAnyId(slowCoverMoved.Id)!.Key)?.CoverUrl == "https://slow.example.org/cover.jpg",
+    $"{slowRename} {overrides.Get(index.FindByAnyId(slowCoverMoved.Id)!.Key)?.CoverUrl}");
+// A book played without a date, as a convert now keeps it, renamed: Jellyfin's new item gets the played mark, no date
+var undatedFile = Ab($"{Root}/Ann Leckie/Provenance/Provenance.m4b", 500, mixed: false, name: "Provenance"); undatedFile.Size = 35_000_004;
+allItems.Add(undatedFile);
+index.Invalidate();
+store.Set(user.Id, undatedFile.Id, undatedFile.RunTimeTicks!.Value, true, index.FindByAnyId(undatedFile.Id)!.KeyAt(0), ResumeCalculator.PlayedWithoutDate);
+var undatedMoved = Ab($"{Root}/Ann Leckie/Provenance (2017)/Provenance.m4b", 500, mixed: false, name: "Provenance"); undatedMoved.Size = 35_000_004;
+allItems.Remove(undatedFile); allItems.Add(undatedMoved);
+index.Invalidate();
+await renames.MigrateAsync();
+Check("rename of a book finished when isn't known: moved, and Jellyfin's new item gets the played mark with no date (not year 1)",
+    store.Get(user.Id, undatedMoved.Id) is { F: true } && userData.GetValueOrDefault((user.Id, undatedMoved.Id)) is { Played: true, LastPlayedDate: null },
+    $"{store.Get(user.Id, undatedMoved.Id)?.F} {userData.GetValueOrDefault((user.Id, undatedMoved.Id))?.LastPlayedDate:o}");
 
 // ---------- a device's name, client and version in the log: control characters blanked, so they can't start lines that
 // look like the server's own (Jellyfin URL-decodes them from the client's Authorization header)
@@ -2297,6 +2473,8 @@ var diagPlayback = new PlaybackController(svc, users, new Lines<PlaybackControll
 };
 diagPlayback.Diagnostics(new DiagnosticsRequest { Reason = "r", UserAgent = "ua", Events = new[] { "e1" } });
 Check("diagnostics: the device's name, client and version can't start log lines", logLines.Count == 1 && logLines[0].Split('\n').Length == 3, string.Join(" | ", logLines));
+Check("log text: Unicode's line and paragraph separators blanked too, and NEL", LogText.Clean("Pixel\u2028[ERR] a\u2029b\u0085c", 100) == "Pixel [ERR] a b c",
+    LogText.Clean("Pixel\u2028[ERR] a\u2029b\u0085c", 100)!.Replace("\u2028", "<LS>").Replace("\u2029", "<PS>"));
 await diagPlayback.Play(cutBook.Id, null, null, sessionId: "s-diag");
 Check("a play the device fails: its name can't start log lines", logLines.Count == 2 && logLines[1].Contains("could not start 'Dawn'") && !logLines[1].Contains('\n'), string.Join(" | ", logLines));
 var resumeLines = new List<string>();

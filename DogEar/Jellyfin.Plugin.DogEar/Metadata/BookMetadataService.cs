@@ -238,8 +238,11 @@ public sealed class BookMetadataService
                 await _providers.SaveImage(item, c.CoverUrl, ImageType.Primary, null, ct).ConfigureAwait(false);
                 coverSaved = true;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
+                // HttpClient's own timeout (100 s: Jellyfin's default client sets none, `Jellyfin.Server/Startup.cs:101`)
+                // is a TaskCanceledException too, with the caller's token not cancelled: the match is saved without the
+                // cover rather than left in memory after the people (Identify), or ending the scheduled scan there.
                 _logger.LogWarning(ex, "Could not download cover for {Name}", item.Name);
             }
         }
