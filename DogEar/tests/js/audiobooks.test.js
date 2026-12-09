@@ -79,6 +79,30 @@ const refusingConfig = (refusals = 1) => {
     };
     return r;
 };
+// ApiClient's getCurrentUserId throwing once, the first time when() holds (another script's wrapper of it failing);
+// next gives the user otherwise. .threw counts the throws.
+const userIdThrowing = (api, when, next = api.getCurrentUserId) => {
+    const r = { threw: 0 };
+    api.getCurrentUserId = function () {
+        if (!r.threw && when()) {
+            r.threw++;
+            throw new Error('a wrapper failed');
+        }
+        return next.apply(this, arguments);
+    };
+    return r;
+};
+// jellyfin-web's Events refusing listeners for one event (another script's wrapper failing, a later version): setup's
+// __before.
+const refusingListener = name => d => {
+    const events = d.defaultView.Events, on = events.on;
+    events.on = function (obj, event) {
+        if (event === name) {
+            throw new Error('a wrapper failed');
+        }
+        return on.apply(this, arguments);
+    };
+};
 // The page's 1 s timers running (eachSecond's is its only one), followed from before the script starts: setup's
 // __before is .before, and .live holds their ids.
 const secondTimers = () => {
@@ -1271,15 +1295,7 @@ function jellyfinBar(w, pm, player) {
     {
         // ... jellyfin-web's Events refusing the connection's listener (watchEnvironment's, which logs its opening):
         // the home rows still up at once
-        const { w, doc } = await setup('#/home', { __before: d => {
-            const events = d.defaultView.Events, on = events.on;
-            events.on = function (obj, name) {
-                if (name === 'websocketopen') {
-                    throw new Error('a wrapper failed');
-                }
-                return on.apply(this, arguments);
-            };
-        } });
+        const { w, doc } = await setup('#/home', { __before: refusingListener('websocketopen') });
         const rows = !!doc.querySelector('.abp-shelf-cl .abp-card');
         check('... Events refusing the connection\'s listener as the settings come: the home rows still up at once', rows);
         w.close();
@@ -1564,28 +1580,16 @@ function jellyfinBar(w, pm, player) {
     {
         // ... start() throwing at the retry (another script's wrapper of the ApiClient, failing once): the retries go
         // on, the settings asked for again later
-        let asks = 0, failing = false, threw = 0;
+        const config = refusingConfig();
+        let failed;
         const { w } = await setup('#/home', { __before: d => {
-            setHidden(d, true);
-            const api = d.defaultView.ApiClient, getJSON = api.getJSON, getCurrentUserId = api.getCurrentUserId;
-            api.getJSON = url => {
-                if (/Client\/Config/.test(url) && ++asks === 1) {
-                    failing = true; // the next start(): the retry's, a second on (the page hidden: nothing else asks)
-                    return REFUSED();
-                }
-                return getJSON(url);
-            };
-            api.getCurrentUserId = function () {
-                if (failing) {
-                    failing = false;
-                    threw++;
-                    throw new Error('a wrapper failed');
-                }
-                return getCurrentUserId.apply(this, arguments);
-            };
+            config.before(d);
+            // The next start() once refused: the retry's, a second on (the page hidden: nothing else asks).
+            failed = userIdThrowing(d.defaultView.ApiClient, () => config.asks === 1);
         } });
-        await waitFor(() => asks === 2, 5000); // the retry after it, 2 s on
-        check('settings refused, the page hidden, start() throwing at the retry: asked for again later', threw === 1 && asks === 2, threw + ' ' + asks);
+        await waitFor(() => config.asks === 2, 5000); // the retry after it, 2 s on
+        check('settings refused, the page hidden, start() throwing at the retry: asked for again later', failed.threw === 1 && config.asks === 2,
+            failed.threw + ' ' + config.asks);
         w.close();
     }
 
@@ -1709,17 +1713,10 @@ function jellyfinBar(w, pm, player) {
     {
         // ... and start() throwing as the first one's answer comes (another script's wrapper of the ApiClient, failing
         // once): the second one's are still asked for, a moment later
-        let user = 'user1', delayed = false, asks = 0, failing = false, threw = 0; // user2's asks for the settings
+        let user = 'user1', delayed = false, asks = 0, failing = false, failed; // asks: user2's for the settings
         const { w, doc } = await setup('#/home', { __before: d => {
             const api = d.defaultView.ApiClient, getJSON = api.getJSON;
-            api.getCurrentUserId = () => {
-                if (failing) {
-                    failing = false;
-                    threw++;
-                    throw new Error('a wrapper failed');
-                }
-                return user;
-            };
+            failed = userIdThrowing(api, () => failing, () => user);
             api.getJSON = url => {
                 if (/Client\/Config/.test(url) && user === 'user2') {
                     asks++;
@@ -1739,7 +1736,7 @@ function jellyfinBar(w, pm, player) {
         await wait(20);
         setHidden(doc, true);
         await waitFor(() => asks === 1, 2500);
-        check('... start() throwing as the first one\'s answer comes: the second one\'s still asked for', threw === 1 && asks === 1, threw + ' ' + asks);
+        check('... start() throwing as the first one\'s answer comes: the second one\'s still asked for', failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
         w.close();
     }
 
@@ -1894,17 +1891,10 @@ function jellyfinBar(w, pm, player) {
     {
         // ... and start() throwing at the sign-in (another script's wrapper of the ApiClient, failing once): their
         // settings are still asked for, a moment later
-        let user = 'user1', asks = 0, failing = false, threw = 0; // user2's asks for the settings
+        let user = 'user1', asks = 0, failing = false, failed; // asks: user2's for the settings
         const { w, doc, deps } = await setup('#/home', { __before: d => {
             const api = d.defaultView.ApiClient, getJSON = api.getJSON;
-            api.getCurrentUserId = () => {
-                if (failing) {
-                    failing = false;
-                    threw++;
-                    throw new Error('a wrapper failed');
-                }
-                return user;
-            };
+            failed = userIdThrowing(api, () => failing, () => user);
             api.getJSON = url => {
                 if (/Client\/Config/.test(url) && user === 'user2') {
                     asks++;
@@ -1917,7 +1907,7 @@ function jellyfinBar(w, pm, player) {
         failing = true;
         deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user2', ServerId: 'srv1' }]);
         await waitFor(() => asks === 1, 2500);
-        check('hidden page, another user signs in, start() throwing at the sign-in: their settings asked for a moment later', threw === 1 && asks === 1, threw + ' ' + asks);
+        check('hidden page, another user signs in, start() throwing at the sign-in: their settings asked for a moment later', failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
         w.close();
     }
 
@@ -1926,15 +1916,7 @@ function jellyfinBar(w, pm, player) {
     {
         let made = false;
         try {
-            const { w } = await setup('#/home', { __before: d => {
-                const events = d.defaultView.Events, on = events.on;
-                events.on = function (obj, name) {
-                    if (name === 'localusersignedin') {
-                        throw new Error('a wrapper failed');
-                    }
-                    return on.apply(this, arguments);
-                };
-            } });
+            const { w } = await setup('#/home', { __before: refusingListener('localusersignedin') });
             made = true;
             w.close();
         } catch (e) { /* jellyfin-web's making of the player threw */ }
@@ -2116,7 +2098,7 @@ function jellyfinBar(w, pm, player) {
         const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
         const realNow = w.Date.now.bind(w.Date);
         w.Date.now = () => realNow() - 600000;
-        await wait(1200);
+        await waitFor(() => homeAsks() > asked, 1500);
         const after = homeAsks();
         w.Date.now = realNow;
         check('... the 1 s timer\'s fallback poll asks at once', after > asked, asked + ' ' + after);
@@ -2134,10 +2116,10 @@ function jellyfinBar(w, pm, player) {
         await waitFor(() => homeAsks() === 2, 3500); // the live refresh
         const realNow = w.Date.now.bind(w.Date);
         w.Date.now = () => realNow() - 600000;
-        await wait(1200); // the 1 s timer's poll, which asks at once too
+        await waitFor(() => homeAsks() === 3, 1500); // the 1 s timer's poll, which asks at once too
         const asked = homeAsks();
         userDataChanged();
-        await wait(2900);
+        await waitFor(() => homeAsks() > asked, 3500); // after the burst's 2.5 s
         const after = homeAsks();
         w.Date.now = realNow;
         check('... a change reported after a live refresh refreshes the rows after 2.5 s', after > asked, asked + ' ' + after);
@@ -2964,13 +2946,14 @@ function jellyfinBar(w, pm, player) {
     {
         const { w, calls, doc } = await setup('#/home', { __noPlayer: true });
         await wait(900);
+        const reports = () => calls.filter(c => c.path === 'Audiobooks/Diagnostics').length;
         await playFromLibrary(doc, 'book2'); // no DogEar player: reported to the server log
-        await wait(600);
-        const reports = () => calls.filter(c => c.path === 'Audiobooks/Diagnostics').length, first = reports();
+        await waitFor(() => reports() === 1, 1500);
+        const first = reports();
         const realNow = w.Date.now.bind(w.Date);
         w.Date.now = () => realNow() - 600000;
         await playFromLibrary(doc, 'book1');
-        await wait(600);
+        await waitFor(() => reports() === 2, 1500);
         const second = reports();
         w.Date.now = realNow;
         check('the clock set back since the last report: the next one sent', first === 1 && second === 2, first + ' ' + second);
