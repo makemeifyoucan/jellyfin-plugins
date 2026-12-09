@@ -91,7 +91,9 @@
 
             function q(id) { return page.querySelector('#' + id); }
             // A part drawn again only when its HTML changed: drawn whole every 5 seconds, it would take the focus
-            // from a button in it (a keyboard's, a TV remote's) and lose a screen reader's place in it. Whether it was drawn.
+            // from a button in it (a keyboard's, a TV remote's) and lose a screen reader's place in it. The Playing table's
+            // moving positions are set in place (what()); the load tiles and Last active still change as they count, and are
+            // drawn again, with nothing in them to focus. Whether it was drawn.
             function put(id, html) {
                 if (last[id] === html) { return false; }
                 last[id] = html;

@@ -272,9 +272,9 @@ function getPage(headers, where = '/web/') {
     } finally {
         await browser.close();
         socket.close();
-        // The shared Movies library stays, for the next check, as it was: Delta, played to 40 s of its 60, is marked
-        // played for the administrator (Jellyfin marks a film under MinResumeDurationSeconds played once past
-        // MinResumePct: UserDataManager.UpdatePlayState), and would drop out of the home page's Latest for the next check.
+        // The shared Movies library stays, for the next check, with Delta unplayed, as live-media.py makes it: played to
+        // 40 s of its 60, it is marked played for the administrator (Jellyfin marks a film under MinResumeDurationSeconds
+        // played once past MinResumePct: UserDataManager.UpdatePlayState), and would drop out of the home page's Latest.
         const unplayed = await api('DELETE', `/UserPlayedItems/${item.Id}`, { token }).catch(e => e);
         check('Delta put back to unplayed for the next check', unplayed && unplayed.Played === false && !unplayed.PlayCount, unplayed && (unplayed.message || JSON.stringify(unplayed)));
         await api('DELETE', '/Library/VirtualFolders?name=SCI%20Gone', { token }).catch(() => null);
