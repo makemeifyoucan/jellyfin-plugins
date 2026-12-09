@@ -219,6 +219,8 @@ const child = (code, env) => {
         const plain = order({}), flipped = order({ VCLOCK_FLIP: '1' });
         check('VCLOCK_FLIP=1: timers due together with different delays run the other way round; one delay\'s keep their order',
             plain === 'x,y,b,c' && flipped === 'y,x,b,c', [plain, flipped]);
+        const zero = [order({ VCLOCK_FLIP: '0' }), child('console.log(require("./virtual-clock").installed);', { VCLOCK_OFF: '0' }).out.trim()];
+        check('VCLOCK_FLIP=0 and VCLOCK_OFF=0 leave the switch off', zero.join(';') === 'x,y,b,c;true', zero);
         const at = env => out('const t0 = Date.now(); setTimeout(() => console.log(Date.now() - t0), 100);', env);
         const late = at({ VCLOCK_LATE: '5' });
         check('VCLOCK_LATE=5: every timer 5 ms late', late === '105', late);
@@ -253,6 +255,10 @@ const child = (code, env) => {
         // two timers due together: the second runs as late as the first one's run took
         const cpu = env => Number(out('const t0 = Date.now(); setTimeout(() => {}, 10); setTimeout(() => console.log(Date.now() - t0), 10);', env));
         const c = bySeed(cpu, { VCLOCK_CPU: '5' });
+        const every = env => out('const t0 = Date.now(), at = []; const iv = setInterval(() => { at.push(Date.now() - t0); ' +
+            'if (at.length === 5) { clearInterval(iv); console.log(at.join()); } }, 100);', env);
+        const period = bySeed(every, { VCLOCK_CPU: '5' });
+        check('VCLOCK_CPU=5: an interval keeps its period, set again from when its run started, as Node\'s', period.every(p => p === '100,200,300,400,500'), period);
         check('VCLOCK_CPU=5: time passes while a timer runs (0 to 5 ms each)', cpu({}) === 10 && c.every(v => v >= 10 && v <= 15) && c.some(v => v > 10), c);
     }
 

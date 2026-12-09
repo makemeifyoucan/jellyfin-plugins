@@ -380,15 +380,19 @@ index.Invalidate(); index.GetBooks();
 Check("book folders come from one query (no per-book lookups)", !findByPathCalls.Any(p => folders.Any(f => f.Path == p)) && index.GetBooks().Any(b => b.Representative is Folder f && folders.Contains(f)), string.Join(",", findByPathCalls) + " / " + string.Join(",", index.GetBooks().Select(b => b.Representative.GetType().Name + ":" + b.Representative.Path)));
 var rebuildInterval = BookIndex.MinRebuildInterval;
 BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
-await Task.Delay(200); // past it, and the rebuild above counted (in 200 ms, as below, not 5 s)
+// Rebuilt is raised on a worker thread (Task.Run): a rebuild is counted after GetBooks returns, however late the worker
+// runs, so the checks wait for the count (up to 5 s), and past the 50 ms between rebuilds.
+SpinWait.SpinUntil(() => Volatile.Read(ref rebuilds) >= 1, 5000);
+await Task.Delay(200);
 var before = rebuilds;
 Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = "/media/Movies/Some Film" } });
 index.GetBooks();
-await Task.Delay(200); // Rebuilt is raised on a worker thread: a rebuild's count comes after GetBooks returns
+await Task.Delay(200); // no count to wait for: a rebuild it started would be counted by now
 Check("changes in other libraries don't rebuild the index", rebuilds == before);
 Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = Root + "/Andy Weir" } });
 index.GetBooks();
-await Task.Delay(200);
+SpinWait.SpinUntil(() => Volatile.Read(ref rebuilds) >= before + 1, 5000);
+await Task.Delay(200); // and no second one
 Check("changes inside the audiobook folders do", rebuilds == before + 1);
 BookIndex.MinRebuildInterval = rebuildInterval;
 Check("managed path test", index.IsManagedPath(Root) && index.IsManagedPath(Root + "/x/y.m4b") && !index.IsManagedPath(Root + "x/y.m4b") && !index.IsManagedPath("/elsewhere/a.mp3"));

@@ -25,7 +25,7 @@
 // Each takes a whole number, 0 or more: a fraction is dropped, a number below 0 is 0.
 // It writes nothing on stdout (a build may read a suite's last line) and one summary line on stderr at exit.
 'use strict';
-module.exports = { installed: !process.env.VCLOCK_OFF, progress() {} };
+module.exports = { installed: !(Number(process.env.VCLOCK_OFF) > 0), progress() {} };
 if (module.exports.installed) {
     install();
 }
@@ -38,7 +38,7 @@ function install() {
     const epoch = Date.now(), perfBase = Math.floor(performance.now()), started = process.hrtime.bigint();
     // a whole number, 0 or more: a fraction in a due time would make Date.now a fraction
     const env = name => Math.max(0, Math.floor(Number(process.env[name]) || 0));
-    const FLIP = !!process.env.VCLOCK_FLIP, LATE = env('VCLOCK_LATE'), JITTER = env('VCLOCK_JITTER');
+    const FLIP = env('VCLOCK_FLIP') > 0, LATE = env('VCLOCK_LATE'), JITTER = env('VCLOCK_JITTER');
     const CPU = env('VCLOCK_CPU');
     // Page time with no progress() after which a test is taken to wait for something that never comes: with a window's
     // timers still running, the clock would otherwise move on for ever. Counted from the last progress, not from the
@@ -76,14 +76,9 @@ function install() {
             this.refresh();
         }
         refresh() {
-            if (this._cleared) {
-                return this; // a cleared timer stays cleared, as Node's (a fired one is set again)
+            if (!this._cleared) {
+                schedule(this, now); // a cleared timer stays cleared, as Node's (a fired one is set again)
             }
-            const due = Math.max(now + this._ms + LATE + random(JITTER), lastDue.get(this._ms) || 0);
-            lastDue.set(this._ms, due);
-            Object.assign(this, { _due: due, _seq: ++seq });
-            set.set(this._id, this);
-            arm();
             return this;
         }
         ref() { this._ref = true; arm(); return this; }
@@ -100,6 +95,14 @@ function install() {
             timer._cleared = true;
             set.delete(timer._id);
         }
+    }
+    // Sets a timer due its delay after from, with the switches' lateness, and never before its delay's latest so far.
+    function schedule(t, from) {
+        const due = Math.max(from + t._ms + LATE + random(JITTER), lastDue.get(t._ms) || 0);
+        lastDue.set(t._ms, due);
+        Object.assign(t, { _due: due, _seq: ++seq });
+        set.set(t._id, t);
+        arm();
     }
     function arm() {
         if (!armed && set.size) {
@@ -137,6 +140,7 @@ function install() {
             next = next ? first(next, t) : t;
         }
         now = Math.max(now, next._due);
+        const start = now;
         if (now - mark > CAP) {
             runaway();
         }
@@ -149,7 +153,8 @@ function install() {
         } finally {
             now += random(CPU);
             if (next._repeat && set.has(next._id)) {
-                next.refresh(); // an interval is set again after its run, as Node's is
+                // an interval is set again after its run, from when its run started, as Node's (listOnTimeout)
+                schedule(next, start);
             }
             arm();
         }

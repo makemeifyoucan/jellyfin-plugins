@@ -23,9 +23,10 @@ or more.
   for a busy machine no longer buys anything. A check that something did *not* happen still waits past the timer that
   would do it.
 - `new Date()`, `setImmediate`, `queueMicrotask`, `process.nextTick` and `timers/promises` stay real. Real work (a
-  socket, a file read, a real timer) stops the run with "real work pending": fake it. Each suite's `check()` calls the
-  clock's `progress()` when it passes: a test that waits for something that never comes stops the run after 60 minutes
-  of page time with no passing check, naming the timers still set and where each was set.
+  socket, a file read, a real timer) while a clock timer is set stops the run with "real work pending": fake it. Each
+  suite's `check()` calls the clock's `progress()` when it passes: a test that waits for something that never comes
+  stops the run after 60 minutes of page time with no passing check, naming the timers still set and where each was
+  set.
 - Run a new timing test under the switches too: `VCLOCK_FLIP=1`, `VCLOCK_LATE=1` and `5`, `VCLOCK_JITTER=3` and
   `VCLOCK_CPU=2` with `VCLOCK_SEED=1` to `3`. One that passes only at the clock's exact times fails under one of them:
   give it a margin.
