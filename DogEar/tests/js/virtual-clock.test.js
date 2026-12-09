@@ -91,6 +91,23 @@ const child = (code, env) => {
         check('... and before time moves on when the timer due with it was cleared, as Node\'s', gone.join() === 't1,imm,t3', gone.join());
     }
     {
+        // Immediates queued in a timer's turn run before time moves on to a later timer (Node's check phase comes before
+        // its next timer): one queued after the timer sets another, and one a microtask queues after the run.
+        const ran = [];
+        setTimeout(() => { ran.push('t1'); setTimeout(() => ran.push('x15'), 5); setImmediate(() => ran.push('imm1')); }, 10);
+        setTimeout(() => { ran.push('t2'); Promise.resolve().then(() => setImmediate(() => ran.push('imm2'))); }, 20);
+        setTimeout(() => ran.push('y21'), 21);
+        await wait(30);
+        check('immediates queued in a timer\'s turn run before time moves on to a later timer, as Node\'s', ran.join() === 't1,imm1,x15,t2,imm2,y21', ran.join());
+        // and a chain of immediates that never ends holds time still no longer than a turn at a time
+        let spins = 0, fired = false;
+        const spin = () => { if (!fired && ++spins < 1000) { setImmediate(spin); } };
+        setTimeout(() => { fired = true; }, 10);
+        setImmediate(spin);
+        await wait(20);
+        check('a chain of immediates that never ends doesn\'t hold time still', fired && spins < 10, spins);
+    }
+    {
         // Node drops a delay's fraction (lib/internal/timers.js, insert: MathTrunc): a 16.7 ms timer is in the 16 ms list,
         // so it runs at 16 with those timers, in the order set, and before a 17 ms one set ahead of it.
         const t0 = Date.now(), at = [], ran = [];
@@ -235,6 +252,11 @@ const child = (code, env) => {
         const r = child('let done = false, spins = 0; setInterval(() => { done = true; }, 10).unref(); ' +
             '(function spin() { if (done) { console.log("ran"); } else if (++spins < 100000) { setImmediate(spin); } else { console.log("never ran"); } })();');
         check('an unref\'d timer runs while an immediate holds the process', r.status === 0 && r.out === 'ran\n', r);
+        // the run of timers due together ends early (the next one cleared from a microtask): an unref'd timer due later
+        // holds nothing, so the process ends, as Node's, rather than running it
+        const after = child('let t2; setTimeout(() => { console.log("t1"); Promise.resolve().then(() => clearTimeout(t2)); }, 10); ' +
+            't2 = setTimeout(() => console.log("t2"), 10); setTimeout(() => console.log("late"), 20).unref();');
+        check('timers due together, the next cleared: an unref\'d timer due later holds nothing, as Node\'s', after.status === 0 && after.out.trim() === 't1', after);
     }
     {
         // a timer set and cleared at once while a socket is open: the clock has nothing to run, so nothing to race past
@@ -303,6 +325,12 @@ const child = (code, env) => {
             'if (at.length === 5) { clearInterval(iv); console.log(at.join()); } }, 100);', env);
         const period = bySeed(every, { VCLOCK_CPU: '5' });
         check('VCLOCK_CPU=5: an interval keeps its period, set again from when its run started, as Node\'s', period.every(p => p === '100,200,300,400,500'), period);
+        // the run of timers due together keeps the time it began at (Node's processTimers keeps its now): a timer due a
+        // little later waits for the immediates, however long the runs took
+        const phase = env => out('const ran = []; setTimeout(() => ran.push("a10"), 10); setTimeout(() => ran.push("c11"), 11); ' +
+            'setTimeout(() => { ran.push("e10"); setImmediate(() => ran.push("imm")); }, 10); setTimeout(() => console.log(ran.join()), 30);', env);
+        const phases = bySeed(phase, { VCLOCK_CPU: '5' });
+        check('VCLOCK_CPU=5: timers due together don\'t take in one due later, which waits for the immediates, as Node\'s', phases.every(p => p === 'a10,e10,imm,c11'), phases);
         check('VCLOCK_CPU=5: time passes while a timer runs (0 to 5 ms each)', cpu({}) === 10 && c.every(v => v >= 10 && v <= 15) && c.some(v => v > 10), c);
     }
 

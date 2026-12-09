@@ -3,11 +3,12 @@
 // windows look these up at each call (jsdom's Window.js, the window's setTimeout; Performance-impl.js, now()), so every
 // window's timers, jsdom's own events, fakes' timers, libraries that look the globals up when they set a timer, and the
 // suite's own waits all run on it unchanged, however many windows are open at once. Time moves only when the process is
-// idle: a real setImmediate runs one due timer at a time, by due time and then in the order they were set, so
-// microtasks and MutationObservers settle between two timers as they do on real time, and a suite that slept for
-// minutes runs in seconds, the same way each time. That is Node's order, but for timers of two delays due at once,
-// which Node runs by whose delay's list is older (lib/internal/timers.js, compareTimersLists); VCLOCK_FLIP gives those
-// the other order.
+// idle: a real setImmediate runs the next timer, by due time and then in the order they were set, so microtasks and
+// MutationObservers settle between two timers as they do on real time, and a suite that slept for minutes runs in
+// seconds, the same way each time. As Node's: timers due together run one after another from ticks, ahead of any
+// immediate, and the immediates queued meanwhile run before time moves on to a later timer. That is Node's order, but
+// for timers of two delays due at once, which Node runs by whose delay's list is older (lib/internal/timers.js,
+// compareTimersLists); VCLOCK_FLIP gives those the other order.
 //
 // Kept real: setImmediate, queueMicrotask, process.nextTick, new Date() and timers/promises (its timers are real work,
 // which stops the run). An iframe's window (jsdom makes it itself) keeps a real Date.now; its timers run on the clock.
@@ -66,7 +67,7 @@ function install() {
     // DNS lookup, a file read, a real timer) would finish on real time while the clock races ahead of it.
     const IDLE = new Set(['PipeWrap', 'TTYWrap', 'WriteWrap', 'Immediate']);
     let seed = process.env.VCLOCK_SEED ? env('VCLOCK_SEED') : 1, now = 0, mark = 0, seq = 0, ids = 0, armed = false;
-    let runs = 0;
+    let runs = 0, yielded = false;
     const set = new Map(); // id -> Timeout
     const lastDue = new Map(); // delay -> the latest due time given to it, so the switches keep one delay's order
     // 0 to max, seeded: C's rand, in 32-bit integers (in doubles the product lost its low bits, and every number after
@@ -167,6 +168,15 @@ function install() {
             arm();
             return;
         }
+        // Immediates queued in the last timer's turn (by it, or by a microtask after it) run before time moves on, as
+        // Node's check phase comes before its next timer: the pump goes behind them, once in a row, so an endless chain
+        // of immediates can't hold time still.
+        if (next._due > now && active.includes('Immediate') && !yielded) {
+            yielded = true;
+            arm();
+            return;
+        }
+        yielded = false;
         now = Math.max(now, next._due);
         const start = now;
         if (now - mark > CAP) {
@@ -184,12 +194,14 @@ function install() {
                 // an interval is set again after its run, from when its run started, as Node's (listOnTimeout)
                 schedule(next, start);
             }
-            if ([...set.values()].some(t => t._due <= start)) {
+            // the time the run of timers due together began: Node's processTimers keeps it while VCLOCK_CPU moves now
+            const at = phase === undefined ? start : phase;
+            if ([...set.values()].some(t => t._due <= at)) {
                 // Another was due with it: Node runs every due timer before any immediate (lib/internal/timers.js,
                 // processTimers, then the check phase), with microtasks and ticks settled between them (runNextTicks).
                 // A tick queued from a microtask runs once the microtasks are all done, ahead of the immediates.
                 armed = true;
-                queueMicrotask(() => process.nextTick(step, start));
+                queueMicrotask(() => process.nextTick(step, at));
             } else {
                 arm();
             }
