@@ -46,7 +46,8 @@ r = server(`${one} ${one.toLowerCase()}x`);
 check('server, one known and one unknown name: stops on the unknown one', r.status === 1 &&
     r.out.includes(`"${one.toLowerCase()}x"`) && r.curled === 0, r);
 r = server(`none ${one}`);
-check('server, "none" with a folder beside it: stops', r.status === 1 && r.out.includes('none') && r.curled === 0, r);
+check('server, "none" with a folder beside it: stops on "none"', r.status === 1 &&
+    r.out.includes('"none" isn\'t a plugin folder') && r.curled === 0, r);
 r = server('none');
 check('server, "none": goes on to the server', r.curled === 1 && r.out.includes('no unstable build listed'), r);
 r = server(` ${one}  `);
