@@ -87,6 +87,7 @@
             var asked = 0, drawn = 0; // refreshes numbered (the timer's, Stop's): an answer is drawn only if no later one has been
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             var last = {}; // the HTML each part was last drawn with, by its id
+            var lost = null; // the session whose Stop… (or form) had the focus when a failed refresh took the table away
             var EVERY = window.SCI_TEST_SESSIONS_EVERY || 5000;
 
             function q(id) { return page.querySelector('#' + id); }
@@ -299,10 +300,11 @@
                             '<button is="emby-button" type="button" class="raised" data-keep><span>Keep playing</span></button></form>'] });
                     }
                 });
-                // The focus on a session's Stop… or in its form (Keep playing, a Stop that failed): that session's Stop… gets
-                // it back once the table is drawn again, without scrolling to it (the page may have been scrolled away).
-                var focused = document.activeElement, row = focused && q('sciPlaying').contains(focused) ? focused.closest('[data-stop], [data-stopform]') : null;
-                var had = row ? row.getAttribute('data-stop') || row.getAttribute('data-stopform') : null;
+                // The focus on a session's Stop… or in its form (Keep playing), or lost with the table to a failed refresh:
+                // that session's Stop… gets it back once the table is drawn again.
+                var had = focusedSession();
+                if (had === null && nowhere()) { had = lost; }
+                lost = null;
                 var changed = put('sciPlaying', table(['Who', 'Playing', 'How', ''], rows));
                 [].forEach.call(q('sciPlaying').querySelectorAll('[data-at]'), function (line) {
                     var words = where[line.getAttribute('data-at')] || '';
@@ -316,6 +318,14 @@
                     focusStop(had);
                 }
             }
+
+            // The session whose Stop… or form has the focus, or null.
+            function focusedSession() {
+                var focused = document.activeElement, row = focused && q('sciPlaying').contains(focused) ? focused.closest('[data-stop], [data-stopform]') : null;
+                return row ? row.getAttribute('data-stop') || row.getAttribute('data-stopform') : null;
+            }
+
+            function nowhere() { return !document.activeElement || document.activeElement === document.body; }
 
             // That session's Stop… given the focus, without scrolling to it (the page may have been scrolled away).
             function focusStop(id) {
@@ -334,6 +344,7 @@
             function draw() {
                 if (!data) {
                     stopping = null; // its form goes with the table
+                    lost = focusedSession() || (nowhere() ? lost : null);
                     put('sciLoad', '');
                     q('sciLoadNote').textContent = '';
                     put('sciPlaying', '<p class="sciError">Couldn\'t load the sessions.</p>');
@@ -369,6 +380,7 @@
             page.addEventListener('pageshow', function () {
                 visible = true;
                 stopping = null; // a form left open last time: the table is drawn afresh
+                lost = null;
                 Dashboard.showLoadingMsg();
                 refresh().then(function () { Dashboard.hideLoadingMsg(); schedule(); });
             });
@@ -395,6 +407,7 @@
                 // Stop form since (another session's, or this one's again: its row still offers Stop).
                 var send = form.querySelector('[type="submit"]');
                 if (send.disabled) { return; }
+                var focused = form.contains(document.activeElement); // before disabling Stop playback takes the focus from it
                 send.disabled = true;
                 var id = form.getAttribute('data-stopform');
                 var message = form.querySelector('[data-stopmessage]').value.trim();
@@ -406,9 +419,9 @@
                     data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(settled, function () {
                     Dashboard.alert('That device didn\'t stop: it may have stopped already, or it takes no commands.');
                     // Stop playback, pressed, was disabled, and a browser takes the focus from a disabled button: still
-                    // nowhere once the table is drawn again, it goes back to the session's Stop….
+                    // nowhere once the table is drawn again, on the page still shown, it goes back to the session's Stop….
                     settled().then(function () {
-                        if (!document.activeElement || document.activeElement === document.body) { focusStop(id); }
+                        if (focused && visible && nowhere()) { focusStop(id); }
                     });
                 });
             });

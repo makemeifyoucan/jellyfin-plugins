@@ -138,8 +138,11 @@ async function open(answers, opts = {}) {
         doc.querySelector('[data-stop="s1"]').click();
         const press = doc.querySelector('[data-stopform] [type="submit"]');
         press.focus();
-        press.blur(); // a browser takes the focus from the button once the submit disables it (jsdom keeps it there)
         doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        // A browser takes the focus from the button once the submit disables it; jsdom blurs no disabled button.
+        press.disabled = false;
+        press.blur();
+        press.disabled = true;
         await wait(20);
         check('stop failed: says so', shown.alerts.length === 1 && /didn't stop/.test(shown.alerts[0]));
         check('stop failed: the focus, lost with the disabled Stop playback, goes back to that session\'s Stop…', doc.activeElement === doc.querySelector('[data-stop="s1"]'),
@@ -380,10 +383,12 @@ async function open(answers, opts = {}) {
         later.Sessions[3].LastActivityUtc = iso(Date.now() - 7200000);
         const { doc, shown, answer, errors, close } = await open(full, { every: 20 });
         const parts = () => ['#sciLoad', '#sciLoadNote', '#sciPlaying', '#sciIdle'].map(id => doc.querySelector(id).innerHTML);
+        const nodes = () => ['#sciLoad div', '#sciPlaying table', '#sciIdle table'].map(sel => doc.querySelector(sel));
         shown.hold = true;
-        const before = parts();
+        const before = parts(), kept = nodes();
         await answer(full);
-        check('refresh: the same answer draws the same', JSON.stringify(parts()) === JSON.stringify(before));
+        check('refresh: the same answer draws the same, every part left as it was (the same elements)', JSON.stringify(parts()) === JSON.stringify(before) &&
+            nodes().every((n, i) => n && n === kept[i]));
         await answer(later);
         const after = parts();
         check('refresh: a changed answer shows in every part', /Playing4/.test(doc.querySelector('#sciLoad').textContent) &&
@@ -411,6 +416,33 @@ async function open(answers, opts = {}) {
         await answer(gone);
         check('focus: on a Stop… whose session stopped, not moved onto another session\'s', !doc.querySelector('[data-stop="s3"]') &&
             !(doc.activeElement && doc.activeElement.hasAttribute('data-stop')) && errors.length === 0, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        close();
+    }
+    {
+        // A failed refresh takes the table, and the focus on a Stop… with it: the next answer gives it back.
+        const { doc, shown, answer, errors, close } = await open(full, { every: 20 });
+        shown.hold = true;
+        doc.querySelector('[data-stop="s3"]').focus();
+        await answer(new Error('500'));
+        const gone = !doc.querySelector('[data-stop]');
+        await answer(full);
+        check('focus: on a Stop… a failed refresh took away, given back by the next answer', gone && doc.activeElement === doc.querySelector('[data-stop="s3"]') && errors.length === 0,
+            doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        close();
+    }
+    {
+        // A Stop that fails after the page was left: no focus moved on the hidden page.
+        const { w, doc, shown, close } = await open(full, { ajaxFails: true, ajaxDelay: 30 });
+        doc.querySelector('[data-stop="s1"]').click();
+        const press = doc.querySelector('[data-stopform] [type="submit"]');
+        press.focus();
+        doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        press.disabled = false; // as above: the focus a browser takes from the disabled button
+        press.blur();
+        press.disabled = true;
+        doc.querySelector('#SciSessionsPage').dispatchEvent(new w.Event('pagehide'));
+        await wait(80);
+        check('stop failed after the page was left: no focus moved there', shown.alerts.length === 1 && doc.activeElement === doc.body, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
         close();
     }
     {

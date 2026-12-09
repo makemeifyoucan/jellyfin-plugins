@@ -254,10 +254,11 @@ doesn't matter.
 says it plays Delta, one of the shared films, and a library of its own whose folder is then removed. On a desktop and a
 phone it checks the menu, the Sessions page (the load, the player, Stop with a message and Message everyone, both
 received by the device) and Server health (the missing folder, the disks, the server's facts), saves screenshots, and
-removes its library again (the shared Movies library stays).
+removes its library again (the shared Movies library stays). Its play marks Delta played for the administrator, so it
+ends by putting it back to unplayed, which it checks.
 
 `live-maintenance.js` makes a viewer (a user who isn't an administrator), whose devices say they play Alpha and Bravo,
-two of the shared films. The administrator turns maintenance mode on from the settings page; the check confirms the
+two of the shared films (which marks them played for that viewer alone, a user only this check uses). The administrator turns maintenance mode on from the settings page; the check confirms the
 viewer's playing device got the message and the stop command, that the server refuses the viewer's sign-in, requests and
 streams but not the web client or the administrator, that the viewer's open page shows the maintenance screen and the
 sign-in page the notice, that it stays on through a restart, and that turning it off from the corner card returns the

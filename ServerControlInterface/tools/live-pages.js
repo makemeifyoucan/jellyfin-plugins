@@ -271,6 +271,9 @@ function getPage(headers, where = '/web/') {
         }
     } finally {
         await browser.close();
+        // Stopped (again) first: a session still playing, as after a run cut short, would mark Delta played again at
+        // Jellyfin's next automatic progress.
+        await api('POST', '/Sessions/Playing/Stopped', { token, body: { ItemId: item.Id, PositionTicks: 0 } }).catch(() => null);
         socket.close();
         // The shared Movies library stays, for the next check, with Delta unplayed, as live-media.py makes it: played to
         // 40 s of its 60, it is marked played for the administrator (Jellyfin marks a film under MinResumeDurationSeconds
