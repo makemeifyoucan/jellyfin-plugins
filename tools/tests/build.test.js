@@ -38,26 +38,28 @@ function repo(suites) {
     write(path.join(dir, 'build.sh'), fs.readFileSync(path.join(ROOT, 'build.sh'), 'utf8'), 0o755);
     write(path.join(dir, 'Fake', 'build.yaml'), 'name: Fake\n');
     write(path.join(dir, 'tools', 'npm-install.sh'), '#!/bin/bash\n', 0o755);
-    write(path.join(dir, 'tools', 'check-organization.js'), '');
+    write(path.join(dir, 'tools', 'check-organization.js'),
+        `require('fs').appendFileSync(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'organization\\n');\n`);
     write(path.join(dir, 'tools', 'package.py'),
         `open(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'a').write('package\\n')\n`);
     write(path.join(dir, 'Fake', 'Jellyfin.Plugin.Fake', 'Fake.csproj'), '');
     for (const [rel, text] of Object.entries(suites)) write(path.join(dir, rel), text);
     return dir;
 }
-// The stand-in dotnet: build is logged; run runs the folder's suite.js, as a test program would.
+// The stand-in dotnet: build is logged (and fails with FAKE_BUILD_FAIL set); run runs the folder's suite.js, as a test
+// program would.
 const bin = path.join(scratch, 'bin');
 write(path.join(bin, 'dotnet'), `#!/bin/bash
 echo "dotnet $1 \${2:-}" >> "${path.join(scratch, 'calls.log')}"
 [ "$1" = run ] && exec node suite.js
-exit 0
+[ -z "\${FAKE_BUILD_FAIL:-}" ]
 `, 0o755);
 const logs = path.join(scratch, 'tmp');
 fs.mkdirSync(logs);
-function build(dir) {
+function build(dir, env) {
     fs.rmSync(path.join(scratch, 'calls.log'), { force: true });
     const r = spawnSync('bash', ['build.sh', '--plugin', 'Fake'], { cwd: dir, encoding: 'utf8',
-        env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: logs } });
+        env: { ...process.env, PATH: bin + ':' + process.env.PATH, TMPDIR: logs, ...env } });
     const calls = fs.existsSync(path.join(scratch, 'calls.log'))
         ? fs.readFileSync(path.join(scratch, 'calls.log'), 'utf8').trim().split('\n') : [];
     return { status: r.status, out: r.stdout, err: r.stderr, calls, logs: fs.readdirSync(logs) };
@@ -113,6 +115,14 @@ r = build(repo({
 check('a failing tools suite: shown, the next tools suite runs, then the build stops before building', r.status === 1 &&
     r.out.includes('FAIL tools check') && r.calls.includes('suite tools-b') &&
     !r.calls.some((c) => c.startsWith('dotnet')) && !r.calls.includes('suite js-c') && !r.calls.includes('package'), r);
+check('a failing tools suite: the organization check doesn\'t run either', !r.calls.includes('organization'), r.calls);
+
+// ---- a build that fails (set -e stops it) leaves no log behind ----
+
+const before = fs.readdirSync(logs).length;
+r = build(repo({ 'Fake/tests/js/a.test.js': suite('js-a', []) }), { FAKE_BUILD_FAIL: '1' });
+check('a failing dotnet build: stops before the suites and packaging, no log left', r.status !== 0 &&
+    !r.calls.includes('suite js-a') && !r.calls.includes('package') && fs.readdirSync(logs).length === before, r);
 
 console.log(`build: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
