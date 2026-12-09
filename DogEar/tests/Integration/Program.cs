@@ -181,11 +181,15 @@ Raise("PlaybackProgress", Prog(phm, 0)); // a client restarting at 0 must not wi
 Check("zero report ignored", svc.GetResume(phmBook, user).PositionTicks == TimeSpan.FromMinutes(2.5).Ticks);
 
 // ---------- auto-resume: native "Play" from the beginning on a single-file book
+// The monitor's waits for the player to load (1.5 s before a seek, 0.8 s before a folder's jump) shortened to 0.1 s:
+// the checks wait for what comes after them, and a check that nothing came waits five times that.
+var (seekDelay, replanDelay) = (PlaybackMonitor.SeekDelay, PlaybackMonitor.ReplanDelay);
+PlaybackMonitor.SeekDelay = PlaybackMonitor.ReplanDelay = TimeSpan.FromMilliseconds(100);
 var start = new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session };
 var seeksBefore = sentState.Count;
 Raise("PlaybackStart", start);
 Check("auto-resume waits for the player to load: no seek at once", sentState.Count == seeksBefore, sentState.Count.ToString());
-await Task.Delay(1900);
+SpinWait.SpinUntil(() => sentState.Count > seeksBefore, 3000);
 var seek = sentState.LastOrDefault();
 Check("auto-resume seeks", seek is not null && seek.Command == PlaystateCommand.Seek && seek.SeekPositionTicks == TimeSpan.FromMinutes(2.5).Ticks - TimeSpan.FromSeconds(5).Ticks, seek?.SeekPositionTicks.ToString());
 
@@ -196,7 +200,7 @@ Check("plan for chapter 3", plan.StartIndex == 0 && plan.StartPositionTicks == T
 await svc.SendPlanAsync(session, user.Id, plan, default);
 Check("play command sent", sentPlay.Count == 1 && sentPlay[0].StartPositionTicks == plan.StartPositionTicks && sentPlay[0].PlayCommand == PlayCommand.PlayNow);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
-await Task.Delay(1900);
+await Task.Delay(500);
 Check("own play not overridden", sentState.Count == 0);
 
 // ---------- multi-file: listen into file 2, then a client plays the folder from file 1
@@ -208,7 +212,7 @@ Check("multi resume point", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.Fr
 sentPlay.Clear();
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 Check("folder play waits for the player to load: no jump at once", sentPlay.Count == 0, sentPlay.Count.ToString());
-await Task.Delay(1200);
+SpinWait.SpinUntil(() => sentPlay.Count > 0, 3000);
 Check("folder play jumps to file 2", sentPlay.Count == 1 && sentPlay[0].StartIndex == 1 && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks && sentPlay[0].ItemIds.Length == 3,
     sentPlay.Count == 0 ? "none" : $"{sentPlay[0].StartIndex} {sentPlay[0].StartPositionTicks}");
 // file 1's first seconds report progress before the jump lands (or for good, on a client that ignores it): the
@@ -223,8 +227,9 @@ svc.ConsumeIntent(user.Id, ch[2].Id); // the jump's plan marked file 3 as its ow
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(30).Ticks, PlayedToCompletion = true, Session = session });
 await Task.Delay(20);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
-await Task.Delay(1900);
+await Task.Delay(500);
 Check("natural advance untouched", sentPlay.Count == 0 && sentState.Count == 0);
+(PlaybackMonitor.SeekDelay, PlaybackMonitor.ReplanDelay) = (seekDelay, replanDelay);
 rp = svc.GetResume(mist, user);
 Check("now in file 3", rp.FileIndex == 2 && rp.PositionTicks == 0);
 
@@ -1799,28 +1804,32 @@ Check("stats: the zone by name, else by offset, else UTC",
     ListeningStats.Zone("Europe/Berlin", 0).Id == "Europe/Berlin" && ListeningStats.Zone(null, 330).BaseUtcOffset == TimeSpan.FromMinutes(330)
     && ListeningStats.Zone("Nowhere/Atlantis", -300).BaseUtcOffset == TimeSpan.FromHours(-5) && ListeningStats.Zone(null, null) == TimeZoneInfo.Utc && ListeningStats.Zone(" ", 5000) == TimeZoneInfo.Utc);
 
-// The monitor counts the time between a play session's reports (real time: about a second each)
+// The monitor counts the time between a play session's reports, by its clock: moved on 1.1 s between them here
 var tallyFile = Ab($"{Root}/Martha Wells/All Systems Red/All Systems Red.m4b", 600, mixed: false, name: "All Systems Red"); tallyFile.Size = 99_000_001;
 allItems.Add(tallyFile);
 index.Invalidate();
 var tally = index.FindByAnyId(tallyFile.Id)!;
 long HeardOf(Guid book) => listening.Snapshot(user.Id).Hours.Values.Sum(h => (long)h.GetValueOrDefault(book));
 PlaybackProgressEventArgs Report(double seconds, bool paused = false) => new() { Item = tallyFile, Users = new List<User> { user }, PlaybackPositionTicks = Sec(seconds), IsPaused = paused, PlaySessionId = "play1", Session = session };
+var listeningClock = PlaybackMonitor.ListeningClock;
+var tallyNow = DateTime.UtcNow;
+PlaybackMonitor.ListeningClock = () => tallyNow;
 Raise("PlaybackProgress", Report(600));
-await Task.Delay(1100);
+tallyNow += TimeSpan.FromSeconds(1.1);
 Raise("PlaybackProgress", Report(601.1));
 var heard = HeardOf(tally.Id);
 Check("monitor: the time between two playing reports is listened", heard is >= 1 and <= 2, heard.ToString());
 Raise("PlaybackProgress", Report(601.1, paused: true));
-await Task.Delay(1100);
+tallyNow += TimeSpan.FromSeconds(1.1);
 Raise("PlaybackProgress", Report(601.1));
 Check("monitor: paused time isn't", HeardOf(tally.Id) == heard, HeardOf(tally.Id).ToString());
-await Task.Delay(1100);
+tallyNow += TimeSpan.FromSeconds(1.1);
 Raise("PlaybackProgress", Report(1200));
 Check("monitor: a seek isn't", HeardOf(tally.Id) == heard, HeardOf(tally.Id).ToString());
-await Task.Delay(1100);
+tallyNow += TimeSpan.FromSeconds(1.1);
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = tallyFile, Users = new List<User> { user }, PlaybackPositionTicks = Sec(1201.1), PlaySessionId = "play1", Session = session });
 Check("monitor: a stop counts the time since the last report", HeardOf(tally.Id) is var afterStop && afterStop > heard && afterStop <= heard + 2, HeardOf(tally.Id).ToString());
+PlaybackMonitor.ListeningClock = listeningClock;
 
 // Finishes: each time the book turns finished, however it gets there
 ResumePoint ResumeOf(Book b) => svc.GetResume(b, user);
