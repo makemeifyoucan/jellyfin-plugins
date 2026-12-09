@@ -117,12 +117,12 @@ with the commit saying so.
   item instead of growing the batch.
 - **Fix:** the steps below. **Feature:** a plan the user agrees to, then fix steps 3–7, its tests in its commit. The
   plan names the problem and who it hits, the Jellyfin code it relies on (file and line), the commits in order with
-  their kinds and tests, the cost against the budgets (*Scripts every device loads*), the live checks and device steps,
-  any change to README *What the plugins send where*, the review level and the effort. The plan goes in an item (a new
-  one if none holds it) before the first commit, and the user's pick of the item once the plan is in it is the
-  agreement; a pick for research (*An idea*, below) isn't. The plan gives the effort as a range, in hours or days,
-  counting `/simplify` and the review rounds: when the work spent plus the work left passes twice its top, stop and
-  report (research has its own timebox: *An idea*, step 2).
+  their kinds and tests, the live checks and device steps, the review level and the effort; and, when it touches a
+  device script or what a plugin sends, the cost against the budgets (*Scripts every device loads*) and the change to
+  README *What the plugins send where*. The plan goes in an item (a new one if none holds it) before the first commit,
+  and the user's pick of the item once the plan is in it is the agreement; a pick for research (*An idea*, below) isn't.
+  The plan gives the effort as a range, in hours or days, counting `/simplify` and the review rounds: when the work
+  spent plus the work left passes twice its top, stop and report (research has its own timebox: *An idea*, step 2).
 - **Review fixes:** one commit for a review's findings. Each finding that changes behaviour comes with a test that fails
   on the reviewed code (a fake's new model of jellyfin-web goes in the same commit), or, where no test can show it, the
   probe that did, named in the message. A new behaviour the review leads to gets a commit of its own.
@@ -149,12 +149,12 @@ live check and takes the rest):
    symptom. Skip a `rejected` bug unless something changed, and say what.
 2. **See the bug** before writing the fix: in Jellyfin's code (`../jellyfin/`; the file and line go in the fix's
    comment) and live, in the current stable Jellyfin (*The cloud environment*, below), with your plugin alone (the fix
-   off) and, to show it is Jellyfin's, with no plugin installed (*One plugin per conversation*, above). A Jellyfin bug
-   is also checked on the latest release candidate when one is out and the bug's code changed in it (fetch the RC's tag
-   of the cited repository into the scratchpad and compare the cited file; run the RC as README *Checking against
-   Jellyfin's next version* says, through the lock). The ledger entry's notes say whether the RC fixes it; one the RC
-   fixes still gets its fix for the stable release unless the user says otherwise. A bug seen only on a release
-   candidate is a `waiting` item until that version is the stable one, unless the user picks it sooner.
+   off) and, to show it is Jellyfin's, with no plugin installed (*One plugin per conversation*, above). When a release
+   candidate is out, compare the cited file at the RC's tag (fetched into the scratchpad): run the RC live (README
+   *Checking against Jellyfin's next version*, through the lock) only when that file changed and the diff doesn't settle
+   whether the bug is still there. The ledger entry's notes say whether the RC fixes it; one the RC fixes still gets its
+   fix for the stable release unless the user says otherwise. A bug seen only on a release candidate is a `waiting` item
+   until that version is the stable one, unless the user picks it sooner.
 3. **Write a test and show it fails on the old code** (your plugin's `CLAUDE.md` says how to run its tests on another
    version). A test that passes there doesn't pin the fix down: change it until it fails.
 4. **Touch only your own players and elements** (*One plugin per conversation*, above).
@@ -175,10 +175,10 @@ any code lands:
    repro in 30 minutes"). If no result would change the decision, say so and stop. The item's `effort` sets the timebox
    (its research scale, *Add an item* below) unless the user names another when picking it. At the timebox, write what
    is known and what is open in the item and report: going on needs the user.
-3. **Look before researching:** the ledger (as for a bug), the open and closed items, `git log` for the subject (a file,
-   a commit, a symptom), and upstream (Jellyfin's issues and pull requests, its main branch or latest RC). Write in the
-   item what was searched, "nothing found" included: one commit was checked four times in a day, and the Range/Vary gap
-   was found three times.
+3. **Look before researching:** the ledger (as for a bug), the open and closed items, and `git log` for the subject (a
+   file, a commit, a symptom); for a question about Jellyfin's behaviour, upstream too (Jellyfin's issues and pull
+   requests, its main branch or latest RC). Write in the item what was searched, "nothing found" included: one commit
+   was checked four times in a day, and the Range/Vary gap was found three times.
 4. **Check the premise, don't copy it** (*A claim you didn't check yourself*, above); a Jellyfin bug as *One plugin per
    conversation* (above) defines it.
 5. **Measure before optimizing:** a speed or size idea starts with a baseline (the command, the Jellyfin version, three
