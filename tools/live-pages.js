@@ -19,7 +19,7 @@ if (ONLY.join(' ') === 'none') {
 }
 // As live-server.sh: a name that is no plugin folder stops it, rather than checking fewer pages than asked for.
 const unknown = ONLY.find(d => !FOLDERS.includes(d));
-if (unknown) {
+if (unknown !== undefined) {
     console.error(`JELLYFIN_LIVE_PLUGINS: "${unknown}" isn't a plugin folder (${FOLDERS.join(' ')}), or "none" alone`);
     process.exit(1);
 }

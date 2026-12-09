@@ -62,7 +62,7 @@ run_suite() {  # run_suite NAME DIR COMMAND...: COMMAND runs in DIR
             rm "$log"
             return
         fi
-        echo "   exit 0, with no \"N passed, 0 failed\" line last: it stopped early, or miscounted"
+        echo "   exit 0, with no \"N passed, 0 failed\" line last: it stopped early, or its summary counts failures"
     fi
     fails=$(grep -c '^FAIL' "$log" || true)
     if [ "$fails" -gt 0 ]; then

@@ -58,7 +58,9 @@ check('server, a folder with spaces around it: passes the name check', r.curled 
 r = server(`${one}/`);
 check('server, a folder with a trailing slash (shell completion): passes the name check', r.curled === 1, r);
 r = server('   ');
-check('server, only spaces: passes the name check (as unset)', r.curled === 1, r);
+check('server, only spaces: passes the name check', r.curled === 1, r);
+r = server('/');
+check('server, a name that is only a slash: stops', r.status === 1 && r.err.includes('""') && r.curled === 0, r);
 
 // ---- live-pages.js: checked before it starts a browser ----
 
@@ -72,7 +74,12 @@ check('pages, "none": no settings page to check, exit 0', r.status === 0 && /no 
 r = pages('Bogus');
 check('pages, an unknown name: exit 1, naming it', r.status === 1 && r.out.includes('"Bogus"'), r);
 r = pages(`none ${one}`);
-check('pages, "none" with a folder beside it: exit 1', r.status === 1, r);
+check('pages, "none" with a folder beside it: exit 1, on "none"', r.status === 1 &&
+    r.out.includes('"none" isn\'t a plugin folder'), r);
+r = pages('Bogus/');
+check('pages, a name with a trailing slash: read without it', r.status === 1 && r.out.includes('"Bogus"'), r);
+r = pages(`${one} /`);
+check('pages, a name that is only a slash: exit 1, as live-server.sh', r.status === 1 && r.out.includes('""'), r);
 
 console.log(`live-plugins: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
