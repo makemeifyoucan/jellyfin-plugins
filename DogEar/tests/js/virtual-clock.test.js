@@ -171,16 +171,27 @@ const child = (code, env) => {
         const j = bySeed(at, { VCLOCK_JITTER: '3' });
         check('VCLOCK_JITTER=3: 0 to 3 ms late, the same for one seed', j.every(v => v >= 100 && v <= 103) && new Set(j).size > 1 &&
             at({ VCLOCK_JITTER: '3', VCLOCK_SEED: '2' }) === j[1], j);
+        // each of 12 timers of its own delay: how late it ran
+        const lateness = env => out('const ran = []; for (let i = 1; i <= 12; i++) { const t0 = Date.now(); setTimeout(() => ran.push(Date.now() - t0 - 100 * i), 100 * i); } ' +
+            'setTimeout(() => console.log(ran.join()), 2000);', env);
+        const seeds = [1, 2, 3, 4, 5].map(s => lateness({ VCLOCK_JITTER: '3', VCLOCK_SEED: String(s) }));
+        check('VCLOCK_JITTER=3: every timer 0 to 3 ms late, each seed its own schedule, with no cycle of 4 in it', new Set(seeds).size === 5 &&
+            seeds.every(l => l.split(',').every(v => v >= 0 && v <= 3) && new Set(l.split(',')).size >= 3 &&
+                l.split(',').some((v, i, a) => i >= 4 && v !== a[i - 4])), seeds);
+        // with every bit of the number (0 to 32767), 4 timers of their own delays are each as late as C's rand gives
+        const rand = out('const late = []; for (let i = 1; i <= 4; i++) { const t0 = Date.now(); setTimeout(() => { late[i - 1] = Date.now() - t0 - 100 * i; }, 100 * i); } ' +
+            'setTimeout(() => console.log(late.join()), 100000);', { VCLOCK_JITTER: '32767' });
+        check('VCLOCK_JITTER: the numbers are the C standard\'s rand (seed 1: 16838, 5758, 10113, 17515)', rand === '16838,5758,10113,17515', rand);
         const sameDelay = env => out('const ran = []; for (let i = 0; i < 6; i++) { setTimeout(() => ran.push(i), 100); } ' +
             'setTimeout(() => console.log(ran.join()), 200);', env);
         const orders = bySeed(sameDelay, { VCLOCK_JITTER: '3' });
         check('VCLOCK_JITTER=3: timers of one delay still run in the order set, as Node runs them', orders.every(o => o === '0,1,2,3,4,5'), orders);
-        // two delays set in turn; with the jitter, three or more can be due at once
-        const twoDelays = env => out('const ran = []; for (let i = 0; i < 4; i++) { setTimeout(() => ran.push("a" + i), 10); setTimeout(() => ran.push("b" + i), 12); } ' +
-            'setTimeout(() => console.log(ran.join()), 100);', env);
-        const inTurn = bySeed(twoDelays, { VCLOCK_FLIP: '1', VCLOCK_JITTER: '3' });
+        // three delays set in turn; with the jitter, three or more timers can be due at once
+        const delaysInTurn = env => out('const ran = []; for (let i = 0; i < 4; i++) { setTimeout(() => ran.push("a" + i), 10); ' +
+            'setTimeout(() => ran.push("b" + i), 11); setTimeout(() => ran.push("c" + i), 12); } setTimeout(() => console.log(ran.join()), 100);', env);
+        const inTurn = bySeed(delaysInTurn, { VCLOCK_FLIP: '1', VCLOCK_JITTER: '3' });
         check('VCLOCK_FLIP=1 with VCLOCK_JITTER=3: timers of one delay still run in the order set',
-            inTurn.every(o => ['a', 'b'].every(d => o.split(',').filter(x => x[0] === d).join() === [0, 1, 2, 3].map(i => d + i).join())), inTurn);
+            inTurn.every(o => ['a', 'b', 'c'].every(d => o.split(',').filter(x => x[0] === d).join() === [0, 1, 2, 3].map(i => d + i).join())), inTurn);
         // two timers due together: the second runs as late as the first one's run took
         const cpu = env => Number(out('const t0 = Date.now(); setTimeout(() => {}, 10); setTimeout(() => console.log(Date.now() - t0), 10);', env));
         const c = bySeed(cpu, { VCLOCK_CPU: '5' });

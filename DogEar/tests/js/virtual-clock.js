@@ -39,9 +39,11 @@ function install() {
     let seed = env('VCLOCK_SEED') || 1, now = 0, seq = 0, ids = 0, armed = false, runs = 0;
     const set = new Map(); // id -> Timeout
     const lastDue = new Map(); // delay -> the latest due time given to it, so the switches keep one delay's order
+    // 0 to max, seeded: C's rand, in 32-bit integers (in doubles the product lost its low bits, and every number after
+    // the first came out 0), from its bits 16 to 30 (its low bits only count round: bits 0 and 1 go 0, 1, 2, 3).
     const random = max => {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        return max ? seed % (max + 1) : 0;
+        seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+        return max ? (seed >>> 16) % (max + 1) : 0;
     };
     // Node's delay: outside 1..2^31-1, 1 ms (lib/internal/timers.js, Timeout).
     const delayOf = ms => {
