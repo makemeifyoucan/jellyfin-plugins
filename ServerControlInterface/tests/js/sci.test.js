@@ -1800,8 +1800,9 @@ async function restartThrough(t, opts = {}) {
     }
     {
         // A button that rewrites the card leaves focus on it, so keyboard and screen reader users keep their place:
-        // Dismiss on the next alerts' Dismiss or, none left, the part above's first button; Cancel restart and Turn off,
-        // once the server has answered, on the alerts' Dismiss. With the card gone, focus is left where it fell.
+        // Dismiss on the next alerts' Dismiss or, none left, on the card itself; Cancel restart and Turn off, once the
+        // server has answered, on the alerts' Dismiss, else the card. Never on Turn off or Cancel restart, which act at
+        // once: a second Enter would. With the card gone, focus is left where it fell.
         const server = makeServer();
         const alert = k => ({ Key: k, Problem: true, Text: k + ' is wrong.' });
         server.alerts = ['A', 'B', 'C', 'D'].map(alert);
@@ -1818,13 +1819,15 @@ async function restartThrough(t, opts = {}) {
         press('[data-sci="alertsSeen"]');
         check('focus: Dismiss with more alerts: on their Dismiss', focused('[data-sci="alertsSeen"]') && /D is wrong/.test(t.card().textContent), where());
         press('[data-sci="alertsSeen"]');
-        check('focus: Dismiss of the last: on the part above\'s first button', focused('[data-sci="cancelPlan"]'), where());
-        server.alerts = ['E', 'F'].map(alert);
+        check('focus: Dismiss of the last: on the card itself, not on Cancel restart (it acts at once, and a second Enter would)',
+            !!t.card() && t.doc.activeElement === t.card() && /Restart scheduled/.test(t.card().textContent), where());
+        server.maint = Object.assign({}, maintOn);
         await t.w.ServerControlInterface.refresh();
         press('[data-sci="cancelPlan"]');
         await until(() => !/Restart scheduled/.test(t.card().textContent));
-        check('focus: Cancel restart, answered: on the alerts\' Dismiss', focused('[data-sci="alertsSeen"]'), where());
-        server.maint = Object.assign({}, maintOn);
+        check('focus: Cancel restart, answered, no alerts: on the card itself, not on Turn off',
+            !!t.card() && t.doc.activeElement === t.card() && /Maintenance mode is on/.test(t.card().textContent), where());
+        server.alerts = ['E', 'F'].map(alert);
         await t.w.ServerControlInterface.refresh();
         press('[data-sci="maintOff"]');
         await until(() => !/Maintenance mode is on/.test(t.card().textContent));

@@ -1236,15 +1236,20 @@
     // -------------------------------- its buttons
 
     // A button that rewrote the card it is on leaves focus on that card, if it is still there (a keyboard or screen
-    // reader user would otherwise start again from the top of the page): on the alerts' next Dismiss, else the first
-    // of its actions (not ×). Not once focus has moved on (while the server answered).
+    // reader user would otherwise start again from the top of the page): on the alerts' next Dismiss or the report's
+    // Done, else on the card itself. Never on Turn off or Cancel restart: they act at once, and a second Enter (after
+    // the last Dismiss, say) would act. Not once focus has moved on (while the server answered).
     function keepFocus(card, b) {
         var a = document.activeElement;
-        var next = card.parentNode && !card.contains(b) && (!a || a === document.body) &&
-            (card.querySelector('[data-sci="alertsSeen"]') || card.querySelector('.sciActions button'));
-        if (next) {
-            next.focus();
+        if (!card.parentNode || card.contains(b) || (a && a !== document.body)) {
+            return;
         }
+        var next = card.querySelector('[data-sci="alertsSeen"]') || card.querySelector('[data-sci="done"]');
+        if (!next) {
+            card.setAttribute('tabindex', '-1');
+            next = card;
+        }
+        next.focus();
     }
 
     function onCardClick(e) {
