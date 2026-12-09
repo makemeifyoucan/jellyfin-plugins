@@ -136,8 +136,20 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
             && tags.Any(tag => tag.Equals(EntityTagHeaderValue.Any) || tag.Compare(file, useStrongComparison: false));
     }
 
-    // The file this request edits: none while the player isn't added (Jellyfin's own compression has the files then).
-    private static Target TargetOfEdit(HttpRequest request) => Plugin.Config.InjectWebClient ? TargetOf(request) : Target.None;
+    // The file this request edits: none while the player isn't added (Jellyfin's own compression has the files then), nor
+    // in a copy of the plugin that stands aside for another Jellyfin runs, which edits them (see the remarks on Plugin).
+    // Asked of every request: the switch first, then the path, and only for a file it edits which copy runs (which asks
+    // Jellyfin's plugin manager until it can tell).
+    private static Target TargetOfEdit(HttpRequest request)
+    {
+        if (!Plugin.Config.InjectWebClient)
+        {
+            return Target.None;
+        }
+
+        var target = TargetOf(request);
+        return target == Target.None || Plugin.StandsAside ? Target.None : target;
+    }
 
     private static Target TargetOf(HttpRequest request)
     {

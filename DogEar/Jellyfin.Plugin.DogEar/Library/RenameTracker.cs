@@ -53,6 +53,11 @@ public sealed class RenameTracker : IHostedService
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        if (Plugin.StandsAside)
+        {
+            return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it moves the data
+        }
+
         _index.Rebuilt += OnRebuilt;
         return Task.CompletedTask;
     }

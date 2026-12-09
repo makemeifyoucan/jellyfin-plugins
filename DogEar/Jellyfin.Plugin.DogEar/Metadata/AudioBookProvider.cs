@@ -15,7 +15,9 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 
 /// <summary>
 /// Plugs the key-free sources into Jellyfin's normal metadata pipeline for AudioBook items, so Refresh Metadata and
-/// the Identify dialog work. Enable "DogEar" under the library's AudioBook metadata/image fetchers.
+/// the Identify dialog work. Enable "DogEar" under the library's AudioBook metadata/image fetchers. In a copy of the
+/// plugin that stands aside (see the remarks on <see cref="Plugin"/>), it finds nothing and offers no images, so each
+/// book is looked up once, by the other copy's.
 /// </summary>
 public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongInfo>, IRemoteImageProvider, IHasOrder
 {
@@ -38,6 +40,11 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
 
     public async Task<IEnumerable<RemoteSearchResult>> GetSearchResults(SongInfo searchInfo, CancellationToken cancellationToken)
     {
+        if (Plugin.StandsAside)
+        {
+            return Array.Empty<RemoteSearchResult>();
+        }
+
         var (title, author) = Describe(searchInfo);
         var ranked = await _metadata.SearchAsync(title, author, cancellationToken).ConfigureAwait(false);
         return ranked.Take(20).Select(c =>
@@ -66,6 +73,11 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
     public async Task<MetadataResult<AudioBook>> GetMetadata(SongInfo info, CancellationToken cancellationToken)
     {
         var result = new MetadataResult<AudioBook>();
+        if (Plugin.StandsAside)
+        {
+            return result;
+        }
+
         var (title, author) = Describe(info);
         if (string.IsNullOrWhiteSpace(title))
         {
@@ -105,7 +117,7 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         return result;
     }
 
-    public bool Supports(BaseItem item) => item is AudioBook;
+    public bool Supports(BaseItem item) => item is AudioBook && !Plugin.StandsAside;
 
     public IEnumerable<ImageType> GetSupportedImages(BaseItem item) => new[] { ImageType.Primary };
 

@@ -2,10 +2,14 @@
 // DogEar's audio player inside jellyfin-web (Web/player.js) on its own, in jsdom: a browser's media element and
 // jellyfin-web's playbackManager are faked by fake-jellyfin.js.
 // npm ci (once, at the repository root), then: node tests/js/player.test.js
+// First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on a virtual
+// clock (virtual-clock.js says how; VCLOCK_OFF=1 runs on real time). setup()'s own clock (t.clock) still holds its
+// window's Date.now and the timers of a second or more.
+const virtualClock = require('./virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
-const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('./fake-jellyfin');
+const { installFakeMedia, makePlaybackManager, makeDeps, makeEvents, eventsOf } = require('./fake-jellyfin');
 
 // DOGEAR_WEB=<folder>: the scripts of another version, to see a new test fail on the code before its fix.
 const SRC = fs.readFileSync(path.join(process.env.DOGEAR_WEB || path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web'), 'player.js'), 'utf8');
@@ -13,10 +17,23 @@ const TICKS = 10000000;
 const MIN = 60 * TICKS;
 const S = TICKS;
 
-let pass = 0, fail = 0;
+let pass = 0, fail = 0, lastCheck = 'none yet';
 function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + JSON.stringify(detail) : '')); }
+    lastCheck = name;
+    // A passing check is progress: the clock stops a run after 60 minutes of page time with none (a failure is not one,
+    // so a rejection that comes back every tick can't keep a stuck run going).
+    if (ok) { pass++; virtualClock.progress(); } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + JSON.stringify(detail) : '')); }
 }
+// A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a failed
+// check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
+process.on('unhandledRejection', e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, (e && e.stack) || e));
+// A run that stops before its end (a test awaiting a promise nothing settles, with no timer left) would end with exit
+// code 0 and no summary line, which build.sh (it reads the last line) passes.
+process.on('beforeExit', () => {
+    check(`the run reaches its end (it stopped after "${lastCheck}")`, false);
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exit(1);
+});
 // Lets queued media events and the fake server's round trips run: each turn is one setTimeout(0).
 const turns = async (n = 40) => { for (let i = 0; i < n; i++) { await new Promise(r => setTimeout(r, 0)); } };
 const near = (a, b, tolerance = 10) => typeof a === 'number' && Math.abs(a - b) <= tolerance;
@@ -191,13 +208,53 @@ function answerRequests(w, config, asked) {
         }, 0);
     };
 }
+// A function of player.js's: made in the page (these tests' own come from Node), from source in its text.
+const playerJs = fn => typeof fn === 'function' && !(fn instanceof Function) && SRC.includes(Function.prototype.toString.call(fn));
+// Events.trigger's chain, followed with an accessor as scripts put wrappers on it and take them off (set it back to a
+// function before theirs): ofPlayer(), player.js's functions in it now; most, the most at any moment.
+function followTrigger(Events) {
+    let value = Events.trigger;
+    const layers = [];
+    const chain = { most: 0, ofPlayer: () => layers.filter(l => playerJs(l.fn)).length };
+    Object.defineProperty(Events, 'trigger', {
+        configurable: true, enumerable: true, get: () => value,
+        set(fn) {
+            const back = layers.map(l => l.found).lastIndexOf(fn);
+            if (back >= 0) {
+                layers.length = back;
+            } else {
+                layers.push({ fn, found: value });
+            }
+            value = fn;
+            chain.most = Math.max(chain.most, chain.ofPlayer());
+        }
+    });
+    return chain;
+}
+// Another script's wrapper on Events.trigger. keepMarks: given the marks of the function it wraps, as Web Client Fixes'
+// wrappers are (fixes.js keepMarks: its own enumerable properties holding a plain value).
+function wrapTrigger(Events, keepMarks) {
+    const inner = Events.trigger;
+    const wrapper = function () { return inner.apply(this, arguments); };
+    if (keepMarks) {
+        Object.keys(inner).forEach(key => {
+            const d = Object.getOwnPropertyDescriptor(inner, key);
+            if ('value' in d && (d.value === null || (typeof d.value !== 'object' && typeof d.value !== 'function'))) {
+                Object.defineProperty(wrapper, key, d);
+            }
+        });
+    }
+    Events.trigger = wrapper;
+}
 // jellyfin-web's start, as far as its plugins go (index.ts init and loadPlugins, pluginManager.loadPlugin): player.js is
 // on the page first; window.Events is set as jellyfin-web's script runs (its load event comes after); then, a few
 // requests later, every name on the plugin list is loaded at once, each from window, made with jellyfin-web's parts and
 // registered ('registered' triggered on pluginManager). OtherPlugin stands for the rest (the Android app's are on window
 // too). o: config (the server's answer to a request, see answerRequests: config.json without the player by default),
 // eventsFirst (window.Events there before player.js runs), wrapFirst (another plugin's wrapper on Events.trigger from the
-// moment window.Events is set, as Web Client Fixes puts its own), fail (a name whose loading fails).
+// moment window.Events is set, as Web Client Fixes puts its own), wrapAfter ('keepMarks' or 'plain': another plugin's
+// wrapper on it once player.js has found window.Events, before the plugins load), depsEvents (the Events object the
+// player is made with, window.Events by default), fail (a name whose loading fails). chain: Events.trigger's, followed.
 async function startLikeJellyfin(list, o = {}) {
     const { w, errors } = newPage();
     installFakeMedia(w);
@@ -206,21 +263,23 @@ async function startLikeJellyfin(list, o = {}) {
     answerRequests(w, o.config || (() => ({ status: 200, body: '{"plugins":["OtherPlugin"]}' })), asked);
     w.OtherPlugin = () => Promise.resolve(function OtherPlugin() { this.id = 'other'; this.type = 'general'; });
     let Events = o.eventsFirst ? eventsOf(w) : null;
-    let trigger = Events && Events.trigger;
+    let chain = Events && followTrigger(Events);
     w.eval(SRC);
     await turns(3);
     if (!Events) {
         Events = eventsOf(w); // as jellyfin-web's script runs (index.ts init)
+        chain = followTrigger(Events);
         if (o.wrapFirst) {
-            const inner = Events.trigger;
-            Events.trigger = function () { return inner.apply(this, arguments); };
+            wrapTrigger(Events, false);
         }
-        trigger = Events.trigger;
         const script = w.document.createElement('script');
         w.document.head.appendChild(script);
         script.dispatchEvent(new w.Event('load')); // once it has run
     }
     await turns(3); // jellyfin-web's requests before its plugins (translations, fonts, config.json)
+    if (o.wrapAfter) {
+        wrapTrigger(Events, o.wrapAfter === 'keepMarks');
+    }
     const loads = [], afterRegistered = [], afterAsked = [];
     const pluginManager = {
         plugins: [],
@@ -234,7 +293,9 @@ async function startLikeJellyfin(list, o = {}) {
             if (spec === 'DogEarPlayer') {
                 afterAsked.push(w.Events.trigger);
             }
-            const plugin = new PluginClass(makeDeps(w, null, { profile: browserProfile() }));
+            const deps = makeDeps(w, null, { profile: browserProfile() });
+            deps.events = o.depsEvents || deps.events;
+            const plugin = new PluginClass(deps);
             if (this.plugins.some(p => p.id === plugin.id)) {
                 return spec;
             }
@@ -246,7 +307,7 @@ async function startLikeJellyfin(list, o = {}) {
     };
     await Promise.all(list.map(spec => pluginManager.loadPlugin(spec)));
     await turns(10);
-    return { w, hub, rec, Events, trigger, pluginManager, loads, afterRegistered, afterAsked, asked, errors, close: () => w.close() };
+    return { w, hub, rec, Events, chain, pluginManager, loads, afterRegistered, afterAsked, asked, errors, close: () => w.close() };
 }
 const reportsOf = (t, kind, itemId) => t.pm.reports.filter(r => r.kind === kind && (!itemId || r.ItemId === itemId));
 const lastProgress = t => last(reportsOf(t, 'progress'));
@@ -301,8 +362,8 @@ function done(t, name) {
         check(name + ': made once, by jellyfin-web', players.length === 1 && t.hub.player === players[0] && t.rec.ready.length === 1
             && JSON.stringify(t.loads) === JSON.stringify(list), t.loads);
         check(name + ': nothing added, config.json not read', t.hub.added === undefined && t.asked.length === 0, t.hub.added);
-        check(name + ': Events.trigger as it was once the player is asked for (only the stop guard on it after)', t.afterAsked[0] === t.trigger
-            && t.Events.trigger.__dogearStop === true);
+        check(name + ': Events.trigger wrapped once, the watch\'s wrapper the stop guard\'s once the player is asked for and made',
+            playerJs(t.afterAsked[0]) && t.Events.trigger === t.afterAsked[0] && t.Events.trigger.__dogearStop === true && t.chain.most === 1);
         const Player = await t.w.DogEarPlayer();
         check(name + ': made again, the one there is the answer', new Player(makeDeps(t.w, null, {})) === t.hub.player && t.rec.ready.length === 1);
         check(name + ': nothing thrown in the page', t.errors.length === 0, t.errors);
@@ -310,8 +371,8 @@ function done(t, name) {
     }
     {
         const t = await startLikeJellyfin(['DogEarPlayer', 'OtherPlugin'], { wrapFirst: true });
-        check('on the list, another plugin\'s wrapper on Events.trigger first: DogEar\'s watch off it again once the player is asked for', t.afterAsked[0] === t.trigger
-            && !t.hub.added && t.errors.length === 0, t.errors);
+        check('on the list, another plugin\'s wrapper on Events.trigger first: DogEar\'s one wrapper on top of it, kept once the player is asked for',
+            playerJs(t.afterAsked[0]) && t.Events.trigger === t.afterAsked[0] && t.chain.most === 1 && !t.hub.added && t.errors.length === 0, t.errors);
         t.close();
     }
     for (const how of ['', 'eventsFirst', 'wrapFirst']) {
@@ -324,12 +385,80 @@ function done(t, name) {
         check(name + ': why, for the diagnostics, with config.json read again the way jellyfin-web reads it',
             t.hub.added === 'jellyfin-web\'s plugin list didn\'t name it; config.json read again: 200, doesn\'t name it'
             && JSON.stringify(t.asked) === '[{"url":"config.json","headers":{"Cache-Control":"no-store"}}]', { added: t.hub.added, asked: t.asked });
-        check(name + ': Events.trigger as it was once the first plugin is registered', t.afterRegistered[0] === t.trigger);
+        check(name + ': Events.trigger wrapped once, the watch\'s wrapper kept once the first plugin is registered, for the stop guard',
+            playerJs(t.afterRegistered[0]) && t.Events.trigger === t.afterRegistered[0] && t.chain.most === 1);
         t.Events.trigger(t.pluginManager, 'registered', [{ id: 'late' }]);
         await turns(10);
         check(name + ': added once', t.loads.filter(n => n === 'DogEarPlayer').length === 1, t.loads);
         check(name + ': nothing thrown in the page', t.errors.length === 0, t.errors);
         t.close();
+    }
+    // The stop guard of the player made in t, on the Events object given: a 'playbackstop' listener that throws neither
+    // stops the listeners after it nor escapes the trigger; its error goes to the console.
+    async function guardHolds(t, events, player) {
+        let after = 0, escaped = null;
+        events.on(player, 'playbackstop', () => { throw new Error('a playbackstop listener failing'); });
+        events.on(player, 'playbackstop', () => { after++; });
+        try {
+            events.trigger(player, 'playbackstop', [{}]);
+        } catch (e) {
+            escaped = e;
+        }
+        await turns(2);
+        const held = escaped === null && after === 1 && t.errors.length === 1 && /a playbackstop listener failing/.test(t.errors[0]);
+        return { held, escaped: String(escaped), errors: t.errors.splice(0) };
+    }
+    // The watch on from the moment player.js runs (window.Events there), then another plugin's wrapper on top of it
+    // before jellyfin-web asks for the player (Web Client Fixes', which keeps the marks of the function it wraps, or
+    // one that doesn't): the stop guard, set up as the player is made, is a job of the watch's wrapper, not a second
+    // one.
+    for (const [onList, wrapAfter] of [true, false].flatMap(on => ['keepMarks', 'plain'].map(wrap => [on, wrap]))) {
+        const t = await startLikeJellyfin(onList ? ['DogEarPlayer', 'OtherPlugin'] : ['OtherPlugin'], { eventsFirst: true, wrapAfter });
+        const player = t.hub.player;
+        const name = (onList ? 'on the list' : 'left out') + ', another plugin\'s wrapper on Events.trigger over the watch ('
+            + (wrapAfter === 'keepMarks' ? 'keeping its marks' : 'keeping none') + ')';
+        check(name + ': the player made once' + (onList ? ', by jellyfin-web' : ', added by the watch through it'), !!player
+            && t.pluginManager.plugins.filter(p => p.id === 'dogearplayer').length === 1 && (onList ? !t.hub.added : !!t.hub.added), t.hub.added);
+        check(name + ': one function of player.js\'s in Events.trigger\'s chain at every moment', t.chain.most === 1 && t.chain.ofPlayer() === 1,
+            { most: t.chain.most, now: t.chain.ofPlayer() });
+        const guard = await guardHolds(t, t.Events, player);
+        check(name + ': the stop guard through it: nothing escapes, the listener after the failing one runs, the failure on the console',
+            guard.held, guard);
+        const other = {}, heard = [];
+        t.Events.on(other, 'something', (e, a) => heard.push(e.type + ' ' + a));
+        t.Events.trigger(other, 'something', [1]);
+        check(name + ': every other event goes on at once', JSON.stringify(heard) === '["something 1"]', heard);
+        check(name + ': nothing thrown in the page', t.errors.length === 0, t.errors);
+        t.close();
+    }
+    {
+        // A page whose parts hand the player another Events object than window.Events: one wrapper on each, the stop
+        // guard on the player's.
+        const depsEvents = makeEvents();
+        const depsChain = followTrigger(depsEvents);
+        const t = await startLikeJellyfin(['OtherPlugin'], { eventsFirst: true, wrapAfter: 'plain', depsEvents });
+        const player = t.hub.player;
+        check('another Events object for the player: one function of player.js\'s in each one\'s chain at every moment', !!player && t.hub.deps.events === depsEvents
+            && t.chain.most === 1 && depsChain.most === 1 && depsChain.ofPlayer() === 1, { window: t.chain.most, deps: depsChain.most });
+        const guard = await guardHolds(t, depsEvents, player);
+        check('another Events object for the player: the stop guard on it', guard.held, guard);
+        done(t, 'another Events object for the player');
+    }
+    {
+        // The player made with another Events object holding window.Events' functions, its trigger the watch's wrapper
+        // (a second copy of player.js stops at its start: 'loading the script again keeps the first'): the mark on that
+        // wrapper says it is this script's, so no second one goes on, and the stop guard is a job of it.
+        const t = await startLikeJellyfin([], { eventsFirst: true });
+        const Player = await t.w.DogEarPlayer();
+        const deps = makeDeps(t.w, null, {});
+        const watched = t.Events.trigger;
+        deps.events = { on: t.Events.on, off: t.Events.off, trigger: watched };
+        const player = new Player(deps);
+        check('another Events object holding the watch\'s wrapper: no second wrapper on it, one function of player.js\'s in the chain',
+            playerJs(watched) && deps.events.trigger === watched && t.Events.trigger === watched && t.chain.most === 1);
+        const guard = await guardHolds(t, deps.events, player);
+        check('another Events object holding the watch\'s wrapper: the stop guard through it', guard.held, guard);
+        done(t, 'another Events object holding the watch\'s wrapper');
     }
     {
         const answer = (status, body) => () => ({ status, body });

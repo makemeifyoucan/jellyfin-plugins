@@ -12,9 +12,10 @@ public sealed class AudibleExternalUrlProvider : IExternalUrlProvider
 {
     public string Name => "Audible";
 
+    // Not in a copy of the plugin that stands aside (see the remarks on Plugin): the item would show the link twice.
     public IEnumerable<string> GetExternalUrls(BaseItem item)
     {
-        if (item.TryGetProviderId(ProviderKeys.Audible, out var asin) && !string.IsNullOrWhiteSpace(asin))
+        if (!Plugin.StandsAside && item.TryGetProviderId(ProviderKeys.Audible, out var asin) && !string.IsNullOrWhiteSpace(asin))
         {
             yield return $"https://www.audible.{Regions.AudibleDomain}/pd/{asin}";
         }
