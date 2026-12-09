@@ -22,7 +22,8 @@ cd "$(dirname "$0")"
 REFDIR="" TESTS=1 PACKAGE_ARGS=() ONLY=()
 while [ $# -gt 0 ]; do
     case "$1" in
-        --refdir) REFDIR="$2"; shift 2 ;;
+        # Absolute: MSBuild reads a relative HintPath from each project's folder.
+        --refdir) REFDIR=$(realpath -m -- "$2"); shift 2 ;;
         --no-tests) TESTS=0; shift ;;
         --repo|--release) PACKAGE_ARGS+=("$1" "${2%/}"); shift 2 ;;
         --manifest|--replace) PACKAGE_ARGS+=("$1"); shift ;;

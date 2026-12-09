@@ -26,6 +26,41 @@
     <!-- Hashed into obj/*.CoreCompileInputs.cache, which decides whether the compile is up to date. -->
     <CoreCompileCache Include="TreatWarningsAsErrors=$(TreatWarningsAsErrors)" />
   </ItemGroup>
+  <!-- -p:JellyfinRefDir=<folder of Jellyfin's DLLs> (build.sh refdir mode, tools/dev-check.sh): every plugin project
+       and every test project compiles against the same Jellyfin DLLs from that folder, instead of NuGet's. Each project
+       used to list its own, and the lists drifted (three to seven DLLs): Server Control Interface, which uses
+       Jellyfin.Data and Jellyfin.Database.Implementations, didn't compile there, and a project that listed none would
+       have compiled against NuGet while dev-check said it compiled against the build. So, only in that mode, a
+       project's own Jellyfin references are removed (a second PackageReference is NU1504, an error here) and these
+       are given: the DLLs of Jellyfin.Controller's NuGet graph, its 8 packages (tools/tests/jellyfin-references.test.js
+       checks both lists against the graph). Server internals in the folder (Jellyfin.Api, MediaBrowser.Providers…)
+       aren't: a plugin can't use them through NuGet either. The default mode, and what ships, are each project's own.
+       A test project's copies stay beside its build, as it runs Jellyfin's code. Switching modes needs a restore
+       (never no-restore): a project restored for NuGet still compiles against NuGet's DLLs. -->
+  <PropertyGroup>
+    <_JellyfinTestProject>false</_JellyfinTestProject>
+    <!-- A tests folder inside the repository (<Plugin>/tests/…): the path above it doesn't count. -->
+    <_JellyfinTestProject Condition="$([System.String]::Concat('/', $([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)')), '/').Replace('\', '/').Contains('/tests/'))">true</_JellyfinTestProject>
+    <_JellyfinRefDirProject Condition="'$(JellyfinRefDir)' != '' And ($(MSBuildProjectName.StartsWith('Jellyfin.Plugin.')) Or '$(_JellyfinTestProject)' == 'true')">true</_JellyfinRefDirProject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(_JellyfinRefDirProject)' == 'true'">
+    <PackageReference Remove="Jellyfin.Controller;Jellyfin.Model;Jellyfin.Common;Jellyfin.Data;Jellyfin.Database.Implementations;Jellyfin.Extensions;Jellyfin.Naming;Jellyfin.MediaEncoding.Keyframes" />
+    <Reference Remove="MediaBrowser.Controller;MediaBrowser.Model;MediaBrowser.Common;Jellyfin.Data;Jellyfin.Database.Implementations;Jellyfin.Extensions;Emby.Naming;Jellyfin.MediaEncoding.Keyframes" />
+    <Reference Include="MediaBrowser.Controller" HintPath="$(JellyfinRefDir)/MediaBrowser.Controller.dll" Private="$(_JellyfinTestProject)" />
+    <Reference Include="MediaBrowser.Model" HintPath="$(JellyfinRefDir)/MediaBrowser.Model.dll" Private="$(_JellyfinTestProject)" />
+    <Reference Include="MediaBrowser.Common" HintPath="$(JellyfinRefDir)/MediaBrowser.Common.dll" Private="$(_JellyfinTestProject)" />
+    <Reference Include="Jellyfin.Data" HintPath="$(JellyfinRefDir)/Jellyfin.Data.dll" Private="$(_JellyfinTestProject)" />
+    <Reference Include="Jellyfin.Database.Implementations" HintPath="$(JellyfinRefDir)/Jellyfin.Database.Implementations.dll" Private="$(_JellyfinTestProject)" />
+    <Reference Include="Jellyfin.Extensions" HintPath="$(JellyfinRefDir)/Jellyfin.Extensions.dll" Private="$(_JellyfinTestProject)" />
+    <Reference Include="Emby.Naming" HintPath="$(JellyfinRefDir)/Emby.Naming.dll" Private="$(_JellyfinTestProject)" />
+    <Reference Include="Jellyfin.MediaEncoding.Keyframes" HintPath="$(JellyfinRefDir)/Jellyfin.MediaEncoding.Keyframes.dll" Private="$(_JellyfinTestProject)" />
+  </ItemGroup>
+  <!-- A folder without Jellyfin's DLLs (a typo; a relative path, which MSBuild reads from each project's folder) would
+       leave every reference unresolved, and a flood of compile errors that don't name it. -->
+  <Target Name="_JellyfinRefDirCheck" BeforeTargets="CollectPackageReferences;ResolveAssemblyReferences" Condition="'$(_JellyfinRefDirProject)' == 'true'">
+    <Error Condition="!Exists('$(JellyfinRefDir)/MediaBrowser.Controller.dll')"
+           Text="JellyfinRefDir: no $(JellyfinRefDir)/MediaBrowser.Controller.dll; give the folder that holds Jellyfin's DLLs (a Jellyfin server's install folder), as an absolute path" />
+  </Target>
   <!-- Every project: the SDK writes bin/…/<project>.deps.json again only when the project files or the NuGet assets
        change (GenerateBuildDependencyFile's Inputs), not when a Reference comes or goes, and .NET loads only what
        deps.json lists. A test suite that references a sibling plugin only when its DLL exists (-p:DogEarDll=none with
