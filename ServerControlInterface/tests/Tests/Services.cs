@@ -208,15 +208,19 @@ static class Services
         check("health: a look while the storage check still runs waits on that one rather than start another",
             calls == 1 && reports.All(r => !r.StorageTimedOut), $"storage checks={calls}");
 
-        // The log read while the storage check runs: a slow drive or share doesn't add its wait to the log's. This storage
-        // check answers once the log's folder is asked for (only reading the log asks), so the two have to overlap.
+        // The log read while the storage check runs: a slow drive or share doesn't add its wait to the log's. Each waits
+        // here for the other to have begun (only reading the log asks for its folder), so in either order, one after the
+        // other, the first one's wait runs out.
         using var logAsked = new ManualResetEventSlim();
+        using var storageAsked = new ManualResetEventSlim();
+        bool logSawStorage = false, storageSawLog = false;
         var plainPaths = TwoCopies.PathsIn(root);
         var askingPaths = Fake<IApplicationPaths>.Of((m, a) =>
         {
-            if (m.Name == "get_LogDirectoryPath")
+            if (m.Name == "get_LogDirectoryPath" && !logAsked.IsSet)
             {
                 logAsked.Set();
+                logSawStorage = storageAsked.Wait(TimeSpan.FromSeconds(5));
             }
 
             return m.Invoke(plainPaths, a);
@@ -228,11 +232,12 @@ static class Services
                 return null;
             }
 
-            logAsked.Wait(TimeSpan.FromSeconds(30));
+            storageAsked.Set();
+            storageSawLog = logAsked.Wait(TimeSpan.FromSeconds(5));
             return Storage();
         });
         var overlapped = await Health(askingPaths, NoPlugins, waitsForLog).CheckAsync();
-        check("health: the log is read while the storage check runs (a slow drive adds nothing to the log's wait)", !overlapped.StorageTimedOut, null);
+        check("health: the log is read while the storage check runs (a slow drive adds nothing to the log's wait)", logSawStorage && storageSawLog && !overlapped.StorageTimedOut, $"the log saw the storage check begin: {logSawStorage}, the storage check saw the log: {storageSawLog}");
 
         // A day's log rolled over at 100 MB: the errors in its newest part, and in the part before (right after the roll,
         // the errors written just before it).
@@ -495,9 +500,24 @@ static class Services
             var looks = new[] { await watching.SnapshotAsync(), await watching.SnapshotAsync() };
             check("sessions: a playing file's streams are the playing version's, kept on the session: no query at each look",
                 asked == 0 && looks.All(l => l.Sessions.Single().Playing is { FromVideoCodec: "h264", FromWidth: 1920 }), $"asked {asked} times, from {looks[0].Sessions.Single().Playing?.FromVideoCodec}");
+            film.NowPlayingItem.MediaStreams = Array.Empty<MediaStream>();
+            await watching.SnapshotAsync();
+            check("sessions: none kept on the session (a file not probed when it started): no query at each look either", asked == 0, $"asked {asked} times");
             film.NowPlayingItem.MediaStreams = null;
             var unprobed = await watching.SnapshotAsync();
             check("sessions: without them (no media source), the item's own", asked == 1 && unprobed.Sessions.Single().Playing?.FromVideoCodec == "hevc", $"asked {asked} times");
+            // The audio track chosen (a commentary, say), not the default one.
+            film.NowPlayingItem.MediaStreams = new[]
+            {
+                new MediaStream { Type = MediaStreamType.Audio, Index = 1, Codec = "truehd", Channels = 8, IsDefault = true },
+                new MediaStream { Type = MediaStreamType.Audio, Index = 2, Codec = "aac", Channels = 2 }
+            };
+            film.PlayState = new PlayerStateInfo { AudioStreamIndex = 2 };
+            var commentary = (await watching.SnapshotAsync()).Sessions.Single().Playing;
+            film.PlayState = new PlayerStateInfo();
+            var unsaid = (await watching.SnapshotAsync()).Sessions.Single().Playing;
+            check("sessions: the audio track chosen, else the default one", commentary is { FromAudioCodec: "aac", FromAudioChannels: 2 } && unsaid is { FromAudioCodec: "truehd" },
+                $"{commentary?.FromAudioCodec} / {unsaid?.FromAudioCodec}");
         }
         finally
         {
