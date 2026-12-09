@@ -21,10 +21,11 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 VERSION=${JELLYFIN_VERSION:-12.4}
 REPO=https://repo.jellyfin.org/files/server/linux
-# The folders a listing on repo.jellyfin.org links to, one a line.
-listing() { curl -fsSL --max-time 60 "$1" | grep -oE 'href="[^"./][^"]*"' | sed 's/^href="//; s/"$//'; }
+# The folders a listing on repo.jellyfin.org links to, one a line; none when it can't be read or lists nothing (it
+# never fails, so a lookup that finds nothing gets to its own message instead of ending the script under set -e).
+listing() { curl -fsSL --max-time 60 "$1" | grep -oE 'href="[^"./][^"]*"' | sed 's/^href="//; s/"$//' || true; }
 if [ "$VERSION" = unstable ] && [ "${1:-start}" != stop ]; then
-    latest=$(listing "$REPO/unstable/" | grep -E '^[0-9]{10}/$' | sort | tail -n 1)
+    latest=$(listing "$REPO/unstable/" | { grep -E '^[0-9]{10}/$' || true; } | sort | tail -n 1)
     [ -n "$latest" ] || { echo "no unstable build listed at $REPO/unstable/"; exit 1; }
     VERSION=unstable-${latest%/}
 fi
@@ -66,9 +67,9 @@ if [ ! -s "$TAR" ]; then
         # A release candidate: its folder under preview/, and the amd64 tarball in it (the layout is Jellyfin's to pick).
         *-rc*)
             previews=$(listing "$REPO/preview/")
-            folder=$(echo "$previews" | grep -F -- "$VERSION" | head -n 1)
-            file=${folder:+$(listing "$REPO/preview/${folder}amd64/" | grep -E 'amd64\.tar\.gz$' | head -n 1)}
-            [ -n "$file" ] || { echo "no $VERSION build under $REPO/preview/ (it lists: $(echo "$previews" | tr '\n' ' '))"; exit 1; }
+            folder=$(echo "$previews" | { grep -F -- "$VERSION" || true; } | head -n 1)
+            file=${folder:+$(listing "$REPO/preview/${folder}amd64/" | { grep -E 'amd64\.tar\.gz$' || true; } | head -n 1)}
+            [ -n "$file" ] || { echo "no $VERSION build under $REPO/preview/ (it lists: $(echo "${previews:-nothing}" | tr '\n' ' '))"; exit 1; }
             URL="$REPO/preview/${folder}amd64/$file" ;;
         *) URL="$REPO/stable/v$VERSION/amd64/jellyfin_$VERSION-amd64.tar.gz" ;;
     esac
