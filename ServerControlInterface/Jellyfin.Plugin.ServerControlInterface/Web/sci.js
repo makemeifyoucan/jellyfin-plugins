@@ -75,7 +75,8 @@
     var adminFor = null; // the user it was found for
     var knownBoot = null;
     var status = null; // the latest /Status
-    var statusAt = 0; // when it came
+    var statusAt = 0; // when it was last asked for, answered or not (the alerts' look every few minutes)
+    var alertsShown = []; // the keys of the alerts the card shows: Dismiss marks those
     var mon = null; // the restart being followed
     var timer = null;
     var ticks = 0; // tick()'s looks so far
@@ -224,9 +225,9 @@
     }
 
     function loadStatus() {
+        statusAt = Date.now();
         return api('ServerControlInterface/Status').then(json).then(function (s) {
             status = s;
-            statusAt = Date.now();
             forgetAlerts(s && s.Alerts);
             sawBoot(s && s.BootId);
             renderPlan();
@@ -1233,8 +1234,8 @@
         } else if (what === 'alertsSeen') {
             var p = prefs();
             p.alertsSeen = p.alertsSeen || {};
-            alertsToShow().slice(0, 3).forEach(function (a) { // those shown: the rest come up
-                p.alertsSeen[a.Key] = Date.now();
+            alertsShown.forEach(function (k) { // those shown, even if another tab's Dismiss moved others up meanwhile
+                p.alertsSeen[k] = Date.now();
             });
             savePrefs(p);
             renderPlan();
@@ -1336,6 +1337,9 @@
         var plan = status && status.Plan;
         var m = maintenanceOn();
         var alerts = admin === true && onAdminPage() ? alertsToShow() : [];
+        alertsShown = alerts.slice(0, 3).map(function (a) {
+            return a.Key;
+        });
         if ((!plan && !m && !alerts.length) || admin !== true || !onAdminPage()) {
             var shown = document.querySelector('#sciCard:not([data-notice])'); // the sign-in page's notice stays
             if (shown) {
@@ -1359,12 +1363,13 @@
                 '<div class="sciActions"><button type="button" class="sciButton" data-sci="cancelPlan">Cancel restart</button>' +
                 '<button type="button" class="sciButton" data-sci="planNow">Restart now…</button></div>';
         }
-        if (alerts.length) {
-            html += alertsHtml(alerts, !!html);
-        }
         var el = cardEl();
         el.removeAttribute('data-notice');
-        fill(el, html); // unchanged every 30 s: not read again, and a Cancel on its way or failed stays as it is
+        // Each part rewritten only when what it says changes, so a screen reader reads only that part, and a Cancel on
+        // its way or failed stays as it is: unchanged every 30 s, or when an alert's words change (a disk filling).
+        fill(el, '<div></div><div></div>');
+        fill(el.firstChild, html);
+        fill(el.lastChild, alerts.length ? alertsHtml(alerts, !!html) : '');
     }
 
     // ---------------------------------------------------------------- the dialog

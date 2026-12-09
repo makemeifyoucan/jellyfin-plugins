@@ -225,7 +225,19 @@ static class Services
         // /Status sends the dashboard's pages, and a look at the health page sets the same. Switched off: no check, and
         // /Status sends none.
         var withBroken = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { Broken } : null);
-        var watcher = Health(TwoCopies.PathsIn(root), withBroken, NoStorage);
+        // The log's folder is asked for only to read the log: counted, what the check every few minutes reads shows.
+        var logLooks = 0;
+        var rootPaths = TwoCopies.PathsIn(root);
+        var countingPaths = Fake<IApplicationPaths>.Of((m, a) =>
+        {
+            if (m.Name == "get_LogDirectoryPath")
+            {
+                Interlocked.Increment(ref logLooks);
+            }
+
+            return m.Invoke(rootPaths, a);
+        });
+        var watcher = Health(countingPaths, withBroken, NoStorage);
         var statusApi = new ServerControlController(Restart(TwoCopies.PathsIn(root), NoPlugins, false), Maintenance(TwoCopies.PathsIn(root)), watcher)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
@@ -236,16 +248,15 @@ static class Services
         await starting.WatchAsync();
         check("alerts: no check before Jellyfin has finished starting (it adds its tasks and finds ffmpeg after its hosted services start)",
             starting.Alerts is null, string.Join(" | ", (starting.Alerts ?? new()).Select(a => a.Key)));
-        var quick = await watcher.CheckAsync(false);
         await watcher.WatchAsync();
         var watched = string.Join(" | ", (watcher.Alerts ?? new()).Select(a => $"{a.Key} {a.Problem} {a.Text}"));
         check("alerts: the check every few minutes leaves the log alone, and keeps what it found, worst first, to tell",
-            quick.LogErrors.Count == 0 && watcher.Alerts?.Count == 2 && watcher.Alerts.All(a => a.Problem)
+            logLooks == 0 && watcher.Alerts?.Count == 2 && watcher.Alerts.All(a => a.Problem)
             && watcher.Alerts.Any(a => a.Key == "plugin:Broken:1.0.0.0:Malfunctioned" && a.Text.StartsWith("Broken 1.0.0.0 failed to load", StringComparison.Ordinal))
-            && watcher.Alerts.Any(a => a.Key == "ffmpeg"), watched);
+            && watcher.Alerts.Any(a => a.Key == "ffmpeg"), $"{watched} / {logLooks} looks at the log");
         var full = await watcher.CheckAsync();
         check("alerts: a look at the health page reads the log too, and sets the same alerts",
-            full.LogErrors.Any(g => g.Fatal) && string.Join(" | ", (watcher.Alerts ?? new()).Select(a => $"{a.Key} {a.Problem} {a.Text}")) == watched, string.Join(" | ", full.LogErrors.Select(g => g.Message)));
+            logLooks > 0 && full.LogErrors.Any(g => g.Fatal) && string.Join(" | ", (watcher.Alerts ?? new()).Select(a => $"{a.Key} {a.Problem} {a.Text}")) == watched, string.Join(" | ", full.LogErrors.Select(g => g.Message)));
         check("alerts: /Status sends them", statusApi.Status().Value?.Alerts is { Count: 2 } sent && sent.SequenceEqual(watcher.Alerts!), null);
         // The storage check failing (Jellyfin's list of libraries can throw): said, and the rest of the check still tells.
         var failing = Health(TwoCopies.PathsIn(root), withBroken, Fake<ISystemManager>.Of((m, _) =>
@@ -255,16 +266,30 @@ static class Services
             failedReport.StorageError?.Contains("libraries changing", StringComparison.Ordinal) == true && failing.Alerts is { } told
             && told.Any(a => a.Key == "storage:failed") && told.Any(a => a.Key.StartsWith("plugin:Broken", StringComparison.Ordinal)),
             string.Join(" | ", (failing.Alerts ?? new()).Select(a => a.Key)) + " / " + failedReport.StorageError);
-        var unwatched = Health(TwoCopies.PathsIn(root), withBroken, NoStorage);
+        // The storage asked for once a check: counted, whether the check every few minutes ran shows.
+        var storageLooks = 0;
+        var countingStorage = Fake<ISystemManager>.Of((m, _) =>
+        {
+            if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref storageLooks);
+            return Storage();
+        });
+        var unwatched = Health(TwoCopies.PathsIn(root), withBroken, countingStorage);
         Plugin.Config.HealthAlerts = false;
         try
         {
             await unwatched.WatchAsync();
             await watcher.WatchAsync();
             check("alerts: switched off: no check every few minutes, none in /Status, and none kept to send once on again",
-                unwatched.Alerts is null && statusApi.Status().Value is { Alerts: null } && watcher.Alerts is null, string.Join(" | ", (watcher.Alerts ?? new()).Select(a => a.Key)));
+                storageLooks == 0 && unwatched.Alerts is null && statusApi.Status().Value is { Alerts: null } && watcher.Alerts is null,
+                $"{storageLooks} storage checks; " + string.Join(" | ", (watcher.Alerts ?? new()).Select(a => a.Key)));
             await unwatched.CheckAsync(false);
-            check("alerts: switched off: a look at the health page keeps none either", unwatched.Alerts is null, string.Join(" | ", (unwatched.Alerts ?? new()).Select(a => a.Key)));
+            check("alerts: switched off: a look at the health page checks, and keeps none", storageLooks == 1 && unwatched.Alerts is null,
+                $"{storageLooks} storage checks; " + string.Join(" | ", (unwatched.Alerts ?? new()).Select(a => a.Key)));
         }
         finally
         {

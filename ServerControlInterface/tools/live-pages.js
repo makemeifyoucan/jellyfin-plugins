@@ -230,9 +230,10 @@ function getPage(headers, where = '/web/') {
                 await answered;
                 await page.waitForTimeout(500);
                 const seen = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('sci-prefs') || '{}').alertsSeen || {}));
-                const shown = await page.locator('#sciCard').count();
-                check('alerts: dismissed, not back after a reload, and still kept as dismissed', shown === 0 && seen.some(k => /^missing:/.test(k)),
-                    `${shown ? await page.locator('#sciCard').textContent() : ''} / ${seen.join(' | ')}`);
+                // Dismiss marks the three shown: a fourth (a low disk on the box that runs this, say) may still be there.
+                const shown = await page.locator('#sciCard').count() ? await page.locator('#sciCard').textContent() : '';
+                check('alerts: dismissed, not back after a reload, and still kept as dismissed', !/SCI Gone/.test(shown) && seen.some(k => /^missing:/.test(k)),
+                    `${shown} / ${seen.join(' | ')}`);
             }
 
             // Server log: the newest entries of today's log; search and the level filter go to the server; following
@@ -241,7 +242,8 @@ function getPage(headers, where = '/web/') {
             await page.waitForFunction(() => document.querySelectorAll('#SciLogPage #sciEntries tbody tr').length > 0, null, { timeout: 20000 });
             const file = await page.locator('#SciLogPage #sciFile').inputValue();
             check(`${device}: Server log opens today's log`, /^log_\d{8}\.log$/.test(file) && /^Today/.test(await page.locator('#SciLogPage #sciFile option:checked').textContent()), file);
-            check(`${device}: newest entries, with time and level`, /The newest \d+ entries/.test(await page.locator('#SciLogPage #sciSummary').textContent()) &&
+            // "The newest 200 entries", or all of them in a log shorter than a page (a new day's, a new server's).
+            check(`${device}: newest entries, with time and level`, /^(The newest )?\d+ entries/.test(await page.locator('#SciLogPage #sciSummary').textContent()) &&
                 /\d\d:\d\d:\d\d/.test(await page.locator('#SciLogPage #sciEntries tbody tr').first().textContent()));
             await page.fill('#SciLogPage #sciSearch', 'Jellyfin version');
             await page.press('#SciLogPage #sciSearch', 'Enter');
@@ -256,7 +258,7 @@ function getPage(headers, where = '/web/') {
             await page.screenshot({ path: path.join(out, `${device}-log.png`) });
             if (device === 'desktop') {
                 await page.selectOption('#SciLogPage #sciLevel', '');
-                await page.waitForFunction(() => /^The newest/.test(document.querySelector('#SciLogPage #sciSummary').textContent), null, { timeout: 10000 });
+                await page.waitForFunction(() => /^(The newest )?\d+ entries/.test(document.querySelector('#SciLogPage #sciSummary').textContent), null, { timeout: 10000 });
                 await page.locator('#SciLogPage label:has(#sciFollow)').click();
                 await sleep(2500);
                 await fetch(SERVER + '/Users/AuthenticateByName', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: auth('Log check') },

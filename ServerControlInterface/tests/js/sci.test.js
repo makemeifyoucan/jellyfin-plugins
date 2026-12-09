@@ -1516,6 +1516,52 @@ async function restartThrough(t, opts = {}) {
         check('alerts: a first look that failed is made again', await until(() => t.card() && /Server health/.test(t.card().textContent), 2000), statusReads(server) + ' looks');
         await shut(t);
     }
+    {
+        // A look that keeps failing (the plugin removed, the network down): made again every few minutes, not every 30 s.
+        const server = makeServer();
+        server.statusFails = 1000;
+        const t = await open({ server, query: 'v=1&replace=1&card=1&reload=1&alerts=1', timing: { statusEvery: 20, alertsEvery: 200 } });
+        await until(() => statusReads(server) > 0);
+        await wait(500);
+        const looks = statusReads(server);
+        check('alerts: a look that keeps failing is made again every few minutes, not every 30 s', looks >= 2 && looks <= 4, looks + ' looks');
+        server.statusFails = 0;
+        await shut(t);
+    }
+    {
+        // Dismiss marks the alerts this card shows: another tab's Dismiss meanwhile (the list moving up under it) doesn't
+        // make it mark one never shown here.
+        const server = makeServer();
+        const alert = k => ({ Key: k, Problem: true, Text: k + ' is wrong.' });
+        server.alerts = ['A', 'B', 'C', 'D'].map(alert);
+        const t = await open({ server });
+        await until(() => t.card() && /Server health/.test(t.card().textContent));
+        t.w.localStorage.setItem('sci-prefs', JSON.stringify({ alertsSeen: { A: Date.now() } })); // another tab's Dismiss
+        t.click(t.card().querySelector('[data-sci="alertsSeen"]'));
+        const seen = Object.keys(JSON.parse(t.w.localStorage.getItem('sci-prefs')).alertsSeen).sort().join();
+        check('alerts: Dismiss marks those this card shows, not one another tab\'s Dismiss moved up', seen === 'A,B,C' && !!t.card() && /D is wrong/.test(t.card().textContent),
+            seen + ' / ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // A plan and an alert in the card: the alert's words change (a disk filling), the plan's part stays as it is, and
+        // a Cancel that failed still says so.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        server.cancelStatus = 403;
+        server.alerts = [{ Key: 'disk:media:Warning', Problem: false, Text: 'Low disk: /media has 4.2 GB left.' }];
+        const t = await open({ server });
+        await until(() => t.card() && t.card().querySelector('[data-sci="cancelPlan"]') && /Server health/.test(t.card().textContent));
+        t.click(t.card().querySelector('[data-sci="cancelPlan"]'));
+        await wait(50);
+        const b = t.card().querySelector('[data-sci="cancelPlan"]');
+        server.alerts = [{ Key: 'disk:media:Warning', Problem: false, Text: 'Low disk: /media has 4.1 GB left.' }];
+        await t.w.ServerControlInterface.refresh();
+        const kept = t.card() && t.card().querySelector('[data-sci="cancelPlan"]');
+        check('alerts: their words changing leave the plan\'s part as it is: a Cancel that failed still says so',
+            kept === b && /Didn't cancel/.test(kept.textContent) && /4\.1 GB/.test(t.card().textContent), t.card() && t.card().textContent);
+        await shut(t);
+    }
 
     // ---------------- the dialog
     {
