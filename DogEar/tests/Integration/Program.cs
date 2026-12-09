@@ -182,7 +182,9 @@ Check("zero report ignored", svc.GetResume(phmBook, user).PositionTicks == TimeS
 
 // ---------- auto-resume: native "Play" from the beginning on a single-file book
 var start = new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session };
+var seeksBefore = sentState.Count;
 Raise("PlaybackStart", start);
+Check("auto-resume waits for the player to load: no seek at once", sentState.Count == seeksBefore, sentState.Count.ToString());
 await Task.Delay(1900);
 var seek = sentState.LastOrDefault();
 Check("auto-resume seeks", seek is not null && seek.Command == PlaystateCommand.Seek && seek.SeekPositionTicks == TimeSpan.FromMinutes(2.5).Ticks - TimeSpan.FromSeconds(5).Ticks, seek?.SeekPositionTicks.ToString());
@@ -205,6 +207,7 @@ rp = svc.GetResume(mist, user);
 Check("multi resume point", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks && rp.BookPositionTicks == TimeSpan.FromMinutes(22).Ticks, $"{rp.FileIndex} {rp.PositionTicks}");
 sentPlay.Clear();
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+Check("folder play waits for the player to load: no jump at once", sentPlay.Count == 0, sentPlay.Count.ToString());
 await Task.Delay(1200);
 Check("folder play jumps to file 2", sentPlay.Count == 1 && sentPlay[0].StartIndex == 1 && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks && sentPlay[0].ItemIds.Length == 3,
     sentPlay.Count == 0 ? "none" : $"{sentPlay[0].StartIndex} {sentPlay[0].StartPositionTicks}");
@@ -216,6 +219,7 @@ Check("near-zero report keeps a finished file finished", rp.FileIndex == 1 && rp
 
 // natural advance to the next file shouldn't trigger anything
 sentPlay.Clear(); sentState.Clear();
+svc.ConsumeIntent(user.Id, ch[2].Id); // the jump's plan marked file 3 as its own for 30 s: a file's length later, gone
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(30).Ticks, PlayedToCompletion = true, Session = session });
 await Task.Delay(20);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
