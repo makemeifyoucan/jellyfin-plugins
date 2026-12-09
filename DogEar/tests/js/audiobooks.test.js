@@ -1064,6 +1064,31 @@ function jellyfinBar(w, pm, player) {
             && calls.some(c => c.path === 'Audiobooks/Books/book2/Finished'), { stops: pm.stopCalls, item: hub.item() && hub.item().Id });
         w.close();
     }
+    {
+        // DogEar's Stop while jellyfin-web is on its way to a start's file, then the device's clock set back: that file
+        // played again through Jellyfin (its queue, say) well after the 20 s a dropped start can take isn't stopped
+        const { w, doc, pm, pmOptions, hub } = await setup('#/home');
+        await addAudio(w, multiFiles[1].ItemId, 10);
+        const starts = recordPlays(pm);
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        pmOptions.delay = 400; // jellyfin-web on its way to the file
+        player.querySelector('[data-act="back"]').click(); // to 4:40 in part 1
+        await waitFor(() => starts.length === 1);
+        player.querySelector('[data-act="stop"]').click();
+        await wait(1500); // the file arrives, and isn't played
+        const realNow = w.Date.now.bind(w.Date), realPerf = w.performance.now.bind(w.performance);
+        w.Date.now = () => realNow() - 600000 + 30000; // set back 10 minutes, then 30 s on
+        w.performance.now = () => realPerf() + 30000;
+        pmOptions.delay = 0;
+        await addAudio(w, multiFiles[0].ItemId, 0);
+        await wait(300);
+        w.Date.now = realNow;
+        check('a Stop while a start is on its way, the clock set back, its file played again 30 s on: not stopped',
+            starts.length === 2 && pm.stopCalls === 1 && !!hub.item() && hub.item().Id === multiFiles[0].ItemId, { stops: pm.stopCalls, item: hub.item() && hub.item().Id });
+        w.close();
+    }
 
     {
         // transcoded stream (started at 12:00): where it is comes from the player, a seek is a new stream from there
@@ -1674,6 +1699,42 @@ function jellyfinBar(w, pm, player) {
             { after1200, cleared: tries.cleared, threw });
         w.close();
     }
+    {
+        // ... and on a hidden page (nothing else asks there), start() working again after the last try: the settings'
+        // retries take over, and they are asked for
+        const tries = { fn: null };
+        let throwing = true;
+        const { w, calls } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            const win = d.defaultView, setI = win.setInterval.bind(win), getCurrentUserId = win.ApiClient.getCurrentUserId;
+            win.setInterval = (fn, ms, ...args) => {
+                if (ms === 50 && !tries.fn) {
+                    tries.fn = fn; // run by the test, not by the clock
+                    return 987654;
+                }
+                return setI(fn, ms, ...args);
+            };
+            win.ApiClient.getCurrentUserId = function () {
+                if (throwing) {
+                    throw new Error('a wrapper failed');
+                }
+                return getCurrentUserId.apply(this, arguments);
+            };
+            win.addEventListener('error', e => { // a thousand of them, reported a turn later: not printed
+                if (/a wrapper failed/.test(e.message)) {
+                    e.preventDefault();
+                }
+            });
+        } });
+        for (let i = 0; i < 1201; i++) {
+            tries.fn();
+        }
+        throwing = false;
+        const asked = () => calls.some(c => c.path === 'Audiobooks/Client/Config');
+        await waitFor(asked, 2500); // the retry, 1 s on
+        check('hidden page, start() throwing at each 50 ms try, then not: the settings asked for after the last', !!tries.fn && asked());
+        w.close();
+    }
 
     // ---------------- ... and at a hash change, in a browser that sends no popstate with it (older TVs): the page
     // change still taken (an audiobook library opens in DogEar's browser)
@@ -1695,6 +1756,29 @@ function jellyfinBar(w, pm, player) {
         w.location.hash = '#/list?parentId=abc00000000000000000000000000001&serverId=srv1';
         await waitFor(() => !!doc.querySelector('.abp-browser'), 1500);
         check('start() throwing at a hash change with no popstate: the page change still taken (the library opens)', !!doc.querySelector('.abp-browser'));
+        w.close();
+    }
+    {
+        // ... and on a hidden page, at Jellyfin's home after another user signed in (nothing else asks there): the
+        // settings' retries take over, and the new user's are asked for
+        let user = 'user1', asks = 0, failing = false, failed; // asks: user2's for the settings
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            failed = userIdThrowing(api, () => failing, () => user);
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && user === 'user2') {
+                    asks++;
+                }
+                return getJSON(url);
+            };
+        } });
+        setHidden(doc, true);
+        user = 'user2';
+        failing = true;
+        w.location.hash = '#/home?u=2';
+        await waitFor(() => asks === 1, 2500);
+        check('hidden page, start() throwing at a hash change after another user signed in: their settings asked for a moment later',
+            failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
         w.close();
     }
 
@@ -1964,6 +2048,35 @@ function jellyfinBar(w, pm, player) {
         check('... the same user signs in while their settings are on their way, start() throwing at it: not asked for again', failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
         w.close();
     }
+    {
+        // ... another user's sign-in while the first one's settings are on their way, start() throwing at it (the page
+        // hidden): the first one's answer isn't taken, and the second one's settings are asked for
+        let user = 'user1', asks = 0, failing = false, failed, taken = false; // asks: user2's for the settings
+        const { w, deps } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            failed = userIdThrowing(api, () => failing, () => user);
+            api.getJSON = url => {
+                if (!/Client\/Config/.test(url)) {
+                    return getJSON(url);
+                }
+                if (user === 'user2') {
+                    asks++;
+                    return getJSON(url);
+                }
+                // user1's on their way for 1 s; taken once their card size is read
+                return wait(1000).then(() => getJSON(url)).then(conf => Object.defineProperty(conf, 'CardScale', { get: () => { taken = true; return 2; } }));
+            };
+        } });
+        user = 'user2';
+        failing = true;
+        deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user2', ServerId: 'srv1' }]);
+        await waitFor(() => asks === 1, 2500);
+        await turns();
+        check('hidden page, another user signs in while the first one\'s settings are on their way, start() throwing at it: those not taken, '
+            + 'the second one\'s asked for', failed.threw === 1 && !taken && asks === 1, { threw: failed.threw, taken, asks });
+        w.close();
+    }
 
     // ---------------- ... jellyfin-web's Events refusing DogEar's sign-in listener (a later version, say): DogEar's player
     // is still made (the listener is added as jellyfin-web makes it)
@@ -2171,12 +2284,12 @@ function jellyfinBar(w, pm, player) {
         const realNow = w.Date.now.bind(w.Date);
         w.Date.now = () => realNow() - 600000;
         await waitFor(() => homeAsks() === 3, 1500); // the 1 s timer's poll, which asks at once too
-        const asked = homeAsks();
+        const asked = homeAsks(), changedAt = Date.now();
         userDataChanged();
         await waitFor(() => homeAsks() > asked, 3500); // after the burst's 2.5 s
-        const after = homeAsks();
+        const after = homeAsks(), took = Date.now() - changedAt;
         w.Date.now = realNow;
-        check('... a change reported after a live refresh refreshes the rows after 2.5 s', after > asked, asked + ' ' + after);
+        check('... a change reported after a live refresh refreshes the rows after 2.5 s', after > asked && took >= 2000, { asked, after, took });
         w.close();
     }
 

@@ -152,8 +152,9 @@
         return now < at ? Infinity : now - at;
     }
 
-    // elapsed() for a wait that holds something back (o[key]: its start): one ahead of the clock starts again now,
-    // neither ending at once nor lasting as long as the clock went back.
+    // elapsed() for a wait that holds something back (o[key]: its start), checked over and over: one ahead of the clock
+    // starts again now, neither ending at once nor lasting as long as the clock went back. Not for a decision taken
+    // once, which the first check after a set back would take at 0 ms (stopDropped's uses performance.now).
     function waited(o, key) {
         var now = Date.now();
         o[key] = Math.min(o[key], now);
@@ -690,12 +691,13 @@
     // A start on its way that the listener's Stop or the book's end overtook (bookId: only a start of that book): over
     // at once. Its plan, should the server answer afterwards, isn't played (playBook). A play of it already on its way
     // to the player doesn't play either: the player refuses one a Stop overtook, and stopDropped stops one no Stop
-    // reached.
+    // reached. Timed by performance.now, which a clock set back doesn't move; well above 0 by any Stop, as playBook's
+    // overtaken reads it as a flag.
     function dropPlan(bookId) {
         var p = state.planned;
         if (planPending() && (!bookId || p.book === normId(bookId))) {
             p.over = true;
-            p.dropped = Date.now();
+            p.dropped = performance.now();
         }
     }
 
@@ -706,7 +708,7 @@
     // (bookEnded), or the page's first.
     function stopDropped() {
         var p = state.planned;
-        if (p && p.dropped && waited(p, 'dropped') < 20000 && p.file && playingId() === p.file) {
+        if (p && p.dropped && performance.now() - p.dropped < 20000 && p.file && playingId() === p.file) {
             p.dropped = 0;
             diag('start after it was dropped: stopped');
             askStop();
@@ -6737,10 +6739,12 @@
             earlyHome = { at: Date.now(), promise: api.get('Home') };
             earlyHome.promise.catch(function () {});
         }
-        // An answer for a user who has since signed out (start() found someone else while it was on its way): the
-        // settings of the one signed in now are asked for instead.
+        // An answer for a user who has since signed out (start() found someone else while it was on its way, or the
+        // ApiClient has: a start() that threw before it looked): the settings of the one signed in now are asked for
+        // instead.
         var stale = function () {
-            if (knownUser === uid) {
+            var current = safely('start', function () { return normId(client().getCurrentUserId()); });
+            if (knownUser === uid && current === uid) {
                 return false;
             }
             configLoading = false;
@@ -6809,9 +6813,10 @@
         configRetry.timer = setTimeout(startOrRetry, retryIn);
     }
 
-    // start() where nothing else asks for the settings soon (the retry, a stale answer, Jellyfin's sign-in): a throw
-    // counts as a failed load, so the retries go on (bare, it ended them: a hidden page asked again only once shown).
-    // Not with a load on its way, which settles itself: cleared under it, the settings were asked for twice.
+    // start() where nothing else asks for the settings soon (the retry, a stale answer, Jellyfin's sign-in, a page
+    // change, boot's last try): a throw counts as a failed load, so the retries go on (bare, it ended them: a hidden
+    // page asked again only once shown). Not with a load on its way, which settles itself: cleared under it, the
+    // settings were asked for twice.
     function startOrRetry() {
         if (safely('start', start) === undefined && !configLoading) {
             settingsFailed();
@@ -6851,7 +6856,9 @@
         var tries = 0;
         var startSoon = setInterval(function () {
             // A try that throws counts too (an ApiClient half made): uncounted, they would go on for the page's life.
-            if (safely('start', start) || ++tries > 1200) {
+            // The last one hands a throw over to the settings' retries, as nothing else asks on a hidden page.
+            var last = ++tries > 1200;
+            if ((last ? startOrRetry() : safely('start', start)) || last) {
                 clearInterval(startSoon);
             }
         }, 50);
@@ -6862,7 +6869,7 @@
             syncHistory();
         });
         window.addEventListener('hashchange', function () {
-            safely('start', start); // one that throws leaves the page change below: some browsers send no popstate
+            startOrRetry(); // one that throws leaves the page change below: some browsers send no popstate
             if (onLocation()) {
                 setTimeout(onRoute, 50);
             }
