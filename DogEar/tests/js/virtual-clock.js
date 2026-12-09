@@ -104,8 +104,9 @@ function install() {
     // (+timer), as Node keeps knownTimersById: a number from elsewhere (a window's own handle, say) clears nothing, and
     // so does anything else.
     function clear(t) {
-        const byId = typeof t === 'number' || typeof t === 'string';
-        const timer = t instanceof Timeout ? t : byId ? set.get(Number(t)) : undefined;
+        // a string as a key of knownTimersById: only the id as Node writes it (not ' 5', '5.0' or '0x5')
+        const id = typeof t === 'number' ? t : typeof t === 'string' && String(Number(t)) === t ? Number(t) : undefined;
+        const timer = t instanceof Timeout ? t : set.get(id);
         if (timer && (timer === t || timer._known)) {
             timer._cleared = true;
             set.delete(timer._id);
@@ -137,13 +138,15 @@ function install() {
         }
         return a._seq < b._seq ? a : b;
     }
-    function step() {
+    // Runs the next timer. phase: the time of the timer run just before, when another was due with it (below).
+    function step(phase) {
         armed = false;
         const active = process.getActiveResourcesInfo();
         const busy = active.filter(r => !IDLE.has(r));
         // Nothing set (a timer cleared before its turn), or only unref'd timers and nothing else holding the process
         // (no real work, no other immediate; the pump's own isn't listed while it runs): it may end, as Node's would.
-        if (!set.size || (!busy.length && !active.includes('Immediate') && ![...set.values()].some(t => t._ref))) {
+        const held = busy.length || active.includes('Immediate') || [...set.values()].some(t => t._ref);
+        if (!set.size || (phase === undefined && !held)) {
             return;
         }
         if (busy.length) {
@@ -153,6 +156,11 @@ function install() {
         let next = null;
         for (const t of set.values()) {
             next = next ? first(next, t) : t;
+        }
+        // the timer due with the last one was cleared: the immediates run before time moves on, as Node's
+        if (phase !== undefined && next._due > phase) {
+            arm();
+            return;
         }
         now = Math.max(now, next._due);
         const start = now;
@@ -171,7 +179,15 @@ function install() {
                 // an interval is set again after its run, from when its run started, as Node's (listOnTimeout)
                 schedule(next, start);
             }
-            arm();
+            if ([...set.values()].some(t => t._due <= start)) {
+                // Another was due with it: Node runs every due timer before any immediate (lib/internal/timers.js,
+                // processTimers, then the check phase), with microtasks and ticks settled between them (runNextTicks).
+                // A tick queued from a microtask runs once the microtasks are all done, ahead of the immediates.
+                armed = true;
+                queueMicrotask(() => process.nextTick(step, start));
+            } else {
+                arm();
+            }
         }
     }
     function runaway() {

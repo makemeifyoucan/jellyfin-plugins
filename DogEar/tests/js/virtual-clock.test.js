@@ -68,6 +68,29 @@ const child = (code, env) => {
         check('delays outside 1 ms to 2^31-1 ms are 1 ms, as Node\'s', ran.join() === '0,1,2,3,4,one', ran.join());
     }
     {
+        // Node runs every due timer before the immediates (lib/internal/timers.js, processTimers; then the check phase),
+        // with ticks and microtasks settled between them: an immediate a timer queues waits for the others due with it,
+        // unless they are cleared.
+        const ran = [], gone = [];
+        setTimeout(() => {
+            ran.push('t1');
+            setImmediate(() => ran.push('imm'));
+            Promise.resolve().then(() => ran.push('m1')).then(() => ran.push('m2'));
+            process.nextTick(() => ran.push('tick'));
+        }, 10);
+        setTimeout(() => ran.push('t2'), 10);
+        setTimeout(() => ran.push('t3'), 10);
+        setTimeout(() => ran.push('t4'), 11);
+        let t2;
+        // cleared from a microtask, after the run has chosen to go on with it
+        setTimeout(() => { gone.push('t1'); Promise.resolve().then(() => clearTimeout(t2)); setImmediate(() => gone.push('imm')); }, 10);
+        t2 = setTimeout(() => gone.push('t2'), 10);
+        setTimeout(() => gone.push('t3'), 11);
+        await wait(20);
+        check('an immediate a timer queues runs after the other timers due with it, as Node\'s', ran.join() === 't1,tick,m1,m2,t2,t3,imm,t4', ran.join());
+        check('... and before time moves on when the timer due with it was cleared, as Node\'s', gone.join() === 't1,imm,t3', gone.join());
+    }
+    {
         // Node drops a delay's fraction (lib/internal/timers.js, insert: MathTrunc): a 16.7 ms timer is in the 16 ms list,
         // so it runs at 16 with those timers, in the order set, and before a 17 ms one set ahead of it.
         const t0 = Date.now(), at = [], ran = [];
@@ -108,6 +131,12 @@ const child = (code, env) => {
         try { [String(+s), Symbol('x'), Object.create(null), {}].forEach(v => clearTimeout(v)); } catch (e) { threw = e.message; }
         await wait(10);
         check('clearTimeout takes an id as a string too; anything else clears nothing and doesn\'t throw, as Node\'s', threw === '' && byString.length === 0, [threw, byString]);
+        // a string is a key of Node's knownTimersById: the id as Node writes it, and nothing else that reads as a number
+        const odd = [];
+        const o = setTimeout(() => odd.push('ran'), 5);
+        [' ' + +o, +o + '.0', '0x' + (+o).toString(16)].forEach(v => clearTimeout(v));
+        await wait(10);
+        check('clearTimeout with a string other than the id as Node writes it (\' 5\', \'5.0\', \'0x5\') clears nothing, as Node\'s', odd.join() === 'ran', odd);
         check('a timer has ref, unref, hasRef and close', t.unref() === t && t.hasRef() === false && t.ref() === t && t.hasRef() === true && t.close() === t);
     }
     {
