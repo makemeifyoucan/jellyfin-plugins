@@ -65,9 +65,10 @@ if [ ! -s "$TAR" ]; then
         unstable-*) URL="$REPO/unstable/${VERSION#unstable-}/amd64/jellyfin_${VERSION#unstable-}-amd64.tar.gz" ;;
         # A release candidate: its folder under preview/, and the amd64 tarball in it (the layout is Jellyfin's to pick).
         *-rc*)
-            folder=$(listing "$REPO/preview/" | grep -F -- "$VERSION" | head -n 1)
+            previews=$(listing "$REPO/preview/")
+            folder=$(echo "$previews" | grep -F -- "$VERSION" | head -n 1)
             file=${folder:+$(listing "$REPO/preview/${folder}amd64/" | grep -E 'amd64\.tar\.gz$' | head -n 1)}
-            [ -n "$file" ] || { echo "no $VERSION build under $REPO/preview/ (it lists: $(listing "$REPO/preview/" | tr '\n' ' '))"; exit 1; }
+            [ -n "$file" ] || { echo "no $VERSION build under $REPO/preview/ (it lists: $(echo "$previews" | tr '\n' ' '))"; exit 1; }
             URL="$REPO/preview/${folder}amd64/$file" ;;
         *) URL="$REPO/stable/v$VERSION/amd64/jellyfin_$VERSION-amd64.tar.gz" ;;
     esac

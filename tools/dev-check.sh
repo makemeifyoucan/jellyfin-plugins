@@ -21,8 +21,7 @@ case "${1:-}" in
 esac
 export JELLYFIN_VERSION=$1
 unset JELLYFIN_LIVE_PLUGINS
-WORKTREE=$(mktemp -d)
-rmdir "$WORKTREE"
+WORKTREE=$(mktemp -du)
 cleanup() {
     ./tools/live-server.sh stop >/dev/null
     [ -d "$WORKTREE" ] && git worktree remove --force "$WORKTREE"
@@ -34,15 +33,15 @@ result() { # name, exit status
     if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1"; FAILED+=("$1"); fi
 }
 
-# The server, with every plugin's zip: its last line names the build and its folder ("Jellyfin <build> at ...; log:
-# <folder>/server.log").
+# The server, with every plugin's zip: its last line names its folder ("...; log: <folder>/server.log"), where it keeps
+# the build's name.
 out=$(./tools/live-server.sh 2>&1)
 status=$?
 echo "$out" | sed 's/^/  /'
 result "the server starts, every plugin installed" $status
 [ $status = 0 ] || exit 1
-BUILD=$(echo "$out" | sed -n 's/^Jellyfin \([^ ]*\) at .*/\1/p' | tail -n 1)
 export JELLYFIN_LIVE_DIR=$(echo "$out" | sed -n 's/.*; log: \(.*\)\/server\.log$/\1/p' | tail -n 1)
+BUILD=$(cat "$JELLYFIN_LIVE_DIR/server/.version")
 DLLS="$JELLYFIN_LIVE_DIR/server/jellyfin"
 
 # Each plugin loaded: Jellyfin lists it as Active (not NotSupported, Malfunctioned or missing).
@@ -72,7 +71,7 @@ for project in "$WORKTREE"/*/Jellyfin.Plugin.*/*.csproj; do
     name=$(basename "$(dirname "$(dirname "$project")")")
     log=$(dotnet build "$project" -c Release -p:JellyfinRefDir="$DLLS" -nologo -v q 2>&1)
     status=$?
-    [ $status = 0 ] || echo "$log" | grep -E 'error' | sed "s|$WORKTREE/||; s/^/  /" | sort -u | head -n 20
+    [ $status = 0 ] || echo "$log" | grep error | sed "s|$WORKTREE/||; s/^/  /" | sort -u | head -n 20
     result "$name compiles against $BUILD" $status
 done
 
