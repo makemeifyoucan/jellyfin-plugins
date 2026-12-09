@@ -20,7 +20,9 @@ case "${1:-}" in
     *) echo "usage: $0 <unstable | unstable-YYYYMMDDHH | VERSION-rcN>: a development build of Jellyfin"; exit 2 ;;
 esac
 export JELLYFIN_VERSION=$1
-unset JELLYFIN_LIVE_PLUGINS
+# Every plugin, in the build's own folder: a JELLYFIN_LIVE_DIR left exported for another build would put this one over
+# that build's data (Jellyfin migrates a database it finds to its own version).
+unset JELLYFIN_LIVE_PLUGINS JELLYFIN_LIVE_DIR
 WORKTREE=$(mktemp -du)
 cleanup() {
     ./tools/live-server.sh stop >/dev/null
@@ -65,15 +67,20 @@ sys.exit(1 if bad else 0)
 EOF
 result "every plugin loaded (Active)" $?
 
-# Each plugin compiled against the build's own DLLs, in a worktree of HEAD.
-git worktree add -q --detach "$WORKTREE" HEAD
-for project in "$WORKTREE"/*/Jellyfin.Plugin.*/*.csproj; do
-    name=$(basename "$(dirname "$(dirname "$project")")")
-    log=$(dotnet build "$project" -c Release -p:JellyfinRefDir="$DLLS" -nologo -v q 2>&1)
-    status=$?
-    [ $status = 0 ] || echo "$log" | grep error | sed "s|$WORKTREE/||; s/^/  /" | sort -u | head -n 20
-    result "$name compiles against $BUILD" $status
-done
+# Each plugin compiled against the build's own DLLs, in a worktree of HEAD (the zips are the working tree's, so
+# uncommitted plugin changes are named).
+git status --porcelain -- '*/Jellyfin.Plugin.*' 2>/dev/null | sed 's/^/  not committed, so not compiled: /'
+if git worktree add -q --detach "$WORKTREE" HEAD; then
+    for project in "$WORKTREE"/*/Jellyfin.Plugin.*/*.csproj; do
+        name=$(basename "$(dirname "$(dirname "$project")")")
+        log=$(dotnet build "$project" -c Release -p:JellyfinRefDir="$DLLS" -nologo -v q 2>&1)
+        status=$?
+        [ $status = 0 ] || echo "$log" | grep error | sed "s|$WORKTREE/||; s/^/  /" | sort -u | head -n 20
+        result "$name compiles against $BUILD" $status
+    done
+else
+    result "a worktree of HEAD, for the compile" 1
+fi
 
 # The shared test media, scanned on the build, and every plugin's settings page.
 ./tools/live-media.py --sets movies,shows,music,books,livetv 2>&1 | sed 's/^/  /'

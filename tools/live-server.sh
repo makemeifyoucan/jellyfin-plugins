@@ -30,6 +30,8 @@ stop() {
     if [ -n "$pids" ]; then
         kill $pids 2>/dev/null || true
         for _ in $(seq 1 20); do kill -0 $pids 2>/dev/null || break; sleep 0.5; done
+        # One still running after 10 seconds would keep port 8096 from the next start.
+        kill -9 $pids 2>/dev/null || true
         echo "Jellyfin stopped"
     fi
 }
@@ -64,9 +66,10 @@ if [ ! -s "$TAR" ]; then
     case $VERSION in
         unstable-*) URL="$REPO/unstable/${VERSION#unstable-}/amd64/jellyfin_${VERSION#unstable-}-amd64.tar.gz" ;;
         # A release candidate: its folder under preview/, and the amd64 tarball in it (the layout is Jellyfin's to pick).
+        # The name is matched whole: 13.0-rc1 isn't in v13.0-rc10/ or v113.0-rc1/.
         *-rc*)
             previews=$(listing "$REPO/preview/")
-            folder=$(echo "$previews" | { grep -F -- "$VERSION" || true; } | head -n 1)
+            folder=$(echo "$previews" | { grep -E -- "(^|[^0-9.])${VERSION//./\\.}([^0-9]|$)" || true; } | head -n 1)
             file=${folder:+$(listing "$REPO/preview/${folder}amd64/" | { grep -E 'amd64\.tar\.gz$' || true; } | head -n 1)}
             [ -n "$file" ] || { echo "no $VERSION build under $REPO/preview/ (it lists: $(echo "${previews:-nothing}" | tr '\n' ' '))"; exit 1; }
             URL="$REPO/preview/${folder}amd64/$file" ;;
@@ -145,6 +148,8 @@ for _ in $(seq 1 30); do
     sleep 2
 done
 [ -n "${token:-}" ] || { echo "couldn't sign in as admin; see $DIR/server.log"; exit 1; }
+# Jellyfin's own plugins carry the server's version (13.0.0.0 on 13.0.0), whatever JELLYFIN_VERSION named the build.
+server=$(curl -fs "$BASE/System/Info/Public" | python3 -c 'import json, sys; print(json.load(sys.stdin)["Version"])')
 curl -fs "$BASE/Plugins" -H "Authorization: $AUTH, Token=\"$token\"" |
-    python3 -c 'import json, sys; [print(" ", p["Name"], p["Version"], p["Status"]) for p in json.load(sys.stdin) if not p["Version"].startswith(sys.argv[1])]' "$VERSION"
+    python3 -c 'import json, sys; [print(" ", p["Name"], p["Version"], p["Status"]) for p in json.load(sys.stdin) if not p["Version"].startswith(sys.argv[1])]' "$server"
 echo "Jellyfin $VERSION at $BASE/web/ (admin / $PASSWORD); log: $DIR/server.log"
