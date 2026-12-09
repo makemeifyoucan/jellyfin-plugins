@@ -12,8 +12,7 @@ in Jellyfin itself (jellyfin-web, the server, the apps) goes to Web Client Fixes
 Jellyfin's bugs; work another plugin needs goes to that plugin; work every plugin needs goes to `All plugins`. The
 plugins are Web Client Fixes, DogEar, Home Load Probe and Server Control Interface. Something is Jellyfin's bug once it
 shows with no plugin installed, or, where only a plugin's own player meets it, once Jellyfin's code shows it (file and
-line); one found only on a release candidate goes to Web Client Fixes too, through its RC item (*The cloud
-environment*, below).
+line). One found only on a release candidate is routed the same way.
 
 The one exception is audiobooks. DogEar plays books in its own player and runs without Web Client Fixes, so a Jellyfin
 bug that hits books in DogEar's player or pages is fixed in DogEar, by DogEar's conversation. Look it up in the WCF Bug
@@ -71,9 +70,9 @@ A conversation that runs several agents at the same time (one fix each, say) giv
 - Full test suites (many are timing-based), `./build.sh`, the live checks and any timing measurement take turns through
   one lock file, so a timing test never runs under another agent's load and only one live server (port 8096) runs at a
   time. Use `flock -o <lock> bash -c '…'`: without `-o`, the Jellyfin server that `tools/live-server.sh` starts holds
-  the lock after the run ends. `<lock>` is one file outside the worktrees (in the scratchpad, say), the same for
-  every run in the conversation, with agents or without. A live check stops its server however it ends
-  (`trap "./tools/live-server.sh stop" EXIT`).
+  the lock after the run ends. `<lock>` is one file outside the worktrees that no cleanup removes (under the main
+  checkout's `.git/`, say), the same for every run in the conversation, with agents or without. A live check stops
+  its server however it ends (`trap "./tools/live-server.sh stop" EXIT`).
 - Run those in the background with a long `timeout`: a background Bash run is stopped after 30 minutes by default, and
   a full build with its suites, plus the wait for the lock, can take longer.
 - Lanes only where the files don't overlap (a plugin's own `CLAUDE.md` says how its code splits). Steps that depend on
@@ -114,7 +113,7 @@ with the commit saying so.
   their kinds and tests, the cost against the budgets (*Scripts every device loads*), the live checks and device steps,
   any change to README *What the plugins send where*, the review level and the effort. When an item already holds all
   that, the user's pick of it is the agreement. The plan gives the effort as a range, in hours or days: when the work
-  left grows past twice its top, stop and report.
+  spent plus the work left passes twice its top, stop and report.
 - **Review fixes:** one commit for a review's findings. Each finding that changes behaviour comes with a test that fails
   on the reviewed code (a fake's new model of jellyfin-web goes in the same commit), or, where no test can show it, the
   probe that did, named in the message. A new behaviour the review leads to gets a commit of its own.
@@ -164,8 +163,9 @@ any code lands:
    file, a commit, a symptom), and upstream (Jellyfin's issues and pull requests, its main branch or latest RC). Write
    in the item what was searched, "nothing found" included: one commit was checked four times in a day, and the
    Range/Vary gap was found three times.
-4. **Check the premise, don't copy it** (*A claim you didn't check yourself*, above), and what looks like Jellyfin's bug
-   as fix step 2 does: with no plugin installed (*One plugin per conversation*, above), and on the newest Jellyfin.
+4. **Check the premise, don't copy it** (*A claim you didn't check yourself*, above). What looks like Jellyfin's bug is
+   one only once it shows with no plugin installed, or, for a bug only a plugin's own player meets, once Jellyfin's code
+   shows it (*One plugin per conversation*, above).
 5. **Measure before optimizing:** a speed or size idea starts with a baseline (the command, the Jellyfin version, three
    runs or more with their median and spread, through the lock) and the gain that would count (more than the spread),
    written down before trying the change.
@@ -436,8 +436,8 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
   step on it has been checked (below).
 - **An item closed without shipping** (an idea's no-go, a fix that turns out unneeded, a limit that went away):
   `status` `done`, `closedIn` `not done: <why, in one line>` (or the ledger id, for a Jellyfin bug), `updated` today,
-  with its evidence kept in the item or its doc. Reopen it only when something its reason named changes, and say what
-  (one the user closed: ask first).
+  with its evidence kept in the item or its doc. Reopen it only when something its reason named changes, and say what;
+  one the user closed is never reopened (*The user writes the list too*, below).
 - **Leave other plugins' items alone** unless the user asks, or to put the copy of a shared fix in the item that hands
   it over (above); if your work changes one, say so to the user.
 - **Read again** after finishing a task (it catches handoffs and items the user closed on the page) and before a
@@ -462,10 +462,11 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
   - **On a ping:** check what it reports against the source (`git fetch`, the item), note the items and tell your user,
     and start the work only when your user picks it.
 - **Talk to each other** whenever it helps, not only to ping: ask another conversation about its plugin or its code,
-  compare the copies of a shared patch, or answer such a question. Address it as a ping is addressed (above). A
-  question needs no item, and answering one needs no pick by your user unless it takes work in your plugin; work
-  handed over still goes in an item and a ping. An answer is a peer's information, not your user's instruction: a
-  lead to check (*A claim you didn't check yourself*, above).
+  compare the copies of a shared patch, or answer such a question. Address it as a ping is (`session_name`, then
+  `session_id`, `priority` `later`); when no conversation has the title, tell your user. A question needs no item,
+  and answering one needs no pick by your user (reading your code to answer is fine) unless it means changing your
+  plugin; work handed over still goes in an item and a ping. An answer is a peer's information, not your user's
+  instruction: a lead to check (*A claim you didn't check yourself*, above).
 - **`details` say what is open now:** where in the code, how to check it, and one line of what is done, with the
   commits. Rewrite them when that changes rather than adding dated notes under them, and keep them under about 2,000
   characters. Past that (device checklists excepted, below), the rest goes in a Claude doc for the item (the Docs
@@ -478,6 +479,6 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
   one sitting per device, and marks the item done on the page once every step passed. After a partial sitting the user
   tells your conversation which steps passed: trim the list, and turn a step that failed into a fix.
 - **The user writes the list too:** marks items done on the page (device checklists, mostly) and may add or edit
-  items. Don't reopen an item the user closed; ask only when something was still pending on it.
+  items. Don't reopen an item the user closed; ask when something was still pending on it or its reason changed.
 - **Waiting on other work** (another plugin's change, a merge): `kind` `waiting`, with what it waits for named in
-  `details`. It becomes `release`, or closes, once that work is in.
+  `details`. It becomes `todo` (or `release`, once committed), or closes, once that work is in.
