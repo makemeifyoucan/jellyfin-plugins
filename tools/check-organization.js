@@ -20,13 +20,14 @@
 //   stray semicolons aside).
 //
 // <Folder>/tests/organization.json lists the long stretches and functions the plugin still carries, each with its
-// length as a ceiling: {"<script, from the folder>": {"functions": {"<name>": 120}, "stretches": {"<title>": 340}}}.
-// A function is listed by the name this prints, a stretch by the title of the header it starts at ("(top)" before the
-// first); an entry covers one of them, so long functions of one name can't be listed. Without the file, what is found
-// is only printed. With it, anything else found fails, and so does a listed one past its ceiling or no longer there:
-// remove it, so the list only shrinks. A map is never listed: it is kept in step.
-// Exit 0: nothing the list doesn't allow (or no list yet). Exit 1: what the list doesn't allow. Exit 2: can't check
-// (the tool's own failure included).
+// length as a ceiling: {"<script, from the folder>": {"functions": {"<name>": 120}, "stretches": {"<title>": 340}}}. A
+// function is listed by the name this prints, a stretch by the title of the header it starts at ("(top)" before the
+// first); an entry covers one of them, so long functions of one name can't be listed. Every plugin has the file ({}
+// when nothing is found): without it, what is found is printed and the check fails, so a new plugin is held to the
+// rules from its first build. With it, anything else found fails, and so does a listed one past its ceiling or no
+// longer there: remove it, so the list only shrinks. A map is never listed: it is kept in step.
+// Exit 0: nothing the list doesn't allow. Exit 1: what the list doesn't allow, or no list. Exit 2: can't check (the
+// tool's own failure included).
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -451,8 +452,9 @@ function main(args) {
         for (const [script, findings] of results) {
             findings.forEach(f => console.log(`${where(script, f.line)}: ${f.text}`));
         }
-        console.log(`organization: not checked yet (no ${listName}): ${found} found in ${scriptCount}`);
-        return 0;
+        console.log(`organization: no ${listName}: add one, listing what is found (${found} in ${scriptCount}), ` +
+            'or {} when nothing is');
+        return 1;
     }
     const refused = judge(results, list, listName);
     refused.forEach(r => console.log(`${where(r.script, r.line)}: ${r.text}`));

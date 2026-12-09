@@ -50,7 +50,7 @@ it installs the npm packages again if `node_modules` isn't what `package-lock.js
 offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest already), runs the tests
 of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files against the organization
 rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A plugin's
-`tests/organization.json` lists what it still carries; until it has one, the findings are only printed. A compiler,
+`tests/organization.json` lists what it still carries (`{}` when nothing); a plugin without it fails. A compiler,
 analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build, `build.sh`'s or
 a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet
 build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch).

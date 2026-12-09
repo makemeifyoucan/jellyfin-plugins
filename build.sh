@@ -113,7 +113,7 @@ if [ "$TESTS" = 1 ]; then
     # What needs no build comes first, so a failure there stops the build before it builds anything: the npm packages
     # (acorn for the tools, jsdom for the browser tests), the repository's own tools (whichever plugins are built), and
     # CLAUDE.md's organization rules in each plugin's shipped scripts (maps, long sections, long functions): what the
-    # plugin's tests/organization.json doesn't allow fails; with no such file yet, what is found is only printed.
+    # plugin's tests/organization.json doesn't allow fails, and so does a plugin without that file.
     tools/npm-install.sh "$REFDIR"
     for suite in tools/tests/*.test.js; do
         run_suite "$suite" . node "$suite"

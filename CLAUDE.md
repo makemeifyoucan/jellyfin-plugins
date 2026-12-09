@@ -256,8 +256,8 @@ README): read those.
   plugin's shipped `.js` files (a page's inline script isn't checked): the maps, no more than 300 lines without a header
   (in a script over 500 lines), and no function over 80 lines. The plugin's `tests/organization.json` lists the long
   stretches and functions it still carries, each with its length as a ceiling: anything else fails the build, and so
-  does a listed one past its ceiling or no longer there (the list only shrinks). Until a plugin has that file, the
-  findings are only printed. Raise a ceiling only on purpose, and say why in the commit.
+  does a listed one past its ceiling or no longer there (the list only shrinks). A plugin without that file fails too
+  (a new plugin starts with `{}`, or its findings listed). Raise a ceiling only on purpose, and say why in the commit.
 - A helper two sections use goes in the file's shared helpers; code one section uses stays in that section.
 - C#: a type per file, except small types only one other type uses (a plugin's `CLAUDE.md` names any other
   exception).
