@@ -48,14 +48,16 @@ It builds every plugin (each top-level folder with a `build.yaml`), or only the 
 unchanged version gives the same zip and checksum. What needs no build comes first, so a failure there stops it at once:
 it installs the npm packages again if `node_modules` isn't what `package-lock.json` names (`tools/npm-install.sh`;
 offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest already), runs the tests
-of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files (maps, long sections, long
-functions: `tools/check-organization.js`, *Code organization* below). A warning in a plugin's own project, an unused
-using included, fails its build, `build.sh`'s or a plain `dotnet build` (*Code organization*, below). While you fix one,
-a plain `dotnet build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no
-such switch). With `--refdir`, every plugin project and test project compiles against the same Jellyfin DLLs from that
-folder, those of `Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a
-folder without `MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this
-way against a development build.
+of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files against the organization
+rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A plugin's
+`tests/organization.json` lists what it still carries; until it has one, the findings are only printed. A compiler,
+analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build, `build.sh`'s or
+a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet
+build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch).
+With `--refdir`, every plugin project and test project compiles against the same Jellyfin DLLs from that folder, those
+of `Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a folder without
+`MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this way against a
+development build.
 
 Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
@@ -131,26 +133,6 @@ between from starting another folder. A weekly scheduled check in the All plugin
 candidates (Plugin TODOs, `all-jellyfin-next-watch`) and, at each one, runs `dev-check.sh` and hands each plugin its
 own checks on it, with that plugin alone.
 
-### jellyfin-web's own tests and build
-
-In a Claude session, jellyfin-web's `npm ci` stops on `classlist.js`, a GitHub archive download (for old browsers) that
-the session's GitHub access refuses, and it expects Node 24 and npm 11 (the environment has Node 22). Work in a copy, so
-`../jellyfin/jellyfin-web` stays as cloned:
-```bash
-cp -r ../jellyfin/jellyfin-web <scratchpad>/jellyfin-web && cd <scratchpad>/jellyfin-web
-node -e 'const fs = require("fs"), rd = f => JSON.parse(fs.readFileSync(f));
-  const wr = (f, j) => fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
-  const p = rd("package.json"), l = rd("package-lock.json"); delete p.dependencies["classlist.js"];
-  delete l.packages[""].dependencies["classlist.js"]; delete l.packages["node_modules/classlist.js"];
-  wr("package.json", p); wr("package-lock.json", l)'
-sed -i '/classlist.js/d' src/lib/legacy/index.ts
-npx -y npm@11 ci --ignore-scripts --engine-strict=false --no-audit --no-fund
-npm test
-```
-Checked on jellyfin-web's main (13.0.0, December 2026) with Node 22: `npm ci` takes about 30 seconds, `npm test`
-passes (236 tests), and `npm run build:development` builds in about a minute. The `sed` line matters only to a build:
-the tests don't load `src/lib/legacy/index.ts`.
-
 ## Releasing
 
 Each plugin version is its own GitHub release, tagged `<plugin>-<version>` (for example `dogear-0.5.0.0`), with the
@@ -158,13 +140,10 @@ plugin's zip as its asset. A release goes through a pull request, and the GitHub
 request is merged, so `main`'s `manifest.json` never lists a version Jellyfin can't download yet:
 
 1. On a branch, bump the version: `build.yaml` (with a changelog line) and the csproj.
-2. The final check, where every plugin is built and tested together (again in step 3 if `main` moved): `./build.sh
-   --manifest --release <Folder>` (one `--release` for each plugin released) builds them all, runs every test (the
-   side-by-side ones included), adds the new version to `manifest.json`, and writes the zip and its release notes to
-   `artifacts/`. A release that changes a settings page, a device script or server code is also checked live with every
-   plugin installed (`./tools/live-server.sh`). Until a plugin's `targetAbi` is raised to the current stable Jellyfin,
-   that check also runs on the previous stable version (`JELLYFIN_VERSION=<old>` with a `JELLYFIN_LIVE_DIR` of its own:
-   `tools/live-server.sh` doesn't stop an older stable build from opening the newer one's data, which it can't read).
+2. The final check, the one time every plugin is built and tested together: `./build.sh --manifest --release <Folder>`
+   (one `--release` for each plugin released) builds them all, runs every test (the side-by-side ones included), adds
+   the new version to `manifest.json`, and writes the zip and its release notes to `artifacts/`. A release that changes
+   a settings page or a device script is also checked live with every plugin installed (`./tools/live-server.sh`).
    Versions already listed are left alone. A plugin `--release` names whose build changed under its listed version, or
    didn't change at all, stops it and asks for a new version number; another plugin's changed build only gets a warning,
    as not released (a plugin changes after its release until its next version is set). Run it once per version
@@ -179,11 +158,7 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
    artifacts/<tag>.notes.md --prerelease`. On the website: *Target*, the *Branches* tab, the pull request's branch.
 6. Check the release: its tag points at the head commit, and its zip's MD5 matches `manifest.json`.
 7. Merge the pull request with a merge commit (not squash or rebase, which would leave the tagged commit outside
-   `main`'s history). Only now does Jellyfin see the new version. If `main` moved after the release was created, merge
-   anyway: the merge commit brings it in. Only a conflict means a new release: the user deletes the release and its tag,
-   the branch merges `main` as in step 3 (keeping this release's `manifest.json` entry, and the same zip), and steps 5
-   and 6 run again at the new head commit. If the merged build no longer reports `unchanged`, the release starts again
-   from step 1 with a new version.
+   `main`'s history). Only now does Jellyfin see the new version.
 8. Check `main`: the tagged commit is in its history, its `manifest.json` lists the version, and the zip downloaded
    through that entry's `sourceUrl` has the listed MD5.
 
@@ -198,44 +173,6 @@ the DLL under `artifacts`, and the `image` Jellyfin shows on its plugin pages: a
 and `tools/package.py` find it by its `build.yaml`. Add the project to the solution with `dotnet sln jellyfin-plugins.sln
 add <Folder>/Jellyfin.Plugin.<Name>` and a row to the table above. Its settings page follows *Settings pages* below,
 with a jsdom test of it in `tests/js/page.test.js` (it loads and saves the settings).
-
-## Code organization
-
-What `tools/check-moves.sh --plugin <Folder> <base> [<head>]` compares, for a reorganize (CLAUDE.md *Proving a
-reorganization*):
-- Any script (`tools/check-moves.js`), tests included: in every scope (the program, an immediately-called function or
-  arrow function, a function's body) the same statements, token for token, in the same order; a renamed script is
-  checked against its old name. Function declarations may move within their scope (they hoist); `var` initializers,
-  top-level calls, `test(…)` registrations and listener registrations may not. A new or deleted script fails it.
-- The plugin's C# (`tools/check-moves-cs.py`; the folder of `<Folder>/Jellyfin.Plugin.*/*.csproj`): the same members,
-  each compared whole (attributes, signature, body), so a member can move but nothing inside it can; an enum's body and
-  a record's parameters keep their order; a type declared in one file keeps its serialized member order (JSON and XML
-  follow it); static initializers keep their order, and none names a static field, property or method from another file
-  of a partial type. It relies on four spaces a level, and can't check a plugin with a string literal that spans lines
-  (exit 2). `--dll` can show that only usings, comments or layout changed (both versions built without a PDB, byte for
-  byte).
-- Every other changed file in the repository is listed as not checked (CSS, HTML, project files, tests' C#, README).
-
-Headers and maps (CLAUDE.md *Organization and readability*): headers are comment lines of their own, `// `, four or more
-`=` or `-`, then a title. They rank by their rule: `=` above `-`, and a longer rule above a shorter one. A header's
-name, the one the map gives it, is its title up to the first `: ` or ` (`. The map names, in their order, every
-top-level header and every header in a section of over 300 lines; headers of one name in a row share one mention (Web
-Client Fixes' `fix: <id>`, one section per fix), so what follows the name isn't checked. A map keeps that list together,
-ahead of any other prose that uses the same words: the check finds a name as words anywhere after the one before it, so
-later prose can stand in for a name left out.
-
-`tools/check-organization.js <Folder>`, which `./build.sh` runs for each plugin (not with `--no-tests`), checks the
-plugin's shipped `.js` files (a page's inline script isn't checked): the maps, no more than 300 lines without a header
-(in a script over 500 lines), and no function over 80 lines. The plugin's `tests/organization.json` lists the long
-stretches and functions it still carries, each with its length as a ceiling: anything else fails the build, and so does
-a listed one past its ceiling or no longer there. Until a plugin has that file, the findings are only printed. A test
-file's order is checked only where a plugin's own suite does it.
-
-The build stays at 0 warnings, with unused usings as warnings (IDE0005), for every plugin from the repository's root:
-`Directory.Build.targets` turns the check on in each plugin's own project (`Jellyfin.Plugin.*`, not its tests) and makes
-every compiler, analyzer or NuGet restore warning there an error (NuGet's audit warnings stay warnings: an advisory on a
-package Jellyfin pulls in is no plugin's to fix), and the root `.editorconfig` makes IDE0005 a warning. A plugin needs
-nothing of its own for it.
 
 ## Settings pages
 
