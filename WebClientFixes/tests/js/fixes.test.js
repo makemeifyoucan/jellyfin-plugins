@@ -21,7 +21,7 @@ const { JSDOM } = require('jsdom');
 const opened = new AsyncLocalStorage(); // the running block's windows
 
 const SCRIPT = fs.readFileSync(process.env.WCF_SCRIPT || path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Web/fixes.js'), 'utf8');
-const SCRIPT_FIXES = [...SCRIPT.matchAll(/^ {4}FIXES\['([a-z-]+)'\] = /gm)].map(m => m[1]); // every fix with a section, in order
+const SCRIPT_FIXES = require('../../tools/live-start-init.js').fixIds(SCRIPT); // every fix with a section, in order
 // A wait of ms, after the timers already set with no delay (the script's, or jsdom's for a hashchange) and before
 // moving on, after every timer due by its end. Node runs a list of due timers whole before the next list, so while the
 // blocks run at once a bare 20 ms wait could end before a 0 ms timer set ahead of it.
@@ -296,6 +296,15 @@ const mountQuery = (client, options) => new (coreOf.get(client).QueryObserver)(c
 // already in the cache keeps its own state and the saved one is dropped), and with a whole state, the counts a test
 // leaves out filled as dehydrate writes them for one answer (left out, they come back NaN after the next fetch).
 const SAVED_STATE = { dataUpdateCount: 1, error: null, errorUpdateCount: 0, errorUpdatedAt: 0, fetchFailureCount: 0, fetchFailureReason: null, fetchMeta: null, fetchStatus: 'idle', isInvalidated: false };
+// The client's cache refusing the lookups a fix's own invalidate makes (a predicate or an exact key; the fixes' other
+// lookups take a key alone), so that invalidate throws.
+function refuseInvalidate(client) {
+    const cache = client.getQueryCache(), findAll = cache.findAll;
+    cache.findAll = function (filters) {
+        if (filters && (filters.predicate || filters.exact)) { throw new Error('no invalidate'); }
+        return findAll.apply(this, arguments);
+    };
+}
 function restoreQueries(client, saved) {
     const { hashKey, hydrate } = coreOf.get(client);
     hydrate(client, { queries: saved.map(d => Object.assign({ queryHash: hashKey(d.queryKey) }, d, { state: Object.assign({}, SAVED_STATE, d.state) })) });
@@ -1040,24 +1049,60 @@ async function speedChanges(fixes, opts = {}) {
         const groups = tests.map(t => t.name.replace(/ \d+$/, '')).filter((g, i, all) => g !== all[i - 1]);
         const expected = ['set-up', 'reports'].concat(catalogue.filter(id => groups.includes(id)));
         check('tests: set-up, the reports, then each fix\'s blocks together, in the catalogue\'s order', catalogue.length > 40 && groups.join() === expected.join(), groups.join());
-        // The shared start-up check (tools/live-start.js) turns every fix on through tools/live-start-init.js, whose
-        // own list of fixes would otherwise fall behind as fixes are added.
-        const inInit = require('../../tools/live-start-init.js');
-        check('start-up check: tools/live-start-init.js turns on every fix in fixes.js, in its order', SCRIPT_FIXES.length > 40 && inInit.join() === SCRIPT_FIXES.join(), inInit.join());
-        // A fix whose installer throws is only logged by the script's start: the run would time the script without it.
-        const initErrors = logged => {
+        // The shared start-up check (tools/live-start.js) turns every fix on through tools/live-start-init.js, an
+        // --init-module whose arg reads the fixes from fixes.js; moduleScript is how the tool turns it into the page's script.
+        const initFile = path.join(__dirname, '../../tools/live-start-init.js');
+        const initFixes = require(initFile).arg(), initScript = require('../../../tools/live-start.js').moduleScript(initFile);
+        const withSection = catalogue.filter(id => SCRIPT.includes("FIXES['" + id + "'] = ")); // another way to find them
+        check('start-up check: tools/live-start-init.js finds every fix in fixes.js', withSection.length > 40 && SCRIPT_FIXES.join() === withSection.join() && (process.env.WCF_SCRIPT || initFixes.join() === SCRIPT_FIXES.join()), initFixes.join());
+        // A fix whose installer throws, or a hook that fails, is caught by the script, which carries on without it: it
+        // lists it in W.failed, and the set-up fails the run on it (the run would time the script without that fix).
+        const broken = await setup(['letter-bar'], { before: w => {
+            const create = w.document.createElement.bind(w.document);
+            w.document.createElement = tag => { if (tag === 'style') { throw new Error('no style'); } return create(tag); };
+        } });
+        check('start-up check: a fix that could not start is listed in __webClientFixes.failed', broken.w.__webClientFixes.failed.join() === 'letter-bar could not start: no style', broken.w.__webClientFixes.failed.join());
+        // A hook on an object found later (here the app's playbackManager, frozen, so wrapping its play throws).
+        const frozen = Object.freeze({ play() {}, getCurrentPlayer() { return null; }, getPlayerState() { return {}; } });
+        const hookless = await setup(['stale-player'], { app: frozen });
+        await wait(10);
+        const hookFailed = hookless.w.__webClientFixes.failed;
+        check('start-up check: a hook that threw is listed in __webClientFixes.failed', hookFailed.length > 0 && hookFailed.every(text => /^could not hook playbackManager: /.test(text)), hookFailed.join(' | '));
+        // Every hook names what it hooks: jellyfin-web setting window.Events, here to an object that throws when read.
+        const eventsBroken = await setup(['keep-sign-in'], { after: w => { w.Events = new Proxy({}, { get() { throw new Error('no events'); } }); } });
+        const eventsFailed = eventsBroken.w.__webClientFixes.failed;
+        check('start-up check: a hook on a global jellyfin-web sets is listed in __webClientFixes.failed too', eventsFailed.some(text => /^could not hook window\.Events: no events$/.test(text)), eventsFailed.join(' | '));
+        // A hook that fails at every call (here at each request opened, on a request the fix can't mark) says so once, in
+        // the console as in the list, rather than at every request for as long as the page is open, and a different
+        // failure after it is still listed.
+        const said = [];
+        const everyCall = await setup(['dashboard-pages', 'keep-sign-in'], { before: w => { w.console.info = text => said.push(text); } });
+        for (let i = 0; i < 30; i++) {
+            const xhr = Object.freeze(new everyCall.w.XMLHttpRequest());
+            try { xhr.open('GET', 'http://srv/web/x' + i); } catch (e) { /* open itself, on a frozen request */ }
+        }
+        everyCall.w.Events = new Proxy({}, { get() { throw new Error('no events'); } });
+        const requestLines = said.filter(text => text.includes('could not hook a request'));
+        const everyFailed = everyCall.w.__webClientFixes.failed;
+        check('start-up check: a hook failing at every call is listed and logged once, and another failure after it still listed', everyFailed.filter(text => text.startsWith('could not hook a request')).length === 1 && requestLines.length === 1
+            && everyFailed.includes('could not hook window.Events: no events'), everyFailed.length + ' listed, ' + requestLines.length + ' logged: ' + everyFailed.join(' | '));
+
+        // A request opened with a method that can't be turned into text: open() fails, the caller's error, not listed.
+        const badOpen = await setup(['dashboard-pages']);
+        const badThrew = throws(() => new badOpen.w.XMLHttpRequest().open({ toString() { throw new Error('bad method'); } }, 'http://srv/web/x'));
+        check('start-up check: a request opened with a method that can\'t be read: open() fails as it would, nothing listed', badThrew && badOpen.w.__webClientFixes.failed.length === 0, badThrew + ' ' + badOpen.w.__webClientFixes.failed.join(' | '));
+
+        const initErrors = failed => {
             const dom = new JSDOM('<!doctype html><body>', { runScripts: 'outside-only' }), w = dom.window, errors = [];
-            w.console.info = () => {};
             w.addEventListener('error', e => { errors.push(e.message); e.preventDefault(); });
-            w.eval(fs.readFileSync(path.join(__dirname, '../../tools/live-start-init.js'), 'utf8'));
-            logged.forEach(text => w.console.info(text));
-            w.__webClientFixes = { fixes: Object.fromEntries(inInit.map(id => [id, true])), startMs: 1 };
+            w.eval(initScript);
+            w.__webClientFixes = { fixes: Object.fromEntries(initFixes.map(id => [id, true])), failed, startMs: 1 };
             w.dispatchEvent(new w.Event('load'));
             dom.window.close();
             return errors.join(' | ');
         };
-        const threw = initErrors(['[Web Client Fixes] next-stop could not start: x']), clean = initErrors(['[Web Client Fixes] something else']);
-        check('start-up check: the set-up fails the run when a fix could not start, and not otherwise', /could not start: next-stop$/.test(threw) && clean === '', threw + ' / ' + clean);
+        const threw = initErrors(['next-stop could not start: x', 'could not hook playbackManager: y']), clean = initErrors([]);
+        check('start-up check: the set-up fails the run when something failed at the start, and not otherwise', /failed at load: next-stop could not start: x; could not hook playbackManager: y$/.test(threw) && clean === '', threw + ' / ' + clean);
     });
 
     // ================================================================ telling the server: after the sign-in, with a count (0.11)
@@ -1656,6 +1701,17 @@ async function speedChanges(fixes, opts = {}) {
     // normalization on.
     const playerAudio = (w, opts) => { const a = addMedia(w, 'audio', opts); a.className = 'mediaPlayerAudio hide'; return a; };
     test('wake-audio', async check => {
+        // A fix failing as Jellyfin routes its audio through Web Audio (here a context that can't take a listener): the
+        // route made all the same, nothing thrown, the failure listed as the audio route's.
+        const { w } = await setup(['wake-audio']);
+        const ctx = new w.AudioContext();
+        ctx.addEventListener = () => { throw new Error('no listener'); };
+        let source = null;
+        const threw = throws(() => { source = ctx.createMediaElementSource(playerAudio(w)); });
+        const failed = w.__webClientFixes.failed;
+        check('wake: the fix failing as the audio is routed: routed all the same, nothing thrown, listed as the audio route\'s', !threw && !!source && failed.includes('could not hook an audio route: no listener'), threw + ' ' + failed.join(' | '));
+    });
+    test('wake-audio', async check => {
         const { w, posts } = await setup(['wake-audio']);
         const a = playerAudio(w);
         const ctx = new w.AudioContext(); // what jellyfin-web's player does with normalization on
@@ -2253,6 +2309,16 @@ async function speedChanges(fixes, opts = {}) {
     };
     const EP = { Id: 'ep1', Name: 'Episode 1', MediaType: 'Video', Type: 'Episode' };
     test('home-refresh', async check => {
+        // A fix's step into a player's play failing before the play (onPlay; here the items can't be read the first
+        // time): the play goes on as Jellyfin's own, nothing thrown, the failure listed.
+        const s = await homeSetup(['home-refresh']);
+        let reads = 0;
+        const options = { startIndex: 0, get items() { if (reads++ === 0) { throw new Error('not yet'); } return [EP]; } };
+        const threw = throws(() => s.exo.play(options));
+        const failed = s.w.__webClientFixes.failed;
+        check('home: the fix failing before the app\'s player plays: it still plays, nothing thrown, the failure listed', !threw && (s.exo.played || []).join() === 'ep1' && failed.includes('could not hook a player\'s play: not yet'), threw + ' ' + s.exo.played + ' ' + failed.join(' | '));
+    });
+    test('home-refresh', async check => {
         const s = await homeSetup(['home-refresh']);
         s.watch(EP);
         check('home: the app\'s player still gets the video', s.exo.played.join() === 'ep1');
@@ -2446,6 +2512,16 @@ async function speedChanges(fixes, opts = {}) {
         await s.go('#/details?id=1', 'back'); // Back while a video plays: Jellyfin gives it back as the page closes
         await wait(1100);
         check('fullscreen: given back by Jellyfin: nothing more done', s.calls.join() === 'on,off,on,off,on,off' && appliedCount(s.w, 'app-fullscreen') === 2, s.calls.join());
+    });
+    test('app-fullscreen', async check => {
+        // The fix's step before the app's enableFullscreen failing (the page unreadable): the app still goes fullscreen,
+        // the failure listed.
+        const s = await shellSetup(['app-fullscreen']);
+        s.doc.querySelector = () => { throw new Error('no page'); };
+        const threw = throws(() => s.w.NativeShell.enableFullscreen());
+        delete s.doc.querySelector;
+        const failed = s.w.__webClientFixes.failed;
+        check('fullscreen: the fix failing before enableFullscreen: the app still goes fullscreen, nothing thrown, the failure listed', !threw && s.calls.join() === 'on' && failed.includes('could not hook enableFullscreen: no page'), threw + ' ' + s.calls.join() + ' ' + failed.join(' | '));
     });
     test('app-fullscreen', async check => {
         const s = await shellSetup(['app-fullscreen'], { shellLater: true });
@@ -2786,6 +2862,17 @@ async function speedChanges(fixes, opts = {}) {
         await ok.start(ok.video);
         check('0.15 app-autoplay watch: a start that plays sends nothing', ok.posts.length === 0);
     });
+    test('app-autoplay', async check => {
+        // The fix's step after play() failing (here the app's userActivation unreadable): play() answers as the element
+        // did, nothing thrown, the failure listed under the method it steps into, not a bare 'play'.
+        const a = await autoplay(['app-autoplay']);
+        Object.defineProperty(a.w.navigator, 'userActivation', { get: () => { throw new Error('no activation'); }, configurable: true });
+        let threw = null, answer = null;
+        try { answer = a.video.play(); } catch (e) { threw = e; }
+        const outcome = answer && typeof answer.then === 'function' ? await answer.then(() => 'played', e => e.name) : String(answer);
+        const failed = a.w.__webClientFixes.failed;
+        check('app-autoplay: the fix failing after play(): the element\'s own answer (refused), nothing thrown, listed as HTMLMediaElement.play\'s', !threw && outcome === 'NotAllowedError' && failed.includes('could not hook HTMLMediaElement.play: no activation'), threw + ' ' + outcome + ' ' + failed.join(' | '));
+    });
 
     // ================================================================ app-bitrate (jellyfin-android #2227)
     // jellyfin-web's appSettings (appSettings.js), and the app's ExoPlayerPlugin.js play(), which reads both bitrates and
@@ -2852,6 +2939,16 @@ async function speedChanges(fixes, opts = {}) {
     test('app-bitrate', async check => {
         const browser = await appBitrate(['app-bitrate'], { 'maxbitrate-Video-true': '80000000' }, { app: false });
         check('0.15 app-bitrate: not the Android app: nothing hooked', browser.exo.play === browser.play);
+    });
+    test('app-bitrate', async check => {
+        // The fix failing as it judges a bitrate (here appSettings' enableAutomaticBitrateDetection failing): the app's
+        // player handed Jellyfin's answers, nothing thrown into its play, the failure listed.
+        const b = await appBitrate(['app-bitrate'], { 'maxbitrate-Video-true': '80000000' });
+        b.settings.enableAutomaticBitrateDetection = () => { throw new Error('no setting'); };
+        let threw = null, h = null;
+        try { h = await b.run(); } catch (e) { threw = e; }
+        const failed = b.w.__webClientFixes.failed;
+        check('app-bitrate: the fix failing on a bitrate: the player handed Jellyfin\'s answers (1.5 Mbps away, 80 at home), nothing thrown, the failure listed', !threw && h && h.remote === 1500000 && h.local === 80000000 && b.count() === 0 && failed.includes('could not hook the app player\'s bitrate: no setting'), threw + ' ' + JSON.stringify(h) + ' ' + failed.join(' | '));
     });
 
     // ================================================================ cast-rejoin (jellyfin-android #459)
@@ -3197,7 +3294,7 @@ async function speedChanges(fixes, opts = {}) {
         const threw = throws(() => s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]));
         check('stop: a failing listener no longer stops the rest (or playbackManager\'s clean-up)', !threw && ran.join(',') === 'bar,nowplaying,after', ran.join(','));
         check('stop: Now Playing closed as it meant to', s.backs() === 1);
-        check('stop: counted and noted', appliedCount(s.w, 'nowplaying-stop') === 1 && /closed Now Playing/.test(logDetail(s.w, 0)));
+        check('stop: counted and noted', appliedCount(s.w, 'nowplaying-stop') === 1 && /asked Jellyfin to close Now Playing/.test(logDetail(s.w, 0)));
         await wait(50);
         check('stop: reported', reported(s.posts).some(p => p.Fix === 'nowplaying-stop'));
     });
@@ -3258,6 +3355,43 @@ async function speedChanges(fixes, opts = {}) {
         w.Events.on(pm, 'playbackstop', () => { throw new Error('a listener failed'); });
         w.Events.trigger(pm, 'playbackstop', [{ player: {}, state: {}, nextItem: { Id: 'song2' }, nextMediaType: 'Audio' }]);
         check('bug hunt: nowplaying-stop stays on Now Playing when something plays next (stop info nextMediaType)', backs === 0);
+    });
+    test('nowplaying-stop', async check => {
+        // Jellyfin's router failing to go back as the fix closes Now Playing (a step the fix takes): every listener ran
+        // once, nothing thrown into the code that fired the stop, contained but not counted as closed, the failure listed.
+        const s = await npRun(['nowplaying-stop'], { layout: 'desktop' });
+        s.w.Emby.Page.back = () => { throw new Error('no history'); };
+        const player = {}, ran = [];
+        s.events.on(player, 'playbackstop', () => ran.push('bar'));
+        s.events.on(player, 'playbackstop', () => { ran.push('nowplaying'); throw new Error('x'); });
+        s.events.on(player, 'playbackstop', () => ran.push('after'));
+        const threw = throws(() => s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]));
+        const failed = s.w.__webClientFixes.failed, details = appliedDetails(s.w, 'nowplaying-stop');
+        check('stop: Jellyfin\'s back failing as the fix closes Now Playing: each listener ran once, nothing thrown, contained without "closed Now Playing", the failure listed', !threw && ran.join() === 'bar,nowplaying,after' && details.join() === 'x' && failed.join() === 'could not hook closing Now Playing: no history', threw + ' ' + ran.join() + ' ' + details.join() + ' ' + failed.join(' | '));
+    });
+    test('nowplaying-stop', async check => {
+        // jellyfin-web's back is async (router/appRouter.js:58): its promise refusing, later, is listed, and no unhandled
+        // rejection is left.
+        const s = await npRun(['nowplaying-stop'], { layout: 'desktop' });
+        s.w.Emby.Page.back = async () => { throw new Error('no history yet'); };
+        const player = {};
+        s.events.on(player, 'playbackstop', () => { throw new Error('x'); });
+        s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]);
+        await wait(10);
+        const failed = s.w.__webClientFixes.failed, details = appliedDetails(s.w, 'nowplaying-stop');
+        check('stop: Jellyfin\'s async back refusing as the fix closes Now Playing: the failure listed, the count saying only that it asked', failed.join() === 'could not hook closing Now Playing: no history yet' && details.join() === 'x; asked Jellyfin to close Now Playing', failed.join(' | ') + ' ' + details.join());
+    });
+    test('nowplaying-stop', async check => {
+        // The fix failing after the listeners ran (here the stop's state unreadable to it): each listener ran once (not
+        // run again by onTrigger), nothing thrown, the failure listed under a name of its own.
+        const s = await npRun(['nowplaying-stop'], { layout: 'desktop' });
+        const player = {}, ran = [];
+        s.events.on(player, 'playbackstop', () => { ran.push('nowplaying'); throw new Error('x'); });
+        s.events.on(player, 'playbackstop', () => ran.push('after'));
+        const state = { get NextMediaType() { if (ran.length === 2) { throw new Error('no state'); } return null; } }; // once they ran
+        const threw = throws(() => s.events.trigger(player, 'playbackstop', [state]));
+        const failed = s.w.__webClientFixes.failed;
+        check('stop: the fix failing after the listeners ran: each ran once, nothing thrown, listed as its own', !threw && ran.join() === 'nowplaying,after' && failed.join() === 'could not hook a playbackstop after its listeners: no state', threw + ' ' + ran.join() + ' ' + failed.join(' | '));
     });
 
     // Checking and watching
@@ -3348,9 +3482,7 @@ async function speedChanges(fixes, opts = {}) {
             const s = await npRun(query);
             const pm = fakePm({ isPlayingVideo() { const streamInfo = null; return streamInfo.mediaType === 'Video'; } });
             s.events.on(pm, 'playbackstart', () => {});
-            const player = {}, heard = [], errors = [];
-            const err = s.w.console.error;
-            s.w.console.error = (...x) => { errors.push(x.join(' ')); };
+            const player = {}, heard = [];
             s.events.on(pm, 'playbackstop', (e, info) => heard.push('pm:' + info.nextMediaType));
             nowPlaying(s.events, player, false);
             s.events.on(player, 'playbackstop', () => heard.push('player'));
@@ -3361,9 +3493,9 @@ async function speedChanges(fixes, opts = {}) {
             let threw = null;
             try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null, NowPlayingItem: { MediaType: 'Audio' } }]); } catch (e) { threw = e; }
             await wait(30);
-            s.w.console.error = err;
+            const fellBack = s.w.__webClientFixes.failed.some(t => /^could not hook the event /.test(t));
             s.w.close();
-            return Object.assign(s, { played, heard, threw, fellBack: errors.some(t => /a fix failed/.test(t)) });
+            return Object.assign(s, { played, heard, threw, fellBack });
         };
         const [fix, chk] = [await run('f=nowplaying-stop'), await run('f=&c=nowplaying-stop')];
         check('0.16.1 next episode: playbackManager\'s stop while it moves on (isPlayingVideo throwing) doesn\'t stop the play', fix.played === 'next episode' && chk.played === 'next episode', fix.played + ' / ' + chk.played);
@@ -3372,19 +3504,24 @@ async function speedChanges(fixes, opts = {}) {
     });
     test('nowplaying-stop', async check => {
         // The shared Events.trigger wrapper: a fix's handler throwing before it dispatched hands the event to Jellyfin's
-        // own trigger (here: reading the listeners off the player throws once, for the fix's read only).
-        const s = await npRun('f=nowplaying-stop');
-        const player = {}, ran = [], errors = [];
-        s.events.on(player, 'playbackstop', () => ran.push('bar'));
-        const list = player._callbacks;
-        let reads = 0;
-        Object.defineProperty(player, '_callbacks', { get() { if (reads++ === 0) { throw new TypeError('not now'); } return list; }, set() { } });
-        const err = s.w.console.error;
-        s.w.console.error = (...a) => errors.push(a.join(' '));
-        let threw = null;
-        try { s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]); } catch (e) { threw = e; }
-        s.w.console.error = err;
-        check('0.16.1 onTrigger: a handler failing before it dispatched: Jellyfin\'s own trigger runs the event, nothing thrown', !threw && ran.join() === 'bar' && errors.some(t => /a fix failed on "playbackstop"/.test(t)), (threw && threw.message) + ' ' + ran.join() + ' ' + errors.join(' | '));
+        // own trigger (here: reading the listeners off the player throws `thrown` once, for the fix's read only).
+        const failOnce = async thrown => {
+            const s = await npRun('f=nowplaying-stop');
+            const player = {}, ran = [];
+            s.events.on(player, 'playbackstop', () => ran.push('bar'));
+            const list = player._callbacks;
+            let reads = 0;
+            Object.defineProperty(player, '_callbacks', { get() { if (reads++ === 0) { throw thrown; } return list; }, set() { } });
+            const threw = throws(() => s.events.trigger(player, 'playbackstop', [{ NextMediaType: null }]));
+            const failed = s.w.__webClientFixes.failed;
+            s.w.close();
+            return { threw, ran: ran.join(), failed, says: threw + ' ' + ran.join() + ' ' + failed.join(' | ') };
+        };
+        const plain = await failOnce(new TypeError('not now'));
+        check('0.16.1 onTrigger: a handler failing before it dispatched: Jellyfin\'s own trigger runs the event, nothing thrown, the failure listed', !plain.threw && plain.ran === 'bar' && plain.failed.includes('could not hook the event playbackstop: not now'), plain.says);
+        // ...and when what it throws can't even be turned into text (an object with no prototype)
+        const odd = await failOnce(Object.create(null));
+        check('onTrigger: ...a throw that can\'t be read: the event still runs, nothing thrown, listed as unreadable', !odd.threw && odd.ran === 'bar' && odd.failed.includes('could not hook the event playbackstop: an error that can\'t be read'), odd.says);
     });
     test('nowplaying-stop', async check => {
         // Another playbackstop listener failing (any page, any layout) isn't Now Playing's failure: only a TypeError in
@@ -5548,6 +5685,30 @@ async function speedChanges(fixes, opts = {}) {
         s.type('45');
         check('offset watch: Jellyfin\'s slider keeping 45: nothing told, still watching', s.posts.length === 0 && modeOf(s.w, 'subtitle-offset') === 'watch' && s.offsets.join() === '45' && !appliedCount(s.w, 'subtitle-offset'));
     });
+    test('subtitle-offset', async check => {
+        // The fix failing on the slider (here its min, or its step, unreadable once Jellyfin has given it its
+        // updateOffset): before Jellyfin's updateOffset (fixing) or after it (checking), the offset as Jellyfin sets it
+        // (30), nothing thrown, the failure listed.
+        const [fix, look] = await Promise.all([offsetSetup(['subtitle-offset']), offsetSetup('f=&c=subtitle-offset')]);
+        Object.defineProperty(fix.ui.slider, 'min', { get: () => { throw new Error('no min'); }, configurable: true });
+        Object.defineProperty(look.ui.slider, 'step', { get: () => { throw new Error('no step'); }, configurable: true });
+        const run = s => { try { s.ui.slider.updateOffset(45); return null; } catch (e) { return e; } };
+        const threw = [run(fix), run(look)];
+        const failedOf = s => s.w.__webClientFixes.failed;
+        check('offset: the fix failing before Jellyfin\'s updateOffset: Jellyfin\'s 30, nothing thrown, the failure listed', !threw[0] && fix.offsets.join() === '30' && failedOf(fix).includes('could not hook the subtitle offset: no min'), threw[0] + ' ' + fix.offsets.join() + ' ' + failedOf(fix).join(' | '));
+        check('offset check: the fix failing after Jellyfin\'s updateOffset: Jellyfin\'s 30, nothing thrown or reported, the failure listed', !threw[1] && look.offsets.join() === '30' && !checks(look.posts).length && failedOf(look).includes('could not hook the subtitle offset: no step'), threw[1] + ' ' + look.offsets.join() + ' ' + failedOf(look).join(' | '));
+    });
+    test('subtitle-offset', async check => {
+        // Checking: Jellyfin's own updateOffset failing as the fix runs it again on the widened slider (here its text
+        // box), a step the fix takes: nothing thrown into Jellyfin's caller, the first answer kept, the failure listed.
+        const look = await offsetSetup('f=&c=subtitle-offset');
+        let calls = 0;
+        look.ui.box.updateOffset = function (offset) { if (++calls === 2) { throw new Error('no box'); } this.textContent = offset + 's'; };
+        let threw = null;
+        try { look.ui.slider.updateOffset(45); } catch (e) { threw = e; }
+        const failed = look.w.__webClientFixes.failed;
+        check('offset check: Jellyfin\'s updateOffset failing when the fix runs it again: nothing thrown, the failure listed', !threw && look.offsets.join() === '30,45' && failed.join() === 'could not hook the subtitle offset: no box', String(threw) + ' ' + look.offsets.join() + ' ' + failed.join(' | '));
+    });
 
     // ================================================================ dashboard-pages (#8190)
     // A browser XMLHttpRequest (responseText a getter on the prototype), read the way axios reads it
@@ -5580,6 +5741,20 @@ async function speedChanges(fixes, opts = {}) {
         check('dashboard: a real list passes untouched', JSON.stringify(drawer(request(s.w, PAGES, 200, '[{"Name":"DogEar"}]'))) === '{"pages":["/DogEar"]}' && appliedCount(s.w, 'dashboard-pages') === 2);
         check('dashboard: other requests untouched', request(s.w, 'http://srv/jf/web/index.html', 200, '<html>') === '<html>');
         check('dashboard: errors untouched (Jellyfin shows its own error)', request(s.w, PAGES, 500, 'oops') === 'oops');
+    });
+    test('dashboard-pages', async check => {
+        // The fix failing as jellyfin-web reads the answer (here its status can't be read): the text as it came, nothing
+        // thrown into the SDK, the failure listed.
+        const s = await setup(['dashboard-pages'], { before: fakeXhr });
+        const xhr = new s.w.XMLHttpRequest();
+        xhr.open('GET', PAGES, true);
+        xhr._text = '<!DOCTYPE html>';
+        Object.defineProperty(xhr, 'status', { get() { throw new Error('no status'); } });
+        xhr.send();
+        let text = null;
+        const threw = throws(() => { text = xhr.responseText; });
+        const failed = s.w.__webClientFixes.failed;
+        check('dashboard: the fix failing as the answer is read: the text as it came, nothing thrown, the failure listed', !threw && text === '<!DOCTYPE html>' && failed.includes('could not hook responseText: no status'), threw + ' ' + text + ' ' + failed.join(' | '));
     });
     test('dashboard-pages', async check => {
         const s = await setup([], { before: fakeXhr });
@@ -5687,11 +5862,12 @@ async function speedChanges(fixes, opts = {}) {
     });
 
     // ================================================================ user-policy
-    // Dashboard › Users › a user, as jellyfin-web 12.4 has it: the page loads the user once into the query cache
+    // Dashboard › Users › a user, as jellyfin-web 12.4 has it: the page holds the user in the query cache
     // (['User', id]). Access and Parental Control read the user afresh and save its policy, through the API client
     // (fetch, 12.4) or the SDK (XMLHttpRequest, master), and don't mark the cached user stale. Profile saves the cached
     // user's policy through the SDK, Jellyfin's own mutations marking the user stale after each request (useUpdateUser,
-    // useUpdateUserPolicy). The page's observer fetches a user marked stale at once: here as Profile reads it.
+    // useUpdateUserPolicy). The page holds the user through one observer for as long as it is open, whatever the tab
+    // (users/edit.tsx's useUser), so a user marked stale is fetched again at once, and Profile shows what it has.
     // opts.fixed: a Jellyfin whose Access and Parental Control tabs mark the user stale themselves, that many ms after
     // the server's answer.
     async function userPage(fixes, opts = {}) {
@@ -5717,7 +5893,7 @@ async function speedChanges(fixes, opts = {}) {
         if (opts.polyfill) { s.w.fetch = xhrFetch(s.w); } // no fetch when the script started; jellyfin-web's polyfill after it
         const client = jellyfinQueries(s.w);
         const jellyfins = [client.fetchQuery, client.invalidateQueries, client.getQueryCache];
-        await client.fetchQuery({ queryKey: ['User', 'u1'], queryFn: getUser }); // the page opens: the user loaded once
+        mountQuery(client, { queryKey: ['User', 'u1'], queryFn: getUser }); // the page opens: its useUser, which holds the user until it closes
         renderReact(s.w, client);
         await wait(20);
         const tab = name => { s.w.location.hash = '#/dashboard/users/u1/' + name; };
@@ -5741,10 +5917,10 @@ async function speedChanges(fixes, opts = {}) {
             if (await sdkPost('http://srv/Users/u1/Policy', JSON.stringify(u.Policy)) === 204) { refreshed(); }
         };
         const userQuery = () => client.getQueryCache().find({ queryKey: ['User', 'u1'] });
-        // Profile: the cached user (fetched anew first if marked stale, as the page's observer does at once).
+        // Profile: the user the page holds, saved back with the changes made there (none here).
         const profileSave = async () => {
             tab('profile');
-            if (userQuery().state.isInvalidated) { await client.fetchQuery({ queryKey: ['User', 'u1'], queryFn: getUser }); }
+            await wait(10);
             const u = userQuery().state.data;
             await sdkPost('http://srv/Users/u1', JSON.stringify(u));
             client.invalidateQueries({ queryKey: ['User', 'u1'] }); // useUpdateUser
@@ -5754,7 +5930,7 @@ async function speedChanges(fixes, opts = {}) {
         // The fix's own marks: that query only (exact).
         const marked = () => client.invalidations.filter(f => f.exact && JSON.stringify(f.queryKey) === '["User","u1"]').length;
         const untouched = () => [client.fetchQuery, client.invalidateQueries, client.getQueryCache].every((f, i) => f === jellyfins[i]);
-        return Object.assign(s, { server, client, fetchStub, openStub, tab, accessSave, parentalSave, profileSave, userQuery, marked, untouched, count: () => appliedCount(s.w, 'user-policy') });
+        return Object.assign(s, { server, client, fetchStub, openStub, tab, accessSave, parentalSave, profileSave, userQuery, marked, untouched, pageFetches: () => client.fetched.filter(k => JSON.stringify(k) === '["User","u1"]').length, count: () => appliedCount(s.w, 'user-policy') });
     }
     const POLICY_JUDGED = 600; // judged half a second after the server's answer
     test('user-policy', async check => {
@@ -5762,10 +5938,19 @@ async function speedChanges(fixes, opts = {}) {
         await p.accessSave();
         check('user-policy: 12.4\'s Access tab (the API client, fetch) saved to the server', p.server.policy.EnableAllDevices === false);
         await wait(POLICY_JUDGED);
-        check('user-policy: ...and left the user cached as before: marked stale, that query only', p.marked() === 1 && p.userQuery().state.isInvalidated, JSON.stringify(p.client.invalidations));
+        check('user-policy: ...and left the user cached as before: marked stale, that query only, and the page fetched it again at once', p.marked() === 1 && p.pageFetches() === 2 && p.userQuery().state.data.Policy.EnableAllDevices === false, JSON.stringify(p.client.invalidations) + ' ' + p.pageFetches());
         await p.profileSave();
         check('user-policy: ...so saving Profile afterwards keeps the Access change', p.server.policy.EnableAllDevices === false && p.server.saves === 2);
         check('user-policy: counted, naming the tab', p.count() === 1 && /^Access tab saved: /.test(logDetail(p.w, 0)), JSON.stringify(p.w.__webClientFixes.log));
+    });
+    test('user-policy', async check => {
+        // The fix's own invalidate failing: the user cached as before, nothing counted, the failure listed.
+        const p = await userPage(['user-policy']);
+        refuseInvalidate(p.client);
+        await p.accessSave();
+        await wait(POLICY_JUDGED);
+        const failed = p.w.__webClientFixes.failed;
+        check('user-policy: the fix\'s invalidate failing: nothing counted, the failure listed', p.count() === 0 && failed.includes('could not hook the user\'s policy: no invalidate'), p.count() + ' ' + failed.join(' | '));
     });
     test('user-policy', async check => {
         const p = await userPage(['user-policy']);
@@ -6109,6 +6294,11 @@ async function speedChanges(fixes, opts = {}) {
         await wait(ACTIVITY_JUDGED);
         check('dashboard-live: ...a second on, the Activity and Alerts lists fetched again, once, those queries only', d.activity() === '4,3,1' && d.alerts() === '5,2' && d.fetches(d.ACTIVITY) === 2 && d.ours() === 1 && d.count() === 1, `${d.activity()} ${d.alerts()} ${d.fetches(d.ACTIVITY)} ${d.ours()}`);
         check('dashboard-live: ...counted, saying what it did', d.details().join() === 'Activity: fetched again after a new entry', d.details().join());
+        refuseInvalidate(d.client);
+        d.newEntry();
+        await wait(ACTIVITY_JUDGED);
+        const failed = d.w.__webClientFixes.failed;
+        check('dashboard-live: the fix\'s invalidate failing on the next entry: not counted again, the failure listed', d.count() === 1 && failed.includes('could not hook the dashboard\'s Activity: no invalidate'), d.count() + ' ' + failed.join(' | '));
         d.leave();
         await wait(20);
         check('dashboard-live: leaving the home stops the activity messages (and the Devices widget\'s own subscription ends as it did)', d.socket.sent.join() === 'SessionsStart,ActivityLogEntryStart,SessionsStop,ActivityLogEntryStop' && !d.socket.handlers.size, d.socket.sent.join());
@@ -6208,6 +6398,29 @@ async function speedChanges(fixes, opts = {}) {
         d.leave();
         check('dashboard-live: the widget leaving removes its wrapped handler, the remote control\'s stays', d.socket.handlers.get('Sessions').length === 1 && d.socket.handlers.get('Sessions')[0] === remote);
     });
+    test('dashboard-live', async check => {
+        // The fix failing as it looks at the list a Sessions message wrote (here a session's Id unreadable the first time,
+        // the fix's read): the list as jellyfin-web left it, nothing thrown, the failure listed.
+        const d = await dashboardHome(['dashboard-live']);
+        const odd = liveSession('x', 'odd', { playing: true });
+        let reads = 0;
+        Object.defineProperty(odd, 'Id', { get: () => { if (!reads++) { throw new Error('no id'); } return 's9'; }, enumerable: true });
+        const threw = throws(() => d.socket.deliver({ MessageType: 'Sessions', Data: [odd] }));
+        const failed = d.w.__webClientFixes.failed;
+        check('dashboard-live: the fix failing on a Sessions message: the list as jellyfin-web left it, nothing thrown, the failure listed', !threw && d.cards() === 's1,s2,s3,s9' && d.count() === 0 && failed.includes('could not hook a Sessions message: no id'), threw + ' ' + d.cards() + ' ' + failed.join(' | '));
+    });
+
+    test('dashboard-live', async check => {
+        // jellyfin-web's handler failing only as the fix runs it again dry (here the message's data unreadable the second
+        // time): a step the fix takes, so listed; the list as jellyfin-web left it, nothing thrown.
+        const d = await dashboardHome(['dashboard-live']);
+        let reads = 0;
+        const sessions = [liveSession('s1', 'one'), liveSession('s2', 'two'), liveSession('s3', 'three'), liveSession('x', 'nine', { playing: true })];
+        const msg = { MessageType: 'Sessions', get Data() { if (reads++ === 1) { throw new Error('not twice'); } return sessions; } };
+        const threw = throws(() => d.socket.deliver(msg));
+        const failed = d.w.__webClientFixes.failed;
+        check('dashboard-live: jellyfin-web\'s handler failing as the fix runs it again: nothing thrown, nothing counted, the failure listed', !threw && d.count() === 0 && failed.includes('could not hook a Sessions message: not twice'), threw + ' ' + d.cards() + ' ' + reads + ' ' + failed.join(' | '));
+    });
 
     // ================================================================ home-rows (#8498, #8543)
     // jellyfin-web's query cache (jellyfinQueries), where master's query doesn't go through fetchQuery, and the
@@ -6218,7 +6431,7 @@ async function speedChanges(fixes, opts = {}) {
     // 'fetchQuery' (12.4), 'query' (master) or 'useQuery' (a useQuery mounting, as useResumeItems would). opts.saved:
     // Continue Watching's items as saved before the page loaded (opts.savedAgo before it, 20 s by default; savedState:
     // more of the saved state), which the persister restores after React's first render (an effect, then IndexedDB),
-    // or before it with restoreFirst (hydrate(saved): the persister restoring those). opts.observedFirst: a useQuery built
+    // or before it with restoreFirst (hydrate(saved): the persister restoring those; then restored(client), if given). opts.observedFirst: a useQuery built
     // while the cache was being restored; opts.loadFirst: the row's load begun before the restore, its answer held until
     // release(). opts.resume: what the server has in Continue Watching (e1 being watched, by default). opts.queries: more
     // of the client's default query options; opts.queryOnly: a client without fetchQuery (only query, which master's
@@ -6251,6 +6464,7 @@ async function speedChanges(fixes, opts = {}) {
         let observer = opts.observedFirst ? new core.QueryObserver(client, resumeOptions()) : null, release = null;
         const first = opts.loadFirst ? client[via](resumeOptions({ queryFn: () => new Promise(r => { release = () => r({ Items: server.resume.slice() }); }) })) : null;
         if (saved && opts.restoreFirst) { hydrate(saved); }
+        if (opts.restored) { opts.restored(client); }
         if (opts.renderLater) { await wait(50); }
         renderReact(s.w, client);
         await wait(20);
@@ -6291,6 +6505,17 @@ async function speedChanges(fixes, opts = {}) {
         h.tick(70000); // the row stale by then: the new server's home fetches it
         await h.row();
         check('home-rows: checking, another server\'s ApiClient: its messages subscribed to as its home rows load', first === 1 && other.length === 1 && h.client.fetched.length === 2, first + ' ' + other.length + ' ' + h.client.fetched.join());
+    });
+    test('home-rows', async check => {
+        // The fix's own invalidate failing as it marks the row stale: the row's answer as Jellyfin has it, not left
+        // marked (so judged again), the failure listed.
+        const h = await homeRows(['home-rows']);
+        await h.row();
+        refuseInvalidate(h.client);
+        h.server.resume = [];
+        await h.statusChanged();
+        const q = h.resumeQuery(), failed = h.w.__webClientFixes.failed;
+        check('home-rows: the fix\'s invalidate failing: the row as Jellyfin has it, not left marked, the failure listed', !q.state.isInvalidated && !q.__wcfMark && failed.includes('could not hook the home rows: no invalidate'), q.state.isInvalidated + ' ' + JSON.stringify(q.__wcfMark) + ' ' + failed.join(' | '));
     });
     test('home-rows', async check => {
         const h = await homeRows(['home-rows']);
@@ -6355,6 +6580,21 @@ async function speedChanges(fixes, opts = {}) {
         check('0.15 home-rows: rows restored before the cache was found: marked stale once it is, fetched anew', await h.row() === '' && h.client.fetched.length === 1);
         await wait(20);
         check('0.15 home-rows: ...counted', appliedCount(h.w, 'home-rows') === 1);
+    });
+    test('home-rows', async check => {
+        // The fix failing on a row restored before the cache was found (here the row refusing to be marked stale): the
+        // row as Jellyfin has it, nothing thrown, the failure listed, the next restored row (Next Up) marked all the
+        // same, the rest of the fix hooked.
+        const NEXT_UP = ['User', 'u1', 'NextUp', { limit: 24 }];
+        const h = await homeRows(['home-rows'], {
+            saved: watchingE1(), restoreFirst: true, renderLater: true,
+            restored: client => {
+                restoreQueries(client, [{ queryKey: NEXT_UP, state: { data: { Items: [] }, dataUpdatedAt: 980000, status: 'success', isInvalidated: false } }]);
+                client.getQueryCache().find({ queryKey: RESUME }).invalidate = () => { throw new Error('no invalidate'); };
+            }
+        });
+        const failed = h.w.__webClientFixes.failed, nextUp = h.client.getQueryCache().find({ queryKey: NEXT_UP });
+        check('home-rows: the fix failing on a row restored before the cache was found: the row as Jellyfin has it, the failure listed, the next row marked, the rest hooked', h.w.__webClientFixes.found.queryClient === true && !h.resumeQuery().state.isInvalidated && nextUp.state.isInvalidated && h.client.invalidateQueries !== h.original.invalidateQueries && failed.includes('could not hook the home rows: no invalidate'), h.resumeQuery().state.isInvalidated + ' ' + nextUp.state.isInvalidated + ' ' + failed.join(' | '));
     });
     test('home-rows', async check => {
         const h = await homeRows([]);
@@ -7314,6 +7554,21 @@ async function speedChanges(fixes, opts = {}) {
         await wait(20);
         check('stream-speed: jellyfin-web\'s internals differing: Jellyfin\'s play and listeners run as they are, nothing set', none.player.play === none.ownPlay && heard === 1 && failing.player.play !== failing.ownPlay && answer === undefined && noPromise.player.loads.length === 1 && runs.every(t => !t.player.sets.length));
     });
+    test('stream-speed', async check => {
+        // The fix failing on the player's speed: before the reload (getPlaybackRate failing), or once it plays (failing
+        // only then): the reload plays as Jellyfin leaves it (1x), Jellyfin's play answering its own promise, nothing
+        // thrown, the failure listed.
+        const rate = function () { if (this.broken) { throw new Error('no element'); } return this.elem ? this.elem.playbackRate : null; };
+        const [before, after] = await Promise.all([speedChanges(['stream-speed'], { player: { getPlaybackRate: rate, broken: true } }), speedChanges(['stream-speed'], { player: { getPlaybackRate: rate } })]);
+        const reload = t => { try { return { answer: t.reload() }; } catch (e) { return { threw: e }; } };
+        const r = [reload(before), reload(after)];
+        after.player.broken = true; // the speed kept, unreadable by the time the reload plays
+        await before.plays();
+        await after.plays();
+        const failedOf = t => t.w.__webClientFixes.failed;
+        check('stream-speed: the fix failing on the speed before the reload or once it plays: 1x as Jellyfin leaves it, Jellyfin\'s promise answered, nothing thrown, the failure listed', [before, after].every((t, i) => !r[i].threw && r[i].answer === t.player.all[0].promise && t.video.playbackRate === 1 && !t.player.sets.length && failedOf(t).includes('could not hook the playback speed: no element')),
+            [before, after].map((t, i) => r[i].threw + ' ' + t.video.playbackRate + ' ' + t.player.sets.join() + ' ' + failedOf(t).join(' | ')).join(' || '));
+    });
 
     // ================================================================ stream-stop (not reported)
     // playbackManager 12.4 as far as a stop during a stream change goes, keeping its data for a player on the player itself
@@ -7438,6 +7693,68 @@ async function speedChanges(fixes, opts = {}) {
         check('stream-stop: ...the change then left over: its new stream not started, nothing reported after the stop (counted too)', !t.loaded() && stoppedAt(t, 5060000000) && !t.pm.progress.length && appliedCount(t.w, 'stream-stop') === 2 && appliedDetails(t.w, 'stream-stop')[1] === 'kept a stream change from playing after the player stopped', `${t.loaded()} ${t.pm.stops} ${t.pm.stopReports} ${t.videos()}`);
         await wait(50);
         check('stream-stop: ...and that once', t.pm.stops === 1 && t.pm.stopReports.length === 1 && appliedCount(t.w, 'stream-stop') === 2);
+    });
+    test('stream-stop', async check => {
+        // A fix failing after it has handed a play on (onPlay; here stream-stop marking the reload on a player that
+        // refuses it): the play goes on as Jellyfin's, its answer Jellyfin's own, nothing thrown, the failure listed.
+        const t = await streamStops(['stream-stop']);
+        Object.defineProperty(t.player, '__wcfReload', { get: () => null, set: v => { if (v) { throw new Error('no reload'); } }, configurable: true });
+        await t.change();
+        await t.info();
+        await t.encodings();
+        await t.plays();
+        const failed = t.w.__webClientFixes.failed;
+        check('stream-stop: the fix failing after the change\'s play went on: it plays, no error from Jellyfin\'s play, the failure listed', t.loaded() === 1 && t.pm.errors === 0 && t.pm.progress.length === 1 && failed.includes('could not hook a player\'s play: no reload'), t.loaded() + ' ' + t.pm.errors + ' ' + t.pm.progress.join() + ' ' + failed.join(' | '));
+    });
+    test('stream-stop', async check => {
+        // A fix's playback event listener failing (here stream-stop's playbackstop, with a player that can't be read):
+        // Jellyfin's listeners after it still hear the event, nothing thrown into the code that fired it, the failure
+        // listed (jellyfin-web's trigger runs the listeners without a try).
+        const t = await streamStops(['stream-stop']);
+        let heard = 0;
+        t.ev.on(t.pm, 'playbackstop', () => { heard++; });
+        const threw = throws(() => t.ev.trigger(t.pm, 'playbackstop', [{ get player() { throw new Error('no player'); } }]));
+        const failed = t.w.__webClientFixes.failed;
+        check('stream-stop: its playbackstop listener failing: the listeners after it still run, nothing thrown, the failure listed', !threw && heard === 1 && failed.includes('could not hook a listener of playbackstop: no player'), threw + ' ' + heard + ' ' + failed.join(' | '));
+    });
+    test('stream-stop', async check => {
+        // The player failing to be torn down after a stop, as an abandoned load plays after all: nothing for Jellyfin,
+        // which has stopped (no error from the play), the failure listed.
+        const t = await streamStops(['stream-stop'], { early: true });
+        await t.change();
+        await t.info();
+        await t.encodings();
+        await t.stop();
+        t.player.destroy = () => { throw new Error('no destroy'); };
+        await t.plays();
+        await wait(20);
+        const failed = t.w.__webClientFixes.failed;
+        check('stream-stop: the player failing to be torn down after the stop: no error for Jellyfin, the failure listed', t.pm.errors === 0 && failed.includes('could not hook a player\'s play: no destroy'), t.pm.errors + ' ' + failed.join(' | '));
+    });
+    test('stream-stop', async check => {
+        // The fix failing as it judges the user's 'stopped' (here the player's mark for a reload unreadable), Jellyfin
+        // having had it: the stop as Jellyfin left it (set aside: no playbackstop, the flag still set, the queue kept),
+        // nothing thrown into the stop, the failure listed.
+        const t = await streamStops(['stream-stop']);
+        await t.change();
+        await t.info();
+        Object.defineProperty(t.player, '__wcfReload', { get: () => { throw new Error('no reload'); }, set: () => {}, configurable: true });
+        let threw = null;
+        try { await t.stop(); } catch (e) { threw = e; }
+        const failed = t.w.__webClientFixes.failed;
+        check('stream-stop: the fix failing on the user\'s \'stopped\': set aside as Jellyfin left it, nothing thrown, the failure listed', !threw && t.pm.stops === 0 && t.player.isChangingStream === true && t.pm.queue.length === 1 && !appliedCount(t.w, 'stream-stop') && failed.includes('could not hook a stop after its listeners: no reload'), threw + ' ' + t.pm.stops + ' ' + t.player.isChangingStream + ' ' + failed.join(' | '));
+    });
+    test('stream-stop', async check => {
+        // A listener of Jellyfin's failing as the fix hands the user's 'stopped' to Jellyfin again: the stop carried out
+        // and counted, nothing thrown into the stop, and Jellyfin's error not listed as the fix's.
+        const t = await streamStops(['stream-stop']);
+        await t.change();
+        await t.info();
+        t.ev.on(t.player, 'stopped', () => { if (t.player.isChangingStream === false) { throw new Error('a listener failed'); } });
+        let threw = null;
+        try { await t.stop(); } catch (e) { threw = e; }
+        const failed = t.w.__webClientFixes.failed;
+        check('stream-stop: a listener of Jellyfin\'s failing on the \'stopped\' handed on again: carried out and counted, nothing thrown, nothing listed', !threw && t.pm.stops === 1 && appliedCount(t.w, 'stream-stop') === 1 && !failed.length, threw + ' ' + t.pm.stops + ' ' + appliedCount(t.w, 'stream-stop') + ' ' + failed.join(' | '));
     });
     test('stream-stop', async check => {
         // Stop while the change's play loads its new stream: the load the stop empties resolves (a plain source), or
@@ -7807,6 +8124,29 @@ async function speedChanges(fixes, opts = {}) {
         return Object.assign(s, { player, first, change, seen });
     }
     test('stream-early', async check => {
+        // A fix failing on a player as pluginManager registers it (here a player whose id can't be read): the player as
+        // Jellyfin has it, nothing thrown, the failure listed.
+        const s = await setup(['stream-early'], { events: jellyfinEvents() });
+        const ev = s.w.Events, pluginManager = {};
+        ev.on(pluginManager, 'registered', (e, plugin) => { plugin.isLocalPlayer = true; });
+        const player = { get id() { throw new Error('no id'); } };
+        const threw = throws(() => ev.trigger(pluginManager, 'registered', [player]));
+        const failed = s.w.__webClientFixes.failed;
+        check('stream-early: a fix failing on a player as it is registered: Jellyfin\'s listener had it, nothing thrown, the failure listed', !threw && player.isLocalPlayer === true && failed.includes('could not hook the event registered: no id'), threw + ' ' + failed.join(' | '));
+    });
+    test('stream-early', async check => {
+        // Two fixes stepping into a player as it is registered, the later one's step (stream-early's) failing after it
+        // handed on (a player refusing its mark): the other (early-tracks) still steps in, nothing thrown, it's listed.
+        const s = await setup(['stream-early', 'early-tracks'], { events: jellyfinEvents() });
+        const ev = s.w.Events, pluginManager = {};
+        ev.on(pluginManager, 'registered', (e, plugin) => { plugin.isLocalPlayer = true; });
+        const player = { id: 'htmlaudioplayer', play() { return Promise.resolve(); }, getDeviceProfile() {} };
+        Object.defineProperty(player, '__wcfEarlyPlay', { get: () => undefined, set() { throw new Error('refused'); } });
+        const threw = throws(() => ev.trigger(pluginManager, 'registered', [player]));
+        const failed = s.w.__webClientFixes.failed;
+        check('stream-early: one fix failing on a player as it is registered: the other still steps in, Jellyfin\'s listener had it, nothing thrown, the failure listed', !threw && player.isLocalPlayer === true && player.__wcfTracksPlay === true && failed.includes('could not hook the event registered: refused'), threw + ' ' + player.__wcfTracksPlay + ' ' + failed.join(' | '));
+    });
+    test('stream-early', async check => {
         const runs = await Promise.all(['f=stream-early', 'f=&c=stream-early', 'f=&w=stream-early', 'f='].map(f => earlyChange(f)));
         const [fixed, asked, watched, off] = runs;
         check('stream-early: the first stream put back over a change that plays: the change made the player\'s stream again, before Jellyfin\'s listeners', [fixed, asked].every(t => t.player.streamInfo === t.change && t.seen[0] === t.change),
@@ -8106,6 +8446,42 @@ async function speedChanges(fixes, opts = {}) {
             `${fixed.audio.plays} ${fixed.pm.reports}`);
         await off.fetch(); await off.probe(); await off.load();
         check('next-stop: off: the Stop lost, the next song plays and the queue stays (the bug the fix is for)', off.pm.starts.join() === 'song1,song2' && off.pm._currentPlayer === off.audio && off.pm.queue.length === 2 && !off.pm.stops, nextStopDetail(off));
+    });
+    test('next-stop', async check => {
+        // The fix failing as it carries out a Stop Jellyfin set aside (here the audio player refusing, once, to have its
+        // stream let go): the stop as Jellyfin left it (no playbackstop, the queue kept), playbackManager.stop's answer
+        // Jellyfin's, nothing thrown, the failure listed.
+        const t = await nextStops('f=next-stop', 'audio');
+        await t.ends();
+        let stream = t.audio.streamInfo, refuse = true;
+        Object.defineProperty(t.audio, 'streamInfo', { get: () => stream, set: v => { if (v === null && refuse) { refuse = false; throw new Error('stream held'); } stream = v; }, configurable: true });
+        let threw = null;
+        try { await t.stop(); await t.stopAnswer; } catch (e) { threw = e; }
+        await wait(10);
+        const failed = t.w.__webClientFixes.failed;
+        check('next-stop: the fix failing as it carries out the Stop: as Jellyfin left it, its answer passed on, nothing thrown, the failure listed', !threw && typeof (t.stopAnswer && t.stopAnswer.then) === 'function' && !t.pm.stops && t.pm.queue.length === 2 && !appliedCount(t.w, 'next-stop') && failed.includes('could not hook playbackManager\'s stop: stream held'), threw + ' ' + nextStopDetail(t) + ' ' + failed.join(' | '));
+    });
+    test('next-stop', async check => {
+        // The fix failing as it keeps the next item from playing after a Stop (here the player's stream before unreadable
+        // as the fix lets the next one go): the play not started all the same, nothing thrown, the failure listed.
+        const t = await nextStops('f=next-stop', 'audio');
+        await t.ends(); await t.user(); await t.stop();
+        Object.defineProperty(t.audio, '__wcfPlaying', { get: () => { throw new Error('no stream'); }, set: () => {}, configurable: true });
+        let threw = null;
+        try { await t.fetch(); } catch (e) { threw = e; }
+        const failed = t.w.__webClientFixes.failed;
+        check('next-stop: the fix failing as it holds the next item\'s play: not started all the same, nothing thrown, the failure listed', !threw && t.next.plays === 0 && t.pm.starts.join() === 'song1' && failed.includes('could not hook a player\'s play: no stream'), threw + ' ' + nextStopDetail(t) + ' ' + failed.join(' | '));
+    });
+    test('next-stop', async check => {
+        // The fix failing as it withholds the answer of a play under way at a Stop (here the song its source let in
+        // refusing to be torn down): withheld all the same (never reported playing), nothing thrown, the failure listed.
+        const t = await nextStops('f=next-stop', 'audio');
+        await t.ends(); await t.user(); await t.fetch(); await t.stop();
+        t.audio.destroy = () => { throw new Error('no destroy'); };
+        let threw = null;
+        try { await t.probe(); await t.load(); } catch (e) { threw = e; }
+        const failed = t.w.__webClientFixes.failed;
+        check('next-stop: the fix failing as it withholds a play\'s answer: withheld all the same, nothing thrown, the failure listed', !threw && t.pm.starts.join() === 'song1' && failed.includes('could not hook a player\'s play: no destroy'), threw + ' ' + nextStopDetail(t) + ' ' + failed.join(' | '));
     });
     test('next-stop', async check => {
         // Stop once the next item is being fetched (onPlaybackChanging done): two songs, a film then a song (the video player
@@ -8606,6 +8982,58 @@ async function speedChanges(fixes, opts = {}) {
         check('audio-fade: the player\'s stop wrapped (its own runs inside), its play left as Jellyfin\'s', t.player.stop !== t.ownStop && t.player.play === t.ownPlay);
     });
     test('audio-fade', async check => {
+        // The fix failing after Jellyfin's stop (here the player refusing to have its flag cleared as the fix ends the
+        // cut fade): the stop as Jellyfin left it (reported at 30 s, the flag still set, the volume where the fade was
+        // cut), its answer Jellyfin's, nothing thrown, the failure listed.
+        const t = await audioFades(['audio-fade']);
+        let fading = false, held = false;
+        Object.defineProperty(t.player, '_isFadingOut', { get: () => fading, set: v => { if (held && !v) { throw new Error('flag held'); } fading = v; }, configurable: true });
+        await t.plays('song1');
+        t.ticks(30);
+        t.player.stop(true, true);
+        await wait(t.STEP * 2 + t.STEP / 2);
+        held = true;
+        let threw = null, answer = null;
+        try { answer = t.player.stop(false); } catch (e) { threw = e; }
+        held = false;
+        const elem = t.player._mediaElement, failed = t.w.__webClientFixes.failed;
+        check('audio-fade: the fix failing after Jellyfin\'s stop: as Jellyfin left it, its answer passed on, nothing thrown, the failure listed', !threw && typeof (answer && answer.then) === 'function' && t.player.reports.join() === '30' && t.player._isFadingOut === true && elem.volume < 1 && !appliedCount(t.w, 'audio-fade') && failed.includes('could not hook the audio player\'s stop: flag held'), threw + ' ' + t.player.reports.join() + ' ' + t.player._isFadingOut + ' ' + elem.volume + ' ' + failed.join(' | '));
+    });
+    test('audio-fade', async check => {
+        // The fix failing before Jellyfin's stop (here the player's element unreadable the first time the fix reads
+        // it): Jellyfin's stop runs all the same (its fade begun, its answer passed on), nothing thrown, the failure
+        // listed.
+        const t = await audioFades(['audio-fade']);
+        await t.plays('song1');
+        t.ticks(30);
+        const elem = t.player._mediaElement;
+        let armed = true;
+        Object.defineProperty(t.player, '_mediaElement', { get: () => { if (armed) { armed = false; throw new Error('no element'); } return elem; }, set: () => {}, configurable: true });
+        let threw = null, answer = null;
+        try { answer = t.player.stop(true, true); } catch (e) { threw = e; }
+        const failed = t.w.__webClientFixes.failed;
+        check('audio-fade: the fix failing before Jellyfin\'s stop: Jellyfin\'s stop runs (its fade begun), its answer passed on, nothing thrown, the failure listed', !threw && typeof (answer && answer.then) === 'function' && t.player._isFadingOut === true && elem.volume < 1 && failed.includes('could not hook the audio player\'s stop: no element'), threw + ' ' + t.player._isFadingOut + ' ' + elem.volume + ' ' + failed.join(' | '));
+    });
+    test('audio-fade', async check => {
+        // The fix failing as a second fade (a stop(true) cutting the first) ends (here the player's element unreadable
+        // by then): Jellyfin's stop as it left it, the failure listed.
+        const t = await audioFades(['audio-fade']);
+        await t.plays('song1');
+        t.ticks(30);
+        t.player.stop(true, true);
+        await wait(t.STEP * 2 + t.STEP / 2);
+        let settled = false;
+        t.player.stop(true, true).then(() => { settled = true; });
+        const elem = t.player._mediaElement;
+        let armed = true; // the next read, the fix's as the second fade ends (Jellyfin's fade holds the element it began with)
+        Object.defineProperty(t.player, '_mediaElement', { get: () => { if (armed) { armed = false; throw new Error('no element'); } return elem; }, set: () => {}, configurable: true });
+        await wait(t.STEP * 20);
+        await until(() => settled);
+        await wait(5);
+        const failed = t.w.__webClientFixes.failed;
+        check('audio-fade: the fix failing as a second fade ends: Jellyfin\'s stop settled, nothing counted, the failure listed', settled && !appliedCount(t.w, 'audio-fade') && failed.includes('could not hook the audio player\'s stop: no element'), settled + ' ' + failed.join(' | '));
+    });
+    test('audio-fade', async check => {
         const t = await audioFades([]);
         await t.plays('song1');
         t.ticks(30);
@@ -8949,6 +9377,56 @@ async function speedChanges(fixes, opts = {}) {
         await noUser.playOn();
         check('0.18.2 still-watching: playbackManager not found: the user\'s Next left to Jellyfin (asked), nothing counted', unseen.asked.join() === 'e4' && unseen.count() === 0, unseen.heard.join());
         check('0.18.2 still-watching: no user at a stop: the episode playing on still plays and is still asked about', noUser.played.join() === 'e1,e2,e3,e4' && noUser.asked.join() === 'e4' && noUser.count() === 0, noUser.heard.join());
+        check('still-watching: ...the user\'s call throwing (a step the fix takes) listed', noUser.w.__webClientFixes.failed.includes('could not hook the user at a stop: no user'), noUser.w.__webClientFixes.failed.join(' | '));
+    });
+    test('still-watching', async check => {
+        // The fix failing as it judges a play (here the episode's Type failing the first time it is read, the fix's
+        // read): the plugin hears the play as Jellyfin sends it (no first item) and asks, as Jellyfin has it, nothing
+        // thrown, the failure listed.
+        const sw = await stillWatching(['still-watching'], { prompt: 'default' });
+        await sw.watch(3, 2);
+        let reads = 0;
+        const item = { Id: 'e9', MediaType: 'Video', get Type() { if (!reads++) { throw new Error('no type'); } return 'Episode'; } };
+        let threw = null;
+        try { await sw.plugin.intercept({ isFirstItem: false, item }); } catch (e) { threw = e; }
+        const failed = sw.w.__webClientFixes.failed;
+        check('still-watching: the fix failing on a play: the plugin hears it as Jellyfin sends it and asks, nothing thrown, the failure listed', !threw && sw.heard.slice(-1)[0] === 'e9' && sw.asked.join() === 'e9' && sw.count() === 0 && failed.includes('could not hook Still Watching: no type'), threw + ' ' + sw.heard.join() + ' ' + failed.join(' | '));
+    });
+    test('still-watching', async check => {
+        // The fix failing as it copies an episode's options the user chose (here a field that can't be read the first
+        // time): the plugin hears the play as Jellyfin sends it (no first item) and asks, nothing thrown, the failure
+        // listed.
+        const sw = await stillWatching(['still-watching'], { prompt: 'default' });
+        await sw.watch(3, 2);
+        let reads = 0;
+        const options = { isFirstItem: false, item: { Id: 'e9', Type: 'Episode', MediaType: 'Video' }, get odd() { if (!reads++) { throw new Error('no copy'); } return 1; } };
+        let threw = null;
+        try { await sw.plugin.intercept(options); } catch (e) { threw = e; }
+        const failed = sw.w.__webClientFixes.failed;
+        check('still-watching: the fix failing as it copies the options: the plugin hears it as Jellyfin sends it and asks, nothing thrown, the failure listed', !threw && sw.heard.slice(-1)[0] === 'e9' && sw.asked.join() === 'e9' && failed.includes('could not hook Still Watching: no copy'), threw + ' ' + sw.heard.join() + ' ' + failed.join(' | '));
+    });
+    test('still-watching', async check => {
+        // The fix failing as it words what it did (here the plugin's count unreadable to it), the copy not yet handed
+        // over: the plugin hears the play as Jellyfin sends it and asks, nothing counted, the failure listed.
+        const sw = await stillWatching(['still-watching'], { prompt: 'default' });
+        await sw.watch(3, 2);
+        const items = sw.plugin.playedItems;
+        let reads = 0; // the fix's read first, then the plugin's own
+        Object.defineProperty(sw.plugin, 'playedItems', { get: () => { if (!reads++) { throw new Error('no count'); } return items; }, configurable: true });
+        let threw = null;
+        try { await sw.plugin.intercept({ isFirstItem: false, item: { Id: 'e9', Type: 'Episode', MediaType: 'Video' } }); } catch (e) { threw = e; }
+        const failed = sw.w.__webClientFixes.failed;
+        check('still-watching: the fix failing as it words the count: the play as Jellyfin sends it, asked, nothing counted, the failure listed', !threw && sw.asked.join() === 'e9' && sw.count() === 0 && failed.includes('could not hook Still Watching: no count'), threw + ' ' + sw.asked.join() + ' ' + sw.count() + ' ' + failed.join(' | '));
+    });
+    test('still-watching', async check => {
+        // The fix failing as it looks for the episode playbackManager plays by itself (here a stop's next item
+        // unreadable): nothing thrown into the stop, the failure listed, and the user's Next after it still the user's.
+        const sw = await stillWatching(['still-watching'], { prompt: 'default' });
+        await sw.watch(3, 2);
+        const threw = throws(() => sw.w.Events.trigger(sw.pm, 'playbackstop', [{ player: {}, state: { get NextItem() { throw new Error('no next'); } } }]));
+        await sw.skip();
+        const failed = sw.w.__webClientFixes.failed;
+        check('still-watching: the fix failing on a stop\'s next item: nothing thrown, the failure listed, the Next after it still the user\'s', !threw && sw.heard.slice(-1)[0] === 'e4:first' && failed.includes('could not hook a listener of playbackstop: no next'), threw + ' ' + sw.heard.join() + ' ' + failed.join(' | '));
     });
     test('still-watching', async check => {
         // Off: the bug, left as Jellyfin has it. Checking and watching (modes the server never sends it in: not checked):
@@ -9116,6 +9594,19 @@ async function speedChanges(fixes, opts = {}) {
         }
         check('0.16 server-name watch: a Jellyfin without the bug: nothing reported, nothing done, still watching', !fixed.posts.length && modeOf(fixed.w, 'server-name') === 'watch' && appliedCount(fixed.w, 'server-name') === 0 && fixed.name === 'Living Room');
         check('0.16 server-name watch: the bug reported, the fix back on, and the null marked stale', checksOf(buggy) === 'server-name:bug' && modeOf(buggy.w, 'server-name') === 'fix' && appliedCount(buggy.w, 'server-name') === 1 && buggy.name === 'Living Room', checksOf(buggy));
+    });
+
+    test('server-name', async check => {
+        // The fix failing as it marks the refused query stale (here the query refusing it): Jellyfin's null as it left
+        // it, the failure listed.
+        const n = await signInAgain(['server-name']);
+        await n.signIn('t1');
+        n.client.getQueryCache().subscribe(e => { if (e.type === 'added') { e.query.invalidate = () => { throw new Error('no invalidate'); }; } });
+        n.tick(1000);
+        await n.signOut();
+        await wait(0);
+        const q = n.systemInfo(), failed = n.w.__webClientFixes.failed;
+        check('server-name: the fix failing as it marks the refused query stale: Jellyfin\'s null left fresh, nothing counted, the failure listed', q.state.data === null && !q.state.isInvalidated && !appliedCount(n.w, 'server-name') && failed.includes('could not hook the query cache: no invalidate'), JSON.stringify(q.state) + ' ' + failed.join(' | '));
     });
 
     // ================================================================ ui-language (jellyfin #18516, jellyfin-web #8708)
@@ -9356,6 +9847,36 @@ async function speedChanges(fixes, opts = {}) {
         await p.apiFetch('/Users/Me');
         await wait(20);
         check('0.17 ui-language: one fetch wrapper: parental-refusal still hears the refusal, sent in the display language', appliedCount(p.w, 'parental-refusal') === 1 && p.requests.length === 1 && p.sentLanguage(p.requests[0]) === 'fr', `${appliedCount(p.w, 'parental-refusal')} ${p.requests.map(r => r.input).join(' | ')}`);
+    });
+    test('ui-language', async check => {
+        // A fix failing on a fetch (ui-language reading a request that throws when read) or on its answer
+        // (parental-refusal reading ApiClient, here throwing): the request still goes and is answered, each failure listed.
+        const p = await uiPage(['ui-language', 'parental-refusal'], { server: 'http://srv', status: url => (/\/Users\/Me$/.test(url) ? 403 : 200) });
+        p.w.Events = jellyfinEvents();
+        const odd = { get href() { throw new Error('no href'); }, toString() { return 'http://srv/System/Info'; } };
+        const sent = await p.w.fetch(odd).then(() => 'answered', e => 'failed: ' + e.message);
+        await p.apiFetch('/System/Info'); // ui-language's first applied (and its report, which reads ApiClient) before
+        await wait(20);
+        Object.defineProperty(p.w, 'ApiClient', { get() { throw new Error('no client'); }, configurable: true });
+        await p.apiFetch('/Users/Me');
+        await wait(20);
+        const failed = p.w.__webClientFixes.failed;
+        check('ui-language: a fix failing on a fetch or on its answer: the requests still sent and answered, each failure listed and nothing else', sent === 'answered' && p.requests.length === 3 && failed.join(' | ') === 'could not hook a fetch: no href | could not hook a request\'s answer: no client', sent + ' ' + p.requests.length + ' ' + failed.join(' | '));
+    });
+    test('ui-language', async check => {
+        // A socket opened with an address that can't be read as text: the caller's error, not the fix's (the browser's
+        // WebSocket gets it as given, and fails on it the same way): nothing listed. Then the fix failing on a socket
+        // (here the browser's languages unreadable): the socket opened as asked, nothing thrown, the failure listed.
+        const p = await uiPage(['ui-language']);
+        const odd = { toString() { throw new Error('no address'); } };
+        let oddThrew = null;
+        try { new p.w.WebSocket(odd); } catch (e) { oddThrew = e; }
+        const failed = p.w.__webClientFixes.failed;
+        check('ui-language: a socket address that can\'t be read: handed to the browser\'s WebSocket as given, nothing listed', !oddThrew && p.sockets.length === 1 && p.sockets[0].url === odd && !failed.length, oddThrew + ' ' + p.sockets.length + ' ' + failed.join(' | '));
+        Object.defineProperty(p.w.navigator, 'languages', { get: () => { throw new Error('no languages'); }, configurable: true });
+        let threw = null;
+        try { p.sdkSocket(); } catch (e) { threw = e; }
+        check('ui-language: the fix failing on a socket: opened as asked, nothing thrown, the failure listed', !threw && p.sockets.length === 2 && p.sockets[1].url === 'ws://srv/socket?ApiKey=token' && failed.join(' | ') === 'could not hook a socket opening: no languages', threw + ' ' + p.sockets.map(x => String(x.url === odd ? 'odd' : x.url)).join() + ' ' + failed.join(' | '));
     });
 
     // ================================================================ movie-posters (jellyfin-web #8485)

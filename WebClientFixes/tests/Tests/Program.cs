@@ -37,6 +37,8 @@ using JfUser = Jellyfin.Database.Implementations.Entities.User;
 using SaveReason = MediaBrowser.Model.Entities.UserDataSaveReason;
 using UpdateUserItemDataDto = MediaBrowser.Model.Dto.UpdateUserItemDataDto;
 using UserItemDataDto = MediaBrowser.Model.Dto.UserItemDataDto;
+using HwAccel = MediaBrowser.Model.Entities.HardwareAccelerationType;
+using TranscodingInfo = MediaBrowser.Model.Session.TranscodingInfo;
 
 int pass = 0, fail = 0;
 void Check(string name, bool ok, string? detail = null)
@@ -50,7 +52,7 @@ void CheckEqual(string name, string actual, string expected) => Check(name, actu
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,user-policy,dashboard-live,home-rows,shuffle-order,library-flash,random-sort,stream-position,stream-speed,stream-stop,stream-early,next-stop,early-tracks,playing-favorite,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,user-policy,dashboard-live,sessions-hardware,home-rows,shuffle-order,library-flash,random-sort,stream-position,stream-speed,stream-stop,stream-early,next-stop,early-tracks,playing-favorite,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -70,11 +72,11 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 }
 
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
-// Every fix is named and logged with the issue it works around (fourteen were never reported to Jellyfin), and checked for
+// Every fix is named and logged with the issue it works around (fifteen were never reported to Jellyfin), and checked for
 // evidence before it retires but for those with nothing to watch without letting the bug happen (app-links,
 // app-notification, dashboard-pages, still-watching, keep-sign-in); native-subtitles' check is settled by one look,
 // which its Waiting says it waits for.
-var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "next-stop", "early-tracks", "queue-space" };
+var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "next-stop", "early-tracks", "queue-space", "sessions-hardware" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
 CheckEqual("catalogue: evidence-checked but app-links, app-notification, dashboard-pages, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-notification:none,dashboard-pages:none,still-watching:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles is settled by one look, and says what it waits for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer");
@@ -610,7 +612,7 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
-var serverOnly = new[] { "playing-favorite", "app-script-cache" };
+var serverOnly = new[] { "playing-favorite", "app-script-cache", "sessions-hardware" };
 var scriptFixes = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"^    FIXES\['([a-z-]+)'\] = ", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Groups[1].Value));
 Check("catalogue: fixes.js has every fix once, in catalogue order, but those on the server alone", scriptFixes == string.Join(",", AllIds.Split(',').Except(serverOnly)), scriptFixes);
 // The size guard: every device downloads the script once a version and reads all of it on every page load, every fix
@@ -761,7 +763,9 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var on = await Get("/jf/web/index.html");
     Check("live: script added with every fix", on.Body.Contains("../WebClientFixes/fixes.js?v=", StringComparison.Ordinal) && on.Body.Contains(" data-f=\"" + AllIds + "\"></script>", StringComparison.Ordinal), on.Body);
     Check("live: ahead of jellyfin-web", on.Body.IndexOf("fixes.js", StringComparison.Ordinal) < on.Body.IndexOf("main.jellyfin.bundle.js", StringComparison.Ordinal));
-    Check("live: length right (where one is given: a compressed page goes out chunked, as Jellyfin's own does)", on.Raw.Length == (on.Resp.Content.Headers.ContentLength ?? on.Raw.Length) && (on.Resp.Content.Headers.ContentLength is not null || on.Resp.Content.Headers.ContentEncoding.Count > 0));
+    // The Content-Length the server sent: ContentLength alone falls back to the buffered body's length.
+    var sentLength = on.Resp.Content.Headers.NonValidated.TryGetValues("Content-Length", out var sentHeader) ? sentHeader.ToString() : null;
+    Check("live: length right (where one is given: a compressed page goes out chunked, as Jellyfin's own does)", sentLength == on.Raw.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) || (sentLength is null && on.Resp.Content.Headers.ContentEncoding.Count > 0), sentLength + " for " + on.Raw.Length);
     liveRetirement.OnStartup(new Version(12, 5, 0), cfg);
     liveRetirement.Record("native-subtitles", "fixed", "d", "Test Desktop", null);
     var checking = await Get("/jf/web/");
@@ -803,14 +807,31 @@ var (pageApp, pageBase) = await TestHost(
     pages =>
     {
         pages.UseResponseCompression();
+        // The page with a Vary of another header whose name holds "Accept-Encoding".
+        pages.Map("/varied/web/index.html", b => b.Run(async c =>
+        {
+            c.Response.ContentType = "text/html";
+            c.Response.Headers.Vary = "X-Accept-Encoding-Hint";
+            await c.Response.WriteAsync(bigPage);
+        }));
         pages.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web" });
         pages.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(pageRoot), RequestPath = "/web", OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
     });
 using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
-    async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false)
+    async Task<(HttpResponseMessage Resp, byte[] Raw)> Load(string acceptEncoding, string? ifNoneMatch = null, bool outer = false, string path = "/web/", string? range = null, (string Name, string Value)? extra = null)
     {
-        var req = new HttpRequestMessage(HttpMethod.Get, pageBase + "/web/");
+        var req = new HttpRequestMessage(HttpMethod.Get, pageBase + path);
+        if (extra is { } header)
+        {
+            req.Headers.TryAddWithoutValidation(header.Name, header.Value);
+        }
+
+        if (range is not null)
+        {
+            req.Headers.TryAddWithoutValidation("Range", range);
+        }
+
         if (acceptEncoding.Length > 0)
         {
             req.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
@@ -833,7 +854,8 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     string CodingOf(HttpResponseMessage r) => string.Join(",", r.Content.Headers.ContentEncoding);
     string TagOf(HttpResponseMessage r) => r.Headers.ETag?.ToString() ?? string.Empty;
     bool Varies(HttpResponseMessage r) => r.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase);
-    bool Sized(HttpResponseMessage r, byte[] raw) => r.Content.Headers.ContentLength == raw.Length;
+    // The Content-Length the server sent: ContentLength alone falls back to the buffered body's length.
+    bool Sized(HttpResponseMessage r, byte[] raw) => r.Content.Headers.NonValidated.TryGetValues("Content-Length", out var sent) && sent.ToString() == raw.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
     var pageVersion = typeof(Plugin).Assembly.GetName().Version!.ToString();
     string Edited() => FixesInjectionStartupFilter.Inject(bigPage, pageVersion, FixesInjectionStartupFilter.CurrentModes());
     var edited = Edited();
@@ -877,6 +899,13 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
     Check("0.15 page: another ETag: the page in full", other.Resp.StatusCode == HttpStatusCode.OK && CodingOf(other.Resp) == "br" && Unbrotli(other.Raw) == edited && TagOf(other.Resp) == etag && hasTag, other.Resp.StatusCode.ToString());
     var wrapped = await Load("gzip, deflate, br", etag, outer: true);
     Check("0.15 page: inside a plugin that took Accept-Encoding and If-None-Match off: plain, in full, with the ETag (the outermost one decides what the device gets)", wrapped.Resp.StatusCode == HttpStatusCode.OK && CodingOf(wrapped.Resp) == string.Empty && Encoding.UTF8.GetString(wrapped.Raw) == edited && Sized(wrapped.Resp, wrapped.Raw) && TagOf(wrapped.Resp) == etag && hasTag, $"{wrapped.Resp.StatusCode} {CodingOf(wrapped.Resp)} {TagOf(wrapped.Resp)}");
+    var varied = await Load(string.Empty, path: "/varied/web/index.html");
+    Check("page: Vary gets Accept-Encoding as a token of its own, beside another header's name that holds it", varied.Resp.StatusCode == HttpStatusCode.OK && varied.Resp.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase) && varied.Resp.Headers.Vary.Contains("X-Accept-Encoding-Hint"), string.Join(",", varied.Resp.Headers.Vary));
+    var unmodified = await Load(string.Empty, extra: ("If-Unmodified-Since", "Mon, 01 Jan 1990 00:00:00 GMT"));
+    var matching = await Load(string.Empty, extra: ("If-Match", "\"jellyfins-own-tag\""));
+    Check("page: If-Unmodified-Since and If-Match aren't judged against the unedited file: the edited page (it has no Last-Modified, and its tag is its own)", new[] { unmodified, matching }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(p.Raw) == edited && TagOf(p.Resp) == etag) && hasTag, $"{unmodified.Resp.StatusCode} {matching.Resp.StatusCode}");
+    var ranged = await Load(string.Empty, range: "bytes=0-99");
+    Check("page: a Range request gets the whole edited page (200), not part of the unedited file, and no Accept-Ranges", ranged.Resp.StatusCode == HttpStatusCode.OK && Encoding.UTF8.GetString(ranged.Raw) == edited && TagOf(ranged.Resp) == etag && !ranged.Resp.Headers.AcceptRanges.Any() && hasTag, $"{ranged.Resp.StatusCode} {ranged.Raw.Length} B {string.Join(",", ranged.Resp.Headers.AcceptRanges)}");
 }
 
 await pageApp.StopAsync();
@@ -1073,6 +1102,161 @@ using (var parentalHttp = new HttpClient())
 }
 
 await parentalApp.StopAsync();
+
+// ---------------- sessions-hardware on the server: a non-administrator's GET /Sessions clears a transcode's type for all
+// Jellyfin 12.4's SessionController.GetSessions (SessionManager.cs 2161-2170), as HwSessionController below does it:
+// for a user who isn't an administrator, their own sessions' live TranscodingInfo set to none (fixed: a Jellyfin that
+// hides it on a copy), then answered with DTOs holding those same objects (ToSessionInfoDto), written as JSON once the
+// action is done. hold: the action waits, after the clearing, until released; slow: the answer waits before it is written.
+var hwWorld = new HwWorld();
+var hwManager = Fake<ISessionManager>.Of((m, a) => m.Name == "get_Sessions" ? hwWorld.Sessions : null);
+var bobId = Guid.NewGuid();
+var aliceId = Guid.NewGuid();
+var hwAdminId = Guid.NewGuid();
+SessionInfo HwSession(Guid user, string device, HwAccel? type)
+{
+    var session = new SessionInfo(hwManager, NullLogger.Instance) { Id = device, UserId = user, DeviceId = device + "-id", DeviceName = device, Client = "Jellyfin Web", TranscodingInfo = type is null ? null : new TranscodingInfo { HardwareAccelerationType = type, VideoCodec = "h264", Bitrate = 4_000_000 } };
+    hwWorld.Sessions.Add(session);
+    return session;
+}
+
+var bobTv = HwSession(bobId, "bob-tv", HwAccel.vaapi);
+var aliceTv = HwSession(aliceId, "alice-tv", HwAccel.qsv);
+HwSession(hwAdminId, "admin-pc", null);
+string HwLive() => $"{bobTv.TranscodingInfo!.HardwareAccelerationType},{aliceTv.TranscodingInfo!.HardwareAccelerationType}";
+void HwReset()
+{
+    bobTv.TranscodingInfo!.HardwareAccelerationType = HwAccel.vaapi;
+    aliceTv.TranscodingInfo!.HardwareAccelerationType = HwAccel.qsv;
+}
+
+var hwLog = new FixLog(new ListLogger());
+var hwClock = new ManualClock();
+var (hwApp, hwBase) = await TestHost(
+    services =>
+    {
+        services.AddSingleton(hwLog);
+        services.AddSingleton<TimeProvider>(hwClock);
+        services.AddSingleton(hwManager);
+        services.AddSingleton(hwWorld);
+        services.AddSingleton<SessionsHardwareFilter>(); // as PluginServiceRegistrator registers it
+        services.Configure<MvcOptions>(o => o.Filters.AddService<SessionsHardwareFilter>());
+        services.AddControllers(o => o.Filters.Add(new HwSlowAnswer(hwWorld))).AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
+        services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
+    },
+    hw =>
+    {
+        hw.UseRouting();
+        hw.UseAuthentication();
+        hw.MapControllers();
+    });
+var hwRetire = Retirement("hardware");
+hwRetire.OnStartup(new Version(12, 4, 0), cfg);
+cfg.FixSessionsHardware = true;
+using (var hwHttp = new HttpClient())
+{
+    // Each a minute after the last (a device's listings count once a minute), unless soon. The answer as
+    // "<device>=<type>,...".
+    async Task<string> HwAsk(Guid user, string path = "/Sessions", bool admin = false, string device = "bob-phone", bool soon = false)
+    {
+        hwClock.Now += soon ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(61);
+        var req = new HttpRequestMessage(HttpMethod.Get, hwBase + path);
+        req.Headers.Add("X-Test-User", user.ToString("N"));
+        req.Headers.Add("X-Test-Device", device);
+        if (admin)
+        {
+            req.Headers.Add("X-Test-Admin", "1");
+        }
+
+        using var resp = await hwHttp.SendAsync(req);
+        using var json = System.Text.Json.JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        return string.Join(",", json.RootElement.EnumerateArray().Select(e => e.GetProperty("deviceName").GetString() + "="
+            + (e.GetProperty("transcodingInfo") is { ValueKind: System.Text.Json.JsonValueKind.Object } t ? t.GetProperty("hardwareAccelerationType").GetString() + (t.GetProperty("videoCodec").GetString() == "h264" ? string.Empty : "?") : "-")));
+    }
+
+    int HwStepped() => hwLog.Status().Single(x => x.Id == "sessions-hardware").Count;
+    var adminList = await HwAsk(hwAdminId, admin: true, device: "admin-pc");
+    Check("sessions-hardware: an administrator's listing: every type as it is, nothing changed or counted", adminList == "bob-tv=vaapi,alice-tv=qsv,admin-pc=-" && HwLive() == "vaapi,qsv" && HwStepped() == 0, $"{adminList} live {HwLive()}");
+    var bobList = await HwAsk(bobId);
+    Check("sessions-hardware: a non-administrator's listing: their own answer says none (a copy, the rest as it was), the live type put back, another user's untouched, counted", bobList == "bob-tv=none" && HwLive() == "vaapi,qsv" && HwStepped() == 1, $"{bobList} live {HwLive()} stepped {HwStepped()}");
+    var bobAgain = await HwAsk(bobId, soon: true);
+    var otherDevice = await HwAsk(bobId, device: "bob-tablet", soon: true);
+    Check("sessions-hardware: a device's listings counted once a minute (all put back), another device's apart", bobAgain == "bob-tv=none" && otherDevice == "bob-tv=none" && HwLive() == "vaapi,qsv" && HwStepped() == 2, $"stepped {HwStepped()} live {HwLive()}");
+    var slow = HwAsk(bobId, "/Sessions?slow=1");
+    await hwWorld.Slowed.Task;
+    var liveWhileWriting = HwLive();
+    hwWorld.Proceed.TrySetResult();
+    var slowAnswer = await slow;
+    Check("sessions-hardware: the type is back before the answer is written (a slow client doesn't keep it none for everyone), the answer still none", liveWhileWriting == "vaapi,qsv" && slowAnswer == "bob-tv=none" && HwLive() == "vaapi,qsv", $"while writing {liveWhileWriting}, answer {slowAnswer}");
+    var othersList = await HwAsk(bobId, "/Sessions?others=1&controllableByUserId=" + bobId.ToString("N"), device: "bob-remote");
+    var othersDetail = hwLog.Status().Single(x => x.Id == "sessions-hardware").LastDetail;
+    Check("sessions-hardware: a listing of other users' sessions too (a user who may control theirs): every type put back and counted", othersList == "bob-tv=none,alice-tv=none,admin-pc=-" && HwLive() == "vaapi,qsv" && othersDetail?.Contains("of 2 transcodes", StringComparison.Ordinal) == true, $"{othersList} live {HwLive()} detail {othersDetail}");
+    var stepped = HwStepped();
+    await HwAsk(bobId, "/Sessions/Playing");
+    Check("sessions-hardware: another action isn't looked at (what it changed stays, nothing counted)", HwLive() == "none,qsv" && HwStepped() == stepped, HwLive());
+    HwReset();
+
+    // Listings at once: nothing is put back until the last non-administrator's has been answered, so the held one still
+    // says none, as Jellyfin means, though an administrator's and another user's listings were answered meanwhile.
+    var held = HwAsk(bobId, "/Sessions?hold=1");
+    await hwWorld.Cleared.Task;
+    var adminDuring = await HwAsk(hwAdminId, admin: true, device: "admin-pc", soon: true);
+    var aliceDuring = await HwAsk(aliceId, device: "alice-phone", soon: true);
+    var liveDuring = HwLive();
+    hwWorld.Release.TrySetResult();
+    var heldAnswer = await held;
+    Check("sessions-hardware: listings at once: put back once the last has been answered, not before; the held answer says none", adminDuring == "bob-tv=none,alice-tv=qsv,admin-pc=-" && aliceDuring == "alice-tv=none" && liveDuring == "none,none" && heldAnswer == "bob-tv=none" && HwLive() == "vaapi,qsv", $"{adminDuring} | {aliceDuring} | during {liveDuring} | {heldAnswer} | after {HwLive()}");
+
+    cfg.FixSessionsHardware = false;
+    stepped = HwStepped();
+    await HwAsk(bobId);
+    var offLive = HwLive();
+    HwReset();
+    cfg.FixSessionsHardware = true;
+    await HwAsk(bobId);
+    Check("sessions-hardware: switched off, the bug: the type stays none for everyone; back on, no restart: put back", offLive == "none,qsv" && HwLive() == "vaapi,qsv" && HwStepped() == stepped + 1, $"off {offLive} on {HwLive()}");
+
+    // Checking, after a Jellyfin upgrade: a Jellyfin that hides it on a copy a clean pass, from a plain listing only.
+    hwRetire.OnStartup(new Version(12, 5, 0), cfg);
+    var hwChecking = hwRetire.Modes(cfg).Check.Contains("sessions-hardware");
+    stepped = HwStepped();
+    await HwAsk(bobId, "/Sessions?fixed=1");
+    var hwClean = S(hwRetire, "sessions-hardware");
+    // Each from a device of its own: a device's clean passes count once.
+    await HwAsk(bobId, "/Sessions?fixed=1&controllableByUserId=" + bobId.ToString("N"), device: "c1");
+    await HwAsk(bobId, "/Sessions?fixed=1&deviceId=bob-tv-id", device: "c2");
+    await HwAsk(bobId, "/Sessions?fixed=1&activeWithinSeconds=10", device: "c3");
+    await HwAsk(hwAdminId, admin: true, device: "admin-pc");
+    await HwAsk(aliceId, "/Sessions?fixed=1", device: "alice-phone");
+    var hwNotClean = S(hwRetire, "sessions-hardware");
+    Check("sessions-hardware: checking, a plain listing that kept the user's type: a clean pass; filtered (device, control, activity) or an administrator's: nothing; another user's own: one more", hwChecking && hwClean.Mode == FixMode.Checking && hwClean.Clean == 1 && hwNotClean.Clean == 2 && hwNotClean.Mode == FixMode.Checking && HwStepped() == stepped, $"{hwChecking} {hwClean.Mode} {hwClean.Clean} then {hwNotClean.Clean}");
+    await HwAsk(bobId);
+    var hwBug = S(hwRetire, "sessions-hardware");
+    Check("sessions-hardware: checking, a listing that cleared it: the bug (on until the next upgrade), and put back all the same", hwBug.Mode == FixMode.Active && hwBug.Reason!.Contains("on bob-phone: listing sessions as a user who isn't an administrator set a transcode's hardware acceleration to none", StringComparison.Ordinal) && HwLive() == "vaapi,qsv" && HwStepped() == stepped + 1, hwBug.Reason);
+
+    // Watching (off, after clean passes): a listing that clears it brings it back, and it is put back.
+    hwRetire.OnStartup(new Version(12, 6, 0), cfg);
+    foreach (var device in new[] { "d1", "d2", "d3", "d4" })
+    {
+        await HwAsk(bobId, "/Sessions?fixed=1", device: device);
+    }
+
+    now = now.AddDays(1);
+    await HwAsk(bobId, "/Sessions?fixed=1", device: "d1");
+    var hwWatched = S(hwRetire, "sessions-hardware").Mode == FixMode.Watching && hwRetire.Modes(cfg).Watch.Contains("sessions-hardware");
+    await HwAsk(bobId);
+    var hwBack = S(hwRetire, "sessions-hardware");
+    Check("sessions-hardware: watched after clean passes; then a listing that cleared it: back on, and put back", hwWatched && hwBack.Mode == FixMode.Active && hwBack.Reason!.Contains("came back", StringComparison.Ordinal) && HwLive() == "vaapi,qsv", $"{hwWatched} {hwBack.Mode} {hwBack.Reason} {HwLive()}");
+
+    // Retired (a Jellyfin listed as having fixed it): left alone.
+    var hwRetired = RetiredByJellyfin("sessions-hardware");
+    stepped = HwStepped();
+    await HwAsk(bobId);
+    Check("sessions-hardware: retired: left alone", S(hwRetired, "sessions-hardware").Mode == FixMode.Retired && HwLive() == "none,qsv" && HwStepped() == stepped, HwLive());
+    HwReset();
+}
+
+await hwApp.StopAsync();
 
 // ---------------- app-script-cache on the server: the Android app's main script request with a new URL at every start
 // jellyfin-android's injectionScript.js asks for <index.html's src>?deferred=true&ts=<Date.now()>; index.html's src
@@ -1753,8 +1937,13 @@ Check("copies: two copies loaded apart, as Jellyfin loads them", pluginA.GetType
 Check("copies: before Jellyfin has given either copy its instance, both act (as a plugin alone does) and look again later", !StandsAsideIn(copyA) && !StandsAsideIn(copyB) && linesA.Count == 0 && linesB.Count == 0);
 runningCopy = pluginA;
 var asideOnce = StandsAsideIn(copyB) && StandsAsideIn(copyB) && !StandsAsideIn(copyA);
-Check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions", asideOnce && linesA.Count == 0 && linesB.Count == 1
-    && linesB[0].StartsWith("Warning: Web Client Fixes " + pluginB.Version + " stands aside: Jellyfin runs Web Client Fixes 0.22.2.1 as well", StringComparison.Ordinal), string.Join(" | ", linesB));
+// Both copies load for one start only: the start after deletes the older copy (seen live in 12.4). Dashboard › Plugins
+// shows and uninstalls only the copy that runs (jellyfin-web's findBestPluginInfo keeps the first entry for an id, the
+// server lists the older first): keeping the older version means deleting the newer copy's folder.
+Check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions and its own folder", asideOnce && linesA.Count == 0 && linesB.Count == 1
+    && linesB[0].StartsWith("Warning: Web Client Fixes " + pluginB.Version + " stands aside: Jellyfin runs Web Client Fixes 0.22.2.1 as well", StringComparison.Ordinal)
+    && linesB[0].Contains("delete this copy's folder (" + Path.GetDirectoryName(pluginDll) + ")", StringComparison.Ordinal)
+    && linesB[0].Contains("At its next start Jellyfin deletes the older copy and runs this one alone", StringComparison.Ordinal), string.Join(" | ", linesB));
 CheckEqual("copies: the copy that acts reads the settings", OffIn(copyA), "FixPauseKey");
 CheckEqual("copies: the copy that stands aside has every switch off, AutoRetire too", OffIn(copyB), allSwitches);
 Check("copies: neither copy used Jellyfin's serializer; the file as it was", jellyfinSerializer.Uses == 0 && File.ReadAllText(settingsFile) == settingsSaved);
@@ -1999,6 +2188,82 @@ class Fake<T> : System.Reflection.DispatchProxy
 }
 
 // Jellyfin's sign-in as its claims come out (the user, administrator or not, the device), from the test's headers.
+// sessions-hardware's test world: the sessions SessionManager holds, and the waits a test sets the listing to.
+public sealed class HwWorld
+{
+    public List<SessionInfo> Sessions { get; } = new();
+
+    public TaskCompletionSource Cleared { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource Slowed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource Proceed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+}
+
+// As Jellyfin 12.4's SessionController.GetSessions with SessionManager.GetSessions (2161-2170) and ToSessionInfoDto: a
+// user who isn't an administrator gets their own sessions, their live TranscodingInfo set to none first (fixed: a
+// Jellyfin that leaves it), in DTOs holding the same objects. Named as Jellyfin's, which the filter goes by.
+public sealed class SessionController : ControllerBase
+{
+    private readonly HwWorld _world;
+
+    public SessionController(HwWorld world) => _world = world;
+
+    [HttpGet("Sessions")]
+    public async Task<ActionResult<IReadOnlyList<MediaBrowser.Model.Dto.SessionInfoDto>>> GetSessions()
+    {
+        var listed = Listed();
+        if (Request.Query.ContainsKey("hold"))
+        {
+            _world.Cleared.TrySetResult();
+            await _world.Release.Task;
+        }
+
+        return Ok(listed);
+    }
+
+    [HttpGet("Sessions/Playing")]
+    public ActionResult<IReadOnlyList<MediaBrowser.Model.Dto.SessionInfoDto>> GetPlaying() => Ok(Listed());
+
+    private List<MediaBrowser.Model.Dto.SessionInfoDto> Listed()
+    {
+        var user = Guid.Parse(User.FindFirstValue("Jellyfin-UserId")!);
+        var admin = User.IsInRole("Administrator");
+        var others = Request.Query.ContainsKey("others"); // a user with EnableRemoteControlOfOtherUsers, listing with controllableByUserId
+        var listed = _world.Sessions.Where(s => admin || others || s.UserId.Equals(user)).ToList();
+        if (!admin && !Request.Query.ContainsKey("fixed"))
+        {
+            foreach (var t in listed.Select(s => s.TranscodingInfo).OfType<TranscodingInfo>())
+            {
+                t.HardwareAccelerationType = HwAccel.none;
+            }
+        }
+
+        return listed.Select(s => new MediaBrowser.Model.Dto.SessionInfoDto { Id = s.Id, DeviceName = s.DeviceName, TranscodingInfo = s.TranscodingInfo }).ToList();
+    }
+}
+
+// slow: the answer waits before it is written (a slow client), until the test lets it go.
+sealed class HwSlowAnswer : Microsoft.AspNetCore.Mvc.Filters.IAsyncResultFilter
+{
+    private readonly HwWorld _world;
+
+    public HwSlowAnswer(HwWorld world) => _world = world;
+
+    public async Task OnResultExecutionAsync(Microsoft.AspNetCore.Mvc.Filters.ResultExecutingContext context, Microsoft.AspNetCore.Mvc.Filters.ResultExecutionDelegate next)
+    {
+        if (context.HttpContext.Request.Query.ContainsKey("slow"))
+        {
+            _world.Slowed.TrySetResult();
+            await _world.Proceed.Task;
+        }
+
+        await next();
+    }
+}
+
 sealed class TestSignIn : AuthenticationHandler<AuthenticationSchemeOptions>
 {
     public TestSignIn(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)

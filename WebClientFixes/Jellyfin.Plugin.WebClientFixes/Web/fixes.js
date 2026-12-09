@@ -13,8 +13,8 @@
  * Layout: set-up; shared helpers (modes and the console, telling the server, the page, requests, waiting for
  * jellyfin-web's objects, playback, the query cache, the Chromecast player, Web Audio); then one section per fix, in
  * the settings page's order (Android, phones, TVs, computers, every device), each ending with FIXES['<id>'], the
- * function that installs its hooks. playing-favorite and app-script-cache have no section: they work on the server
- * alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs). The sections over 300 lines are split into sub-sections
+ * function that installs its hooks. playing-favorite, app-script-cache and sessions-hardware have no section: they work
+ * on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs, Web/SessionsHardware.cs). The sections over 300 lines are split into sub-sections
  * (// ---): dashboard-live (the Devices list; the Activity and Alerts lists; the hooks), home-rows (rows marked stale
  * and their fetches; watch-status changes; the hooks) and next-stop (the gap, the move and the players; a Stop in a gap
  * or a move; the Stop carried out; the next item's plays; the hooks). Then the start, which calls those for the fixes
@@ -22,8 +22,9 @@
  *
  * When a fix steps in it says so in the console and, at most once a minute and as the page is hidden (every fix in one
  * report), to the server.
- * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, startMs, contextStates() }, for
- * checking on a device (in its developer tools); startMs is how long the script took to start, in ms.
+ * window.__webClientFixes = { version, fixes, modes, applied, log, checks, found, failed, startMs, contextStates() },
+ * for checking on a device (in its developer tools); failed lists what threw at the start or in a hook (the console
+ * has it too), and startMs is how long the script took to start, in ms.
  */
 (function () {
     'use strict';
@@ -53,7 +54,7 @@
             }
         });
     });
-    var W = window.__webClientFixes = { version: setting('v') || null, fixes: on, modes: mode, applied: {}, log: [], checks: [], found: {} };
+    var W = window.__webClientFixes = { version: setting('v') || null, fixes: on, modes: mode, applied: {}, log: [], checks: [], found: {}, failed: [] };
     var FIXES = {}; // id -> the function that installs the fix's hooks (each fix's section ends by setting it)
     var AFTER_START = []; // what a section does once the fixes have started, its own on or not
 
@@ -83,8 +84,24 @@
         } catch (e) { /* no console */ }
     }
 
+    // A fix that couldn't start, or a hook that threw: in the console and in W.failed (the start-up check reads it), each
+    // text once and the first 20 only, so a hook that throws at every request or render neither fills the console for as
+    // long as the page is open nor crowds out a different failure.
+    function noteFailure(text) {
+        if (W.failed.length < 20 && W.failed.indexOf(text) < 0) {
+            W.failed.push(text);
+            say(text);
+        }
+    }
+
+    // Never throws: the hooks call it on their way back to Jellyfin's own code (a play, an event's dispatch), where a
+    // throw would reach the caller.
     function message(e) {
-        return String((e && e.message) || e).slice(0, 120);
+        try {
+            return String((e && e.message) || e).slice(0, 120);
+        } catch (x) {
+            return 'an error that can\'t be read';
+        }
     }
 
     // For a callback that has nothing to do, or a promise whose failure doesn't matter (failed: nothing changed).
@@ -103,17 +120,28 @@
         return c;
     }
 
-    // Calls each of fns with args, one failing stopping neither the others nor the page (what: named in the console when
-    // one fails).
+    // A fix's handler that threw in a hook of jellyfin-web's or the browser's: what it hooks named in the console and
+    // W.failed. A step the fix takes through Jellyfin's code (a destroy, an invalidate, the router's back) failing is
+    // the fix's; Jellyfin's own listeners failing on an event Jellyfin would have had anyway are Jellyfin's, not listed.
+    function hookFailed(what, e) {
+        noteFailure('could not hook ' + what + ': ' + message(e));
+    }
+
+    // f(args...)'s answer, or undefined when it throws (hookFailed: what it hooks named), so a fix failing stops neither
+    // the others nor the page.
+    function attempt(what, f, args) {
+        try {
+            return f.apply(null, args);
+        } catch (e) {
+            hookFailed(what, e);
+            return undefined;
+        }
+    }
+
+    // Calls each of fns with args (attempt).
     function callEach(fns, args, what) {
         fns.forEach(function (f) {
-            try {
-                f.apply(null, args);
-            } catch (e) {
-                if (what) {
-                    say('could not hook ' + what + ': ' + message(e));
-                }
-            }
+            attempt(what, f, args);
         });
     }
 
@@ -342,7 +370,7 @@
             visibleFns = [];
             document.addEventListener('visibilitychange', function () {
                 if (!document.hidden) {
-                    callEach(visibleFns, []);
+                    callEach(visibleFns, [], 'the page shown again');
                 }
             });
         }
@@ -366,7 +394,7 @@
             videoClosingFns = [];
             document.addEventListener('viewbeforehide', function (e) {
                 if (e.target && e.target.id === 'videoOsdPage') {
-                    callEach(videoClosingFns, []);
+                    videoPageClosing();
                 }
             }, true);
             document.addEventListener('viewbeforeshow', function (e) {
@@ -386,8 +414,12 @@
 
     function videoPageClosingOutside(e) {
         if (!document.documentElement.contains(e.currentTarget)) {
-            callEach(videoClosingFns, []);
+            videoPageClosing();
         }
+    }
+
+    function videoPageClosing() {
+        callEach(videoClosingFns, [], 'the video page closing');
     }
 
     // Style rules that fixes add, all in one <style> element of this script's, made with the first. A fix scopes its
@@ -512,30 +544,35 @@
 
     // Steps into obj[name], a method (usually a prototype's): the method runs as asked, then after(self, args, result),
     // whose failure the caller never sees; an answer from after other than undefined is returned in place of the
-    // method's. mark: as chainMethod's. Whether obj has that method.
-    function afterMethod(obj, name, mark, after) {
+    // method's. mark: as chainMethod's; what: how a failure of after is listed (name if not given). Whether obj has that
+    // method.
+    function afterMethod(obj, name, mark, after, what) {
         return chainMethod(obj, name, function (method) {
             return function () {
                 var result = method.apply(this, arguments);
-                try {
+                try { // not attempt(): one less call on these methods' every use
                     var answer = after(this, arguments, result);
                     if (answer !== undefined) {
                         return answer;
                     }
-                } catch (e) { /* as the method answered */ }
+                } catch (e) {
+                    hookFailed(what || name, e); // as the method answered
+                }
                 return result;
             };
         }, mark);
     }
 
     // Steps into obj[name], a method: before(self, args) runs first, whose failure the caller never sees, then the method
-    // as asked, whose answer is the call's. Whether obj has that method.
-    function beforeMethod(obj, name, before) {
+    // as asked, whose answer is the call's. what: as afterMethod's. Whether obj has that method.
+    function beforeMethod(obj, name, before, what) {
         return chainMethod(obj, name, function (method) {
             return function () {
-                try {
+                try { // as afterMethod's
                     before(this, arguments);
-                } catch (e) { /* the method runs all the same */ }
+                } catch (e) {
+                    hookFailed(what || name, e); // the method runs all the same
+                }
                 return method.apply(this, arguments);
             };
         });
@@ -548,7 +585,15 @@
         if (!desc || typeof desc.get !== 'function') {
             return false;
         }
-        var get = desc.get, wrapped = function () { return answer(this, get.call(this)); };
+        var get = desc.get, wrapped = function () {
+            var value = get.call(this);
+            try {
+                return answer(this, value);
+            } catch (e) {
+                hookFailed(name, e);
+                return value; // as it came
+            }
+        };
         Object.defineProperty(proto, name, { get: keepMarks(wrapped, get), configurable: true, enumerable: desc.enumerable });
         return true;
     }
@@ -598,9 +643,16 @@
         if (!xhrOpenFns) {
             var fns = xhrOpenFns = [];
             beforeMethod(proto, 'open', function (self, args) {
-                // as open() itself turns them into strings (one that can't be fails there the same way)
-                var m = String(args[0]).toUpperCase(), u = String(args[1]);
-                callEach(fns, [self, m, u]);
+                // as open() itself turns them into strings; one that can't be fails there the same way, the caller's
+                // error and not a hook's, so it isn't listed
+                var m, u;
+                try {
+                    m = String(args[0]).toUpperCase();
+                    u = String(args[1]);
+                } catch (e) {
+                    return;
+                }
+                callEach(fns, [self, m, u], 'a request');
             });
         }
         xhrOpenFns.push(fn);
@@ -617,21 +669,17 @@
     function notedBy(method, url) {
         var noted = null;
         for (var i = 0; i < responseFns.length; i++) {
-            try {
-                var value = responseFns[i].match(method, url);
-                if (value) {
-                    (noted = noted || []).push({ done: responseFns[i].done, value: value });
-                }
-            } catch (e) { /* not noted */ }
+            var value = attempt('a request (which fixes watch it)', responseFns[i].match, [method, url]);
+            if (value) {
+                (noted = noted || []).push({ done: responseFns[i].done, value: value });
+            }
         }
         return noted;
     }
 
     function answered(noted, status, header, method, url) {
         for (var i = 0; i < noted.length; i++) {
-            try {
-                noted[i].done(noted[i].value, status, header, method, url);
-            } catch (e) { /* the other fixes still hear of it */ }
+            attempt('a request\'s answer', noted[i].done, [noted[i].value, status, header, method, url]);
         }
     }
 
@@ -664,13 +712,11 @@
         window.fetch = keepMarks(function (input, init) {
             var args = arguments;
             for (var i = 0; i < fetchSendFns.length; i++) {
-                try {
-                    var changed = fetchSendFns[i](input, init);
-                    if (changed) {
-                        init = changed;
-                        args = [input, init];
-                    }
-                } catch (e) { /* sent as it was */ }
+                var changed = attempt('a fetch', fetchSendFns[i], [input, init]); // failing: sent as it was
+                if (changed) {
+                    init = changed;
+                    args = [input, init];
+                }
             }
             var send = function () {
                 var sent;
@@ -689,9 +735,7 @@
             };
             var result = send();
             for (var j = 0; j < fetchResultFns.length; j++) {
-                try {
-                    result = fetchResultFns[j](input, init, result, send) || result;
-                } catch (e) { /* the caller gets it as it was */ }
+                result = attempt('a fetch\'s answer', fetchResultFns[j], [input, init, result, send]) || result;
             }
             return result;
         }, f);
@@ -806,7 +850,7 @@
                 Object.defineProperty(window, name, { value: value, writable: true, configurable: true, enumerable: true });
                 var fns = waiting[name];
                 delete waiting[name];
-                callEach(fns, [value]);
+                callEach(fns, [value], 'window.' + name);
             }
         });
     }
@@ -879,11 +923,20 @@
     });
 
     // Subscribes to one of jellyfin-web's events (of playbackManager, a player, the API client, the document), through
-    // window.Events once jellyfin-web has set it.
+    // window.Events once jellyfin-web has set it. fn failing is listed and stops nothing: jellyfin-web's trigger runs the
+    // listeners without a try (src/utils/events.ts), so a throw would skip Jellyfin's listeners after it and reach the
+    // code that fired the event.
     function onPlaybackEvent(pm, type, fn) {
         whenSet('Events', function (ev) {
             if (typeof ev.on === 'function') {
-                ev.on(pm, type, fn);
+                ev.on(pm, type, function () {
+                    try {
+                        return fn.apply(this, arguments);
+                    } catch (e) {
+                        hookFailed('a listener of ' + type, e); // not onTrigger's 'the event …': the others ran
+                        return undefined;
+                    }
+                });
             }
         });
     }
@@ -897,7 +950,7 @@
             playerStartFns = [];
             withPlaybackManager(function (pm) {
                 onPlaybackEvent(pm, 'playbackstart', function (e, player) {
-                    callEach(playerStartFns, [player]);
+                    callEach(playerStartFns, [player], 'a player starting');
                 });
             });
         }
@@ -910,9 +963,7 @@
     function onEachPlayer(fn) {
         onTrigger('registered', function (obj, args, dispatch) {
             var result = dispatch();
-            try {
-                fn(args && args[0]);
-            } catch (e) { /* as Jellyfin has it */ }
+            fn(args && args[0]); // failing, the player as Jellyfin has it (listed by onTrigger)
             return result;
         });
         onPlayerStart(fn);
@@ -1024,13 +1075,42 @@
         }
     }
 
+    // run(step) (a fix's handler), step() handing on to next() (Jellyfin's own, or the handler before): the handler
+    // failing goes on as if that fix weren't there, listed as what: before it calls step(), next() then; after, step()'s
+    // answer. Only next()'s own error reaches the caller. For onPlay and onTrigger.
+    function handOver(what, run, next) {
+        var called = false, threw = false, error, result;
+        var step = function () {
+            called = true;
+            threw = false;
+            try {
+                return (result = next());
+            } catch (x) {
+                threw = true;
+                error = x;
+                throw x;
+            }
+        };
+        try {
+            return run(step);
+        } catch (e) {
+            if (threw && Object.is(e, error)) {
+                throw e; // next()'s own
+            }
+            hookFailed(what, e);
+            if (threw) {
+                throw error;
+            }
+            return called ? result : step();
+        }
+    }
+
     // A player's play(streamInfo), as playbackManager hands it each stream (the app's ExoPlayer: play(options), the
     // items it plays itself): each fix that steps into it does so once per player (mark: set on the player), every fix
     // through the player's one wrapper of it (chainMethod; a second one over another script's wrapper put in between).
     // handler(streamInfo, play, player) runs for each play, play() being the play before it (Jellyfin's own, or an
     // earlier fix's part) for that very call; the handler's answer is the play's. A later fix's handler runs first. A
-    // handler failing before it calls play() lets the play go on as if that fix weren't there. Whether it stepped in
-    // now.
+    // handler failing lets the play go on as if that fix weren't there (handOver). Whether it stepped in now.
     function onPlay(player, mark, handler) {
         if (!player || typeof player.play !== 'function' || player[mark]) {
             return false;
@@ -1038,19 +1118,12 @@
         player[mark] = true;
         return chainMethod(player, 'play', function (before) {
             return function () {
-                var self = this, args = arguments, called = false;
-                var play = function () {
-                    called = true;
-                    return before.apply(self, args);
-                };
-                try {
+                var self = this, args = arguments;
+                return handOver('a player\'s play', function (play) {
                     return handler(args[0], play, player);
-                } catch (e) {
-                    if (called) {
-                        throw e;
-                    }
-                    return play();
-                }
+                }, function () {
+                    return before.apply(self, args);
+                });
             };
         });
     }
@@ -1069,9 +1142,9 @@
     // second handler for a type runs first, its dispatch() going on to the one before.
     // A handler's own failure must never reach the code that fired the event: Jellyfin fires some of these inside its
     // own promise chains (playbackManager moving to the next episode), where a throw rejects the play and shows "There
-    // was an error processing the request". So when a handler throws before dispatching, the event goes to Jellyfin's
-    // own trigger as if no fix were there; an error out of dispatch() (Jellyfin's own listeners) goes on as it would.
-    // A handler that runs the listeners itself, without dispatch(), must not throw after that.
+    // was an error processing the request". So each handler fails as if it weren't there (handOver): the event goes
+    // on to the handler before it, or Jellyfin's own trigger, and only an error out of Jellyfin's own listeners goes on
+    // as it would. A handler that runs the listeners itself, without dispatch(), must not throw after that.
     var triggerHandlers = Object.create(null), triggerWrapper = null;
 
     function onTrigger(type, handler) {
@@ -1091,27 +1164,19 @@
                 if (!handle) {
                     return original.apply(this, arguments);
                 }
-                var self = this, call = arguments, dispatched = false;
-                var dispatch = function () {
-                    dispatched = true;
+                var self = this, call = arguments;
+                return handle(obj, args, function () {
                     return original.apply(self, call);
-                };
-                try {
-                    return handle(obj, args, dispatch);
-                } catch (e) {
-                    if (dispatched) {
-                        throw e;
-                    }
-                    try {
-                        console.error('[Web Client Fixes] a fix failed on "' + eventType + '"; passed on to Jellyfin:', e);
-                    } catch (x) { /* no console */ }
-                    return dispatch();
-                }
+                });
             }, original);
         }
-        var before = triggerHandlers[type];
-        triggerHandlers[type] = !before ? handler : function (obj, args, dispatch) {
-            return handler(obj, args, function () { return before(obj, args, dispatch); });
+        var before = triggerHandlers[type], what = 'the event ' + type;
+        triggerHandlers[type] = function (obj, args, dispatch) { // each handler on its own (handOver)
+            return handOver(what, function (next) {
+                return handler(obj, args, next);
+            }, !before ? dispatch : function () {
+                return before(obj, args, dispatch);
+            });
         };
     }
 
@@ -1205,14 +1270,12 @@
             invalidateFns = [];
             clientInvalidate = client.invalidateQueries;
             client.invalidateQueries = keepMarks(function (filters) {
-                var afters = [];
-                invalidateFns.forEach(function (f) {
-                    try {
-                        afters.push(f(filters));
-                    } catch (e) { /* that fix hears nothing of this call */ }
+                var what = 'the query cache refreshing';
+                var afters = invalidateFns.map(function (f) {
+                    return attempt(what, f, [filters]); // failing, that fix hears nothing of this call
                 });
                 var result = clientInvalidate.apply(this, arguments);
-                callEach(afters.filter(function (after) { return typeof after === 'function'; }), []);
+                callEach(afters.filter(function (after) { return typeof after === 'function'; }), [], what);
                 return result;
             }, clientInvalidate);
         }
@@ -1263,7 +1326,7 @@
                         byId[idOf(u.ItemId)] = u;
                     }
                 });
-                callEach(userDataFns, [data.UserId, list, byId]);
+                callEach(userDataFns, [data.UserId, list, byId], 'user data changing');
             });
             userDataStop = typeof unsubscribe === 'function' ? unsubscribe : null;
         } catch (e) { /* no messages heard */ }
@@ -1340,7 +1403,7 @@
             cacheEventFns = [];
             cache.subscribe(function (event) {
                 if (event) {
-                    callEach(cacheEventFns, [event]);
+                    callEach(cacheEventFns, [event], 'the query cache');
                 }
             });
         }
@@ -1364,7 +1427,7 @@
                     return; // another query's, or the same observer subscribing again
                 }
                 observer.__wcfLibraryQuery = event.query;
-                callEach(viewMoveFns, [event.query, view, before && libraryView(before.queryKey), observer]);
+                callEach(viewMoveFns, [event.query, view, before && libraryView(before.queryKey), observer], 'a library view moving');
             });
         }
         viewMoveFns.push(fn);
@@ -1393,11 +1456,11 @@
                     var options = args[0], shown = self.getCurrentQuery();
                     var next = shown && options && options.queryHash !== shown.queryHash ? libraryView(options.queryKey) : null;
                     if (next) {
-                        callEach(viewRenderFns, [next, libraryView(shown.queryKey), self, options]);
+                        callEach(viewRenderFns, [next, libraryView(shown.queryKey), self, options], 'a library view');
                     }
                 });
                 libraryObserver = observer;
-                callEach(viewRenderFns, [view, null, observer, observer.options]);
+                callEach(viewRenderFns, [view, null, observer, observer.options], 'a library view');
             };
             onLibraryViewMove(client, found);
             client.getQueryCache().findAll({ queryKey: ['User'] }).forEach(function (q) {
@@ -1409,7 +1472,7 @@
         }
         viewRenderFns.push(fn);
         if (libraryObserver) {
-            callEach([fn], [libraryView(libraryObserver.getCurrentQuery().queryKey), null, libraryObserver, libraryObserver.options]);
+            callEach([fn], [libraryView(libraryObserver.getCurrentQuery().queryKey), null, libraryObserver, libraryObserver.options], 'a library view');
         }
     }
 
@@ -1477,7 +1540,7 @@
                 if (routes[i].indexOf(el) < 0) {
                     routes[i].push(el);
                 }
-                callEach(routeFns, [context, el, first]);
+                callEach(routeFns, [context, el, first], 'an audio route');
             });
         });
     }
@@ -2148,7 +2211,7 @@
             if (storage === window.localStorage) {
                 bitrateSaved(args[0], args[1]);
             }
-        });
+        }, 'Storage.setItem');
     }
 
     FIXES['bitrate-cap'] = function () {
@@ -2469,7 +2532,7 @@
     function hookMediaPlay() {
         afterMethod(window.HTMLMediaElement && window.HTMLMediaElement.prototype, 'play', null, function (media, args, result) {
             watchPlay(media, result);
-        });
+        }, 'HTMLMediaElement.play');
     }
 
     FIXES['app-autoplay'] = function () {
@@ -2532,7 +2595,9 @@
                     if (val === undefined && mediaType === 'Video' && typeof answer === 'number') {
                         try {
                             return appPlayerBitrate(settings, !!inNetwork, answer);
-                        } catch (e) { /* as Jellyfin answered */ }
+                        } catch (e) {
+                            hookFailed('the app player\'s bitrate', e); // as Jellyfin answered
+                        }
                     }
                     return answer;
                 };
@@ -2842,6 +2907,25 @@
         return !!player && !!player.isLocalPlayer && !jellyfinPlayer(player);
     }
 
+    // The fix closing Now Playing through Jellyfin's router: whether back was asked without a throw (asked, not done:
+    // jellyfin-web's back is async, router/appRouter.js:58). Its failure, at once or later, is listed: a step the fix
+    // takes.
+    function closeNowPlaying(router, back) {
+        var failing = function (e) {
+            hookFailed('closing Now Playing', e); // still on Now Playing
+        };
+        try {
+            var going = back.call(router);
+            if (going && typeof going.then === 'function') {
+                going.then(null, failing);
+            }
+            return true;
+        } catch (e) {
+            failing(e);
+            return false;
+        }
+    }
+
     // The playbackstop handler on the shared Events.trigger wrapper (onTrigger); dispatch() is the trigger it found
     // (Jellyfin's own, or another plugin's wrapper of it).
     function onStopEvent(obj, args, dispatch) {
@@ -2895,14 +2979,14 @@
                 if (nowPlayingFailure(failed, situation)) {
                     evidence('nowplaying-stop', 'bug', message(failed));
                 }
-                applied('nowplaying-stop', message(failed) + (leave ? '; closed Now Playing' : ''));
-                if (leave) {
-                    back.call(router);
-                }
+                var closed = leave && closeNowPlaying(router, back);
+                applied('nowplaying-stop', message(failed) + (closed ? '; asked Jellyfin to close Now Playing' : ''));
             } else if (situation) {
                 evidence('nowplaying-stop', 'clean', 'Now Playing got through a stop');
             }
-        } catch (e) { /* stay */ }
+        } catch (e) {
+            hookFailed('a playbackstop after its listeners', e); // stay (not onTrigger's 'the event …': run once)
+        }
     }
 
     FIXES['nowplaying-stop'] = function () {
@@ -3052,7 +3136,7 @@
                         return null;
                     }
                 };
-                var attempt = function () {
+                var fetchOnce = function () {
                     var joined = underWay(find());
                     var p = original.apply(self, args), q = find();
                     // Answered from the cache (or not a promise): nothing to wait on.
@@ -3076,10 +3160,10 @@
                         }
                         tries++;
                         applied('home-empty', 'fetched ' + what + ' again, which the side menu changing had cancelled while the page waited on it');
-                        return attempt();
+                        return fetchOnce();
                     });
                 };
-                return attempt();
+                return fetchOnce();
             }, original);
         });
     }
@@ -3519,7 +3603,7 @@
             if (isSubtitleKey(args[0]) && storage === window.localStorage) {
                 return subtitleStylingRead(value);
             }
-        });
+        }, 'Storage.getItem');
     }
 
     FIXES['native-subtitles'] = function () {
@@ -4086,6 +4170,20 @@
         return true;
     }
 
+    // Checking, Jellyfin's updateOffset having run: whether its slider cut asked short and the fix widened it, for
+    // Jellyfin's to run again.
+    function offsetCutShort(slider, asked) {
+        if (!isFinite(asked) || Math.abs(asked) <= OFFSET_LIMIT + offsetSlack(slider)) {
+            return false; // within Jellyfin's 30 s, or no number to keep: nothing to see
+        }
+        var got = parseFloat(slider.value);
+        if (Math.abs(got - asked) <= offsetSlack(slider)) {
+            evidence('subtitle-offset', 'clean', 'Jellyfin kept a subtitle offset of ' + asked + ' s');
+            return false;
+        }
+        return bug('subtitle-offset', 'a subtitle offset of ' + asked + ' s came back as ' + got + ' s') && widenOffset(slider, asked);
+    }
+
     // Jellyfin's updateOffset for one slider (update), wrapped.
     function offsetWrapper(slider, update) {
         var range = slider.min + '..' + slider.max; // Jellyfin's own, as it gives the slider its updateOffset
@@ -4096,11 +4194,9 @@
         };
         var wrapped = function (sliderValue) {
             var asked = sliderValue === undefined ? 0 : parseFloat(sliderValue); // as Jellyfin's: none is 0
-            var result, widen = false;
+            var result;
             if (fixing('subtitle-offset') || widened) {
-                try {
-                    widen = widenOffset(slider, asked);
-                } catch (e) { /* Jellyfin's, as it is */ }
+                var widen = attempt('the subtitle offset', widenOffset, [slider, asked]); // failing, Jellyfin's as it is
                 result = update.apply(this, arguments);
                 if (widen) {
                     stretched(asked);
@@ -4108,18 +4204,15 @@
                 return result;
             }
             result = update.apply(this, arguments);
-            try {
-                if (!isFinite(asked) || Math.abs(asked) <= OFFSET_LIMIT + offsetSlack(slider)) {
-                    return result; // within Jellyfin's 30 s, or no number to keep: nothing to see
-                }
-                var got = parseFloat(slider.value);
-                if (Math.abs(got - asked) <= offsetSlack(slider)) {
-                    evidence('subtitle-offset', 'clean', 'Jellyfin kept a subtitle offset of ' + asked + ' s');
-                } else if (bug('subtitle-offset', 'a subtitle offset of ' + asked + ' s came back as ' + got + ' s') && widenOffset(slider, asked)) {
+            if (attempt('the subtitle offset', offsetCutShort, [slider, asked])) { // failing, as Jellyfin left it
+                widened = true; // repaired from then on, even if Jellyfin's own fails now
+                try { // a step the fix takes: failing, listed, and the first answer, as Jellyfin left it
                     result = update.apply(this, arguments);
                     stretched(asked);
+                } catch (e) {
+                    hookFailed('the subtitle offset', e);
                 }
-            } catch (e) { /* as Jellyfin left it */ }
+            }
             return result;
         };
         wrapped.__wcfOffset = true;
@@ -4366,6 +4459,7 @@
         try {
             ignoreFailure(ownInvalidate(client, { queryKey: q.queryKey, exact: true }));
         } catch (e) {
+            hookFailed('the user\'s policy', e); // cached as before
             return;
         }
         applied('user-policy', (tab ? tab + ' tab saved' : 'a policy saved') + ': the user loaded again, so saving Profile won\'t undo it');
@@ -4504,7 +4598,7 @@
         if (!lists.some(Boolean)) {
             return result;
         }
-        try {
+        try { // jellyfin-web's run, run again dry by the fix, is a step the fix takes: failing, listed
             whileSwapped(client, 'getQueryData', function (get) {
                 return function (key) {
                     return sessionsKey(key) ? undefined : get.apply(this, arguments);
@@ -4525,7 +4619,9 @@
                     }
                 });
             }
-        } catch (e) { /* the lists as jellyfin-web left them */ }
+        } catch (e) {
+            hookFailed('a Sessions message', e); // the lists as jellyfin-web left them
+        }
         return result;
     }
 
@@ -4653,6 +4749,7 @@
         try {
             ignoreFailure(ownInvalidate(client, { queryKey: ['ActivityLogEntries'], predicate: function (q) { return still.indexOf(q) >= 0; } }));
         } catch (e) {
+            hookFailed('the dashboard\'s Activity', e); // as Jellyfin left it
             return;
         }
         applied('dashboard-live', 'Activity: fetched again after a new entry');
@@ -4796,7 +4893,12 @@
         });
         try {
             ignoreFailure(ownInvalidate(client, { queryKey: ['User', userId], predicate: function (q) { return marking.indexOf(q) >= 0; } }));
-        } catch (e) { /* the rows keep their answers */ }
+        } catch (e) {
+            marking.forEach(function (q) {
+                q.__wcfMark = null; // not marked stale after all: judged again at the next look
+            });
+            hookFailed('the home rows', e); // they keep their answers
+        }
     }
 
     // A row restored with an answer saved before the page loaded, which Jellyfin would serve as it is (a success not
@@ -4997,8 +5099,12 @@
         });
         if (repairing('home-rows')) {
             try {
-                homeRowsOf(client).forEach(staleRestored); // restored before the cache was found
-            } catch (e) { /* they keep their answers */ }
+                homeRowsOf(client).forEach(function (q) { // restored before the cache was found; one failing, the rest
+                    attempt('the home rows', staleRestored, [q]);
+                });
+            } catch (e) {
+                hookFailed('the home rows', e); // they keep their answers
+            }
         }
         onInvalidate(client, function (filters) {
             // Checking or watching: when Jellyfin marked each row stale (rowsBefore).
@@ -5628,15 +5734,15 @@
         var kept = null;
         try {
             kept = isReload(streamInfo) ? speedToKeep(player) : null;
-        } catch (e) { /* kept nothing */ }
+        } catch (e) {
+            hookFailed('the playback speed', e); // kept nothing
+        }
         speedKept = kept;
         var result = play();
         if (kept && result && typeof result.then === 'function') {
             result.then(function () {
                 setTimeout(function () {
-                    try {
-                        judgeSpeed(kept);
-                    } catch (e) { /* as Jellyfin left it */ }
+                    attempt('the playback speed', judgeSpeed, [kept]); // failing, as Jellyfin left it
                 }, fixing('stream-speed') ? 0 : SPEED_LOOK);
             }, function () { /* failed: playbackManager retries it (a reload, which takes the kept speed) or stops */ });
         }
@@ -5704,9 +5810,9 @@
         }
         var changing = player.isChangingStream === true, before = stopsHeard;
         var result = dispatch();
-        try {
-            userStopped(player, changing, before, dispatch);
-        } catch (e) { /* stopped as Jellyfin left it */ }
+        // Not handOver's: userStopped dispatches again, and Jellyfin has had its 'stopped'. Failing, stopped as Jellyfin
+        // left it.
+        attempt('a stop after its listeners', userStopped, [player, changing, before, dispatch]);
         return result;
     }
 
@@ -5725,6 +5831,11 @@
         }
         player.isChangingStream = false;
         var start = reload && reload.streamInfo.playerStartPositionTicks;
+        var again = function () {
+            try {
+                dispatch();
+            } catch (e) { /* a listener of Jellyfin's failing: its own error, not the fix's; the stop carried out or not */ }
+        };
         try {
             if (typeof start === 'number') {
                 whileSwapped(foundPm, 'getPlayerState', function (own) {
@@ -5735,11 +5846,11 @@
                         }
                         return state;
                     };
-                }, dispatch);
+                }, again);
             } else {
-                dispatch();
+                again();
             }
-        } finally { // a listener of Jellyfin's failing after the stop was carried out: still carried out
+        } finally { // the fix failing after the stop was carried out: still carried out
             if (stopsHeard > before) { // else something besides the flag held it back: the bug told, nothing counted
                 if (reload) {
                     reload.abandoned = true;
@@ -5796,7 +5907,11 @@
                 return v;
             }
             if (player.__wcfPlays === n && typeof player.destroy === 'function') {
-                player.destroy();
+                try {
+                    player.destroy();
+                } catch (e) {
+                    hookFailed('a player\'s play', e); // Jellyfin has stopped: no error for it after that
+                }
             }
             return new Promise(noop);
         }, function (e) {
@@ -5939,7 +6054,7 @@
         if (early && result && typeof result.then === 'function') {
             result.then(function () {
                 if (player.__wcfEarly === early) {
-                    keepEarlyChange(player, true);
+                    attempt('a player\'s play', keepEarlyChange, [player, true]);
                 }
             }, noop);
         }
@@ -6149,9 +6264,7 @@
             }
         }, NEXT_HOLD);
         return afterSettling(run, function () {
-            try {
-                stoppedInGap(g);
-            } catch (e) { /* stopped as Jellyfin left it */ }
+            attempt('playbackManager\'s stop', stoppedInGap, [g]); // failing, stopped as Jellyfin left it
         });
     }
 
@@ -6303,7 +6416,9 @@
             letGo(g, player, streamInfo);
             finishStop(g, player);
             stepped(g, done);
-        } catch (e) { /* not started all the same */ }
+        } catch (e) {
+            hookFailed('a player\'s play', e); // not started all the same
+        }
         return new Promise(noop);
     }
 
@@ -6374,7 +6489,9 @@
                     player.destroy();
                 }
                 stepped(g, 'kept the next item, loading at a Stop, from playing');
-            } catch (e) { /* withheld all the same */ }
+            } catch (e) {
+                hookFailed('a player\'s play', e); // withheld all the same
+            }
             return true;
         };
         return result.then(function (v) {
@@ -6423,7 +6540,7 @@
                 held.picked = true;
             }
             beginMove(pm);
-        });
+        }, 'playbackManager.play');
         // Jellyfin's own nextTrack at an item's end (and setCurrentPlaylistItem, wrapping round the queue) comes in the
         // gap that end opened: part of it.
         ['nextTrack', 'previousTrack', 'setCurrentPlaylistItem'].forEach(function (name) {
@@ -6606,6 +6723,14 @@
         }
     }
 
+    // Before the audio player's stop (cut: the fade it cuts short, if the fix saw it): whether Jellyfin's stop fades out
+    // (but on a TV), and the volume that fade should end at: the one Jellyfin's stop reads, or, fading out again, the cut
+    // fade's.
+    function fadeAhead(player, destroyPlayer, cut) {
+        var elem = player._mediaElement, fades = !!(destroyPlayer && elem && player._currentSrc);
+        return { fades: fades, volume: cut ? cut.volume : fades ? elem.volume : null };
+    }
+
     // jellyfin-web's audio player (htmlAudioPlayer): its stop wrapped, once.
     function hookFades(player) {
         if (!player || player.id !== 'htmlaudioplayer' || player.__wcfFade || typeof player.stop !== 'function') {
@@ -6614,14 +6739,23 @@
         var stop = player.stop;
         var fading = null; // the fade a stop began, { volume: what it began at, cut }, until it ends or is cut
         player.__wcfFade = true;
+        var fadeEnded = function (f) {
+            if (fading === f) {
+                fading = null;
+            }
+            if (f.cut) {
+                settleFade(player, f); // Jellyfin put back the volume this fade began at, the cut one
+            }
+        };
         player.stop = keepMarks(function (destroyPlayer) {
             var cut = fading;
             fading = null;
-            // Whether Jellyfin's stop fades out (but on a TV), and the volume that fade should end at: the one Jellyfin's
-            // stop reads, or, fading out again, the cut fade's.
-            var elem = player._mediaElement, fades = !!(destroyPlayer && elem && player._currentSrc);
-            var volume = cut ? cut.volume : fades ? elem.volume : null;
+            var ahead = attempt('the audio player\'s stop', fadeAhead, [player, destroyPlayer, cut]);
             var result = stop.apply(this, arguments);
+            if (!ahead) {
+                return result; // failing, as Jellyfin left it
+            }
+            var fades = ahead.fades, volume = ahead.volume;
             try {
                 if (!fades) {
                     if (cut || player._isFadingOut === true) {
@@ -6630,15 +6764,12 @@
                 } else if ((cut || player._isFadingOut === true) && result && typeof result.then === 'function') {
                     var f = fading = { volume: volume, cut: !!cut }; // (one cut at 0.15 or less fades in a single step)
                     result.then(function () {
-                        if (fading === f) {
-                            fading = null;
-                        }
-                        if (f.cut) {
-                            settleFade(player, f); // Jellyfin put back the volume this fade began at, the cut one
-                        }
-                    }).catch(noop);
+                        attempt('the audio player\'s stop', fadeEnded, [f]); // failing, as Jellyfin left it
+                    }, noop);
                 }
-            } catch (e) { /* as Jellyfin left it */ }
+            } catch (e) {
+                hookFailed('the audio player\'s stop', e); // as Jellyfin left it
+            }
             return result;
         }, stop);
     }
@@ -6684,20 +6815,23 @@
     // end (EndTicks, never below StartTicks), and one ending at 0 is never the current one.
     var autoNext = null;
 
+    // A playbackstop listener: its failure listed by onPlaybackEvent.
     function markAutoNext(e, info) {
         autoNext = null;
-        try {
-            var next = info && info.state && info.state.NextItem;
-            if (next && next.Type === 'Episode' && repairing('still-watching') && stillWatchingOn()) {
-                autoNext = next.Id;
+        var next = info && info.state && info.state.NextItem;
+        if (next && next.Type === 'Episode' && repairing('still-watching') && stillWatchingOn()) {
+            autoNext = next.Id;
+            try {
                 window.ApiClient.getCurrentUser().then(function (user) {
                     var config = user && user.Configuration;
                     if (config && !config.EnableNextEpisodeAutoPlay && autoNext === next.Id) {
                         autoNext = null;
                     }
                 }, noop);
+            } catch (x) {
+                hookFailed('the user at a stop', x); // a step the fix takes: the mark kept
             }
-        } catch (x) { /* that episode, if marked, stays Jellyfin's to judge */ }
+        }
     }
 
     // Whether the plugin is about to judge an episode the user chose: a play that isn't a first item (nextTrack,
@@ -6728,14 +6862,18 @@
             return;
         }
         var wrapped = function (options) {
-            var chosen = false;
+            var copy = null;
             try {
-                chosen = userChose(options);
-                if (chosen) {
-                    applied('still-watching', 'started Still Watching\'s count over at an episode the user chose, instead of asking' + sessionSoFar(plugin));
+                if (userChose(options)) {
+                    var told = 'started Still Watching\'s count over at an episode the user chose, instead of asking' + sessionSoFar(plugin);
+                    var made = copyOf(options, { isFirstItem: true });
+                    applied('still-watching', told);
+                    copy = made; // only once counted: failing before, the play as Jellyfin sends it
                 }
-            } catch (e) { /* as Jellyfin has it */ }
-            return chosen ? intercept.call(this, copyOf(options, { isFirstItem: true })) : intercept.apply(this, arguments);
+            } catch (e) {
+                hookFailed('Still Watching', e); // as Jellyfin has it
+            }
+            return copy ? intercept.call(this, copy) : intercept.apply(this, arguments);
         };
         wrapped.__wcfStillWatching = true;
         plugin.intercept = keepMarks(wrapped, intercept);
@@ -6812,11 +6950,10 @@
                 return;
             }
             var refusedAt = (query.state && query.state.errorUpdatedAt) || Date.now(), wasCached = cachedNow(cache, query) === query;
-            // The cache calls jellyfin-web's onError right after telling its listeners: looked at once that has run
-            // (a failure leaves the query as Jellyfin left it).
+            // The cache calls jellyfin-web's onError right after telling its listeners: looked at once that has run.
             Promise.resolve().then(function () {
-                judgeRefused(cache, query, refusedAt, wasCached);
-            }).catch(noop);
+                attempt('the query cache', judgeRefused, [cache, query, refusedAt, wasCached]); // failing, as Jellyfin left it
+            });
         });
     }
 
@@ -6971,12 +7108,14 @@
         }
         window.WebSocket = new Proxy(WS, {
             construct: function (target, args, newTarget) {
+                var asked = null;
                 try {
-                    var url = args.length ? languageSocket(String(args[0])) : null;
-                    if (url) {
-                        args = [url].concat(Array.prototype.slice.call(args, 1));
-                    }
-                } catch (e) { /* opened as asked */ }
+                    asked = args.length ? String(args[0]) : null; // as WebSocket itself reads it
+                } catch (e) { /* the caller's: WebSocket fails on it the same way */ }
+                var url = asked === null ? null : attempt('a socket opening', languageSocket, [asked]); // failing, opened as asked
+                if (url) {
+                    args = [url].concat(Array.prototype.slice.call(args, 1));
+                }
                 return Reflect.construct(target, args, newTarget);
             }
         });
@@ -7434,11 +7573,11 @@
             try {
                 FIXES[id]();
             } catch (e) {
-                say(id + ' could not start: ' + message(e));
+                noteFailure(id + ' could not start: ' + message(e));
             }
         }
     });
-    callEach(AFTER_START, []);
+    callEach(AFTER_START, [], 'the work after the start');
     document.addEventListener('visibilitychange', reportOnHide);
     if (startedAt !== null) {
         W.startMs = Math.round((perf.now() - startedAt) * 10) / 10;

@@ -5,6 +5,7 @@ using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -24,5 +25,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<AndroidSignIns>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<AndroidSignIns>());
         serviceCollection.AddHostedService<PlayingFavoriteService>();
+        // sessions-hardware: one instance (it notes what the listings in flight share), on every MVC action.
+        serviceCollection.AddSingleton<SessionsHardwareFilter>();
+        serviceCollection.Configure<MvcOptions>(o => o.Filters.AddService<SessionsHardwareFilter>());
     }
 }
