@@ -267,14 +267,24 @@ const LONG = fn('function f() {', 90);
         'Jellyfin.Plugin.P/obj/c.js': fn('function c() {', 90), 'tests/js/d.test.js': fn('function d() {', 90) });
     check('list: none: what is found is printed, and it fails, saying to add one',
         r.status === 1 && r.out.includes(`${r.name}/${A}:1: function f: 90 lines`) &&
-        r.out.includes(`no ${r.name}/tests/organization.json: add one`), r.out);
+        r.out.includes(`no ${r.name}/tests/organization.json (1 found in 1 script): add it, with this:`), r.out);
     check('list: only the scripts under Jellyfin.Plugin.*/, not its build output nor the tests',
-        !/function [bcd]:/.test(r.out) && r.out.includes('(1 in 1 script)'), r.out);
+        !/function [bcd]:/.test(r.out) && r.out.includes('(1 found in 1 script)'), r.out);
+    // What it prints, saved as the list, lets the same plugin pass.
+    const listed = run({ [A]: LONG }, r.out.slice(r.out.indexOf('with this:\n') + 'with this:\n'.length));
+    check('list: none: the list it prints, saved, passes', listed.status === 0 && listed.out.includes('1 allowed'),
+        listed.out);
 }
 {
     const r = run({ [A]: 'function f() {}\n' });
     check('list: none, and nothing found: it still fails, saying {} will do',
-        r.status === 1 && r.out.includes('(0 in 1 script), or {} when nothing is'), r.out);
+        r.status === 1 && r.out.includes('(0 found in 1 script): add it, with this:\n{}'), r.out);
+}
+{
+    const r = run({ [A]: script(null, '// ======== one', 260, '// ======== two', 260), 'Jellyfin.Plugin.P/b.js': LONG });
+    check('list: none, with a map finding: the map is left out of the list it prints, and named to fix',
+        r.status === 1 && r.out.includes('with the map findings fixed (1) and this:') &&
+        r.out.includes('"Jellyfin.Plugin.P/b.js"') && !r.out.includes(`"${A}"`), r.out);
 }
 {
     let r = run({ [A]: LONG }, { [A]: { functions: { f: 90 } } });

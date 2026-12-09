@@ -452,8 +452,20 @@ function main(args) {
         for (const [script, findings] of results) {
             findings.forEach(f => console.log(`${where(script, f.line)}: ${f.text}`));
         }
-        console.log(`organization: no ${listName}: add one, listing what is found (${found} in ${scriptCount}), ` +
-            'or {} when nothing is');
+        // The list that allows what is found, to save as it is: a map can't be listed, so those need fixing first.
+        const suggested = {};
+        let maps = 0;
+        for (const [script, findings] of results) {
+            for (const f of findings) {
+                if (f.kind === 'map') {
+                    maps++;
+                } else {
+                    ((suggested[script] ??= {})[f.kind] ??= {})[f.key] = f.length;
+                }
+            }
+        }
+        console.log(`organization: no ${listName} (${found} found in ${scriptCount}): add it, with`
+            + `${maps ? ` the map findings fixed (${maps}) and` : ''} this:\n${JSON.stringify(suggested, null, 4)}`);
         return 1;
     }
     const refused = judge(results, list, listName);
