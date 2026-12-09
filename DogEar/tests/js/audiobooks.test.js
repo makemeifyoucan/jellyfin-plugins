@@ -676,6 +676,25 @@ function jellyfinBar(w, pm, player) {
         check('start-up: no early row request away from home', !calls.some(c => c.path === 'Audiobooks/Home' && !c.query.limit));
         w.close();
     }
+    {
+        // the device's clock set back while the settings were on their way (a TV or phone correcting its time): that
+        // answer, its age no longer known, isn't taken for the rows, which are asked for again
+        let realNow = null;
+        const { w, calls } = await setup('#/home', { __before: d => {
+            const win = d.defaultView, api = win.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (!/Client\/Config/.test(url) ? getJSON(url) : getJSON(url).then(conf => {
+                realNow = win.Date.now.bind(win.Date);
+                win.Date.now = () => realNow() - 600000;
+                return conf;
+            }));
+        } });
+        const home = calls.filter(c => c.path === 'Audiobooks/Home');
+        if (realNow) {
+            w.Date.now = realNow;
+        }
+        check('start-up, the clock set back before the settings come: the rows asked for again', home.length === 2 && !!home[1].query.limit, JSON.stringify(home.map(h => h.query)));
+        w.close();
+    }
 
     // ---------------- other media (music) keeps Jellyfin's own now-playing behaviour
     {
@@ -2072,6 +2091,59 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- the device's clock set back since the rows came (a TV or phone correcting its time): asked for
+    // again on the way home all the same, not after as long as the clock went back (the page hidden: no 1 s timer)
+    {
+        const { w, calls, doc } = await setup('#/home');
+        await wait(3200); // the rows fetched more than 3 s ago: the home's route asks again
+        setHidden(doc, true);
+        w.location.hash = '#/movies';
+        await wait(200);
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 600000;
+        w.location.hash = '#/home';
+        await wait(300);
+        const after = homeAsks();
+        w.Date.now = realNow;
+        check('the clock set back since the rows came: asked for again on the way home', after > asked, asked + ' ' + after);
+        w.close();
+    }
+    {
+        // ... and by the 1 s timer's fallback poll, at once
+        const { w, calls } = await setup('#/home');
+        await wait(1100);
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 600000;
+        await wait(1200);
+        const after = homeAsks();
+        w.Date.now = realNow;
+        check('... the 1 s timer\'s fallback poll asks at once', after > asked, asked + ' ' + after);
+        w.close();
+    }
+    {
+        // ... and after a live refresh: a change reported later refreshes the rows after the burst's 2.5 s, not after
+        // the 30 s between live refreshes and as long as the clock went back
+        const subs = [];
+        const { w, calls } = await setup('#/home', { __api: () => ({ subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; } }) });
+        const userDataChanged = () => subs.filter(x => x.types.includes('UserDataChanged')).forEach(x => x.fn({ MessageType: 'UserDataChanged', Data: {} }));
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length;
+        await wait(900);
+        userDataChanged();
+        await waitFor(() => homeAsks() === 2, 3500); // the live refresh
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 600000;
+        await wait(1200); // the 1 s timer's poll, which asks at once too
+        const asked = homeAsks();
+        userDataChanged();
+        await wait(2900);
+        const after = homeAsks();
+        w.Date.now = realNow;
+        check('... a change reported after a live refresh refreshes the rows after 2.5 s', after > asked, asked + ' ' + after);
+        w.close();
+    }
+
     // ---------------- empty shelves are hidden
     {
         const { w, doc } = await setup('#/home', { 'Audiobooks/Home': { ContinueListening: [], RecentlyAdded: [multi.Book] } });
@@ -2887,6 +2959,24 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... the device's clock set back since the last report (a TV or phone correcting its time): the
+    // next one is sent, not held back for as long as the clock went back
+    {
+        const { w, calls, doc } = await setup('#/home', { __noPlayer: true });
+        await wait(900);
+        await playFromLibrary(doc, 'book2'); // no DogEar player: reported to the server log
+        await wait(600);
+        const reports = () => calls.filter(c => c.path === 'Audiobooks/Diagnostics').length, first = reports();
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 600000;
+        await playFromLibrary(doc, 'book1');
+        await wait(600);
+        const second = reports();
+        w.Date.now = realNow;
+        check('the clock set back since the last report: the next one sent', first === 1 && second === 2, first + ' ' + second);
+        w.close();
+    }
+
     // ---------------- player.js didn't load (its request failed): the rows and pages work, the server delivers books
     {
         const { w, calls, doc } = await setup('#/home', { __noPlayerScript: true });
@@ -3581,6 +3671,37 @@ function jellyfinBar(w, pm, player) {
         setHidden(doc, false); // its look at the device throws
         await wait(100);
         check('cast: the device that controls, shown again, its look at the device throwing: the player still looked at', playerLooks > 0, playerLooks);
+        w.close();
+    }
+
+    // ---------------- ... the device's clock set back (a TV or phone correcting its time): the book playing there
+    // isn't moved back from where it last reported, and a book's details kept from before it are asked for again
+    {
+        const subs = [];
+        const { w, calls, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        const report = r => castSend(subs, 'sessB', 'sessA', 'state', Object.assign({ tab: 't1', paused: false, rate: 1, boost: false, boostOk: true, sleep: null }, r));
+        const gets = id => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/' + id).length;
+        // book1's details kept (its page, opened from its cover in Continue Listening)
+        doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardImageContainer img').dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+        await waitFor(() => gets('book1') === 1, 1500);
+        report({ book: 'book2', pos: 7 * MIN }); // 2 min into Part 2
+        await wait(300);
+        await openQueue(w);
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 600000;
+        await wait(1100);
+        const q = sel => doc.querySelector('.abp-player ' + sel);
+        const shown = { chapter: q('.abp-chapter-name') && q('.abp-chapter-name').textContent, elapsed: q('.abp-t-el') && q('.abp-t-el').textContent };
+        const asked = gets('book1');
+        report({ book: 'book1', pos: 0 }); // another book there: its details, kept a second or two ago by the real clock
+        await wait(300);
+        const after = gets('book1');
+        w.Date.now = realNow;
+        check('cast: the clock set back: the book playing there held where it last reported, not moved back',
+            /^Part 2/.test(shown.chapter) && shown.elapsed === '2:00', shown);
+        check('cast: ... and a book\'s details kept from before it asked for again', asked === 1 && after === 2, asked + ' ' + after);
         w.close();
     }
 

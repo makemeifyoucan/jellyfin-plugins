@@ -145,6 +145,14 @@
         return String(id || '').replace(/-/g, '').toLowerCase();
     }
 
+    // How long ago a time this page took (Date.now()) was, in ms; Infinity for one ahead of the clock. A device's clock
+    // set back (a TV or phone correcting its time) leaves the times taken before it ahead: what waits for one to be far
+    // enough behind (a cache's age, a wait between two asks) would otherwise wait for as long as the clock went back.
+    function elapsed(at) {
+        var now = Date.now();
+        return now < at ? Infinity : now - at;
+    }
+
     // Comparers built once (localeCompare with options builds a collator per call): names as Jellyfin sorts them,
     // numbers in order ("Book 2" before "Book 10"), with case and accents ignored or not.
     function collator(options) {
@@ -193,7 +201,7 @@
                 said = 'an error with no text'; // an object that can't be a string (no prototype, a revoked Proxy)
             }
             var now = Date.now(), minute = failures[what];
-            if (!minute || now - minute.at >= 60000 || now < minute.at) {
+            if (!minute || elapsed(minute.at) >= 60000) {
                 minute = failures[what] = { at: now, said: Object.create(null), lines: 0 };
             }
             if (!minute.said[said] && minute.lines < 3) {
@@ -207,7 +215,7 @@
 
     // At most once every two minutes; it ends up in Jellyfin's log (Dashboard › Logs) as "DogEar diagnostics".
     function sendDiagnostics(reason) {
-        if (Date.now() - diagSentAt < 120000 || !client()) {
+        if (elapsed(diagSentAt) < 120000 || !client()) {
             return;
         }
         diagSentAt = Date.now();
@@ -291,9 +299,8 @@
     // while the new one loads. A copy older than that is never read again: each call drops those of every book, or each
     // book opened would stay in memory until sign-out (TV and desktop pages stay open for days).
     function loadDetail(bookId, force) {
-        var now = Date.now();
         Object.keys(detailCache).forEach(function (id) {
-            if (now - detailCache[id].t >= 15000) {
+            if (elapsed(detailCache[id].t) >= 15000) {
                 delete detailCache[id];
             }
         });
@@ -687,7 +694,7 @@
     // (bookEnded), or the page's first.
     function stopDropped() {
         var p = state.planned;
-        if (p && p.dropped && Date.now() - p.dropped < 20000 && p.file && playingId() === p.file) {
+        if (p && p.dropped && elapsed(p.dropped) < 20000 && p.file && playingId() === p.file) {
             p.dropped = 0;
             diag('start after it was dropped: stopped');
             askStop();
@@ -1388,7 +1395,7 @@
                 if (connectionOpen()) {
                     diag('connection open', { ms: Date.now() - started });
                     resolve(true);
-                } else if (Date.now() - started > 4000) {
+                } else if (elapsed(started) > 4000) {
                     diag('connection still closed');
                     resolve(false);
                 } else {
@@ -2152,7 +2159,8 @@
     }
 
     // The timer pauses with the book (a break doesn't use up the listening time left), and is over once the book has
-    // been paused this long: a timer found the next day would pause it at noon.
+    // been paused this long: a timer found the next day would pause it at noon. A pause the clock was set back since
+    // (pausedAt ahead of it) isn't over: a timer dropped by mistake would let the book play on all night.
     var SLEEP_BREAK_MS = 15 * 60000;
 
     // The user's last timer (minutes, or 'chapter') and bedtime hour, kept on the server with the book settings: the
@@ -2293,10 +2301,10 @@
             return;
         }
         var now = Date.now();
-        if (strength < 12 || (shake.jolts.length && now - shake.jolts[shake.jolts.length - 1] < 150)) {
+        if (strength < 12 || (shake.jolts.length && elapsed(shake.jolts[shake.jolts.length - 1]) < 150)) {
             return;
         }
-        shake.jolts = shake.jolts.filter(function (t) { return now - t < 1500; }).concat(now);
+        shake.jolts = shake.jolts.filter(function (t) { return elapsed(t) < 1500; }).concat(now);
         if (shake.jolts.length >= 3 && sleepEndsSoon(shownSleep())) {
             shake.jolts = [];
             extendSleep();
@@ -2778,9 +2786,10 @@
         });
     }
 
-    // A position, moved on at its speed since it was taken.
+    // A position, moved on at its speed since it was taken; held there while the clock is behind that time (set back
+    // since), which would otherwise move it back. The next report, or Jellyfin's session data, puts it right.
     function movedOn(r, since) {
-        return (r.pos || 0) + (r.paused ? 0 : (Date.now() - since) * (TICKS / 1000) * (r.rate || 1));
+        return (r.pos || 0) + (r.paused ? 0 : Math.max(0, Date.now() - since) * (TICKS / 1000) * (r.rate || 1));
     }
 
     // ---- on the playing device
@@ -2928,7 +2937,7 @@
                 session: null, sessionAt: now, item: null, itemAt: now, checked: null, sawItem: false, loading: null, failedAt: 0, storedAt: 0 };
         }
         remote.name = p.name || remote.name;
-        if (now - remote.storedAt >= 1500) {
+        if (elapsed(remote.storedAt) >= 1500) {
             remote.storedAt = now;
             store('remote.' + remote.id, now); // other pages here: this one controls it (each 2 s: every other run when shown)
         }
@@ -2936,7 +2945,7 @@
             hello(remote);
         }
         followSession(now);
-        if (remote.last && remote.last.book && !remoteOn() && !remote.loading && now - remote.failedAt > 5000) {
+        if (remote.last && remote.last.book && !remoteOn() && !remote.loading && elapsed(remote.failedAt) > 5000) {
             showRemoteBook(); // its book didn't load: again
         }
         if (remoteOn()) {
@@ -2989,7 +2998,7 @@
     // stopped (its page closed or reloaded before DogEar there could say).
     function followSession(now) {
         var s = remoteSession(), key = s ? s.key : '';
-        var changed = key !== remote.session, settled = now - remote.got > SESSION_SETTLE_MS;
+        var changed = key !== remote.session, settled = elapsed(remote.got) > SESSION_SETTLE_MS;
         if (changed) {
             remote.session = key;
             remote.sessionAt = now;
@@ -3008,7 +3017,7 @@
                 remote.got = now;
             }
         } else if (s) {
-            if (remote.checked !== s.item && now - remote.itemAt >= HELLO_WAIT_MS) {
+            if (remote.checked !== s.item && elapsed(remote.itemAt) >= HELLO_WAIT_MS) {
                 var to = remote;
                 to.checked = s.item;
                 resolveItem(s.item).then(function (book) {
@@ -3019,7 +3028,7 @@
                     }
                 }, function () { /* not a book */ });
             }
-        } else if (remoteOn() && remote.sawItem && settled && now - remote.sessionAt >= REMOTE_GONE_MS) {
+        } else if (remoteOn() && remote.sawItem && settled && elapsed(remote.sessionAt) >= REMOTE_GONE_MS) {
             fromRemote(remote.id, { tab: remote.tab, book: null });
         }
     }
@@ -3047,11 +3056,11 @@
 
     // A report. From the device controlled here: shown, if it is from the page followed there, or another page there
     // playing a book while that one doesn't. From a device no longer controlled from here (a page here that did closed
-    // or reloaded): told bye, unless another page here controls it.
+    // or reloaded): told bye, unless another page here controls it (its time stored ahead of a clock set back counts).
     function fromRemote(from, r) {
         if (!remote || from !== remote.id) {
             var now = Date.now();
-            if (now - (Number(store('remote.' + from)) || 0) > 5000 && now - (byeAt[from] || 0) > 60000) {
+            if (now - (Number(store('remote.' + from)) || 0) > 5000 && elapsed(byeAt[from] || 0) > 60000) {
                 byeAt[from] = now;
                 sendRemote(from, 'bye');
             }
@@ -4452,7 +4461,7 @@
         shelfLoading = true;
         shelfAt = Date.now();
         var forUser = knownUser;
-        var early = earlyHome && Date.now() - earlyHome.at < 15000 ? earlyHome.promise : null;
+        var early = earlyHome && elapsed(earlyHome.at) < 15000 ? earlyHome.promise : null;
         earlyHome = null; // used once; later refreshes ask again
         (early || api.get('Home', { limit: cfg.HomeShelfLimit })).then(function (home) {
             shelfLoading = false;
@@ -6505,7 +6514,7 @@
         if (isHome()) {
             // One page load reaches here several times (settings arriving, Jellyfin's viewshow): rows fetched in the
             // last 3 s with no change reported since are current.
-            if (shelfStale || Date.now() - shelfAt > 3000) {
+            if (shelfStale || elapsed(shelfAt) > 3000) {
                 shelfStale = false;
                 safely('home rows', refreshShelf);
             }
@@ -6612,7 +6621,7 @@
         if (!shelfStale || document.hidden || !isHome()) {
             return;
         }
-        var wait = Math.max(2500 - (Date.now() - shelfStale), LIVE_GAP - (Date.now() - liveAt));
+        var wait = Math.max(2500 - elapsed(shelfStale), LIVE_GAP - elapsed(liveAt));
         if (wait > 0) {
             liveTimer = setTimeout(refreshStaleShelf, wait);
             return;
@@ -6880,7 +6889,7 @@
                     pageChecks();
                 }, 50);
             }
-            var waiting = Date.now() - placedAt > 50 && shelfWaiting(records);
+            var waiting = elapsed(placedAt) > 50 && shelfWaiting(records);
             if (waiting) {
                 placedAt = Date.now();
                 placeShelf(waiting);
@@ -6979,7 +6988,7 @@
             safely('favorites', watchFavorites); // tab switches only change classes, which the DOM observer doesn't see
             safely('book buttons', detailButtons);
             // Live updates keep the rows current; polling is the fallback for when the connection is down.
-            if (isHome() && Date.now() - shelfAt > (connectionOpen() ? 300000 : 60000)) {
+            if (isHome() && elapsed(shelfAt) > (connectionOpen() ? 300000 : 60000)) {
                 refreshShelf();
             }
         }
