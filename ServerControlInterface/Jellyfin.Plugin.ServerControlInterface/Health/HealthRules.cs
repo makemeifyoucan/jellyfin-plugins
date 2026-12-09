@@ -13,9 +13,10 @@ public static partial class HealthRules
 
     /// <summary>
     /// A disk's level. The server's own folders need room for the database, images and conversions: an error under
-    /// 2 GB free, a warning under 10 GB or 5%; on a RAM disk (for conversions), an error under a tenth of its size where
-    /// that is less than 2 GB, and a warning under a quarter where that is less than 10 GB. A disk of libraries only is
-    /// often kept nearly full on purpose: an error under 1 GB, a warning under 5 GB.
+    /// 2 GB free, a warning under 10 GB or 5%; on a RAM disk (for conversions: .NET says Ram only for Linux's tmpfs
+    /// and ramfs), an error under a tenth of its size where that is less than 2 GB, and a warning under a quarter where
+    /// that is less than 10 GB. A disk of libraries only is often kept nearly full on purpose: an error under 1 GB, a
+    /// warning under 5 GB.
     /// </summary>
     public static Level DiskLevel(long freeBytes, long totalBytes, bool holdsServerFolders, bool ramDisk = false)
     {

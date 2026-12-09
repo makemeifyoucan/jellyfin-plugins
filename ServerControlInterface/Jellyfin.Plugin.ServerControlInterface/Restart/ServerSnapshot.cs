@@ -40,7 +40,10 @@ public sealed class ServerSnapshot
     /// <summary>Gets or sets maintenance mode (filled in by the controller).</summary>
     public Maintenance.MaintenanceLine? Maintenance { get; set; }
 
-    /// <summary>Gets or sets what the health checks found to tell administrators, or null with the alerts off (filled in by the controller).</summary>
+    /// <summary>
+    /// Gets or sets what the health checks found to tell administrators, or null with the alerts off and before the
+    /// first check since Jellyfin started (filled in by the controller).
+    /// </summary>
     public List<AlertLine>? Alerts { get; set; }
 }
 

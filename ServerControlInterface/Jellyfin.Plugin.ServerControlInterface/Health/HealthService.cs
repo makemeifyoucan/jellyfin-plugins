@@ -84,9 +84,10 @@ public sealed class HealthService : IHostedService, IDisposable
 
     /// <summary>
     /// Gets what the last check found to tell administrators about: its findings with a key, worst first; null until the
-    /// first check. The alerts' check and a look at the health page both set it, so the page and the dashboard's card
-    /// agree. A part a check couldn't reach keeps the last check's alerts, so the card still tells them, and a device
-    /// keeps a dismissed key while the list holds it, and forgets it after a day without it (<see cref="Publish"/>).
+    /// first check, and once a tick or a check finds the alerts off. The alerts' check and a look at the health page
+    /// both set it, so the page and the dashboard's card agree. A part a check couldn't reach keeps the last check's
+    /// alerts, so the card still tells them, and a device keeps a dismissed key while the list holds it, and forgets it
+    /// after a day without it (<see cref="Publish"/>).
     /// </summary>
     public List<AlertLine>? Alerts => _alerts;
 
@@ -134,7 +135,7 @@ public sealed class HealthService : IHostedService, IDisposable
 
         if (!Plugin.Config.HealthAlerts)
         {
-            _alerts = null; // turned on again, nothing from before is sent until the next check
+            _alerts = null; // turned on again after this, nothing from before is sent until the next check
             return;
         }
 
@@ -360,7 +361,8 @@ public sealed class HealthService : IHostedService, IDisposable
         report.Findings = Findings(report, plugins, _host.HasPendingRestart);
         report.Errors = report.Findings.Count(x => x.Level == Level.Error);
         report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);
-        // With the alerts off, nothing is kept to send at once when they are turned on again (WatchAsync).
+        // With the alerts off, nothing is kept to send at once when they are turned on again. Turned off and on within
+        // one tick (WatchAsync clears them too), the last check's are still sent until the next.
         _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, installed is null) : null;
         return report;
     }
