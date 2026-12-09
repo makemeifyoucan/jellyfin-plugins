@@ -48,16 +48,14 @@ It builds every plugin (each top-level folder with a `build.yaml`), or only the 
 unchanged version gives the same zip and checksum. What needs no build comes first, so a failure there stops it at once:
 it installs the npm packages again if `node_modules` isn't what `package-lock.json` names (`tools/npm-install.sh`;
 offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest already), runs the tests
-of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files against the organization
-rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A plugin's
-`tests/organization.json` lists what it still carries; until it has one, the findings are only printed. A compiler,
-analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build, `build.sh`'s or
-a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet
-build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch).
-With `--refdir`, every plugin project and test project compiles against the same Jellyfin DLLs from that folder, those
-of `Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a folder without
-`MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this way against a
-development build.
+of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files (maps, long sections, long
+functions: `tools/check-organization.js`, *Code organization* below). A warning in a plugin's own project, an unused
+using included, fails its build, `build.sh`'s or a plain `dotnet build` (*Code organization*, below). While you fix one,
+a plain `dotnet build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no
+such switch). With `--refdir`, every plugin project and test project compiles against the same Jellyfin DLLs from that
+folder, those of `Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a
+folder without `MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this
+way against a development build.
 
 Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
@@ -164,11 +162,13 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
    --manifest --release <Folder>` (one `--release` for each plugin released) builds them all, runs every test (the
    side-by-side ones included), adds the new version to `manifest.json`, and writes the zip and its release notes to
    `artifacts/`. A release that changes a settings page or a device script is also checked live with every plugin
-   installed (`./tools/live-server.sh`). Versions already listed are left alone. A plugin `--release` names whose build
-   changed under its listed version, or didn't change at all, stops it and asks for a new version number; another
-   plugin's changed build only gets a warning, as not released (a plugin changes after its release until its next
-   version is set). Run it once per version (packaging a new version stamps the time, so a second run gives a new
-   checksum), and commit `manifest.json` on the branch.
+   installed (`./tools/live-server.sh`). Until a plugin's `targetAbi` is raised to the current stable Jellyfin, its
+   release is also checked live on the previous stable version (`JELLYFIN_VERSION=<old>`, in a folder of its own).
+   Versions already listed are left alone. A plugin `--release` names whose build changed under its listed version, or
+   didn't change at all, stops it and asks for a new version number; another plugin's changed build only gets a warning,
+   as not released (a plugin changes after its release until its next version is set). Run it once per version
+   (packaging a new version stamps the time, so a second run gives a new checksum), and commit `manifest.json` on the
+   branch.
 3. If `main` has moved, merge it into the branch and run `./build.sh` again: the new version must report `unchanged`,
    the same zip `manifest.json` lists.
 4. Open a pull request.
