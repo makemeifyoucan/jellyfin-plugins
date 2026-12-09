@@ -416,6 +416,32 @@ async function open(answers, opts = {}) {
         close();
     }
     {
+        // A keyboard or TV remote on a Stop… button: a refresh that changes nothing leaves the button (and the focus) alone,
+        // and one that changes the table (a position moves on, another session starts above it) puts the focus back on
+        // that session's Stop….
+        const later = JSON.parse(JSON.stringify(full));
+        later.Sessions[0].Playing.PositionTicks = 759 * T;
+        later.Sessions.unshift({ Id: 's5', User: 'Max', Device: 'Tablet', CanControl: true, LastActivityUtc: iso(Date.now()), Playing: { Title: 'New stream', How: 'DirectPlay' } });
+        const { doc, shown, errors, close } = await open(full, { every: 20 });
+        const answer = async x => {
+            const n = shown.held.length;
+            await until(() => shown.held.length === n + 1);
+            shown.held[n](x);
+            await wait(10);
+        };
+        shown.hold = true;
+        const button = doc.querySelector('[data-stop="s3"]');
+        button.focus();
+        await answer(full);
+        await answer(full);
+        check('focus: on a Stop…, two refreshes that change nothing leave it there', doc.activeElement === button && button.isConnected, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        await answer(later);
+        const now = doc.querySelector('[data-stop="s3"]');
+        check('focus: on a Stop…, a refresh that changes the table puts it back on that session\'s Stop…', /New stream/.test(doc.querySelector('#sciPlaying').textContent) &&
+            !button.isConnected && doc.activeElement === now && errors.length === 0, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        close();
+    }
+    {
         // A conversion Jellyfin says little about: what is known is named, the rest is "converted" or left out.
         const sparse = {
             Load: {}, Playing: 2, Transcoding: 2,
