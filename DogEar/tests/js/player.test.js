@@ -13,10 +13,21 @@ const TICKS = 10000000;
 const MIN = 60 * TICKS;
 const S = TICKS;
 
-let pass = 0, fail = 0;
+let pass = 0, fail = 0, lastCheck = 'none yet';
 function check(name, ok, detail) {
+    lastCheck = name;
     if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + JSON.stringify(detail) : '')); }
 }
+// A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a failed
+// check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
+process.on('unhandledRejection', e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, (e && e.stack) || e));
+// A run that stops before its end (a test awaiting a promise nothing settles, with no timer left) would end with exit
+// code 0 and no summary line, which build.sh (it reads the last line) passes.
+process.on('beforeExit', () => {
+    check(`the run reaches its end (it stopped after "${lastCheck}")`, false);
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exit(1);
+});
 // Lets queued media events and the fake server's round trips run: each turn is one setTimeout(0).
 const turns = async (n = 40) => { for (let i = 0; i < n; i++) { await new Promise(r => setTimeout(r, 0)); } };
 const near = (a, b, tolerance = 10) => typeof a === 'number' && Math.abs(a - b) <= tolerance;
