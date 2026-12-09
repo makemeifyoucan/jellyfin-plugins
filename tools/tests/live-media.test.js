@@ -126,5 +126,25 @@ check('an unknown set: refused (exit 2), naming it, and nothing made', bad.statu
 const none = run(['--files-only', '--sets', ',']);
 check('no set at all: refused (exit 2)', none.status === 2 && /none given/.test(none.out), none.out);
 
+// ---- Files made side by side ----
+
+const twice = run(['--files-only', '--sets', 'livetv,shows,livetv']);
+check('a set named twice: made once, and reported once', twice.status === 0
+    && JSON.stringify(sets(twice.out)) === JSON.stringify(['livetv', 'shows']) && /livetv: 1 files made/.test(twice.out), twice.out);
+
+// A failing ffmpeg (a stand-in that logs each run and fails after a moment): the run stops with its error, and the
+// encodes still waiting are cancelled rather than run one after another to the end.
+const bin = path.join(scratch, 'bin');
+fs.mkdirSync(bin);
+fs.writeFileSync(path.join(bin, 'ffmpeg'), `#!/bin/sh\necho run >> "${path.join(scratch, 'ffmpeg.log')}"\nsleep 0.2\necho broken >&2\nexit 1\n`, { mode: 0o755 });
+const broken = spawnSync('python3', [TOOL, '--files-only'], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, JELLYFIN_LIVE_DIR: path.join(scratch, 'broken') }, encoding: 'utf8' });
+const runs = fs.readFileSync(path.join(scratch, 'ffmpeg.log'), 'utf8').split('\n').filter(Boolean).length;
+check('a failing ffmpeg: exits 1 with its error', broken.status === 1 && /ffmpeg failed \(1\)/.test(broken.stderr) && /broken/.test(broken.stderr),
+    broken.stderr);
+check('a failing ffmpeg: no more than a pool of runs, not all 22', runs <= 8, runs);
+check('a failing ffmpeg: nothing from ffmpeg kept, and nothing part-made', list(path.join(scratch, 'broken'))
+    .every((f) => !/\.(mp4|mkv|mp3|m4b|jpg)$/.test(f) && !path.basename(f).startsWith('.')), list(path.join(scratch, 'broken')));
+
 console.log(`live-media: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

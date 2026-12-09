@@ -26,6 +26,7 @@
 #
 # JELLYFIN_LIVE_DIR (default /tmp/jellyfin-live) and JELLYFIN_LIVE_PASSWORD (default "live-test"), as live-server.sh.
 import argparse
+import concurrent.futures
 import datetime
 import json
 import os
@@ -183,17 +184,23 @@ def write_atomically(path, make):
         part.unlink(missing_ok=True)
 
 
-# The set's missing files, made; returns their paths.
-def make_set(name):
-    made = []
-    for rel, make in FILES[name]():
-        path = MEDIA / name / rel
-        if not path.exists():
-            write_atomically(path, make)
-            made.append(path)
-    if name == 'livetv':
+# The sets' missing files, made side by side (each ffmpeg run is short and mostly start-up, and libx264 adds threads of
+# its own, so a few at a time: the CPUs this process may use, at most 4); returns each set's new paths. The first
+# failure cancels the runs still waiting.
+def make_sets(names):
+    jobs = [(name, MEDIA / name / rel, make) for name in names for rel, make in FILES[name]()]
+    jobs = [job for job in jobs if not job[1].exists()]
+    pool = concurrent.futures.ThreadPoolExecutor(min(4, len(os.sched_getaffinity(0))))
+    try:
+        for future in [pool.submit(write_atomically, path, make) for _, path, make in jobs]:
+            future.result()
+    except BaseException:
+        pool.shutdown(cancel_futures=True)
+        raise
+    pool.shutdown()
+    if 'livetv' in names:
         guide_xml()
-    return made
+    return {name: [path for n, path, _ in jobs if n == name] for name in names}
 
 
 # ==== The server ======================================================================================================
@@ -331,16 +338,15 @@ def main():
                     help=f'comma-separated, of {", ".join(SETS)} (default: {",".join(DEFAULT_SETS)})')
     ap.add_argument('--files-only', action='store_true', help='make the files, and leave the server alone')
     args = ap.parse_args()
-    sets = [s for s in args.sets.split(',') if s]
+    sets = list(dict.fromkeys(s for s in args.sets.split(',') if s))
     unknown = [s for s in sets if s not in SETS]
     if unknown or not sets:
         ap.error(f'--sets: unknown {", ".join(unknown) or "(none given)"}; the sets are {", ".join(SETS)}')
     if not shutil.which('ffmpeg'):
         raise SystemExit('needs ffmpeg')
 
-    made = {}
+    made = make_sets(sets)
     for name in sets:
-        made[name] = make_set(name)
         print(f'{name}: {len(made[name])} files made' + (', the guide rewritten' if name == 'livetv' else ''))
     if args.files_only:
         return
