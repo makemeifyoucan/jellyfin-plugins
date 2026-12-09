@@ -436,6 +436,14 @@
     "guid": "cbf53e64-2d62-4883-9b0c-d1e8e0991e94",
     "versions": [
       {
+        "version": "0.3.1.0",
+        "changelog": "lighter still. The Server log page, while following, lists the log files every 30 seconds instead of every 2 (a new day's file is taken up within 30 seconds of midnight), and Show older and turning Follow off keep the rows shown, so an open Details stays open. After a change made from the page or from the dashboard's corner card, the settings page uses the state the card has just read instead of asking the server again. Server health scans the log as it reads it, rather than holding it all in memory, and no longer leaves a 10-second timer behind each look.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/servercontrolinterface-0.3.1.0/servercontrolinterface_0.3.1.0.zip",
+        "checksum": "3fd96f71949d9d66aa8323d7cb82224e",
+        "timestamp": "2026-12-09T19:17:58Z"
+      },
+      {
         "version": "0.3.0.0",
         "changelog": "lighter on the server and on devices. The Sessions page no longer draws itself again every 5 seconds: a part is drawn only when it changed and a playing position moves on in place, so a keyboard, a TV remote or a screen reader on a Stop… button keeps its place, and when the table must be drawn again the focus goes back to that session's Stop…. Sessions takes a playing file's codecs and size from what Jellyfin keeps on the session, with no database query every 5 seconds, and shows the version actually playing and the audio track chosen. Server health reads the log while the storage check runs, so a slow drive or share doesn't add its wait to the log's. The maintenance screen no longer asks the server every 10 seconds while the page is in the background, and asks at once when it is shown again. The Server log page, while following, adds the new and changed rows instead of drawing up to 2,000 again every 2 seconds, so an open Details stays open; a followed file that is cut back is read again, and words typed in the search box no longer mix into the followed list. The settings page asks the server's state once after an action, not twice.",
         "targetAbi": "12.0.0.0",
