@@ -127,6 +127,13 @@ async function open(answers) {
         close();
     }
     {
+        // No disks and the check fine (the server's null): said as such, no failure.
+        const { doc, close } = await open({ Findings: [], Disks: [], Missing: [], StorageTimedOut: false, StorageError: null });
+        const storage = doc.querySelector('#sciStorage');
+        check('no disks, the check fine: "No disks reported.", no failure', /No disks reported\./.test(storage.textContent) && !/storage check failed/.test(storage.textContent), storage.textContent);
+        close();
+    }
+    {
         const odd = { Findings: 'x', Disks: [{ FreeBytes: 'lots', Folders: null, Level: 'Weird' }, null].filter(Boolean), Missing: [{ Label: '<b>x</b>', Path: '<i>p</i>' }],
             FailedTasks: [{ Name: '<u>t</u>', EndUtc: 'never' }], LogErrors: [{ Message: '<script>alert(1)</script>', Count: 'many' }], StartedUtc: 'soon', ServerVersion: '<s>v</s>' };
         const { doc, errors, shown, close } = await open(odd);
