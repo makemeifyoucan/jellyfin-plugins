@@ -85,6 +85,7 @@ async function open(status, opts = {}) {
             openRestartDialog: () => { shown.opened++; return opts.dialogFails ? false : true; },
             refresh: () => {
                 shown.cornered++;
+                if (opts.scriptThrows) { throw new Error('refresh threw'); }
                 if (opts.scriptFails) { return Promise.reject(new Error('500')); }
                 if (state.holdScript) {
                     return new Promise(resolve => state.scriptHeld.push(answer => {
@@ -341,6 +342,34 @@ async function open(status, opts = {}) {
             /Waiting for a restart: DogEar 1\.0/.test(planText) && doc.querySelector('#sciCancel').classList.contains('hide') &&
             doc.querySelectorAll('#sciHistory tbody tr').length === 1 && shown.gets === gets && errors.length === 0,
             planText + ' / ' + doc.querySelectorAll('#sciHistory tbody tr').length + ' / ' + (shown.gets - gets));
+    }
+    {
+        // A restart scheduled for when nobody is watching, told by the page script's sci-status after its own look: the
+        // plan's words count the streams and tasks it waits for, from that same look (as its corner card does), not from
+        // the page's older answer (two streams then, none now and a task).
+        const { w, doc, shown, state, errors } = await open({ History: [], Plan: null, Streams: [{ User: 'Sam' }, { User: 'Ann' }], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
+        const gets = shown.gets;
+        state.known = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [{ Name: 'Scan media library' }], Maintenance: { On: false } };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        const planText = doc.querySelector('#sciPlan').textContent;
+        check('sci-status with an idle plan: its words count the streams and tasks the page script read with it', /waiting for 1 task/.test(planText) &&
+            !/stream/.test(planText) && shown.gets === gets && errors.length === 0, planText + ' / ' + (shown.gets - gets));
+    }
+    {
+        // The page script's refresh throwing on the spot (an older or broken copy): the page asks itself, the spinner goes,
+        // and a later sci-status is still drawn (no refresh left counted as out).
+        const { w, doc, shown, state, errors } = await open({ History: [], Plan: null, Maintenance: { On: true, Message: 'Moving' } }, { withScript: true, knows: 5, scriptThrows: true });
+        state.status = { History: [], Plan: null, Maintenance: { On: false, Message: 'Moving' } };
+        doc.querySelector('#sciMaintOff').click();
+        await wait(40);
+        const off = /Off\./.test(doc.querySelector('#sciMaint').textContent) && shown.loading === 0;
+        state.known = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [], Maintenance: { On: false, Message: 'Moving' } };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('the page script\'s refresh throwing: the page asks itself, the spinner goes, a later sci-status drawn', off &&
+            /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) && errors.length === 0,
+            off + ' / ' + doc.querySelector('#sciPlan').textContent + ' / ' + errors.join('; '));
     }
     {
         // sci-status while the page has no state to draw the plan over (its first answer failed): the page asks.

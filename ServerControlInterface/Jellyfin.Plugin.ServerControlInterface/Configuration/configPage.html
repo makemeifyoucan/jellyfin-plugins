@@ -315,7 +315,7 @@
             // than asking for the same state again. Only an answer it kept (its state is that object): it answers with one it
             // drops too (sci.js's loadStatus: a newer look of its own out, or the sign-in changed since it asked), which may be
             // older than what it keeps. Asked here without the page script, when its refresh fails, when it answers nothing
-            // (an older page script), or with an answer it didn't keep.
+            // (an older page script), with an answer it didn't keep, or when it throws (the promise's executor catches it).
             function refresh(corner) {
                 var mine = ++asked;
                 refreshing++;
@@ -335,7 +335,7 @@
                 }
                 var sci = corner && window.ServerControlInterface;
                 var read = sci && sci.refresh
-                    ? sci.refresh().then(function (s) { return s && typeof s === 'object' && s === knownStatus() ? copy(s) : ask(); }, ask)
+                    ? new Promise(function (done) { done(sci.refresh()); }).then(function (s) { return s && typeof s === 'object' && s === knownStatus() ? copy(s) : ask(); }, ask)
                     : ask();
                 return read.then(settle, function () { settle(null); });
             }
@@ -344,9 +344,10 @@
             // cancelled one, or its look saw the change). It says so only on a change, so following it can't loop. The page
             // draws the plan and maintenance mode the page script knows, over its own state: the rest of the page script's
             // state is from its last look, which may be older than the page's last answer (its Refresh), and its card's
-            // Cancel and Turn off change only those two, in place. It asks when the page script has no state to give (an
-            // older one, or none read yet), or the page has none to draw them over. A refresh already out is left to settle
-            // first (above).
+            // Cancel and Turn off change only those two, in place. With them the streams and tasks of the same look: an idle
+            // plan's words count those it waits for (planText), as the corner card's do. It asks when the page script has no
+            // state to give (an older one, or none read yet), or the page has none to draw them over. A refresh already out
+            // is left to settle first (above).
             function onStatus() {
                 if (refreshing) {
                     again = true;
@@ -361,6 +362,8 @@
                     var next = copy(status);
                     next.Plan = known.Plan;
                     next.Maintenance = known.Maintenance;
+                    next.Streams = known.Streams;
+                    next.Tasks = known.Tasks;
                     show(next);
                 }
             }
