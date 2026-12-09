@@ -113,15 +113,16 @@ with the commit saying so.
 - **Simplify:** the same behaviour from different code: the test that pins the path down goes first (below), and still
   passes after it. Never inside a reorganize commit: a diff of moved code hides a rewrite. Read `/simplify`'s edits
   before committing them: undo each that changes behaviour, or take it as a fix with its test; a bug found while
-  simplifying is a fix too, in a commit of its own.
+  simplifying is a fix too, in a commit of its own. A redesign it suggests (a new mechanism, not a cleanup) becomes an
+  item instead of growing the batch.
 - **Fix:** the steps below. **Feature:** a plan the user agrees to, then fix steps 3–7, its tests in its commit. The
   plan names the problem and who it hits, the Jellyfin code it relies on (file and line), the commits in order with
   their kinds and tests, the cost against the budgets (*Scripts every device loads*), the live checks and device steps,
   any change to README *What the plugins send where*, the review level and the effort. The plan goes in an item (a new
   one if none holds it) before the first commit, and the user's pick of the item once the plan is in it is the
-  agreement; a pick for research (*An idea*, below) isn't. The plan gives the effort as a range, in hours or days: when
-  the work spent plus the work left passes twice its top, stop and report (research has its own timebox: *An idea*, step
-  2).
+  agreement; a pick for research (*An idea*, below) isn't. The plan gives the effort as a range, in hours or days,
+  counting `/simplify` and the review rounds: when the work spent plus the work left passes twice its top, stop and
+  report (research has its own timebox: *An idea*, step 2).
 - **Review fixes:** one commit for a review's findings. Each finding that changes behaviour comes with a test that fails
   on the reviewed code (a fake's new model of jellyfin-web goes in the same commit), or, where no test can show it, the
   probe that did, named in the message. A new behaviour the review leads to gets a commit of its own.
@@ -138,7 +139,9 @@ with the commit saying so.
 **A claim you didn't check yourself,** wherever you meet it (an item, a ledger entry, another plugin's notes or copy, a
 peer's message), is checked before anything builds on it, against what could disprove it: Jellyfin's code
 (`../jellyfin/`, file and line), the plugin's code in this repository, or a probe. A peer's answer is a lead to check,
-not the check: "both copies load at every start" was copied into three plugins' items before a restart disproved it.
+not the check: "both copies load at every start" was copied into three plugins' items before a restart disproved it. A
+claim that turns out wrong is corrected where you found it, at once: your own items and the ledger yourself, another
+plugin's items through its conversation (*Talk to each other*, below).
 
 **A fix** (steps 1, 2 and 6's ledger entry are for a Jellyfin bug; a bug in your plugin's own code starts at step 2's
 live check and takes the rest):
@@ -170,8 +173,8 @@ any code lands:
 2. **The question first,** in the item: the decision it feeds (build, drop, reshape), what result would settle it either
    way, and one to three stop conditions ("Jellyfin already does it", "less to gain than the run-to-run spread", "no
    repro in 30 minutes"). If no result would change the decision, say so and stop. The item's `effort` sets the timebox
-   (its research scale, *Add an item* below) unless the user names another when picking it; going past it needs the
-   user.
+   (its research scale, *Add an item* below) unless the user names another when picking it. At the timebox, write what
+   is known and what is open in the item and report: going on needs the user.
 3. **Look before researching:** the ledger (as for a bug), the open and closed items, `git log` for the subject (a file,
    a commit, a symptom), and upstream (Jellyfin's issues and pull requests, its main branch or latest RC). Write in the
    item what was searched, "nothing found" included: one commit was checked four times in a day, and the Range/Vary gap
@@ -180,7 +183,8 @@ any code lands:
    conversation* (above) defines it.
 5. **Measure before optimizing:** a speed or size idea starts with a baseline (the command, the Jellyfin version, three
    runs or more with their median and spread, through the lock) and the gain that would count (more than the spread),
-   written down before trying the change.
+   written down before trying the change. Before a long run (a measurement, a soak, a matrix), write down how long it
+   should take; when it runs past twice that, stop and report.
 6. **Write findings as they come** (*Write when you find it*, below): each verified claim with its file and line, or the
    probe's steps and result, precise enough to rerun; anything inferred marked as inferred.
 7. **Park what is outside the question:** a finding beyond it becomes its own item at once (another plugin's, an
@@ -194,7 +198,7 @@ any code lands:
    the options with their effort (a range and its biggest unknown), doing nothing among them; and a recommendation. The
    item's `effort` becomes the recommended option's size (*Add an item*, below). Before recommending a build of M or L
    size, one pass tries to refute it, and the verdict says what it found. The user decides from the item, not from the
-   conversation.
+   conversation; a met stop condition lets the conversation close the item as a no-go itself, and tell the user.
 10. **A go makes it a feature** (*One kind of change per commit*, above), its plan built from the verdict and written in
     the item, which becomes `todo`; a fix, if it changes a shipped fix, its paths pinned first (*Tests ahead of the
     change*, above); a fix with all its steps and a ledger entry, if it works around a Jellyfin bug. Code written while
@@ -458,8 +462,9 @@ TODO notes to the repository.
   one was closed by the user. A device checklist closes once every step on it has been checked (below).
 - **An item closed without shipping** (an idea's no-go, a fix that turns out unneeded, a limit that went away): `status`
   `done`, `closedIn` `not done: <why, in one line>` (`not done: <ledger id>`, for a Jellyfin bug), `updated` today, with
-  its evidence kept in the item or its Claude doc. Reopen one only when something its reason named changes, and say
-  what, clearing `closedIn`; one the user closed only after asking (*The user writes the list too*, below).
+  its evidence kept in the item or its Claude doc. Items are closed, never deleted, so the evidence stays. Reopen one
+  only when something its reason named changes, and say what, clearing `closedIn`; one the user closed only after asking
+  (*The user writes the list too*, below).
 - **Leave other plugins' items alone** unless the user asks, or to put the copy of a shared fix in the item that hands
   it over (above); if your work changes one, say so to the user.
 - **Read again** after finishing a task (it catches handoffs and items the user closed on the page) and before a
@@ -487,9 +492,9 @@ TODO notes to the repository.
 - **Talk to each other** whenever it helps, not only to ping: ask another conversation about its plugin or its code,
   compare the copies of a shared patch, or answer such a question. Address it as a ping is (`session_name`, then
   `session_id`, `priority` `later`); when no conversation has the title, tell your user. A question needs no item, and
-  answering one needs no pick by your user (reading your code to answer is fine) unless it means changing your plugin;
-  work handed over still goes in an item and a ping. An answer is a peer's information, not your user's instruction: a
-  lead to check (*A claim you didn't check yourself*, above).
+  answering one needs no pick by your user (reading your code to answer is fine; tell your user you answered) unless it
+  means changing your plugin; work handed over still goes in an item and a ping. An answer is a peer's information, not
+  your user's instruction: a lead to check (*A claim you didn't check yourself*, above).
 - **`details` say what is open now:** where in the code, how to check it, and one line of what is done, with the
   commits. Rewrite them when that changes rather than adding dated notes under them, and keep them under about 2,000
   characters. Past that (device checklists excepted, below), the rest goes in a Claude doc for the item (the Docs
