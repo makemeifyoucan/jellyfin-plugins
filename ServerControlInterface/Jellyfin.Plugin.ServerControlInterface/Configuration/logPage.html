@@ -356,12 +356,16 @@
                         // reaches the rest.
                         if (r.More) { return load(); }
                         var fresh = list(r.Entries);
+                        // Only the entries at from and past it were read again: the newest first, so they lead the list,
+                        // and the walk stops at the first older one rather than going through all of them (up to 2,000).
+                        var again = 0;
+                        while (again < entries.length && entries[again].Offset >= from) { again++; }
                         var knew = {};
-                        entries.forEach(function (e) { knew[e.Offset] = e; });
+                        for (var i = 0; i < again; i++) { knew[entries[i].Offset] = entries[i]; }
                         // New since following began stays marked, also when it is read again (it may have grown).
                         fresh.forEach(function (e) { e.fresh = !knew[e.Offset] || !!knew[e.Offset].fresh; });
                         var old = entries;
-                        var kept = fresh.concat(entries.filter(function (e) { return e.Offset < from; }));
+                        var kept = fresh.concat(entries.slice(again));
                         // The newest KEEP, or as many as Show older brought past them.
                         var room = Math.max(KEEP, entries.length);
                         var dropped = kept.length > room; // the oldest: Show older reaches them again
