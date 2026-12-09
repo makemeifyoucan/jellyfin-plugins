@@ -10,7 +10,7 @@
 // Kept real: setImmediate, queueMicrotask, process.nextTick and new Date().
 // require('./virtual-clock').installed says whether it is on; VCLOCK_OFF=1 leaves real time in place. Switches that
 // shake the schedule, so a test that passes only at the clock's exact times shows up (run new timing tests under each):
-//   VCLOCK_FLIP=1       timers due at the same time with different delays run in the opposite order
+//   VCLOCK_FLIP=1       timers due at the same time with different delays run in the opposite order (shorter first)
 //   VCLOCK_LATE=<ms>    every timer fires that much late
 //   VCLOCK_JITTER=<ms>  each timer fires 0 to that much late (seeded; in order within one delay, as Node keeps it)
 //   VCLOCK_CPU=<ms>     each timer's run takes 0 to that much (seeded): time passes while a timer runs
@@ -84,13 +84,17 @@ function install() {
             realSetImmediate(step);
         }
     }
-    // Which of two timers runs first: the one due first; at the same time, the one set first (VCLOCK_FLIP: the one set
-    // last, between different delays).
+    // Which of two timers runs first: the one due first; at the same time, the one set first. VCLOCK_FLIP: at the same
+    // time, the shorter delay first, which is the one set last unless VCLOCK_JITTER moved them. By delay, so the order
+    // holds whatever the jitter (by the order set alone, three timers of two delays could each come before the next).
     function first(a, b) {
         if (a._due !== b._due) {
             return a._due < b._due ? a : b;
         }
-        return (FLIP && a._ms !== b._ms ? a._seq > b._seq : a._seq < b._seq) ? a : b;
+        if (FLIP && a._ms !== b._ms) {
+            return a._ms < b._ms ? a : b;
+        }
+        return a._seq < b._seq ? a : b;
     }
     function step() {
         armed = false;

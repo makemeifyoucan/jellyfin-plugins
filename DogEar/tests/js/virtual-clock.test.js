@@ -150,6 +150,12 @@ const child = (code, env) => {
             'setTimeout(() => console.log(ran.join()), 200);', env);
         const orders = bySeed(sameDelay, { VCLOCK_JITTER: '3' });
         check('VCLOCK_JITTER=3: timers of one delay still run in the order set, as Node runs them', orders.every(o => o === '0,1,2,3,4,5'), orders);
+        // two delays set in turn; with the jitter, three or more can be due at once
+        const twoDelays = env => out('const ran = []; for (let i = 0; i < 4; i++) { setTimeout(() => ran.push("a" + i), 10); setTimeout(() => ran.push("b" + i), 12); } ' +
+            'setTimeout(() => console.log(ran.join()), 100);', env);
+        const inTurn = bySeed(twoDelays, { VCLOCK_FLIP: '1', VCLOCK_JITTER: '3' });
+        check('VCLOCK_FLIP=1 with VCLOCK_JITTER=3: timers of one delay still run in the order set',
+            inTurn.every(o => ['a', 'b'].every(d => o.split(',').filter(x => x[0] === d).join() === [0, 1, 2, 3].map(i => d + i).join())), inTurn);
         // two timers due together: the second runs as late as the first one's run took
         const cpu = env => Number(out('const t0 = Date.now(); setTimeout(() => {}, 10); setTimeout(() => console.log(Date.now() - t0), 10);', env));
         const c = bySeed(cpu, { VCLOCK_CPU: '5' });
