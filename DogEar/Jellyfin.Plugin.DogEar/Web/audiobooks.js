@@ -305,41 +305,53 @@
 
     // ------------------------------------------------------------------ book data
 
-    // Starting a book asks for its detail from two places at once (the play request and the player noticing the new
-    // file); a request already on its way is shared instead of sent twice.
+    // A book's requests on their way: {p: the newest, n: how many, done: it answered, fresh: sent in this turn}. A forced
+    // call shares it only while fresh (bookChanged's, for the player and the page): an older one may have left before the
+    // change.
     var detailPending = {};
 
-    // A book's details, kept for 15 s. Forced: asked for again, even with a request on its way (it may have left before
-    // the change to show), and the copy kept is dropped at once, so nothing reads it while the new one loads; only the
-    // newest answer is kept. A copy older than that is never read again: each call drops those of every book, or each
-    // book opened would stay in memory until sign-out (TV and desktop pages stay open for days).
+    // A book's details, kept for 15 s. Forced: asked for again, and the copy kept is dropped at once, so nothing reads it
+    // while the new one loads; only the newest answer is kept, and an older request gives it (waiting for it), whatever
+    // emptied the cache. A copy older than that is never read again: each call drops those of every book, or each book
+    // opened would stay in memory until sign-out (TV and desktop pages stay open for days).
     function loadDetail(bookId, force) {
         Object.keys(detailCache).forEach(function (id) {
             if (elapsed(detailCache[id].t) >= 15000) {
                 delete detailCache[id];
             }
         });
-        var c = detailCache[bookId];
+        var c = detailCache[bookId], out = detailPending[bookId];
         if (force) {
             delete detailCache[bookId];
         } else if (c) {
             return Promise.resolve(c.detail);
         }
-        if (detailPending[bookId] && !force) {
-            return detailPending[bookId];
+        if (out && !out.done && (!force || out.fresh)) {
+            return out.p;
         }
         // The maps of the user who asked: an answer that arrives after someone else signed in goes nowhere (forgetUser).
         var cache = detailCache, pending = detailPending;
-        var p = pending[bookId] = api.get('Books/' + bookId).then(function (d) {
-            if (pending[bookId] !== p) {
-                return cache[bookId] ? cache[bookId].detail : d; // a newer one's, if it came first: not drawn over
+        out = pending[bookId] = out || { n: 0 };
+        out.n++;
+        out.done = false;
+        out.fresh = true;
+        Promise.resolve().then(function () { out.fresh = false; });
+        var newest = function () {
+            if (!--out.n) {
+                delete pending[bookId];
             }
-            delete pending[bookId];
+            out.done = out.done || out.p === p;
+            return out.p === p;
+        };
+        var p = out.p = api.get('Books/' + bookId).then(function (d) {
+            if (!newest()) {
+                return out.p;
+            }
             cache[bookId] = { t: Date.now(), detail: d };
             return d;
         }, function (err) {
-            if (pending[bookId] === p) {
-                delete pending[bookId];
+            if (!newest()) {
+                return out.p;
             }
             throw err;
         });
@@ -1095,6 +1107,7 @@
         state.playing = false;
         state.paused = true;
         state.pauseNext = null;
+        skipTried = null; // its start overtaken: not failed
         hideUpNext();
         if (bookOver()) {
             bookEnded(queued); // played to the very end
@@ -1201,20 +1214,21 @@
         if (c && c.Index < to && !(allowed && allowed.index === c.Index)) {
             if (skipNow(d, c)) {
                 goChapter(to, true); // opening credits: on to the first real chapter
+                skipTried.plan = state.planned;
             }
         } else if (credits && pos >= m.finish) {
             creditsEnd(d); // the end credits: the book is over
         }
     }
 
-    var skipTried = null; // {book, index: the chapter skipped from, failed: when found still there, or 0}
+    var skipTried = null; // {book, index: the chapter skipped from, plan: its start, failed: when found still there, or 0}
 
     // Whether to skip the opening credits from chapter c now. A skip that left the player there failed (its start
     // refused, offline; looks come once it is over): tried again 10 s on, not at the look its failure brings at once (a
-    // Play and a toast each look).
+    // Play and a toast each look); after a newer start, or a stop, at once.
     function skipNow(d, c) {
         var t = skipTried;
-        if (t && t.book === d.Book.Id && t.index === c.Index) {
+        if (t && t.book === d.Book.Id && t.index === c.Index && t.plan === state.planned) {
             t.failed = t.failed || Date.now();
             if (notYet(t.failed + 10000)) {
                 return false;
@@ -1969,7 +1983,7 @@
             }
             return; // or another book does, still loading here
         }
-        if (!audioEl()) {
+        if (!audioEl() || (state.playing && planPending())) {
             if (state.playing && switching()) {
                 pauseBetween();
             } else if (state.detail) {
@@ -1987,22 +2001,30 @@
         }
     }
 
-    // Play or pause while the book changes files, the player holding none: a Pause is kept for the file that comes, a
-    // Play takes it back. Not a new start of the book: its start replaced Jellyfin's, and the book played on.
+    // Play or pause while the book changes files, the player holding none or the old file (a start of DogEar's on its
+    // way): a Pause is kept for the file that comes, a Play takes it back. Not a new start of the book: its start
+    // replaced Jellyfin's, and the book played on.
     function pauseBetween() {
         setPaused(!state.paused);
         state.pauseNext = state.paused ? { plan: state.planned } : null;
         if (state.paused) {
             startWatch = null; // paused on purpose: no start-up retry
         }
+        if (audioEl()) {
+            hub.player[state.paused ? 'pause' : 'unpause']();
+        }
         render();
     }
 
-    // That Pause, as the file that comes starts (look): unless a start was asked for since, which plays.
+    // That Pause, as the file that comes starts (look; a start's file, or its end): unless a start was asked for since,
+    // which plays.
     function pauseAsTapped() {
         var tapped = state.pauseNext;
+        if (!tapped || planPending()) {
+            return;
+        }
         state.pauseNext = null;
-        if (tapped && tapped.plan === state.planned) {
+        if (tapped.plan === state.planned) {
             hub.player.pause();
         }
     }
@@ -2159,7 +2181,8 @@
         } else {
             ok = applyBoost(on, true);
         }
-        var why = boostSupported() && !audioEl() ? 'Voice boost works once the book plays' : 'Voice boost isn\'t available in this browser';
+        var why = !boostSupported() ? 'Voice boost isn\'t available in this browser'
+            : audioEl() ? 'Voice boost isn\'t available for this book' : 'Voice boost works once the book plays';
         toast(!ok ? why : on ? 'Voice boost on' : 'Voice boost off');
         render();
     }
@@ -3627,7 +3650,7 @@
     // Loads a page's content with Jellyfin's spinner, and draws it unless the page was closed meanwhile.
     function loadScreen(s, request, draw, what) {
         spinner(true);
-        return request.then(function (data) {
+        return newestLoad(s, request).then(function (data) {
             spinner(false);
             if (!s.closed) {
                 draw(s, data);
@@ -3637,6 +3660,16 @@
             if (!s.closed) {
                 s.el.innerHTML = emptyHtml('Could not load ' + what + '.');
             }
+        });
+    }
+
+    // A page's load, settled only while its newest (an older one can answer last).
+    function newestLoad(s, request) {
+        var n = s.loads = (s.loads || 0) + 1, never = new Promise(function () {});
+        return request.then(function (data) {
+            return s.loads === n ? data : never;
+        }, function (err) {
+            return s.loads === n ? Promise.reject(err) : never;
         });
     }
 
@@ -3716,8 +3749,9 @@
         }
     }
 
+    // The first answer stands (see closeItem).
     function closeDialog(d, result) {
-        if (!d || d.closed) {
+        if (!d || d.closed || d.closing) {
             return;
         }
         d.result = result;
@@ -3771,7 +3805,7 @@
             }
             d.el.addEventListener('click', function (e) {
                 var b = e.target.closest('.actionSheetMenuItem');
-                if (b) {
+                if (b && !d.closing) {
                     picked = b.getAttribute('data-id');
                     closeDialog(d);
                 }
@@ -3845,8 +3879,10 @@
             var input = d.el.querySelector('input');
             d.el.querySelector('form').addEventListener('submit', function (e) {
                 e.preventDefault();
-                value = input.value;
-                closeDialog(d);
+                if (!d.closing) {
+                    value = input.value;
+                    closeDialog(d);
+                }
             });
             setTimeout(function () {
                 try {
@@ -5305,7 +5341,7 @@
             if (people) {
                 q.people = true;
             }
-            return api.get('Books', q).then(function (books) {
+            return newestLoad(s, api.get('Books', q)).then(function (books) {
                 books.forEach(function (b) {
                     // What a search looks in, lower-cased once per load rather than on every key typed.
                     b.searchText = [b.Title, b.Author, b.Series].concat(b.Narrators || [], b.Genres || []).filter(Boolean).join('\n').toLowerCase();
