@@ -2323,12 +2323,34 @@ async Task<bool> CutOff(Func<CancellationToken, Task> request)
 var cutEdit = await CutOff(ct => svc.EditAsync(cutBook, new EditRequest { Title = "Dawn", Author = "Octavia E. Butler", Series = "Xenogenesis", SeriesIndex = 1 }, ct));
 Check("edit cut off at the people: the item saved whole, its fields locked, and the plugin's pages show it",
     cutEdit && cutFile.LockedFields.Contains(MetadataField.Cast) && index.GetBook(cutBook.Id)?.Series == "Xenogenesis", $"{cutEdit} {string.Join(",", cutFile.LockedFields)} {index.GetBook(cutBook.Id)?.Series}");
+// ReapplyAsync takes no token, so no cut-off can reach it: CutOff only tells that Jellyfin saved the people (they cut
+// the request off) and then the item
 var cutReapply = await CutOff(_ => svc.ReapplyAsync(cutBook, overrides.Get(cutBook.Key)!));
-Check("an edit put back after a rename, cut off at the people (the server stopping): the item saved whole", cutReapply);
+Check("an edit put back after a rename: Jellyfin saves its people, then the item", cutReapply);
 var cutCover = await CutOff(ct => svc.SaveCoverAsync(cutBook, new MemoryStream(new byte[] { 1, 2, 3 }), "image/png", ct));
 Check("cover upload cut off once Jellyfin has the image: the item saved, the cover kept with the book", cutCover && File.Exists(overrides.Get(cutBook.Key)?.CoverFile ?? ""), $"{cutCover} {overrides.Get(cutBook.Key)?.CoverFile}");
 var cutUrl = await CutOff(ct => svc.SaveCoverFromUrlAsync(cutBook, "https://example.org/dawn.jpg", ct));
 Check("cover from an address cut off once Jellyfin has it: the item saved, the address kept with the book", cutUrl && overrides.Get(cutBook.Key)?.CoverUrl == "https://example.org/dawn.jpg", $"{cutUrl} {overrides.Get(cutBook.Key)?.CoverUrl}");
+using (var cutFirst = new CancellationTokenSource())
+{
+    cutFirst.Cancel();
+    var (cutFirstImages, cutFirstSaves) = (savedImages.Count, SavesOf(cutFile.Id));
+    string cutFirstEnd;
+    try
+    {
+        await svc.SaveCoverFromUrlAsync(cutBook, "https://example.org/dawn-first.jpg", cutFirst.Token);
+        cutFirstEnd = "ran";
+    }
+    catch (OperationCanceledException ex)
+    {
+        cutFirstEnd = ex.GetType().Name;
+    }
+
+    Check("cover from an address, its request cut off before it starts: no image saved, the item not saved, the address as it was",
+        cutFirstEnd != "ran" && savedImages.Count == cutFirstImages && SavesOf(cutFile.Id) == cutFirstSaves && overrides.Get(cutBook.Key)?.CoverUrl == "https://example.org/dawn.jpg",
+        $"{cutFirstEnd} {savedImages.Count - cutFirstImages} {SavesOf(cutFile.Id) - cutFirstSaves} {overrides.Get(cutBook.Key)?.CoverUrl}");
+}
+
 ResponseCache.Clear();
 var cutEdits = new EditController(svc, users, MetaWith(olHttp)) { ControllerContext = controller.ControllerContext };
 var cutIdentify = await CutOff(ct => cutEdits.ApplyMetadata(cutBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, ct));
