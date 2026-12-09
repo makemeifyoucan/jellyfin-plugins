@@ -30,12 +30,11 @@ Code a plugin ships (its device scripts, settings pages and server code: what go
 another plugin, and no conversation edits another plugin's folder. A patch two plugins need is written in each, for its
 own players or pages, and handed over as a copy through *Plugin TODOs* (below): whichever plugin fixes it first adds an
 item for the other. A later change to a patch the other plugin also carries (a review fix, a change a new Jellyfin
-version needs) is handed over the same way, with an item for the change: look for the other plugin's copy in the
-patch's ledger entry and in the items, closed ones included (search for its commit or the code it touches). A patch
-every plugin needs gets an item for each from the plugin that fixes it first, plus an `all-` item for the All plugins
-conversation that tracks them, as with the Range and Vary gaps in each plugin's edit of Jellyfin's web page (Home Load
-Probe's `a1608d9` was the copy the others adapted; `all-index-range-head`). Build and test code that two or more
-plugins need goes in `tools/`, which the All plugins conversation keeps.
+version needs) is handed over the same way, with an item for the change: look for the other plugin's copy in the patch's
+ledger entry and in the items, closed ones included (search for its commit or the code it touches). A patch every plugin
+needs gets an item for each from the plugin that fixes it first, plus an `all-` item for the All plugins conversation
+that tracks them. Build and test code that two or more plugins need goes in `tools/`, which the All plugins conversation
+keeps.
 
 The main case is Web Client Fixes and DogEar, split by player:
 - **DogEar first:** when the bug also hits Jellyfin's own players (it usually does), a `wcf-` item has Web Client Fixes
@@ -146,9 +145,8 @@ the same commit kinds and test rules apply, and a moved shell script is proven b
 **A claim you didn't check yourself,** wherever you meet it (an item, a ledger entry, another plugin's notes or copy, a
 peer's message), is checked before anything builds on it, against what could disprove it: Jellyfin's code
 (`../jellyfin/`, file and line), the plugin's code in this repository, or a probe. A peer's answer is a lead to check,
-not the check: "both copies load at every start" was copied into three plugins' items before a restart disproved it. A
-claim that turns out wrong is corrected where you found it, at once: your own items and the ledger yourself, another
-plugin's items through its conversation (*Talk to each other*, below).
+not the check. A claim that turns out wrong is corrected where you found it, at once: your own items and the ledger
+yourself, another plugin's items through its conversation (*Talk to each other*, below).
 
 **A fix** (steps 1 and 2 are written for a Jellyfin bug; a bug in your plugin's own code starts at step 2's live check
 with your plugin alone, without its no-plugin run or its release-candidate comparison):
@@ -192,8 +190,8 @@ any code lands:
    is known and what is open in the item and report: going on needs the user.
 3. **Look before researching:** the ledger (as for a bug), the open and closed items, and `git log` for the subject (a
    file, a commit, a symptom); for a question about Jellyfin's behaviour, upstream too (Jellyfin's issues and pull
-   requests, its main branch or latest RC). Write in the item what was searched, "nothing found" included: one commit
-   was checked four times in a day, and the Range/Vary gap was found three times.
+   requests, its main branch or latest RC). Write in the item what was searched, "nothing found" included, so it isn't
+   searched again.
 4. **Check the premise, don't copy it** (*A claim you didn't check yourself*, above); what counts as Jellyfin's bug is
    in *One plugin per conversation* (above).
 5. **Measure before optimizing:** a speed or size idea starts with a baseline (the command, the Jellyfin version, three
@@ -223,21 +221,10 @@ any code lands:
 11. **A no-go closes the item without shipping** (*An item closed without shipping*, below), keeping the verdict, so a
     "no" is never researched twice.
 
-**Proving a reorganization:** by a tool, not by reading the diff (reorganizations checked by reading have hidden real
-changes). `tools/check-moves.sh --plugin <Folder> <base> [<head>]` (no `<head>`: the working tree) checks every changed
-file it can, and lists every other changed file in the repository as not checked (CSS, HTML, project files, tests' C#,
-README): read those.
-- Any script (`tools/check-moves.js`), tests included: in every scope (the program, an immediately-called function or
-  arrow function, a function's body) the same statements, token for token, in the same order; a renamed script is
-  checked against its old name. Function declarations may move within their scope (they hoist); `var` initializers,
-  top-level calls, `test(…)` registrations and listener registrations may not.
-- The plugin's C# (`tools/check-moves-cs.py`; the folder of `<Folder>/Jellyfin.Plugin.*/*.csproj`): the same members,
-  each compared whole (attributes, signature, body), so a member can move but nothing inside it can; an enum's body and
-  a record's parameters keep their order; a type declared in one file keeps its serialized member order (JSON and XML
-  follow it); static initializers keep their order, and none names a static field, property or method from another file
-  of a partial type. It relies on four spaces a level, and can't check a plugin with a string literal that spans lines
-  (exit 2): then read the C# and name it in the commit. `--dll` can show that only usings, comments or layout changed
-  (both versions built without a PDB, byte for byte; run it through the lock).
+**Proving a reorganization:** by `tools/check-moves.sh --plugin <Folder> <base> [<head>]` (no `<head>`: the working
+tree), not by reading the diff. Read every changed file it lists as not checked (CSS, HTML, project files, tests' C#,
+README). What it compares and its limits (a plugin's C# with a string literal that spans lines exits 2: read the C# and
+name it in the commit; `--dll`, through the lock): README *Code organization*.
 - What the tool rejects isn't a reorganization: a changed or moved statement, or a new helper, makes it a simplify. A
   script split into a new file fails the tool (a new file, and statements gone from the old one): it is a reorganize
   only when the commit names the split and the files were read, with a `medium` `/code-review`, and it is never listed
@@ -249,36 +236,24 @@ README): read those.
 - Then build and run the suites alone on the finished stack, with the same pass counts; the live check alone only when
   a file the tool didn't check is a page or a device script.
 
-**Organization and readability:**
-- One concern per section. A script over 500 lines opens with a map of its sections, kept in step with the headers; a
-  section over 300 lines gets sub-section headers the map lists. Not one concern per file: Web Client Fixes ships one
-  script on purpose, so each device makes a single cached request.
-- Headers are comment lines of their own: `// `, four or more `=` or `-`, then a title. They rank by their rule: `=`
-  above `-`, and a longer rule above a shorter one. A header's name, the one the map gives it, is its title up to the
-  first `: ` or ` (`. The map names, in their order, every top-level header and every header in a section of over 300
-  lines; headers of one name in a row share one mention (Web Client Fixes' `fix: <id>`, one section per fix), so what
-  follows the name isn't checked. A map keeps that list together, ahead of any other prose that uses the same words:
-  the check finds a name as words anywhere after the one before it, so later prose can stand in for a name left out.
+**Organization and readability** (the details, and what `tools/check-organization.js` checks: README *Code
+organization*):
+- One concern per section. A script over 500 lines opens with a map of its sections, kept in step with its headers
+  (comment lines of their own: `// `, four or more `=` or `-`, a title); a section over 300 lines gets sub-section
+  headers the map lists. Not one concern per file: Web Client Fixes ships one script on purpose, so each device makes a
+  single cached request.
 - A function over 80 lines (other than a closure that holds sections of its own, or the one a script runs in), and a
   test file whose order has drifted from its code's sections, are put right by a simplify the next time that code
-  changes: `tools/check-moves.sh` can't prove either. `tools/check-organization.js` (below) keeps new long functions
-  out; a test file's order is checked only where a plugin's own suite does it.
-- `tools/check-organization.js <Folder>`, which `./build.sh` runs for each plugin (not with `--no-tests`), checks the
-  plugin's shipped `.js` files (a page's inline script isn't checked): the maps, no more than 300 lines without a header
-  (in a script over 500 lines), and no function over 80 lines. The plugin's `tests/organization.json` lists the long
-  stretches and functions it still carries, each with its length as a ceiling: anything else fails the build, and so
-  does a listed one past its ceiling or no longer there (the list only shrinks). Until a plugin has that file, the
-  findings are only printed. Raise a ceiling only on purpose, and say why in the commit.
+  changes: `tools/check-moves.sh` can't prove either.
+- `./build.sh` runs `tools/check-organization.js` on each plugin's shipped scripts. A plugin's `tests/organization.json`
+  lists the long stretches and functions it still carries, each with its length as a ceiling, and the list only shrinks:
+  raise a ceiling only on purpose, and say why in the commit.
 - A helper two sections use goes in the file's shared helpers; code one section uses stays in that section.
 - C#: a type per file, except small types only one other type uses (a plugin's `CLAUDE.md` names any other
   exception).
 - Comments say why (often a Jellyfin bug, with its file and line or its issue in a code span); names say what.
-- The build stays at 0 warnings, with unused usings as warnings (IDE0005), for every plugin from the repository's root:
-  `Directory.Build.targets` turns the check on in each plugin's own project (`Jellyfin.Plugin.*`, not its tests) and
-  makes every compiler, analyzer or NuGet restore warning there an error (NuGet's audit warnings stay warnings: an
-  advisory on a package Jellyfin pulls in is no plugin's to fix), and the root `.editorconfig` makes IDE0005 a warning.
-  A plugin needs nothing of its own for it. Removing some usings can make others unneeded: build again until none is
-  left.
+- The build stays at 0 warnings, unused usings included (`Directory.Build.targets` and `.editorconfig` do it for every
+  plugin): removing some usings can make others unneeded, so build again until none is left.
 - After a rename or a move, search the open Plugin TODOs items and the ledger for the old names, and update them.
 
 **Scripts every device loads:** a script a plugin adds to Jellyfin's web page is loaded and run on every page load by
@@ -298,8 +273,10 @@ Server code that runs on every request returns after one switch or path check wh
 
 **When to do what:**
 - **Every change:** build your plugin alone (`./build.sh --plugin <Folder>`).
-- **The live check alone,** when a page, a device script or server code changed: per fix, or once per batch on the
-  stacked result before pushing, with what it covered in the pull request text.
+- **The live check alone,** when a page, a device script or server code changed: `JELLYFIN_LIVE_PLUGINS=<Folder>
+  ./tools/live-server.sh`, then `node tools/live-pages.js <dir>` and the plugin's own live checks (README *Checking the
+  plugins in a real Jellyfin*), per fix or once per batch on the stacked result before pushing. The pull request says
+  what it covered, alone and (before a release, with every plugin installed) together, and what still needs a device.
 - **Every batch** (the commits since the last review round: a few fixes, a feature, a rewrite), before its pull request
   and at the latest before the version commit: `/simplify` on the batch's diff, tests and tools included, then
   `/code-review` on the same diff with the simplify's commits in, so it reads the final code. A review follows every
@@ -320,11 +297,10 @@ Server code that runs on every request returns after one switch or path check wh
   on that part, fix it on top instead, and say why.
 - **The whole plugin:** `/code-review <level> <Folder>/` over all of its code, one run per lane for a plugin over 2,000
   lines, before its first release, after a batch whose fix and feature commits change more than 1,000 lines (`git diff
-  --shortstat`, added plus removed), and when the user asks: whole-plugin reviews have found bugs in code that had
-  shipped for weeks. Before a first release, in this order, so the review comes after every change it covers: the
-  batch's last review round, a reorganize of what is due, a simplify of the whole plugin, the whole plugin's review,
-  then the version commit. After a 1,000-line batch, the same order without the simplify, before the next version
-  commit.
+  --shortstat`, added plus removed), and when the user asks. Before a first release, in this order, so the review comes
+  after every change it covers: the batch's last review round, a reorganize of what is due, a simplify of the whole
+  plugin, the whole plugin's review, then the version commit. After a 1,000-line batch, the same order without the
+  simplify, before the next version commit.
 - **Reorganize** when it is due: a map out of step with its headers, a script past 500 lines without one, a section past
   300 lines without sub-sections, two concerns in one section, a C# file against the type-per-file rule (above), a
   plugin's first release, a batch whose fix and feature commits change more than 1,000 lines (above). Only those last
@@ -360,47 +336,24 @@ what each release candidate brings is below. Live checks log refused requests to
 Chromecast script and fonts) and to Jellyfin's movie metadata providers: harmless, and left blocked on purpose. A
 conversation in the Default environment lacks these: say so to the user rather than working around it.
 
-jellyfin-web's own tests or build: its `npm ci` stops on `classlist.js`, a GitHub archive download (for old browsers)
-that the session's GitHub access refuses, and it expects Node 24 and npm 11 (the environment has Node 22). Work in a
-copy, so `../jellyfin/jellyfin-web` stays as cloned:
-```bash
-cp -r ../jellyfin/jellyfin-web <scratchpad>/jellyfin-web && cd <scratchpad>/jellyfin-web
-node -e 'const fs = require("fs"), rd = f => JSON.parse(fs.readFileSync(f));
-  const wr = (f, j) => fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
-  const p = rd("package.json"), l = rd("package-lock.json"); delete p.dependencies["classlist.js"];
-  delete l.packages[""].dependencies["classlist.js"]; delete l.packages["node_modules/classlist.js"];
-  wr("package.json", p); wr("package-lock.json", l)'
-sed -i '/classlist.js/d' src/lib/legacy/index.ts
-npx -y npm@11 ci --ignore-scripts --engine-strict=false --no-audit --no-fund
-npm test
-```
-Checked on jellyfin-web's main (13.0.0, December 2026) with Node 22: `npm ci` takes about 30 seconds, `npm test`
-passes (236 tests), and `npm run build:development` builds in about a minute. The `sed` line matters only to a build:
-the tests don't load `src/lib/legacy/index.ts`.
+jellyfin-web's own tests or build need a patched copy (its `npm ci` stops on `classlist.js` here): README
+*jellyfin-web's own tests and build*.
 
 Jellyfin's next version (README *Checking against Jellyfin's next version*): at each release candidate the All plugins
 conversation runs `tools/dev-check.sh` and hands each plugin an item for its own checks on it (`<prefix>-rc-<version>`):
 Web Client Fixes, whether each fix's bug is still there and its patch still applies on the RC's jellyfin-web; the
 others, their own live checks. What fails there becomes Plugin TODOs work, and holds up no release.
 
-Check a settings page or a device script you change in a real Jellyfin, with your plugin alone
-(`JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh`, then `node tools/live-pages.js <dir>`, and the plugin's own
-live checks where it has them, such as `node DogEar/tools/live-player.js`; README *Checking the plugins in a real
-Jellyfin*). Before a release that changes one, check it again with every plugin installed (the final check, above),
-and say in the pull request what was checked live, alone and together, and what still needs a device.
-
 ## Releasing a plugin version: the usual process
 
 Release only when the user asks; until then, a plugin's fixes wait on its branch, unmerged, as open `release` items in
 *Plugin TODOs* (below). Only the All plugins conversation's work, or what the user asks for, merges to `main` without a
-release. Follow the steps in `README.md` under *Releasing*, every time and in that order. The GitHub release is created
-before the pull request is merged. In a Claude session:
+release. Follow README *Releasing*, every step, in order. In a Claude session:
 
-- **Claude sessions can't create GitHub releases**: the API refuses ("Creating, editing, or deleting releases is not
-  permitted for this session type"). At step 5, send the user the exact zip and notes file from `artifacts/` (as files
-  they can download), with both ways to create the release: the website (*Target*, then the **Branches** tab, then the
-  pull request's branch; the *Recent commits* tab lists only `main`'s commits) and the `gh release create` command
-  with `--target <the full head SHA>` and `--prerelease`. Then wait for the user to say it is published.
+- **The user creates the GitHub release:** Claude sessions can't (the API refuses). At step 5, send the user the exact
+  zip and notes file from `artifacts/` as files they can download, with README step 5's command (`--target <the full
+  head SHA>`) and its website path (the *Recent commits* tab lists only `main`'s commits), then wait for the user to say
+  it is published.
 - **Check `main` twice,** as other conversations push too: before opening the pull request, and before sending the user
   the release's files. `git fetch origin main`; if it moved, merge it into the branch, run `./build.sh`, confirm the new
   version still reports `unchanged`, and push. Once the release exists, don't merge `main` into the branch: the pull
@@ -409,11 +362,10 @@ before the pull request is merged. In a Claude session:
 - **Never merge before the release exists and checks out** (README step 6: tag on the head commit, zip MD5 equal to
   `manifest.json`). Merge through the API with `merge_method=merge` and `sha` set to the head SHA from
   `git rev-parse HEAD`; never type a SHA by hand.
-- **Run `./build.sh --manifest --release <Folder>` once per version.** After that, rebuild without `--manifest` and
-  expect `unchanged` until the release. Once the plugin changes after a release, rebuilds report the released version
-  `CHANGED`: that is expected until the next version is set. `--manifest` stops when a plugin `--release` names has a
-  build that changed under its listed version, or didn't change at all: bump that plugin's version. For another plugin
-  it only warns. Never use `--replace` (which overwrites a listed version) on a version that has been published.
+- **`./build.sh --manifest --release <Folder>` once per version.** Later rebuilds without `--manifest` report it
+  `unchanged` until the release; a plugin changed after its release reports that version `CHANGED` until its next is
+  set. When `--manifest` stops on a plugin `--release` names (README step 2), bump its version; never `--replace` (which
+  overwrites a listed version) a published one.
 - **After merging**, verify README step 8, move the shipped items' device steps to their checklists and close the items
   (*Plugin TODOs*, below), set the ledger entries of the fixes it shipped to `fixed` with `fix` and `since` (DogEar: its
   `dogear` field; below), then fast-forward the working branch to `main`.
@@ -431,19 +383,10 @@ both, so the next conversation finds it.
 
 ## Web Client Fixes: the bug ledger
 
-Web Client Fixes keeps a record of every Jellyfin bug it has looked at, in the user's **WCF Bug Ledger** page in
-Claude: https://claude.ai/artifact/14npUcc6S6n5mNATo2JxMu. Read and write it with the ArtifactData tool, collection
-`bugs`. There is one document per fix (`fix-<fix id>`, with every issue it covers) and one per other bug, named after
-its first issue (`web-N`, `android-N`, `server-N`). A bug nobody reported has empty `issues` and, until a fix covers
-it, an id from the part it hits and a short slug (`web-<slug>`, `android-<slug>`, `server-<slug>`). Each document has
-a `status`:
-- `fixed`: a fix ships
-- `chosen`: picked to implement
-- `candidate`: still being weighed
-- `rejected`: not fixable here, with the reason
-- `retired`: Jellyfin fixed it and the fix was removed
-
-The page's *How the ledger is kept* section names the fields.
+Every Jellyfin bug Web Client Fixes has looked at is in the user's **WCF Bug Ledger** page in Claude,
+https://claude.ai/artifact/14npUcc6S6n5mNATo2JxMu, read and written with the ArtifactData tool (collection `bugs`). Its
+*How the ledger is kept* gives the ids, the statuses (`fixed`, `chosen`, `candidate`, `rejected`, `retired`) and the
+fields.
 
 - **Before proposing or researching a bug**, look it up: `query` with `where` `[["issues", "array-contains",
   "jellyfin-web #1234"]]` (or `jellyfin-android #N`, `jellyfin #N`). A bug nobody reported can't be found that way, so
@@ -489,9 +432,10 @@ commit TODO notes to the repository.
   closes once every step on it has been checked (below).
 - **An item closed without shipping** (an idea's no-go, a fix that turns out unneeded, a limit that went away): `status`
   `done`, `closedIn` `not done: <why, in one line>` (`not done: <ledger id>`, for a Jellyfin bug), `updated` today, with
-  its evidence kept in the item or its Claude doc. Items are closed, never deleted, so the evidence stays. Reopen one
-  (clearing `closedIn`) only when something its reason named changes, and say what; one the user closed, only after
-  asking (*The user writes the list too*, below).
+  its evidence kept in the item or its Claude doc. Items are closed, never deleted, so the evidence stays.
+- **Reopen** an item (clearing `closedIn`) only when something its reason named changes, and say what. One the user
+  closed (no `closedIn`): ask first, when something was still pending on it or its reason changed. A release adding
+  steps to a closed device checklist reopens it without asking.
 - **Leave other plugins' items alone** unless the user asks, or to put the copy of a shared fix in the item that hands
   it over (above); if your work changes one, say so to the user.
 - **Read again** after finishing a task (it catches handoffs and items the user closed on the page) and before a release
@@ -531,13 +475,12 @@ commit TODO notes to the repository.
 - **Device checklists:** one open `device` item per plugin and device, with the id `<prefix>-device-<device>`
   (`wcf-device-android-app`, `-tv`, `-desktop`, `-browsers`, `-ios`, …). Each step says what to do and what the user
   should see, and names the version it shipped in; a checklist may run past 2,000 characters, a short paragraph a step.
-  A release adds its steps to the right checklist instead of opening an item of its own, reopening it (clearing
-  `closedIn`) if it was closed: the one reopen of a user-closed item that needs no asking. The user checks rarely, one
-  sitting per device, and marks the item done on the page once every step passed. After a partial sitting the user tells
-  your conversation which steps passed: trim the list, and turn a step that failed into a fix.
-- **The user writes the list too:** marks items done on the page (device checklists, mostly) and may add or edit items.
-  Ask before reopening an item the user closed (a device checklist a release adds steps to aside), when something was
-  still pending on it or its reason changed.
+  A release adds its steps to the right checklist instead of opening an item of its own, reopening it if it was closed
+  (*Reopen*, above). The user checks rarely, one sitting per device, and marks the item done on the page once every step
+  passed. After a partial sitting the user tells your conversation which steps passed: trim the list, and turn a step
+  that failed into a fix.
+- **The user writes the list too:** marks items done on the page (device checklists, mostly) and may add or edit items
+  (*Reopen*, above).
 - **Waiting on other work** (another plugin's change, a merge): `kind` `waiting`, with what it waits for named in
   `details`. Once that work is in (merged to `main`, or, for a Jellyfin version, the environment moved to it), the
   conversation the item is for makes it `todo` (or `release`, once committed) or closes it.
