@@ -385,8 +385,9 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
   task: the commits and the conversation hold those.
 - **Ping the conversation an item is for,** so it checks *Plugin TODOs*: each is titled with its plugin's name, or
   `All plugins`. `send_message` with `session_name` set to that title and no `session_id` sends nothing and returns
-  its session id; then send with both, `priority` `later`. When no conversation has that title, tell your user the item
-  is waiting. The item is the record: a ping never replaces it, and says nothing the item doesn't.
+  its session id; then send with both, `priority` `later`. When several have the title, ask your user which; when none
+  has it, tell your user the item is waiting. The item is the record: a ping never replaces it, and says nothing the
+  item doesn't (write what the ping needs into the item first).
   - **When:** you add an item for it; an item of its stops waiting (the work it waited on merged) or its copy changes (a
     later change to a shared patch, above); you finish an item it handed you (so it can update its tracker); or your
     user asks you to check with it.
@@ -395,7 +396,7 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
     request it landed in and whether it shipped. Read the items again just before sending: a ping that asks for work
     already done costs the other conversation a check.
   - **On a ping:** check what it reports against the source (`git fetch`, the item), note the items and tell your user,
-    and start the work only when your user picks it. Ping back when it is done.
+    and start the work only when your user picks it.
 - **`details` say what is open now:** where in the code, how to check it, and one line of what is done, with the
   commits. Rewrite them when that changes rather than adding dated notes under them, and keep them under about 2,000
   characters.
