@@ -1,15 +1,19 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
 using System.Security.Claims;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Session;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -24,18 +28,20 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// administrator's own GET /Sessions and plugins reading ISessionManager.Sessions (Server Control Interface's Sessions
 /// page) show none until the transcode's next progress report brings a new TranscodingInfo (TranscodeManager.cs 351):
 /// a few seconds, or for good once the transcode is throttled or done. GetSessions has no other caller.
-/// Here each GET /Sessions notes every live TranscodingInfo whose type isn't none before Jellyfin answers it, and once
-/// the last listing in flight has answered (its answer written: a user who isn't an administrator still gets none, as
-/// Jellyfin means), puts the noted type back on those same objects where it is none. Nothing else sets a noted one to
-/// none: a new type comes with a new object. While a listing is in flight (a few ms), other readers can still see none.
-/// The switch is read on every request; while it is on, a request costs a look at its method and path.
-/// Checking: a plain listing (no deviceId or controllableByUserId, so all the user's own sessions are in it) by a user
-/// who isn't an administrator, with a transcode of theirs whose type isn't none: none after it is the bug (and it is
-/// put back, as always); the type kept is a clean pass. Watching (off): the bug brings the fix back on, and the type is
-/// put back. Both recorded with the device from the listing's sign-in, as a device's report would be. Stepped in counts
-/// a device's listings that cleared a type, once a minute: jellyfin-web asks again each time its cast menu opens.
+/// Here, an MVC action filter on that endpoint (SessionController.GetSessions): for a user who isn't an administrator
+/// (administrators and API keys carry the Administrator role, and Jellyfin leaves their listings alone), every live
+/// TranscodingInfo whose type isn't none is noted before the action; after it, the answer's entries holding a noted
+/// one get a copy of it as Jellyfin left it (none, as Jellyfin means them to see), and once the last listing in flight
+/// is past that, the noted type is put back on those same objects where it is none, before any answer is written.
+/// Nothing else sets a noted one to none: a new type comes with a new object. While GetSessions runs, other readers can
+/// still see none. The switch is read at every MVC action; while it is on, an action costs a look at its name.
+/// Checking: a plain listing (no deviceId or controllableByUserId, so all the user's own sessions are in it) with a
+/// transcode of theirs whose type isn't none: none after the action is the bug (and it is put back, as always); the same
+/// object with its type kept is a clean pass. Watching (off): the bug brings the fix back on, and the type is put back.
+/// Both recorded with the device from the listing's sign-in, as a device's report would be. Stepped in counts a device's
+/// listings that cleared a type, once a minute: jellyfin-web asks again each time its cast menu opens.
 /// </summary>
-public sealed class SessionsHardwareStartupFilter : IStartupFilter
+public sealed class SessionsHardwareFilter : IAsyncActionFilter
 {
     public const string FixId = "sessions-hardware";
 
@@ -45,76 +51,75 @@ public sealed class SessionsHardwareStartupFilter : IStartupFilter
     // Stepped in: a device's listings count once in this long (its cast menu opened again and again).
     private static readonly TimeSpan CountEvery = TimeSpan.FromMinutes(1);
 
-    private readonly ILogger<SessionsHardwareStartupFilter> _logger;
+    // What a copy of a TranscodingInfo takes: every public property it can read and write (strings, enums, numbers).
+    private static readonly PropertyInfo[] Copied = typeof(TranscodingInfo).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+        .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0).ToArray();
+
+    private readonly ILogger<SessionsHardwareFilter> _logger;
     private readonly object _lock = new();
 
     // Every live TranscodingInfo noted by the listings in flight, with its type as it was before the first of them.
     private readonly Dictionary<TranscodingInfo, HardwareAccelerationType> _noted = new(ReferenceEqualityComparer.Instance); // under _lock
     private int _listings; // under _lock: listings in flight
 
-    public SessionsHardwareStartupFilter(ILogger<SessionsHardwareStartupFilter> logger)
+    public SessionsHardwareFilter(ILogger<SessionsHardwareFilter> logger)
     {
         _logger = logger;
     }
 
-    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
+    public Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        return app =>
-        {
-            app.Use(Watch);
-            next(app);
-        };
+        return Plugin.Config.FixSessionsHardware
+            && context.ActionDescriptor is ControllerActionDescriptor { ControllerName: "Session", ActionName: "GetSessions" }
+            && !context.HttpContext.User.IsInRole(Administrator)
+            ? Listing(context, next)
+            : next();
     }
 
-    // Outside Jellyfin's base URL (a startup filter's middleware comes first), so the path ends with it rather than is it.
-    private static bool IsListing(HttpRequest request)
+    private static TranscodingInfo Copy(TranscodingInfo from)
     {
-        if (!HttpMethods.IsGet(request.Method))
+        var to = new TranscodingInfo();
+        foreach (var p in Copied)
         {
-            return false;
+            p.SetValue(to, p.GetValue(from));
         }
 
-        var path = request.Path.Value.AsSpan().TrimEnd('/');
-        return path.EndsWith("/Sessions", StringComparison.OrdinalIgnoreCase);
+        return to;
     }
 
-    private Task Watch(HttpContext context, RequestDelegate next)
+    private async Task Listing(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        return Plugin.Config.FixSessionsHardware && IsListing(context.Request) ? Listing(context, next) : next(context);
-    }
-
-    private async Task Listing(HttpContext context, RequestDelegate next)
-    {
-        var mode = FixRetirement.ModeNow(FixId);
-        List<Noted>? mine = null;
-        if (mode is not null && context.RequestServices.GetService<ISessionManager>() is { } sessions)
+        if (FixRetirement.ModeNow(FixId) is not { } mode || context.HttpContext.RequestServices.GetService<ISessionManager>() is not { } sessions)
         {
-            try
-            {
-                mine = Note(sessions);
-            }
-            catch (Exception ex)
-            {
-                // The listing goes on as Jellyfin answers it.
-                _logger.LogError(ex, "Web Client Fixes: could not note the sessions' hardware acceleration before {Path}", context.Request.Path);
-            }
+            await next().ConfigureAwait(false); // retired
+            return;
         }
 
+        List<Noted> mine;
         try
         {
-            await next(context).ConfigureAwait(false);
+            mine = Note(sessions);
+        }
+        catch (Exception ex)
+        {
+            // The listing goes on as Jellyfin answers it.
+            _logger.LogError(ex, "Web Client Fixes: could not note the sessions' hardware acceleration before listing them");
+            await next().ConfigureAwait(false);
+            return;
+        }
+
+        ActionExecutedContext? done = null;
+        try
+        {
+            done = await next().ConfigureAwait(false);
         }
         finally
         {
-            if (mine is not null)
-            {
-                Answered(context, mine, mode!.Value);
-            }
+            Answered(context.HttpContext, done, mine, mode);
         }
     }
 
-    // Before Jellyfin answers: every live transcode with a type, as the listings in flight first saw it (one of them may
-    // have set it to none already).
+    // Before the action: every live transcode with a type (one a listing in flight cleared already stays noted as it was).
     private List<Noted> Note(ISessionManager sessions)
     {
         lock (_lock)
@@ -122,28 +127,11 @@ public sealed class SessionsHardwareStartupFilter : IStartupFilter
             var mine = new List<Noted>();
             foreach (var session in sessions.Sessions)
             {
-                if (session.TranscodingInfo is not { } info)
+                if (session.TranscodingInfo is { HardwareAccelerationType: { } type } info && type != HardwareAccelerationType.none)
                 {
-                    continue;
+                    _noted.TryAdd(info, type);
+                    mine.Add(new Noted(session, info));
                 }
-
-                var had = info.HardwareAccelerationType;
-                if (!_noted.TryGetValue(info, out var type))
-                {
-                    if (had is not { } now || now == HardwareAccelerationType.none)
-                    {
-                        continue;
-                    }
-
-                    type = now;
-                }
-
-                mine.Add(new Noted(session, info, type, had is { } h && h != HardwareAccelerationType.none));
-            }
-
-            foreach (var n in mine)
-            {
-                _noted.TryAdd(n.Info, n.Type);
             }
 
             _listings++;
@@ -151,26 +139,33 @@ public sealed class SessionsHardwareStartupFilter : IStartupFilter
         }
     }
 
-    // Once Jellyfin has answered: what this listing did to the user's own transcodes, then, after the last listing in
-    // flight, every noted type put back.
-    private void Answered(HttpContext context, List<Noted> mine, FixMode mode)
+    // After the action: the answer given copies, what it did to the user's own transcodes, then, after the last listing
+    // in flight, every noted type put back. Should the copies fail, nothing is put back: the answer holds the live objects.
+    private void Answered(HttpContext http, ActionExecutedContext? done, List<Noted> mine, FixMode mode)
     {
+        var copied = false;
         int cleared = 0, kept = 0;
         try
         {
-            var user = context.User;
-            var plain = !context.Request.Query.ContainsKey("deviceId") && !context.Request.Query.ContainsKey("controllableByUserId");
-            if (Guid.TryParse(user.FindFirstValue(Claims.UserId), out var userId) && userId != Guid.Empty && !user.IsInRole(Administrator))
+            lock (_lock)
             {
-                lock (_lock)
+                if (done?.Result is ObjectResult { Value: IEnumerable<SessionInfoDto> answer })
                 {
-                    foreach (var n in mine)
+                    foreach (var dto in answer)
                     {
-                        if (!n.WasSet || !(n.Session.UserId.Equals(Guid.Empty) || n.Session.ContainsUser(userId)))
+                        if (dto.TranscodingInfo is { } info && _noted.ContainsKey(info))
                         {
-                            continue;
+                            dto.TranscodingInfo = Copy(info);
                         }
+                    }
+                }
 
+                copied = true;
+                var plain = !http.Request.Query.ContainsKey("deviceId") && !http.Request.Query.ContainsKey("controllableByUserId");
+                if (Guid.TryParse(http.User.FindFirstValue(Claims.UserId), out var userId) && userId != Guid.Empty)
+                {
+                    foreach (var n in mine.Where(n => n.Session.UserId.Equals(Guid.Empty) || n.Session.ContainsUser(userId)))
+                    {
                         if (n.Info.HardwareAccelerationType == HardwareAccelerationType.none)
                         {
                             cleared++;
@@ -183,32 +178,35 @@ public sealed class SessionsHardwareStartupFilter : IStartupFilter
                 }
             }
 
-            Report(context, mode, cleared, kept);
+            Report(http, mode, cleared, kept);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Web Client Fixes: could not look at a listing of the sessions ({Path})", context.Request.Path);
+            _logger.LogError(ex, "Web Client Fixes: could not look at a listing of the sessions");
         }
         finally
         {
-            PutBack();
+            PutBack(copied);
         }
     }
 
-    private void PutBack()
+    private void PutBack(bool copied)
     {
         lock (_lock)
         {
             if (--_listings > 0)
             {
-                return; // another listing's answer may still be written: it puts them back
+                return; // another listing's answer isn't copied yet: it puts them back
             }
 
-            foreach (var (info, type) in _noted)
+            if (copied)
             {
-                if (info.HardwareAccelerationType == HardwareAccelerationType.none)
+                foreach (var (info, type) in _noted)
                 {
-                    info.HardwareAccelerationType = type;
+                    if (info.HardwareAccelerationType == HardwareAccelerationType.none)
+                    {
+                        info.HardwareAccelerationType = type;
+                    }
                 }
             }
 
@@ -216,38 +214,32 @@ public sealed class SessionsHardwareStartupFilter : IStartupFilter
         }
     }
 
-    private static void Report(HttpContext context, FixMode mode, int cleared, int kept)
+    private static void Report(HttpContext http, FixMode mode, int cleared, int kept)
     {
-        if (cleared == 0 && kept == 0)
-        {
-            return;
-        }
-
-        var user = context.User;
-        var deviceId = user.FindFirstValue(Claims.DeviceId);
-        var device = user.FindFirstValue(Claims.Device);
         if (cleared == 0)
         {
-            if (mode == FixMode.Checking)
+            if (kept > 0 && mode == FixMode.Checking)
             {
-                FixRetirement.Current?.Record(FixId, CheckResult.Clean, deviceId, device, "Jellyfin kept a transcode's hardware acceleration as a user who isn't an administrator listed sessions");
+                FixRetirement.Current?.Record(FixId, CheckResult.Clean, http.User.FindFirstValue(Claims.DeviceId), http.User.FindFirstValue(Claims.Device), "Jellyfin kept a transcode's hardware acceleration as a user who isn't an administrator listed sessions");
             }
 
             return;
         }
 
+        var user = http.User;
+        var deviceId = user.FindFirstValue(Claims.DeviceId);
+        var device = user.FindFirstValue(Claims.Device);
         if (mode != FixMode.Active)
         {
             // Watching, this brings the fix back on; the type is put back either way.
             FixRetirement.Current?.Record(FixId, CheckResult.Bug, deviceId, device, "listing sessions as a user who isn't an administrator set a transcode's hardware acceleration to none for everyone");
         }
 
-        var now = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+        var now = (http.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
         var what = cleared == 1 ? "a transcode's hardware acceleration" : $"the hardware acceleration of {cleared} transcodes";
-        context.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, deviceId, device, user.FindFirstValue(Claims.Client), $"put back {what}, which listing sessions had set to none for everyone", CountEvery, now);
+        http.RequestServices.GetService<FixLog>()?.RecordSpaced(FixId, deviceId, device, user.FindFirstValue(Claims.Client), $"put back {what}, which listing sessions had set to none for everyone", CountEvery, now);
     }
 
-    // A live transcode a listing noted: its session, its TranscodingInfo, the type to put back, and whether it had one
-    // as this listing began (not cleared by another listing in flight).
-    private sealed record Noted(SessionInfo Session, TranscodingInfo Info, HardwareAccelerationType Type, bool WasSet);
+    // A live transcode a listing noted: its session and its TranscodingInfo.
+    private sealed record Noted(SessionInfo Session, TranscodingInfo Info);
 }

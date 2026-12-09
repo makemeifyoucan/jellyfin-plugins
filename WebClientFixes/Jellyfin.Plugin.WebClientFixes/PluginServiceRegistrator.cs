@@ -5,6 +5,7 @@ using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -20,10 +21,12 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddTransient<IStartupFilter, FixesInjectionStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, ParentalRefusalStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, AppScriptCacheStartupFilter>();
-        serviceCollection.AddTransient<IStartupFilter, SessionsHardwareStartupFilter>();
         // app-script-cache's sign-ins: one instance, fed by session events, read by the startup filter's requests.
         serviceCollection.AddSingleton<AndroidSignIns>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<AndroidSignIns>());
         serviceCollection.AddHostedService<PlayingFavoriteService>();
+        // sessions-hardware: one instance (it notes what the listings in flight share), on every MVC action.
+        serviceCollection.AddSingleton<SessionsHardwareFilter>();
+        serviceCollection.Configure<MvcOptions>(o => o.Filters.AddService<SessionsHardwareFilter>());
     }
 }

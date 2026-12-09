@@ -1104,18 +1104,19 @@ using (var parentalHttp = new HttpClient())
 await parentalApp.StopAsync();
 
 // ---------------- sessions-hardware on the server: a non-administrator's GET /Sessions clears a transcode's type for all
-// Jellyfin 12.4's GetSessions (SessionManager.cs 2161-2170), as the endpoint below does it: for a user who isn't an
-// administrator, their own sessions' live TranscodingInfo set to none (fixed: a Jellyfin that hides it on a copy), then
-// the answer written from those same objects. hold: the answer waits, after the clearing, until released.
-var hwSessions = new List<SessionInfo>();
-var hwManager = Fake<ISessionManager>.Of((m, a) => m.Name == "get_Sessions" ? hwSessions : null);
+// Jellyfin 12.4's SessionController.GetSessions (SessionManager.cs 2161-2170), as HwSessionController below does it:
+// for a user who isn't an administrator, their own sessions' live TranscodingInfo set to none (fixed: a Jellyfin that
+// hides it on a copy), then answered with DTOs holding those same objects (ToSessionInfoDto), written as JSON once the
+// action is done. hold: the action waits, after the clearing, until released; slow: the answer waits before it is written.
+var hwWorld = new HwWorld();
+var hwManager = Fake<ISessionManager>.Of((m, a) => m.Name == "get_Sessions" ? hwWorld.Sessions : null);
 var bobId = Guid.NewGuid();
 var aliceId = Guid.NewGuid();
 var hwAdminId = Guid.NewGuid();
 SessionInfo HwSession(Guid user, string device, HwAccel? type)
 {
-    var session = new SessionInfo(hwManager, NullLogger.Instance) { Id = device, UserId = user, DeviceId = device + "-id", DeviceName = device, Client = "Jellyfin Web", TranscodingInfo = type is null ? null : new TranscodingInfo { HardwareAccelerationType = type } };
-    hwSessions.Add(session);
+    var session = new SessionInfo(hwManager, NullLogger.Instance) { Id = device, UserId = user, DeviceId = device + "-id", DeviceName = device, Client = "Jellyfin Web", TranscodingInfo = type is null ? null : new TranscodingInfo { HardwareAccelerationType = type, VideoCodec = "h264", Bitrate = 4_000_000 } };
+    hwWorld.Sessions.Add(session);
     return session;
 }
 
@@ -1129,54 +1130,33 @@ void HwReset()
     aliceTv.TranscodingInfo!.HardwareAccelerationType = HwAccel.qsv;
 }
 
-var hwCleared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-var hwRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-async Task HwListing(HttpContext context)
-{
-    var user = Guid.Parse(context.User.FindFirstValue("Jellyfin-UserId")!);
-    var admin = context.User.IsInRole("Administrator");
-    var listed = hwSessions.Where(s => admin || s.UserId.Equals(user)).ToList();
-    if (!admin && !context.Request.Query.ContainsKey("fixed"))
-    {
-        foreach (var t in listed.Select(s => s.TranscodingInfo).OfType<TranscodingInfo>())
-        {
-            t.HardwareAccelerationType = HwAccel.none;
-        }
-    }
-
-    if (context.Request.Query.ContainsKey("hold"))
-    {
-        hwCleared.TrySetResult();
-        await hwRelease.Task;
-    }
-
-    await context.Response.WriteAsync(string.Join(",", listed.Select(s => s.DeviceName + "=" + (s.TranscodingInfo?.HardwareAccelerationType?.ToString() ?? "-"))));
-}
-
 var hwLog = new FixLog(new ListLogger());
 var hwClock = new ManualClock();
 var (hwApp, hwBase) = await TestHost(
     services =>
     {
-        services.AddTransient<IStartupFilter, SessionsHardwareStartupFilter>();
         services.AddSingleton(hwLog);
         services.AddSingleton<TimeProvider>(hwClock);
         services.AddSingleton(hwManager);
+        services.AddSingleton(hwWorld);
+        services.AddSingleton<SessionsHardwareFilter>(); // as PluginServiceRegistrator registers it
+        services.Configure<MvcOptions>(o => o.Filters.AddService<SessionsHardwareFilter>());
+        services.AddControllers(o => o.Filters.Add(new HwSlowAnswer(hwWorld))).AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
         services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
     },
     hw =>
     {
+        hw.UseRouting();
         hw.UseAuthentication();
-        hw.MapGet("/Sessions", HwListing);
-        hw.MapGet("/jellyfin/Sessions", HwListing); // a base URL
-        hw.MapGet("/Sessions/Playing", HwListing); // another endpoint that changed them: not looked at
+        hw.MapControllers();
     });
 var hwRetire = Retirement("hardware");
 hwRetire.OnStartup(new Version(12, 4, 0), cfg);
 cfg.FixSessionsHardware = true;
 using (var hwHttp = new HttpClient())
 {
-    // Each a minute after the last (a device's listings count once a minute), unless soon.
+    // Each a minute after the last (a device's listings count once a minute), unless soon. The answer as
+    // "<device>=<type>,...".
     async Task<string> HwAsk(Guid user, string path = "/Sessions", bool admin = false, string device = "bob-phone", bool soon = false)
     {
         hwClock.Now += soon ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(61);
@@ -1189,35 +1169,40 @@ using (var hwHttp = new HttpClient())
         }
 
         using var resp = await hwHttp.SendAsync(req);
-        return await resp.Content.ReadAsStringAsync();
+        using var json = System.Text.Json.JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        return string.Join(",", json.RootElement.EnumerateArray().Select(e => e.GetProperty("deviceName").GetString() + "="
+            + (e.GetProperty("transcodingInfo") is { ValueKind: System.Text.Json.JsonValueKind.Object } t ? t.GetProperty("hardwareAccelerationType").GetString() + (t.GetProperty("videoCodec").GetString() == "h264" ? string.Empty : "?") : "-")));
     }
 
     int HwStepped() => hwLog.Status().Single(x => x.Id == "sessions-hardware").Count;
     var adminList = await HwAsk(hwAdminId, admin: true, device: "admin-pc");
     Check("sessions-hardware: an administrator's listing: every type as it is, nothing changed or counted", adminList == "bob-tv=vaapi,alice-tv=qsv,admin-pc=-" && HwLive() == "vaapi,qsv" && HwStepped() == 0, $"{adminList} live {HwLive()}");
     var bobList = await HwAsk(bobId);
-    Check("sessions-hardware: a non-administrator's listing: their own answer still says none (Jellyfin hides it from them), the live type put back after it, another user's untouched, counted", bobList == "bob-tv=none" && HwLive() == "vaapi,qsv" && HwStepped() == 1, $"{bobList} live {HwLive()} stepped {HwStepped()}");
+    Check("sessions-hardware: a non-administrator's listing: their own answer says none (a copy, the rest as it was), the live type put back, another user's untouched, counted", bobList == "bob-tv=none" && HwLive() == "vaapi,qsv" && HwStepped() == 1, $"{bobList} live {HwLive()} stepped {HwStepped()}");
     var bobAgain = await HwAsk(bobId, soon: true);
     var otherDevice = await HwAsk(bobId, device: "bob-tablet", soon: true);
     Check("sessions-hardware: a device's listings counted once a minute (all put back), another device's apart", bobAgain == "bob-tv=none" && otherDevice == "bob-tv=none" && HwLive() == "vaapi,qsv" && HwStepped() == 2, $"stepped {HwStepped()} live {HwLive()}");
-    var baseUrl = await HwAsk(bobId, "/jellyfin/Sessions");
-    var slash = await HwAsk(bobId, "/Sessions/");
-    Check("sessions-hardware: under a base URL, and with a trailing slash: put back too", baseUrl == "bob-tv=none" && slash == "bob-tv=none" && HwLive() == "vaapi,qsv", $"{baseUrl} {slash} live {HwLive()}");
+    var slow = HwAsk(bobId, "/Sessions?slow=1");
+    await hwWorld.Slowed.Task;
+    var liveWhileWriting = HwLive();
+    hwWorld.Proceed.TrySetResult();
+    var slowAnswer = await slow;
+    Check("sessions-hardware: the type is back before the answer is written (a slow client doesn't keep it none for everyone), the answer still none", liveWhileWriting == "vaapi,qsv" && slowAnswer == "bob-tv=none" && HwLive() == "vaapi,qsv", $"while writing {liveWhileWriting}, answer {slowAnswer}");
     var stepped = HwStepped();
     await HwAsk(bobId, "/Sessions/Playing");
-    Check("sessions-hardware: another endpoint isn't looked at (what it changed stays, nothing counted)", HwLive() == "none,qsv" && HwStepped() == stepped, HwLive());
+    Check("sessions-hardware: another action isn't looked at (what it changed stays, nothing counted)", HwLive() == "none,qsv" && HwStepped() == stepped, HwLive());
     HwReset();
 
-    // Listings at once: nothing is put back until the last has answered, so a held answer still says none, as
-    // Jellyfin means, though an administrator's and another user's listings answered meanwhile.
+    // Listings at once: nothing is put back until the last non-administrator's has been answered, so the held one still
+    // says none, as Jellyfin means, though an administrator's and another user's listings were answered meanwhile.
     var held = HwAsk(bobId, "/Sessions?hold=1");
-    await hwCleared.Task;
+    await hwWorld.Cleared.Task;
     var adminDuring = await HwAsk(hwAdminId, admin: true, device: "admin-pc", soon: true);
     var aliceDuring = await HwAsk(aliceId, device: "alice-phone", soon: true);
     var liveDuring = HwLive();
-    hwRelease.TrySetResult();
+    hwWorld.Release.TrySetResult();
     var heldAnswer = await held;
-    Check("sessions-hardware: listings at once: put back once the last has answered, not before; the held answer says none", adminDuring == "bob-tv=none,alice-tv=qsv,admin-pc=-" && aliceDuring == "alice-tv=none" && liveDuring == "none,none" && heldAnswer == "bob-tv=none" && HwLive() == "vaapi,qsv", $"{adminDuring} | {aliceDuring} | during {liveDuring} | {heldAnswer} | after {HwLive()}");
+    Check("sessions-hardware: listings at once: put back once the last has been answered, not before; the held answer says none", adminDuring == "bob-tv=none,alice-tv=qsv,admin-pc=-" && aliceDuring == "alice-tv=none" && liveDuring == "none,none" && heldAnswer == "bob-tv=none" && HwLive() == "vaapi,qsv", $"{adminDuring} | {aliceDuring} | during {liveDuring} | {heldAnswer} | after {HwLive()}");
 
     cfg.FixSessionsHardware = false;
     stepped = HwStepped();
@@ -2198,6 +2183,81 @@ class Fake<T> : System.Reflection.DispatchProxy
 }
 
 // Jellyfin's sign-in as its claims come out (the user, administrator or not, the device), from the test's headers.
+// sessions-hardware's test world: the sessions SessionManager holds, and the waits a test sets the listing to.
+public sealed class HwWorld
+{
+    public List<SessionInfo> Sessions { get; } = new();
+
+    public TaskCompletionSource Cleared { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource Slowed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource Proceed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+}
+
+// As Jellyfin 12.4's SessionController.GetSessions with SessionManager.GetSessions (2161-2170) and ToSessionInfoDto: a
+// user who isn't an administrator gets their own sessions, their live TranscodingInfo set to none first (fixed: a
+// Jellyfin that leaves it), in DTOs holding the same objects. Named as Jellyfin's, which the filter goes by.
+public sealed class SessionController : ControllerBase
+{
+    private readonly HwWorld _world;
+
+    public SessionController(HwWorld world) => _world = world;
+
+    [HttpGet("Sessions")]
+    public async Task<ActionResult<IReadOnlyList<MediaBrowser.Model.Dto.SessionInfoDto>>> GetSessions()
+    {
+        var listed = Listed();
+        if (Request.Query.ContainsKey("hold"))
+        {
+            _world.Cleared.TrySetResult();
+            await _world.Release.Task;
+        }
+
+        return Ok(listed);
+    }
+
+    [HttpGet("Sessions/Playing")]
+    public ActionResult<IReadOnlyList<MediaBrowser.Model.Dto.SessionInfoDto>> GetPlaying() => Ok(Listed());
+
+    private List<MediaBrowser.Model.Dto.SessionInfoDto> Listed()
+    {
+        var user = Guid.Parse(User.FindFirstValue("Jellyfin-UserId")!);
+        var admin = User.IsInRole("Administrator");
+        var listed = _world.Sessions.Where(s => admin || s.UserId.Equals(user)).ToList();
+        if (!admin && !Request.Query.ContainsKey("fixed"))
+        {
+            foreach (var t in listed.Select(s => s.TranscodingInfo).OfType<TranscodingInfo>())
+            {
+                t.HardwareAccelerationType = HwAccel.none;
+            }
+        }
+
+        return listed.Select(s => new MediaBrowser.Model.Dto.SessionInfoDto { Id = s.Id, DeviceName = s.DeviceName, TranscodingInfo = s.TranscodingInfo }).ToList();
+    }
+}
+
+// slow: the answer waits before it is written (a slow client), until the test lets it go.
+sealed class HwSlowAnswer : Microsoft.AspNetCore.Mvc.Filters.IAsyncResultFilter
+{
+    private readonly HwWorld _world;
+
+    public HwSlowAnswer(HwWorld world) => _world = world;
+
+    public async Task OnResultExecutionAsync(Microsoft.AspNetCore.Mvc.Filters.ResultExecutingContext context, Microsoft.AspNetCore.Mvc.Filters.ResultExecutionDelegate next)
+    {
+        if (context.HttpContext.Request.Query.ContainsKey("slow"))
+        {
+            _world.Slowed.TrySetResult();
+            await _world.Proceed.Task;
+        }
+
+        await next();
+    }
+}
+
 sealed class TestSignIn : AuthenticationHandler<AuthenticationSchemeOptions>
 {
     public TestSignIn(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
