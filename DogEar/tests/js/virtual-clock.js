@@ -7,7 +7,8 @@
 // MutationObservers settle between two timers as they do on real time, and a suite that slept for minutes runs in
 // seconds, the same way each time. As Node's: timers due together run one after another from ticks, ahead of any
 // immediate, and the immediates queued meanwhile, and those they queue in turn, run before time moves on to a later
-// timer (up to 100 in a row: a chain that never ends gives way, as on real time it would within a few milliseconds).
+// timer (up to 100 in a row, counted in links, not time: a longer chain gives way, as one that never ends would on real
+// time within a few milliseconds).
 // That is Node's order but in two cases: timers of two delays due at once, which Node runs by whose delay's list is
 // older (lib/internal/timers.js, compareTimersLists; VCLOCK_FLIP gives those the other order), and an unref'd
 // immediate, which time can move on before (process.getActiveResourcesInfo, where the clock looks, lists only ref'd
@@ -18,7 +19,7 @@
 // require('./virtual-clock').progress(), from a suite's check(): a run stops once 60 minutes of page time pass without
 // it, taken as a test waiting for something that never comes (with no call, 60 minutes from the start). Real work
 // pending (a socket, a file read) while any timer is set, an unref'd one too, stops the run, as the clock would race
-// past it.
+// past it. Stdio counts as idle: stdin alone doesn't hold the process for an unref'd timer, which then never runs.
 // require('./virtual-clock').installed says whether it is on; VCLOCK_OFF=1 leaves real time in place. Switches that
 // shake the schedule, so a test that passes only at the clock's exact times shows up (run new timing tests under each):
 //   VCLOCK_FLIP=1       timers due at the same time with different delays run in the opposite order (shorter first)
