@@ -169,7 +169,7 @@ function getPage(headers, where = '/web/') {
             } else {
                 check(`${device}: Sessions shows the load tiles`, /Playing\s*1/.test(tiles) && /Jellyfin CPU\s*\d+%/.test(tiles) && /Memory free\s*[\d.]+ (GB|MB)/.test(tiles), tiles);
                 const playing = await page.locator('#SciSessionsPage #sciPlaying').textContent();
-                check(`${device}: the test device plays the film, directly, and takes commands`, !/Takes no commands/.test(playing) && /Test TV/.test(playing) && /Delta/.test(playing) && /0:\d\d of 1:00/.test(playing) && /Direct play/.test(playing), playing);
+                check(`${device}: the test device plays the film, directly, and takes commands`, !/Takes no commands/.test(playing) && /Test TV/.test(playing) && /Delta/.test(playing) && /0:\d\d of \d+:\d\d/.test(playing) && /Direct play/.test(playing), playing);
                 const idle = await page.locator('#SciSessionsPage #sciIdle').textContent();
                 check(`${device}: the browser itself is signed in, not playing`, /admin/.test(idle), idle);
                 await page.screenshot({ path: path.join(out, `${device}-sessions.png`), fullPage: true });

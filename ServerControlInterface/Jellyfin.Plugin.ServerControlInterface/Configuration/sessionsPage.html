@@ -301,20 +301,25 @@
                 // it back once the table is drawn again, without scrolling to it (the page may have been scrolled away).
                 var focused = document.activeElement, row = focused && q('sciPlaying').contains(focused) ? focused.closest('[data-stop], [data-stopform]') : null;
                 var had = row ? row.getAttribute('data-stop') || row.getAttribute('data-stopform') : null;
-                var drawn = put('sciPlaying', table(['Who', 'Playing', 'How', ''], rows));
+                var changed = put('sciPlaying', table(['Who', 'Playing', 'How', ''], rows));
                 [].forEach.call(q('sciPlaying').querySelectorAll('[data-at]'), function (line) {
                     var words = where[line.getAttribute('data-at')] || '';
                     if (line.textContent !== words) { line.textContent = words; }
                 });
-                if (!drawn) { return; }
+                if (!changed) { return; }
                 var input = q('sciPlaying').querySelector('[data-stopmessage]');
                 if (input) {
                     input.focus();
                 } else if (had !== null) {
-                    [].forEach.call(q('sciPlaying').querySelectorAll('[data-stop]'), function (b) {
-                        if (b.getAttribute('data-stop') === had) { b.focus({ preventScroll: true }); }
-                    });
+                    focusStop(had);
                 }
+            }
+
+            // That session's Stop… given the focus, without scrolling to it (the page may have been scrolled away).
+            function focusStop(id) {
+                [].forEach.call(q('sciPlaying').querySelectorAll('[data-stop]'), function (b) {
+                    if (b.getAttribute('data-stop') === id) { b.focus({ preventScroll: true }); }
+                });
             }
 
             function drawIdle() {
@@ -393,12 +398,16 @@
                 var message = form.querySelector('[data-stopmessage]').value.trim();
                 var settled = function () {
                     if (q('sciPlaying').contains(form)) { stopping = null; }
-                    refresh();
+                    return refresh();
                 };
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Sessions/' + encodeURIComponent(id) + '/Stop'),
                     data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(settled, function () {
                     Dashboard.alert('That device didn\'t stop: it may have stopped already, or it takes no commands.');
-                    settled();
+                    // Stop playback, pressed, was disabled, and a browser takes the focus from a disabled button: still
+                    // nowhere once the table is drawn again, it goes back to the session's Stop….
+                    settled().then(function () {
+                        if (!document.activeElement || document.activeElement === document.body) { focusStop(id); }
+                    });
                 });
             });
 

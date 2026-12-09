@@ -136,9 +136,14 @@ async function open(answers, opts = {}) {
     {
         const { w, doc, shown, close } = await open(full, { ajaxFails: true });
         doc.querySelector('[data-stop="s1"]').click();
+        const press = doc.querySelector('[data-stopform] [type="submit"]');
+        press.focus();
+        press.blur(); // a browser takes the focus from the button once the submit disables it (jsdom keeps it there)
         doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
         await wait(20);
         check('stop failed: says so', shown.alerts.length === 1 && /didn't stop/.test(shown.alerts[0]));
+        check('stop failed: the focus, lost with the disabled Stop playback, goes back to that session\'s Stop…', doc.activeElement === doc.querySelector('[data-stop="s1"]'),
+            doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
         doc.querySelector('#sciMessageText').value = 'x';
         doc.querySelector('#sciMessageForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
         await wait(20);
