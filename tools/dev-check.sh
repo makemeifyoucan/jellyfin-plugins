@@ -4,7 +4,7 @@
 # version, as users would install them) installed together on it, each loaded, test media scanned, every settings page
 # opened in desktop and phone sizes.
 #
-#   ./build.sh                                                   (the zips the server installs)
+#   ./build.sh --no-tests                                        (the zips the server installs)
 #   flock -o <lock> ./tools/dev-check.sh 13.0-rc1                (or unstable, unstable-<YYYYMMDDHH>)
 #
 # The compile runs in a temporary git worktree of HEAD, removed afterwards, so artifacts/ and each plugin's bin and obj
@@ -82,7 +82,7 @@ node tools/live-pages.js "$JELLYFIN_LIVE_DIR/pages" 2>&1 | sed 's/^/  /'
 result "every settings page opens (tools/live-pages.js, screenshots in $JELLYFIN_LIVE_DIR/pages)" "${PIPESTATUS[0]}"
 
 if [ ${#FAILED[@]} -gt 0 ]; then
-    echo "Jellyfin $BUILD: ${#FAILED[@]} check(s) failed"
+    echo "Jellyfin $BUILD (in $JELLYFIN_LIVE_DIR): ${#FAILED[@]} check(s) failed"
     exit 1
 fi
-echo "Jellyfin $BUILD: every check passed"
+echo "Jellyfin $BUILD (in $JELLYFIN_LIVE_DIR): every check passed"
