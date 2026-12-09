@@ -380,20 +380,18 @@ index.Invalidate(); index.GetBooks();
 Check("book folders come from one query (no per-book lookups)", !findByPathCalls.Any(p => folders.Any(f => f.Path == p)) && index.GetBooks().Any(b => b.Representative is Folder f && folders.Contains(f)), string.Join(",", findByPathCalls) + " / " + string.Join(",", index.GetBooks().Select(b => b.Representative.GetType().Name + ":" + b.Representative.Path)));
 var rebuildInterval = BookIndex.MinRebuildInterval;
 BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
-// Rebuilt is raised on a worker thread (Task.Run): a rebuild is counted after GetBooks returns, however late the worker
-// runs, so the checks wait for the count (up to 5 s), and past the 50 ms between rebuilds.
-SpinWait.SpinUntil(() => Volatile.Read(ref rebuilds) >= 1, 5000);
+// A rebuild happens in the read that finds a change (past the 50 ms between rebuilds, which the waits pass) and gives a
+// new list: the same list back is no rebuild, with nothing to wait for (Rebuilt comes later, on a worker thread). A read
+// while another thread rebuilds gets the old list, so a rebuild is waited for (up to 5 s).
 await Task.Delay(200);
-var before = rebuilds;
+var listed = index.GetBooks();
 Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = "/media/Movies/Some Film" } });
-index.GetBooks();
-await Task.Delay(200); // no count to wait for: a rebuild it started would be counted by now
-Check("changes in other libraries don't rebuild the index", rebuilds == before);
+Check("changes in other libraries don't rebuild the index", ReferenceEquals(index.GetBooks(), listed));
 Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = Root + "/Andy Weir" } });
-index.GetBooks();
-SpinWait.SpinUntil(() => Volatile.Read(ref rebuilds) >= before + 1, 5000);
-await Task.Delay(200); // and no second one
-Check("changes inside the audiobook folders do", rebuilds == before + 1);
+var rebuildSeen = SpinWait.SpinUntil(() => !ReferenceEquals(index.GetBooks(), listed), 5000);
+var rebuiltList = index.GetBooks();
+await Task.Delay(200); // and once: a read past the interval rebuilds no more
+Check("changes inside the audiobook folders do", rebuildSeen && ReferenceEquals(index.GetBooks(), rebuiltList));
 BookIndex.MinRebuildInterval = rebuildInterval;
 Check("managed path test", index.IsManagedPath(Root) && index.IsManagedPath(Root + "/x/y.m4b") && !index.IsManagedPath(Root + "x/y.m4b") && !index.IsManagedPath("/elsewhere/a.mp3"));
 

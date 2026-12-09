@@ -68,10 +68,14 @@ const child = (code, env) => {
         check('delays outside 1 ms to 2^31-1 ms are 1 ms, as Node\'s', ran.join() === '0,1,2,3,4,one', ran.join());
     }
     {
-        const t0 = Date.now(), at = [];
+        // Node drops a delay's fraction (lib/internal/timers.js, insert: MathTrunc): a 16.7 ms timer is in the 16 ms list,
+        // so it runs at 16 with those timers, in the order set, and before a 17 ms one set ahead of it.
+        const t0 = Date.now(), at = [], ran = [];
         [1.5, 1000 / 60].forEach(ms => setTimeout(() => at.push(Date.now() - t0), ms));
+        [17, 1000 / 60, 16, 1.9, 1].forEach(ms => setTimeout(() => ran.push(+ms.toFixed(1)), ms));
         await wait(20);
-        check('a delay with a fraction runs at the next whole millisecond, as Node\'s (jsdom\'s animation frames: 16.7 ms)', at.join() === '2,17', at.join());
+        check('a delay with a fraction runs at its whole milliseconds, as Node\'s (jsdom\'s animation frames: 16.7 ms)', at.join() === '1,16', at.join());
+        check('a delay with a fraction runs with its whole delay\'s timers, in the order set, as Node\'s', ran.join() === '1.9,1,16.7,16,17', ran.join());
     }
     {
         const t0 = Date.now();
@@ -97,6 +101,13 @@ const child = (code, env) => {
         once.refresh();
         await wait(10);
         check('refresh sets a fired timer again, not a cleared one, as Node\'s', fired.join() === 'fired,fired', fired.join());
+        // Node's clearTimeout takes a timer, or its id as a number or a string; anything else clears nothing.
+        const byString = [];
+        const s = setTimeout(() => byString.push('ran'), 5);
+        let threw = '';
+        try { [String(+s), Symbol('x'), Object.create(null), {}].forEach(v => clearTimeout(v)); } catch (e) { threw = e.message; }
+        await wait(10);
+        check('clearTimeout takes an id as a string too; anything else clears nothing and doesn\'t throw, as Node\'s', threw === '' && byString.length === 0, [threw, byString]);
         check('a timer has ref, unref, hasRef and close', t.unref() === t && t.hasRef() === false && t.ref() === t && t.hasRef() === true && t.close() === t);
     }
     {
@@ -224,8 +235,10 @@ const child = (code, env) => {
         const at = env => out('const t0 = Date.now(); setTimeout(() => console.log(Date.now() - t0), 100);', env);
         const late = at({ VCLOCK_LATE: '5' });
         check('VCLOCK_LATE=5: every timer 5 ms late', late === '105', late);
-        const odd = ['0.5', '-5', 'x'].map(v => at({ VCLOCK_LATE: v }));
-        check('a switch takes a whole number, 0 or more (VCLOCK_LATE=0.5, -5 and x: not late)', odd.join() === '100,100,100', odd);
+        const odd = [['VCLOCK_LATE', '0.5'], ['VCLOCK_LATE', '-5'], ['VCLOCK_OFF', 'true'], ['VCLOCK_FLIP', 'yes'], ['VCLOCK_JITTER', '32768'], ['VCLOCK_CPU', '40000']]
+            .map(([k, v]) => { const r = child('', { [k]: v }); return r.status !== 0 && r.err.includes(`virtual-clock: ${k} takes a whole number`) ? 'stops' : r; });
+        check('a switch that isn\'t a whole number, 0 or more (VCLOCK_JITTER and VCLOCK_CPU at most 32767), stops the run; empty is not set',
+            odd.every(v => v === 'stops') && at({ VCLOCK_LATE: '' }) === '100', odd);
         const j = bySeed(at, { VCLOCK_JITTER: '3' });
         check('VCLOCK_JITTER=3: 0 to 3 ms late, the same for one seed', j.every(v => v >= 100 && v <= 103) && new Set(j).size > 1 &&
             at({ VCLOCK_JITTER: '3', VCLOCK_SEED: '2' }) === j[1], j);

@@ -22,12 +22,27 @@
 //   VCLOCK_JITTER=<ms>  each timer fires 0 to that much late (seeded; in order within one delay, as Node keeps it)
 //   VCLOCK_CPU=<ms>     each timer's run takes 0 to that much (seeded): time passes while a timer runs
 //   VCLOCK_SEED=<n>     the seed for the two above (1 if not set)
-// Each takes a whole number, 0 or more: a fraction is dropped, a number below 0 is 0.
+// Each takes a whole number, 0 or more (VCLOCK_JITTER and VCLOCK_CPU at most 32767, the seeded numbers' range):
+// anything else stops the run, as a switch left unread (VCLOCK_OFF=true, VCLOCK_FLIP=yes) would run checks that check
+// nothing.
 // It writes nothing on stdout (a build may read a suite's last line) and one summary line on stderr at exit.
 'use strict';
-module.exports = { installed: !(Number(process.env.VCLOCK_OFF) > 0), progress() {} };
+module.exports = { installed: !(env('VCLOCK_OFF') > 0), progress() {} };
 if (module.exports.installed) {
     install();
+}
+
+// A switch's value, 0 when not set; a whole number, as a fraction in a due time would make Date.now a fraction.
+function env(name, max = Infinity) {
+    const value = process.env[name];
+    if (value === undefined || value === '') {
+        return 0;
+    }
+    if (!/^[0-9]+$/.test(value) || Number(value) > max) {
+        const most = max < Infinity ? ` (at most ${max})` : '';
+        throw new Error(`virtual-clock: ${name} takes a whole number, 0 or more${most}, not '${value}'`);
+    }
+    return Number(value);
 }
 
 function install() {
@@ -36,10 +51,8 @@ function install() {
     const jsdom = require('jsdom');
     const realSetImmediate = setImmediate;
     const epoch = Date.now(), perfBase = Math.floor(performance.now()), started = process.hrtime.bigint();
-    // a whole number, 0 or more: a fraction in a due time would make Date.now a fraction
-    const env = name => Math.max(0, Math.floor(Number(process.env[name]) || 0));
-    const FLIP = env('VCLOCK_FLIP') > 0, LATE = env('VCLOCK_LATE'), JITTER = env('VCLOCK_JITTER');
-    const CPU = env('VCLOCK_CPU');
+    const FLIP = env('VCLOCK_FLIP') > 0, LATE = env('VCLOCK_LATE'), JITTER = env('VCLOCK_JITTER', 32767);
+    const CPU = env('VCLOCK_CPU', 32767);
     // Page time with no progress() after which a test is taken to wait for something that never comes: with a window's
     // timers still running, the clock would otherwise move on for ever. Counted from the last progress, not from the
     // start, so a suite's waits can add up past it.
@@ -57,11 +70,11 @@ function install() {
         seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
         return max ? (seed >>> 16) % (max + 1) : 0;
     };
-    // Node's delay: outside 1..2^31-1, 1 ms (lib/internal/timers.js, Timeout). Node keeps a fraction and runs the
-    // timer once a whole number of milliseconds reaches it (listOnTimeout: diff < msecs waits): rounded up.
+    // Node's delay: outside 1..2^31-1, 1 ms (lib/internal/timers.js, Timeout), and a fraction dropped (insert:
+    // MathTrunc), so a 16.7 ms timer joins the 16 ms timers' list and runs with them, in the order set.
     const delayOf = ms => {
         ms = Number(ms);
-        return ms >= 1 && ms <= 2147483647 ? Math.ceil(ms) : 1;
+        return ms >= 1 && ms <= 2147483647 ? Math.floor(ms) : 1;
     };
 
     // Node's Timeout, as far as tests use it: a numeric id (clearTimeout(+t) works), refresh, and the ref calls (an
@@ -87,10 +100,12 @@ function install() {
         close() { clear(this); return this; }
         [Symbol.toPrimitive]() { this._known = true; return this._id; }
     }
-    // By its id, a timer is cleared only once the id has been taken from it (+timer), as Node keeps knownTimersById: a
-    // number from elsewhere (a window's own handle, say) clears nothing.
+    // By its id (a number or a string, as Node's takes), a timer is cleared only once the id has been taken from it
+    // (+timer), as Node keeps knownTimersById: a number from elsewhere (a window's own handle, say) clears nothing, and
+    // so does anything else.
     function clear(t) {
-        const timer = t instanceof Timeout ? t : set.get(Number(t));
+        const byId = typeof t === 'number' || typeof t === 'string';
+        const timer = t instanceof Timeout ? t : byId ? set.get(Number(t)) : undefined;
         if (timer && (timer === t || timer._known)) {
             timer._cleared = true;
             set.delete(timer._id);
