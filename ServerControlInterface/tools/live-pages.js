@@ -73,7 +73,7 @@ async function setUp() {
     await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
     await sleep(1000);
     await api('POST', '/Sessions/Playing', { token, body: { ItemId: item.Id, PositionTicks: 300000000, PlayMethod: 'DirectPlay', CanSeek: true } });
-    return { token, socket, received };
+    return { token, item, socket, received };
 }
 
 async function signIn(page) {
@@ -112,7 +112,7 @@ function getPage(headers, where = '/web/') {
 
 (async () => {
     fs.mkdirSync(out, { recursive: true });
-    const { token, socket, received } = await setUp();
+    const { token, item, socket, received } = await setUp();
 
     // The edited index.html goes out as Jellyfin's own would: Brotli, an ETag, and a 304 on a reload.
     const br = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' });
@@ -272,7 +272,11 @@ function getPage(headers, where = '/web/') {
     } finally {
         await browser.close();
         socket.close();
-        // The shared Movies library stays, for the next check.
+        // The shared Movies library stays, for the next check, as it was: Delta, played to 40 s of its 60, is marked
+        // played for the administrator (Jellyfin marks a film under MinResumeDurationSeconds played once past
+        // MinResumePct: UserDataManager.UpdatePlayState), and would drop out of the home page's Latest for the next check.
+        const unplayed = await api('DELETE', `/UserPlayedItems/${item.Id}`, { token }).catch(e => e);
+        check('Delta put back to unplayed for the next check', unplayed && unplayed.Played === false && !unplayed.PlayCount, unplayed && (unplayed.message || JSON.stringify(unplayed)));
         await api('DELETE', '/Library/VirtualFolders?name=SCI%20Gone', { token }).catch(() => null);
     }
     console.log(failed ? `\n${failed} failed` : '\nall passed');

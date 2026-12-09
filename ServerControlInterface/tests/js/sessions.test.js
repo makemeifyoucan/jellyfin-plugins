@@ -103,8 +103,11 @@ async function open(answers, opts = {}) {
         rows[0].querySelector('[data-stop]').click();
         const form = doc.querySelector('[data-stopform="s1"]');
         check('stop: a form opens under the row, focused on the message', !!form && doc.activeElement === form.querySelector('[data-stopmessage]'));
+        form.querySelector('[data-keep]').focus();
         form.querySelector('[data-keep]').click();
         check('stop: Keep playing closes it, nothing sent', !doc.querySelector('[data-stopform]') && shown.ajax.length === 0);
+        check('stop: Keep playing (a keyboard\'s, a TV remote\'s) puts the focus back on that session\'s Stop…', doc.activeElement === doc.querySelector('[data-stop="s1"]'),
+            doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
         doc.querySelector('[data-stop="s1"]').click();
         doc.querySelector('[data-stopmessage]').value = '  Time for bed  ';
         doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
@@ -412,7 +415,10 @@ async function open(answers, opts = {}) {
         const later = JSON.parse(JSON.stringify(full));
         later.Sessions[0].Playing.PositionTicks = 759 * T;
         later.Sessions.unshift({ Id: 's5', User: 'Max', Device: 'Tablet', CanControl: true, LastActivityUtc: iso(Date.now()), Playing: { Title: 'New stream', How: 'DirectPlay' } });
-        const { doc, shown, answer, errors, close } = await open(full, { every: 20 });
+        const { w, doc, shown, answer, errors, close } = await open(full, { every: 20 });
+        const focusedWith = []; // each focus() call's options
+        const focus = w.HTMLElement.prototype.focus;
+        w.HTMLElement.prototype.focus = function (o) { focusedWith.push(o); return focus.call(this, o); };
         shown.hold = true;
         const button = doc.querySelector('[data-stop="s3"]');
         button.focus();
@@ -423,6 +429,8 @@ async function open(answers, opts = {}) {
         const now = doc.querySelector('[data-stop="s3"]');
         check('focus: on a Stop…, a refresh that changes the table puts it back on that session\'s Stop…', /New stream/.test(doc.querySelector('#sciPlaying').textContent) &&
             !button.isConnected && doc.activeElement === now && errors.length === 0, doc.activeElement && doc.activeElement.outerHTML.slice(0, 100));
+        const put = focusedWith[focusedWith.length - 1];
+        check('focus: put back without scrolling to it (the page may have been scrolled away from it)', focusedWith.length === 2 && !!put && put.preventScroll === true, JSON.stringify(focusedWith));
         close();
     }
     {
@@ -467,4 +475,4 @@ async function open(answers, opts = {}) {
     check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
-})();
+})().catch(e => { console.error(e); process.exit(2); }); // a crash fails the suite: unhandledRejection is caught above

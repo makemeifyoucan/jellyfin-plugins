@@ -292,16 +292,17 @@
                             '<button is="emby-button" type="button" class="raised" data-keep><span>Keep playing</span></button></form>'] });
                     }
                 });
-                // A Stop… button with the focus: the same session's gets it back once the table is drawn again.
-                var focused = document.activeElement;
-                var had = focused && q('sciPlaying').contains(focused) ? focused.getAttribute('data-stop') : null;
+                // The focus on a session's Stop… or in its form (Keep playing, a Stop that failed): that session's Stop… gets
+                // it back once the table is drawn again, without scrolling to it (the page may have been scrolled away).
+                var focused = document.activeElement, row = focused && q('sciPlaying').contains(focused) ? focused.closest('[data-stop], [data-stopform]') : null;
+                var had = row ? row.getAttribute('data-stop') || row.getAttribute('data-stopform') : null;
                 if (!put('sciPlaying', table(['Who', 'Playing', 'How', ''], rows))) { return; }
                 var input = q('sciPlaying').querySelector('[data-stopmessage]');
                 if (input) {
                     input.focus();
                 } else if (had !== null) {
                     [].forEach.call(q('sciPlaying').querySelectorAll('[data-stop]'), function (b) {
-                        if (b.getAttribute('data-stop') === had) { b.focus(); }
+                        if (b.getAttribute('data-stop') === had) { b.focus({ preventScroll: true }); }
                     });
                 }
             }
