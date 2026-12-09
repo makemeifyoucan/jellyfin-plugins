@@ -344,27 +344,49 @@ async function open(status, opts = {}) {
             planText + ' / ' + doc.querySelectorAll('#sciHistory tbody tr').length + ' / ' + (shown.gets - gets));
     }
     {
-        // A restart scheduled for when nobody is watching, told by the page script's sci-status after its own look: the
-        // plan's words count the streams and tasks it waits for, from that same look (as its corner card does), not from
-        // the page's older answer (two streams then, none now and a task).
+        // A restart scheduled for when nobody is watching through the page script's dialog, which sets the plan in place
+        // on its last look (two streams then); one viewer has stopped since. The plan's words count the streams the server
+        // has now: the page asks the page script once, rather than taking the counts of that older look.
         const { w, doc, shown, state, errors } = await open({ History: [], Plan: null, Streams: [{ User: 'Sam' }, { User: 'Ann' }], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
+        state.known = JSON.parse(JSON.stringify(state.status)); // the page script's last look
+        state.status = { History: [], Plan: null, Streams: [{ User: 'Sam' }], Tasks: [], Maintenance: { On: false } };
         const gets = shown.gets;
-        state.known = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [{ Name: 'Scan media library' }], Maintenance: { On: false } };
+        state.known.Plan = state.status.Plan = { Mode: 'idle', By: 'admin' }; // the dialog's plan, in place
         w.dispatchEvent(new w.Event('sci-status'));
-        await wait(20);
+        await wait(30);
         const planText = doc.querySelector('#sciPlan').textContent;
-        check('sci-status with an idle plan: its words count the streams and tasks the page script read with it', /waiting for 1 task/.test(planText) &&
-            !/stream/.test(planText) && shown.gets === gets && errors.length === 0, planText + ' / ' + (shown.gets - gets));
+        check('an idle plan set in place on an older look: its words count the streams the server has now, asked once', /waiting for 1 stream(?!s)/.test(planText) &&
+            shown.gets === gets + 1 && errors.length === 0, planText + ' / ' + (shown.gets - gets));
+    }
+    {
+        // Maintenance mode turned on elsewhere and shown by the page's Refresh, which the page script's older look hasn't
+        // seen; then its dialog schedules a restart in place. The page takes the plan it tells of, and keeps maintenance
+        // mode on: the page script's word was about the plan alone.
+        const { w, doc, shown, state, errors } = await open({ History: [], Plan: null, Streams: [], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
+        state.known = JSON.parse(JSON.stringify(state.status)); // the page script's look, which it tells of
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(10);
+        state.status = { History: [], Plan: null, Streams: [], Tasks: [], Maintenance: { On: true, Message: 'Moving' } };
+        doc.querySelector('#sciRefresh').click();
+        await wait(10);
+        const on = /Viewers see: Moving/.test(doc.querySelector('#sciMaint').textContent);
+        const gets = shown.gets;
+        state.known.Plan = state.status.Plan = { Mode: 'at', AtUtc: iso(now + 3600000), By: 'admin' }; // the dialog's plan, in place
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(1);
+        check('a plan set in place after the page\'s Refresh drew a newer maintenance mode: the plan taken, maintenance mode kept, nothing asked', on &&
+            /^At /.test(doc.querySelector('#sciPlan').textContent) && /Viewers see: Moving/.test(doc.querySelector('#sciMaint').textContent) &&
+            shown.gets === gets && errors.length === 0, on + ' / ' + doc.querySelector('#sciPlan').textContent + ' / ' + doc.querySelector('#sciMaint').textContent);
     }
     {
         // The page script's refresh throwing on the spot (an older or broken copy): the page asks itself, the spinner goes,
-        // and a later sci-status is still drawn (no refresh left counted as out).
+        // and a later sci-status is still drawn (no refresh left counted as out; its idle plan read again, asked itself).
         const { w, doc, shown, state, errors } = await open({ History: [], Plan: null, Maintenance: { On: true, Message: 'Moving' } }, { withScript: true, knows: 5, scriptThrows: true });
         state.status = { History: [], Plan: null, Maintenance: { On: false, Message: 'Moving' } };
         doc.querySelector('#sciMaintOff').click();
         await wait(40);
         const off = /Off\./.test(doc.querySelector('#sciMaint').textContent) && shown.loading === 0;
-        state.known = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [], Maintenance: { On: false, Message: 'Moving' } };
+        state.status = state.known = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [], Maintenance: { On: false, Message: 'Moving' } };
         w.dispatchEvent(new w.Event('sci-status'));
         await wait(20);
         check('the page script\'s refresh throwing: the page asks itself, the spinner goes, a later sci-status drawn', off &&

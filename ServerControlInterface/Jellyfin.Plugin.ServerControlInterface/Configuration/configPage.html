@@ -161,6 +161,7 @@
             var refreshing = 0; // /Status requests out
             var asked = 0, drawn = 0; // refreshes numbered: an answer is drawn only if no later one has been
             var again = false; // a sci-status while a refresh was out: that refresh may answer with the state from before it
+            var told = null; // the plan and maintenance mode the page script last told of, each as JSON (onStatus)
 
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -341,31 +342,42 @@
             }
 
             // The page script's word that the plan or maintenance mode changed (its dialog scheduled a restart, its card
-            // cancelled one, or its look saw the change). It says so only on a change, so following it can't loop. The page
-            // draws the plan and maintenance mode the page script knows, over its own state: the rest of the page script's
-            // state is from its last look, which may be older than the page's last answer (its Refresh), and its card's
-            // Cancel and Turn off change only those two, in place. With them the streams and tasks of the same look: an idle
-            // plan's words count those it waits for (planText), as the corner card's do. It asks when the page script has no
-            // state to give (an older one, or none read yet), or the page has none to draw them over. A refresh already out
-            // is left to settle first (above).
+            // cancelled one or turned maintenance mode off, or its look saw the change). It says so only on a change, so
+            // following it can't loop, and the page tells which of the two changed by keeping what it last told of (sci.js's
+            // tell, which compares them the same way). The page takes only the one that changed, over its own state: the
+            // rest of the page script's state is from its last look, which may be older than the page's last answer (its
+            // Refresh), as the dialog and the card change the one they act on in place. An idle plan newly taken is read
+            // again through the page script instead: its words count the streams and tasks it waits for, which the dialog's
+            // plan set in place leaves as they were at that older look. It asks when the page script has no state to give
+            // (an older one, or none read yet), or the page has none to draw over. A refresh already out is left to settle
+            // first (above).
             function onStatus() {
+                var known = knownStatus(), was = told;
+                told = toldOf(known);
                 if (refreshing) {
                     again = true;
                     return;
                 }
-                var known = knownStatus();
                 if (!known || !status) {
                     refresh();
-                } else if (!shows(known)) {
-                    // A new object, so the page's never is the page script's own; no refresh is out, so no older answer
-                    // can be drawn over it.
-                    var next = copy(status);
-                    next.Plan = known.Plan;
-                    next.Maintenance = known.Maintenance;
-                    next.Streams = known.Streams;
-                    next.Tasks = known.Tasks;
+                    return;
+                }
+                // A new object, so the page's never is the page script's own; no refresh is out, so no older answer
+                // can be drawn over it.
+                var next = copy(status);
+                if (!was || was[0] !== told[0]) { next.Plan = known.Plan; }
+                if (!was || was[1] !== told[1]) { next.Maintenance = known.Maintenance; }
+                var plan = JSON.stringify(next.Plan);
+                if (plan + JSON.stringify(next.Maintenance) === JSON.stringify(status.Plan) + JSON.stringify(status.Maintenance)) { return; }
+                if (next.Plan && next.Plan.Mode === 'idle' && plan !== JSON.stringify(status.Plan)) {
+                    refresh(true);
+                } else {
                     show(next);
                 }
+            }
+
+            function toldOf(known) {
+                return known ? [JSON.stringify(known.Plan), JSON.stringify(known.Maintenance)] : null;
             }
 
             function knownStatus() {
@@ -402,6 +414,7 @@
             }
 
             page.addEventListener('pageshow', function () {
+                told = toldOf(knownStatus());
                 window.addEventListener('sci-status', onStatus);
                 Dashboard.showLoadingMsg();
                 Promise.all([loadSettings(), refresh()]).then(function () { Dashboard.hideLoadingMsg(); }, function () { Dashboard.hideLoadingMsg(); });
