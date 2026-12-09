@@ -6,7 +6,6 @@ using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
 using MetadataField = MediaBrowser.Model.Entities.MetadataField;
 using Microsoft.Extensions.Logging;
@@ -20,7 +19,7 @@ public sealed class BookMetadataService
 {
     private readonly IReadOnlyDictionary<string, IBookMetadataSource> _sources;
     private readonly ILibraryManager _library;
-    private readonly IProviderManager _providers;
+    private readonly CoverDownloader _covers;
     private readonly ILogger<BookMetadataService> _logger;
 
     public BookMetadataService(
@@ -29,14 +28,14 @@ public sealed class BookMetadataService
         OpenLibrarySource openLibrary,
         GoogleBooksSource googleBooks,
         ILibraryManager library,
-        IProviderManager providers,
+        CoverDownloader covers,
         ILogger<BookMetadataService> logger)
     {
         _sources = new IBookMetadataSource[] { audible, itunes, openLibrary, googleBooks }
             .ToDictionary(s => s.Name, StringComparer.OrdinalIgnoreCase);
         Audible = audible;
         _library = library;
-        _providers = providers;
+        _covers = covers;
         _logger = logger;
     }
 
@@ -235,14 +234,14 @@ public sealed class BookMetadataService
         {
             try
             {
-                await _providers.SaveImage(item, c.CoverUrl, ImageType.Primary, null, ct).ConfigureAwait(false);
+                await _covers.SaveAsync(item, c.CoverUrl, ct).ConfigureAwait(false);
                 coverSaved = true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                // HttpClient's own timeout (100 s: Jellyfin's default client sets none, `Jellyfin.Server/Startup.cs:101`)
-                // is a TaskCanceledException too, with the caller's token not cancelled: the match is saved without the
-                // cover rather than left in memory after the people (Identify), or ending the scheduled scan there.
+                // The download's own timeout (the plugin's client's: CoverDownloader) is a TaskCanceledException too, with
+                // the caller's token not cancelled: the match is saved without the cover rather than left in memory after
+                // the people (Identify), or ending the scheduled scan there.
                 _logger.LogWarning(ex, "Could not download cover for {Name}", item.Name);
             }
         }

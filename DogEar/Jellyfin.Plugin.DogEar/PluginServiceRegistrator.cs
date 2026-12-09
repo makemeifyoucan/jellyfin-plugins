@@ -49,6 +49,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<ITunesSource>();
         serviceCollection.AddSingleton<OpenLibrarySource>();
         serviceCollection.AddSingleton<GoogleBooksSource>();
+        serviceCollection.AddSingleton<CoverDownloader>();
         serviceCollection.AddSingleton<BookMetadataService>();
         serviceCollection.AddSingleton<ScanState>();
         serviceCollection.AddSingleton<BookProcessor>();
