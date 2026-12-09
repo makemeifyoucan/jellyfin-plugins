@@ -44,6 +44,8 @@ write(path.join(repo, 'node_modules', 'playwright', 'index.js'),
 const bin = path.join(scratch, 'bin');
 const calls = path.join(scratch, 'curl.log');
 write(path.join(bin, 'curl'), `#!/bin/bash\necho "$*" >> "${calls}"\nexit 22\n`, 0o755);
+// And no server to stop, should a change ever bring stop() ahead of that lookup: a live server stays up.
+write(path.join(bin, 'pgrep'), '#!/bin/bash\nexit 1\n', 0o755);
 let runs = 0;
 function server(plugins) {
     fs.rmSync(calls, { force: true });
@@ -74,9 +76,11 @@ r = server('none Alpha');
 check('server, "none" with a folder beside it: stops on "none"', r.status === 1 &&
     r.out.includes('"none" isn\'t a plugin folder') && r.curled === 0, r);
 r = server('.hidden');
-check('server, a hidden folder with a build.yaml: no plugin folder', r.status === 1 && r.curled === 0, r);
+check('server, a hidden folder with a build.yaml: no plugin folder', r.status === 1 &&
+    r.err.includes('".hidden" isn\'t a plugin folder') && r.curled === 0, r);
 r = server('Alpha\r');
-check('server, a carriage return after a name: stops (a pasted CRLF value)', r.status === 1 && r.curled === 0, r);
+check('server, a carriage return after a name: stops (a pasted CRLF value)', r.status === 1 &&
+    r.err.includes('"Alpha\r" isn\'t a plugin folder') && r.curled === 0, r);
 r = server('/');
 check('server, a name that is only a slash: stops', r.status === 1 && r.err.includes('""') && r.curled === 0, r);
 r = server('none');
@@ -114,9 +118,11 @@ check('pages, a name with a trailing slash: read without it', r.status === 1 && 
 r = pages('Alpha /');
 check('pages, a name that is only a slash: exit 1, as live-server.sh', r.status === 1 && r.out.includes('""'), r);
 r = pages('.hidden');
-check('pages, a hidden folder with a build.yaml: exit 1, as live-server.sh', r.status === 1 && !r.browser, r);
+check('pages, a hidden folder with a build.yaml: exit 1, as live-server.sh', r.status === 1 &&
+    r.out.includes('".hidden" isn\'t a plugin folder') && !r.browser, r);
 r = pages('Alpha\r');
-check('pages, a carriage return after a name: exit 1, as live-server.sh', r.status === 1 && !r.browser, r);
+check('pages, a carriage return after a name: exit 1, as live-server.sh', r.status === 1 &&
+    r.out.includes('"Alpha\r" isn\'t a plugin folder') && !r.browser, r);
 r = pages('Alpha\nBeta');
 check('pages, known names on two lines: on to the browser', r.status === 3 && r.browser, r);
 

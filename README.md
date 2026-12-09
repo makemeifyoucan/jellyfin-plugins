@@ -78,9 +78,9 @@ JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin installed: is 
 
 `live-server.sh` downloads Jellyfin's portable Linux build (from `repo.jellyfin.org` and its mirrors), runs the
 first-run setup with a throwaway `admin` account, and installs each plugin's zip for the version its `build.yaml`
-names (only the plugin folders `JELLYFIN_LIVE_PLUGINS` names, when set, removing the others; `none` installs none, and
-a name that is no plugin folder, or a missing zip for a plugin to install, stops it before it downloads or stops
-anything); it lists the plugins that loaded.
+names (only the plugin folders `JELLYFIN_LIVE_PLUGINS` names, when set, removing the others; `none` installs none and
+removes every other plugin in its data folder, and a name that is no plugin folder, or a missing zip for a plugin to
+install, stops it before it downloads or stops anything); it lists the plugins that loaded.
 `live-pages.js` signs in, opens each settings page, saves screenshots and fails on a page that doesn't open or a script
 error. `live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the
 CPU slowed 4 times) over first visits and reloads, as a browser and with `--android` as the app (the app's own scripts

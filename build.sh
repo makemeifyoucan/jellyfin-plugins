@@ -55,7 +55,8 @@ run_suite() {  # run_suite NAME DIR COMMAND...: COMMAND runs in DIR
     log="$LOGS/${name//\//_}.log"
     echo "== $name"
     (cd "$dir" && "$@") >"$log" || status=$?
-    last=$(grep -v '^[[:space:]]*$' "$log" | tail -n 1 || true)
+    # -a: a NUL byte in its output would make grep take the log for binary and print none of it.
+    last=$(grep -av '^[[:space:]]*$' "$log" | tail -n 1 || true)
     if [ "$status" = 0 ]; then
         if [[ $last =~ (^|: )[0-9]+\ passed,\ 0\ failed([^[:alnum:]_]|$) ]]; then
             echo "$last"

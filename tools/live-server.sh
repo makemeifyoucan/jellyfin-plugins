@@ -16,8 +16,9 @@
 # stable server's data stays as it is; live-media.py shares its files between the jellyfin-live* folders. One server
 # runs at a time: starting one, or stop, stops whichever runs.
 # JELLYFIN_LIVE_PLUGINS (default: all): the plugin folders to install, space-separated, e.g. "DogEar" to check one
-# plugin alone; the others are removed from the server. "none" installs none of them, removing any an earlier start
-# left: Jellyfin as it is, to show a bug is Jellyfin's own (CLAUDE.md, fix step 2). Any other name stops it at once.
+# plugin alone; the others are removed from the server. "none" installs none, removing every plugin in the data folder
+# (this repository's and any other): Jellyfin as it is, to show a bug is Jellyfin's own (CLAUDE.md, fix step 2). Any
+# other name stops it at once.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -167,6 +168,12 @@ for folder in "${FOLDERS[@]}"; do
     python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$zip" "$DIR/data/plugins/${slug}_$version"
     echo "installed $folder $version"
 done
+# "none" is Jellyfin as it is: a plugin installed in this data folder some other way (from a repository, through the
+# dashboard) goes too. Plugin settings stay in configurations/.
+if [ "${WANTED[*]}" = none ]; then
+    find "$DIR/data/plugins" -mindepth 1 -maxdepth 1 -type d ! -name configurations -printf 'removed %f\n' \
+        -exec rm -rf {} +
+fi
 
 FFMPEG=$(command -v ffmpeg || true)
 nohup "$BIN" --datadir "$DIR/data" --cachedir "$DIR/cache" --logdir "$DIR/log" \

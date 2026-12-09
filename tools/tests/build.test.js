@@ -134,6 +134,7 @@ r = build(repo({
     'Fake/tests/js/e.test.js': quiet('skips', ['4 passed, 0 failed, 1 skipped']),
     'Fake/tests/js/f.test.js': quiet('underscored', ['3 passed, 0 failed_x']),
     'Fake/tests/js/g.test.js': quiet('blank after', ['5 passed, 0 failed', '', '  ']),
+    'Fake/tests/js/h.test.js': quiet('binary', ['a byte \u0000 in its output', '6 passed, 0 failed']),
 }));
 check('exit 0 with no summary line: fails, says it stopped early, nothing packaged', r.status === 1 &&
     r.out.includes('loading page 1') && /exit 0, with no "N passed, 0 failed" line/.test(r.out) &&
@@ -146,6 +147,8 @@ check('a summary line with more glued to it fails', r.err.includes('Fake/tests/j
     r.err.includes('Fake/tests/js/f.test.js'), r);
 check('blank lines after the summary: it still passes, showing the summary', r.out.includes('5 passed, 0 failed') &&
     !r.err.includes('g.test.js'), r);
+check('a NUL byte before the summary: it still passes (grep would take the log for binary)',
+    r.out.includes('6 passed, 0 failed') && !r.err.includes('h.test.js'), r);
 
 r = build(repo({ 'Fake/tests/js/a.test.js': quiet('sized', ['FAIL one check', '1 passed, 1 failed · 41 KB']) +
     'process.exit(1);\n' }));
