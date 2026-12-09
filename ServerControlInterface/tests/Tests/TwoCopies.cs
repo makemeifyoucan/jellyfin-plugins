@@ -19,6 +19,7 @@ using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Model.Activity;
@@ -337,6 +338,26 @@ static class TwoCopies
         linesC.Clear();
         Alone(copyC, emptyDir, linesC);
         check("copies: no settings file yet: the defaults, nothing logged or written", CountdownIn(copyC) == 5 && linesC.Count == 0 && Files(emptyDir).Length == 0, Files(emptyDir));
+
+        // Saved before the health alerts (0.1.0.0) with the dialog and the card both off, nothing was added to the page:
+        // the alerts (which add the script) load off. With one part on, or once saved with the switch, as saved.
+        bool AlertsFrom(string settings)
+        {
+            var dir = NewDir();
+            var file = SettingsIn(dir);
+            File.WriteAllText(file, settings);
+            var config = In(copyC, typeof(Plugin)).GetProperty(nameof(Plugin.Config))!;
+            Alone(copyC, dir);
+            var loaded = config.GetValue(null)!;
+            return (bool)loaded.GetType().GetProperty(nameof(PluginConfiguration.HealthAlerts))!.GetValue(loaded)!;
+        }
+
+        const string Before = "<?xml version=\"1.0\"?><PluginConfiguration><ReplaceRestartButton>false</ReplaceRestartButton><ShowRestartCard>false</ShowRestartCard>{0}</PluginConfiguration>";
+        var upgraded = AlertsFrom(Before.Replace("{0}", string.Empty, StringComparison.Ordinal));
+        var oneOn = AlertsFrom(Before.Replace("<ShowRestartCard>false", "<ShowRestartCard>true", StringComparison.Ordinal).Replace("{0}", string.Empty, StringComparison.Ordinal));
+        var savedOn = AlertsFrom(Before.Replace("{0}", "<HealthAlerts>true</HealthAlerts>", StringComparison.Ordinal));
+        check("settings: from before the health alerts, with the dialog and the card off: the alerts off, so nothing is added to the page unasked",
+            !upgraded && oneOn && savedOn, $"both off {upgraded}, one on {oneOn}, saved on {savedOn}");
     }
 
     private static IPluginManager Manager(Func<IPlugin?> running) => Fake<IPluginManager>.Of((m, _) => m.Name switch
@@ -445,6 +466,7 @@ static class TwoCopies
         services.AddSingleton(Services.NoSessions);
         services.AddSingleton(Fake<IUserManager>.Of((_, _) => null));
         services.AddSingleton(Fake<IActivityManager>.Of((_, _) => null));
+        services.AddSingleton(Fake<IMediaEncoder>.Of((_, _) => null));
         // Every token is a viewer's, not an administrator's: the one kind of request maintenance mode refuses.
         services.AddSingleton(Fake<IAuthorizationContext>.Of((_, _) => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "viewer-tv" })));
         services.AddSingleton(Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new NetworkConfiguration() : null));

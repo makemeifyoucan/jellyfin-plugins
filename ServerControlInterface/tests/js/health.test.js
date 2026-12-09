@@ -13,6 +13,11 @@ function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
+// jsdom fires no unhandledrejection on the window: a promise the page leaves rejected reaches this process. Each counts
+// as an error of the window opened last (its case's 'no errors' checks), and the check at the end counts them all.
+const unhandled = [];
+let errorsNow = null;
+process.on('unhandledRejection', e => { unhandled.push(String(e)); if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); } });
 const iso = ms => new Date(ms).toISOString();
 const G = 1073741824;
 const now = Date.now();
@@ -60,8 +65,8 @@ async function open(answers) {
         }
     };
     const errors = [];
+    errorsNow = errors;
     w.addEventListener('error', e => errors.push(e.message));
-    w.onunhandledrejection = e => errors.push(String(e.reason));
     for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
     w.document.querySelector('#SciHealthPage').dispatchEvent(new w.Event('pageshow'));
     await wait(50);
@@ -121,6 +126,31 @@ async function open(answers) {
         close();
     }
     {
+        // The storage check failed: its finding says so at the top; below, a faded line says it wasn't checked, not "No disks
+        // reported".
+        const { doc, errors, close } = await open({ Findings: [{ Level: 1, Text: 'The storage check failed (x)' }], Disks: [], Missing: [], StorageError: 'x' });
+        const storage = doc.querySelector('#sciStorage');
+        check('storage failed: not "No disks reported"', !/No disks reported/.test(storage.textContent), storage.textContent);
+        check('storage failed: a faded line says the disks and library folders weren\'t checked', [...storage.querySelectorAll('p.sciNothing')].map(p => p.textContent).join('|') ===
+            'The storage check failed: the disks and library folders weren\'t checked.' && errors.length === 0, storage.innerHTML);
+        close();
+    }
+    {
+        // The server sets StorageError whenever the check failed, an empty message included (HealthService: StorageError is { }).
+        const { doc, close } = await open({ Findings: [{ Level: 1, Text: 'The storage check failed (): the disks and library folders weren\'t checked.' }], Disks: [], Missing: [], StorageError: '' });
+        const storage = doc.querySelector('#sciStorage');
+        check('storage failed with an empty message: said as failed, not "No disks reported"', !/No disks reported/.test(storage.textContent) &&
+            /The storage check failed: the disks and library folders weren't checked\./.test(storage.textContent), storage.textContent);
+        close();
+    }
+    {
+        // No disks and the check fine (the server's null): said as such, no failure.
+        const { doc, close } = await open({ Findings: [], Disks: [], Missing: [], StorageTimedOut: false, StorageError: null });
+        const storage = doc.querySelector('#sciStorage');
+        check('no disks, the check fine: "No disks reported.", no failure', /No disks reported\./.test(storage.textContent) && !/storage check failed/.test(storage.textContent), storage.textContent);
+        close();
+    }
+    {
         const odd = { Findings: 'x', Disks: [{ FreeBytes: 'lots', Folders: null, Level: 'Weird' }, null].filter(Boolean), Missing: [{ Label: '<b>x</b>', Path: '<i>p</i>' }],
             FailedTasks: [{ Name: '<u>t</u>', EndUtc: 'never' }], LogErrors: [{ Message: '<script>alert(1)</script>', Count: 'many' }], StartedUtc: 'soon', ServerVersion: '<s>v</s>' };
         const { doc, errors, shown, close } = await open(odd);
@@ -161,6 +191,7 @@ async function open(answers) {
         close();
     }
     await wait(150);
+    check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
 })();

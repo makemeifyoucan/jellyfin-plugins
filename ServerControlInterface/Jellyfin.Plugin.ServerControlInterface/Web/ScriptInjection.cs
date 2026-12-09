@@ -19,8 +19,8 @@ namespace Jellyfin.Plugin.ServerControlInterface.Web;
 
 /// <summary>
 /// Adds the plugin's script to jellyfin-web's index.html as it is served (nothing on disk changes, and the Android app,
-/// which loads the same page, gets it too), with the settings it needs in its address. With both the Restart dialog and
-/// the restart card off, and maintenance mode off, index.html passes through untouched. The edited page goes out as
+/// which loads the same page, gets it too), with the settings it needs in its address. With the Restart dialog, the
+/// restart card and the health alerts off, and maintenance mode off, index.html passes through untouched. The edited page goes out as
 /// Jellyfin's own would: compressed by Jellyfin's response compression as the device asks, with an ETag, and as a 304 to
 /// a device that has it already. After Web Client Fixes' page edit.
 /// </summary>
@@ -88,7 +88,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
         }
 
         // Relative to /web/ so it works with any BaseUrl and behind a reverse proxy path.
-        var tag = $"<script defer src=\"../{ScriptPath}?v={version}&replace={Flag(config.ReplaceRestartButton)}&card={Flag(config.ShowRestartCard)}&reload={Flag(config.ReloadWhenBack)}{(maintenance ? "&m=1" : string.Empty)}\"></script>";
+        var tag = $"<script defer src=\"../{ScriptPath}?v={version}&replace={Flag(config.ReplaceRestartButton)}&card={Flag(config.ShowRestartCard)}&reload={Flag(config.ReloadWhenBack)}&alerts={Flag(config.HealthAlerts)}{(maintenance ? "&m=1" : string.Empty)}\"></script>";
         var headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         var firstScript = html.IndexOf("<script", StringComparison.OrdinalIgnoreCase);
         var idx = firstScript >= 0 && (headEnd < 0 || firstScript < headEnd) ? firstScript : headEnd;
@@ -101,8 +101,8 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
         return idx < 0 ? html + tag : html.Insert(idx, tag);
     }
 
-    /// <summary>Gets a value indicating whether the page needs the script at all: maintenance mode needs it for its screen.</summary>
-    public static bool Wanted(PluginConfiguration config, bool maintenance = false) => maintenance || config.ReplaceRestartButton || config.ShowRestartCard;
+    /// <summary>Gets a value indicating whether the page needs the script at all: maintenance mode needs it for its screen, the health alerts for their card.</summary>
+    public static bool Wanted(PluginConfiguration config, bool maintenance = false) => maintenance || config.ReplaceRestartButton || config.ShowRestartCard || config.HealthAlerts;
 
     /// <summary>
     /// The edited page's ETag, from its bytes, so it changes exactly when the page does (the settings and maintenance mode

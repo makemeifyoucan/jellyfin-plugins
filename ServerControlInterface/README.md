@@ -4,7 +4,7 @@ Admin control of a Jellyfin server from its dashboard, in five parts. **Restarti
 restarts, without cutting anyone off by surprise, and a card in the corner tells you when it's back. **Sessions**: who
 is playing what, how the server delivers it and why it converts, with the server's load, and a way to stop playback or
 message everyone. **Server health**: what needs a look, from full disks to missing library folders and errors in the
-log. **Server log**: Jellyfin's log to search, filter and follow, each error with its exception. **Maintenance mode**:
+log, and a card on the dashboard when something turns bad. **Server log**: Jellyfin's log to search, filter and follow, each error with its exception. **Maintenance mode**:
 only administrators can use Jellyfin while you work on it; everyone else sees your message.
 Only administrators see any of it (but the maintenance screen).
 
@@ -83,6 +83,7 @@ While Jellyfin is down:
 | Ask when and how to restart (the dialog) | On |
 | Follow restarts in a corner card | On |
 | Reload the page when Jellyfin is back | On |
+| Say when a health check turns bad (the health alerts) | On (off when updating from 0.1.0.0 with the dialog and the card both off, so nothing is added to the page unasked) |
 | Minutes of warning the dialog offers | 5 |
 | Message on viewers' screens | "Jellyfin is restarting for maintenance and will be back in a minute or two." |
 
@@ -118,7 +119,8 @@ worst first, each with what to do about it; then the detail:
 
 - **Storage:** each disk with the folders on it, the server's own (data, metadata, cache, images, transcodes, logs) and
   the libraries'. A disk with any of the server's folders is a problem under 2 GB free and worth a look under 10 GB or
-  5%: the database, images and conversions need room. A disk with only libraries is a problem under 1 GB, worth a look
+  5% (for conversions on a Linux RAM disk, tmpfs: under a tenth and a quarter of its size where those are less): the
+  database, images and conversions need room. A disk with only libraries is a problem under 1 GB, worth a look
   under 5 GB. A library folder that isn't there is a problem (in Docker, usually a volume that didn't mount), and a
   drive or share that doesn't answer within 10 seconds is said so.
 - **Plugins** that failed to load or don't fit this Jellyfin, plugins waiting for a restart, and a restart Jellyfin is
@@ -128,6 +130,20 @@ worst first, each with what to do about it; then the detail:
   aside), how many times and when last, with the exception's first line. Fatal ones are a problem.
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
+
+**Health alerts.** While Jellyfin runs, the server also checks the quick parts every 5 minutes, from a minute after it
+starts (on a start that takes longer, from the next check): the disks, the library folders, the plugins that failed to
+load, the scheduled tasks that failed, ffmpeg and the starts without a clean stop; not the log, which can be tens of MB.
+When something is found, the dashboard's pages say so to administrators, in a card in the corner: *Server health: 1
+problem*, the first three findings, **Dismiss** (those shown; the rest come up) and **Open Server health**. Dismissed, a
+finding stays quiet on that device until it changes (a disk from low to full, each failed run of a task, another unclean
+start), or until that device hasn't had it from the server for a day: gone for a day and back, or a day without a look
+at the dashboard, it shows again. A disk on its limit, back and forth, stays quiet. While a drive or share doesn't
+answer, the card keeps what the last check that reached it found, marked as from an earlier check. Not in it: a plugin
+waiting for a restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own) and
+the log's errors (only on the page). Turned off in the settings: no check in the background, and no card. Each check
+asks every library folder whether it is there and how much room is left, as Jellyfin's dashboard does when it opens: if
+disks or a NAS set to sleep stop sleeping once the alerts are on, turn them off.
 
 ## Server log
 
@@ -184,12 +200,14 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - Sessions comes from Jellyfin's session manager, with the CPU of Jellyfin and its ffmpeg processes measured over the
   time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup. Health
   uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of the day's log
-  files.
+  files. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
+  pages in `Status`, which they ask for every 5 minutes; a device keeps the keys it dismissed in its local storage.
 - The page half is one script added to jellyfin-web's `index.html` as it is served (nothing on disk changes). It
   listens to jellyfin-web's live connection for the server's restart and shutdown messages, takes the Restart button's
   click before Jellyfin's handler, and holds restart requests. During a restart it asks `Ping` once a second, and at
-  once when the tab comes back to the front.
-- With both the dialog and the card off, nothing is added to the page.
+  once when the tab comes back to the front. The script goes out without its comments and compressed once at the
+  smallest size (about 13 KB with Brotli), and each device keeps it for a year, until the plugin's next version.
+- With the dialog, the card and the health alerts all off, nothing is added to the page.
 - The edited page goes out as Jellyfin's own does: compressed (Brotli or gzip, as the device asks; about 1.5 KB), with
   an ETag of its own, and as a "not modified" answer when a device reloads a page it already has.
 - **Two copies at once.** Installing an older version over a newer one makes Jellyfin 12.4 load both, for one start:

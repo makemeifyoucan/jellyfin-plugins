@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Security.Claims;
 using System.Text.Json;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Api;
 using Jellyfin.Plugin.ServerControlInterface.Health;
 using Jellyfin.Plugin.ServerControlInterface.Logs;
@@ -41,6 +42,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 static class Services
 {
+    // A plugin that failed to load.
+    private static readonly LocalPlugin Broken = new("/plugins/Broken_1.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "Broken", Version = "1.0.0.0", Status = PluginStatus.Malfunctioned });
+
     private static readonly IPluginManager NoPlugins = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? Array.Empty<LocalPlugin>() : null);
 
     private static readonly ISystemManager NoStorage = Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? Storage() : null);
@@ -146,9 +150,9 @@ static class Services
         // it can't be read (noted then, "none failed" would stay in the history for good), and once it can. The server is
         // ready all the same: Ping, the plan's checks and the start's ready time don't wait on the list.
         TwoCopies.StateFile(root, "history.json", "[]");
-        var list = new ChangingList(new LocalPlugin("/plugins/Broken_1.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "Broken", Version = "1.0.0.0", Status = PluginStatus.Malfunctioned }));
+        var list = new ChangingList(Broken);
         var restart = Restart(paths, Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? list : null), true);
-        var pingApi = new ServerControlController(restart, Maintenance(paths))
+        var pingApi = new ServerControlController(restart, Maintenance(paths), Health(paths, NoPlugins, NoStorage))
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -216,6 +220,117 @@ static class Services
         check("health: a day's log rolled over (log_yyyyMMdd_001.log): its newest part read", rolled.LogErrors.Any(g => g.Message == "In the newest part"), rolledErrors);
         check("health: right after a roll, the fatal error written just before it (in the part before the newest) is reported",
             rolled.LogErrors.Any(g => g.Fatal && g.Message == "Just before the roll") && rolled.Findings.Any(f => f.Area == "Log" && f.Level == Level.Error), rolledErrors);
+
+        // A noisy day: a fatal error in the morning, then more distinct errors than the page lists. The fatal error is
+        // still said, and once: Jellyfin logged the same message as an error first.
+        var noisyRoot = Path.Combine(root, "noisy");
+        Directory.CreateDirectory(Path.Combine(noisyRoot, "log"));
+        var noisy = new System.Text.StringBuilder()
+            .Append(Error(now.AddHours(-10), "ERR", "Database is locked"))
+            .Append(Error(now.AddHours(-10).AddMinutes(1), "FTL", "Database is locked"));
+        for (var i = 0; i < 60; i++)
+        {
+            noisy.Append(Error(now.AddHours(-8).AddMinutes(i), "ERR", $"Failure in part {(char)('a' + (i / 26))}{(char)('a' + (i % 26))}"));
+        }
+
+        File.WriteAllText(Path.Combine(noisyRoot, "log", $"log_{TimeZoneInfo.ConvertTimeFromUtc(now, TimeZoneInfo.Local):yyyyMMdd}.log"), noisy.ToString());
+        var noisyReport = await Health(TwoCopies.PathsIn(noisyRoot), NoPlugins, NoStorage).CheckAsync();
+        check("health: a fatal error older than the errors the page lists is still said, and an error logged as fatal too counts once",
+            noisyReport.LogErrors.Count == 50 && noisyReport.Findings.Any(f => f.Area == "Log" && f.Text == "The log has a fatal error in the last 24 hours."),
+            $"{noisyReport.LogErrors.Count} groups; " + string.Join(" | ", noisyReport.Findings.Where(f => f.Area == "Log").Select(f => f.Text)));
+
+        // Jellyfin makes the image cache when it first resizes an image, and deletes it once it is empty: not missing
+        // while the cache folder is there. A library's folder that isn't there is.
+        var cacheRoot = Path.Combine(root, "cache");
+        Directory.CreateDirectory(cacheRoot);
+        FolderStorageInfo At(string path) => new() { Path = path, ResolvedPath = path, FreeSpace = 100 * HealthRules.GB, UsedSpace = 100 * HealthRules.GB, DeviceId = "disk" };
+        ISystemManager Folders(string cache)
+        {
+            var storage = Storage();
+            storage.CacheFolder = At(cache);
+            storage.ImageCacheFolder = At(Path.Combine(cache, "images"));
+            storage.Libraries = new[] { new LibraryStorageInfo { Id = Guid.NewGuid(), Name = "Shows", Folders = new[] { At(Path.Combine(root, "shows")) } } };
+            return Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? storage : null);
+        }
+        var missing = (await Health(TwoCopies.PathsIn(root), NoPlugins, Folders(cacheRoot)).CheckAsync(false)).Missing.Select(f => f.Label);
+        var cacheGone = (await Health(TwoCopies.PathsIn(root), NoPlugins, Folders(Path.Combine(root, "no-cache"))).CheckAsync(false)).Missing.Select(f => f.Label);
+        check("health: the image cache not made yet, or emptied, isn't missing while the cache folder is there; a library's folder is",
+            string.Join(",", missing) == "Shows" && string.Join(",", cacheGone) == "Cache,Image cache,Shows", string.Join(",", missing) + " / " + string.Join(",", cacheGone));
+
+        // The health alerts' check, every few minutes: the quick parts, not the log (tens of MB). What it finds is what
+        // /Status sends the dashboard's pages, and a look at the health page sets the same. Switched off: no check, and
+        // /Status sends none.
+        var withBroken = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { Broken } : null);
+        // The log's folder is asked for only to read the log: counted, what the check every few minutes reads shows.
+        var logLooks = 0;
+        var rootPaths = TwoCopies.PathsIn(root);
+        var countingPaths = Fake<IApplicationPaths>.Of((m, a) =>
+        {
+            if (m.Name == "get_LogDirectoryPath")
+            {
+                Interlocked.Increment(ref logLooks);
+            }
+
+            return m.Invoke(rootPaths, a);
+        });
+        var watcher = Health(countingPaths, withBroken, NoStorage);
+        var statusApi = new ServerControlController(Restart(TwoCopies.PathsIn(root), NoPlugins, false), Maintenance(TwoCopies.PathsIn(root)), watcher)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        check("alerts: none in /Status before the first check (a device would take an empty list as whole, and forget what it dismissed)",
+            watcher.Alerts is null && statusApi.Status().Value is { Alerts: null }, null);
+        var starting = Health(TwoCopies.PathsIn(root), withBroken, NoStorage, started: false);
+        await starting.WatchAsync();
+        check("alerts: no check before Jellyfin has finished starting (it adds its tasks and finds ffmpeg after its hosted services start)",
+            starting.Alerts is null, string.Join(" | ", (starting.Alerts ?? new()).Select(a => a.Key)));
+        await watcher.WatchAsync();
+        var watched = string.Join(" | ", (watcher.Alerts ?? new()).Select(a => $"{a.Key} {a.Problem} {a.Text}"));
+        check("alerts: the check every few minutes leaves the log alone, and keeps what it found, worst first, to tell",
+            logLooks == 0 && watcher.Alerts?.Count == 2 && watcher.Alerts.All(a => a.Problem)
+            && watcher.Alerts.Any(a => a.Key == "plugin:Broken:1.0.0.0:Malfunctioned" && a.Text.StartsWith("Broken 1.0.0.0 failed to load", StringComparison.Ordinal))
+            && watcher.Alerts.Any(a => a.Key == "ffmpeg"), $"{watched} / {logLooks} looks at the log");
+        var full = await watcher.CheckAsync();
+        check("alerts: a look at the health page reads the log too, and sets the same alerts",
+            logLooks > 0 && full.LogErrors.Any(g => g.Fatal) && string.Join(" | ", (watcher.Alerts ?? new()).Select(a => $"{a.Key} {a.Problem} {a.Text}")) == watched, string.Join(" | ", full.LogErrors.Select(g => g.Message)));
+        check("alerts: /Status sends them", statusApi.Status().Value?.Alerts is { Count: 2 } sent && sent.SequenceEqual(watcher.Alerts!), null);
+        // The storage check failing (Jellyfin's list of libraries can throw): said, and the rest of the check still tells.
+        var failing = Health(TwoCopies.PathsIn(root), withBroken, Fake<ISystemManager>.Of((m, _) =>
+            m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? throw new InvalidOperationException("libraries changing") : null));
+        var failedReport = await failing.CheckAsync(false);
+        check("alerts: a storage check that fails is said, and the rest of the check still tells",
+            failedReport.StorageError?.Contains("libraries changing", StringComparison.Ordinal) == true && failing.Alerts is { } told
+            && told.Any(a => a.Key == "storage:failed") && told.Any(a => a.Key.StartsWith("plugin:Broken", StringComparison.Ordinal)),
+            string.Join(" | ", (failing.Alerts ?? new()).Select(a => a.Key)) + " / " + failedReport.StorageError);
+        // The storage asked for once a check: counted, whether the check every few minutes ran shows.
+        var storageLooks = 0;
+        var countingStorage = Fake<ISystemManager>.Of((m, _) =>
+        {
+            if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref storageLooks);
+            return Storage();
+        });
+        var unwatched = Health(TwoCopies.PathsIn(root), withBroken, countingStorage);
+        Plugin.Config.HealthAlerts = false;
+        try
+        {
+            await unwatched.WatchAsync();
+            await watcher.WatchAsync();
+            check("alerts: switched off: no check every few minutes, none in /Status, and none kept to send once on again",
+                storageLooks == 0 && unwatched.Alerts is null && statusApi.Status().Value is { Alerts: null } && watcher.Alerts is null,
+                $"{storageLooks} storage checks; " + string.Join(" | ", (watcher.Alerts ?? new()).Select(a => a.Key)));
+            await unwatched.CheckAsync(false);
+            check("alerts: switched off: a look at the health page checks, and keeps none", storageLooks == 1 && unwatched.Alerts is null,
+                $"{storageLooks} storage checks; " + string.Join(" | ", (unwatched.Alerts ?? new()).Select(a => a.Key)));
+        }
+        finally
+        {
+            Plugin.Config.HealthAlerts = true;
+        }
 
         // The Server log page takes the first file of the list as the newest, and the server picks its own newest by the
         // write time, then the name: files with one write time (a copy, a restore) listed in that order too. Made in an
@@ -304,7 +419,7 @@ static class Services
             $"sent={sent?.Value} stop={stop} told={string.Join(",", told)} stopped={string.Join(",", stopped)}");
 
         var restart = Restart(paths, NoPlugins, false);
-        var serverApi = new ServerControlController(restart, maintenance) { ControllerContext = Context() };
+        var serverApi = new ServerControlController(restart, maintenance, Health(paths, NoPlugins, NoStorage)) { ControllerContext = Context() };
         var planned = serverApi.Restart(new RestartRequest { Mode = "idle" }) as OkObjectResult;
         check("api: an API key's restart plan names nobody (not \"\")", planned?.Value is PlanLine { By: null }, (planned?.Value as PlanLine)?.By ?? "no plan");
         restart.Cancel();
@@ -462,7 +577,7 @@ static class Services
 
         restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it would warn at its first check
         Private(restart, "OnTick")();
-        var api = new ServerControlController(restart, Maintenance(TwoCopies.PathsIn(root))) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+        var api = new ServerControlController(restart, Maintenance(TwoCopies.PathsIn(root)), Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage)) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
         var answer = api.Restart(new RestartRequest { Mode = "countdown", Minutes = 10 }) as ObjectResult;
         check("restart: ...and a plan asked for after it is refused: none in place, no warning of a restart while the server restarts, 409 from the API",
             restart.Plan is null && warned().Length == 0 && answer?.StatusCode == StatusCodes.Status409Conflict,
@@ -494,7 +609,7 @@ static class Services
 
         // The dialog's Now, or the settings page's Restart: answered as a plan is then, not 204 for a restart that
         // doesn't come.
-        var api = new ServerControlController(due, Maintenance(TwoCopies.PathsIn(root))) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+        var api = new ServerControlController(due, Maintenance(TwoCopies.PathsIn(root)), Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage)) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
         var now = api.Restart(new RestartRequest { Mode = "now" });
         await Task.Delay(700); // a restart follows its ask within 500 ms
         check("restart: ...and a restart now asked for then restarts nothing: 409 from the API, saying why",
@@ -607,9 +722,10 @@ static class Services
         Fake<IHostApplicationLifetime>.Of((_, _) => null),
         NullLogger<RestartService>.Instance);
 
-    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system) => new(
+    // Jellyfin started (core startup completed) unless said otherwise.
+    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true) => new(
         system,
-        Fake<IServerApplicationHost>.Of((_, _) => null),
+        Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
         plugins,
         Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
         Fake<IMediaEncoder>.Of((_, _) => null),

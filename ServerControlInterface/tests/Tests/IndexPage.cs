@@ -227,9 +227,9 @@ static class IndexPage
         return rest(context);
     });
 
-    private static string Unbrotli(byte[] b) => new StreamReader(new BrotliStream(new MemoryStream(b), CompressionMode.Decompress)).ReadToEnd();
+    internal static string Unbrotli(byte[] b) => new StreamReader(new BrotliStream(new MemoryStream(b), CompressionMode.Decompress)).ReadToEnd();
 
-    private static string Gunzip(byte[] b) => new StreamReader(new GZipStream(new MemoryStream(b), CompressionMode.Decompress)).ReadToEnd();
+    internal static string Gunzip(byte[] b) => new StreamReader(new GZipStream(new MemoryStream(b), CompressionMode.Decompress)).ReadToEnd();
 }
 
 // Stands for a plugin wrapping index.html the same way outside this one (DogEar, Home Load Probe): on a request marked
