@@ -6691,9 +6691,7 @@
             return;
         }
         sc.__abpSignIn = true;
-        events.on(sc, 'localusersignedin', function () {
-            safely('sign-in', start);
-        });
+        events.on(sc, 'localusersignedin', startOrRetry);
     }
 
     function start() {
@@ -6724,7 +6722,7 @@
             }
             configLoading = false;
             userId = null;
-            start();
+            startOrRetry();
             return true;
         };
         api.get('Client/Config').then(function (conf) {
@@ -6787,7 +6785,16 @@
             configRetry.ms = 1000; // asked again each time: should the page hide, its first wait is 1 s
         }
         clearTimeout(configRetry.timer);
-        configRetry.timer = setTimeout(start, retryIn);
+        configRetry.timer = setTimeout(startOrRetry, retryIn);
+    }
+
+    // start() where nothing else asks for the settings soon (the retry's timer, a stale answer, Jellyfin's sign-in):
+    // one that throws (an ApiClient half made, another script's wrapper of it) counts as a failed load, so a retry
+    // follows. Bare, a throw would end the asking, and a hidden page would ask again only once it showed.
+    function startOrRetry() {
+        if (safely('start', start) === undefined) {
+            settingsFailed();
+        }
     }
 
     // ---- boot: the styles, the hooks, the page watcher and the 1 s timer
@@ -6822,7 +6829,8 @@
         // next run of the 1 s timer below (that wait put the rows up to a second behind Jellyfin's own).
         var tries = 0;
         var startSoon = setInterval(function () {
-            if (start() || ++tries > 1200) {
+            // A try that throws counts too (an ApiClient half made): uncounted, they would go on for the page's life.
+            if (safely('start', start) || ++tries > 1200) {
                 clearInterval(startSoon);
             }
         }, 50);
@@ -6833,7 +6841,7 @@
             syncHistory();
         });
         window.addEventListener('hashchange', function () {
-            start();
+            safely('start', start); // one that throws leaves the page change below: some browsers send no popstate
             if (onLocation()) {
                 setTimeout(onRoute, 50);
             }

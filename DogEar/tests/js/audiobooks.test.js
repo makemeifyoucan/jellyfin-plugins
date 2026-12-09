@@ -1542,6 +1542,104 @@ function jellyfinBar(w, pm, player) {
         check('settings refused, the clock set back an hour, the page hidden: asked again', config.asks === 2, config.asks);
         w.close();
     }
+    {
+        // ... start() throwing at the retry (another script's wrapper of the ApiClient, failing once): the retries go
+        // on, the settings asked for again later
+        let asks = 0, failing = false, threw = 0;
+        const { w } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON, getCurrentUserId = api.getCurrentUserId;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && ++asks === 1) {
+                    failing = true; // the next start(): the retry's, a second on (the page hidden: nothing else asks)
+                    return REFUSED();
+                }
+                return getJSON(url);
+            };
+            api.getCurrentUserId = function () {
+                if (failing) {
+                    failing = false;
+                    threw++;
+                    throw new Error('a wrapper failed');
+                }
+                return getCurrentUserId.apply(this, arguments);
+            };
+        } });
+        await waitFor(() => asks === 2, 5000); // the retry after it, 2 s on
+        check('settings refused, the page hidden, start() throwing at the retry: asked for again later', threw === 1 && asks === 2, threw + ' ' + asks);
+        w.close();
+    }
+
+    // ---------------- start() throwing at each try (another script's wrapper of the ApiClient, half made): the 50 ms
+    // tries still end after 1200 (a minute), as when nobody is signed in, rather than going on, each with an error, for
+    // good
+    {
+        const TRIES = 987654; // the 50 ms timer's id: run by the test, not by the clock
+        const tries = { fn: null, cleared: false };
+        const { w } = await setup('#/home', { __before: d => {
+            const win = d.defaultView, setI = win.setInterval.bind(win), clearI = win.clearInterval.bind(win);
+            win.setInterval = (fn, ms, ...args) => {
+                if (ms === 50 && !tries.fn) {
+                    tries.fn = fn;
+                    return TRIES;
+                }
+                return setI(fn, ms, ...args);
+            };
+            win.clearInterval = id => {
+                if (id === TRIES) {
+                    tries.cleared = true;
+                    return undefined;
+                }
+                return clearI(id);
+            };
+            win.ApiClient.getCurrentUserId = () => { throw new Error('a wrapper failed'); };
+            win.addEventListener('error', e => { // a thousand of them, reported a turn later: not printed
+                if (/a wrapper failed/.test(e.message)) {
+                    e.preventDefault();
+                }
+            });
+        } });
+        let threw = 0;
+        const run = n => {
+            for (let i = 0; i < n; i++) {
+                try {
+                    tries.fn();
+                } catch (e) {
+                    threw++;
+                }
+            }
+        };
+        run(1200);
+        const after1200 = tries.cleared;
+        run(1);
+        await turns();
+        check('start() throwing at each 50 ms try: the tries still end after 1200 (a minute)', !!tries.fn && !after1200 && tries.cleared,
+            { after1200, cleared: tries.cleared, threw });
+        w.close();
+    }
+
+    // ---------------- ... and at a hash change, in a browser that sends no popstate with it (older TVs): the page
+    // change still taken (an audiobook library opens in DogEar's browser)
+    {
+        let failing = false;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const win = d.defaultView, api = win.ApiClient, getCurrentUserId = api.getCurrentUserId;
+            win.addEventListener('popstate', e => e.stopImmediatePropagation()); // ahead of DogEar's: it hears none
+            api.getCurrentUserId = function () {
+                if (failing) {
+                    throw new Error('a wrapper failed');
+                }
+                return getCurrentUserId.apply(this, arguments);
+            };
+        } });
+        await wait(500);
+        w.addEventListener('hashchange', () => { failing = false; }); // after DogEar's own listener
+        failing = true;
+        w.location.hash = '#/list?parentId=abc00000000000000000000000000001&serverId=srv1';
+        await waitFor(() => !!doc.querySelector('.abp-browser'), 1500);
+        check('start() throwing at a hash change with no popstate: the page change still taken (the library opens)', !!doc.querySelector('.abp-browser'));
+        w.close();
+    }
 
     // ---------------- another user signs in without a reload (Jellyfin's sign out and in), their settings refused and
     // the page hidden before they were asked for again: asked again
@@ -1587,6 +1685,42 @@ function jellyfinBar(w, pm, player) {
         setHidden(doc, true);
         await wait(500);
         check('another user signs in while the first one\'s settings are on their way, the page hidden: the second one\'s asked for', asks === 1, asks);
+        w.close();
+    }
+    {
+        // ... and start() throwing as the first one's answer comes (another script's wrapper of the ApiClient, failing
+        // once): the second one's are still asked for, a moment later
+        let user = 'user1', delayed = false, asks = 0, failing = false, threw = 0; // user2's asks for the settings
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getCurrentUserId = () => {
+                if (failing) {
+                    failing = false;
+                    threw++;
+                    throw new Error('a wrapper failed');
+                }
+                return user;
+            };
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && user === 'user2') {
+                    asks++;
+                }
+                if (/Client\/Config/.test(url) && delayed && user === 'user1') {
+                    // user1's take 300 ms; as they come, the next start() (the one that asks for user2's) throws
+                    return new Promise(resolve => setTimeout(resolve, 300)).then(() => { failing = true; return getJSON(url); });
+                }
+                return getJSON(url);
+            };
+            api.accessToken = () => (delayed ? 'token' : null); // signed in only once the test says
+        } });
+        delayed = true;
+        await wait(150); // asked for (start() each 50 ms until someone is signed in)
+        user = 'user2';
+        w.location.hash = '#/home?u=2'; // Jellyfin's home after the sign-in, while user1's are on their way
+        await wait(20);
+        setHidden(doc, true);
+        await waitFor(() => asks === 1, 2500);
+        check('... start() throwing as the first one\'s answer comes: the second one\'s still asked for', threw === 1 && asks === 1, threw + ' ' + asks);
         w.close();
     }
 
@@ -1736,6 +1870,35 @@ function jellyfinBar(w, pm, player) {
         deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user2', ServerId: 'srv1' }]);
         await wait(100);
         check('hidden page, another user signs in: their settings asked for at once', asks === 1, asks);
+        w.close();
+    }
+    {
+        // ... and start() throwing at the sign-in (another script's wrapper of the ApiClient, failing once): their
+        // settings are still asked for, a moment later
+        let user = 'user1', asks = 0, failing = false, threw = 0; // user2's asks for the settings
+        const { w, doc, deps } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getCurrentUserId = () => {
+                if (failing) {
+                    failing = false;
+                    threw++;
+                    throw new Error('a wrapper failed');
+                }
+                return user;
+            };
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && user === 'user2') {
+                    asks++;
+                }
+                return getJSON(url);
+            };
+        } });
+        setHidden(doc, true);
+        user = 'user2';
+        failing = true;
+        deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user2', ServerId: 'srv1' }]);
+        await waitFor(() => asks === 1, 2500);
+        check('hidden page, another user signs in, start() throwing at the sign-in: their settings asked for a moment later', threw === 1 && asks === 1, threw + ' ' + asks);
         w.close();
     }
 
