@@ -11,7 +11,8 @@
     <Reference Include="Jellyfin.Plugin.ServerControlInterface"><HintPath>../../Jellyfin.Plugin.ServerControlInterface/bin/Release/net10.0/Jellyfin.Plugin.ServerControlInterface.dll</HintPath></Reference>
   </ItemGroup>
   <!-- Jellyfin's assemblies: NuGet's Jellyfin.Controller 12.* by default, or a folder of them offline:
-       dotnet run -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls (the same switch the plugin's own build takes). -->
+       dotnet run -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls (the same switch the plugin's own build takes;
+       the repository's Directory.Build.targets gives the references). -->
   <ItemGroup Condition="'$(JellyfinRefDir)' == ''">
     <PackageReference Include="Jellyfin.Controller" Version="12.*" />
   </ItemGroup>
