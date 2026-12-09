@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Sessions</title>
+</head>
+<body>
+<div id="SciSessionsPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button">
+    <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
+    <style>
+        #SciSessionsPage .sciIntro { margin: 0 0 2em; }
+        #SciSessionsPage .sciGroup { margin-bottom: 2em; }
+        #SciSessionsPage .sciGroup > .sectionTitle { font-weight: 700; margin: 0 0 1em; }
+        #SciSessionsPage .sciTiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(9em, 1fr)); gap: 1em; }
+        #SciSessionsPage .sciTileValue { font-size: 1.6em; font-weight: 600; font-variant-numeric: tabular-nums; }
+        #SciSessionsPage .sciNothing { opacity: .7; }
+        #SciSessionsPage .sciError { color: var(--jf-palette-error-light, #f44336); }
+        #SciSessionsPage .sciDot { display: inline-block; width: .55em; height: .55em; border-radius: 50%; margin-right: .45em;
+            background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciSessionsPage .sciTable { overflow-x: auto; }
+        #SciSessionsPage .sciTable table { width: 100%; font-variant-numeric: tabular-nums; }
+        #SciSessionsPage .sciTable .detailTableHeaderCell,
+        #SciSessionsPage .sciTable .detailTableBodyCell { padding: .45em .6em; vertical-align: top; text-align: left; }
+        #SciSessionsPage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciSessionsPage .sciTable p { margin: 0 0 .2em; }
+        #SciSessionsPage .sciLabel { display: none; }
+        #SciSessionsPage .sciStop,
+        #SciSessionsPage .sciMessage { display: flex; gap: .5em; flex-wrap: wrap; align-items: flex-end; }
+        #SciSessionsPage .sciStop .inputContainer { flex: 1 1 16em; margin: 0; }
+        #SciSessionsPage .sciMessage .inputContainer { flex: 1 1 20em; margin: 0; }
+        /* Phones: each row becomes a block, with the column names beside the values. */
+        @media all and (max-width: 40em) {
+            #SciSessionsPage .sciTable thead { display: none; }
+            #SciSessionsPage .sciTable table,
+            #SciSessionsPage .sciTable tbody,
+            #SciSessionsPage .sciTable tr { display: block; }
+            #SciSessionsPage .sciTable tbody tr { padding: .6em 0; }
+            #SciSessionsPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 7em; }
+            #SciSessionsPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; }
+            #SciSessionsPage .sciTable .sciEmpty { display: none; }
+            #SciSessionsPage .sciLabel { display: block; float: left; width: 6.5em; margin-left: -7em; font-weight: normal; }
+        }
+    </style>
+    <div data-role="content">
+        <div class="content-primary">
+            <div class="sectionTitleContainer flex align-items-center">
+                <h2 class="sectionTitle">Sessions</h2>
+            </div>
+            <p class="sciIntro">Everyone signed in now, what they play and how the server delivers it. Updates every 5 seconds while
+                this page is open.</p>
+
+            <div class="sciGroup">
+                <h3 class="sectionTitle">Server load</h3>
+                <div id="sciLoad" class="sciTiles"></div>
+                <div id="sciLoadNote" class="fieldDescription"></div>
+            </div>
+
+            <div class="sciGroup">
+                <h3 class="sectionTitle">Playing</h3>
+                <div id="sciPlaying"></div>
+            </div>
+
+            <div class="sciGroup">
+                <h3 class="sectionTitle">Signed in, not playing</h3>
+                <div id="sciIdle"></div>
+            </div>
+
+            <div class="sciGroup">
+                <h3 class="sectionTitle">Message everyone</h3>
+                <form id="sciMessageForm" class="sciMessage">
+                    <div class="inputContainer">
+                        <input is="emby-input" type="text" id="sciMessageText" maxlength="500" label="Message" required>
+                    </div>
+                    <button is="emby-button" type="submit" class="raised"><span>Send</span></button>
+                </form>
+                <div id="sciMessageResult" class="fieldDescription">Shown for 20 seconds on every device signed in that can show messages.</div>
+            </div>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            var page = document.querySelector('#SciSessionsPage');
+            var data = null;
+            var timer = null;
+            var stopping = null; // the session whose Stop form is open
+            var asked = 0, drawn = 0; // refreshes numbered (the timer's, Stop's): an answer is drawn only if no later one has been
+            var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
+            var EVERY = window.SCI_TEST_SESSIONS_EVERY || 5000;
+
+            function q(id) { return page.querySelector('#' + id); }
+            function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+            function list(x) { return Array.isArray(x) ? x : []; }
+            function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+            function gb(bytes) {
+                if (bytes == null || !isFinite(bytes)) { return null; }
+                return bytes >= 1073741824 ? (bytes / 1073741824).toFixed(1) + ' GB' : Math.round(bytes / 1048576) + ' MB';
+            }
+            function clock(ticks) {
+                if (ticks == null || !isFinite(ticks)) { return null; }
+                var s = Math.floor(ticks / 1e7), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+                s = s % 60;
+                return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (s < 10 ? '0' : '') + s;
+            }
+            function ago(iso) {
+                var ms = Date.now() - new Date(iso).getTime();
+                if (!isFinite(ms)) { return ''; }
+                var m = Math.round(ms / 60000);
+                return m < 1 ? 'Under 1m ago' : m < 60 ? m + 'm ago' : Math.floor(m / 60) + 'h ' + (m % 60) + 'm ago';
+            }
+            function mbps(bits) { return bits ? (bits / 1e6).toFixed(bits < 1e7 ? 1 : 0) + ' Mbps' : null; }
+            // A stat tile's share: less than the smallest unit says so rather than rounding to 0% or up to 1%.
+            function percent(x) { x = +x || 0; return x > 0 && x < 1 ? 'Under 1%' : Math.round(x) + '%'; }
+
+            var CODECS = { h264: 'H.264', hevc: 'HEVC', h265: 'HEVC', av1: 'AV1', vp9: 'VP9', vp8: 'VP8', mpeg2video: 'MPEG-2', mpeg4: 'MPEG-4', vc1: 'VC-1',
+                aac: 'AAC', ac3: 'Dolby Digital', eac3: 'Dolby Digital Plus', truehd: 'Dolby TrueHD', dts: 'DTS', flac: 'FLAC', opus: 'Opus', mp3: 'MP3',
+                vorbis: 'Vorbis', alac: 'ALAC', pcm_s16le: 'PCM', pcm_s24le: 'PCM' };
+            function codec(c) { return c ? (CODECS[String(c).toLowerCase()] || String(c).toUpperCase()) : null; }
+            function resolution(w, h) {
+                if (!w && !h) { return null; }
+                if (w >= 3800 || h >= 2000) { return '4K'; }
+                if (w >= 1900 || h >= 1000) { return '1080p'; }
+                if (w >= 1270 || h >= 700) { return '720p'; }
+                return (h || Math.round(w * 9 / 16)) + 'p';
+            }
+            function channels(n) { return !n ? null : n === 1 ? 'mono' : n === 2 ? 'stereo' : n === 6 ? '5.1' : n === 8 ? '7.1' : n + ' channels'; }
+            var HARDWARE = { vaapi: 'VAAPI', qsv: 'Intel Quick Sync', nvenc: 'NVIDIA NVENC', amf: 'AMD AMF',
+                videotoolbox: 'VideoToolbox', rkmpp: 'Rockchip MPP', v4l2m2m: 'V4L2' };
+
+            // Jellyfin's reasons for converting, as what the user would see.
+            var REASONS = {
+                ContainerNotSupported: 'the device can\'t open this file type',
+                VideoCodecNotSupported: 'the device can\'t play this video format',
+                AudioCodecNotSupported: 'the device can\'t play this audio format',
+                SubtitleCodecNotSupported: 'the subtitles have to be burned into the picture',
+                AudioIsExternal: 'the audio is in a separate file',
+                SecondaryAudioNotSupported: 'the device can\'t switch to this audio track',
+                StreamCountExceedsLimit: 'the file has more tracks than the device takes',
+                VideoProfileNotSupported: 'the video\'s profile is beyond the device',
+                VideoRangeTypeNotSupported: 'the device can\'t show this HDR video, so it is tone-mapped',
+                VideoCodecTagNotSupported: 'the device doesn\'t accept the video\'s codec tag',
+                VideoLevelNotSupported: 'the video\'s level is beyond the device',
+                VideoResolutionNotSupported: 'the video\'s resolution is beyond the device',
+                VideoBitDepthNotSupported: 'the device can\'t play the video\'s bit depth',
+                VideoFramerateNotSupported: 'the device can\'t play the video\'s frame rate',
+                VideoRotationNotSupported: 'the device can\'t rotate the video',
+                RefFramesNotSupported: 'the video uses more reference frames than the device takes',
+                AnamorphicVideoNotSupported: 'the device can\'t play anamorphic video',
+                InterlacedVideoNotSupported: 'the device can\'t play interlaced video',
+                AudioChannelsNotSupported: 'the audio has more channels than the device takes',
+                AudioProfileNotSupported: 'the audio\'s profile is beyond the device',
+                AudioSampleRateNotSupported: 'the device can\'t play the audio\'s sample rate',
+                AudioBitDepthNotSupported: 'the device can\'t play the audio\'s bit depth',
+                ContainerBitrateExceedsLimit: 'the file\'s bitrate is over the limit',
+                VideoBitrateNotSupported: 'the video\'s bitrate is over the limit',
+                AudioBitrateNotSupported: 'the audio\'s bitrate is over the limit',
+                UnknownVideoStreamInfo: 'Jellyfin doesn\'t know the video\'s details',
+                UnknownAudioStreamInfo: 'Jellyfin doesn\'t know the audio\'s details',
+                DirectPlayError: 'direct play failed on the device'
+            };
+            function reasonWords(r) { return REASONS[r] || String(r).replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(); }
+            function tip(reasons, remote) {
+                if (reasons.some(function (r) { return /Bitrate/.test(r); })) {
+                    return 'The limit is the app\'s quality setting, or ' + (remote ? 'the user\'s internet streaming limit (Dashboard › Users)' : 'a limit in Dashboard › Users') + '.';
+                }
+                if (reasons.indexOf('SubtitleCodecNotSupported') >= 0) {
+                    return 'Text subtitles (SRT), or none, would play without converting.';
+                }
+                if (reasons.some(function (r) { return /^Unknown/.test(r); })) {
+                    return 'Refreshing the item\'s metadata reads the file\'s details again.';
+                }
+                return null;
+            }
+
+            // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
+            function table(heads, rows) {
+                return '<div class="sciTable"><table class="detailTable"><thead><tr>' +
+                    heads.map(function (h) { return '<th class="detailTableHeaderCell">' + esc(h) + '</th>'; }).join('') +
+                    '</tr></thead><tbody>' + rows.map(function (r) {
+                        return '<tr' + (r.attrs || '') + '>' + r.cells.map(function (cell, i) {
+                            var empty = cell === '' || cell == null;
+                            return '<td class="detailTableBodyCell' + (empty ? ' sciEmpty' : '') + '"' + (r.span && i === 0 ? ' colspan="' + r.span + '"' : '') + '>' +
+                                (i && heads[i] ? '<span class="sciLabel secondaryText">' + esc(heads[i]) + '</span>' : '') + (empty ? '' : cell) + '</td>';
+                        }).join('') + '</tr>';
+                    }).join('') + '</tbody></table></div>';
+            }
+
+            function who(s) {
+                return '<p><b>' + esc(s.User || 'Someone') + '</b></p><p class="secondaryText">' + esc(s.Device || 'A device') +
+                    (s.Client ? ' · ' + esc(s.Client) + (s.ClientVersion ? ' ' + esc(s.ClientVersion) : '') : '') + '</p>' +
+                    (s.Remote ? '<p class="secondaryText">Over the internet</p>' : '');
+            }
+
+            function what(p) {
+                var of = p.RuntimeTicks > 0 ? clock(p.RuntimeTicks) : null, at = of || p.PositionTicks > 0 ? clock(p.PositionTicks || 0) : null;
+                return '<p>' + esc(p.Series ? p.Series + ' · ' + p.Title : p.Title || 'Something') + '</p>' +
+                    (at ? '<p class="secondaryText">' + at + (of ? ' of ' + of : '') + (p.Paused ? ', paused' : '') + '</p>' : p.Paused ? '<p class="secondaryText">Paused</p>' : '');
+            }
+
+            function from(c, w, h, extra) {
+                return [codec(c), resolution(w, h), extra].filter(Boolean).join(' ');
+            }
+
+            // "Video kept (H.264 1080p)", "Audio AC3 5.1 → AAC", or null when nothing is known of that part.
+            function part(name, kept, was, to) {
+                return kept ? name + ' kept' + (was ? ' (' + esc(was) + ')' : '') :
+                    to || was ? name + ' ' + (was ? esc(was) + ' → ' : '') + esc(to || 'converted') : null;
+            }
+
+            // The parts a repackaged stream has, as far as is known: a song has no video, a silent video no audio.
+            function present(p) {
+                var video = p.FromVideoCodec || p.ToVideoCodec, audio = p.FromAudioCodec || p.ToAudioCodec;
+                return video && !audio ? 'video' : audio && !video ? 'audio' : 'video and audio';
+            }
+
+            function delivery(p, remote) {
+                switch (p.How) {
+                    case 'DirectPlay': return '<p>Direct play</p><p class="secondaryText">The device plays the file as it is.</p>';
+                    case 'DirectStream': return '<p>Direct stream</p><p class="secondaryText">Sent as it is, nothing converted.</p>';
+                    case 'Remux': return '<p>Repackaged</p><p class="secondaryText">The same ' + present(p) + ' in a file type the device takes: light work.</p>';
+                }
+                var parts = [
+                    part('Video', p.VideoDirect, from(p.FromVideoCodec, p.FromWidth, p.FromHeight, p.FromHdr), from(p.ToVideoCodec, p.ToWidth, p.ToHeight)),
+                    part('Audio', p.AudioDirect, from(p.FromAudioCodec, 0, 0, channels(p.FromAudioChannels)), codec(p.ToAudioCodec))
+                ].filter(Boolean);
+                // Only the audio converted (the video copied, or none) is light work: no warning dot, and no hardware, which
+                // converts only video.
+                var audioOnly = p.How === 'AudioTranscode';
+                // The server's setting, not what does this conversion: Jellyfin fills it in for every job
+                // (MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs:349, 364), and writes none into the live session
+                // whenever a non-administrator lists sessions (Emby.Server.Implementations/Session/SessionManager.cs:2160-2170),
+                // so none says nothing.
+                var hw = String(p.Hardware || '').toLowerCase();
+                hw = hw && hw !== 'none' ? HARDWARE[hw] || p.Hardware : null;
+                var detail = [mbps(p.Bitrate), !audioOnly && hw ? 'hardware acceleration: ' + hw : null].filter(Boolean).join(', ');
+                var reasons = list(p.Reasons);
+                var hint = tip(reasons, remote);
+                return (audioOnly ? '<p>Converting the audio</p>' : '<p><span class="sciDot"></span>Converting</p>') +
+                    parts.map(function (x) { return '<p class="secondaryText">' + x + '</p>'; }).join('') +
+                    (detail ? '<p class="secondaryText">' + esc(detail) + '</p>' : '') +
+                    (reasons.length ? '<p>Because ' + esc(reasons.map(reasonWords).join('; ')) + '.</p>' : '') +
+                    (hint ? '<p class="secondaryText">' + esc(hint) + '</p>' : '');
+            }
+
+            function drawLoad() {
+                var l = data.Load || {};
+                var tiles = [
+                    ['Playing', String(data.Playing || 0)],
+                    ['Converting', String(data.Transcoding || 0)],
+                    ['Jellyfin CPU', percent(l.JellyfinCpu)],
+                    ['Converting CPU', l.FfmpegProcesses ? percent(l.FfmpegCpu) : 'None'],
+                    ['Memory free', l.MemoryAvailableBytes != null ? gb(l.MemoryAvailableBytes) : 'Unknown']
+                ];
+                q('sciLoad').innerHTML = tiles.map(function (t) {
+                    var quiet = t[1] === '0' || t[1] === 'None' || t[1] === '0%' || t[1] === 'Unknown';
+                    return '<div><div class="secondaryText">' + esc(t[0]) + '</div><div class="sciTileValue' + (quiet ? ' sciNothing' : '') + '">' + esc(t[1]) + '</div></div>';
+                }).join('');
+                var note = [];
+                if (l.Cores) { note.push('CPU is a share of all ' + plural(l.Cores, 'core', 'cores') + '.'); }
+                if (l.JellyfinMemoryBytes) { note.push('Jellyfin uses ' + gb(l.JellyfinMemoryBytes) + ' of memory' + (l.MemoryTotalBytes ? ', of ' + gb(l.MemoryTotalBytes) + (l.MemoryIsContainerLimit ? ' (the container\'s limit)' : '') : '') + '.'); }
+                if (data.TranscodeBitrate) { note.push('Video conversions send ' + mbps(data.TranscodeBitrate) + ' in all.'); } // the audio-only ones apart
+                if (data.AudioTranscoding) { note.push(plural(data.AudioTranscoding, 'stream converts only its audio', 'streams convert only their audio') + ': light work.'); }
+                q('sciLoadNote').textContent = note.join(' ');
+            }
+
+            function drawPlaying() {
+                var playing = list(data.Sessions).filter(function (s) { return s && s.Playing; });
+                // Stop… pressed on a row the open form kept from updating, its session stopped since: no row for the form,
+                // so it goes, or draw() would leave the table alone from then on.
+                if (!playing.some(function (s) { return s.Id === stopping; })) { stopping = null; }
+                if (!playing.length) {
+                    q('sciPlaying').innerHTML = '<p class="sciNothing">Nobody is playing anything.</p>';
+                    return;
+                }
+                var rows = [];
+                playing.forEach(function (s) {
+                    rows.push({ attrs: ' data-session="' + esc(s.Id) + '"', cells: [who(s), what(s.Playing), delivery(s.Playing, s.Remote),
+                        s.CanControl ? '<button is="emby-button" type="button" class="raised" data-stop="' + esc(s.Id) + '"><span>Stop…</span></button>' : '<span class="sciNothing">Takes no commands</span>'] });
+                    if (stopping === s.Id) {
+                        rows.push({ span: 4, cells: ['<form class="sciStop" data-stopform="' + esc(s.Id) + '"><div class="inputContainer">' +
+                            '<input is="emby-input" type="text" maxlength="500" data-stopmessage label="Message on their screen (optional)"></div>' +
+                            '<button is="emby-button" type="submit" class="raised button-submit"><span>Stop playback</span></button>' +
+                            '<button is="emby-button" type="button" class="raised" data-keep><span>Keep playing</span></button></form>'] });
+                    }
+                });
+                q('sciPlaying').innerHTML = table(['Who', 'Playing', 'How', ''], rows);
+                var input = q('sciPlaying').querySelector('[data-stopmessage]');
+                if (input) { input.focus(); }
+            }
+
+            function drawIdle() {
+                var idle = list(data.Sessions).filter(function (s) { return s && !s.Playing; });
+                q('sciIdle').innerHTML = idle.length
+                    ? table(['Who', 'Last active'], idle.map(function (s) { return { cells: [who(s), esc(ago(s.LastActivityUtc))] }; }))
+                    : '<p class="sciNothing">Nobody else.</p>';
+            }
+
+            function draw() {
+                if (!data) {
+                    stopping = null; // its form goes with the table
+                    q('sciLoad').innerHTML = '';
+                    q('sciLoadNote').textContent = '';
+                    q('sciPlaying').innerHTML = '<p class="sciError">Couldn\'t load the sessions.</p>';
+                    q('sciIdle').innerHTML = '';
+                    return;
+                }
+                drawLoad();
+                if (!stopping) { drawPlaying(); }
+                drawIdle();
+            }
+
+            function refresh() {
+                var mine = ++asked;
+                function settle(d) {
+                    if (mine < drawn) { return; }
+                    drawn = mine;
+                    data = d && typeof d === 'object' ? d : null;
+                    draw();
+                }
+                return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Sessions')).then(settle, function () { settle(null); });
+            }
+
+            // Only while the page is shown: a request still out when it is left schedules nothing more.
+            function schedule() {
+                clearTimeout(timer);
+                if (!visible) { return; }
+                timer = setTimeout(function () {
+                    if (!visible || !document.body.contains(page)) { return; }
+                    (document.hidden ? Promise.resolve() : refresh()).then(schedule);
+                }, EVERY);
+            }
+
+            page.addEventListener('pageshow', function () {
+                visible = true;
+                stopping = null; // a form left open last time: the table is drawn afresh
+                Dashboard.showLoadingMsg();
+                refresh().then(function () { Dashboard.hideLoadingMsg(); schedule(); });
+            });
+            page.addEventListener('pagehide', function () { visible = false; clearTimeout(timer); });
+
+            q('sciPlaying').addEventListener('click', function (e) {
+                var open = e.target.closest('[data-stop]');
+                if (open) {
+                    stopping = open.getAttribute('data-stop');
+                    drawPlaying();
+                    return;
+                }
+                if (e.target.closest('[data-keep]')) {
+                    stopping = null;
+                    drawPlaying();
+                }
+            });
+            q('sciPlaying').addEventListener('submit', function (e) {
+                var form = e.target.closest('[data-stopform]');
+                if (!form) { return; }
+                e.preventDefault();
+                // Once: the form goes when the request settles (the table is drawn again), unless the admin has opened a
+                // Stop form since (another session's, or this one's again: its row still offers Stop).
+                var send = form.querySelector('[type="submit"]');
+                if (send.disabled) { return; }
+                send.disabled = true;
+                var id = form.getAttribute('data-stopform');
+                var message = form.querySelector('[data-stopmessage]').value.trim();
+                var settled = function () {
+                    if (q('sciPlaying').contains(form)) { stopping = null; }
+                    refresh();
+                };
+                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Sessions/' + encodeURIComponent(id) + '/Stop'),
+                    data: JSON.stringify({ Message: message }), contentType: 'application/json' }).then(settled, function () {
+                    Dashboard.alert('That device didn\'t stop: it may have stopped already, or it takes no commands.');
+                    settled();
+                });
+            });
+
+            q('sciMessageForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                var text = q('sciMessageText').value.trim();
+                // Once until it settles: a second press would send it twice.
+                var send = q('sciMessageForm').querySelector('[type="submit"]');
+                if (!text || send.disabled) { return false; }
+                send.disabled = true;
+                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Sessions/Message'), data: JSON.stringify({ Text: text }),
+                    contentType: 'application/json', dataType: 'json' }).then(function (r) {
+                    var sent = r && typeof r.Sent === 'number' ? r.Sent : null;
+                    q('sciMessageResult').textContent = sent === null ? 'Sent.' : sent === 0 ? 'Nobody to send it to.' : 'Sent to ' + plural(sent, 'device', 'devices') + '.';
+                    if (q('sciMessageText').value.trim() === text) { q('sciMessageText').value = ''; } // not a next one typed meanwhile
+                }, function () {
+                    q('sciMessageResult').textContent = 'The message wasn\'t sent. Try again.';
+                }).then(function () { send.disabled = false; });
+                return false;
+            });
+        })();
+    </script>
+</div>
+</body>
+</html>

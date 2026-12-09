@@ -1,0 +1,2014 @@
+/*
+ * Server Control Interface: the page script, added to jellyfin-web's index.html for every device (it does nothing for
+ * anyone but administrators, except show the maintenance screen).
+ *
+ * - The Restart dialog: the dashboard's Restart button opens it instead of Jellyfin's "Are you sure?". It shows who is
+ *   watching, which tasks are running and which plugins wait for the restart, and restarts now, when nobody is
+ *   watching, in some minutes with a warning on viewers' screens, or at a time. A restart request from anywhere else
+ *   in the web client is held for the same dialog.
+ * - The restart card: a card in the corner follows every restart (whoever started it) through its stages: shutting
+ *   down, offline, starting, back. Then it reports how long it took and any plugin that failed to load, and reloads
+ *   the page so it runs the server's current scripts.
+ *
+ * - Health alerts: the server checks its health every few minutes, and administrators' dashboard pages say in the
+ *   corner when a check turns bad, until it is dismissed on that device or changes.
+ * - Maintenance mode: while it is on, the server refuses everyone but administrators (403, marked X-Sci-Maintenance).
+ *   A page that gets such an answer shows the maintenance screen with the administrator's message, asks every 10
+ *   seconds whether it is over, and then returns to where it was. The sign-in page says so before anyone tries.
+ *
+ * During a restart the server can't serve anything, so everything here runs in the page from before: the card asks
+ * the server's Ping every second, and tells a restarted server from one that never went down by the id each start
+ * gets (bootId).
+ *
+ * Sections:
+ * - helpers: escaping, words for times and counts, the server's API, preferences, the latest /Status, the card element.
+ * - styles: the card's, the dialog's and the maintenance screen's.
+ * - wraps: the browser functions it wraps (XMLHttpRequest, fetch, WebSocket), each once, and their handler tables.
+ * - restart requests: holding the web client's restart requests for the dialog, and noticing a restart begin.
+ * - following a restart: its stages from the server's Ping, the reload once it is back, the report.
+ * - maintenance mode: the maintenance screen, its polling, and the notice on the sign-in page.
+ * - the card: the corner card for a restart, a scheduled restart, maintenance mode and the health alerts; sci-status for
+ *   the settings page.
+ *   - the restart card: a restart's stages, what it says, the clock, and the tab's title.
+ *   - its buttons: reload, stay, done, hide, cancel a scheduled restart, turn maintenance mode off, the health alerts'.
+ *   - a scheduled restart, maintenance mode and the health alerts: their card on the dashboard's pages, and sci-status.
+ * - the dialog: the Restart dialog.
+ *   - what it shows: what is happening on the server, the choices and what each would do.
+ *   - opening it, choosing, sending: the keyboard, a held request let go or cancelled, the server's answer.
+ * - start: who is signed in (again on each page and sign-in), picking up a restart in progress, waiting for jellyfin-web.
+ */
+(function () {
+    'use strict';
+    if (window.ServerControlInterface) {
+        return;
+    }
+
+    // This runs before jellyfin-web's polyfills (src/lib/legacy/index.ts), on every engine jellyfin-web supports (its
+    // browserslist has Chrome 27, 38 and 47; webOS 3 TVs run Chrome 38): nothing here needs URL's searchParams (Chrome
+    // 51), Object.assign (45) or Element.closest (41), and nothing at load fetch (42) or Promise (32).
+    var script = document.currentScript;
+    var src = (script && script.src) || '';
+    var query = (src || location.href).split('#')[0];
+    function param(name) {
+        var m = new RegExp('[?&]' + name + '=([^&]*)').exec(query);
+        return m && m[1];
+    }
+    var OPT = {
+        replace: param('replace') !== '0',
+        card: param('card') !== '0',
+        reload: param('reload') !== '0',
+        alerts: param('alerts') === '1',
+        maint: param('m') === '1'
+    };
+    // Timings, in milliseconds; tests shorten them.
+    var T = { poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000 };
+    for (var timing in window.SCI_TEST_TIMING) {
+        T[timing] = window.SCI_TEST_TIMING[timing];
+    }
+    var at = src.indexOf('ServerControlInterface/');
+    var base = at > 0 ? src.slice(0, at) : location.origin + '/';
+    var STORE = 'sci-restart';
+    var PREFS = 'sci-prefs';
+    var MAINT_RETURN = 'sci-maintenance-return';
+    var MARK = 'X-Sci-Maintenance';
+    var HEALTH = 'ServerControlHealth'; // the Server health page's name
+    var HEALTH_PAGE = '#/configurationpage?name=' + HEALTH;
+    var ON_HEALTH = new RegExp('[?&]name=' + HEALTH + '(&|$)');
+    var ACTIVE = { stopping: 1, offline: 1, starting: 1 };
+    var OUR_TITLE = /^[↻✓⚠] /; // the tab's title while it follows a restart
+
+    var prevFetch = window.fetch;
+    // An engine without fetch gets jellyfin-web's (whatwg-fetch, src/lib/legacy/index.ts:8) after this script: not wrapped.
+    function nativeFetch(url, init) {
+        return (prevFetch || window.fetch).call(window, url, init);
+    }
+
+    var admin = null; // true, false, or null: not known yet
+    var adminFor = null; // the user it was found for
+    var knownBoot = null;
+    var status = null; // the latest /Status
+    var statusAt = 0; // when it was last asked for, answered or not (the alerts' look every few minutes)
+    var statusAsked = 0; // loadStatus's latest request: only its answer is kept
+    var statusFloor = 0; // and none to a request up to this one, sent before a sign-in or a sign-out
+    var statusTaken = 0; // the request whose answer status holds
+    var alertsShown = []; // the keys of the alerts the card shows: Dismiss marks those
+    var mon = null; // the restart being followed
+    var timer = null;
+    var ticks = 0; // tick()'s looks so far
+    var reloading = false;
+    var cardHidden = false;
+    var dialog = null;
+    var maint = null; // the maintenance screen, while it shows
+    var maintWaived = null; // Sign in as an administrator chosen: { token } of the sign-in it was chosen under
+
+    // ---------------------------------------------------------------- helpers
+
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+
+    function duration(seconds) {
+        var s = Math.round(seconds);
+        if (s < 1) {
+            return 'under a second';
+        }
+        if (s < 60) {
+            return s + (s === 1 ? ' second' : ' seconds');
+        }
+        var m = Math.floor(s / 60);
+        s = s % 60;
+        return m + ' min' + (s ? ' ' + s + ' s' : '');
+    }
+
+    function timeOfDay(date) {
+        return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    }
+
+    // With the day and date unless it is today.
+    function dayTime(date) {
+        return timeOfDay(date) + (date.toDateString() !== new Date().toDateString() ? ' on ' + date.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' }) : '');
+    }
+
+    function plural(n, one, many) {
+        return n + ' ' + (n === 1 ? one : many);
+    }
+
+    // A scheduled restart in words, for the card and the dialog: what it waits for from the status given (the dialog's
+    // own), or else the shared one.
+    function planWords(plan, s) {
+        if (!plan) {
+            return '';
+        }
+        s = s || status;
+        if (plan.Mode === 'idle') {
+            var watching = s && s.Streams ? s.Streams.length : 0;
+            var tasks = s && s.Tasks ? s.Tasks.length : 0;
+            var waiting = [];
+            if (watching) {
+                waiting.push(plural(watching, 'stream', 'streams'));
+            }
+            if (tasks) {
+                waiting.push(plural(tasks, 'task', 'tasks'));
+            }
+            return 'When nobody is watching' + (waiting.length ? ' (waiting for ' + waiting.join(' and ') + ')' : ' (about to restart)');
+        }
+        var when = new Date(plan.AtUtc);
+        var minutes = Math.max(0, Math.round((when - Date.now()) / 60000));
+        return (plan.Mode === 'countdown' ? 'In ' + plural(minutes, 'minute', 'minutes') + ', at ' : 'At ') + timeOfDay(when) +
+            (when.toDateString() !== new Date().toDateString() ? ' tomorrow' : '');
+    }
+
+    function client() {
+        return window.ApiClient || null;
+    }
+
+    function token() {
+        var c = client();
+        try {
+            return c && typeof c.accessToken === 'function' ? c.accessToken() : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // A request that carries no sign-in: answered whatever became of the page's.
+    function get(path) {
+        return nativeFetch(base + path, { cache: 'no-store' });
+    }
+
+    function api(path, options) {
+        options = options || {};
+        var headers = { Accept: 'application/json' };
+        var t = token();
+        if (t) {
+            headers.Authorization = 'MediaBrowser Token="' + t + '"';
+        }
+        if (options.body !== undefined) {
+            headers['Content-Type'] = 'application/json';
+        }
+        return nativeFetch(base + path, {
+            method: options.method || 'GET',
+            headers: headers,
+            cache: 'no-store',
+            body: options.body === undefined ? undefined : JSON.stringify(options.body)
+        });
+    }
+
+    function json(response) {
+        if (!response.ok) {
+            var error = new Error('HTTP ' + response.status);
+            error.status = response.status;
+            throw error;
+        }
+        return response.status === 204 ? null : response.json();
+    }
+
+    function prefs() {
+        try {
+            return JSON.parse(localStorage.getItem(PREFS)) || {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function savePrefs(p) {
+        try {
+            localStorage.setItem(PREFS, JSON.stringify(p));
+        } catch (e) { /* private mode: not kept */ }
+    }
+
+    // jellyfin-web's admin routes (src/apps/dashboard/routes/routes.tsx:12), not such a word in another page's name or
+    // query.
+    function onAdminPage() {
+        return /^#!?\/(dashboard|metadata|configurationpage)\b/i.test(location.hash);
+    }
+
+    // This server (the script's), not another that jellyfin-web is connected to (multiserver); ws: read as http:.
+    function ours(url) {
+        return new URL(url, location.href).href.replace(/^ws/, 'http').indexOf(base) === 0;
+    }
+
+    // Element.closest by hand (an engine without it: see the top).
+    function closest(el, selector) {
+        for (; el && el.nodeType === 1; el = el.parentNode) {
+            if ((el.matches || el.webkitMatchesSelector).call(el, selector)) {
+                return el;
+            }
+        }
+        return null;
+    }
+
+    function following() {
+        return !!(mon && ACTIVE[mon.phase]);
+    }
+
+    // While no restart is followed: an old one (a restart slept through) would take the next, still stopping, for back.
+    function sawBoot(id) {
+        if (id && !following()) {
+            knownBoot = id;
+        }
+    }
+
+    // The answer to a request older than the latest, or sent before a change made here, is its caller's only: it would
+    // undo what is newer (bring back a plan just cancelled until the next look, or another sign-in's state).
+    function loadStatus() {
+        statusAt = Date.now();
+        var mine = ++statusAsked;
+        return api('ServerControlInterface/Status').then(json).then(function (s) {
+            if (mine === statusAsked && mine > statusFloor) {
+                status = s;
+                statusTaken = mine;
+                forgetAlerts(s && s.Alerts);
+                sawBoot(s && s.BootId);
+                renderPlan();
+            }
+            return s;
+        });
+    }
+
+    function maintenanceOn() {
+        return status && status.Maintenance && status.Maintenance.On ? status.Maintenance : null;
+    }
+
+    function cardEl() {
+        var el = document.getElementById('sciCard');
+        if (!el) {
+            addStyle();
+            el = document.createElement('div');
+            el.id = 'sciCard';
+            el.className = 'sciCard';
+            el.setAttribute('role', 'status');
+            el.setAttribute('aria-live', 'polite');
+            el.addEventListener('click', onCardClick);
+            document.body.appendChild(el);
+        }
+        var bar = document.querySelector('.nowPlayingBar');
+        el.classList.toggle('sciAbovePlayer', !!(bar && !bar.classList.contains('hide') && bar.offsetParent !== null));
+        return el;
+    }
+
+    // The card is a live region: rewritten only when what it says changes (a screen reader reads each).
+    function fill(el, html) {
+        if (el.sciHtml !== html) {
+            el.innerHTML = html;
+            el.sciHtml = html;
+        }
+    }
+
+    // ---------------------------------------------------------------- styles
+
+    // The card, the dialog and the maintenance screen.
+    function addStyle() {
+        if (document.getElementById('sciStyle')) {
+            return;
+        }
+        var style = document.createElement('style');
+        style.id = 'sciStyle';
+        style.textContent = plainFirst([
+            '.sciCard{position:fixed;right:1em;bottom:calc(1em + env(safe-area-inset-bottom,0px));z-index:1250;width:22em;max-width:calc(100vw - 2em);box-sizing:border-box;padding:.9em 1em;border-radius:8px;',
+            'background:var(--jf-palette-background-paper,#202020);color:var(--jf-palette-text-primary,#fff);border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12));box-shadow:0 4px 18px rgba(0,0,0,.35);font-size:.95em;line-height:1.4}',
+            '.sciCard.sciAbovePlayer{bottom:calc(6.5em + env(safe-area-inset-bottom,0px))}',
+            '.sciHead{display:flex;align-items:center;gap:.5em}',
+            '.sciHead b{flex:1;font-weight:600}',
+            '.sciTime{font-variant-numeric:tabular-nums;color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
+            '.sciDot{width:.55em;height:.55em;border-radius:50%;flex:none;background:var(--jf-palette-warning-main,#f2b01e)}',
+            '.sciDot.sciOk{background:var(--jf-palette-success-main,#4caf50)}.sciDot.sciBad{background:var(--jf-palette-error-light,#f44336)}',
+            '.sciClose{background:none;border:0;color:inherit;font-size:1.3em;line-height:1;cursor:pointer;padding:0 .2em;opacity:.7}',
+            '.sciSteps{display:flex;gap:.3em;list-style:none;margin:.7em 0 .2em;padding:0;font-size:.85em}',
+            '.sciSteps li{flex:1;padding-top:.35em;border-top:3px solid var(--jf-palette-divider,rgba(255,255,255,.12));color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
+            '.sciSteps li.sciDone{border-color:var(--jf-palette-primary-main,#00a4dc)}',
+            '.sciSteps li.sciNow{border-color:var(--jf-palette-warning-main,#f2b01e);color:var(--jf-palette-text-primary,#fff);font-weight:600}',
+            '.sciDetail{margin-top:.5em}.sciDetail p{margin:.35em 0}.sciDetail ul{margin:.3em 0;padding-left:1.2em}',
+            '.sciMuted{color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
+            '.sciError{color:var(--jf-palette-error-light,#f44336)}',
+            '.sciActions{display:flex;flex-wrap:wrap;gap:.5em;margin-top:.7em;justify-content:flex-end}',
+            '.sciButton{font:inherit;cursor:pointer;border-radius:4px;padding:.45em .9em;border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12));background:transparent;color:inherit}',
+            '.sciButton.sciPrimary{background:var(--jf-palette-primary-main,#00a4dc);border-color:transparent;color:var(--jf-palette-primary-contrastText,#fff)}',
+            '.sciButton:disabled{opacity:.6;cursor:default}',
+            '.sciBackdrop{position:fixed;top:0;right:0;bottom:0;left:0;z-index:1300;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:1em}',
+            '.sciDialog{width:34em;max-width:100%;max-height:calc(100vh - 2em);overflow:auto;box-sizing:border-box;padding:1.2em 1.4em;border-radius:8px;',
+            'background:var(--jf-palette-background-paper,#202020);color:var(--jf-palette-text-primary,#fff);line-height:1.4}',
+            '.sciDialog h2{margin:0 0 .6em;font-size:1.4em;font-weight:600}',
+            '.sciDialog h3{margin:1em 0 .4em;font-size:1em;font-weight:600}',
+            '.sciNow ul{margin:.2em 0;padding-left:1.2em}',
+            '.sciOption{display:flex;gap:.7em;align-items:flex-start;padding:.55em .4em;border-radius:4px;cursor:pointer}',
+            '.sciOption:hover,.sciOption:focus-visible{background:var(--jf-palette-action-hover,rgba(255,255,255,.08));outline:none}',
+            '.sciOption .material-icons{flex:none;font-size:1.4em;color:var(--jf-palette-text-secondary,rgba(255,255,255,.7))}',
+            '.sciOption[aria-checked="true"] .material-icons{color:var(--jf-palette-primary-main,#00a4dc)}',
+            '.sciOption .sciOptionText{flex:1}',
+            '.sciOption .sciMuted{font-size:.9em}',
+            '.sciField{display:block;margin:.4em 0 0}',
+            '.sciDialog [hidden]{display:none!important}',
+            '.sciField input,.sciField textarea{font:inherit;color:inherit;background:var(--jf-palette-background-default,#101010);border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12));border-radius:4px;padding:.35em .5em;box-sizing:border-box}',
+            '.sciField textarea{width:100%;min-height:3.5em;resize:vertical}',
+            '.sciField input[type=number]{width:5em}',
+            '.sciCheck{display:flex;gap:.5em;align-items:flex-start;margin-top:1em;cursor:pointer}',
+            '.sciSecond{margin-top:.9em}',
+            '.sciMaintaining .docspinner{display:none!important}',
+            '.sciMaintenance{z-index:10000000;background:var(--jf-palette-background-default,#101010)}',
+            '.sciMaintenance .sciDialog{border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12))}',
+            '.sciMaintenance .sciDialog:focus{outline:none}',
+            '@media (max-width:40em){.sciCard{right:.5em;left:.5em;width:auto;max-width:none}}'
+        ].join(''));
+        (document.head || document.documentElement).appendChild(style);
+    }
+
+    // An older engine (jellyfin-web still supports Chrome 38) drops a declaration with var() (Chrome 49) or env() (Chrome
+    // 69) whole: the card would have no background or no place, the maintenance screen no background. Each is written
+    // first with the fallbacks in place of var() and env(), then as it is, which a newer engine takes.
+    function plainFirst(css) {
+        return css.replace(/([\w-]+):([^;{}]*\b(?:var|env)\([^;{}]*)/g, function (all, property, value) {
+            return property + ':' + value.replace(/\b(?:var|env)\([\w-]+,((?:[^()]|\([^()]*\))*)\)/g, '$1') + ';' + all;
+        });
+    }
+
+    // ---------------------------------------------------------------- wraps
+
+    // The browser functions this script wraps, each once, here: XMLHttpRequest's open and send (jellyfin-web's SDK,
+    // axios, sends with it), fetch (its older ApiClient) and WebSocket (its live connection). sci.test.js's WRAPS is the
+    // list. A wrapper calls the function it found (the browser's, or another plugin's wrapper) and does nothing itself:
+    // the sections add handlers to its table. A handler's failure never reaches the page's request.
+    //
+    // REQUEST_HANDLERS, for every request sent with XMLHttpRequest or fetch, each with either or both of:
+    //   hold(request): to take it over, returns function (held), which later calls held.proceed() to let it go or
+    //     held.cancel() to cancel it. The first handler that takes it has it; if that function fails before either, the
+    //     request goes as if never held.
+    //   answered(request, status, header): its answer; header(name) gives a header of it.
+    // request: { method, url }.
+    var REQUEST_HANDLERS = [];
+    // SOCKET_HANDLERS: function (ws, url), for every WebSocket opened.
+    var SOCKET_HANDLERS = [];
+
+    function holderOf(request) {
+        for (var i = 0; i < REQUEST_HANDLERS.length; i++) {
+            var hold = null;
+            try {
+                hold = REQUEST_HANDLERS[i].hold ? REQUEST_HANDLERS[i].hold(request) : null;
+            } catch (e) { /* never in the way of the request */ }
+            if (hold) {
+                return hold;
+            }
+        }
+        return null;
+    }
+
+    // Takes a request over, or says it couldn't (the request then goes as asked). Once the holder has let it go or
+    // cancelled it, the request is the holder's, even if the holder then fails: it is never sent twice, or after a cancel.
+    function heldBy(hold, held) {
+        var acted = false;
+        function acting(f) {
+            return function () {
+                acted = true;
+                return f();
+            };
+        }
+        try {
+            hold({ proceed: acting(held.proceed), cancel: acting(held.cancel) });
+            return true;
+        } catch (e) {
+            return acted;
+        }
+    }
+
+    function requestAnswered(request, status, header) {
+        for (var i = 0; i < REQUEST_HANDLERS.length; i++) {
+            try {
+                if (REQUEST_HANDLERS[i].answered) {
+                    REQUEST_HANDLERS[i].answered(request, status, header);
+                }
+            } catch (e) { /* never in the way of the request */ }
+        }
+    }
+
+    if (window.XMLHttpRequest) {
+        var XP = window.XMLHttpRequest.prototype;
+        var openXhr = XP.open;
+        var sendXhr = XP.send;
+        XP.open = function (method, url) {
+            this.__sciRequest = { method: method, url: url };
+            return openXhr.apply(this, arguments);
+        };
+        XP.send = function () {
+            var xhr = this;
+            var args = arguments;
+            // One listener for the object's life: an object opened and sent again answers for its latest request.
+            if (!xhr.__sciListening) {
+                xhr.__sciListening = true;
+                xhr.addEventListener('load', function () {
+                    requestAnswered(xhr.__sciRequest || {}, xhr.status, function (name) { return xhr.getResponseHeader(name); });
+                });
+            }
+            var hold = holderOf(xhr.__sciRequest || {});
+            if (hold && heldBy(hold, {
+                proceed: function () {
+                    sendXhr.apply(xhr, args);
+                },
+                cancel: function () {
+                    // abort() on a request never sent fires nothing (XHR spec, abort() step 2), so the page's code
+                    // (axios rejects from onabort) would wait for ever: it hears the abort and loadend a sent one gives.
+                    try {
+                        xhr.abort();
+                    } finally {
+                        ['abort', 'loadend'].forEach(function (type) {
+                            xhr.dispatchEvent(typeof ProgressEvent === 'function' ? new ProgressEvent(type) : new Event(type));
+                        });
+                    }
+                }
+            })) {
+                return undefined;
+            }
+            return sendXhr.apply(xhr, args);
+        };
+    }
+
+    if (prevFetch) {
+        window.fetch = function (input, init) {
+            var self = this;
+            var args = arguments;
+            var request = {
+                method: (init && init.method) || (input && typeof input === 'object' && input.method) || 'GET',
+                url: typeof input === 'string' ? input : input && (input.url || String(input))
+            };
+            var send = function () {
+                var p = prevFetch.apply(self, args);
+                if (p && typeof p.then === 'function') {
+                    p.then(function (r) {
+                        requestAnswered(request, r && r.status, function (name) {
+                            return r && r.headers && typeof r.headers.get === 'function' ? r.headers.get(name) : null;
+                        });
+                    }, function () { /* the caller sees it */ });
+                }
+                return p;
+            };
+            var hold = holderOf(request);
+            if (!hold) {
+                return send();
+            }
+            return new Promise(function (resolve, reject) {
+                var held = heldBy(hold, {
+                    proceed: function () {
+                        resolve(send());
+                    },
+                    cancel: function () {
+                        var e;
+                        try {
+                            e = new DOMException('Restart cancelled', 'AbortError');
+                        } catch (x) {
+                            e = new Error('Restart cancelled');
+                        }
+                        reject(e);
+                    }
+                });
+                if (!held) {
+                    resolve(send());
+                }
+            });
+        };
+    }
+
+    if (window.WebSocket) {
+        var NativeSocket = window.WebSocket;
+        var Socket = function (url, protocols) {
+            var ws = arguments.length > 1 ? new NativeSocket(url, protocols) : new NativeSocket(url);
+            SOCKET_HANDLERS.forEach(function (h) {
+                try {
+                    h(ws, url);
+                } catch (e) { /* never in the way of the connection */ }
+            });
+            return ws;
+        };
+        Socket.prototype = NativeSocket.prototype;
+        ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(function (k) {
+            Socket[k] = NativeSocket[k];
+        });
+        window.WebSocket = Socket;
+    }
+
+    // ---------------------------------------------------------------- restart requests
+
+    // 'restart' or 'shutdown' for a request asking for one, else null.
+    function requestKind(method, url) {
+        var m = /^post$/i.test(method || '') && /\/System\/(Restart|Shutdown)$/i.exec(String(url || '').split('?')[0]);
+        return m && ours(url) ? m[1].toLowerCase() : null;
+    }
+
+    // A restart or shutdown asked for from anywhere in the web client: a restart is held for the dialog, and either is
+    // followed once the server accepts it.
+    REQUEST_HANDLERS.push({
+        hold: function (request) {
+            return OPT.replace && admin !== false && requestKind(request.method, request.url) === 'restart' ? openDialog : null;
+        },
+        answered: function (request, status) {
+            if (admin === false || !(status >= 200 && status < 300)) {
+                return; // no dialog held nor card shown, or no success (another script's fetch may answer with none)
+            }
+            var kind = requestKind(request.method, request.url);
+            if (kind) {
+                follow(kind);
+            }
+        }
+    });
+
+    // The dashboard's Restart button: Jellyfin's Material "restart" icon marks it in every language. Taken before
+    // Jellyfin's own handler (React listens at its root, below the window), so only this dialog opens.
+    window.addEventListener('click', function (e) {
+        if (!OPT.replace || admin === false) {
+            return;
+        }
+        var button = closest(e.target, 'button');
+        if (!button || !button.querySelector('svg[data-testid="RestartAltIcon"]')) {
+            return;
+        }
+        if (!tryOpenDialog()) {
+            return; // the dialog couldn't open: Jellyfin's own confirm takes the click
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+    }, true);
+
+    // jellyfin-web's live connection: the server says when it restarts or shuts down, whoever asked.
+    SOCKET_HANDLERS.push(function (ws, url) {
+        if (/\/socket(\?|$)/i.test(String(url)) && ours(url)) {
+            watchSocket(ws);
+        }
+    });
+
+    function watchSocket(ws) {
+        ws.addEventListener('message', function (ev) {
+            if (typeof ev.data !== 'string' || !/"Server(Restarting|ShuttingDown)"/.test(ev.data)) {
+                return; // most messages (sessions, every few seconds on the dashboard) aren't parsed
+            }
+            var m;
+            try {
+                m = JSON.parse(ev.data);
+            } catch (e) {
+                return;
+            }
+            if (m.MessageType === 'ServerRestarting') {
+                follow('restart');
+            } else if (m.MessageType === 'ServerShuttingDown') {
+                follow('shutdown');
+            }
+        });
+        ws.addEventListener('close', function () {
+            if (!following() && !reloading) {
+                setTimeout(checkLost, T.lostCheck);
+            }
+        });
+    }
+
+    // The connection closed with no word from the server: follow it only if the server has really gone.
+    function checkLost() {
+        if (following() || admin !== true) {
+            return;
+        }
+        get('ServerControlInterface/Ping').then(function (r) {
+            if (r.status === 503 || r.status === 502 || r.status === 504) {
+                follow('lost');
+            } else {
+                return json(r).then(function (p) {
+                    sawBoot(p.bootId);
+                });
+            }
+        }, function () {
+            follow('lost');
+        }).catch(function () { /* not its Ping's answer */ });
+    }
+
+    // ---------------------------------------------------------------- following a restart
+
+    function follow(kind) {
+        // A restart or shutdown under way: a held request has nothing left to decide, with the card or without. Not a
+        // dropped connection, which may be no restart (a moment without Wi-Fi): the dialog and the request it holds stay.
+        if (kind !== 'lost') {
+            closeDialog(true);
+        }
+        if (!OPT.card) {
+            return;
+        }
+        if (mon && ACTIVE[mon.phase]) {
+            if (mon.kind === 'lost' && kind !== 'lost') {
+                mon.kind = kind; // the server said why after all
+                save();
+                render();
+            }
+            return;
+        }
+        // Asked first, at load: the server may already be gone. On an admin page, assume an administrator.
+        if (admin === false || (admin === null && !onAdminPage())) {
+            return;
+        }
+        var typical = status && status.TypicalSeconds;
+        mon = {
+            kind: kind,
+            startedAt: Date.now(),
+            oldBoot: knownBoot,
+            phase: kind === 'lost' ? 'offline' : 'stopping',
+            wentDown: kind === 'lost',
+            typical: typical || null,
+            waiting: status && status.WaitingPlugins ? status.WaitingPlugins.map(function (p) { return p.Name + ' ' + p.Version; }) : [],
+            title: mon && OUR_TITLE.test(document.title) ? mon.title : document.title // the page's, not a finished restart's
+        };
+        cardHidden = false;
+        save();
+        render();
+        tick();
+    }
+
+    function save() {
+        try {
+            if (mon) {
+                sessionStorage.setItem(STORE, JSON.stringify(mon));
+            } else {
+                sessionStorage.removeItem(STORE);
+            }
+        } catch (e) { /* not kept */ }
+    }
+
+    function tick() {
+        clearTimeout(timer);
+        if (!mon || !ACTIVE[mon.phase]) {
+            return;
+        }
+        // Only the latest look's answer counts: one sent before (the tab shown while it was out) would undo it.
+        var asked = mon;
+        var n = ++ticks;
+        var stale = function () {
+            return asked !== mon || n !== ticks;
+        };
+        get('ServerControlInterface/Ping?t=' + Date.now()).then(function (r) {
+            if (r.status === 503) {
+                return 'starting'; // Jellyfin's own startup page
+            }
+            if (r.status === 404) {
+                // The server is up without this plugin (removed, or it failed to load): its own answer decides.
+                return get('System/Info/Public').then(function (p) {
+                    return p.ok ? { bootId: null, ready: true, without: true } : 'starting';
+                });
+            }
+            if (!r.ok) {
+                return 'offline'; // a reverse proxy's 502 or 504
+            }
+            return r.json();
+        }).then(function (answer) {
+            if (stale()) {
+                return;
+            }
+            if (typeof answer === 'string') {
+                mon.wentDown = true;
+                mon.phase = answer;
+            } else {
+                answered(answer);
+            }
+        }, function () {
+            if (!stale()) {
+                mon.wentDown = true;
+                mon.phase = 'offline';
+            }
+        }).then(function () {
+            if (stale()) {
+                return;
+            }
+            save();
+            render();
+            if (ACTIVE[mon.phase]) {
+                timer = setTimeout(tick, longGone() ? 10 * T.poll : T.poll);
+            }
+        });
+    }
+
+    // Down over 5 minutes (in a crash loop, say).
+    function longGone() {
+        return mon.phase !== 'stopping' && Date.now() - mon.startedAt > 3e5;
+    }
+
+    function answered(ping) {
+        var known = ping.bootId && mon.oldBoot;
+        // The same start; or, for a dropped connection, no start to compare and never seen starting: not a restart.
+        if (known ? ping.bootId === mon.oldBoot : mon.kind === 'lost' && ping.bootId && ping.ready && mon.phase === 'offline') {
+            if (mon.kind === 'lost') {
+                // The connection dropped, the server didn't.
+                mon.phase = 'reconnected';
+                sawBoot(ping.bootId);
+                setTimeout(dismissIf(mon), 3000);
+            } else {
+                // A restart or shutdown not under way yet: a look that failed meanwhile was the connection's.
+                mon.wentDown = false;
+                mon.phase = 'stopping';
+                if (Date.now() - mon.startedAt > T.noRestartAfter) {
+                    // A hidden card shows again (as for back) to say so: its Done ends the restart followed.
+                    mon.phase = 'norestart';
+                    cardHidden = false;
+                }
+            }
+            return;
+        }
+        if (!ping.ready) {
+            if (mon.kind === 'lost') {
+                // The plugin's own "not ready", from a new start (a proxy's bare 503 proves nothing): the dropped
+                // connection was a restart after all, followed as one from here; the dialog follow() left goes, once.
+                mon.kind = 'restart';
+                closeDialog(true);
+            }
+            mon.wentDown = true;
+            mon.phase = 'starting';
+            return;
+        }
+        if (!known && !mon.wentDown) {
+            return; // no ids to compare (the plugin is missing, or its first start unknown) and never seen down: still stopping
+        }
+        back(ping);
+    }
+
+    function dismissIf(which) {
+        return function () {
+            if (mon === which) {
+                dismiss();
+            }
+        };
+    }
+
+    // The restart's card goes: the tab's title is the page's again, and the card hidden under it (a plan's) can show.
+    function dismiss() {
+        if (mon) {
+            restoreTitle(mon);
+            mon = null;
+            save();
+        }
+        cardHidden = false;
+        render();
+    }
+
+    function back(ping) {
+        mon.phase = 'back';
+        mon.seconds = (Date.now() - mon.startedAt) / 1000;
+        mon.newBoot = ping.bootId || null;
+        mon.without = !!ping.without;
+        knownBoot = ping.bootId || knownBoot;
+        cardHidden = false; // a hidden card shows again: the reload's countdown, with Stay, or the report
+        if (mon.kind === 'lost') {
+            // A dropped connection that was a restart after all: the dialog follow() left goes, as for one announced.
+            closeDialog(true);
+        }
+        notify();
+        // The report: the server's own measure of the restart, and what it loaded.
+        var which = mon;
+        (ping.without ? Promise.reject(new Error('no plugin')) : loadStatus()).then(function (s) {
+            var latest = s.History && s.History[0];
+            if (latest && latest.Seconds != null && latest.Kind !== 'first' && Date.parse(latest.ReadyUtc) > which.startedAt - 60000) {
+                which.seconds = latest.Seconds;
+            }
+            which.failed = (s.FailedPlugins || []).map(function (p) { return p.Name + ' ' + p.Version; });
+            which.stillWaiting = (s.WaitingPlugins || []).map(function (p) { return p.Name + ' ' + p.Version; });
+        }, function () {
+            which.failed = null; // not known: nothing said about the plugins
+            which.stillWaiting = [];
+        }).then(function () {
+            if (mon !== which) {
+                return;
+            }
+            save();
+            render();
+            if (OPT.reload) {
+                which.reloadAt = Date.now() + T.reloadIn;
+                save();
+                render();
+                setTimeout(function () {
+                    if (mon === which && which.reloadAt) {
+                        reloadNow();
+                    }
+                }, T.reloadIn);
+            } else {
+                showReport(which);
+            }
+        });
+    }
+
+    function reloadNow() {
+        reloading = true;
+        if (mon) {
+            mon.phase = 'report';
+            mon.reloadAt = null;
+            save();
+        }
+        location.reload();
+    }
+
+    // After the reload (or with reloading off): the report stays a while, longer if something needs a look.
+    function showReport(which) {
+        which.phase = 'report';
+        which.reloadAt = null;
+        save();
+        render();
+        if (!(which.failed && which.failed.length) && !(which.stillWaiting && which.stillWaiting.length)) {
+            setTimeout(dismissIf(which), T.reportFor);
+        }
+    }
+
+    function notify() {
+        var p = prefs();
+        if (!p.notify || !document.hidden) {
+            return;
+        }
+        try {
+            if (window.Notification && Notification.permission === 'granted') {
+                new Notification('Jellyfin is back', { body: 'The restart has finished.', tag: 'sci-restart' });
+            }
+        } catch (e) { /* not on this browser */ }
+        try {
+            var Ctx = window.AudioContext || window.webkitAudioContext;
+            if (Ctx) {
+                var ctx = new Ctx();
+                [660, 880].forEach(function (f, i) {
+                    var o = ctx.createOscillator();
+                    var g = ctx.createGain();
+                    o.frequency.value = f;
+                    g.gain.setValueAtTime(0.0001, ctx.currentTime + i * 0.18);
+                    g.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + i * 0.18 + 0.02);
+                    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + i * 0.18 + 0.16);
+                    o.connect(g);
+                    g.connect(ctx.destination);
+                    o.start(ctx.currentTime + i * 0.18);
+                    o.stop(ctx.currentTime + i * 0.18 + 0.17);
+                });
+                // Closed even if it never started (suspended outside a click): not one more for the page's life.
+                setTimeout(function () {
+                    if (ctx.close) {
+                        ctx.close();
+                    }
+                }, 1000);
+            }
+        } catch (e) { /* no sound */ }
+    }
+
+    // A reload or a closed tab during a restart: the browser asks first. Jellyfin can't show the page until it's back.
+    // Not for a dropped connection, a server stopped or one gone for long: it may never be back.
+    window.addEventListener('beforeunload', function (e) {
+        if (mon && ACTIVE[mon.phase] && mon.kind !== 'lost' && !(mon.kind === 'shutdown' && mon.phase === 'offline') && !longGone() && !reloading) {
+            e.preventDefault();
+            e.returnValue = '';
+            return '';
+        }
+        return undefined;
+    });
+
+    // A background tab's timers slow down: look again the moment it is shown.
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden && mon && ACTIVE[mon.phase]) {
+            tick();
+        }
+    });
+
+    // ---------------------------------------------------------------- maintenance mode
+
+    function untilWords(iso) {
+        var d = iso ? new Date(iso) : null;
+        if (!d || isNaN(d)) {
+            return '';
+        }
+        return 'Until about ' + dayTime(d) + '.';
+    }
+
+    // Any request this server refuses for maintenance: 403, marked.
+    REQUEST_HANDLERS.push({
+        answered: function (request, status, header) {
+            if (status === 403 && header(MARK) && ours(request.url)) {
+                refused();
+            }
+        }
+    });
+
+    // The server refused a request for maintenance. jellyfin-web goes to its sign-in page underneath ("Access is
+    // currently restricted"); the screen covers it, and the page it was on is kept to return to. Not for administrators,
+    // nor, on the sign-in page after Sign in as an administrator, for the requests of the same sign-in still on their
+    // way. Off that page (gone back, still signed in) the screen shows again. A browser never signed in has no token
+    // (undefined): the same as signed out.
+    function refused() {
+        if (maint || admin === true || (maintWaived && maintWaived.token === (token() || null) && onSignInPage())) {
+            return;
+        }
+        try {
+            if (!sessionStorage.getItem(MAINT_RETURN) && !onSignInPage()) {
+                sessionStorage.setItem(MAINT_RETURN, location.href);
+            }
+        } catch (e) { /* private mode: reloads where it is */ }
+        showMaintenance();
+    }
+
+    // jellyfin-web's sign-in routes (src/apps/modern/routes/legacyRoutes/public.ts:12, :19), not such a word elsewhere.
+    function onSignInPage() {
+        return /^#!?\/(login|selectserver)\b/i.test(location.hash);
+    }
+
+    function showMaintenance() {
+        if (!document.body) {
+            document.addEventListener('DOMContentLoaded', showMaintenance);
+            return;
+        }
+        addStyle();
+        var el = document.createElement('div');
+        el.id = 'sciMaintenance';
+        el.className = 'sciBackdrop sciMaintenance';
+        el.innerHTML = '<div class="sciDialog" role="dialog" aria-modal="true" aria-labelledby="sciMaintTitle" tabindex="-1">' +
+            '<h2 id="sciMaintTitle">Jellyfin is down for maintenance</h2>' +
+            '<p data-part="message"></p><p class="sciMuted" data-part="until" hidden></p>' +
+            '<p class="sciMuted">Only administrators can use it right now. This page carries on by itself when it\'s over.</p>' +
+            '<div class="sciActions"><button type="button" class="sciButton" data-act="admin">Sign in as an administrator</button></div></div>';
+        el.addEventListener('click', function (e) {
+            if (closest(e.target, '[data-act="admin"]')) {
+                maintWaived = { token: token() || null };
+                closeMaintenance();
+                try {
+                    sessionStorage.removeItem(MAINT_RETURN);
+                    // jellyfin-web goes there itself only for its ApiClient's refusals (src/components/router/
+                    // appRouter.js:206); a refused @jellyfin/sdk request leaves it where it was.
+                    if (!onSignInPage()) {
+                        var c = client(), to = 'login?serverid=' + (c && c.serverId ? c.serverId() : '');
+                        if (window.Dashboard && Dashboard.navigate) {
+                            Dashboard.navigate(to);
+                        } else {
+                            location.hash = '#/' + to;
+                        }
+                    }
+                } catch (x) { /* none */ }
+            }
+        });
+        document.body.appendChild(el);
+        // jellyfin-web keeps trying behind it: its loading spinner (z-index 9999999) would show through.
+        document.documentElement.classList.add('sciMaintaining');
+        maint = { el: el, timer: null };
+        el.querySelector('.sciDialog').focus();
+        pollMaintenance();
+    }
+
+    function closeMaintenance() {
+        if (!maint) {
+            return;
+        }
+        clearTimeout(maint.timer);
+        maint.el.remove();
+        document.documentElement.classList.remove('sciMaintaining');
+        maint = null;
+    }
+
+    function pollMaintenance() {
+        var which = maint;
+        var again = function () {
+            if (maint === which) {
+                which.timer = setTimeout(pollMaintenance, T.maintPoll);
+            }
+        };
+        get('ServerControlInterface/Maintenance').then(json).then(function (m) {
+            if (maint !== which) {
+                return;
+            }
+            if (m && m.On) {
+                var message = which.el.querySelector('[data-part="message"]');
+                message.textContent = m.Message || 'It will be back soon.';
+                var until = which.el.querySelector('[data-part="until"]');
+                until.textContent = untilWords(m.UntilUtc);
+                until.hidden = !until.textContent;
+                again();
+            } else {
+                endMaintenance();
+            }
+        }, function (e) {
+            // A restart during maintenance: keep waiting. Back without this plugin (removed, or it failed to load): over.
+            (e && e.status === 404 ? get('System/Info/Public') : Promise.reject()).then(function (p) {
+                if (p.ok && maint === which) {
+                    endMaintenance();
+                } else {
+                    again();
+                }
+            }).catch(again);
+        });
+    }
+
+    // Over: back to the page it was on, signed in as before (nothing signed anyone out), loaded afresh.
+    function endMaintenance() {
+        var back = null;
+        try {
+            back = sessionStorage.getItem(MAINT_RETURN);
+            sessionStorage.removeItem(MAINT_RETURN);
+        } catch (e) { /* none */ }
+        closeMaintenance();
+        var target = back ? new URL(back, location.href) : null;
+        if (target && (target.pathname + target.search) !== (location.pathname + location.search)) {
+            location.replace(target.href);
+            return;
+        }
+        if (target) {
+            history.replaceState(history.state, '', target.href);
+        }
+        location.reload();
+    }
+
+    // The sign-in page, while maintenance mode is on (the page was served with m=1): say so before anyone tries.
+    function signInNotice() {
+        if (!OPT.maint || token()) {
+            return;
+        }
+        get('ServerControlInterface/Maintenance').then(json).then(function (m) {
+            if (!m || !m.On || token() || mon) {
+                return;
+            }
+            var el = cardEl();
+            el.setAttribute('data-notice', '1');
+            fill(el, '<div class="sciHead"><span class="sciDot"></span><b>Down for maintenance</b>' +
+                '<button type="button" class="sciClose" data-sci="hide" aria-label="Hide">×</button></div>' +
+                '<div class="sciDetail"><p>' + esc(m.Message || '') + '</p>' +
+                (m.UntilUtc ? '<p class="sciMuted">' + esc(untilWords(m.UntilUtc)) + '</p>' : '') +
+                '<p class="sciMuted">Only administrators can sign in right now.</p></div>');
+        }, function () { /* nothing to say */ });
+    }
+
+    // ---------------------------------------------------------------- the card
+
+    function removeCard() {
+        var el = document.getElementById('sciCard');
+        if (el) {
+            el.remove();
+        }
+    }
+
+    // -------------------------------- the restart card
+
+    var STEPS = ['Shutting down', 'Offline', 'Starting', 'Back'];
+
+    function clock(ms) {
+        var s = Math.max(0, Math.floor(ms / 1000));
+        var m = Math.floor(s / 60);
+        s = s % 60;
+        return m + ':' + (s < 10 ? '0' : '') + s;
+    }
+
+    function slowAfter() {
+        return Math.max(60, 3 * (mon.typical || 20)) * 1000;
+    }
+
+    function heading() {
+        var shutdown = mon.kind === 'shutdown';
+        switch (mon.phase) {
+            case 'stopping':
+                return shutdown ? 'Jellyfin is shutting down' : 'Jellyfin is restarting';
+            case 'offline':
+                if (mon.kind === 'lost') {
+                    return 'Lost the connection to Jellyfin';
+                }
+                return shutdown ? 'Jellyfin has stopped' : 'Jellyfin is offline';
+            case 'starting':
+                return 'Jellyfin is starting';
+            case 'back':
+            case 'report':
+                return shutdown ? 'Jellyfin started again' : 'Jellyfin is back';
+            case 'reconnected':
+                return 'Connected again';
+            case 'norestart':
+                return 'Jellyfin didn\'t ' + (shutdown ? 'shut down' : 'restart');
+            default:
+                return '';
+        }
+    }
+
+    function detail() {
+        var elapsed = Date.now() - mon.startedAt;
+        var html = '';
+        if (ACTIVE[mon.phase]) {
+            // How long a restart takes: not for a dropped connection, which may be no restart.
+            if (mon.kind === 'shutdown' && mon.phase === 'offline') {
+                html += '<p class="sciMuted">' + (status && status.InContainer
+                    ? 'Docker or Podman may start it again, depending on its restart policy. Watching for it.'
+                    : 'Watching in case it starts again.') + '</p>';
+            } else if (mon.kind === 'restart' && mon.typical && elapsed < slowAfter()) {
+                html += '<p class="sciMuted">Usually back in about ' + esc(duration(mon.typical)) + '.</p>';
+            }
+            if (mon.kind === 'restart' && elapsed >= slowAfter()) {
+                html += '<p><b>Taking longer than usual' + (mon.typical ? ' (usually ' + esc(duration(mon.typical)) + ')' : '') + '.</b></p>';
+                if (mon.waiting && mon.waiting.length) {
+                    html += '<p>A plugin installed or updated for this restart is the usual cause:</p><ul>' +
+                        mon.waiting.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>';
+                }
+                html += '<p class="sciMuted">The server\'s log says what it is doing' +
+                    (status && status.InContainer ? ' (docker logs, followed by the container\'s name)' : '') + '.</p>';
+            }
+            if (mon.phase === 'stopping' && elapsed > 15000) {
+                html += '<p class="sciMuted">Waiting for playback and tasks to stop.</p>';
+            }
+            return html;
+        }
+        if (mon.phase === 'norestart') {
+            return '<p>The server answered all along as the same start, so the ' + mon.kind + ' didn\'t happen. Try again, or check the server\'s log.</p>';
+        }
+        if (mon.phase === 'reconnected') {
+            return '<p class="sciMuted">The server didn\'t restart.</p>';
+        }
+        // back, report
+        var checking = mon.phase === 'back' && mon.failed === undefined && !mon.without;
+        if (mon.seconds != null) {
+            html += '<p>' + (mon.kind === 'shutdown' ? 'Started again ' : 'Restarted in ') +
+                (mon.kind === 'shutdown' ? esc(duration(mon.seconds)) + ' after stopping.' : esc(duration(mon.seconds)) + '.') + '</p>';
+        }
+        if (mon.without) {
+            html += '<p class="sciError">Server Control Interface didn\'t load after the restart.</p>';
+        }
+        if (mon.failed && mon.failed.length) {
+            html += '<p class="sciError">' + (mon.failed.length === 1 ? 'A plugin failed to load:' : 'Plugins failed to load:') + '</p><ul>' +
+                mon.failed.map(function (n) { return '<li class="sciError">' + esc(n) + '</li>'; }).join('') +
+                '</ul><p class="sciMuted">Dashboard › Plugins shows why.</p>';
+        } else if (mon.failed) {
+            html += '<p class="sciMuted">Every plugin loaded.</p>';
+        } else if (checking) {
+            html += '<p class="sciMuted">Checking the plugins…</p>';
+        }
+        if (mon.stillWaiting && mon.stillWaiting.length) {
+            html += '<p>Still waiting for another restart: ' + esc(mon.stillWaiting.join(', ')) + '.</p>';
+        }
+        if (mon.phase === 'back' && mon.reloadAt) {
+            html += '<p class="sciMuted">Reloading the page<span class="sciLeft" aria-hidden="true"></span>, so it runs the server\'s current scripts.</p>';
+        }
+        return html;
+    }
+
+    function render() {
+        // Each render arms its own clock: one armed for a restart's card would otherwise redraw the card that followed it.
+        clearTimeout(render.timer);
+        updateTitle();
+        if (!mon) {
+            removeCard();
+            renderPlan();
+            return;
+        }
+        if (cardHidden) {
+            removeCard();
+            return;
+        }
+        var el = cardEl();
+        var phaseAt = { stopping: 0, offline: 1, starting: 2, back: 3, report: 3 }[mon.phase];
+        var dot = mon.phase === 'back' || mon.phase === 'report' || mon.phase === 'reconnected'
+            ? ((mon.failed && mon.failed.length) || mon.without ? 'sciBad' : 'sciOk')
+            : (mon.phase === 'norestart' ? 'sciBad' : '');
+        var steps = phaseAt === undefined || mon.kind === 'lost' && phaseAt < 3 ? '' : '<ol class="sciSteps">' + STEPS.map(function (s, i) {
+            var cls = i < phaseAt || (i === 3 && phaseAt === 3) ? 'sciDone' : i === phaseAt ? 'sciNow' : '';
+            return '<li class="' + cls + '"' + (i === phaseAt ? ' aria-current="step"' : '') + '>' + s + '</li>';
+        }).join('') + '</ol>';
+        var actions = '';
+        if (mon.phase === 'back' && mon.reloadAt) {
+            actions = '<button type="button" class="sciButton" data-sci="stay">Stay on this page</button>' +
+                '<button type="button" class="sciButton sciPrimary" data-sci="reload">Reload now</button>';
+        } else if ((mon.phase === 'back' && mon.failed !== undefined) || mon.without || mon.phase === 'report' || mon.phase === 'norestart') {
+            actions = '<button type="button" class="sciButton sciPrimary" data-sci="done">Done</button>';
+        }
+        var html = '<div class="sciHead"><span class="sciDot ' + dot + '"></span><b>' + esc(heading()) + '</b>' +
+            (ACTIVE[mon.phase] ? '<span class="sciTime" aria-hidden="true"></span>' : '') +
+            '<button type="button" class="sciClose" data-sci="hide" aria-label="Hide" title="Hide">×</button></div>' +
+            steps + '<div class="sciDetail">' + detail() + '</div>' + (actions ? '<div class="sciActions">' + actions + '</div>' : '');
+        fill(el, html);
+        // The clock and the reload's seconds apart (not read).
+        var time = el.querySelector('.sciTime');
+        if (time) {
+            time.textContent = clock(Date.now() - mon.startedAt);
+        }
+        var left = el.querySelector('.sciLeft');
+        if (left) {
+            left.textContent = ' in ' + Math.max(0, Math.ceil((mon.reloadAt - Date.now()) / 1000)) + ' s';
+        }
+        // The clock runs between the server's answers too.
+        if (ACTIVE[mon.phase] || (mon.phase === 'back' && mon.reloadAt)) {
+            render.timer = setTimeout(render, 1000);
+        }
+    }
+
+    // The tab's title follows the restart, for an administrator who switched to another tab, then is the page's again.
+    function updateTitle() {
+        if (!mon) {
+            return;
+        }
+        if (ACTIVE[mon.phase]) {
+            var word = mon.phase === 'starting' ? 'Starting' : mon.kind === 'lost' ? 'Offline' : mon.kind === 'restart' ? 'Restarting'
+                : mon.phase === 'stopping' ? 'Shutting down' : 'Stopped';
+            document.title = '↻ ' + word + ' ' + clock(Date.now() - mon.startedAt) + ' · Jellyfin';
+        } else if (mon.phase === 'back' || mon.phase === 'report') {
+            document.title = (mon.failed && mon.failed.length ? '⚠ Jellyfin is back, a plugin failed' : '✓ Jellyfin is back');
+            if (mon.phase === 'report') {
+                var which = mon;
+                setTimeout(function () {
+                    if (which.title && document.title.indexOf('Jellyfin is back') >= 0) {
+                        document.title = which.title;
+                    }
+                }, 10000);
+            }
+        } else {
+            restoreTitle(mon); // connected again, or it didn't restart
+        }
+    }
+
+    // Unless the page changed it since.
+    function restoreTitle(which) {
+        if (which.title && OUR_TITLE.test(document.title)) {
+            document.title = which.title;
+        }
+    }
+
+    // -------------------------------- its buttons
+
+    // A button that rewrote the card it is on leaves focus on the card, if there is one (a keyboard or screen reader
+    // user would otherwise start again from the top of the page): on the alerts' next Dismiss or the report's Done, else
+    // on the card itself. The card may be a new element (the one under a restart's, once Done ends that). Never on Turn
+    // off or Cancel restart: they act at once, and a second Enter (after the last Dismiss, say) would act. Not once
+    // focus has moved on (while the server answered).
+    function keepFocus(b) {
+        var card = document.getElementById('sciCard');
+        var a = document.activeElement;
+        if (!card || card.contains(b) || (a && a !== document.body)) {
+            return;
+        }
+        var next = card.querySelector('[data-sci="alertsSeen"]') || card.querySelector('[data-sci="done"]');
+        if (!next) {
+            card.setAttribute('tabindex', '-1');
+            next = card;
+        }
+        next.focus();
+    }
+
+    function onCardClick(e) {
+        var b = closest(e.target, '[data-sci]');
+        if (!b) {
+            return;
+        }
+        var what = b.getAttribute('data-sci');
+        if (what === 'reload') {
+            reloadNow();
+        } else if (what === 'stay') {
+            showReport(mon);
+        } else if (what === 'done') {
+            dismiss();
+        } else if (what === 'hide') {
+            if (!mon) {
+                removeCard(); // the sign-in page's notice: nothing else hides with it
+            } else if (following()) {
+                cardHidden = true;
+                render();
+            } else {
+                dismiss();
+            }
+        } else if (what === 'cancelPlan') {
+            b.disabled = true;
+            api('ServerControlInterface/Restart', { method: 'DELETE' }).then(function (r) {
+                if (!r.ok && r.status !== 404) { // 404: no plan left to cancel
+                    throw new Error();
+                }
+                // A look sent before this answer may have been read before the cancel (the server takes requests in
+                // any order): one sent now is the latest, so none of those is kept, and it shows what came since
+                // (another administrator's plan, say), as for a plan made from the dialog.
+                if (status) {
+                    status.Plan = null;
+                }
+                renderPlan();
+                keepFocus(b);
+                loadStatus().catch(function () { /* the next look */ });
+            }).catch(function () {
+                b.disabled = false;
+                b.textContent = 'Didn\'t cancel. Try again';
+            });
+        } else if (what === 'planNow') {
+            tryOpenDialog('now');
+        } else if (what === 'alertsOpen') {
+            location.hash = HEALTH_PAGE;
+        } else if (what === 'alertsSeen') {
+            var p = prefs();
+            p.alertsSeen = p.alertsSeen || {};
+            alertsShown.forEach(function (k) { // those shown, even if another tab's Dismiss moved others up meanwhile
+                p.alertsSeen[k] = Date.now();
+            });
+            savePrefs(p);
+            renderPlan();
+        } else if (what === 'maintOff') {
+            b.disabled = true;
+            api('ServerControlInterface/Maintenance', { method: 'DELETE' }).then(json).then(function (line) {
+                // As for a cancel: shown at once, then a look sent now.
+                if (status) {
+                    status.Maintenance = line;
+                }
+                renderPlan();
+                keepFocus(b);
+                loadStatus().catch(function () { /* the next look */ });
+            }, function () {
+                b.disabled = false;
+            });
+        }
+        keepFocus(b);
+    }
+
+    // -------------------------------- a scheduled restart, maintenance mode and the health alerts
+
+    function maintenanceWords(m) {
+        var since = m.SinceUtc ? new Date(m.SinceUtc) : null;
+        var lines = ['Only administrators can use Jellyfin.'];
+        var who = (since && !isNaN(since) ? 'Since ' + dayTime(since) : 'On') + (m.By ? ', by ' + m.By : '') + '.';
+        lines.push(who + (m.UntilUtc ? ' Turns off by itself at ' + dayTime(new Date(m.UntilUtc)) + '.' : ''));
+        if (m.Finishing && m.Finishing.length) {
+            lines.push('Finishing: ' + m.Finishing.join('; ') + '.');
+        }
+        return lines;
+    }
+
+    // The settings page refreshes on sci-status: sent when what this script knows of the plan or maintenance mode changes,
+    // and only then, so that can't go round.
+    var told = 'null';
+    function tell() {
+        var now = JSON.stringify(status && [status.Plan, status.Maintenance]);
+        if (now !== told) {
+            told = now;
+            try {
+                window.dispatchEvent(new Event('sci-status'));
+            } catch (e) { /* an old browser */ }
+        }
+    }
+
+    // The health alerts not dismissed on this device, but not on the health page, which shows them.
+    function alertsToShow() {
+        var all = status && status.Alerts;
+        if (!all || ON_HEALTH.test(location.hash)) {
+            return [];
+        }
+        var seen = prefs().alertsSeen || {};
+        return all.filter(function (a) {
+            return !seen[a.Key];
+        });
+    }
+
+    // The dismissed keys, each with when this device last had it from the server. One it hasn't had for a day is
+    // forgotten, so the same finding then shows again: it may have gone and come back meanwhile, unseen here. Not sooner,
+    // so a list without it for a while (a disk on its limit, a check that couldn't reach a share) doesn't bring back what
+    // was dismissed. Null (the alerts off, or the server's first check not done yet) says nothing.
+    function forgetAlerts(all) {
+        var p = prefs();
+        var seen = p.alertsSeen;
+        if (!all || !seen) {
+            return;
+        }
+        var now = Date.now();
+        Object.keys(seen).forEach(function (k) {
+            if (now - seen[k] > T.forgetAfter) {
+                delete seen[k]; // not seen here for a day: maybe gone and back meanwhile
+            } else if (all.some(function (a) {
+                return a.Key === k;
+            })) {
+                seen[k] = now;
+            }
+        });
+        savePrefs(p);
+    }
+
+    function alertsHtml(alerts, second) {
+        var problems = alerts.filter(function (a) {
+            return a.Problem;
+        }).length;
+        var looks = alerts.length - problems;
+        return '<div class="sciHead' + (second ? ' sciSecond' : '') + '"><span class="sciDot' + (problems ? ' sciBad' : '') + '"></span><b>Server health: ' +
+            [problems ? plural(problems, 'problem', 'problems') : '', looks ? plural(looks, 'thing', 'things') + ' to look at' : ''].filter(Boolean).join(' and ') +
+            '</b></div><div class="sciDetail">' + alerts.slice(0, 3).map(function (a) {
+                return '<p>' + esc(a.Text) + '</p>';
+            }).join('') + (alerts.length > 3 ? '<p class="sciMuted">And ' + (alerts.length - 3) + ' more on the Server health page.</p>' : '') + '</div>' +
+            '<div class="sciActions"><button type="button" class="sciButton" data-sci="alertsSeen">Dismiss</button>' +
+            '<button type="button" class="sciButton sciPrimary" data-sci="alertsOpen">Open Server health</button></div>';
+    }
+
+    // A scheduled restart, maintenance mode and the health alerts, in the corner of the dashboard's pages while nothing
+    // else is there.
+    function renderPlan() {
+        tell();
+        if (mon || cardHidden) {
+            return;
+        }
+        var plan = status && status.Plan;
+        var m = maintenanceOn();
+        var alerts = admin === true && onAdminPage() ? alertsToShow() : [];
+        alertsShown = alerts.slice(0, 3).map(function (a) {
+            return a.Key;
+        });
+        if ((!plan && !m && !alerts.length) || admin !== true || !onAdminPage()) {
+            var shown = document.querySelector('#sciCard:not([data-notice])'); // the sign-in page's notice stays
+            if (shown) {
+                shown.remove();
+            }
+            return;
+        }
+        var html = '';
+        if (m) {
+            var words = maintenanceWords(m);
+            html += '<div class="sciHead"><span class="sciDot"></span><b>Maintenance mode is on</b></div>' +
+                '<div class="sciDetail"><p>' + esc(words[0]) + '</p>' + words.slice(1).map(function (w) {
+                    return '<p class="sciMuted">' + esc(w) + '</p>';
+                }).join('') + '</div>' +
+                '<div class="sciActions"><button type="button" class="sciButton sciPrimary" data-sci="maintOff">Turn off</button></div>';
+        }
+        if (plan) {
+            html += '<div class="sciHead' + (m ? ' sciSecond' : '') + '"><span class="sciDot"></span><b>Restart scheduled</b></div>' +
+                '<div class="sciDetail"><p>' + esc(planWords(plan)) + '</p>' +
+                (plan.By ? '<p class="sciMuted">Asked by ' + esc(plan.By) + '. The server keeps it; this page can close.</p>' : '') + '</div>' +
+                '<div class="sciActions"><button type="button" class="sciButton" data-sci="cancelPlan">Cancel restart</button>' +
+                '<button type="button" class="sciButton" data-sci="planNow">Restart now…</button></div>';
+        }
+        var el = cardEl();
+        el.removeAttribute('data-notice');
+        // Each part rewritten only when what it says changes, so a screen reader reads only that part, and a Cancel on
+        // its way or failed stays as it is: unchanged every 30 s, or when an alert's words change (a disk filling).
+        fill(el, '<div></div><div></div>');
+        fill(el.firstChild, html);
+        fill(el.lastChild, alerts.length ? alertsHtml(alerts, !!html) : '');
+    }
+
+    // ---------------------------------------------------------------- the dialog
+
+    // -------------------------------- what it shows
+
+    // Each choice, its words, and what it does where that never changes (updateDialog writes the others).
+    var MODES = [
+        ['now', 'Now', ''],
+        ['idle', 'When nobody is watching', 'Waits until nothing is playing and no task is running, then restarts. The server keeps it: this page can close.'],
+        ['countdown', 'In a few minutes, warning viewers', 'Shows the countdown on every screen now, and again a minute before.'],
+        ['at', 'At a set time', '']
+    ];
+
+    // Today, or tomorrow once passed (25 hours away on the day the clocks go back: sendDialog says so).
+    function nextTime(hhmm) {
+        var parts = String(hhmm || '04:00').split(':');
+        var d = new Date();
+        d.setHours(+parts[0] || 0, +parts[1] || 0, 0, 0);
+        if (d <= Date.now()) {
+            d.setDate(d.getDate() + 1);
+        }
+        return d;
+    }
+
+    function nowSummary(s) {
+        if (!s) {
+            return '<p class="sciMuted">Checking what is happening on the server…</p>';
+        }
+        var html = '';
+        var streams = s.Streams || [];
+        if (streams.length) {
+            html += '<p>' + (streams.length === 1 ? '1 person is watching:' : streams.length + ' people are watching:') + '</p><ul>' +
+                streams.map(function (x) {
+                    return '<li>' + esc(x.User || 'Someone') + ' on ' + esc(x.Device || x.Client || 'a device') +
+                        (x.Title ? ': ' + esc(x.Title) : '') + (x.Paused ? ' <span class="sciMuted">(paused)</span>' : '') +
+                        (x.Transcoding ? ' <span class="sciMuted">(transcoding)</span>' : '') + '</li>';
+                }).join('') + '</ul>';
+        } else {
+            html += '<p>Nobody is watching.</p>';
+        }
+        var tasks = s.Tasks || [];
+        if (tasks.length) {
+            html += '<p>Running: ' + tasks.map(function (t) {
+                return esc(t.Name) + (t.Progress != null ? ' (' + Math.round(t.Progress) + '%)' : '');
+            }).join(', ') + '.</p>';
+        }
+        var waiting = s.WaitingPlugins || [];
+        if (waiting.length) {
+            html += '<p>Waiting for this restart: ' + waiting.map(function (p) {
+                return esc(p.Name + ' ' + p.Version) + (p.Status === 'Deleted' ? ' (removed)' : '');
+            }).join(', ') + '.</p>';
+        } else if (s.PendingRestart) {
+            html += '<p>Jellyfin says a restart is needed to apply changes.</p>';
+        }
+        if (s.Plan) {
+            html += '<p>Already scheduled: ' + esc(planWords(s.Plan, s)) + '. This replaces it.</p>';
+        }
+        if (s.Maintenance && s.Maintenance.On) {
+            html += '<p>Maintenance mode stays on through the restart: only administrators get back in.</p>';
+        }
+        return html;
+    }
+
+    function dialogHtml(notify) {
+        return '<div class="sciDialog" role="dialog" aria-modal="true" aria-labelledby="sciDialogTitle">' +
+            '<h2 id="sciDialogTitle">Restart Jellyfin</h2>' +
+            '<div class="sciNow" data-part="now">' + nowSummary(null) + '</div>' +
+            '<h3 id="sciWhen">When</h3>' +
+            '<div class="sciOptions" role="radiogroup" aria-labelledby="sciWhen">' + MODES.map(function (m) {
+                return '<div class="sciOption" role="radio" tabindex="-1" aria-checked="false" data-mode="' + m[0] + '">' +
+                    '<span class="material-icons" aria-hidden="true">radio_button_unchecked</span><div class="sciOptionText"><div>' + m[1] + '</div>' +
+                    '<div class="sciMuted" data-part="desc-' + m[0] + '">' + m[2] + '</div>' +
+                    (m[0] === 'countdown' ? '<label class="sciField">Minutes <input type="number" min="1" max="1440" value="5" data-part="minutes"></label>' : '') +
+                    (m[0] === 'at' ? '<label class="sciField">Time <input type="time" value="04:00" data-part="time"></label>' : '') +
+                    '</div></div>';
+            }).join('') + '</div>' +
+            '<label class="sciField" data-part="messageBox"><span class="sciMuted">Message on viewers\' screens, after the time left</span>' +
+            '<textarea data-part="message" maxlength="500"></textarea></label>' +
+            (OPT.card ? '<label class="sciCheck"><input type="checkbox" data-part="notify"' + (notify ? ' checked' : '') + '>' +
+                '<span>Tell me when it\'s back, with a notification and a sound, if this tab is in the background</span></label>' : '') +
+            '<p class="sciError" data-part="error" hidden></p>' +
+            '<div class="sciActions"><button type="button" class="sciButton" data-act="cancel" data-part="cancel">Cancel</button>' +
+            '<button type="button" class="sciButton sciPrimary" data-act="go" data-part="go">Restart now</button></div></div>';
+    }
+
+    // The dialog's parts by name (data-part), found once.
+    function partsOf(root) {
+        var parts = {};
+        [].forEach.call(root.querySelectorAll('[data-part]'), function (el) {
+            parts[el.getAttribute('data-part')] = el;
+        });
+        return parts;
+    }
+
+    function dialogMinutes(d) {
+        var minutes = parseInt(d.part.minutes.value, 10);
+        return isNaN(minutes) ? 5 : Math.max(1, Math.min(1440, minutes));
+    }
+
+    function updateDialog(d) {
+        var s = d.status && d.asked > statusTaken ? d.status : status;
+        var watching = s && s.Streams ? s.Streams.length : 0;
+        d.part['desc-now'].textContent = watching
+            ? 'Stops ' + plural(watching, 'stream', 'streams') + ' straight away.'
+            : 'Usually back in ' + (s && s.TypicalSeconds ? 'about ' + duration(s.TypicalSeconds) : 'under a minute') + '.';
+        var minutes = dialogMinutes(d);
+        var when = nextTime(d.part.time.value);
+        d.part['desc-at'].textContent = (when.toDateString() === new Date().toDateString() ? 'Today' : 'Tomorrow') + ' at ' + timeOfDay(when) +
+            '. Viewers are warned 5 minutes before.';
+        [].forEach.call(d.root.querySelectorAll('.sciOption'), function (o) {
+            var on = o.getAttribute('data-mode') === d.mode;
+            o.setAttribute('aria-checked', on ? 'true' : 'false');
+            o.tabIndex = on || (!d.mode && o.getAttribute('data-mode') === 'now') ? 0 : -1;
+            o.querySelector('.material-icons').textContent = on ? 'radio_button_checked' : 'radio_button_unchecked';
+        });
+        d.part.messageBox.hidden = d.mode !== 'countdown' && d.mode !== 'at';
+        var go = d.part.go;
+        go.disabled = !d.mode || d.busy;
+        d.part.cancel.disabled = !!d.busy;
+        go.textContent = !d.mode ? 'Pick when'
+            : d.mode === 'now' ? (watching ? 'Restart now, stopping ' + plural(watching, 'stream', 'streams') : 'Restart now')
+                : d.mode === 'idle' ? 'Restart when nobody is watching'
+                    : d.mode === 'countdown' ? 'Restart in ' + plural(minutes, 'minute', 'minutes')
+                        : 'Restart at ' + timeOfDay(when);
+    }
+
+    // What is happening on the server, once it answers, and the choice that suits it if none is made yet.
+    function fillDialog(d) {
+        var look = loadStatus();
+        d.asked = statusAsked; // its own look's: the dialog keeps its answer until a later one is kept
+        look.then(function (s) {
+            if (dialog !== d) {
+                return;
+            }
+            d.status = s; // a later look may have failed, leaving the shared one older
+            d.part.now.innerHTML = nowSummary(s);
+            if (!d.typed) {
+                d.part.minutes.value = s.CountdownMinutes || 5;
+            }
+            if (!d.part.message.value) {
+                d.part.message.value = s.ViewerMessage || '';
+            }
+            // Nobody watching: now is the sensible default. Someone watching: a warning first.
+            if (!d.mode) {
+                d.mode = (s.Streams || []).length ? 'countdown' : 'now';
+            }
+            updateDialog(d);
+        }, function (e) {
+            if (dialog !== d) {
+                return;
+            }
+            d.part.now.innerHTML = '<p class="sciMuted">Couldn\'t ask the server what is happening' + (e && e.status ? ' (HTTP ' + e.status + ')' : '') + '.</p>';
+            if (!d.mode) {
+                d.mode = 'now';
+            }
+            updateDialog(d);
+        });
+    }
+
+    // -------------------------------- opening it, choosing, sending
+
+    function openDialog(held, preset) {
+        if (dialog) {
+            if (held) {
+                held.cancel(); // a second request while the dialog is open: the open one decides
+            }
+            return;
+        }
+        addStyle();
+        var p = prefs();
+        var root = document.createElement('div');
+        root.className = 'sciBackdrop';
+        root.innerHTML = dialogHtml(p.notify);
+
+        var d = {
+            root: root,
+            part: partsOf(root),
+            held: held,
+            mode: preset || null,
+            returnFocus: document.activeElement,
+            onKey: function (e) {
+                onDialogKey(d, e);
+            }
+        };
+        dialog = d;
+        try {
+            document.body.appendChild(root);
+            document.addEventListener('keydown', d.onKey, true);
+            root.addEventListener('mousedown', function (e) {
+                d.downOnBackdrop = e.target === root;
+            });
+            root.addEventListener('click', function (e) {
+                onDialogClick(d, e);
+            });
+            root.addEventListener('keydown', function (e) {
+                onOptionKey(d, e);
+            });
+            root.addEventListener('input', function (e) {
+                onDialogInput(d, e);
+            });
+
+            updateDialog(d);
+            var first = root.querySelector('.sciOption[tabindex="0"]');
+            if (first) {
+                first.focus();
+            }
+            fillDialog(d);
+        } catch (e) {
+            // Half open, it would turn away every later request: closed (focus back where it was), and the caller lets
+            // the request go.
+            closeDialog(false);
+            throw e;
+        }
+    }
+
+    // Opens the dialog for a caller with no request of Jellyfin's held, or says it couldn't.
+    function tryOpenDialog(mode) {
+        try {
+            openDialog(null, mode);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    // Jellyfin's own request held for the dialog, cancelled once, whatever answers later. Its cancel failing (the
+    // page's own abort throwing) stops nothing here: the request isn't sent either way.
+    function cancelHeld(d) {
+        var held = d.held;
+        d.held = null;
+        if (held) {
+            try {
+                held.cancel();
+            } catch (e) { /* see above */ }
+        }
+    }
+
+    function closeDialog(cancelled) {
+        if (!dialog) {
+            return;
+        }
+        var d = dialog;
+        dialog = null;
+        d.root.remove();
+        document.removeEventListener('keydown', d.onKey, true);
+        if (cancelled) {
+            cancelHeld(d);
+        }
+        if (d.returnFocus && d.returnFocus.focus) {
+            d.returnFocus.focus();
+        }
+    }
+
+    // On the whole page while the dialog is open: Escape closes it, and focus stays in it.
+    function onDialogKey(d, e) {
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!d.busy) {
+                closeDialog(true);
+            }
+        } else if (e.key === 'Tab') {
+            var f = [].slice.call(d.root.querySelectorAll('button,input,textarea,[role=radio][tabindex="0"]')).filter(function (x) { return !x.disabled && x.offsetParent !== null; });
+            if (f.length) {
+                var i = f.indexOf(document.activeElement);
+                if (e.shiftKey && i <= 0) {
+                    e.preventDefault();
+                    f[f.length - 1].focus();
+                } else if (!e.shiftKey && i === f.length - 1) {
+                    e.preventDefault();
+                    f[0].focus();
+                }
+            }
+        }
+    }
+
+    // While the dialog's own request is on its way, it can't be closed: the server makes the plan either way, so its
+    // answer is shown (or its failure, which makes it closable again). Beside it, only a click that began there closes
+    // it (not a drag out of it, selecting text).
+    function onDialogClick(d, e) {
+        if (e.target === d.root) {
+            if (!d.busy && d.downOnBackdrop) {
+                closeDialog(true);
+            }
+            return;
+        }
+        var act = closest(e.target, '[data-act]');
+        if (act) {
+            if (act.getAttribute('data-act') === 'cancel') {
+                if (!d.busy) {
+                    closeDialog(true);
+                }
+            } else {
+                sendDialog(d);
+            }
+            return;
+        }
+        var option = closest(e.target, '.sciOption');
+        if (option) {
+            pickMode(d, option.getAttribute('data-mode'));
+        }
+    }
+
+    // The choices are a radio group: Space or Enter picks one, the arrows move to the next.
+    function onOptionKey(d, e) {
+        var option = closest(e.target, '.sciOption');
+        if (!option || e.target.tagName === 'INPUT') {
+            return;
+        }
+        var all = [].slice.call(d.root.querySelectorAll('.sciOption'));
+        var i = all.indexOf(option);
+        if (e.key === ' ' || e.key === 'Enter') {
+            e.preventDefault();
+            pickMode(d, option.getAttribute('data-mode'));
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            var next = all[(i + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length];
+            pickMode(d, next.getAttribute('data-mode'));
+            next.focus();
+        }
+    }
+
+    function onDialogInput(d, e) {
+        if (e.target === d.part.minutes) {
+            d.mode = 'countdown';
+            d.typed = true; // kept when the settings' minutes arrive
+        } else if (e.target === d.part.time) {
+            d.mode = 'at';
+        }
+        updateDialog(d);
+    }
+
+    function pickMode(d, mode) {
+        d.mode = mode;
+        updateDialog(d);
+    }
+
+    function sendDialog(d) {
+        if (!d.mode || d.busy) {
+            return;
+        }
+        keepNotifyChoice(d);
+        d.busy = true;
+        updateDialog(d);
+        if (d.mode === 'now' && d.held) {
+            // A request of Jellyfin's own, held: let it go, so its caller sees it succeed.
+            closeDialog(false);
+            d.held.proceed();
+            return;
+        }
+        var body = { Mode: d.mode, Message: d.part.message.value };
+        if (d.mode === 'countdown') {
+            body.Minutes = dialogMinutes(d);
+        } else if (d.mode === 'at') {
+            var when = nextTime(d.part.time.value);
+            if (when - Date.now() > 864e5) {
+                return dialogFail(d, 'That is more than 24 hours away (the clocks go back tonight). Pick an earlier time.');
+            }
+            body.At = when.toISOString();
+        }
+        var mode = d.mode; // what is sent, whatever is clicked while it is on its way
+        api('ServerControlInterface/Restart', { method: 'POST', body: body }).then(json).then(function (plan) {
+            if (dialog === d) {
+                closeDialog(false); // not a newer dialog, opened after this one was closed
+            }
+            cancelHeld(d); // scheduled instead: Jellyfin's own request doesn't go
+            if (mode === 'now') {
+                follow('restart');
+            } else {
+                if (status) {
+                    status.Plan = plan;
+                }
+                loadStatus().catch(function () { renderPlan(); });
+            }
+        }, function (e) {
+            var gone = e && e.status === 404;
+            if (gone) {
+                OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
+            }
+            dialogFail(d, gone
+                ? 'Server Control Interface isn\'t loaded on the server. Restart from Jellyfin\'s own button instead.'
+                : 'The server didn\'t accept it (' + ((e && e.message) || 'no answer') + '). Nothing was changed.');
+        });
+    }
+
+    function keepNotifyChoice(d) {
+        var notifyBox = d.part.notify;
+        if (notifyBox) {
+            var pr = prefs();
+            pr.notify = notifyBox.checked;
+            savePrefs(pr);
+            if (pr.notify && window.Notification && Notification.permission === 'default') {
+                try {
+                    Notification.requestPermission();
+                } catch (e) { /* not on this browser */ }
+            }
+        }
+    }
+
+    function dialogFail(d, message) {
+        d.busy = false;
+        var el = d.part.error;
+        el.textContent = message;
+        el.hidden = false;
+        updateDialog(d);
+    }
+
+    // ---------------------------------------------------------------- start
+
+    function resume() {
+        var saved = null;
+        try {
+            saved = JSON.parse(sessionStorage.getItem(STORE));
+        } catch (e) { /* none */ }
+        if (!saved || !saved.startedAt || Date.now() - saved.startedAt > 30 * 60 * 1000) {
+            save();
+            return;
+        }
+        mon = saved;
+        if (mon.phase === 'back' || mon.phase === 'report') {
+            showReport(mon); // reloaded by the card, or by hand once the server was back
+        } else if (ACTIVE[mon.phase]) {
+            render();
+            tick();
+        } else {
+            mon = null;
+            save();
+        }
+    }
+
+    // Administrators only. Asked before it is needed: once a restart begins, the server can't answer.
+    function checkAdmin() {
+        var c = client();
+        if (!c || typeof c.getCurrentUserId !== 'function' || !token()) {
+            return Promise.resolve(admin);
+        }
+        var user = c.getCurrentUserId();
+        if (user && user === adminFor && admin !== null) {
+            return Promise.resolve(admin);
+        }
+        return Promise.resolve(c.getCurrentUser()).then(function (u) {
+            adminFor = user;
+            admin = !!(u && u.Policy && u.Policy.IsAdministrator);
+            return admin;
+        }, function () {
+            return admin;
+        });
+    }
+
+    var seenHref; // the page and the sign-in the last prepare() was for
+    var seenToken;
+    var seenAdmin; // and whether that page was an admin page
+
+    function prepare() {
+        var t = token();
+        var fromAdmin = seenAdmin;
+        seenHref = location.href;
+        seenAdmin = onAdminPage();
+        if (t !== seenToken) {
+            // Signed in or out: asked again, nothing left hidden, and nothing kept of the last sign-in's /Status (an
+            // administrator's), nor taken from one still on its way: jellyfin-web doesn't reload.
+            seenToken = t;
+            admin = null;
+            status = null;
+            statusAt = 0;
+            statusFloor = statusAsked;
+            alertsShown = [];
+            if (!following()) {
+                cardHidden = false;
+            }
+        }
+        var notice = t && document.querySelector('#sciCard[data-notice]');
+        if (notice) {
+            notice.remove();
+        }
+        checkAdmin().then(function (isAdmin) {
+            if (isAdmin === true && !knownBoot) {
+                get('ServerControlInterface/Ping').then(json).then(function (p) {
+                    sawBoot(p.bootId);
+                }, function () { /* asked again later */ });
+            }
+            // Drawn again at once for this page, from another admin page (the Server health page shows no card for its
+            // alerts) or with a card shown (off the dashboard none, on the Server health page no alerts); not from what
+            // this tab saw before it left the dashboard, which may be long gone. Then from the server's answer: also
+            // under a restart's card, for when that goes (after the reload's report, say).
+            if (fromAdmin || document.querySelector('#sciCard:not([data-notice])')) {
+                renderPlan();
+            } else {
+                tell(); // as renderPlan does: the settings page hears of a sign-out's status cleared
+            }
+            if (isAdmin === true && onAdminPage()) {
+                loadStatus().catch(function () { /* the card waits for the next look */ });
+            }
+        });
+    }
+
+    // Again on each page and sign-in: jellyfin-web's router (createHashRouter, src/RootAppRouter.tsx:22) moves with
+    // pushState, which fires neither hashchange nor popstate, but each page sends requests. Once a move: going back
+    // fires both.
+    function moved() {
+        if (location.href !== seenHref || token() !== seenToken) {
+            prepare();
+        }
+    }
+    REQUEST_HANDLERS.push({ answered: moved });
+
+    // jellyfin-web sets window.ApiClient as it starts, and again on signing in.
+    var tries = 0;
+    var waitClient = null;
+    var lookForClient = function () {
+        if ((client() && token()) || ++tries > 120) {
+            clearInterval(waitClient);
+            moved();
+            return true;
+        }
+        return false;
+    };
+    if (!lookForClient()) {
+        waitClient = setInterval(lookForClient, 500);
+    }
+    window.addEventListener('hashchange', moved);
+    window.addEventListener('popstate', moved);
+    // A scheduled restart and maintenance mode change soon; the health alerts are checked every few minutes.
+    setInterval(function () {
+        if (!document.hidden && admin === true && onAdminPage() && !mon
+            && ((status && (status.Plan || maintenanceOn())) || (OPT.alerts && Date.now() - statusAt >= T.alertsEvery))) {
+            loadStatus().catch(function () { /* next time */ });
+        }
+    }, T.statusEvery);
+
+    window.ServerControlInterface = {
+        openRestartDialog: tryOpenDialog, // false: it couldn't open (the settings page then asks as Jellyfin does)
+        refresh: loadStatus,
+        state: function () {
+            return { admin: admin, knownBoot: knownBoot, mon: mon, status: status, dialog: !!dialog, maintenance: !!maint };
+        }
+    };
+
+    var start = function () {
+        resume();
+        signInNotice();
+    };
+    // An engine without fetch has it once jellyfin-web's scripts have run (see nativeFetch).
+    if (!prevFetch && document.readyState !== 'complete') {
+        window.addEventListener('load', start);
+    } else if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+    } else {
+        start();
+    }
+})();

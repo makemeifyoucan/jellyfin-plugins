@@ -210,7 +210,11 @@ Server code that runs on every request returns after one switch or path check wh
   tests, tools or docs alone; `max` only when the user asks. Apply the findings yourself, not with `--fix`: confirm
   each one (a test that fails, or a probe), and name any you skip and why.
 - **Another round** of `/code-review`, on the batch with its review fixes, while the last round found a bug (a test
-  that could never fail counts; a nit doesn't). Fix what a third round finds, then stop and tell the user.
+  that could never fail counts; a nit doesn't). Fix what a third round finds, then stop and tell the user. A bug a
+  simplify brought in (one the code before it didn't have) counts like any other, and is fixed by undoing that part of
+  the simplify (back to the code before it, which adds nothing new for the next round to read), with the test that fails
+  on the reviewed code as for any review fix; the message says what the simplify's proof missed. Where later commits
+  build on that part, fix it on top instead, and say why.
 - **The whole plugin:** `/code-review <level> <Folder>/` over all of its code, one run per lane for a plugin over 2,000
   lines, before its first release, after a batch whose fix and feature commits change more than 1,000 lines, and when
   the user asks: whole-plugin reviews have found bugs in code that had shipped for weeks. Before a first release, in
@@ -237,14 +241,38 @@ Server code that runs on every request returns after one switch or path check wh
 
 Start conversations for this repository in the **jellyfin-plugins** cloud environment (chosen when the conversation
 starts). Its setup script installs the .NET 10 SDK and the repository's npm packages, puts shallow copies of
-`jellyfin-web` and `jellyfin-android` in `../jellyfin/`, for checking a bug against Jellyfin's code, and downloads the
+`jellyfin-web`, `jellyfin-android` and the server's source at the live server's version (`jellyfin-server`, at
+`v12.4`) in `../jellyfin/`, for checking a bug against Jellyfin's code and citing its file and line, and downloads the
 Jellyfin 12.4 server to `/tmp/jellyfin-live` (where `tools/live-server.sh` looks by default). Its network allows
 GitHub, `repo.jellyfin.org` and all twelve of Jellyfin's download mirrors, so `tools/live-server.sh` can run a real
-Jellyfin. The session's GitHub access reaches other repositories through git (clones of public ones work) but not
-their release or archive downloads: jellyfin-web's `npm ci` stops on `classlist.js`, a GitHub tarball for old browsers;
-to run jellyfin-web's own tests or build, drop that one package (Node 24 and npm 11 are expected;
-`npx npm@11 ci --engine-strict=false` works on Node 22). A conversation in the Default environment lacks these: say so
-to the user rather than working around it.
+Jellyfin. Live checks log refused requests to `www.gstatic.com` (jellyfin-web's Chromecast script and fonts) and to
+Jellyfin's movie metadata providers: harmless, and left blocked on purpose. A conversation in the Default environment
+lacks these: say so to the user rather than working around it.
+
+jellyfin-web's own tests or build: its `npm ci` stops on `classlist.js`, a GitHub archive download (for old browsers)
+that the session's GitHub access refuses, and it expects Node 24 and npm 11 (the environment has Node 22). Work in a
+copy, so `../jellyfin/jellyfin-web` stays as cloned:
+```bash
+cp -r ../jellyfin/jellyfin-web <scratchpad>/jellyfin-web && cd <scratchpad>/jellyfin-web
+node -e 'const fs = require("fs"), rd = f => JSON.parse(fs.readFileSync(f));
+  const wr = (f, j) => fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
+  const p = rd("package.json"), l = rd("package-lock.json"); delete p.dependencies["classlist.js"];
+  delete l.packages[""].dependencies["classlist.js"]; delete l.packages["node_modules/classlist.js"];
+  wr("package.json", p); wr("package-lock.json", l)'
+sed -i '/classlist.js/d' src/lib/legacy/index.ts
+npx -y npm@11 ci --ignore-scripts --engine-strict=false --no-audit --no-fund
+npm test
+```
+Checked on jellyfin-web's main (13.0.0, December 2026) with Node 22: `npm ci` takes about 30 seconds, `npm test`
+passes (236 tests), and `npm run build:development` builds in about a minute. The `sed` line matters only to a build:
+the tests don't load `src/lib/legacy/index.ts`.
+
+Jellyfin's next version (README *Checking against Jellyfin's next version*): release candidates are the main check, its
+weekly unstable builds only when something calls for it, and a release is still checked on the current stable version
+alone. At each release candidate the All plugins conversation runs `tools/dev-check.sh` and hands each plugin an item
+for its own checks on it (`<prefix>-rc-<version>`): Web Client Fixes, whether each fix's bug is still there and its
+patch still applies on the RC's jellyfin-web; the others, their own live checks. What fails there becomes Plugin TODOs
+work, and holds up no release.
 
 Check a settings page or a device script you change in a real Jellyfin, with your plugin alone
 (`JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh`, then `node tools/live-pages.js <dir>`, and the plugin's own

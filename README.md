@@ -8,6 +8,7 @@ app, which loads the same web client.
 | [DogEar](DogEar/README.md) | Turns a Books library into an audiobook player: progress per book, chapters, a player with speed, sleep timer and bookmarks, home rows, and metadata from Audible, iTunes, Open Library and Google Books without accounts or API keys. Called Audiobooks before it was published. |
 | [Web Client Fixes](WebClientFixes/README.md) | Works around bugs in Jellyfin's web client until Jellyfin fixes them, for all media. Each fix has its own switch. DogEar recommends it. |
 | [Home Load Probe](HomeLoadProbe/README.md) | Times how long the home screen takes to load on each device, to compare with and without other plugins. Off until you switch it on. |
+| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. *Sessions* shows who plays what and how (converting and why), the server's load, and stops playback or messages everyone; *Server health* reports low disks, missing library folders, failed plugins and tasks, crashes and errors in the log; *Server log* searches, filters and follows the log, each error with its exception. *Maintenance mode* lets only administrators in while you work, and shows everyone else your message. |
 
 The versions below 1.0 are new to the public: please report what goes wrong.
 
@@ -32,6 +33,7 @@ plugin's README has the details.
   sources you leave switched on in its settings (Audible and Audnexus, iTunes, Open Library, Google Books).
 - Devices report to your own server only: playback diagnostics (DogEar), which fix stepped in (Web Client Fixes), and
   load times while the probe is on (Home Load Probe).
+- Server Control Interface sends nothing anywhere. Its restart warnings and messages go to your own viewers' screens, and Server health reads the server's own log files where they are.
 
 ## Build
 
@@ -43,16 +45,19 @@ plugin's README has the details.
 
 It builds every plugin (each top-level folder with a `build.yaml`), or only the one `--plugin` names, runs their tests
 (DogEar's include a real `ffmpeg` combine), and writes one release zip per plugin to `artifacts/`. Rebuilding an
-unchanged version gives the same zip and checksum. What needs no build comes first, so a failure there stops it at
-once: it installs the npm packages again if `node_modules` isn't what `package-lock.json` names
-(`tools/npm-install.sh`; offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest
-already), runs the tests of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files
-against the organization rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A
-plugin's `tests/organization.json` lists what it still carries; until it has one, the findings are only printed. A
-compiler, analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build,
-`build.sh`'s or a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one,
-a plain `dotnet build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no
-such switch).
+unchanged version gives the same zip and checksum. What needs no build comes first, so a failure there stops it at once:
+it installs the npm packages again if `node_modules` isn't what `package-lock.json` names (`tools/npm-install.sh`;
+offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest already), runs the tests
+of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files against the organization
+rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A plugin's
+`tests/organization.json` lists what it still carries; until it has one, the findings are only printed. A compiler,
+analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build, `build.sh`'s or
+a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet
+build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch).
+With `--refdir`, every plugin project and test project compiles against the same Jellyfin DLLs from that folder, those
+of `Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a folder without
+`MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this way against a
+development build.
 
 Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
@@ -64,6 +69,7 @@ step 2), so a release is seen working beside the others.
 ```
 JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # Jellyfin 12.4 at http://127.0.0.1:8096, one plugin installed
 JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page in the real dashboard, desktop and phone
+./tools/live-media.py                                 # test media and their libraries (--sets ...,livetv for the guide)
 node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget <first>,<later> --android
 ./tools/live-server.sh                                # every plugin installed: the final check before a release
 ./tools/live-server.sh stop
@@ -84,7 +90,48 @@ on, say), and `--init-module <file>` does the same from a Node module that works
 `page`, the function the page runs, and `arg`, what `page` is called with or a function that returns it (the fix ids
 read from the plugin's script, say). It runs with the plugin alone, or with `--together` and every plugin installed in
 the final check before a release.
+`live-media.py` gives the server something to play: short files made with ffmpeg under `/tmp/jellyfin-live/media`
+(movies, among them one with an external subtitle and one mkv with two audio tracks; a series of six 8 s episodes; an
+album; DogEar's three books, one an `.m4b` with chapters; with `--sets` naming `livetv`, 24 channels and a guide with
+programmes on both sides of now), a library for each set (Live TV gets a tuner and a guide instead), and a wait for the
+scan. It makes only what is missing, so it can run before every check (a file another `jellyfin-live*` folder beside it
+already has is hard-linked from there, so a development build's folder takes the stable one's and the other way round:
+the folders share those files, which are never changed in place, and a file is matched by its path, so after changing
+how one is made, remove it from every such folder), and writes `media/items.json`, each item's id by its path under
+`media/` (ids follow the path, so they stay the same from container to container). `--files-only` makes the files alone.
 Device behaviour (the Android app, TVs) still needs real devices.
+
+### Checking against Jellyfin's next version
+
+Users run Jellyfin's current stable version, so every release is checked on it (12.4 today), never on a development
+build. Jellyfin's next version is checked on its **release candidates** first: an RC is feature-frozen and is what
+users will get, and Jellyfin has spent weeks on them (12.0 had seven, over eleven weeks), time to fix a plugin or report
+a bug before the release. Its weekly **unstable** builds are checked only when something calls for it: before a plugin
+release that starts using a jellyfin-web function or server interface, to confirm that Jellyfin fixed a bug a fix
+works around before it is retired, or when a Jellyfin change touches what the plugins use (the plugin interfaces,
+plugin loading, how `index.html` is served). A plugin built for 12 loads on a newer server (Jellyfin loads it when its
+`targetAbi` is no newer than the server, `PluginManager.cs:755`), so only running it there shows what changed under it.
+
+```
+./build.sh --no-tests                                 # the zips, as users install them
+./tools/dev-check.sh 13.0-rc1                         # or unstable, unstable-<YYYYMMDDHH>
+export JELLYFIN_VERSION=13.0-rc1 JELLYFIN_LIVE_DIR=/tmp/jellyfin-live-13.0-rc1   # a plugin's own checks on it:
+JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # that plugin alone, then its live checks
+unset JELLYFIN_VERSION JELLYFIN_LIVE_DIR              # back to the stable server
+```
+
+`dev-check.sh` compiles each plugin against the build's own DLLs (in a temporary worktree, so `artifacts/` stays as it
+is), installs every plugin's zip on it, and checks that each loads, that `live-media.py`'s media is scanned, and that
+every settings page opens. `live-server.sh` takes the build as `JELLYFIN_VERSION`: `unstable` (the latest weekly build),
+`unstable-<YYYYMMDDHH>`, or a release candidate, looked up under `repo.jellyfin.org`'s `preview/`; each runs in a folder
+of its own (`/tmp/jellyfin-live-<build>`), so the stable server's data stays as it is (it refuses a folder holding
+another build's data, which Jellyfin migrates to its own version). In a Claude session both go through the lock, as
+every live check does (CLAUDE.md). `dev-check.sh` ends by naming the build and its folder: a plugin's own checks on it
+set both, as above. `JELLYFIN_LIVE_DIR` is how the other live tools (`live-media.py`, a plugin's own) find that folder,
+and for `unstable` the build named (`unstable-<YYYYMMDDHH>`) keeps a weekly build that lands in between from starting
+another folder. A weekly scheduled check in the All plugins conversation watches for release candidates (Plugin TODOs,
+`all-jellyfin-next-watch`) and, at each one, runs `dev-check.sh` and hands each plugin its own checks on it, with that
+plugin alone.
 
 ## Releasing
 
@@ -119,8 +166,9 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
 
 Give it a top-level folder like the others: a `build.yaml` (name, a new GUID, version, `targetAbi`, owner, changelog,
 the DLL under `artifacts`, and the `image` Jellyfin shows on its plugin pages: a 16:9 PNG in the folder, drawn in
-`tools/plugin-images.html` and rendered with `node tools/plugin-images.js`), the project in `Jellyfin.Plugin.<Name>/`,
-and tests in `tests/<Suite>/` (a .NET program printing "N passed, M failed") and `tests/js/*.test.js`. `build.sh` and
+`tools/plugin-images.html` and rendered with `node tools/plugin-images.js`), the project in `Jellyfin.Plugin.<Name>/`
+(its NuGet `Jellyfin.Controller` reference only: `Directory.Build.targets` gives it the `--refdir` ones), and tests in
+`tests/<Suite>/` (a .NET program printing "N passed, M failed") and `tests/js/*.test.js`. `build.sh` and
 `tools/package.py` find it by its `build.yaml`. Add the project to the solution with `dotnet sln jellyfin-plugins.sln
 add <Folder>/Jellyfin.Plugin.<Name>` and a row to the table above. Its settings page follows *Settings pages* below,
 with a jsdom test of it in `tests/js/page.test.js` (it loads and saves the settings).
@@ -159,6 +207,23 @@ and like Jellyfin. Web Client Fixes' page is the reference; DogEar's and Home Lo
   a long explanation goes under a *Details* toggle (`<details class="fieldDescription checkboxFieldDescription">`
   with `<summary class="button-link focusable">Details</summary>`). States are words: a warning-coloured dot sits
   beside the words for something in progress or needing attention, and a failure is error-light text.
+- **Pages of their own.** A plugin's tools that aren't settings (Server Control Interface's *Sessions*, *Server
+  health* and *Server log*) are pages of their own in the dashboard's side panel, in its Server section (`EnableInMainMenu`,
+  `MenuSection = "server"`, a Material icon), each with an intro saying what it shows. A page that shows live state
+  says how often it updates and only asks the server while it is open and the tab is in front; a page that checks
+  something slow asks once when opened and has a **Check again** button beside its heading.
+- **A findings list:** a check's results as sentences, worst first, each saying what is wrong, where, and what to do
+  about it ("SCI Gone: /media/gone isn't there. Is the drive or share mounted?"). Problems are error-light text, things
+  to look at have the warning dot. The heading above counts them in words ("2 problems and 1 thing to look at"), or
+  says "Everything looks fine" with nothing under it. The detail sections follow, each with a faded line when it has
+  nothing to show ("None: every task worked the last time it ran.").
+- **An action on one row:** a button at the row's end ("Stop…", the ellipsis because it asks first) opens a form in a
+  row under it, across every column: an optional field, then the action named by what it does ("Stop playback") and a
+  way out named by what stays ("Keep playing"). The field takes the focus. While the form is open, refreshing leaves
+  that table alone. A row that can't take the action says why in faded words instead of a button ("Takes no
+  commands").
+- **Facts:** names and values (a version, a path, "Running for") are a two-column `detailTable` with no header row,
+  the name in the first column; they stay two columns on phones.
 - **Phones.** Long checkbox labels wrap (`.emby-checkbox-label { height: auto; min-height: 2.35em; padding-top: .35em;
   padding-bottom: .35em; }`). Tables sit in an `overflow-x: auto` box, and under 40em each row becomes a block with the
   column names beside the values (Home Load Probe's `table()` helper). In a switch table the result's cells go under
@@ -181,6 +246,31 @@ sheets, its Now Playing buttons). The parts Jellyfin has no counterpart for, fir
   line of the player's own text names it: Jellyfin's Material `cast` icon at 1.3em in `--jf-palette-text-secondary`,
   then the device's name as Jellyfin's cast menu gives it ("Chrome"), with "Playing on Chrome" as its tooltip. No
   colour of its own: Jellyfin's cast button in the header already shows the connection in the accent.
+- **The corner card:** a status card fixed bottom right (above Jellyfin's now playing bar when it shows), first used by
+  Server Control Interface's restart card. `--jf-palette-background-paper`, a 1px divider border, 8px radius, 22em wide
+  (full width under 40em). A heading line with a dot in front (warning while in progress, success when done,
+  error-light on a failure), a tabular clock and a × to hide it. Steps under it are a row of labels on 3px bars:
+  done in the accent, the current one in warning with its label in `ink` and `aria-current="step"`. Actions sit bottom
+  right, the main one in the accent. It is `role="status"`, so screen readers hear each change.
+- **A screen over everything:** when the page can't be used at all (Server Control Interface's maintenance screen),
+  *A dialog of the plugin's own*'s panel centred on Jellyfin's page ground (`--jf-palette-background-default`, not a
+  dimmed backdrop: what's behind is broken), with a 1px divider border, above everything jellyfin-web shows, its
+  loading spinner included (hidden while the screen shows). A heading saying what is going on, the administrator's
+  words, what happens next ("This page carries on by itself when it's over"), and one way out named by what it's for
+  ("Sign in as an administrator"). It goes by itself when the reason is gone, back to where the user was.
+- **Filters above a long table** (Server Control Interface's *Server log*): one wrapping flex row of Jellyfin's own
+  fields with their labels (`emby-select`s, a search `emby-input` given twice the room, an `emby-checkbox` last), which
+  stack on phones. Filtering and searching run on the server, a search when typing pauses (400 ms) or at Enter. Under
+  the row, one sentence says what is shown ("The newest 200 entries: warnings and errors, matching "image"."), and
+  nothing found says so in the same words. More comes from a **Show older** `button-link` under the table, not paging.
+- **A table that follows:** a *Follow* checkbox adds what's new at the top, each new row marked by a 3px
+  `--jf-palette-primary-main` left border, and says so in the sentence ("Following: new entries come in at the top.").
+  It asks only while the page is open and the tab is in front, and keeps a bounded number of rows.
+- **A dialog of the plugin's own:** where jellyfin-web's dialog isn't loaded (the React dashboard), as Server Control
+  Interface's Restart dialog: a centred `--jf-palette-background-paper` panel, 34em wide, on a dark backdrop, with
+  `role="dialog"`, `aria-modal`, focus kept inside, and Escape or the backdrop to cancel. A choice inside it uses *A
+  choice of one, with descriptions* (below). The main button names exactly what it will do ("Restart in 5 minutes",
+  "Restart now, stopping 2 streams").
 - **A choice of one, with descriptions** (DogEar's *Combine or convert*): Jellyfin's own radio (`emby-radio`) loads
   only with the pages that use it and has no line for a description, so each option is a `listItem listItem-button`
   with `role="radio"` and `aria-checked`, in a `role="radiogroup"` under an `h2.sectionTitle`: Jellyfin's Material

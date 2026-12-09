@@ -1,0 +1,28 @@
+using Jellyfin.Plugin.ServerControlInterface.Health;
+using Jellyfin.Plugin.ServerControlInterface.Maintenance;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
+using Jellyfin.Plugin.ServerControlInterface.Sessions;
+using Jellyfin.Plugin.ServerControlInterface.Web;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Plugins;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Jellyfin.Plugin.ServerControlInterface;
+
+public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
+{
+    public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
+    {
+        // One per server start: an in-process restart builds a new container, so a new boot id (statics would survive it).
+        serviceCollection.AddSingleton<RestartService>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<RestartService>());
+        serviceCollection.AddSingleton<SessionsService>(); // keeps the last CPU sample between looks
+        serviceCollection.AddSingleton<HealthService>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<HealthService>()); // the alerts' check every few minutes
+        serviceCollection.AddSingleton<MaintenanceService>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<MaintenanceService>());
+        serviceCollection.AddTransient<IStartupFilter, MaintenanceStartupFilter>();
+        serviceCollection.AddTransient<IStartupFilter, ScriptInjectionStartupFilter>();
+    }
+}

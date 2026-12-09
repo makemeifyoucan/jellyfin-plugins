@@ -423,5 +423,32 @@
     "owner": "DogEar",
     "category": "General",
     "imageUrl": "https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/WebClientFixes/image.png"
+  },
+  {
+    "guid": "cbf53e64-2d62-4883-9b0c-d1e8e0991e94",
+    "versions": [
+      {
+        "version": "0.2.0.0",
+        "changelog": "health alerts. The server checks the quick parts of Server health every 5 minutes (disks, library folders, plugins and tasks that failed, ffmpeg, starts without a clean stop), and when something is found, administrators' dashboard pages say so in a card in the corner, with Dismiss and Open Server health. On by default, and off in the settings (off when updating with the Restart dialog and the card both off). The script devices get is stripped and compressed once as Jellyfin serves it: about 14 KB with Brotli, from 25 KB. Fixes from a review of the whole plugin: a new server's image cache is no longer called missing; a small RAM disk for conversions on Linux (tmpfs) is measured against its size; the log's crashes are read by the server's own date, and each one counted; the maintenance screen and the card work in old TVs' browsers (Chrome 38); a plan cancelled or maintenance mode turned off from the card no longer comes back for a moment; the Restart dialog closes once the server says a restart is under way, also with the card off, and stays open through a dropped connection that was no restart; the log page's Follow and Show older keep what they show, and a failed storage check says so on the health page.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/servercontrolinterface-0.2.0.0/servercontrolinterface_0.2.0.0.zip",
+        "checksum": "0573999d2b1a056cd7d5a18744cbfcb0",
+        "timestamp": "2026-12-09T04:24:23Z"
+      },
+      {
+        "version": "0.1.0.0",
+        "changelog": "first version. A Restart dialog in place of Jellyfin's (now, when nobody is watching, in a few minutes with a warning on viewers' screens, or at a set time), a corner card that follows every restart to the end and reloads the page once Jellyfin is back, a settings page with the scheduled restart and the recent restarts, a Sessions page (who plays what and how, the server's load, Stop and Message everyone), a Server health page (disks, missing folders, failed plugins and tasks, crashes, log errors), a Server log page (search, filter by level, follow, each error with its exception), and maintenance mode (only administrators in, a maintenance screen for everyone else). Installing an older version over a newer one later is safe: Jellyfin then loads both copies for one start, one stands aside, and the server keeps answering with the settings kept. The script devices get is about 25 KB with Brotli.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/servercontrolinterface-0.1.0.0/servercontrolinterface_0.1.0.0.zip",
+        "checksum": "0d54537c5e9f869e6fc3eab766d38c63",
+        "timestamp": "2026-12-08T21:12:47Z"
+      }
+    ],
+    "name": "Server Control Interface",
+    "description": "Replaces the dashboard's Restart button with a dialog that shows who is watching, which tasks are running and which plugins are waiting for the restart, and lets you restart now, when nobody is watching, after warning viewers, or at a set time. While Jellyfin restarts, a card in the corner follows each stage (shutting down, offline, starting, back), reports how long it took and any plugin that failed to load, and reloads the page once Jellyfin is back. Sessions shows who plays what and how the server delivers it (converting and why, in words), the server's CPU and memory, and stops playback or messages everyone. Server health reports low disks, missing library folders, plugins and tasks that failed, crashes and errors in the log, and says so on administrators' dashboard pages when a check every 5 minutes finds something wrong. Server log searches, filters and follows Jellyfin's log, each error with its exception. Maintenance mode lets only administrators in while you work (it stays on through restarts), stops or lets finish what is playing, and shows everyone else your message on a maintenance screen that carries on by itself when it's over.",
+    "overview": "Restart when it suits you, see who plays what and how, what needs a look, read the log, and keep viewers out while you work",
+    "owner": "DogEar",
+    "category": "Administration",
+    "imageUrl": "https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/ServerControlInterface/image.png"
   }
 ]

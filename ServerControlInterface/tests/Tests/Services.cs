@@ -1,0 +1,775 @@
+// ---------------- The plugin's services and controllers, with Jellyfin's services faked
+// Maintenance mode from a hand-edited file, Jellyfin's plugin list changing as it is read, the health check's storage
+// and log, the controllers as an API key or a page that has gone away calls them, streams as the Sessions page and the
+// restart card count them, the restart plan's and maintenance mode's checks against what changes them meanwhile, a
+// restart asked for twice, and Jellyfin stopping another way.
+using System.Collections;
+using System.Globalization;
+using System.Reflection;
+using System.Security.Claims;
+using System.Text.Json;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.ServerControlInterface;
+using Jellyfin.Plugin.ServerControlInterface.Api;
+using Jellyfin.Plugin.ServerControlInterface.Health;
+using Jellyfin.Plugin.ServerControlInterface.Logs;
+using Jellyfin.Plugin.ServerControlInterface.Maintenance;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
+using Jellyfin.Plugin.ServerControlInterface.Sessions;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Net;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Net;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Activity;
+using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Session;
+using MediaBrowser.Model.System;
+using MediaBrowser.Model.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+static class Services
+{
+    // A plugin that failed to load.
+    private static readonly LocalPlugin Broken = new("/plugins/Broken_1.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "Broken", Version = "1.0.0.0", Status = PluginStatus.Malfunctioned });
+
+    private static readonly IPluginManager NoPlugins = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? Array.Empty<LocalPlugin>() : null);
+
+    private static readonly ISystemManager NoStorage = Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? Storage() : null);
+
+    internal static readonly ISessionManager NoSessions = Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? Array.Empty<SessionInfo>() : null);
+
+    public static async Task Run(Action<string, bool, string?> check)
+    {
+        var root = Directory.CreateTempSubdirectory("sci-services-").FullName;
+        try
+        {
+            await StateChecks(check, Path.Combine(root, "state"));
+            await PluginListChecks(check, Path.Combine(root, "plugins"));
+            await HealthChecks(check, Path.Combine(root, "health"));
+            await ControllerChecks(check, Path.Combine(root, "api"));
+            await StreamChecks(check, Path.Combine(root, "streams"));
+            PlanTickChecks(check, Path.Combine(root, "plan-ticks"));
+            ReadyTickChecks(check, Path.Combine(root, "ready-ticks"));
+            await MaintenanceTickChecks(check, Path.Combine(root, "maintenance-ticks"));
+            await RestartOnceChecks(check, Path.Combine(root, "restart-once"));
+            await StoppingChecks(check, Path.Combine(root, "stopping"));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    // A maintenance.json edited by hand, with null where the code expects a value: Jellyfin would not start with the
+    // service throwing (both startup filters need it). Viewers get the default message too: on the maintenance screen
+    // (the public line) and in the gate's refusal.
+    private static async Task StateChecks(Action<string, bool, string?> check, string root)
+    {
+        TwoCopies.StateFile(root, "maintenance.json", "{\"on\":true,\"message\":null,\"mode\":null,\"by\":null,\"finishing\":null}");
+        MaintenanceService? maintenance = null;
+        MaintenanceLine? line = null;
+        string? error = null;
+        try
+        {
+            maintenance = Maintenance(TwoCopies.PathsIn(root));
+            line = maintenance.Line();
+        }
+        catch (Exception ex)
+        {
+            error = ex.GetType().Name;
+        }
+
+        check("maint: a hand-edited maintenance.json with null members starts: on, \"now\", the default message, nobody finishing",
+            line is { On: true, Mode: "now" } && line.Message == MaintenanceRules.DefaultMessage && line.Finishing.Count == 0, error ?? line?.Mode);
+        if (maintenance is null)
+        {
+            return;
+        }
+
+        // A viewer's request through the gate alone.
+        var requests = new ServiceCollection()
+            .AddSingleton(Fake<IAuthorizationContext>.Of((_, _) => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "viewer-tv" })))
+            .BuildServiceProvider();
+        var gate = new ApplicationBuilder(requests);
+        var network = Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new NetworkConfiguration() : null);
+        new MaintenanceStartupFilter(maintenance, network, NullLogger<MaintenanceStartupFilter>.Instance).Configure(_ => { })(gate);
+        var viewer = new DefaultHttpContext { RequestServices = requests };
+        viewer.Request.Path = "/UserViews";
+        viewer.Request.Headers["X-Emby-Token"] = "viewer";
+        var refusal = new MemoryStream();
+        viewer.Response.Body = refusal;
+        await gate.Build()(viewer);
+        var screen = maintenance.PublicLine().Message;
+        var refused = System.Text.Encoding.UTF8.GetString(refusal.ToArray());
+        check("maint: ...and with no message stored, viewers get the default one: on the maintenance screen, and in a refusal",
+            screen == MaintenanceRules.DefaultMessage && viewer.Response.StatusCode == StatusCodes.Status403Forbidden && refused == MaintenanceRules.DefaultMessage,
+            $"screen: \"{screen}\", refusal: {viewer.Response.StatusCode} \"{refused}\"");
+    }
+
+    // Jellyfin's plugin list read while an install changes it (its plugin manager hands out its own plain list).
+    private static async Task PluginListChecks(Action<string, bool, string?> check, string root)
+    {
+        var paths = TwoCopies.PathsIn(root);
+        var changing = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new ChangingList() : null);
+        string? snapshotError = null, healthError = null;
+        try
+        {
+            Restart(paths, changing, false).Snapshot();
+        }
+        catch (Exception ex)
+        {
+            snapshotError = ex.Message;
+        }
+
+        try
+        {
+            await Health(paths, changing, NoStorage).CheckAsync();
+        }
+        catch (Exception ex)
+        {
+            healthError = ex.Message;
+        }
+
+        check("plugins: Jellyfin's plugin list changing as it is read doesn't fail the Restart dialog's snapshot or the health check",
+            snapshotError is null && healthError is null, $"{snapshotError} | {healthError}");
+
+        // A start that didn't follow a clean stop reads the list too, to note the plugins that failed to load: not while
+        // it can't be read (noted then, "none failed" would stay in the history for good), and once it can. The server is
+        // ready all the same: Ping, the plan's checks and the start's ready time don't wait on the list.
+        TwoCopies.StateFile(root, "history.json", "[]");
+        var list = new ChangingList(Broken);
+        var restart = Restart(paths, Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? list : null), true);
+        var pingApi = new ServerControlController(restart, Maintenance(paths), Health(paths, NoPlugins, NoStorage))
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        restart.Schedule(RestartPlan.Idle(DateTime.UtcNow, "admin")); // its first check marks the server idle since then
+        await restart.StartAsync(CancellationToken.None);
+        await TwoCopies.Until(() => list.Reads >= 3); // its first tick reads the list, three tries
+
+        await Task.Delay(200); // and would note the start straight after
+        var notedWhileChanging = restart.History.Entries.Count;
+        var readyWhileChanging = restart.ReadyUtc;
+        var pingWhileChanging = (pingApi.Ping() as OkObjectResult)?.Value?.ToString();
+        var idleSince = restart.Plan?.IdleSinceUtc;
+        restart.Cancel();
+        check("restart: the server is ready while Jellyfin's plugin list changes as it is read: Ping says so, and an idle restart's checks run (they wait on the ready time)",
+            readyWhileChanging is not null && pingWhileChanging?.Contains("ready = True", StringComparison.Ordinal) == true && idleSince is not null,
+            $"ready={readyWhileChanging} ping={pingWhileChanging} idle since={idleSince}");
+        list.Changing = false;
+        await TwoCopies.Until(() => restart.History.Entries.Count > 0); // the next tick notes it
+
+        await restart.StopAsync(CancellationToken.None);
+        restart.Dispose();
+        var noted = restart.History.Entries.SingleOrDefault();
+        check("plugins: a start isn't noted while Jellyfin's plugin list changes as it is read (\"none failed\" would stay in the history), and is noted with the plugin that failed, and the ready time from before, once the list reads",
+            notedWhileChanging == 0 && noted is { Kind: "unexpected" } && string.Join(",", noted.FailedPlugins) == "Broken 1.0.0.0" && noted.ReadyUtc == readyWhileChanging,
+            $"while changing: noted={notedWhileChanging} ready={readyWhileChanging}; then {string.Join(" | ", restart.History.Entries.Select(e => $"{e.Kind} {string.Join(",", e.FailedPlugins)} ready={e.ReadyUtc:O}"))}");
+    }
+
+    private static async Task HealthChecks(Action<string, bool, string?> check, string root)
+    {
+        // A drive or share that doesn't answer: two looks while the first check hangs share it, rather than each hold a
+        // thread of its own for as long as it hangs.
+        var calls = 0;
+        using var answer = new ManualResetEventSlim();
+        var hung = Fake<ISystemManager>.Of((m, _) =>
+        {
+            if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref calls);
+            answer.Wait(TimeSpan.FromSeconds(30));
+            return Storage();
+        });
+        var health = Health(TwoCopies.PathsIn(root), NoPlugins, hung);
+        var first = health.CheckAsync();
+        var second = health.CheckAsync();
+        answer.Set();
+        var reports = await Task.WhenAll(first, second);
+        check("health: a look while the storage check still runs waits on that one rather than start another",
+            calls == 1 && reports.All(r => !r.StorageTimedOut), $"storage checks={calls}");
+
+        // A day's log rolled over at 100 MB: the errors in its newest part, and in the part before (right after the roll,
+        // the errors written just before it).
+        var logs = Path.Combine(root, "log");
+        Directory.CreateDirectory(logs);
+        var now = DateTime.UtcNow;
+        string Error(DateTime at, string level, string message) => $"[{at.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} +00:00] [{level}] [12] Some.Source: {message}\n";
+        var day = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        File.WriteAllText(Path.Combine(logs, $"log_{day}.log"), Error(now.AddMinutes(-30), "ERR", "In the full part"));
+        File.WriteAllText(Path.Combine(logs, $"log_{day}_001.log"), Error(now.AddMinutes(-2), "FTL", "Just before the roll"));
+        File.WriteAllText(Path.Combine(logs, $"log_{day}_002.log"), Error(now.AddMinutes(-1), "ERR", "In the newest part"));
+        var rolled = await Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage).CheckAsync();
+        var rolledErrors = string.Join(" | ", rolled.LogErrors.Select(g => g.Message));
+        check("health: a day's log rolled over (log_yyyyMMdd_001.log): its newest part read", rolled.LogErrors.Any(g => g.Message == "In the newest part"), rolledErrors);
+        check("health: right after a roll, the fatal error written just before it (in the part before the newest) is reported",
+            rolled.LogErrors.Any(g => g.Fatal && g.Message == "Just before the roll") && rolled.Findings.Any(f => f.Area == "Log" && f.Level == Level.Error), rolledErrors);
+
+        // A noisy day: a fatal error in the morning, then more distinct errors than the page lists. The fatal error is
+        // still said, and once: Jellyfin logged the same message as an error first.
+        var noisyRoot = Path.Combine(root, "noisy");
+        Directory.CreateDirectory(Path.Combine(noisyRoot, "log"));
+        var noisy = new System.Text.StringBuilder()
+            .Append(Error(now.AddHours(-10), "ERR", "Database is locked"))
+            .Append(Error(now.AddHours(-10).AddMinutes(1), "FTL", "Database is locked"));
+        for (var i = 0; i < 60; i++)
+        {
+            noisy.Append(Error(now.AddHours(-8).AddMinutes(i), "ERR", $"Failure in part {(char)('a' + (i / 26))}{(char)('a' + (i % 26))}"));
+        }
+
+        File.WriteAllText(Path.Combine(noisyRoot, "log", $"log_{TimeZoneInfo.ConvertTimeFromUtc(now, TimeZoneInfo.Local):yyyyMMdd}.log"), noisy.ToString());
+        var noisyReport = await Health(TwoCopies.PathsIn(noisyRoot), NoPlugins, NoStorage).CheckAsync();
+        check("health: a fatal error older than the errors the page lists is still said, and an error logged as fatal too counts once",
+            noisyReport.LogErrors.Count == 50 && noisyReport.Findings.Any(f => f.Area == "Log" && f.Text == "The log has a fatal error in the last 24 hours."),
+            $"{noisyReport.LogErrors.Count} groups; " + string.Join(" | ", noisyReport.Findings.Where(f => f.Area == "Log").Select(f => f.Text)));
+
+        // Jellyfin makes the image cache when it first resizes an image, and deletes it once it is empty: not missing
+        // while the cache folder is there. A library's folder that isn't there is.
+        var cacheRoot = Path.Combine(root, "cache");
+        Directory.CreateDirectory(cacheRoot);
+        FolderStorageInfo At(string path) => new() { Path = path, ResolvedPath = path, FreeSpace = 100 * HealthRules.GB, UsedSpace = 100 * HealthRules.GB, DeviceId = "disk" };
+        ISystemManager Folders(string cache)
+        {
+            var storage = Storage();
+            storage.CacheFolder = At(cache);
+            storage.ImageCacheFolder = At(Path.Combine(cache, "images"));
+            storage.Libraries = new[] { new LibraryStorageInfo { Id = Guid.NewGuid(), Name = "Shows", Folders = new[] { At(Path.Combine(root, "shows")) } } };
+            return Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? storage : null);
+        }
+        var missing = (await Health(TwoCopies.PathsIn(root), NoPlugins, Folders(cacheRoot)).CheckAsync(false)).Missing.Select(f => f.Label);
+        var cacheGone = (await Health(TwoCopies.PathsIn(root), NoPlugins, Folders(Path.Combine(root, "no-cache"))).CheckAsync(false)).Missing.Select(f => f.Label);
+        check("health: the image cache not made yet, or emptied, isn't missing while the cache folder is there; a library's folder is",
+            string.Join(",", missing) == "Shows" && string.Join(",", cacheGone) == "Cache,Image cache,Shows", string.Join(",", missing) + " / " + string.Join(",", cacheGone));
+
+        // The health alerts' check, every few minutes: the quick parts, not the log (tens of MB). What it finds is what
+        // /Status sends the dashboard's pages, and a look at the health page sets the same. Switched off: no check, and
+        // /Status sends none.
+        var withBroken = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { Broken } : null);
+        // The log's folder is asked for only to read the log: counted, what the check every few minutes reads shows.
+        var logLooks = 0;
+        var rootPaths = TwoCopies.PathsIn(root);
+        var countingPaths = Fake<IApplicationPaths>.Of((m, a) =>
+        {
+            if (m.Name == "get_LogDirectoryPath")
+            {
+                Interlocked.Increment(ref logLooks);
+            }
+
+            return m.Invoke(rootPaths, a);
+        });
+        var watcher = Health(countingPaths, withBroken, NoStorage);
+        var statusApi = new ServerControlController(Restart(TwoCopies.PathsIn(root), NoPlugins, false), Maintenance(TwoCopies.PathsIn(root)), watcher)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        check("alerts: none in /Status before the first check (a device would take an empty list as whole, and forget what it dismissed)",
+            watcher.Alerts is null && statusApi.Status().Value is { Alerts: null }, null);
+        var starting = Health(TwoCopies.PathsIn(root), withBroken, NoStorage, started: false);
+        await starting.WatchAsync();
+        check("alerts: no check before Jellyfin has finished starting (it adds its tasks and finds ffmpeg after its hosted services start)",
+            starting.Alerts is null, string.Join(" | ", (starting.Alerts ?? new()).Select(a => a.Key)));
+        await watcher.WatchAsync();
+        var watched = string.Join(" | ", (watcher.Alerts ?? new()).Select(a => $"{a.Key} {a.Problem} {a.Text}"));
+        check("alerts: the check every few minutes leaves the log alone, and keeps what it found, worst first, to tell",
+            logLooks == 0 && watcher.Alerts?.Count == 2 && watcher.Alerts.All(a => a.Problem)
+            && watcher.Alerts.Any(a => a.Key == "plugin:Broken:1.0.0.0:Malfunctioned" && a.Text.StartsWith("Broken 1.0.0.0 failed to load", StringComparison.Ordinal))
+            && watcher.Alerts.Any(a => a.Key == "ffmpeg"), $"{watched} / {logLooks} looks at the log");
+        var full = await watcher.CheckAsync();
+        check("alerts: a look at the health page reads the log too, and sets the same alerts",
+            logLooks > 0 && full.LogErrors.Any(g => g.Fatal) && string.Join(" | ", (watcher.Alerts ?? new()).Select(a => $"{a.Key} {a.Problem} {a.Text}")) == watched, string.Join(" | ", full.LogErrors.Select(g => g.Message)));
+        check("alerts: /Status sends them", statusApi.Status().Value?.Alerts is { Count: 2 } sent && sent.SequenceEqual(watcher.Alerts!), null);
+        // The storage check failing (Jellyfin's list of libraries can throw): said, and the rest of the check still tells.
+        var failing = Health(TwoCopies.PathsIn(root), withBroken, Fake<ISystemManager>.Of((m, _) =>
+            m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? throw new InvalidOperationException("libraries changing") : null));
+        var failedReport = await failing.CheckAsync(false);
+        check("alerts: a storage check that fails is said, and the rest of the check still tells",
+            failedReport.StorageError?.Contains("libraries changing", StringComparison.Ordinal) == true && failing.Alerts is { } told
+            && told.Any(a => a.Key == "storage:failed") && told.Any(a => a.Key.StartsWith("plugin:Broken", StringComparison.Ordinal)),
+            string.Join(" | ", (failing.Alerts ?? new()).Select(a => a.Key)) + " / " + failedReport.StorageError);
+        // The storage asked for once a check: counted, whether the check every few minutes ran shows.
+        var storageLooks = 0;
+        var countingStorage = Fake<ISystemManager>.Of((m, _) =>
+        {
+            if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
+            {
+                return null;
+            }
+
+            Interlocked.Increment(ref storageLooks);
+            return Storage();
+        });
+        var unwatched = Health(TwoCopies.PathsIn(root), withBroken, countingStorage);
+        Plugin.Config.HealthAlerts = false;
+        try
+        {
+            await unwatched.WatchAsync();
+            await watcher.WatchAsync();
+            check("alerts: switched off: no check every few minutes, none in /Status, and none kept to send once on again",
+                storageLooks == 0 && unwatched.Alerts is null && statusApi.Status().Value is { Alerts: null } && watcher.Alerts is null,
+                $"{storageLooks} storage checks; " + string.Join(" | ", (watcher.Alerts ?? new()).Select(a => a.Key)));
+            await unwatched.CheckAsync(false);
+            check("alerts: switched off: a look at the health page checks, and keeps none", storageLooks == 1 && unwatched.Alerts is null,
+                $"{storageLooks} storage checks; " + string.Join(" | ", (unwatched.Alerts ?? new()).Select(a => a.Key)));
+        }
+        finally
+        {
+            Plugin.Config.HealthAlerts = true;
+        }
+
+        // The Server log page takes the first file of the list as the newest, and the server picks its own newest by the
+        // write time, then the name: files with one write time (a copy, a restore) listed in that order too. Made in an
+        // order that is neither the names' nor its reverse, so a folder that lists files as made doesn't pass by luck.
+        var sameTime = Path.Combine(root, "same");
+        Directory.CreateDirectory(Path.Combine(sameTime, "log"));
+        foreach (var name in new[] { $"log_{day}_001.log", $"log_{day}.log", $"log_{day}_002.log" })
+        {
+            var file = Path.Combine(sameTime, "log", name);
+            File.WriteAllText(file, Error(now, "INF", "Copied"));
+            File.SetLastWriteTimeUtc(file, now);
+        }
+
+        var logApi = new LogController(TwoCopies.PathsIn(sameTime), NullLogger<LogController>.Instance) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        var listed = logApi.Files().Value ?? Array.Empty<LogFileLine>();
+        var listedNames = string.Join(",", listed.Select(f => f.Name));
+        check("log: files with one write time listed by name, newest part first: the page's newest is the server's",
+            listedNames == $"log_{day}_002.log,log_{day}_001.log,log_{day}.log" && listed[0].Name == LogReader.Newest(listed), listedNames);
+    }
+
+    // The controllers as an API key calls them (Jellyfin names it ""), from a page that went away at once (the request's
+    // token cancelled), with two viewers playing whom "now" tells and stops.
+    private static async Task ControllerChecks(Action<string, bool, string?> check, string root)
+    {
+        var paths = TwoCopies.PathsIn(root);
+        var activity = new List<string>();
+        var told = new List<string>();
+        var stopped = new List<string>();
+        var viewers = new[] { Playing("one"), Playing("two") };
+        var sessions = Fake<ISessionManager>.Of((m, args) => m.Name switch
+        {
+            "get_Sessions" => viewers,
+            nameof(ISessionManager.SendMessageCommand) => Reach(told, (string)args![1]!, (CancellationToken)args[3]!),
+            nameof(ISessionManager.SendPlaystateCommand) => Reach(stopped, (string)args![1]!, (CancellationToken)args[3]!),
+            _ => null
+        });
+        var activityLog = Fake<IActivityManager>.Of((m, args) =>
+        {
+            if (m.Name == nameof(IActivityManager.CreateAsync))
+            {
+                activity.Add(((ActivityLog)args![0]!).Name);
+            }
+
+            return null;
+        });
+        var logged = new List<string>();
+        var maintenance = Maintenance(paths, sessions, activityLog, logged);
+        var auth = Fake<IAuthorizationContext>.Of((_, _) => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, IsApiKey = true }));
+        var apiKey = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, string.Empty) }, "Custom"));
+        using var gone = new CancellationTokenSource();
+        gone.Cancel();
+        ControllerContext Context() => new() { HttpContext = new DefaultHttpContext { User = apiKey, RequestAborted = gone.Token } };
+
+        var maintenanceApi = new MaintenanceController(maintenance, auth) { ControllerContext = Context() };
+        await maintenanceApi.TurnOn(new MaintenanceRequest { Mode = "now", Message = "Back soon" });
+        var restarted = Maintenance(paths, logged: logged); // Jellyfin started again while it is on: who turned it on, from the file
+        await restarted.StartAsync(CancellationToken.None);
+        await restarted.StopAsync(CancellationToken.None);
+        restarted.Dispose();
+        await maintenanceApi.TurnOff();
+        check("api: an API key turning maintenance mode on and off is \"an administrator\" in the activity log, not \"by \"",
+            string.Join(" | ", activity) == "Maintenance mode on, by an administrator: only administrators can use Jellyfin | Maintenance mode off, by an administrator", string.Join(" | ", activity));
+        var byWhom = logged.Where(l => l.Contains("maintenance mode on", StringComparison.Ordinal) || l.Contains("maintenance mode is on", StringComparison.Ordinal)).ToList();
+        check("api: ...and \"by an administrator\" in the server's log, as it comes on and after a restart, not \"by (null)\"",
+            byWhom.Count == 2 && byWhom.All(l => l.Contains(", by an administrator", StringComparison.Ordinal)), string.Join(" | ", byWhom));
+        check("maint: \"now\" from a page that went away at once still tells and stops both viewers (not with the request's token)",
+            string.Join(",", told) == "one,two" && string.Join(",", stopped) == "one,two", $"told={string.Join(",", told)} stopped={string.Join(",", stopped)}");
+
+        // The Sessions page's Message everyone and Stop…, sent as a page that went away at once would: not with its token.
+        told.Clear();
+        stopped.Clear();
+        var sessionsApi = new SessionsHealthController(Sessions(sessions), Health(paths, NoPlugins, NoStorage)) { ControllerContext = Context() };
+        var sent = await sessionsApi.Message(new MessageRequest { Text = "Back soon" }) as OkObjectResult;
+        string stop;
+        try
+        {
+            stop = (await sessionsApi.Stop("two", new StopRequest { Message = "Stopping for a restart" })).GetType().Name;
+        }
+        catch (OperationCanceledException ex)
+        {
+            stop = ex.GetType().Name;
+        }
+
+        check("sessions: Message everyone and Stop… from a page that went away at once still reach the viewers (not with the request's token)",
+            sent?.Value?.ToString() == "{ Sent = 2 }" && stop == nameof(NoContentResult) && string.Join(",", told) == "one,two,two" && string.Join(",", stopped) == "two",
+            $"sent={sent?.Value} stop={stop} told={string.Join(",", told)} stopped={string.Join(",", stopped)}");
+
+        var restart = Restart(paths, NoPlugins, false);
+        var serverApi = new ServerControlController(restart, maintenance, Health(paths, NoPlugins, NoStorage)) { ControllerContext = Context() };
+        var planned = serverApi.Restart(new RestartRequest { Mode = "idle" }) as OkObjectResult;
+        check("api: an API key's restart plan names nobody (not \"\")", planned?.Value is PlanLine { By: null }, (planned?.Value as PlanLine)?.By ?? "no plan");
+        restart.Cancel();
+    }
+
+    // Four streams as Jellyfin 12.4 reports them (TranscodeManager.cs:347-363): a video converted, a video with only its
+    // audio converted, a song converted and a song repackaged. Read as the page gets them, in JSON.
+    private static async Task StreamChecks(Action<string, bool, string?> check, string root)
+    {
+        var streams = new[]
+        {
+            Converting("video", new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = false, VideoCodec = "h264", AudioCodec = "aac", Bitrate = 8_000_000 }),
+            Converting("audio", new TranscodingInfo { IsVideoDirect = true, IsAudioDirect = false, VideoCodec = "h264", AudioCodec = "aac", Bitrate = 6_000_000 }),
+            Converting("song", new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = false, AudioCodec = "aac", Bitrate = 256_000 }),
+            Converting("copied", new TranscodingInfo { IsVideoDirect = false, IsAudioDirect = true, AudioCodec = "aac", Bitrate = 320_000 })
+        };
+        var sessions = Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? streams : null);
+        using var counts = JsonDocument.Parse(JsonSerializer.Serialize(await Sessions(sessions).SnapshotAsync()));
+        int Count(string name) => counts.RootElement.TryGetProperty(name, out var value) ? (int)value.GetInt64() : -1;
+        var seen = $"Transcoding={Count("Transcoding")} TranscodeBitrate={Count("TranscodeBitrate")} AudioTranscoding={Count("AudioTranscoding")}";
+        check("sessions: only the video converted counts as converting, and its bitrate alone; the two streams converting only their audio apart",
+            Count("Transcoding") == 1 && Count("TranscodeBitrate") == 8_000_000 && Count("AudioTranscoding") == 2, seen);
+
+        var marked = string.Join(",", Restart(TwoCopies.PathsIn(root), NoPlugins, false, sessions).Snapshot().Streams.Select(x => x.Transcoding ? "converting" : "not"));
+        check("restart: the card marks the three conversions, not the song repackaged (it has no video to convert)", marked == "converting,converting,converting,not", marked);
+    }
+
+    // The restart plan's and maintenance mode's checks decide and act in one turn of their lock: a Cancel, a new plan or a
+    // TurnOn that lands between the two finds the decision gone. Their timers' ticks are called by hand, by reflection
+    // (here and in the two after).
+    // A plan replaced, then one cancelled, while the check reads who is playing: it looked at the plan before, and (in the
+    // old code) decided on it after. The fake's SendMessageCommand answers at once, so a warning is sent within the tick.
+    private static void PlanTickChecks(Action<string, bool, string?> check, string root)
+    {
+        var warned = new List<string>();
+        Action? whileReading = null;
+        var viewers = new[] { Playing("one") };
+        var sessions = Fake<ISessionManager>.Of((m, args) =>
+        {
+            switch (m.Name)
+            {
+                case "get_Sessions":
+                    Interlocked.Exchange(ref whileReading, null)?.Invoke();
+                    return viewers;
+                case nameof(ISessionManager.SendMessageCommand):
+                    return Reach(warned, ((MessageCommand)args![2]!).Text, (CancellationToken)args[3]!);
+                default:
+                    return null;
+            }
+        });
+        var restart = Restart(TwoCopies.PathsIn(root), NoPlugins, true, sessions);
+        var restartTick = Private(restart, "OnTick");
+        string Warned()
+        {
+            lock (warned)
+            {
+                return string.Join(" | ", warned);
+            }
+        }
+
+        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it warns at its first check
+        whileReading = () => restart.Schedule(RestartPlan.Idle(DateTime.UtcNow, "another admin"));
+        restartTick();
+        var afterReplaced = Warned();
+        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
+        whileReading = () => restart.Cancel();
+        restartTick();
+        var afterCancelled = Warned();
+        check("restart: a plan replaced, or cancelled, while a check runs sends no warning from the plan that is gone",
+            afterReplaced.Length == 0 && afterCancelled.Length == 0 && restart.Plan is null, $"replaced: {afterReplaced} / cancelled: {afterCancelled}");
+        lock (warned)
+        {
+            warned.Clear();
+        }
+
+        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
+        restartTick();
+        check("restart: a check warns from the plan in place", Warned() == "Jellyfin restarts in 10 minutes.", Warned());
+        restart.Cancel();
+    }
+
+    // Two checks at once as the server becomes ready (a first one slow on its disk runs past the next): the second runs
+    // whole while the first asks whether Jellyfin has started. The start is noted once: a restart, not a crash too (the
+    // second to take the stop record would find it gone).
+    private static void ReadyTickChecks(Action<string, bool, string?> check, string root)
+    {
+        TwoCopies.StateFile(root, "history.json", "[]");
+        Action? whileAsked = null;
+        var host = Fake<IServerApplicationHost>.Of((m, _) =>
+        {
+            if (m.Name != "get_CoreStartupHasCompleted")
+            {
+                return null;
+            }
+
+            Interlocked.Exchange(ref whileAsked, null)?.Invoke();
+            return true;
+        });
+        var starting = Restart(TwoCopies.PathsIn(root), NoPlugins, host);
+        starting.History.WriteStopping(new StopRecord { AtUtc = DateTime.UtcNow, Kind = "restart", By = "admin", How = "now" });
+        var startingTick = Private(starting, "OnTick");
+        whileAsked = startingTick;
+        startingTick();
+        var noted = string.Join(",", starting.History.Entries.Select(e => e.Kind));
+        check("restart: two checks at once as the server becomes ready note the start once, a restart", noted == "restart", noted);
+    }
+
+    // Maintenance mode past its end time, then turned on again with no end time, while its check runs over and over: right
+    // after, it is on. A check that found the old end time passed has turned it off before (and the TurnOn turned it on
+    // again), or finds nothing to do after. Each round writes the state file twice or more, flushed to disk: 1000 rounds
+    // (the code before d972e23 was turned off in round 29, 29 and 17 of three runs).
+    private static async Task MaintenanceTickChecks(Action<string, bool, string?> check, string root)
+    {
+        var maintenance = Maintenance(TwoCopies.PathsIn(root));
+        var maintenanceTick = Private(maintenance, "Tick");
+        var checking = true;
+        var ticking = Task.Run(() =>
+        {
+            while (Volatile.Read(ref checking))
+            {
+                maintenanceTick();
+            }
+        });
+        var turnedOff = 0;
+        for (var round = 1; round <= 1000 && turnedOff == 0; round++)
+        {
+            await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", DateTime.UtcNow.AddMinutes(-1));
+            await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
+            if (!maintenance.Line().On)
+            {
+                turnedOff = round;
+            }
+        }
+
+        Volatile.Write(ref checking, false);
+        await ticking;
+        check("maint: turned on again with no end time while a check finds the old end time passed, it stays on", turnedOff == 0, $"turned off in round {turnedOff}");
+        await maintenance.TurnOffAsync("admin", Guid.Empty);
+    }
+
+    // Once a restart is taken (the dialog's Now), a second ask and a plan due at the next check restart nothing more,
+    // and a plan asked for after it is refused.
+    private static async Task RestartOnceChecks(Action<string, bool, string?> check, string root)
+    {
+        var (system, restarts) = CountingRestarts();
+        var (sessions, warned) = OneViewer();
+        var restart = Restart(TwoCopies.PathsIn(root), NoPlugins, true, sessions, system);
+        restart.RestartSoon("admin", "now");
+        restart.RestartSoon("another admin", "now");
+        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow.AddMinutes(-2), 1, string.Empty, "admin")); // due a minute ago
+        Private(restart, "OnTick")();
+        await TwoCopies.Until(() => restarts() > 0);
+        await Task.Delay(700); // a second restart would follow the first within its 500 ms
+        check("restart: once one is taken, a second ask and a plan due at the next check restart nothing more", restarts() == 1, $"{restarts()} restarts");
+
+        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it would warn at its first check
+        Private(restart, "OnTick")();
+        var api = new ServerControlController(restart, Maintenance(TwoCopies.PathsIn(root)), Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage)) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+        var answer = api.Restart(new RestartRequest { Mode = "countdown", Minutes = 10 }) as ObjectResult;
+        check("restart: ...and a plan asked for after it is refused: none in place, no warning of a restart while the server restarts, 409 from the API",
+            restart.Plan is null && warned().Length == 0 && answer?.StatusCode == StatusCodes.Status409Conflict,
+            $"plan: {restart.Plan?.Mode.ToString() ?? "none"}, warned: {warned()}, answer: {answer?.StatusCode}");
+    }
+
+    // Jellyfin stopping another way (its own Restart or Shutdown, an update, docker stop): a check between the stop's
+    // start and the end of the timer takes no restart that is due, and warns nobody of one to come; a plan asked for
+    // then is refused, and so is a restart now.
+    private static async Task StoppingChecks(Action<string, bool, string?> check, string root)
+    {
+        var (system, restarts) = CountingRestarts();
+        var (sessions, warned) = OneViewer();
+        var due = Restart(TwoCopies.PathsIn(Path.Combine(root, "due")), NoPlugins, true, sessions, system);
+        due.Schedule(RestartPlan.Countdown(DateTime.UtcNow.AddMinutes(-2), 1, string.Empty, "admin")); // due a minute ago
+        var coming = Restart(TwoCopies.PathsIn(Path.Combine(root, "coming")), NoPlugins, true, sessions, system);
+        coming.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it warns at its first check
+        foreach (var stopping in new[] { due, coming })
+        {
+            Private(stopping, "OnStopping")();
+            Private(stopping, "OnTick")();
+        }
+
+        coming.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin"));
+        Private(coming, "OnTick")();
+        await Task.Delay(700); // a restart follows its check within 500 ms
+        check("restart: once Jellyfin stops another way, a check takes no restart that is due and warns nobody, and a plan asked for then is refused",
+            restarts() == 0 && warned().Length == 0 && due.Plan is null && coming.Plan is null, $"{restarts()} restarts, warned: {warned()}");
+
+        // The dialog's Now, or the settings page's Restart: answered as a plan is then, not 204 for a restart that
+        // doesn't come.
+        var api = new ServerControlController(due, Maintenance(TwoCopies.PathsIn(root)), Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage)) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+        var now = api.Restart(new RestartRequest { Mode = "now" });
+        await Task.Delay(700); // a restart follows its ask within 500 ms
+        check("restart: ...and a restart now asked for then restarts nothing: 409 from the API, saying why",
+            now is ObjectResult { StatusCode: StatusCodes.Status409Conflict, Value: "Jellyfin is restarting or shutting down." } && restarts() == 0,
+            $"answer: {now.GetType().Name}, {restarts()} restarts");
+
+        // A shutdown asked just after a restart now was taken: Jellyfin starts stopping within the restart's 500 ms,
+        // and the restart doesn't follow (its Restart would make the shutdown a restart).
+        var (later, laterRestarts) = CountingRestarts();
+        var taken = Restart(TwoCopies.PathsIn(Path.Combine(root, "taken")), NoPlugins, true, null, later);
+        var took = taken.RestartSoon("admin", "now");
+        Private(taken, "OnStopping")();
+        await Task.Delay(700);
+        check("restart: Jellyfin stopping another way just after a restart now was taken: the restart doesn't follow, the shutdown stays one",
+            took && laterRestarts() == 0, $"took: {took}, {laterRestarts()} restarts");
+    }
+
+    // Jellyfin's system manager, counting its restarts.
+    private static (ISystemManager System, Func<int> Restarts) CountingRestarts()
+    {
+        var restarts = 0;
+        var system = Fake<ISystemManager>.Of((m, _) =>
+        {
+            if (m.Name == nameof(ISystemManager.Restart))
+            {
+                Interlocked.Increment(ref restarts);
+            }
+
+            return null;
+        });
+        return (system, () => Volatile.Read(ref restarts));
+    }
+
+    // Jellyfin's session manager with one viewer playing, and the messages sent to it (at once: see PlanTickChecks).
+    private static (ISessionManager Sessions, Func<string> Warned) OneViewer()
+    {
+        var warned = new List<string>();
+        var viewers = new[] { Playing("one") };
+        var sessions = Fake<ISessionManager>.Of((m, args) => m.Name switch
+        {
+            "get_Sessions" => viewers,
+            nameof(ISessionManager.SendMessageCommand) => Reach(warned, ((MessageCommand)args![2]!).Text, (CancellationToken)args[3]!),
+            _ => null
+        });
+        return (sessions, () =>
+        {
+            lock (warned)
+            {
+                return string.Join(" | ", warned);
+            }
+        });
+    }
+
+    // A private method of the plugin's, as its timer calls it.
+    private static Action Private(object service, string name) =>
+        service.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Action>(service);
+
+    private static SessionInfo Converting(string id, TranscodingInfo info)
+    {
+        var session = Playing(id);
+        session.PlayState = new PlayerStateInfo { PlayMethod = PlayMethod.Transcode };
+        session.TranscodingInfo = info;
+        return session;
+    }
+
+    // What a viewer was sent (its session's id, or the message's text), noted unless the token was already cancelled.
+    private static Task Reach(List<string> reached, string sent, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested)
+        {
+            return Task.FromCanceled(ct); // as Jellyfin's session manager would: cancelled, so not sent
+        }
+
+        lock (reached)
+        {
+            reached.Add(sent);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    internal static SessionInfo Playing(string id) => new(Fake<ISessionManager>.Of((_, _) => null), NullLogger.Instance)
+    {
+        Id = id,
+        DeviceId = id + "-tv",
+        DeviceName = "TV " + id,
+        UserName = "viewer",
+        NowPlayingItem = new BaseItemDto { Id = Guid.NewGuid(), Name = "Film" }
+    };
+
+    private static SessionsService Sessions(ISessionManager sessions) =>
+        new(sessions, Fake<IMediaEncoder>.Of((_, _) => null), Fake<INetworkManager>.Of((_, _) => null), NullLogger<SessionsService>.Instance);
+
+    // Its log lines go to `logged` when given.
+    private static MaintenanceService Maintenance(IApplicationPaths paths, ISessionManager? sessions = null, IActivityManager? activity = null, List<string>? logged = null) =>
+        new(sessions ?? NoSessions, Fake<IUserManager>.Of((_, _) => null), activity ?? Fake<IActivityManager>.Of((_, _) => null), paths,
+            logged is null ? NullLogger<MaintenanceService>.Instance : new Lines<MaintenanceService>(logged));
+
+    // A server that has started, or is still starting, as `started` says.
+    internal static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, bool started, ISessionManager? sessions = null, ISystemManager? system = null) =>
+        Restart(paths, plugins, Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null), sessions, system);
+
+    private static RestartService Restart(IApplicationPaths paths, IPluginManager plugins, IServerApplicationHost host, ISessionManager? sessions = null, ISystemManager? system = null) => new(
+        system ?? Fake<ISystemManager>.Of((_, _) => null),
+        host,
+        sessions ?? NoSessions,
+        Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
+        plugins,
+        paths,
+        Fake<IHostApplicationLifetime>.Of((_, _) => null),
+        NullLogger<RestartService>.Instance);
+
+    // Jellyfin started (core startup completed) unless said otherwise.
+    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true) => new(
+        system,
+        Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
+        plugins,
+        Fake<ITaskManager>.Of((m, _) => m.Name == "get_ScheduledTasks" ? Array.Empty<IScheduledTaskWorker>() : null),
+        Fake<IMediaEncoder>.Of((_, _) => null),
+        Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new EncodingOptions() : null),
+        paths,
+        Restart(paths, plugins, false),
+        Maintenance(paths),
+        NullLogger<HealthService>.Instance);
+
+    // No folders: the health check's storage part has nothing to measure.
+    private static SystemStorageInfo Storage() => new()
+    {
+        ProgramDataFolder = null!,
+        WebFolder = null!,
+        ImageCacheFolder = null!,
+        CacheFolder = null!,
+        LogFolder = null!,
+        InternalMetadataFolder = null!,
+        TranscodingTempFolder = null!,
+        Libraries = Array.Empty<LibraryStorageInfo>()
+    };
+}
+
+// Jellyfin's plugin list as an install changes it while it is read: while Changing, reading it throws, as List<T>'s
+// enumerator does; then it reads as the plugins given. Reads counts the times it was read.
+sealed class ChangingList(params LocalPlugin[] plugins) : IReadOnlyList<LocalPlugin>
+{
+    private int _reads;
+
+    public volatile bool Changing = true;
+
+    public int Reads => Volatile.Read(ref _reads);
+
+    public int Count => plugins.Length;
+
+    public LocalPlugin this[int index] => Changing ? throw Changed() : plugins[index];
+
+    public IEnumerator<LocalPlugin> GetEnumerator()
+    {
+        Interlocked.Increment(ref _reads);
+        return Changing ? throw Changed() : ((IEnumerable<LocalPlugin>)plugins).GetEnumerator();
+    }
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    private static InvalidOperationException Changed() => new("Collection was modified; enumeration operation may not execute.");
+}

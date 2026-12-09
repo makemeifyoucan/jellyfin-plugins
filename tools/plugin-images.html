@@ -3,7 +3,7 @@
   The plugins' 16:9 images for Jellyfin's plugin pages (Dashboard › Plugins and the Catalog), drawn from the Jellyfin
   Plugins design system: Jellyfin's Dark theme colours, a system sans in bold, and the cover's blocks (a tall accent slab
   with UI cut out of it, neutral blocks beside it, a warning block at the edge). One plugin per page: ?dogear,
-  ?webclientfixes or ?homeloadprobe. tools/plugin-images.js renders each to <Plugin>/image.png.
+  ?webclientfixes, ?homeloadprobe or ?servercontrolinterface. tools/plugin-images.js renders each to <Plugin>/image.png.
 
   Jellyfin crops the image to fill its card (about 2.3:1 on a desktop), so the name and the motifs stay inside the
   middle band, y 100-620 of 720; ?<plugin>,guides shows that band.
@@ -28,6 +28,7 @@
   .accent { fill: var(--accent); } .card { fill: var(--surface-card); } .btn { fill: var(--surface-button); }
   .warn { fill: var(--warning); } .ground { fill: var(--surface-page); } .tile { fill: var(--surface-raised); }
   .ink { fill: var(--ink); } .fold { fill: var(--ink-muted); }
+  .groundline { fill: none; stroke: var(--surface-page); stroke-width: 22; stroke-linecap: round; }
   .guide { position: absolute; left: 0; right: 0; height: 100px; background: rgba(255, 0, 255, 0.25); }
 </style>
 </head>
@@ -115,6 +116,30 @@ const art = {
       <rect x="684" y="444" width="68" height="40" rx="6"/><rect x="760" y="444" width="68" height="40" rx="6"/>
       <rect x="684" y="508" width="56" height="12" rx="6"/>
       <rect x="684" y="532" width="44" height="44" rx="6"/><rect x="736" y="532" width="44" height="44" rx="6"/><rect x="788" y="532" width="44" height="44" rx="6"/>
+    </g>` },
+
+  // Server Control Interface: a restart arrow cut out of the slab, with the restart card's four stages under it (three
+  // done, the last to come) and the dialog's Restart button; the corner card itself on the card block, its dot in the
+  // warning colour; the warning block at the edge.
+  servercontrolinterface: { name: 'Server<br>Control<br>Interface', svg: blocks + `
+    <rect class="accent" x="880" y="-16" width="232" height="760" rx="8"/>
+    <path class="groundline" d="M1028 177 A64 64 0 1 1 964 177"/>
+    <g class="ground">
+      <path d="M946 150 L984 150 L966 194 Z" transform="rotate(-28 965 170)"/>
+      <rect x="908" y="356" width="40" height="12" rx="6"/><rect x="956" y="356" width="40" height="12" rx="6"/>
+      <rect x="1004" y="356" width="40" height="12" rx="6"/>
+      <rect x="912" y="480" width="168" height="56" rx="8"/>
+    </g>
+    <rect class="fold" x="1052" y="356" width="40" height="12" rx="6"/>
+    <rect class="warn" x="1132" y="420" width="180" height="340" rx="8"/>
+    <circle class="warn" cx="696" cy="320" r="10"/>
+    <g class="tile">
+      <rect x="716" y="312" width="112" height="16" rx="8"/>
+      <rect x="684" y="352" width="34" height="8" rx="4"/><rect x="724" y="352" width="34" height="8" rx="4"/>
+      <rect x="764" y="352" width="34" height="8" rx="4"/><rect x="804" y="352" width="32" height="8" rx="4"/>
+      <rect x="684" y="384" width="152" height="12" rx="6"/>
+      <rect x="684" y="408" width="104" height="12" rx="6"/>
+      <rect x="752" y="444" width="84" height="32" rx="6"/>
     </g>` }
 };
 

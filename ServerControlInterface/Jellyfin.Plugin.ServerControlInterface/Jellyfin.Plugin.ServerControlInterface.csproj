@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Jellyfin.Plugin.ServerControlInterface</RootNamespace>
+    <AssemblyVersion>0.2.0.0</AssemblyVersion>
+    <FileVersion>0.2.0.0</FileVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- Only the plugin DLL ships; Jellyfin provides everything else at runtime. -->
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
+
+  <!-- Default: compile against the official NuGet packages. Pinned to 12.0.0, the oldest supported Jellyfin: the DLL then
+       binds to any 12.x server (12.*, which picks the newest package, would require that version or later). -->
+  <ItemGroup Condition="'$(JellyfinRefDir)' == ''">
+    <PackageReference Include="Jellyfin.Controller" Version="12.0.0">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!-- Offline: dotnet build -p:JellyfinRefDir=/path/to/jellyfin/dlls (e.g. the server's install folder). -->
+  <ItemGroup Condition="'$(JellyfinRefDir)' != ''">
+    <Reference Include="MediaBrowser.Controller"><HintPath>$(JellyfinRefDir)/MediaBrowser.Controller.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="MediaBrowser.Model"><HintPath>$(JellyfinRefDir)/MediaBrowser.Model.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="MediaBrowser.Common"><HintPath>$(JellyfinRefDir)/MediaBrowser.Common.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="Configuration\configPage.html;Configuration\sessionsPage.html;Configuration\healthPage.html;Configuration\logPage.html;Web\sci.js" />
+    <EmbeddedResource Include="Configuration\configPage.html" />
+    <EmbeddedResource Include="Configuration\sessionsPage.html" />
+    <EmbeddedResource Include="Configuration\healthPage.html" />
+    <EmbeddedResource Include="Configuration\logPage.html" />
+    <EmbeddedResource Include="Web\sci.js" />
+  </ItemGroup>
+
+</Project>
