@@ -53,12 +53,12 @@ already has its own fix, it compares the two and takes what it missed. A fix onl
 Build, test and run your plugin on its own, with none of the other plugins built, tested or installed beside it:
 `./build.sh --plugin <Folder>` (builds, tests and packages only that plugin; tests that would load a sibling plugin
 leave it out) and `JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh` (only that plugin installed;
-`tools/live-pages.js` follows the same setting). The one exception is the final check before a release: README
-*Releasing* step 2's `./build.sh --manifest` builds and tests every plugin together, the side-by-side tests included (it
-refuses `--plugin`), and the live checks after it run with every plugin installed (`./tools/live-server.sh` with no
-setting). A second exception is `tools/dev-check.sh` on a release candidate or unstable build, which installs every
-plugin's zip to see each load; each plugin's own checks on that build still run with it alone (README *Checking against
-Jellyfin's next version*).
+`tools/live-pages.js` follows the same setting). One exception is the final check before a release: README *Releasing*
+step 2's `./build.sh --manifest` builds and tests every plugin together, the side-by-side tests included (it refuses
+`--plugin`), and the live checks after it run with every plugin installed (`./tools/live-server.sh` with no setting). A
+second exception is `tools/dev-check.sh` on a release candidate or unstable build, which installs every plugin's zip to
+see each load; each plugin's own checks on that build still run with it alone (README *Checking against Jellyfin's next
+version*).
 
 When your plugin conflicts with Web Client Fixes (in a test, a live check or on a device), Web Client Fixes is the one
 that changes: add a `wcf-` item to *Plugin TODOs* naming the conflict and the change it needs, and tell the user. Don't
@@ -67,8 +67,8 @@ work around it in your plugin.
 ## The lock
 
 Full test suites (many are timing-based), `./build.sh`, the live checks and any timing measurement take turns through
-one lock file, in every conversation, with agents or without, so a timing test never runs under another run's load and
-only one live server (port 8096) runs at a time:
+one lock file per checkout (each cloud conversation has its own), in every conversation, with agents or without, so a
+timing test never runs under another run's load and only one live server (port 8096) runs at a time:
 - Use `flock -o <main checkout>/.git/build.lock bash -c '…'`, its absolute path written out
   (`/home/user/jellyfin-plugins/.git/build.lock` in the cloud environment): the same file from the main checkout and
   every worktree, which no cleanup removes. Without `-o`, the Jellyfin server that `tools/live-server.sh` starts holds
@@ -150,16 +150,16 @@ with your plugin alone, without its no-plugin run or its release-candidate compa
 1. **Look it up** in the ledger (*Web Client Fixes: the bug ledger*, below): by issue, then the whole collection for the
    symptom. Skip a `rejected` bug unless something changed, and say what.
 2. **See the bug** before writing the fix: in Jellyfin's code (`../jellyfin/`; the file and line go in the fix's
-   comment) and live, in the current stable Jellyfin (*The cloud environment*, below), with your plugin alone (the fix
-   off) and, to show it is Jellyfin's, with no plugin installed; a bug only a plugin's own player or pages meet is shown
-   to be Jellyfin's by its code instead (*One plugin per conversation*, above). When a release candidate is out, compare
-   the cited file at the RC's tag (fetched into the scratchpad): run the RC live (README *Checking against Jellyfin's
-   next version*, through the lock) only when that file changed and the diff doesn't settle whether the bug is still
-   there. The ledger entry's notes say whether the RC fixes it; one the RC fixes still gets its fix for the stable
-   release unless the user says otherwise. A Jellyfin bug seen only on a release candidate is a `waiting` item until
-   that version is the stable one, unless the user picks it sooner; a plugin the release candidate breaks (a patch that
-   no longer applies, a player that fails) is `todo`, so it is fixed before that release (README *Checking against
-   Jellyfin's next version*).
+   comment) and live, in the current stable Jellyfin (*The cloud environment*, below), with your plugin alone (on the
+   code before the fix) and, to show it is Jellyfin's, with no plugin installed; a bug only a plugin's own player or
+   pages meet is shown to be Jellyfin's by its code instead (*One plugin per conversation*, above). When a release
+   candidate is out, compare the cited file at the RC's tag (fetched into the scratchpad): run the RC live (README
+   *Checking against Jellyfin's next version*, through the lock) only when that file changed and the diff doesn't settle
+   whether the bug is still there. The ledger entry's notes say whether the RC fixes it; one the RC fixes still gets its
+   fix for the stable release unless the user says otherwise. A Jellyfin bug seen only on a release candidate is a
+   `waiting` item until that version is the stable one, unless the user picks it sooner; a plugin the release candidate
+   breaks (a patch that no longer applies, a player that fails) is `todo`, fixed before Jellyfin releases that version,
+   though it holds up no plugin release (README *Checking against Jellyfin's next version*).
 3. **Write a test and show it fails on the old code** (your plugin's `CLAUDE.md` says how to run its tests on another
    version). A test that passes there doesn't pin the fix down: change it until it fails.
 4. **Touch only your own players and elements** (*One plugin per conversation*, above).
@@ -188,8 +188,8 @@ any code lands:
    in *One plugin per conversation* (above).
 5. **Measure before optimizing:** a speed or size idea starts with a baseline (the command, the Jellyfin version, three
    runs or more with their median and spread, through the lock) and the gain that would count (more than the spread),
-   written down before trying the change. Before a long run (a measurement, a soak, a matrix), write down how long it
-   should take; when it runs past twice that, stop and report.
+   written down before trying the change. Before a long run (a measurement, a soak, a matrix), write down in the item
+   how long it should take; when it runs past twice that, stop and report.
 6. **Write findings as they come** (*Write when you find it*, below): each verified claim with its file and line, or the
    probe's steps and result, precise enough to rerun; anything inferred marked as inferred.
 7. **Park what is outside the question:** a finding beyond it becomes its own item at once (another plugin's, an
@@ -337,10 +337,11 @@ in `../jellyfin/`, for checking a bug against Jellyfin's code and citing its fil
 `repo.jellyfin.org` and all twelve of Jellyfin's download mirrors, so `tools/live-server.sh` can run a real Jellyfin.
 Tests and live checks run on the current stable release, the version this environment installs (12.4 today): when
 Jellyfin ships a new one, the All plugins conversation moves the setup script, `tools/live-server.sh`'s default, the
-citations' source and README's version numbers to it. Within a fix, only the bug is also checked on a release candidate
-(fix step 2); what each release candidate brings is below. Live checks log refused requests to `www.gstatic.com`
-(jellyfin-web's Chromecast script and fonts) and to Jellyfin's movie metadata providers: harmless, and left blocked on
-purpose. A conversation in the Default environment lacks these: say so to the user rather than working around it.
+citations' source and README's version numbers to it, and pings each plugin with a `waiting` item on that version.
+Within a fix, only the bug is also checked on a release candidate (fix step 2); what each release candidate brings is
+below. Live checks log refused requests to `www.gstatic.com` (jellyfin-web's Chromecast script and fonts) and to
+Jellyfin's movie metadata providers: harmless, and left blocked on purpose. A conversation in the Default environment
+lacks these: say so to the user rather than working around it.
 
 jellyfin-web's own tests or build: its `npm ci` stops on `classlist.js`, a GitHub archive download (for old browsers)
 that the session's GitHub access refuses, and it expects Node 24 and npm 11 (the environment has Node 22). Work in a
@@ -461,11 +462,12 @@ commit TODO notes to the repository.
   version moved, read the item again and redo the change on what is there now, never over it. Every close by a
   conversation sets `status` `done`, `closedIn` and `updated` (today): `closedIn` is a release tag or pull request, `not
   done: <why>` (below), or `checked: <date>` for a device checklist closed on the user's report, so an item done without
-  one was closed by the user (or before December 2026).
-- **A fix committed but not yet released** keeps its item `open`, its `kind` now `release` whatever it was, with a note
-  in `details`: "Done in commit <hash> (<branch>), waiting for the next release". When a release ships an item, after
-  the merge close it with `closedIn` the release tag (the pull request, for work no release ships, such as the All
-  plugins conversation's). A device checklist closes once every step on it has been checked (below).
+  one was closed by the user, or by a conversation before this rule: when unsure, ask.
+- **A fix committed but not yet released** keeps its item `open`, its `kind` now `release` whatever it was (an
+  `upstream` item stays open beside a `release` item of its own), with a note in `details`: "Done in commit <hash>
+  (<branch>), waiting for the next release". When a release ships an item, after the merge close it with `closedIn` the
+  release tag (the pull request, for work no release ships, such as the All plugins conversation's). A device checklist
+  closes once every step on it has been checked (below).
 - **An item closed without shipping** (an idea's no-go, a fix that turns out unneeded, a limit that went away): `status`
   `done`, `closedIn` `not done: <why, in one line>` (`not done: <ledger id>`, for a Jellyfin bug), `updated` today, with
   its evidence kept in the item or its Claude doc. Items are closed, never deleted, so the evidence stays. Reopen one
@@ -510,9 +512,9 @@ commit TODO notes to the repository.
   (`wcf-device-android-app`, `-tv`, `-desktop`, `-browsers`, `-ios`, …). Each step says what to do and what the user
   should see, and names the version it shipped in; a checklist may run past 2,000 characters, a short paragraph a step.
   A release adds its steps to the right checklist instead of opening an item of its own, reopening it (clearing
-  `closedIn`) if it was closed: the one reopen that needs no asking. The user checks rarely, one sitting per device, and
-  marks the item done on the page once every step passed. After a partial sitting the user tells your conversation which
-  steps passed: trim the list, and turn a step that failed into a fix.
+  `closedIn`) if it was closed: the one reopen of a user-closed item that needs no asking. The user checks rarely, one
+  sitting per device, and marks the item done on the page once every step passed. After a partial sitting the user tells
+  your conversation which steps passed: trim the list, and turn a step that failed into a fix.
 - **The user writes the list too:** marks items done on the page (device checklists, mostly) and may add or edit items.
   Ask before reopening an item the user closed: when something was still pending on it or its reason changed.
 - **Waiting on other work** (another plugin's change, a merge): `kind` `waiting`, with what it waits for named in
