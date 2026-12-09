@@ -383,11 +383,19 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
 - **Write when you find it, not at the end:** work outside your plugin goes in an item at once, since a context summary
   or a crash loses it otherwise. Writes made at the same moment go in one `batch`. No progress notes in the middle of a
   task: the commits and the conversation hold those.
-- **Hand it over with a ping.** After adding an item for another plugin, tell that plugin's conversation. Each one is
-  titled with its plugin's name: `send_message` with `session_name` set to it and no `session_id` returns its session
-  id; then send it the item's id and one line, with `priority` `later`. A conversation pinged this way notes the item
-  and tells its user, and starts the work only when the user picks it. When no conversation has that title (and for an
-  `all-` item), tell your user the item is waiting. The item is the record: a ping never replaces it.
+- **Ping the conversation an item is for,** so it checks *Plugin TODOs*: each is titled with its plugin's name, or
+  `All plugins`. `send_message` with `session_name` set to that title and no `session_id` sends nothing and returns
+  its session id; then send with both, `priority` `later`. When no conversation has that title, tell your user the item
+  is waiting. The item is the record: a ping never replaces it, and says nothing the item doesn't.
+  - **When:** you add an item for it; an item of its stops waiting (the work it waited on merged) or its copy changes (a
+    later change to a shared patch, above); you finish an item it handed you (so it can update its tracker); or your
+    user asks you to check with it.
+  - **What:** the item ids, each with one line of what it asks and why, what is ready and what still waits (on which
+    commit or pull request), its `effort`, and whether it holds a release; for a finished item, the commit or pull
+    request it landed in and whether it shipped. Read the items again just before sending: a ping that asks for work
+    already done costs the other conversation a check.
+  - **On a ping:** check what it reports against the source (`git fetch`, the item), note the items and tell your user,
+    and start the work only when your user picks it. Ping back when it is done.
 - **`details` say what is open now:** where in the code, how to check it, and one line of what is done, with the
   commits. Rewrite them when that changes rather than adding dated notes under them, and keep them under about 2,000
   characters.
