@@ -6,9 +6,9 @@
 // - A made-up fifth plugin and a test project, in a scratch folder under the repository's obj/ (ignored by git; inside
 //   the repository, as the tests folder is found from it) importing its Directory.Build files, each with only its own
 //   NuGet reference, are evaluated by dotnet (no build): in --refdir mode they get the DLLs, the framework and no
-//   Jellyfin package; in the default mode, nothing changes; a folder without Jellyfin's DLLs stops restore with an error
-//   naming it, and one without one of them compiles without it, with a warning naming it. The real plugins aren't evaluated, so no plugin's build depends on another's
-//   project.
+//   Jellyfin package; in the default mode, nothing changes; a folder without Jellyfin's DLLs stops restore with an
+//   error naming it, and one without one of them compiles without it, with a warning naming it. The real plugins aren't
+//   evaluated, so no plugin's build depends on another's project.
 // Needs dotnet for the second part (skipped without it). Run: node tools/tests/jellyfin-references.test.js
 'use strict';
 const fs = require('fs');

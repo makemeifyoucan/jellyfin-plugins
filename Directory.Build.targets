@@ -34,15 +34,16 @@
        used to list its own, and the lists drifted (three to seven DLLs): Server Control Interface, which uses
        Jellyfin.Data and Jellyfin.Database.Implementations, didn't compile there, and a project that listed none would
        have compiled against NuGet while dev-check said it compiled against the build. So, only in that mode, a
-       project's own Jellyfin references are removed (a second PackageReference is NU1504, an error here) and these
-       are given: the DLLs of Jellyfin.Controller's NuGet graph, its 8 packages (tools/tests/jellyfin-references.test.js
+       project's own Jellyfin references are removed (a second PackageReference is NU1504, an error here) and these are
+       given: the DLLs of Jellyfin.Controller's NuGet graph, its 8 packages (tools/tests/jellyfin-references.test.js
        checks both lists against the graph), and the framework reference two of them bring (Microsoft.AspNetCore.App:
        ILogger, ControllerBase…), which a project that leaves it to the package would lose with them. The packages
        outside Jellyfin they bring (Entity Framework Core, Polly, ICU4N…) aren't given: a plugin that compiles against
-       one of them through Jellyfin's DLLs gets a CS0012 naming it, and lists that package itself. Server internals in the folder (Jellyfin.Api, MediaBrowser.Providers…)
-       aren't: a plugin can't use them through NuGet either. The default mode, and what ships, are each project's own.
-       A test project's copies stay beside its build, as it runs Jellyfin's code. Switching modes needs a restore
-       (never no-restore): a project restored for NuGet still compiles against NuGet's DLLs. -->
+       one of them through Jellyfin's DLLs gets a CS0012 naming it, and lists that package itself. Server internals in
+       the folder (Jellyfin.Api, MediaBrowser.Providers…) aren't: a plugin can't use them through NuGet either. The
+       default mode, and what ships, are each project's own. A test project's copies stay beside its build, as it runs
+       Jellyfin's code. Switching modes needs a restore (never no-restore): a project restored for NuGet still compiles
+       against NuGet's DLLs. -->
   <PropertyGroup Condition="'$(JellyfinRefDir)' != ''">
     <!-- A tests folder inside the repository (<Plugin>/tests/…): the path above it doesn't count. -->
     <_JellyfinProjectPath>/$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)').Replace('\', '/'))/</_JellyfinProjectPath>
