@@ -36,8 +36,8 @@ process.on('beforeExit', () => {
     process.exit(1);
 });
 const wait = ms => new Promise(r => setTimeout(r, ms));
-// Waits until cond() holds, at most ms (checked every 50 ms): for what DogEar does on a real timer, which a busy machine
-// (every plugin's tests at once) can run late.
+// Waits until cond() holds, at most ms of page time (checked every 50 ms): for what DogEar does on a timer of its own,
+// which the clock's switches (VCLOCK_LATE, VCLOCK_JITTER, VCLOCK_CPU) can run late.
 const waitFor = async (cond, ms = 3000) => {
     const end = Date.now() + ms;
     while (!cond() && Date.now() < end) {
@@ -2536,7 +2536,7 @@ function jellyfinBar(w, pm, player) {
 
     // A seek, as Jellyfin's slider makes one (playbackManager.seek: in direct play the element's own, seeking then
     // seeked): the credits and the book's end are looked at as it lands. until: what the check after it expects, waited
-    // for a little longer on a busy machine.
+    // for up to a second more, for the clock's switches.
     const seekTo = async (w, a, seconds, until) => { w.__t.pm.seek(Math.round(seconds * TICKS)); await wait(300); if (until) { await waitFor(until, 1000); } };
     // DogEar asked Jellyfin to stop (its Stop on this device, or the server's): not an end of the queue.
     const stopSent = (calls, pm) => pm.stopCalls > 0 || calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop');
@@ -3157,12 +3157,12 @@ function jellyfinBar(w, pm, player) {
         await wait(900);
         let message = null, n = 0;
         const restoreFavorites = failFavorites(doc, () => new Error(message || (n++ % 2 ? 'B' : 'A')));
-        await wait(5200); // four runs of the 1 s timer at least, under load too
+        await wait(5200); // four runs of the 1 s timer at least, under the clock's switches too
         const runs = n;
         message = 'A';
         const realNow = w.Date.now;
         w.Date.now = () => realNow() + 61000;
-        await wait(2100); // a run of the 1 s timer at least, under load too
+        await wait(2100); // a run of the 1 s timer at least, under the clock's switches too
         w.Date.now = () => realNow() - 600000; // the device's clock corrected
         await wait(2100);
         restoreFavorites();
@@ -3182,7 +3182,7 @@ function jellyfinBar(w, pm, player) {
         await wait(900);
         let n = 0;
         const restoreFavorites = failFavorites(doc, () => new Error('E' + n++));
-        await wait(5200); // four runs of the 1 s timer at least, under load too
+        await wait(5200); // four runs of the 1 s timer at least, under the clock's switches too
         restoreFavorites();
         await playFromLibrary(doc, 'book2');
         await wait(600);
