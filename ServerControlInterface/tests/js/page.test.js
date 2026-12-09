@@ -239,6 +239,26 @@ async function open(status, opts = {}) {
             !/When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) && doc.querySelector('#sciCancel').classList.contains('hide'), (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent);
     }
     {
+        // An action on the page, with a page script that says what it knows: the page asks the server's state once. The
+        // page script's sci-status, for the change its corner card's look saw, asks nothing more once the page shows it:
+        // whether it comes while the page's refresh is out or after it.
+        const { w, doc, shown, state, errors } = await open({ History: [], Maintenance: { On: false } }, { withScript: true, delay: 30, knows: 5 });
+        let gets = shown.gets;
+        state.status = { History: [], Maintenance: { On: true, Message: 'Moving', Mode: 'new' } };
+        doc.querySelector('#sciMaintMessage').value = 'Moving';
+        doc.querySelector('#sciMaintForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(120);
+        check('maintenance on, the page script telling of it while the page\'s refresh is out: asked once', shown.gets === gets + 1 && shown.cornered === 1 &&
+            /Viewers see: Moving/.test(doc.querySelector('#sciMaint').textContent) && errors.length === 0, (shown.gets - gets) + ' / ' + doc.querySelector('#sciMaint').textContent);
+        const second = await open({ History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] }, { withScript: true, knows: 20 });
+        gets = second.shown.gets;
+        second.state.status = { History: [], Plan: null, Streams: [], Tasks: [] };
+        second.doc.querySelector('#sciCancel').click();
+        await wait(80);
+        check('Cancel restart, the page script telling of it after the page\'s refresh: asked once', second.shown.gets === gets + 1 && second.shown.cornered === 1 &&
+            second.doc.querySelector('#sciCancel').classList.contains('hide') && second.errors.length === 0, (second.shown.gets - gets) + ' / ' + second.doc.querySelector('#sciPlan').textContent);
+    }
+    {
         // Two refreshes out (an action's and a sci-status one, or Refresh pressed twice), the second answering first: the
         // first's older answer isn't drawn over it.
         const { doc, state, errors } = await open({ History: [], Plan: null }, { withScript: true });
