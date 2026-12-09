@@ -29,6 +29,7 @@ function run(args, dir) {
 }
 const list = (root) => fs.existsSync(root)
     ? fs.readdirSync(root, { recursive: true }).filter((f) => fs.statSync(path.join(root, f)).isFile()).sort() : [];
+const near = (probed, seconds) => Math.abs(Number(probed.format.duration) - seconds) < 1;
 const probe = (file, ...args) => JSON.parse(spawnSync('ffprobe', ['-v', 'error', '-of', 'json', ...args, file],
     { encoding: 'utf8' }).stdout);
 
@@ -36,20 +37,22 @@ const probe = (file, ...args) => JSON.parse(spawnSync('ffprobe', ['-v', 'error',
 
 const all = run(['--files-only', '--sets', 'movies,shows,music,books,livetv']);
 check('every set: exits 0', all.status === 0, all.out);
-check('movies: the four films, three posters and Alpha\'s subtitle', JSON.stringify(list(path.join(all.media, 'movies'))) === JSON.stringify([
+// A set's folder holds exactly these files.
+function listed(name, set, expected) {
+    const found = list(path.join(all.media, set));
+    check(name, JSON.stringify(found) === JSON.stringify(expected), found);
+}
+listed('movies: the four films, three posters and Alpha\'s subtitle', 'movies', [
     'Alpha (2020)/Alpha (2020).en.srt', 'Alpha (2020)/Alpha (2020).mp4', 'Alpha (2020)/poster.jpg',
     'Bravo (2021)/Bravo (2021).mp4', 'Bravo (2021)/poster.jpg', 'Charlie (2022)/Charlie (2022).mp4', 'Charlie (2022)/poster.jpg',
-    'Delta (2023)/Delta (2023).mkv']), list(path.join(all.media, 'movies')));
-check('shows: six episodes of Season 01', JSON.stringify(list(path.join(all.media, 'shows'))) === JSON.stringify(
-    [1, 2, 3, 4, 5, 6].map((e) => `Test Show (2022)/Season 01/Test Show (2022) - S01E0${e}.mp4`)), list(path.join(all.media, 'shows')));
-check('music: four tracks, numbered 1 to 4', JSON.stringify(list(path.join(all.media, 'music'))) === JSON.stringify(
-    ['01 - Test Track', '02 - Track One', '03 - Track Two', '04 - Track Three'].map((t) => `Test Artist/Test Album/${t}.mp3`)),
-    list(path.join(all.media, 'music')));
-check('books: the titles DogEar\'s live check finds', JSON.stringify(list(path.join(all.media, 'books'))) === JSON.stringify([
+    'Delta (2023)/Delta (2023).mkv']);
+listed('shows: six episodes of Season 01', 'shows', [1, 2, 3, 4, 5, 6].map((e) => `Test Show (2022)/Season 01/Test Show (2022) - S01E0${e}.mp4`));
+listed('music: four tracks, numbered 1 to 4', 'music',
+    ['01 - Test Track', '02 - Track One', '03 - Track Two', '04 - Track Three'].map((t) => `Test Artist/Test Album/${t}.mp3`));
+listed('books: the titles DogEar\'s live check finds', 'books', [
     'Live Author/Live Book/Live Book.m4b', 'Live Author/Long Book/01 Part One.mp3', 'Live Author/Long Book/02 Part Two.mp3',
-    'Live Author/Multi Book/01 First.mp3', 'Live Author/Multi Book/02 Second.mp3']), list(path.join(all.media, 'books')));
-check('livetv: the M3U and the guide', JSON.stringify(list(path.join(all.media, 'livetv'))) === JSON.stringify(['channels.m3u', 'guide.xml']),
-    list(path.join(all.media, 'livetv')));
+    'Live Author/Multi Book/01 First.mp3', 'Live Author/Multi Book/02 Second.mp3']);
+listed('livetv: the M3U and the guide', 'livetv', ['channels.m3u', 'guide.xml']);
 check('no part-made file is left behind', list(all.media).every((f) => !path.basename(f).startsWith('.')), list(all.media));
 
 // ---- What's in them ----
@@ -58,11 +61,11 @@ const delta = probe(path.join(all.media, 'movies/Delta (2023)/Delta (2023).mkv')
 const audio = delta.streams.filter((s) => s.codec_type === 'audio');
 check('Delta: h264 video and two audio tracks, English and French', delta.streams[0].codec_name === 'h264' && audio.length === 2
     && audio[0].tags.language === 'eng' && audio[1].tags.language === 'fre', delta.streams.map((s) => [s.codec_type, s.tags]));
-check('Delta: about 60 s', Math.abs(Number(delta.format.duration) - 60) < 1, delta.format.duration);
+check('Delta: about 60 s', near(delta, 60), delta.format.duration);
 const alpha = probe(path.join(all.media, 'movies/Alpha (2020)/Alpha (2020).mp4'), '-show_format');
-check('Alpha: about 20 s', Math.abs(Number(alpha.format.duration) - 20) < 1, alpha.format.duration);
+check('Alpha: about 20 s', near(alpha, 20), alpha.format.duration);
 const episode = probe(path.join(all.media, 'shows/Test Show (2022)/Season 01/Test Show (2022) - S01E03.mp4'), '-show_format');
-check('an episode: about 8 s', Math.abs(Number(episode.format.duration) - 8) < 1, episode.format.duration);
+check('an episode: about 8 s', near(episode, 8), episode.format.duration);
 
 const book = probe(path.join(all.media, 'books/Live Author/Live Book/Live Book.m4b'), '-show_chapters', '-show_format');
 check('Live Book: three chapters, at 0, 20 and 45 s, the last "Afterword"',
@@ -70,10 +73,10 @@ check('Live Book: three chapters, at 0, 20 and 45 s, the last "Afterword"',
     book.chapters);
 check('Live Book: an mp4 file, titled', book.format.format_name.includes('mp4') && book.format.tags.title === 'Live Book', book.format);
 const part = probe(path.join(all.media, 'books/Live Author/Long Book/02 Part Two.mp3'), '-show_format');
-check('Long Book, part two: 165 s, tagged as the book\'s second track', Math.abs(Number(part.format.duration) - 165) < 1
+check('Long Book, part two: 165 s, tagged as the book\'s second track', near(part, 165)
     && part.format.tags.album === 'Long Book' && part.format.tags.track === '2' && part.format.tags.artist === 'Live Author', part.format);
 const track = probe(path.join(all.media, 'music/Test Artist/Test Album/01 - Test Track.mp3'), '-show_format');
-check('Test Track: 180 s, with its album artist', Math.abs(Number(track.format.duration) - 180) < 1
+check('Test Track: 180 s, with its album artist', near(track, 180)
     && track.format.tags.album_artist === 'Test Artist' && track.format.tags.track === '1', track.format);
 
 const m3u = fs.readFileSync(path.join(all.media, 'livetv/channels.m3u'), 'utf8');
@@ -103,16 +106,20 @@ fs.rmSync(path.join(all.media, 'music/Test Artist/Test Album/03 - Track Two.mp3'
 const mend = run(['--files-only', '--sets', 'movies,music'], all.dir);
 check('a missing file: made again, alone', mend.status === 0 && /movies: 1 files made/.test(mend.out) && /music: 1 files made/.test(mend.out), mend.out);
 check('a missing track: a real 40 s MP3, and no part-made file left',
-    Math.abs(Number(probe(path.join(all.media, 'music/Test Artist/Test Album/03 - Track Two.mp3'), '-show_format').format.duration) - 40) < 1
+    near(probe(path.join(all.media, 'music/Test Artist/Test Album/03 - Track Two.mp3'), '-show_format'), 40)
     && !fs.existsSync(path.join(all.media, 'music/Test Artist/Test Album/.part-03 - Track Two.mp3')));
 
 // ---- The sets chosen ----
 
-const defaults = run(['--files-only']);
+// Run where every set is made already: the lines it prints say which sets it looked at.
+const sets = (out) => [...out.matchAll(/^(\w+): \d+ files made/gm)].map((m) => m[1]);
+const defaults = run(['--files-only'], all.dir);
 check('no --sets: movies, shows, music and books, without Live TV', defaults.status === 0
-    && JSON.stringify(fs.readdirSync(defaults.media).sort()) === JSON.stringify(['books', 'movies', 'music', 'shows']), defaults.out);
-const one = run(['--files-only', '--sets', 'shows']);
-check('--sets shows: that set alone', one.status === 0 && JSON.stringify(fs.readdirSync(one.media)) === JSON.stringify(['shows']), one.out);
+    && JSON.stringify(sets(defaults.out)) === JSON.stringify(['movies', 'shows', 'music', 'books']), defaults.out);
+fs.rmSync(path.join(all.media, 'shows/Test Show (2022)/Season 01/Test Show (2022) - S01E04.mp4'));
+const one = run(['--files-only', '--sets', 'shows'], all.dir);
+check('--sets shows: that set alone', one.status === 0 && JSON.stringify(sets(one.out)) === JSON.stringify(['shows'])
+    && /shows: 1 files made/.test(one.out), one.out);
 const bad = run(['--files-only', '--sets', 'movies,video']);
 check('an unknown set: refused (exit 2), naming it, and nothing made', bad.status === 2 && /unknown video/.test(bad.out)
     && !fs.existsSync(bad.media), bad.out);
