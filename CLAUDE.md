@@ -1,8 +1,8 @@
 # Notes for Claude sessions in this repository
 
-Several Claude conversations work on this repository, often at the same time (one per plugin), and all of them land
-work on `main` through pull requests. Read `README.md` first; this file adds what a Claude session has to do
-differently.
+Several Claude conversations work on this repository, often at the same time (one per plugin), and all of them land work
+on `main` through pull requests. `README.md` is the reference for builds, live checks and releases: read the section a
+task needs (the rules below name it). This file adds what a Claude session has to do differently.
 
 ## One plugin per conversation
 
@@ -353,10 +353,12 @@ Jellyfin ships a new one, the All plugins conversation moves the setup script, `
 citations' source and README's version numbers to it, and pings each plugin that has a `waiting` item on that version. A
 conversation open across the move then removes `/tmp/jellyfin-live` (`tools/live-server.sh` refuses a folder that holds
 another version's data) or starts a new session, and clones `../jellyfin/` again at the new tag: the move's item says
-so. Within a fix, only the bug is also checked on a release candidate (fix step 2); what each release candidate brings
-is below. Live checks log refused requests to `www.gstatic.com` (jellyfin-web's Chromecast script and fonts) and to
-Jellyfin's movie metadata providers: harmless, and left blocked on purpose. A conversation in the Default environment
-lacks these: say so to the user rather than working around it.
+so. The move also asks the user whether to raise each plugin's `targetAbi`: until a plugin's is raised, its releases are
+also live-checked on the previous stable version (`JELLYFIN_VERSION=<old>`, in a folder of its own), and its workarounds
+for bugs the new version fixed stay. Within a fix, only the bug is also checked on a release candidate (fix step 2);
+what each release candidate brings is below. Live checks log refused requests to `www.gstatic.com` (jellyfin-web's
+Chromecast script and fonts) and to Jellyfin's movie metadata providers: harmless, and left blocked on purpose. A
+conversation in the Default environment lacks these: say so to the user rather than working around it.
 
 jellyfin-web's own tests or build: its `npm ci` stops on `classlist.js`, a GitHub archive download (for old browsers)
 that the session's GitHub access refuses, and it expects Node 24 and npm 11 (the environment has Node 22). Work in a
@@ -389,8 +391,9 @@ and say in the pull request what was checked live, alone and together, and what 
 
 ## Releasing a plugin version: the usual process
 
-Release only when the user asks; until then, fixes wait on the branch as open `release` items in *Plugin TODOs*
-(below). Follow the steps in `README.md` under *Releasing*, every time and in that order. The GitHub release is created
+Release only when the user asks; until then, a plugin's fixes wait on its branch, unmerged, as open `release` items in
+*Plugin TODOs* (below). Only the All plugins conversation's work, or what the user asks for, merges to `main` without a
+release. Follow the steps in `README.md` under *Releasing*, every time and in that order. The GitHub release is created
 before the pull request is merged. In a Claude session:
 
 - **Claude sessions can't create GitHub releases**: the API refuses ("Creating, editing, or deleting releases is not
