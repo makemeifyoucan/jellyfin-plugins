@@ -225,6 +225,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.25.0.0",
+        "changelog": "one new fix, with its own switch, on by default and checked after each Jellyfin upgrade. Dashboard, and plugins that show the server's sessions (Server Control Interface's Sessions page): a transcode's hardware acceleration no longer turns to none for everyone once a user who isn't an administrator opens the cast menu or a remote control, until the transcode's next progress report or for good once it is throttled or done; that user's own list still says none, as Jellyfin means. The server puts it back as it answers that user, so it works with every app. This bug had not been reported to Jellyfin. A fix that fails, at the start or inside a Jellyfin function it steps into, is now listed in __webClientFixes.failed (in the browser's developer tools) with what it hooks, and Jellyfin goes on as if the fix weren't there, where some of these failures went unseen. Two copies of the plugin: the warning now says that Jellyfin deletes the older copy at its next start, and how to keep the older version instead. A request for part of the web page (a Range request) now gets the whole page with the fixes, where it got part of the page without them. The script devices get is about 40 KB with Brotli for its 48 fixes.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.25.0.0/webclientfixes_0.25.0.0.zip",
+        "checksum": "6769cc29e91cb95e27e36681f140c4ec",
+        "timestamp": "2026-12-09T08:00:51Z"
+      },
+      {
         "version": "0.24.0.0",
         "changelog": "lighter on devices; the fixes themselves are unchanged. A device now sends what the fixes did in one report a minute with every fix in it, instead of a report per fix, and sends whatever is waiting as the page is hidden (the app sent to the background, the tab closed or switched), so a count is no longer lost when Jellyfin is closed within the minute; pages loaded before this version keep reporting as they did. The fixes that step into the same Jellyfin function (play, stop and seek, and a player starting a video) now share one wrapper per function, running in the same order as before, where a device ran up to four wrappers in a row. The script measures how long it takes to start (__webClientFixes.startMs, in the browser's developer tools) instead of writing it to the console. The script devices get is about 40 KB with Brotli for its 47 fixes.",
         "targetAbi": "12.0.0.0",
