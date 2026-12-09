@@ -75,7 +75,7 @@ async function open(status, opts = {}) {
         }
     };
     // opts.knows: the page script says what it knows (state(), as sci.js does), and its refresh() reads the server's state
-    // that many ms later, sends sci-status, as sci.js does on a change, and answers with the object it keeps (the one its
+    // that many ms later (a get, counted with the page's), sends sci-status, as sci.js does on a change, and answers with the object it keeps (the one its
     // corner card edits in place). opts.scriptFails: its refresh() fails (its request did).
     if (opts.withScript) {
         w.ServerControlInterface = {
@@ -84,6 +84,7 @@ async function open(status, opts = {}) {
                 shown.cornered++;
                 if (opts.scriptFails) { return Promise.reject(new Error('500')); }
                 return !opts.knows ? Promise.resolve() : wait(opts.knows).then(() => {
+                    shown.gets++; // its own /Status request, to the same server
                     state.known = JSON.parse(JSON.stringify(state.status));
                     w.dispatchEvent(new w.Event('sci-status'));
                     return state.known;
@@ -238,7 +239,7 @@ async function open(status, opts = {}) {
         state.status = state.known = { History: [], Plan: null, Streams: [], Tasks: [] };
         w.dispatchEvent(new w.Event('sci-status'));
         await wait(60);
-        check('sci-status, the page script knowing a state the page doesn\'t show: asked, drawn', shown.gets === gets + 3 &&
+        check('sci-status, the page script knowing a state the page doesn\'t show: drawn, nothing asked', shown.gets === gets + 2 &&
             !/When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) && doc.querySelector('#sciCancel').classList.contains('hide'), (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent);
     }
     {
@@ -260,6 +261,31 @@ async function open(status, opts = {}) {
         await wait(80);
         check('Cancel restart, the page script telling of it after the page\'s refresh: asked once', second.shown.gets === gets + 1 && second.shown.cornered === 1 &&
             second.doc.querySelector('#sciCancel').classList.contains('hide') && second.errors.length === 0, (second.shown.gets - gets) + ' / ' + second.doc.querySelector('#sciPlan').textContent);
+    }
+    {
+        // Turn off with a page script that says what it knows: its refresh reads the server's state, and the page draws
+        // that answer rather than asking again.
+        const { doc, shown, state, errors } = await open({ History: [], Maintenance: { On: true, Message: 'Moving' } }, { withScript: true, knows: 5 });
+        const gets = shown.gets;
+        state.status = { History: [], Maintenance: { On: false, Message: 'Moving' } };
+        doc.querySelector('#sciMaintOff').click();
+        await wait(40);
+        check('Turn off, the page script reading the server\'s state: asked once, Off drawn', shown.gets === gets + 1 && shown.cornered === 1 &&
+            /Off\./.test(doc.querySelector('#sciMaint').textContent) && shown.loading === 0 && errors.length === 0,
+            (shown.gets - gets) + ' / ' + doc.querySelector('#sciMaint').textContent);
+    }
+    {
+        // While maintenance mode refuses requests, the page script's look sees the count move and sends sci-status: the
+        // page draws what the page script read rather than asking for it again.
+        const m = { On: true, Message: 'Moving', Refused: 12 };
+        const { w, doc, shown, state, errors } = await open({ History: [], Maintenance: m }, { withScript: true, knows: 5 });
+        const gets = shown.gets;
+        state.status = state.known = { History: [], Maintenance: Object.assign({}, m, { Refused: 13 }) };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('sci-status, the page script knowing a new refused count: drawn, nothing asked', shown.gets === gets &&
+            /Kept out 13 requests so far/.test(doc.querySelector('#sciMaint').textContent) && errors.length === 0,
+            (shown.gets - gets) + ' / ' + doc.querySelector('#sciMaint').textContent);
     }
     {
         // The page script's corner card acting after the page drew its state: it edits the object it keeps in place, then

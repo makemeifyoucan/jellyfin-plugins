@@ -290,40 +290,73 @@
                 q('sciMaint').innerHTML = html;
             }
 
-            function refresh() {
+            function show(s) {
+                status = s && typeof s === 'object' ? s : null;
+                draw();
+                drawMaintenance();
+            }
+
+            // The page script's state, copied: its corner card edits the one it keeps in place (a plan cancelled, maintenance
+            // mode turned off), which would leave the page's copy equal to it, and the change never drawn.
+            function copy(s) { return JSON.parse(JSON.stringify(s)); }
+
+            function ask() { return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Status')); }
+
+            // corner: after an action of the page's. The page script's corner card shows the scheduled restart and maintenance
+            // mode too, so it follows at once: the page script reads the server's state and the page draws its answer, rather
+            // than asking for the same state again. Asked here without the page script, when its refresh fails, or when it
+            // answers nothing (an older page script).
+            function refresh(corner) {
                 var mine = ++asked;
                 refreshing++;
                 function settle(s) {
                     refreshing--;
                     if (mine > drawn) {
                         drawn = mine;
-                        status = s && typeof s === 'object' ? s : null;
-                        draw();
-                        drawMaintenance();
+                        show(s);
                     }
-                    if (again && !refreshing) { // the sci-status that waited for it
+                    // The sci-status that waited for it. This answer and what the page script knows were read apart, and
+                    // which is the newer can't be told: asked once more (the page doesn't poll). Not when the page already
+                    // shows what the page script knows: after the page's own action, both are the same answer.
+                    if (again && !refreshing) {
                         again = false;
-                        onStatus();
+                        if (!shows()) { refresh(); }
                     }
                 }
-                return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Status')).then(settle, function () { settle(null); });
+                var sci = corner && window.ServerControlInterface;
+                var read = sci && sci.refresh
+                    ? sci.refresh().then(function (s) { return s && typeof s === 'object' ? copy(s) : ask(); }, ask)
+                    : ask();
+                return read.then(settle, function () { settle(null); });
             }
 
             // The page script's word that the plan or maintenance mode changed (its dialog scheduled a restart, its card
-            // cancelled one). It says so only on a change, so refreshing on it can't loop. A refresh already out may have
-            // been answered before the change: asked once more when it settles (the page doesn't poll). Not when the page
-            // already shows what the page script knows: after the page's own action, its own refresh read the change.
+            // cancelled one, or its look saw the change). It says so only on a change, so following it can't loop. The page
+            // draws what the page script knows, which it has just read; it asks only when the page script has no state to
+            // give (an older one, or none read yet). A refresh already out is left to settle first (above).
             function onStatus() {
-                if (refreshing) { again = true; } else if (!shows()) { refresh(); }
+                if (refreshing) {
+                    again = true;
+                    return;
+                }
+                var known = knownStatus();
+                if (!known) {
+                    refresh();
+                } else if (!shows()) {
+                    show(copy(known)); // no refresh is out, so no older answer can be drawn over it
+                }
+            }
+
+            function knownStatus() {
+                var sci = window.ServerControlInterface;
+                return sci && sci.state && sci.state().status;
             }
 
             // The plan and maintenance mode drawn are those the page script knows (what its sci-status is about). False
-            // without its word for them (an older page script, or none), or with nothing drawn: asked as before. Whole, as
-            // its sci-status compares them: while maintenance mode refuses requests, its count may have moved between the
-            // two answers, and the page then asks again, as it did before.
+            // without its word for them, or with nothing drawn. Whole, as its sci-status compares them: while maintenance
+            // mode refuses requests, its count may have moved between the two answers.
             function shows() {
-                var sci = window.ServerControlInterface;
-                var known = sci && sci.state && sci.state().status;
+                var known = knownStatus();
                 return !!(status && known) && JSON.stringify([status.Plan, status.Maintenance]) === JSON.stringify([known.Plan, known.Maintenance]);
             }
 
@@ -380,7 +413,7 @@
                 return false;
             });
 
-            q('sciRefresh').addEventListener('click', refresh);
+            q('sciRefresh').addEventListener('click', function () { refresh(); });
 
             // The page script's dialog when it is loaded (it is, unless both of its switches are off), and when it opens
             // (false: it couldn't).
@@ -406,8 +439,7 @@
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Maintenance'), contentType: 'application/json', dataType: 'json',
                     data: JSON.stringify({ Message: q('sciMaintMessage').value.trim(), Mode: q('sciMaintMode').value, Hours: parseFloat(q('sciMaintHours').value) || 0 })
                 }).then(function () {
-                    corner();
-                    return refresh();
+                    return refresh(true);
                 }, function () {
                     Dashboard.alert('Maintenance mode didn\'t turn on. Try again.');
                 }).then(function () { Dashboard.hideLoadingMsg(); });
@@ -415,24 +447,20 @@
             });
 
             // Turn off and Cancel restart: busy and a failure said, as turning maintenance mode on; the state drawn again either
-            // way. gone: an answer that means it is done already (Cancel's 404: no plan left to cancel, as the card reads it).
+            // way, through the page script once done. gone: an answer that means it is done already (Cancel's 404: no plan
+            // left to cancel, as the card reads it).
             function undo(path, failed, gone) {
                 Dashboard.showLoadingMsg();
-                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl(path) }).then(corner, function (e) {
-                    if (gone && e && e.status === gone) { corner(); } else { Dashboard.alert(failed); }
+                ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl(path) }).then(function () { return true; }, function (e) {
+                    if (gone && e && e.status === gone) { return true; }
+                    Dashboard.alert(failed);
+                    return false;
                 }).then(refresh).then(function () { Dashboard.hideLoadingMsg(); });
             }
 
             q('sciMaintOff').addEventListener('click', function () {
                 undo('ServerControlInterface/Maintenance', 'Maintenance mode didn\'t turn off. Try again.');
             });
-
-            // The page script's corner card shows the scheduled restart and maintenance mode too: it follows at once.
-            function corner() {
-                if (window.ServerControlInterface && window.ServerControlInterface.refresh) {
-                    window.ServerControlInterface.refresh().catch(function () { /* its next look */ });
-                }
-            }
 
             q('sciCancel').addEventListener('click', function () {
                 undo('ServerControlInterface/Restart', 'The scheduled restart wasn\'t cancelled. Try again.', 404);
