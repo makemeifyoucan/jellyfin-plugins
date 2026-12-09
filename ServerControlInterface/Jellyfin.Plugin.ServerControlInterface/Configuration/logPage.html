@@ -86,6 +86,10 @@
         (function () {
             var page = document.querySelector('#SciLogPage');
             var EVERY = window.SCI_TEST_LOG_EVERY || 2000;
+            // Following lists the files, to notice a new day's, at most this often rather than after every answer: a new
+            // day's file is noticed within 30 seconds instead of 2, and a page left following all day doesn't list them
+            // every 2 seconds.
+            var LIST_EVERY = window.SCI_TEST_LOG_LIST_EVERY || 30000;
             var KEEP = 2000; // entries kept while following, or as many as Show older brought
             var files = [];
             var entries = [];
@@ -103,6 +107,7 @@
             var asking = 0; // the latest request: answers to older ones are dropped
             var followAsked = 0, followTaken = 0; // follows numbered: an answer older than one taken is dropped
             var listing = 0, listed = 0; // the files listed, numbered: an answer older than a list already read is dropped
+            var listedAt = 0; // when the files were last asked for (Date.now()): following lists them again LIST_EVERY after
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             var HEADS = ['Time', 'Level', 'Where', 'Message'];
             var LEVELS = {
@@ -370,9 +375,15 @@
                 }, EVERY);
             }
 
+            // Only once LIST_EVERY has passed since the files were last asked for: the follows just after the page was shown,
+            // or after Follow was turned on soon after, need none (start() has just listed them). A clock set back lists them
+            // at once.
             // Dropped once a list was read since it was asked (back on the page, the files listed afresh): it may be older.
             // Dropped too once Follow is off: the file shown stays.
             function newDay(mine) {
+                var now = Date.now();
+                if (now >= listedAt && now - listedAt < LIST_EVERY) { return; }
+                listedAt = now;
                 var n = ++listing;
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Log/Files')).then(function (f) {
                     if (!q('sciFollow').checked || mine !== asking || n < listed) { return; }
@@ -391,6 +402,7 @@
             // file may have begun between them), and so is its failure.
             function start(keep) {
                 var n = ++listing;
+                listedAt = Date.now();
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Log/Files')).then(function (f) {
                     if (n < listed) { return; }
                     listed = n;
