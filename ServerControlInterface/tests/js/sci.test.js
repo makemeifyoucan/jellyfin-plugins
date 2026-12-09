@@ -139,6 +139,10 @@ function fakeFetch(server) {
         if (/\/ServerControlInterface\/Maintenance/.test(url) && method === 'GET') {
             const m = server.maint;
             const body = m && m.On ? { On: true, Message: m.Message, UntilUtc: m.UntilUtc || null } : { On: false };
+            if (server.maintGetFails) { // the next look only: a blip
+                server.maintGetFails = false;
+                return respond(503, {});
+            }
             const delay = server.maintGetDelay; // the next look only: read now, answered later
             server.maintGetDelay = 0;
             return delay ? wait(delay).then(() => respond(200, body)) : respond(200, body);
@@ -1293,6 +1297,29 @@ async function restartThrough(t, opts = {}) {
         await until(() => !t.doc.getElementById('sciMaintenance'), 1000);
         check('maintenance, the screen put up while hidden: shown, it looks, and goes once it is over; no errors', !t.doc.getElementById('sciMaintenance') &&
             t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // The screen put up while hidden and shown at once: the look sent on showing fails (a blip as the device wakes), and
+        // the first look answers after it. Its message still goes on the empty screen; it only goes no further.
+        const server = makeServer();
+        server.admin = false;
+        server.maint = Object.assign({}, maintOn);
+        server.refuse = true;
+        const t = await open({ server, hash: '#/home', timing: { maintPoll: 400 } });
+        Object.defineProperty(t.doc, 'hidden', { configurable: true, get: () => true });
+        server.maintGetDelay = 80;
+        await t.w.fetch('http://srv/Items?ParentId=1');
+        await until(() => t.doc.getElementById('sciMaintenance'), 500);
+        delete t.doc.hidden;
+        server.maintGetFails = true;
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
+        await wait(150);
+        const message = t.doc.querySelector('#sciMaintenance [data-part="message"]');
+        check('maintenance: the look on showing failing, the first answering after it: its message still on the empty screen', !!message &&
+            message.textContent === maintOn.Message && t.errors.length === 0, message && message.textContent);
+        server.maint = { On: false };
+        await until(() => !t.doc.getElementById('sciMaintenance'), 1500);
         await shut(t);
     }
     {

@@ -94,11 +94,14 @@
             var followFrom = null;
             // The list's url (its file and filters): Show older and following ask with it, not with words typed since.
             var readWith = null;
-            var fileSize = null; // when the list was read or last followed: smaller, the file was cut back or replaced
+            // The file's size when the list was read or last followed: smaller, it was cut back or replaced (a larger file
+            // put in its place isn't told from one grown).
+            var fileSize = null;
             var began = null; // following: the last entry's offset when it began; what is past it was written since
             var timer = null;
             var searchTimer = null;
             var asking = 0; // the latest request: answers to older ones are dropped
+            var followAsked = 0, followTaken = 0; // follows numbered: an answer older than one taken is dropped
             var listing = 0, listed = 0; // the files listed, numbered: an answer older than a list already read is dropped
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             var HEADS = ['Time', 'Level', 'Where', 'Message'];
@@ -327,11 +330,17 @@
                     // No list (its read failed): read it again, then go on from there.
                     if (followFrom == null) { load().then(follow, follow); return; }
                     if (began == null) { began = followFrom; }
-                    var mine = asking, from = followFrom;
-                    ApiClient.getJSON(readWith + '&after=' + from).then(function (r) {
-                        // Only onto the list it was asked from: two can be out (one slower than EVERY, a dropped answer scheduling the next).
-                        // Nor once Follow is off: its marks are gone, and nothing more comes in.
-                        if (!visible || !q('sciFollow').checked || mine !== asking || from !== followFrom || !r) { return; }
+                    var mine = asking, from = followFrom, asked = readWith, n = ++followAsked;
+                    ApiClient.getJSON(asked + '&after=' + from).then(function (r) {
+                        // Only onto the list it was asked from, as it was read (a filter set since is read first), and not
+                        // after a newer one's answer: two can be out (one slower than EVERY, a dropped answer scheduling the
+                        // next), and the older, read before, would put back what the newer read (or its file, smaller than
+                        // the newer's, would be taken for a cut). Nor once Follow is off: its marks are gone, and nothing
+                        // more comes in.
+                        if (!visible || !q('sciFollow').checked || mine !== asking || from !== followFrom || asked !== readWith || n < followTaken || !r) {
+                            return;
+                        }
+                        followTaken = n;
                         // Smaller than it was: the file was cut back or replaced, and what is shown of it may be gone. Read
                         // again, following beginning again in it, as in a new day's file.
                         if (r.Size < fileSize) {

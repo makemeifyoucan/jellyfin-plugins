@@ -1016,16 +1016,24 @@
                 which.timer = setTimeout(pollMaintenance, T.maintPoll);
             }
         };
+        var message = which.el.querySelector('[data-part="message"]');
+        var fill = function (m) {
+            message.textContent = m.Message || 'It will be back soon.';
+            var until = which.el.querySelector('[data-part="until"]');
+            until.textContent = untilWords(m.UntilUtc);
+            until.hidden = !until.textContent;
+        };
         get('ServerControlInterface/Maintenance').then(json).then(function (m) {
+            var on = m && m.On;
             if (stale()) {
+                // A newer look may yet fail: this one still fills a screen none has filled, and goes no further.
+                if (on && maint === which && !message.textContent) {
+                    fill(m);
+                }
                 return;
             }
-            if (m && m.On) {
-                var message = which.el.querySelector('[data-part="message"]');
-                message.textContent = m.Message || 'It will be back soon.';
-                var until = which.el.querySelector('[data-part="until"]');
-                until.textContent = untilWords(m.UntilUtc);
-                until.hidden = !until.textContent;
+            if (on) {
+                fill(m);
                 again();
             } else {
                 endMaintenance();

@@ -65,7 +65,7 @@ function makeServer() {
             const page = found.slice(-limit).reverse();
             const last = this.log.length ? this.log[this.log.length - 1].Offset : 0;
             return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: last,
-                Size: this.log.length ? last + 50 : 0, Cut: after === null && !!this.cut });
+                Size: this.log.length ? last + 50 + (this.log[this.log.length - 1].Detail || '').length : 0, Cut: after === null && !!this.cut });
         }
     };
 }
@@ -262,6 +262,69 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
             /^No entries: matching "zzz"\./.test(doc.querySelector('#sciSummary').textContent) &&
             server.asked.slice(n).some(u => u.searchParams.has('after') && u.searchParams.get('q') === 'zzz') && errors.length === 0,
             early + ' / ' + followed + ' / ' + doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // A filter set while following, a follow sent while its list was being read and answering after it: that follow,
+        // asked with the list shown before, isn't put onto the new one (no debug entry in a list of errors).
+        const server = makeServer();
+        server.log.push(entry(500, 'Debug', 'Debug at the end'));
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(60);
+        let changed = false;
+        server.delay = u => !u.pathname.endsWith('/Log') ? 0 : u.searchParams.has('after') ? 200 : 300;
+        server.onAsk = u => {
+            if (!changed && u.searchParams.has('after')) {
+                changed = true;
+                setTimeout(() => {
+                    doc.querySelector('#sciLevel').value = 'Error';
+                    doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+                }, 0);
+            }
+        };
+        await until(() => changed);
+        await wait(700);
+        const texts = rows().map(r => r.querySelector('.sciMessage').textContent).join('|');
+        check('a filter set while following, a follow sent before its list answered: not put onto it', changed && texts === 'Database is locked|Error downloading image' &&
+            errors.length === 0, texts);
+        close();
+    }
+    {
+        // Two follows out at once (one slow from before the list was read again answers between them, so a second goes
+        // while the first of the new list's is out), the newer, read after the last entry grew, answering first: the
+        // older one's smaller file isn't taken for a cut (the list not read again, its marks kept), nor its shorter entry
+        // put back.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log.push(entry(500, 'Error', 'New since following'));
+        await until(() => rows()[0] && /New since following/.test(rows()[0].textContent));
+        const plan = [[0, 300], [400, 0], [0, 20]]; // each follow asked next: held (read as asked) or delayed (read as answered), ms
+        let delay = 0, asks = 0, reads = 0;
+        server.hold = u => {
+            if (!u.searchParams.has('after')) { return 0; }
+            const p = plan.shift() || [0, 0];
+            delay = p[1];
+            return p[0];
+        };
+        server.delay = u => u.searchParams.has('after') ? delay : 0;
+        server.onAsk = u => {
+            if (u.pathname.endsWith('/Log') && !u.searchParams.has('after')) { reads++; }
+            if (!u.searchParams.has('after')) { return; }
+            asks++;
+            if (asks === 1) { setTimeout(() => doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change')), 0); }
+            if (asks === 3) { server.log[server.log.length - 1].Detail = 'System.Exception: grew\n   at Z()'; }
+        };
+        await until(() => asks >= 4, 1500);
+        await wait(300);
+        const top = rows()[0];
+        check('two follows out, the newer answering first after the last entry grew: no read again, the mark and the grown entry kept', asks >= 4 && reads === 1 &&
+            !!top && /New since following/.test(top.textContent) && top.classList.contains('sciNew') && /grew/.test(top.textContent) && errors.length === 0,
+            asks + ' / ' + reads + ' / ' + (top && top.textContent.slice(0, 60) + ':' + top.className));
         close();
     }
     {
