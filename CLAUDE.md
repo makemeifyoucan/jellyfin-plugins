@@ -24,18 +24,27 @@ plugins split by player, not by detecting each other:
   other plugin's wrapper keeps it (Web Client Fixes' `keepMarks`). Either one can load first.
 So both can run at the same time without either needing the other.
 
-A patch both plugins need is written twice, once in each plugin for its own players. The code is never shared, and
-neither conversation edits the other plugin's folder. Whichever plugin fixes it first hands the other a copy through
-*Plugin TODOs*:
+Code a plugin ships (its device scripts, settings pages and server code: what goes in its zip) is never shared with
+another plugin, and no conversation edits another plugin's folder. A patch two plugins need is written in each, for its
+own players or pages, and handed over as a copy through *Plugin TODOs* (below): whichever plugin fixes it first adds an
+item for the other. A later change to a patch the other plugin also carries (a review fix, a change a new Jellyfin
+version needs) is handed over the same way, with an item for the change: look for the other plugin's copy in the
+patch's ledger entry and in the items, closed ones included (search for its commit or the code it touches). A patch
+every plugin needs gets an item for each from the plugin that fixes it first, plus an `all-` item for the All plugins
+conversation that tracks them, as with the Range and Vary gaps in each plugin's edit of Jellyfin's web page (Home Load
+Probe's `a1608d9` was the copy the others adapted; `all-index-range-head`). Build and test code that two or more
+plugins need goes in `tools/`, which the All plugins conversation keeps.
+
+The main case is Web Client Fixes and DogEar, split by player:
 - **DogEar first:** when the bug also hits Jellyfin's own players (it usually does), a `wcf-` item has Web Client Fixes
   fix it for them.
 - **Web Client Fixes first:** only when the bug also hits books in DogEar's player or pages, a `dogear-` item has DogEar
   fix it for its own player. A fix DogEar doesn't need gets no `dogear-` item: video, music, Jellyfin's pages and apps,
   or Jellyfin's audio player alone.
 
-Once the first fix is in, put a copy of it in that item: the commit, the code, its tests, and which parts are specific
-to its own players. The other conversation adapts the copy rather than pasting it. When it already has its own fix,
-it compares the two and takes what it missed. A fix only one plugin needs gets no copy.
+Once the first fix (or a later change) is in, put a copy of it in that item: the commit, the code, its tests, and which
+parts are specific to its own players or pages. The other conversation adapts the copy rather than pasting it. When it
+already has its own fix, it compares the two and takes what it missed. A fix only one plugin needs gets no copy.
 
 ## Each plugin alone; all together only for the final check before a release
 
@@ -374,11 +383,20 @@ and write it with the ArtifactData tool (load it with ToolSearch): collection `t
 - **Write when you find it, not at the end:** work outside your plugin goes in an item at once, since a context summary
   or a crash loses it otherwise. Writes made at the same moment go in one `batch`. No progress notes in the middle of a
   task: the commits and the conversation hold those.
-- **Hand it over with a ping.** After adding an item for another plugin, tell that plugin's conversation. Each one is
-  titled with its plugin's name: `send_message` with `session_name` set to it and no `session_id` returns its session
-  id; then send it the item's id and one line, with `priority` `later`. A conversation pinged this way notes the item
-  and tells its user, and starts the work only when the user picks it. When no conversation has that title (and for an
-  `all-` item), tell your user the item is waiting. The item is the record: a ping never replaces it.
+- **Ping the conversation an item is for,** so it checks *Plugin TODOs*: each is titled with its plugin's name, or
+  `All plugins`. `send_message` with `session_name` set to that title and no `session_id` sends nothing and returns
+  its session id; then send with both, `priority` `later`. When several have the title, ask your user which; when none
+  has it, tell your user the item is waiting. The item is the record: a ping never replaces it, and says nothing the
+  item doesn't (write what the ping needs into the item first).
+  - **When:** you add an item for it; an item of its stops waiting (the work it waited on merged) or its copy changes (a
+    later change to a shared patch, above); you finish an item it handed you (so it can update its tracker); or your
+    user asks you to check with it.
+  - **What:** the item ids, each with one line of what it asks and why, what is ready and what still waits (on which
+    commit or pull request), its `effort`, and whether it holds a release; for a finished item, the commit or pull
+    request it landed in and whether it shipped. Read the items again just before sending: a ping that asks for work
+    already done costs the other conversation a check.
+  - **On a ping:** check what it reports against the source (`git fetch`, the item), note the items and tell your user,
+    and start the work only when your user picks it.
 - **`details` say what is open now:** where in the code, how to check it, and one line of what is done, with the
   commits. Rewrite them when that changes rather than adding dated notes under them, and keep them under about 2,000
   characters.
