@@ -136,8 +136,13 @@ function getPage(headers, where = '/web/') {
     check('script: the page names it with its version', !!version, br.page.match(/<script[^>]*sci\.js[^>]*>/));
     const script = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' }, '/ServerControlInterface/sci.js?v=' + version);
     check(`script: Brotli, ${script.raw.length} bytes sent for ${Buffer.byteLength(script.page)}, cached for a year`, script.status === 200
-        && script.headers['content-encoding'] === 'br' && script.raw.length <= budgetKb * 1024 && /immutable/.test(script.headers['cache-control'] || ''),
-        `${script.status} ${script.headers['content-encoding']} ${script.headers['cache-control']}`);
+        && script.headers['content-encoding'] === 'br' && script.raw.length <= budgetKb * 1024 && /immutable/.test(script.headers['cache-control'] || '')
+        && /Accept-Encoding/i.test(script.headers.vary || ''), `${script.status} ${script.headers['content-encoding']} ${script.headers['cache-control']} ${script.headers.vary}`);
+    // Stripped and compressed once by the plugin (PageScript), not by Jellyfin: gzip carries the same script.
+    const source = fs.readFileSync(path.join(__dirname, '../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
+    const gzScript = await getPage({ 'Accept-Encoding': 'gzip' }, '/ServerControlInterface/sci.js?v=' + version);
+    check(`script: stripped (${Buffer.byteLength(script.page)} of ${Buffer.byteLength(source)} bytes), the same in gzip`, script.page.length < source.length
+        && !/^\s*\/\//m.test(script.page) && gzScript.headers['content-encoding'] === 'gzip' && gzScript.page === script.page, gzScript.headers['content-encoding']);
     const browser = await chromium.launch();
     try {
         for (const [device, options] of DEVICES) {
@@ -206,13 +211,39 @@ function getPage(headers, where = '/web/') {
             check(`${device}: server facts: version and ffmpeg`, /12\.\d+\.\d+/.test(server) && /ffmpeg/.test(server), server);
             await page.screenshot({ path: path.join(out, `${device}-health.png`), fullPage: true });
 
+            // The health alerts: the look above set them (the check every 5 minutes sets the same), /Status sends them, and
+            // the dashboard's pages show them in the corner card until dismissed on this device.
+            if (device === 'desktop') {
+                const alerts = (await api('GET', '/ServerControlInterface/Status', { token })).Alerts || [];
+                check('alerts: /Status has the removed library folder, a problem', alerts.some(a => a.Problem && /SCI Gone/.test(a.Text) && /^missing:/.test(a.Key)),
+                    alerts.map(a => a.Key).join(' | '));
+                await page.goto(BASE + '#/dashboard', { waitUntil: 'networkidle' });
+                const card = await page.waitForFunction(() => { const c = document.getElementById('sciCard'); return c && /Server health/.test(c.textContent); }, null, { timeout: 15000 })
+                    .then(() => page.locator('#sciCard').textContent(), () => '');
+                check('alerts: the dashboard\'s card says so', /Server health: \d+ problems?/.test(card) && /SCI Gone/.test(card), card);
+                await page.screenshot({ path: path.join(out, 'desktop-alerts.png') });
+                await page.click('#sciCard [data-sci="alertsSeen"]');
+                // After the reload, the device's own /Status answer is read (the dismissed keys pruned against it) before
+                // the card is looked for: a fixed wait could look before it.
+                const answered = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/ServerControlInterface/Status'), { timeout: 20000 });
+                await page.reload({ waitUntil: 'domcontentloaded' });
+                await answered;
+                await page.waitForTimeout(500);
+                const seen = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('sci-prefs') || '{}').alertsSeen || {}));
+                // Dismiss marks the three shown: a fourth (a low disk on the box that runs this, say) may still be there.
+                const shown = await page.locator('#sciCard').count() ? await page.locator('#sciCard').textContent() : '';
+                check('alerts: dismissed, not back after a reload, and still kept as dismissed', !/SCI Gone/.test(shown) && seen.some(k => /^missing:/.test(k)),
+                    `${shown} / ${seen.join(' | ')}`);
+            }
+
             // Server log: the newest entries of today's log; search and the level filter go to the server; following
             // shows a failed sign-in as it comes in.
             await page.goto(BASE + '#/configurationpage?name=ServerControlLog', { waitUntil: 'networkidle' });
             await page.waitForFunction(() => document.querySelectorAll('#SciLogPage #sciEntries tbody tr').length > 0, null, { timeout: 20000 });
             const file = await page.locator('#SciLogPage #sciFile').inputValue();
             check(`${device}: Server log opens today's log`, /^log_\d{8}\.log$/.test(file) && /^Today/.test(await page.locator('#SciLogPage #sciFile option:checked').textContent()), file);
-            check(`${device}: newest entries, with time and level`, /The newest \d+ entries/.test(await page.locator('#SciLogPage #sciSummary').textContent()) &&
+            // "The newest 200 entries", or all of them in a log shorter than a page (a new day's, a new server's).
+            check(`${device}: newest entries, with time and level`, /^(The newest )?\d+ entries/.test(await page.locator('#SciLogPage #sciSummary').textContent()) &&
                 /\d\d:\d\d:\d\d/.test(await page.locator('#SciLogPage #sciEntries tbody tr').first().textContent()));
             await page.fill('#SciLogPage #sciSearch', 'Jellyfin version');
             await page.press('#SciLogPage #sciSearch', 'Enter');
@@ -227,7 +258,7 @@ function getPage(headers, where = '/web/') {
             await page.screenshot({ path: path.join(out, `${device}-log.png`) });
             if (device === 'desktop') {
                 await page.selectOption('#SciLogPage #sciLevel', '');
-                await page.waitForFunction(() => /^The newest/.test(document.querySelector('#SciLogPage #sciSummary').textContent), null, { timeout: 10000 });
+                await page.waitForFunction(() => /^(The newest )?\d+ entries/.test(document.querySelector('#SciLogPage #sciSummary').textContent), null, { timeout: 10000 });
                 await page.locator('#SciLogPage label:has(#sciFollow)').click();
                 await sleep(2500);
                 await fetch(SERVER + '/Users/AuthenticateByName', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: auth('Log check') },

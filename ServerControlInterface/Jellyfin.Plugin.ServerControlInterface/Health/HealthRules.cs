@@ -13,10 +13,12 @@ public static partial class HealthRules
 
     /// <summary>
     /// A disk's level. The server's own folders need room for the database, images and conversions: an error under
-    /// 2 GB free, a warning under 10 GB or 5%. A disk of libraries only is often kept nearly full on purpose: an error
-    /// under 1 GB, a warning under 5 GB.
+    /// 2 GB free, a warning under 10 GB or 5%; on a RAM disk (for conversions: .NET says Ram only for Linux's tmpfs
+    /// and ramfs), an error under a tenth of its size where that is less than 2 GB, and a warning under a quarter where
+    /// that is less than 10 GB. A disk of libraries only is often kept nearly full on purpose: an error under 1 GB, a
+    /// warning under 5 GB.
     /// </summary>
-    public static Level DiskLevel(long freeBytes, long totalBytes, bool holdsServerFolders)
+    public static Level DiskLevel(long freeBytes, long totalBytes, bool holdsServerFolders, bool ramDisk = false)
     {
         if (freeBytes < 0)
         {
@@ -25,12 +27,16 @@ public static partial class HealthRules
 
         if (holdsServerFolders)
         {
-            if (freeBytes < 2 * GB)
+            // A RAM disk kept small on purpose would never be clear of the fixed limits. Only a RAM disk: the size other
+            // disks give isn't always theirs (a ZFS dataset's is what it uses plus what is left in its pool, so it shrinks
+            // as the pool fills).
+            var size = ramDisk && totalBytes > 0 ? totalBytes : long.MaxValue;
+            if (freeBytes < Math.Min(2 * GB, size / 10))
             {
                 return Level.Error;
             }
 
-            return freeBytes < 10 * GB || (totalBytes > 0 && freeBytes < totalBytes / 20) ? Level.Warning : Level.Ok;
+            return freeBytes < Math.Min(10 * GB, size / 4) || (totalBytes > 0 && freeBytes < totalBytes / 20) ? Level.Warning : Level.Ok;
         }
 
         return freeBytes < GB ? Level.Error : freeBytes < 5 * GB ? Level.Warning : Level.Ok;
@@ -52,7 +58,7 @@ public static partial class HealthRules
                     TotalBytes = g.Max(f => f.FreeBytes + Math.Max(0, f.UsedBytes)),
                     Folders = g.OrderBy(f => f.Server ? 0 : 1).ThenBy(f => f.Label, StringComparer.OrdinalIgnoreCase).ToList()
                 };
-                disk.Level = DiskLevel(disk.FreeBytes, disk.TotalBytes, g.Any(f => f.Server));
+                disk.Level = DiskLevel(disk.FreeBytes, disk.TotalBytes, g.Any(f => f.Server), first.StorageType == nameof(System.IO.DriveType.Ram));
                 return disk;
             })
             .OrderByDescending(d => d.Level).ThenBy(d => d.TotalBytes > 0 ? (double)d.FreeBytes / d.TotalBytes : 1).ToList();
@@ -118,7 +124,10 @@ public static partial class HealthRules
                 group.Exception = null;
             }
 
-            group.Fatal |= m.Groups["level"].Value == "FTL";
+            if (m.Groups["level"].Value == "FTL")
+            {
+                group.FatalCount++;
+            }
             last = group;
         }
 
@@ -132,7 +141,7 @@ public static partial class HealthRules
     /// logging.json:30), so the newest part holds the day's latest entries; right after a roll it holds almost none,
     /// and the part before holds the errors written just before.
     /// </summary>
-    public static List<string> LogFiles(IEnumerable<string> names, DateTime nowUtc)
+    public static List<string> LogFiles(IEnumerable<string> names, DateTime nowUtc, TimeZoneInfo zone)
     {
         var parts = new Dictionary<string, List<(int Part, string Name)>>(StringComparer.Ordinal);
         foreach (var name in names)
@@ -153,9 +162,16 @@ public static partial class HealthRules
             list.Add((part, name));
         }
 
-        // The file's date is the server's local date: today, yesterday, and tomorrow for a server ahead of UTC.
-        return new[] { 1, 0, -1 }.Select(d => nowUtc.AddDays(d).ToString("yyyyMMdd", CultureInfo.InvariantCulture))
-            .Where(parts.ContainsKey).SelectMany(day => parts[day].OrderByDescending(p => p.Part).Take(2).Select(p => p.Name)).ToList();
+        // A file's date is the server's own (Serilog's daily roll goes by the local clock): the server's days from 24 hours
+        // ago to now.
+        var days = new List<string>();
+        var first = TimeZoneInfo.ConvertTimeFromUtc(nowUtc.AddHours(-24), zone).Date;
+        for (var day = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, zone).Date; day >= first; day = day.AddDays(-1))
+        {
+            days.Add(day.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
+        }
+
+        return days.Where(parts.ContainsKey).SelectMany(day => parts[day].OrderByDescending(p => p.Part).Take(2).Select(p => p.Name)).ToList();
     }
 
     [GeneratedRegex(@"^log_(?<day>\d{8})(?:_(?<part>\d{3,9}))?\.log$")]

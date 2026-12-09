@@ -13,6 +13,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether the page reloads itself once the server is back.</summary>
     public bool ReloadWhenBack { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the server checks its health every few minutes and administrators' dashboard pages say when a check turns bad.</summary>
+    public bool HealthAlerts { get; set; } = true;
+
     /// <summary>Gets or sets the minutes the dialog offers for a restart that warns viewers first.</summary>
     public int CountdownMinutes { get; set; } = 5;
 

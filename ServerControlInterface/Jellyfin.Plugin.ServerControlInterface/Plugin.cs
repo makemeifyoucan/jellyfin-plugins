@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Xml;
+using System.Xml.Linq;
 using System.Xml.Serialization;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
 using MediaBrowser.Common.Configuration;
@@ -266,8 +267,17 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         try
         {
             using var stream = File.OpenRead(path);
-            using var reader = XmlReader.Create(stream);
-            return Serializer.Deserialize(reader) as PluginConfiguration ?? throw new InvalidDataException("The settings file holds no settings");
+            var file = XDocument.Load(stream);
+            var settings = Serializer.Deserialize(file.CreateReader()) as PluginConfiguration ?? throw new InvalidDataException("The settings file holds no settings");
+
+            // Saved before the health alerts (0.1.0.0) with the dialog and the card both off, nothing was added to the page:
+            // the alerts, which add the script, stay off rather than add it to every device unasked.
+            if (file.Root?.Element(nameof(PluginConfiguration.HealthAlerts)) is null && !settings.ReplaceRestartButton && !settings.ShowRestartCard)
+            {
+                settings.HealthAlerts = false;
+            }
+
+            return settings;
         }
         catch (Exception ex)
         {

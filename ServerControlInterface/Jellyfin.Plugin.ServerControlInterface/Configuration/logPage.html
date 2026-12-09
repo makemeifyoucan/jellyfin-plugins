@@ -86,7 +86,7 @@
         (function () {
             var page = document.querySelector('#SciLogPage');
             var EVERY = window.SCI_TEST_LOG_EVERY || 2000;
-            var KEEP = 2000; // entries kept while following
+            var KEEP = 2000; // entries kept while following, or as many as Show older brought
             var files = [];
             var entries = [];
             var more = false;
@@ -289,7 +289,8 @@
                     var mine = asking, from = followFrom;
                     ApiClient.getJSON(url(['after=' + from])).then(function (r) {
                         // Only onto the list it was asked from: two can be out (one slower than EVERY, a dropped answer scheduling the next).
-                        if (!visible || mine !== asking || from !== followFrom || !r) { return; }
+                        // Nor once Follow is off: its marks are gone, and nothing more comes in.
+                        if (!visible || !q('sciFollow').checked || mine !== asking || from !== followFrom || !r) { return; }
                         // More was written than one answer holds (it has the newest): the list read again, so Show older
                         // reaches the rest.
                         if (r.More) { return load(); }
@@ -299,20 +300,24 @@
                         // New since following began stays marked, also when it is read again (it may have grown).
                         fresh.forEach(function (e) { e.fresh = !knew[e.Offset] || !!knew[e.Offset].fresh; });
                         var kept = fresh.concat(entries.filter(function (e) { return e.Offset < from; }));
-                        if (kept.length > KEEP) { more = true; } // the oldest dropped: Show older reaches them again
-                        entries = kept.slice(0, KEEP);
+                        // The newest KEEP, or as many as Show older brought past them.
+                        var room = Math.max(KEEP, entries.length);
+                        var dropped = kept.length > room; // the oldest: Show older reaches them again
+                        if (dropped) { more = true; }
+                        entries = kept.slice(0, room);
                         followFrom = r.Last;
-                        if (fresh.length) { draw(); }
+                        if (fresh.length || dropped) { draw(); }
                         return newDay(mine);
                     }, function () { /* the server may be restarting: try again */ }).then(follow, follow);
                 }, EVERY);
             }
 
             // Dropped once a list was read since it was asked (back on the page, the files listed afresh): it may be older.
+            // Dropped too once Follow is off: the file shown stays.
             function newDay(mine) {
                 var n = ++listing;
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Log/Files')).then(function (f) {
-                    if (mine !== asking || n < listed) { return; }
+                    if (!q('sciFollow').checked || mine !== asking || n < listed) { return; }
                     listed = n;
                     var was = newestServerLog();
                     files = list(f);

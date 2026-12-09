@@ -16,6 +16,11 @@ function check(name, ok, detail) {
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const until = async (ok, ms = 2000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) { await wait(5); } };
+// jsdom fires no unhandledrejection on the window: a promise the page leaves rejected reaches this process. Each counts
+// as an error of the window opened last (its case's 'no errors' checks), and the check at the end counts them all.
+const unhandled = [];
+let errorsNow = null;
+process.on('unhandledRejection', e => { unhandled.push(String(e)); if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); } });
 const ymd = d => d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
 const today = 'log_' + ymd(new Date()) + '.log';
 const yesterday = 'log_' + ymd(new Date(Date.now() - 86400000)) + '.log';
@@ -72,8 +77,8 @@ async function open(server) {
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
     w.ApiClient = { getUrl: p => 'http://srv/' + p, getJSON: url => server.answer(url).then(x => JSON.parse(JSON.stringify(x))) };
     const errors = [];
+    errorsNow = errors;
     w.addEventListener('error', e => errors.push(e.message));
-    w.onunhandledrejection = e => errors.push(String(e.reason));
     for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
     const pageEl = w.document.querySelector('#SciLogPage');
     pageEl.dispatchEvent(new w.Event('pageshow'));
@@ -159,6 +164,54 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         await wait(120);
         check('follow off: no more asking, marks gone', server.asked.length === n && !doc.querySelector('.sciNew'));
         check('follow: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        // Follow turned off while a follow request is out (a slow server): its answer isn't merged, so nothing new comes in
+        // marked after the marks went.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        let off = false;
+        server.delay = u => u.searchParams.has('after') ? 60 : 0;
+        server.onAsk = u => {
+            if (!off && u.searchParams.has('after')) {
+                off = true;
+                server.log.push(entry(500, 'Error', 'New error'));
+                doc.querySelector('#sciFollow').checked = false;
+                doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+            }
+        };
+        await wait(200);
+        check('follow off while a follow request is out: its answer not merged (no new row, nothing marked)', off && !rows().some(r => /New error/.test(r.textContent)) &&
+            !doc.querySelector('.sciNew') && !/Following/.test(doc.querySelector('#sciSummary').textContent) && errors.length === 0,
+            rows().map(r => r.textContent.slice(0, 20) + ':' + r.className).join(' / '));
+        close();
+    }
+    {
+        // Follow turned off while the files are listed after a follow answer, a new day's file begun meanwhile: the file shown
+        // stays, and the new one isn't read.
+        const server = makeServer();
+        const { w, doc, errors, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.files.unshift({ Name: tomorrow, Size: 1024, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' });
+        let off = false;
+        server.delay = u => u.pathname.endsWith('/Log/Files') ? 60 : 0;
+        server.onAsk = u => {
+            if (!off && u.pathname.endsWith('/Log/Files')) {
+                off = true;
+                doc.querySelector('#sciFollow').checked = false;
+                doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+            }
+        };
+        await wait(200);
+        check('follow off while the files are listed for a new day: the file shown stays, the new one not read', off && doc.querySelector('#sciFile').value === today &&
+            !asked(server, 'file').includes(tomorrow) && !doc.querySelector('#sciFollow').checked && errors.length === 0,
+            doc.querySelector('#sciFile').value + ' / ' + asked(server, 'file').join(','));
         close();
     }
     {
@@ -278,6 +331,33 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         await wait(150);
         check('follow over 2000 entries: the newest 2000 kept, said so, Show older offered', rows().length === 2000 && /New 3/.test(rows()[0].textContent) &&
             /^The newest 2000 entries\./.test(doc.querySelector('#sciSummary').textContent) && !doc.querySelector('#sciOlder').classList.contains('hide'), doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // Show older past the 2000 kept while following, errors only: what it brought stays through the follow answers that
+        // come next (nothing new among errors, so nothing drawn), and a new error drops only the oldest, Show older offered
+        // for it. A page of one entry, then one of 2100: jsdom takes half a second to draw a table that long.
+        const server = makeServer();
+        server.limit = 1;
+        server.log = Array.from({ length: 2101 }, (_, i) => entry(i * 10, 'Error', 'Line ' + i)).concat([entry(30000, 'Information', 'Quiet')]);
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciLevel').value = 'Error';
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.limit = 2100;
+        doc.querySelector('#sciOlder').click();
+        await until(() => rows().length === 2101);
+        const brought = rows().length;
+        await wait(150);
+        const quiet = rows().length;
+        server.log.push(entry(30010, 'Error', 'New 1'));
+        await until(() => /New 1/.test(rows()[0].textContent));
+        const message = r => r && r.querySelector('.sciMessage').textContent;
+        check('follow, Show older past 2000: what it brought kept through the next follow answers, something new dropping only the oldest', brought === 2101 && quiet === 2101 &&
+            rows().length === 2101 && message(rows()[0]) === 'New 1' && message(rows()[2100]) === 'Line 1' && !doc.querySelector('#sciOlder').classList.contains('hide') &&
+            errors.length === 0, brought + ' / ' + quiet + ' / ' + rows().length + ' / ' + message(rows()[rows().length - 1]));
         close();
     }
     {
@@ -434,6 +514,7 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         close();
     }
     await wait(150);
+    check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
 })();

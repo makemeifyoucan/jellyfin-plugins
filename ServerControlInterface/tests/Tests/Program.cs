@@ -30,50 +30,105 @@ Check("inject: before jellyfin-web's first script, so its holds are in place fir
 Check("inject: deferred", injected.Contains("<script defer src=\"../ServerControlInterface/sci.js", StringComparison.Ordinal));
 Check("inject: once", ScriptInjectionStartupFilter.Inject(injected, "0.1.0.0", config) == injected);
 var off = new PluginConfiguration { ReplaceRestartButton = false, ReloadWhenBack = false };
-Check("inject: switches off pass as 0", ScriptInjectionStartupFilter.Inject(Page, "1", off).Contains("replace=0&card=1&reload=0", StringComparison.Ordinal));
+Check("inject: switches off pass as 0", ScriptInjectionStartupFilter.Inject(Page, "1", off).Contains("replace=0&card=1&reload=0&alerts=1", StringComparison.Ordinal)
+    && ScriptInjectionStartupFilter.Inject(Page, "1", new PluginConfiguration { HealthAlerts = false }).Contains("reload=1&alerts=0\"", StringComparison.Ordinal));
 Check("inject: wanted with either part on", ScriptInjectionStartupFilter.Wanted(config) && ScriptInjectionStartupFilter.Wanted(off));
-Check("inject: not wanted with both parts off", !ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }));
+Check("inject: not wanted with every part off", !ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false, HealthAlerts = false }));
+Check("inject: wanted for the health alerts alone", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }));
 Check("inject: no head -> before </body>", ScriptInjectionStartupFilter.Inject("<body><p>x</p></body>", "2", config).EndsWith("</script></body>", StringComparison.Ordinal));
 Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButton && config.ShowRestartCard && config.ReloadWhenBack && config.CountdownMinutes == 5 && config.ViewerMessage.Length > 0);
 
-// ---------------- The page script's size, as devices get it
-// Every device that opens Jellyfin downloads sci.js once a version (then caches it for a year), as Jellyfin's response
-// compression sends it: ASP.NET Core's defaults (Jellyfin.Server/Startup.cs, AddResponseCompression()), Brotli at its
-// fastest level for browsers and the apps, gzip for the rest, plain over HTTPS straight to Jellyfin (EnableForHttps is
-// off). The budget is on Brotli; every build prints all three. Raise it only on purpose, and say why in the commit (the
-// root CLAUDE.md, Scripts every device loads).
-const double ScriptBudgetKb = 25;
-byte[] script;
+// ---------------- The page script as devices get it (PageScript)
+// Every device that opens Jellyfin downloads sci.js once a version (then caches it for a year), as PageScript prepares
+// it once: stripped of its comments and indentation, and compressed at the smallest size, Brotli for browsers and the
+// apps, gzip for the rest, plain for a device that takes neither. The budget is on Brotli; every build prints all three.
+// Raise it only on purpose, and say why in the commit (the root CLAUDE.md, Scripts every device loads).
+const double ScriptBudgetKb = 18;
 var plugin = typeof(Jellyfin.Plugin.ServerControlInterface.Plugin);
-using (var resource = plugin.Assembly.GetManifestResourceStream(plugin.Namespace + ".Web.sci.js")!) // as ServerControlController serves it
-using (var copy = new MemoryStream())
+string source;
+using (var resource = plugin.Assembly.GetManifestResourceStream(plugin.Namespace + ".Web.sci.js")!)
+using (var reader = new StreamReader(resource))
 {
-    resource.CopyTo(copy);
-    script = copy.ToArray();
+    source = reader.ReadToEnd();
 }
 
-// As ASP.NET Core sends a file: in 64 KiB writes, each flushed through the compressor (which costs a few hundred bytes a
-// flush; the live check measures the same within a few bytes).
-byte[] Compressed(Func<Stream, Stream> compressor)
+var served = PageScript.Get()!;
+var stripped = Encoding.UTF8.GetString(served.Plain);
+Check("script: served stripped", stripped == PageScript.StripComments(source) && stripped.Length < source.Length * 2 / 3);
+Check("script: its Brotli and gzip decode to it", IndexPage.Unbrotli(served.Brotli) == stripped && IndexPage.Gunzip(served.Gzip) == stripped);
+
+// The same code: acorn finds the source's tokens in it, with a line break between the same neighbours.
+// tests/js/same-code.js, found from the suite's build folder up (the build maps source paths, so CallerFilePath can't).
+var sameCodeScript = Path.Combine(AppContext.BaseDirectory, "js", "same-code.js");
+for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !File.Exists(sameCodeScript); up = up.Parent)
 {
-    using var buffer = new MemoryStream();
-    using (var z = compressor(buffer))
+    sameCodeScript = Path.Combine(up.FullName, "js", "same-code.js");
+}
+
+(bool Ok, string Output) SameCode(string a, string b)
+{
+    var dir = Directory.CreateTempSubdirectory("sci-same-code-").FullName;
+    try
     {
-        for (var at = 0; at < script.Length; at += 64 * 1024)
+        File.WriteAllText(Path.Combine(dir, "source.js"), a);
+        File.WriteAllText(Path.Combine(dir, "served.js"), b);
+        var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var arg in new[] { sameCodeScript, Path.Combine(dir, "source.js"), Path.Combine(dir, "served.js") })
         {
-            z.Write(script, at, Math.Min(64 * 1024, script.Length - at));
-            z.Flush();
+            start.ArgumentList.Add(arg);
         }
-    }
 
-    return buffer.ToArray();
+        using var node = System.Diagnostics.Process.Start(start)!;
+        var errors = node.StandardError.ReadToEndAsync();
+        var output = node.StandardOutput.ReadToEnd() + errors.Result;
+        node.WaitForExit();
+        return (node.ExitCode == 0, output.Trim());
+    }
+    catch (System.ComponentModel.Win32Exception ex)
+    {
+        return (false, "node didn't run: " + ex.Message);
+    }
+    finally
+    {
+        Directory.Delete(dir, true);
+    }
 }
+
+var sameCode = SameCode(source, stripped);
+Check("script: the source's code (" + sameCode.Output + ")", sameCode.Ok, sameCode.Output);
+Check("script: a change of code is caught", !SameCode("return\nx;", "return x;").Ok && !SameCode("a;\nb;", "a;\nb;\nc;").Ok);
+
+Check("strip: the opening block, // lines, blank lines and indentation go; code and its trailing comments stay",
+    PageScript.StripComments("/*\n * map\n */\n'use strict';\n    // why\n\n    var a = 1; // kept\n\tif (a) {\n        b('// in a string');\n    }\n")
+    == "'use strict';\nvar a = 1; // kept\nif (a) {\nb('// in a string');\n}");
+Check("strip: an opening block with code after it on its last line stays", PageScript.StripComments("/* a\n */ var x;\n// y\nz;") == "/* a\n*/ var x;\nz;");
+Check("strip: without an opening block, and with Windows line ends", PageScript.StripComments("var a;\r\n  // b\r\nc();") == "var a;\nc();");
+
+string? Coding(params string[] acceptEncoding) => served.For(acceptEncoding).Encoding;
+Check("coding: Brotli where named, in any case", Coding("gzip, deflate, br, zstd") == "br" && Coding("BR") == "br" && Coding("gzip", "br") == "br");
+Check("coding: gzip where Brotli isn't named, or is refused", Coding("gzip, deflate") == "gzip" && Coding("br;q=0, gzip") == "gzip");
+Check("coding: gzip for \"*\"", Coding("*") == "gzip" && Coding("deflate, *;q=0.5") == "gzip");
+Check("coding: plain for no header, identity, a refusal, or a header that doesn't parse",
+    Coding() is null && Coding("") is null && Coding("identity") is null && Coding("gzip;q=0, *") is null && Coding("*;q=0") is null && Coding("br;q=x") is null);
+Check("coding: the one the device prefers by q, Brotli on a tie", Coding("gzip;q=1.0, br;q=0.1") == "gzip" && Coding("br;q=0.5, gzip;q=0.5") == "br" && Coding("br;q=0.2, *;q=0.8") == "gzip");
+Check("coding: the body for each", served.For(new[] { "br" }).Body == served.Brotli && served.For(new[] { "gzip" }).Body == served.Gzip && served.For(Array.Empty<string>()).Body == served.Plain);
+
+Jellyfin.Plugin.ServerControlInterface.Api.ServerControlController ScriptApi() => new(null!, null!, null!) { ControllerContext = new() { HttpContext = new DefaultHttpContext() } };
+var scriptApi = ScriptApi();
+scriptApi.Request.Headers.AcceptEncoding = "gzip, deflate, br";
+scriptApi.Request.QueryString = new QueryString("?v=0.1.0.0");
+var sent = scriptApi.GetScript() as Microsoft.AspNetCore.Mvc.FileContentResult;
+Check("endpoint: Brotli, with Vary and a year's cache", sent?.FileContents == served.Brotli && scriptApi.Response.Headers.ContentEncoding == "br"
+    && scriptApi.Response.Headers.Vary == "Accept-Encoding" && scriptApi.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal)
+    && sent.ContentType == "application/javascript; charset=utf-8", $"{scriptApi.Response.Headers.ContentEncoding} {scriptApi.Response.Headers.Vary}");
+scriptApi = ScriptApi();
+sent = scriptApi.GetScript() as Microsoft.AspNetCore.Mvc.FileContentResult;
+Check("endpoint: plain without Accept-Encoding, not cached without ?v", sent?.FileContents == served.Plain && string.IsNullOrEmpty(scriptApi.Response.Headers.ContentEncoding)
+    && scriptApi.Response.Headers.CacheControl == "no-cache");
 
 string Kb(int bytes) => (bytes / 1024.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " KB";
-var scriptBrotli = Compressed(s => new System.IO.Compression.BrotliStream(s, System.IO.Compression.CompressionLevel.Fastest, true)).Length;
-var scriptGzip = Compressed(s => new System.IO.Compression.GZipStream(s, System.IO.Compression.CompressionLevel.Fastest, true)).Length;
-var scriptSize = $"sci.js {Kb(scriptBrotli)} as devices get it (Brotli; gzip {Kb(scriptGzip)}, plain {Kb(script.Length)}), budget {Kb((int)(ScriptBudgetKb * 1024))}";
-Check("budget: " + scriptSize, scriptBrotli <= ScriptBudgetKb * 1024);
+var scriptSize = $"sci.js {Kb(served.Brotli.Length)} as devices get it (Brotli; gzip {Kb(served.Gzip.Length)}, plain {Kb(served.Plain.Length)} stripped from {Kb(Encoding.UTF8.GetByteCount(source))}), budget {Kb((int)(ScriptBudgetKb * 1024))}";
+Check("budget: " + scriptSize, served.Brotli.Length <= ScriptBudgetKb * 1024);
 
 // ---------------- RestartPlan: idle
 var t0 = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
@@ -248,6 +303,16 @@ Check("disk: server folders, under 5% = warning", HealthRules.DiskLevel(20 * G, 
 Check("disk: server folders, plenty = ok", HealthRules.DiskLevel(100 * G, 500 * G, true) == Level.Ok);
 Check("disk: libraries only, 3 GB = warning, 0.5 GB = error, 6 GB = ok", HealthRules.DiskLevel(3 * G, 8000 * G, false) == Level.Warning && HealthRules.DiskLevel(G / 2, 8000 * G, false) == Level.Error && HealthRules.DiskLevel(6 * G, 8000 * G, false) == Level.Ok);
 Check("disk: not measured = ok", HealthRules.DiskLevel(-1, 0, true) == Level.Ok);
+Check("disk: server folders on a disk of unknown size: the fixed limits", HealthRules.DiskLevel(8 * G, 0, true) == Level.Warning && HealthRules.DiskLevel(G, 0, true) == Level.Error);
+// A RAM disk kept small for conversions (4 GB): the limits are a tenth and a quarter of its size, or it would never be clear
+// of them. Only a RAM disk: a ZFS dataset's size is what it uses plus what is left in its pool, so a small one on a nearly
+// full pool (3 GB used, 1.5 GB left) would pass.
+Check("disk: a RAM disk with server folders, against its size: 4 GB with 3 GB free = ok, 0.5 GB = warning, 0.25 GB = error",
+    HealthRules.DiskLevel(3 * G, 4 * G, true, true) == Level.Ok && HealthRules.DiskLevel(G / 2, 4 * G, true, true) == Level.Warning && HealthRules.DiskLevel(G / 4, 4 * G, true, true) == Level.Error,
+    string.Join(",", HealthRules.DiskLevel(3 * G, 4 * G, true, true), HealthRules.DiskLevel(G / 2, 4 * G, true, true), HealthRules.DiskLevel(G / 4, 4 * G, true, true)));
+Check("disk: another small disk with server folders keeps the fixed limits: 1.5 GB free of 4.5 GB = error, 8 GB of 16 GB = warning",
+    HealthRules.DiskLevel(3 * G / 2, 9 * G / 2, true) == Level.Error && HealthRules.DiskLevel(8 * G, 16 * G, true) == Level.Warning,
+    string.Join(",", HealthRules.DiskLevel(3 * G / 2, 9 * G / 2, true), HealthRules.DiskLevel(8 * G, 16 * G, true)));
 var folders = new List<FolderLine>
 {
     new() { Label = "Server data", Path = "/config", Server = true, DeviceId = "a", FreeBytes = 50 * G, UsedBytes = 50 * G },
@@ -262,6 +327,10 @@ Check("disks: grouped by device, missing left out", disks.Count == 3 && disks.Su
 Check("disks: worst first", disks[0].Folders[0].Label == "Movies" && disks[0].Level == Level.Warning && disks[0].TotalBytes == 4000 * G);
 Check("disks: server folders first in a disk", string.Join(",", disks.First(d => d.Id == "a").Folders.Select(f => f.Label)) == "Cache,Server data,Anime" && disks.First(d => d.Id == "a").Level == Level.Ok);
 Check("disks: unknown device grouped by path", disks.Any(d => d.Id == "/music"));
+FolderLine Transcodes(string? type) => new() { Label = "Transcodes", Path = "/transcodes", Server = true, DeviceId = "t", StorageType = type, FreeBytes = 3 * G, UsedBytes = G };
+Check("disks: a RAM disk (Jellyfin's StorageType Ram) is measured against its size, another type isn't",
+    HealthRules.Disks(new[] { Transcodes("Ram") })[0].Level == Level.Ok && HealthRules.Disks(new[] { Transcodes("Fixed") })[0].Level == Level.Warning,
+    HealthRules.Disks(new[] { Transcodes("Ram") })[0].Level + "," + HealthRules.Disks(new[] { Transcodes("Fixed") })[0].Level);
 
 // ---------------- Health: the log
 var log = new[]
@@ -280,12 +349,24 @@ Check("log: alike errors grouped, old ones and info left out", groups.Count == 2
 Check("log: latest first, fatal marked", groups[0].Fatal && groups[0].Source == "Main");
 var dl = groups[1];
 Check("log: count, short source, latest message", dl.Count == 2 && dl.Source == "ProviderManager" && dl.Message.Contains("2.jpg", StringComparison.Ordinal) && dl.LastUtc == new DateTime(2026, 12, 7, 8, 2, 0, DateTimeKind.Utc));
+var mixed = HealthRules.ScanLog(new[] { "[2026-12-07 08:00:00.000 +00:00] [ERR] [1] Main: Database is locked", "[2026-12-07 08:01:00.000 +00:00] [FTL] [1] Main: Database is locked" }, DateTime.MinValue);
+Check("log: a message logged as an error and as fatal: one group, one of its two entries fatal", mixed.Count == 1 && mixed[0].Count == 2 && mixed[0].FatalCount == 1 && mixed[0].Fatal,
+    string.Join(" | ", mixed.Select(g => $"{g.Count} {g.FatalCount}")));
 var withEx = HealthRules.ScanLog(log.Take(4), DateTime.MinValue);
 Check("log: the exception from the next line", withEx[0].Exception == "System.Net.Http.HttpRequestException: Connection refused (a:443)", withEx[0].Exception);
 var logFolder = new[] { "log_20261206.log", "log_20261206_001.log", "log_20261207.log", "log_20261207_001.log", "log_20261207_002.log", "log_20261208.log", "log_20261205_003.log", "log_20261207_x.log", "FFmpeg.Transcode-1.log" };
-Check("log: files, tomorrow to yesterday, each day's newest part and the one before (Jellyfin goes on in log_yyyyMMdd_001.log once a day's file reaches 100 MB: right after, the errors just written are in the part before)",
-    string.Join(",", HealthRules.LogFiles(logFolder, t0)) == "log_20261208.log,log_20261207_002.log,log_20261207_001.log,log_20261206_001.log,log_20261206.log" && HealthRules.LogFiles(Array.Empty<string>(), t0).Count == 0,
-    string.Join(",", HealthRules.LogFiles(logFolder, t0)));
+Check("log: files, today and yesterday, each day's newest part and the one before (Jellyfin goes on in log_yyyyMMdd_001.log once a day's file reaches 100 MB: right after, the errors just written are in the part before)",
+    string.Join(",", HealthRules.LogFiles(logFolder, t0, TimeZoneInfo.Utc)) == "log_20261207_002.log,log_20261207_001.log,log_20261206_001.log,log_20261206.log" && HealthRules.LogFiles(Array.Empty<string>(), t0, TimeZoneInfo.Utc).Count == 0,
+    string.Join(",", HealthRules.LogFiles(logFolder, t0, TimeZoneInfo.Utc)));
+// The files are named by the server's date: ahead of UTC, its today is UTC's tomorrow; behind it, until its midnight, its
+// yesterday is UTC's day before yesterday.
+var ahead = TimeZoneInfo.CreateCustomTimeZone("UTC+14", TimeSpan.FromHours(14), "UTC+14", "UTC+14");
+var behind = TimeZoneInfo.CreateCustomTimeZone("UTC-5", TimeSpan.FromHours(-5), "UTC-5", "UTC-5");
+var earlyUtc = new DateTime(2026, 12, 8, 2, 0, 0, DateTimeKind.Utc);
+Check("log: files by the server's date: at noon UTC 14 hours ahead, its today and yesterday (UTC's tomorrow and today); at 02:00 UTC 5 hours behind, its 7th and 6th",
+    string.Join(",", HealthRules.LogFiles(logFolder, t0, ahead)) == "log_20261208.log,log_20261207_002.log,log_20261207_001.log"
+    && string.Join(",", HealthRules.LogFiles(logFolder, earlyUtc, behind)) == "log_20261207_002.log,log_20261207_001.log,log_20261206_001.log,log_20261206.log",
+    string.Join(",", HealthRules.LogFiles(logFolder, t0, ahead)) + " / " + string.Join(",", HealthRules.LogFiles(logFolder, earlyUtc, behind)));
 
 // ---------------- Health: findings
 Check("size: words", HealthService.Size(812L * 1024 * 1024) == "812 MB" && HealthService.Size(4 * G + G / 5) == "4.2 GB" && HealthService.Size(1843L * G) == "1.8 TB");
@@ -297,7 +378,7 @@ var sick = new HealthReport
     Missing = { new FolderLine { Label = "Shows", Path = "/media/shows" } },
     FailedTasks = { new TaskFailure { Name = "Scan Media Library" } },
     UncleanStarts = 2,
-    LogErrors = { new LogGroup { Fatal = true, Count = 3 } },
+    LogFatal = 3,
 };
 var plugins = new[] { ("Broken", "1.0", PluginStatus.Malfunctioned), ("New", "2.0", PluginStatus.Restart), ("Fine", "1.0", PluginStatus.Active) };
 var found = HealthService.Findings(sick, plugins, true);
@@ -309,6 +390,43 @@ Check("findings: plugins", found.Any(f => f.Text.StartsWith("Broken 1.0 failed t
 Check("findings: a pending restart isn't said twice when a plugin explains it", !found.Any(f => f.Text.StartsWith("Jellyfin needs a restart", StringComparison.Ordinal)));
 Check("findings: pending restart alone", HealthService.Findings(fine, Array.Empty<(string, string, PluginStatus)>(), true).Single().Text.StartsWith("Jellyfin needs a restart", StringComparison.Ordinal));
 Check("findings: tasks, crashes, fatal errors", found.Any(f => f.Text.Contains("Scan Media Library", StringComparison.Ordinal)) && found.Any(f => f.Text.StartsWith("Jellyfin started 2 times", StringComparison.Ordinal)) && found.Any(f => f.Text.Contains("3 fatal errors", StringComparison.Ordinal)));
+// The health alerts tell a device about a finding once, by its key: the same finding keeps its key from one check to
+// the next, and a new one (a disk gone from low to full, another failure of a task, another unclean start) gets a new one.
+// A restart waiting, maintenance mode and the log have none: the card says the first two, and the log isn't read then.
+string KeyOf(List<Finding> fs, string start) => fs.FirstOrDefault(f => f.Text.StartsWith(start, StringComparison.Ordinal))?.Key ?? "none";
+Check("alerts: a key for each finding that alerts, none for a plugin waiting for a restart or the log",
+    found.Where(f => f.Key is null).Select(f => f.Area).OrderBy(a => a).SequenceEqual(new[] { "Log", "Plugins" }) && KeyOf(found, "New 2.0") == "none",
+    string.Join(" | ", found.Select(f => $"{f.Area}: {f.Key}")));
+Check("alerts: no key for a restart waiting or maintenance mode", HealthService.Findings(fine, Array.Empty<(string, string, PluginStatus)>(), true).Single().Key is null && MaintenanceKey() is null);
+string? KeyAlone(HealthReport r, params (string, string, PluginStatus)[] withPlugins) => HealthService.Findings(r, withPlugins, false).Single().Key;
+string? MaintenanceKey() => KeyAlone(new HealthReport { FfmpegPath = "/ffmpeg", MaintenanceSinceUtc = DateTime.UtcNow });
+HealthReport Disk(long free, Level level) => new() { FfmpegPath = "/ffmpeg", Disks = { new DiskLine { Id = "d1", FreeBytes = free, TotalBytes = 100 * G, Level = level, Folders = { new FolderLine { Label = "Movies" } } } } };
+string DiskKey(long free, Level level) => KeyAlone(Disk(free, level))!;
+Check("alerts: a disk's key stays as its free space changes, and changes with its level",
+    DiskKey(G, Level.Error) == DiskKey(G / 2, Level.Error) && DiskKey(G, Level.Error) != DiskKey(4 * G, Level.Warning), DiskKey(G, Level.Error) + " " + DiskKey(4 * G, Level.Warning));
+string TaskKey(DateTime end) => KeyAlone(new HealthReport { FfmpegPath = "/ffmpeg", FailedTasks = { new TaskFailure { Name = "Scan", EndUtc = end } } })!;
+string UncleanKey(int count, DateTime last) => KeyAlone(new HealthReport { FfmpegPath = "/ffmpeg", UncleanStarts = count, LastUncleanStartUtc = last })!;
+string PluginKey(string version) => KeyAlone(fine, ("Broken", version, PluginStatus.Malfunctioned))!;
+Check("alerts: another failure of a task, another unclean start or another version failing to load is told again",
+    TaskKey(t0) != TaskKey(t0.AddDays(1)) && TaskKey(t0) == TaskKey(t0) && UncleanKey(2, t0) == UncleanKey(1, t0) && UncleanKey(2, t0) != UncleanKey(3, t0.AddHours(1))
+    && PluginKey("1.0") != PluginKey("1.1"), $"{TaskKey(t0)} {UncleanKey(2, t0)} {PluginKey("1.0")}");
+// A part a check couldn't reach keeps the last check's alerts, marked as from an earlier check, so the card still
+// tells them.
+var lastAlerts = new List<AlertLine>
+{
+    new() { Key = "disk:d1:Warning", Text = "disk" }, new() { Key = "missing:Shows:/media/shows", Problem = true, Text = "missing" },
+    new() { Key = "plugin:Broken:1.0:Malfunctioned", Problem = true, Text = "plugin" }, new() { Key = "task:Scan:1", Text = "task" },
+};
+var nowFound = new List<Finding> { new() { Level = Level.Warning, Key = "task:Scan:2", Text = "task again" }, new() { Level = Level.Warning, Area = "Log", Text = "no key" } };
+string Published(bool storage, bool plugins, List<AlertLine>? last = null) => string.Join(",", HealthService.Publish(nowFound, last ?? lastAlerts, storage, plugins).Select(a => a.Key));
+Check("alerts: a whole check tells what it found, nothing kept from the last", Published(false, false) == "task:Scan:2", Published(false, false));
+Check("alerts: a storage check that didn't answer keeps the last disks and folders, problems first",
+    Published(true, false) == "missing:Shows:/media/shows,task:Scan:2,disk:d1:Warning", Published(true, false));
+Check("alerts: a plugin list that couldn't be read keeps the last plugins", Published(false, true) == "plugin:Broken:1.0:Malfunctioned,task:Scan:2", Published(false, true));
+Check("alerts: nothing to keep before the first check", HealthService.Publish(nowFound, null, true, true).Select(a => a.Key).SequenceEqual(new[] { "task:Scan:2" }));
+var kept = HealthService.Publish(nowFound, lastAlerts, true, false).Single(a => a.Key.StartsWith("disk:", StringComparison.Ordinal));
+var keptAgain = HealthService.Publish(nowFound, new List<AlertLine> { kept }, true, false).Single(a => a.Key.StartsWith("disk:", StringComparison.Ordinal));
+Check("alerts: what is kept says it is from an earlier check, once", kept.Text == "disk (From an earlier check.)" && keptAgain.Text == kept.Text, keptAgain.Text);
 var hjson = JsonSerializer.Serialize(new HealthReport());
 Check("health: serialises", hjson.Contains("\"Findings\"", StringComparison.Ordinal));
 
@@ -358,8 +476,8 @@ var noToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary(), new Quer
 var headerToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary { ["Authorization"] = "MediaBrowser Token=\"abc\"" }, new QueryCollection());
 var queryToken = MaintenanceStartupFilter.TokenKey(new HeaderDictionary(), new QueryCollection(new Dictionary<string, StringValues> { ["ApiKey"] = "abc" }));
 Check("maint: the token from a header or the query, none without", noToken is null && headerToken is not null && queryToken is not null && headerToken != queryToken);
-Check("maint: the script added with m=1 while on", ScriptInjectionStartupFilter.Inject(Page, "1", config, true).Contains("reload=1&m=1\"", StringComparison.Ordinal) && !injected.Contains("m=1", StringComparison.Ordinal));
-Check("maint: the script is wanted while on, even with both parts off", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false }, true));
+Check("maint: the script added with m=1 while on", ScriptInjectionStartupFilter.Inject(Page, "1", config, true).Contains("alerts=1&m=1\"", StringComparison.Ordinal) && !injected.Contains("m=1", StringComparison.Ordinal));
+Check("maint: the script is wanted while on, even with every part off", ScriptInjectionStartupFilter.Wanted(new PluginConfiguration { ReplaceRestartButton = false, ShowRestartCard = false, HealthAlerts = false }, true));
 var maintReport = new HealthReport { FfmpegPath = "/ffmpeg", CheckedUtc = t0, MaintenanceSinceUtc = t0.AddHours(-30) };
 var maintFinding = HealthService.Findings(maintReport, Array.Empty<(string, string, PluginStatus)>(), false).Single();
 Check("health: maintenance mode on is a thing to look at, with how long when long", maintFinding.Level == Level.Warning && maintFinding.Text.StartsWith("Maintenance mode is on for 30 hours", StringComparison.Ordinal), maintFinding.Text);

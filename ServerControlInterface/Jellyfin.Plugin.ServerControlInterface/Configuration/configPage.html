@@ -49,10 +49,10 @@
                 <div class="sectionTitleContainer flex align-items-center">
                     <h2 class="sectionTitle">Server Control Interface</h2>
                 </div>
-                <p class="sciIntro">Restart Jellyfin when it suits you, and know when it's back; keep everyone but administrators out while you work on it.
-                    Only administrators see any of it.</p>
+                <p class="sciIntro">Restart Jellyfin when it suits you, and know when it's back; see in a corner card when a health check turns bad;
+                    keep everyone but administrators out while you work on it. Only administrators see any of it.</p>
 
-                <div class="verticalSection sciGroup">
+                <div class="verticalSection verticalSection-extrabottompadding sciGroup">
                     <h3 class="sectionTitle">Restarting</h3>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label><input is="emby-checkbox" type="checkbox" id="ReplaceRestartButton"><span>Ask when and how to restart</span></label>
@@ -83,6 +83,18 @@
                     <div class="inputContainer">
                         <input is="emby-input" type="text" id="ViewerMessage" maxlength="500" label="Message on viewers' screens">
                         <div class="fieldDescription">Shown after the time left: "Jellyfin restarts in 5 minutes." and then this message.</div>
+                    </div>
+                </div>
+
+                <div class="verticalSection sciGroup">
+                    <h3 class="sectionTitle">Health</h3>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label><input is="emby-checkbox" type="checkbox" id="HealthAlerts"><span>Say when a health check turns bad</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Every 5 minutes the server checks its disks, library folders, plugins,
+                            scheduled tasks and ffmpeg, and notes a start after a crash. What's wrong shows in the corner of administrators' dashboard
+                            pages until it is dismissed on that device, and again when it changes. Server health has the whole check, the log
+                            included. Each check asks every library folder how much room is left: if disks or a NAS set to sleep stop sleeping,
+                            turn this off.</div>
                     </div>
                 </div>
                 <div class="fieldDescription">Changes apply to the next page load on each device.</div>
@@ -314,6 +326,7 @@
                     q('ReplaceRestartButton').checked = config.ReplaceRestartButton !== false;
                     q('ShowRestartCard').checked = config.ShowRestartCard !== false;
                     q('ReloadWhenBack').checked = config.ReloadWhenBack !== false;
+                    q('HealthAlerts').checked = config.HealthAlerts !== false;
                     q('CountdownMinutes').value = config.CountdownMinutes || 5;
                     q('ViewerMessage').value = config.ViewerMessage || '';
                     loaded = true;
@@ -342,6 +355,7 @@
                     config.ReplaceRestartButton = q('ReplaceRestartButton').checked;
                     config.ShowRestartCard = q('ShowRestartCard').checked;
                     config.ReloadWhenBack = q('ReloadWhenBack').checked;
+                    config.HealthAlerts = q('HealthAlerts').checked;
                     config.CountdownMinutes = Math.max(1, Math.min(1440, parseInt(q('CountdownMinutes').value, 10) || 5));
                     config.ViewerMessage = q('ViewerMessage').value.trim();
                     return ApiClient.updatePluginConfiguration(pluginId, config);

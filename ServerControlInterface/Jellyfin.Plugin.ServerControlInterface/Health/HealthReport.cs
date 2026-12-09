@@ -21,9 +21,15 @@ public sealed class HealthReport
     /// <summary>Gets or sets a value indicating whether the storage check gave up waiting (a drive that doesn't answer).</summary>
     public bool StorageTimedOut { get; set; }
 
+    /// <summary>Gets or sets why the storage check failed, or null.</summary>
+    public string? StorageError { get; set; }
+
     public List<TaskFailure> FailedTasks { get; set; } = new();
 
     public List<LogGroup> LogErrors { get; set; } = new();
+
+    /// <summary>Gets or sets the fatal entries in the log's last 24 hours, all of them: LogErrors holds only the latest groups.</summary>
+    public int LogFatal { get; set; }
 
     public string? FfmpegPath { get; set; }
 
@@ -36,6 +42,9 @@ public sealed class HealthReport
     public DateTime StartedUtc { get; set; }
 
     public int UncleanStarts { get; set; }
+
+    /// <summary>Gets or sets when the newest of those starts was, or null.</summary>
+    public DateTime? LastUncleanStartUtc { get; set; }
 
     /// <summary>Gets or sets since when maintenance mode is on, or null when off.</summary>
     public DateTime? MaintenanceSinceUtc { get; set; }
@@ -50,6 +59,12 @@ public sealed class Finding
     public string Area { get; set; } = string.Empty;
 
     public string Text { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets what it is about, for the dashboard's alerts: the same until it changes, so an alert dismissed stays
+    /// quiet until then. Null for what isn't alerted: a restart waiting, maintenance mode, the log.
+    /// </summary>
+    public string? Key { get; set; }
 }
 
 public enum Level
@@ -123,5 +138,8 @@ public sealed class LogGroup
 
     public DateTime LastUtc { get; set; }
 
-    public bool Fatal { get; set; }
+    /// <summary>Gets or sets how many of its entries were fatal (a message Jellyfin logs as an error and as fatal has both).</summary>
+    public int FatalCount { get; set; }
+
+    public bool Fatal => FatalCount > 0;
 }

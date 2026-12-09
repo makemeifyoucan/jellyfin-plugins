@@ -1,7 +1,8 @@
 using System;
-using System.Reflection;
+using Jellyfin.Plugin.ServerControlInterface.Health;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
+using Jellyfin.Plugin.ServerControlInterface.Web;
 using MediaBrowser.Common.Api;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -20,26 +21,38 @@ public sealed class ServerControlController : ControllerBase
 
     private readonly RestartService _restart;
     private readonly MaintenanceService _maintenance;
+    private readonly HealthService _health;
 
-    public ServerControlController(RestartService restart, MaintenanceService maintenance)
+    public ServerControlController(RestartService restart, MaintenanceService maintenance, HealthService health)
     {
         _restart = restart;
         _maintenance = maintenance;
+        _health = health;
     }
 
-    /// <summary>The page script. Asked for with ?v=&lt;version&gt;, so a copy never changes.</summary>
+    /// <summary>
+    /// The page script, stripped and compressed once (<see cref="PageScript"/>), in the coding the device takes. Asked for
+    /// with ?v=&lt;version&gt;, so a copy never changes.
+    /// </summary>
     [HttpGet("sci.js")]
     [AllowAnonymous]
     public ActionResult GetScript()
     {
-        var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(typeof(Plugin).Namespace + ".Web.sci.js");
-        if (stream is null)
+        var script = PageScript.Get();
+        if (script is null)
         {
             return NotFound();
         }
 
+        var (body, encoding) = script.For(Request.Headers.AcceptEncoding);
         Response.Headers.CacheControl = Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "no-cache";
-        return File(stream, "application/javascript; charset=utf-8");
+        Response.Headers.Vary = "Accept-Encoding";
+        if (encoding is not null)
+        {
+            Response.Headers.ContentEncoding = encoding;
+        }
+
+        return File(body, "application/javascript; charset=utf-8");
     }
 
     /// <summary>
@@ -55,7 +68,7 @@ public sealed class ServerControlController : ControllerBase
         return Ok(new { bootId = _restart.BootId, ready = _restart.ReadyUtc is not null });
     }
 
-    /// <summary>What is happening on the server: streams, tasks, plugins waiting for a restart, the scheduled restart, the last restarts.</summary>
+    /// <summary>What is happening on the server: streams, tasks, plugins waiting for a restart, the scheduled restart, the last restarts, maintenance mode, the health alerts.</summary>
     [HttpGet("Status")]
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult<ServerSnapshot> Status()
@@ -63,6 +76,7 @@ public sealed class ServerControlController : ControllerBase
         Response.Headers.CacheControl = "no-store";
         var snapshot = _restart.Snapshot();
         snapshot.Maintenance = _maintenance.Line();
+        snapshot.Alerts = Plugin.Config.HealthAlerts ? _health.Alerts : null;
         return snapshot;
     }
 
