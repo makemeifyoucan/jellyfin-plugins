@@ -39,7 +39,8 @@ function repo(suites) {
     write(path.join(dir, 'Fake', 'build.yaml'), 'name: Fake\n');
     write(path.join(dir, 'tools', 'npm-install.sh'), '#!/bin/bash\n', 0o755);
     write(path.join(dir, 'tools', 'check-organization.js'), '');
-    write(path.join(dir, 'tools', 'package.py'), `open(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'a').write('package\\n')\n`);
+    write(path.join(dir, 'tools', 'package.py'),
+        `open(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'a').write('package\\n')\n`);
     write(path.join(dir, 'Fake', 'Jellyfin.Plugin.Fake', 'Fake.csproj'), '');
     for (const [rel, text] of Object.entries(suites)) write(path.join(dir, rel), text);
     return dir;

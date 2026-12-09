@@ -47,18 +47,16 @@ LOGS=$(mktemp -d "${TMPDIR:-/tmp}/build-tests.XXXXXX")
 FAILED=()
 trap '[ ${#FAILED[@]} -gt 0 ] || rm -rf "$LOGS"' EXIT
 run_suite() {  # run_suite NAME DIR COMMAND...: COMMAND runs in DIR
-    local name=$1 dir=$2 log status
+    local name=$1 dir=$2 log status=0
     shift 2
     log="$LOGS/${name//\//_}.log"
     echo "== $name"
-    if (cd "$dir" && "$@") >"$log"; then
+    (cd "$dir" && "$@") >"$log" || status=$?
+    if [ "$status" = 0 ]; then
         tail -n 1 "$log"
         return
-    else
-        status=$?
     fi
-    if grep -q '^FAIL' "$log"; then
-        grep '^FAIL' "$log"
+    if grep '^FAIL' "$log"; then
         tail -n 1 "$log" | grep -v '^FAIL' || true
     else
         tail -n 40 "$log"
@@ -96,10 +94,10 @@ else
 fi
 
 if [ "$TESTS" = 1 ]; then
-    # What needs no build comes first, so a failure there stops the build before it builds anything: the npm packages (acorn for the
-    # tools, jsdom for the browser tests), the repository's own tools (whichever plugins are built), and CLAUDE.md's
-    # organization rules in each plugin's shipped scripts (maps, long sections, long functions): what the plugin's
-    # tests/organization.json doesn't allow fails; with no such file yet, what is found is only printed.
+    # What needs no build comes first, so a failure there stops the build before it builds anything: the npm packages
+    # (acorn for the tools, jsdom for the browser tests), the repository's own tools (whichever plugins are built), and
+    # CLAUDE.md's organization rules in each plugin's shipped scripts (maps, long sections, long functions): what the
+    # plugin's tests/organization.json doesn't allow fails; with no such file yet, what is found is only printed.
     tools/npm-install.sh "$REFDIR"
     for suite in tools/tests/*.test.js; do
         run_suite "$suite" . node "$suite"
@@ -124,7 +122,8 @@ if [ "$TESTS" = 1 ]; then
     # non-zero on a failure. Some open the built DLL by a relative path, so every C# suite runs from its own folder.
     for plugin in "${PLUGINS[@]}"; do
         for csproj in "$plugin"/tests/*/*.csproj; do
-            run_suite "$(dirname "$csproj")" "$(dirname "$csproj")" dotnet run "${PROPS[@]}"
+            suite="$(dirname "$csproj")"
+            run_suite "$suite" "$suite" dotnet run "${PROPS[@]}"
         done
     done
     for plugin in "${PLUGINS[@]}"; do
