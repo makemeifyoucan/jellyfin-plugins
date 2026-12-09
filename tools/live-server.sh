@@ -169,10 +169,10 @@ for folder in "${FOLDERS[@]}"; do
     echo "installed $folder $version"
 done
 # "none" is Jellyfin as it is: a plugin installed in this data folder some other way (from a repository, through the
-# dashboard) goes too. Plugin settings stay in configurations/.
+# dashboard, a link to a build) goes too; rm removes a link, not what it points to. Plugin settings stay in
+# configurations/.
 if [ "${WANTED[*]}" = none ]; then
-    find "$DIR/data/plugins" -mindepth 1 -maxdepth 1 -type d ! -name configurations -printf 'removed %f\n' \
-        -exec rm -rf {} +
+    find "$DIR/data/plugins" -mindepth 1 -maxdepth 1 ! -name configurations -printf 'removed %f\n' -exec rm -rf {} +
 fi
 
 FFMPEG=$(command -v ffmpeg || true)

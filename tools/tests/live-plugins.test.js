@@ -104,6 +104,43 @@ r = server('none');
 check('server, "none" with a zip missing: passes the checks', r.curled === 1, r);
 fs.renameSync(path.join(scratch, 'beta.zip'), path.join(repo, 'artifacts', 'beta_1.0.0.0.zip'));
 
+// ---- live-server.sh, a whole start with "none" ----
+
+// A stand-in server: a stable build whose tarball holds a jellyfin that only says it started, and a curl that serves
+// that tarball and answers the few calls a start makes (signed in, no plugin loaded). It gets past the install step,
+// where "none" removes every plugin in the data folder, this repository's or not, and keeps their settings.
+const fake = path.join(scratch, 'fake');
+write(path.join(fake, 'tree', 'jellyfin', 'jellyfin'), '#!/bin/bash\necho "Startup complete"\n', 0o755);
+const tarball = path.join(fake, 'jellyfin.tar.gz');
+spawnSync('tar', ['-czf', tarball, '-C', path.join(fake, 'tree'), 'jellyfin']);
+const fakeBin = path.join(fake, 'bin');
+write(path.join(fakeBin, 'pgrep'), '#!/bin/bash\nexit 1\n', 0o755);
+write(path.join(fakeBin, 'curl'), `#!/bin/bash
+out=; url=; for a; do [ "$prev" = -o ] && out=$a; case $a in http*) url=$a ;; esac; prev=$a; done
+case $url in
+    *.tar.gz) cp "${tarball}" "$out" ;;
+    */Users/AuthenticateByName) echo '{"AccessToken":"t"}' ;;
+    */Plugins) echo '[]' ;;
+    *) [ -n "$out" ] || echo '{"StartupWizardCompleted":true,"Version":"12.4.0"}' ;;
+esac
+`, 0o755);
+const live = path.join(scratch, 'live-whole');
+const plugins = path.join(live, 'data', 'plugins');
+write(path.join(plugins, 'configurations', 'Jellyfin.Plugin.Other.xml'), '<x/>');
+write(path.join(plugins, 'Other Plugin_1.2.0.0', 'meta.json'), '{}');
+write(path.join(plugins, 'alpha_0.9.0.0', 'meta.json'), '{}');
+write(path.join(scratch, 'elsewhere', 'meta.json'), '{}');
+fs.symlinkSync(path.join(scratch, 'elsewhere'), path.join(plugins, 'linked_1.0.0.0'));
+r = spawnSync('bash', [path.join(repo, 'tools', 'live-server.sh')], { encoding: 'utf8', timeout: 60000, env: {
+    ...process.env, PATH: fakeBin + ':' + process.env.PATH, JELLYFIN_VERSION: '12.4', JELLYFIN_LIVE_DIR: live,
+    JELLYFIN_LIVE_PLUGINS: 'none' } });
+r = { status: r.status, out: r.stdout + r.stderr, left: fs.readdirSync(plugins).sort() };
+check('server, a whole start with "none": up, every plugin folder gone (another source\'s, a link), settings kept',
+    r.status === 0 && r.out.includes('Jellyfin 12.4 at') && r.out.includes('removed Other Plugin_1.2.0.0') &&
+    JSON.stringify(r.left) === '["configurations"]' &&
+    fs.existsSync(path.join(plugins, 'configurations', 'Jellyfin.Plugin.Other.xml')) &&
+    fs.existsSync(path.join(scratch, 'elsewhere', 'meta.json')), r);
+
 // ---- live-pages.js: checked before it loads Playwright ----
 
 r = pages('none');
