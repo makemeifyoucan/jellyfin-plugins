@@ -92,6 +92,9 @@
             var more = false;
             var cut = false;
             var followFrom = null;
+            // The list's url (its file and filters): Show older and following ask with it, not with words typed since.
+            var readWith = null;
+            var fileSize = null; // when the list was read or last followed: smaller, the file was cut back or replaced
             var began = null; // following: the last entry's offset when it began; what is past it was written since
             var timer = null;
             var searchTimer = null;
@@ -271,25 +274,27 @@
                 drawFollow();
             }
 
-            function url(extra) {
+            function url() {
                 var p = ['file=' + encodeURIComponent(q('sciFile').value)];
                 if (q('sciLevel').value) { p.push('level=' + encodeURIComponent(q('sciLevel').value)); }
                 if (q('sciSearch').value.trim()) { p.push('q=' + encodeURIComponent(q('sciSearch').value.trim())); }
-                return ApiClient.getUrl('ServerControlInterface/Log') + '?' + p.concat(extra || []).join('&');
+                return ApiClient.getUrl('ServerControlInterface/Log') + '?' + p.join('&');
             }
 
             function load() {
-                var mine = ++asking;
+                var mine = ++asking, asked = url();
                 if (!q('sciFile').value) {
                     nothing('', 'No log files.');
                     return Promise.resolve();
                 }
-                return ApiClient.getJSON(url()).then(function (r) {
+                return ApiClient.getJSON(asked).then(function (r) {
                     if (mine !== asking) { return; }
                     entries = mark(list(r && r.Entries));
                     more = !!(r && r.More);
                     cut = !!(r && r.Cut);
                     followFrom = r ? r.Last : null;
+                    fileSize = r ? r.Size : null;
+                    readWith = asked;
                     draw();
                 }, function () {
                     if (mine !== asking) { return; }
@@ -302,7 +307,7 @@
                 if (!last) { return Promise.resolve(); }
                 var mine = asking;
                 q('sciOlder').disabled = true;
-                return ApiClient.getJSON(url(['before=' + last.Offset])).then(function (r) {
+                return ApiClient.getJSON(readWith + '&before=' + last.Offset).then(function (r) {
                     // Only onto the list it was asked for: a filter changed meanwhile loads another (asked before or since).
                     if (mine !== asking || entries[entries.length - 1] !== last) { return; }
                     entries = entries.concat(mark(list(r && r.Entries)));
@@ -323,14 +328,19 @@
                     if (followFrom == null) { load().then(follow, follow); return; }
                     if (began == null) { began = followFrom; }
                     var mine = asking, from = followFrom;
-                    ApiClient.getJSON(url(['after=' + from])).then(function (r) {
+                    ApiClient.getJSON(readWith + '&after=' + from).then(function (r) {
                         // Only onto the list it was asked from: two can be out (one slower than EVERY, a dropped answer scheduling the next).
                         // Nor once Follow is off: its marks are gone, and nothing more comes in.
                         if (!visible || !q('sciFollow').checked || mine !== asking || from !== followFrom || !r) { return; }
+                        // Smaller than it was: the file was cut back or replaced, and what is shown of it may be gone. Read
+                        // again, following beginning again in it, as in a new day's file.
+                        if (r.Size < fileSize) {
+                            began = null;
+                            return load();
+                        }
                         // More was written than one answer holds (it has the newest): the list read again, so Show older
-                        // reaches the rest. So too when the file ends before where following went on from (LogReader then
-                        // answers its size): it was cut back or replaced, and what is shown of it may be gone.
-                        if (r.More || r.Last < from) { return load(); }
+                        // reaches the rest.
+                        if (r.More) { return load(); }
                         var fresh = list(r.Entries);
                         var knew = {};
                         entries.forEach(function (e) { knew[e.Offset] = e; });
@@ -344,6 +354,7 @@
                         if (dropped) { more = true; }
                         entries = kept.slice(0, room);
                         followFrom = r.Last;
+                        fileSize = r.Size;
                         if (fresh.length || dropped) { draw(followRows(old, fresh, from)); }
                         return newDay(mine);
                     }, function () { /* the server may be restarting: try again */ }).then(follow, follow);

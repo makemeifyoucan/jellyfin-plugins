@@ -63,8 +63,9 @@ function makeServer() {
             if (after !== null) { found = found.filter(e => e.Offset >= +after); }
             if (before !== null) { found = found.filter(e => e.Offset < +before); }
             const page = found.slice(-limit).reverse();
-            return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: this.log.length ? this.log[this.log.length - 1].Offset : 0,
-                Cut: after === null && !!this.cut });
+            const last = this.log.length ? this.log[this.log.length - 1].Offset : 0;
+            return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: last,
+                Size: this.log.length ? last + 50 : 0, Cut: after === null && !!this.cut });
         }
     };
 }
@@ -214,10 +215,53 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         const texts = () => rows().map(r => r.querySelector('.sciMessage').textContent).join('|');
         check('follow, the file cut back: the list read again, the gone entry not left', texts() === 'Slow start|Error downloading image' &&
             doc.querySelector('#sciFollow').checked, texts());
+        // Following begins again in it, as in a new day's file: what is written after is marked, also once read again.
+        server.log.push(entry(310, 'Error', 'After the cut'));
+        await until(() => /After the cut/.test(texts()));
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        const marked = () => rows().map(r => r.querySelector('.sciMessage').textContent + (r.classList.contains('sciNew') ? '*' : '')).join('|');
+        check('follow, the file cut back: what is written after it marked, also when the list is read again', marked() === 'After the cut*|Slow start', marked());
         server.log = [];
         await wait(120);
         check('follow, the file emptied: says so, nothing of the old list, Show older gone', rows().length === 0 && doc.querySelector('#sciSummary').textContent === 'The file is empty.' &&
             doc.querySelector('#sciOlder').classList.contains('hide') && errors.length === 0, texts() + ' / ' + doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // A file of one entry emptied while followed: the answer from its only entry's offset says nothing new (no entry,
+        // the same Last), but the file is smaller than it was, so the list is read again.
+        const server = makeServer();
+        server.log = [entry(0, 'Information', 'Only line')];
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log = [];
+        await wait(120);
+        check('follow, a file of one entry emptied: read again, says so', rows().length === 0 && doc.querySelector('#sciSummary').textContent === 'The file is empty.' &&
+            errors.length === 0, rows().length + ' / ' + doc.querySelector('#sciSummary').textContent);
+        close();
+    }
+    {
+        // Words typed in the search box while following: until their list is read (after the pause in typing), the list
+        // shown is still followed as it was read, so nothing asked with the new words is put onto it.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(60);
+        const n = server.asked.length;
+        doc.querySelector('#sciSearch').value = 'zzz';
+        doc.querySelector('#sciSearch').dispatchEvent(new w.Event('input'));
+        await wait(300);
+        const typed = server.asked.slice(n).filter(u => u.pathname.endsWith('/Log'));
+        const early = typed.filter(u => u.searchParams.get('q') === 'zzz').length, followed = typed.filter(u => u.searchParams.has('after') && !u.searchParams.get('q')).length;
+        await wait(250);
+        check('follow while words are typed: followed as it was read until they are, then their list', early === 0 && followed >= 3 && rows().length === 0 &&
+            /^No entries: matching "zzz"\./.test(doc.querySelector('#sciSummary').textContent) &&
+            server.asked.slice(n).some(u => u.searchParams.has('after') && u.searchParams.get('q') === 'zzz') && errors.length === 0,
+            early + ' / ' + followed + ' / ' + doc.querySelector('#sciSummary').textContent);
         close();
     }
     {

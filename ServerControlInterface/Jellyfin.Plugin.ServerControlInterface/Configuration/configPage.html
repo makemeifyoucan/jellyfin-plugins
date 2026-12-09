@@ -318,7 +318,9 @@
             }
 
             // The plan and maintenance mode drawn are those the page script knows (what its sci-status is about). False
-            // without its word for them (an older page script, or none), or with nothing drawn: asked as before.
+            // without its word for them (an older page script, or none), or with nothing drawn: asked as before. Whole, as
+            // its sci-status compares them: while maintenance mode refuses requests, its count may have moved between the
+            // two answers, and the page then asks again, as it did before.
             function shows() {
                 var sci = window.ServerControlInterface;
                 var known = sci && sci.state && sci.state().status;
