@@ -88,7 +88,8 @@
     var knownBoot = null;
     var status = null; // the latest /Status
     var statusAt = 0; // when it was last asked for, answered or not (the alerts' look every few minutes)
-    var statusAsked = 0; // loadStatus's latest request; a change made here (a cancel, a sign-out) moves it on too
+    var statusAsked = 0; // loadStatus's latest request: only its answer is kept
+    var statusFloor = 0; // and none to a request up to this one, sent before a change made here (a cancel, a sign-out)
     var alertsShown = []; // the keys of the alerts the card shows: Dismiss marks those
     var mon = null; // the restart being followed
     var timer = null;
@@ -253,7 +254,7 @@
         statusAt = Date.now();
         var mine = ++statusAsked;
         return api('ServerControlInterface/Status').then(json).then(function (s) {
-            if (mine === statusAsked) {
+            if (mine === statusAsked && mine > statusFloor) {
                 status = s;
                 forgetAlerts(s && s.Alerts);
                 sawBoot(s && s.BootId);
@@ -301,7 +302,7 @@
         }
         var style = document.createElement('style');
         style.id = 'sciStyle';
-        style.textContent = [
+        style.textContent = plainFirst([
             '.sciCard{position:fixed;right:1em;bottom:calc(1em + env(safe-area-inset-bottom,0px));z-index:1250;width:22em;max-width:calc(100vw - 2em);box-sizing:border-box;padding:.9em 1em;border-radius:8px;',
             'background:var(--jf-palette-background-paper,#202020);color:var(--jf-palette-text-primary,#fff);border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12));box-shadow:0 4px 18px rgba(0,0,0,.35);font-size:.95em;line-height:1.4}',
             '.sciCard.sciAbovePlayer{bottom:calc(6.5em + env(safe-area-inset-bottom,0px))}',
@@ -322,7 +323,7 @@
             '.sciButton{font:inherit;cursor:pointer;border-radius:4px;padding:.45em .9em;border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12));background:transparent;color:inherit}',
             '.sciButton.sciPrimary{background:var(--jf-palette-primary-main,#00a4dc);border-color:transparent;color:var(--jf-palette-primary-contrastText,#fff)}',
             '.sciButton:disabled{opacity:.6;cursor:default}',
-            '.sciBackdrop{position:fixed;inset:0;z-index:1300;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:1em}',
+            '.sciBackdrop{position:fixed;top:0;right:0;bottom:0;left:0;z-index:1300;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:1em}',
             '.sciDialog{width:34em;max-width:100%;max-height:calc(100vh - 2em);overflow:auto;box-sizing:border-box;padding:1.2em 1.4em;border-radius:8px;',
             'background:var(--jf-palette-background-paper,#202020);color:var(--jf-palette-text-primary,#fff);line-height:1.4}',
             '.sciDialog h2{margin:0 0 .6em;font-size:1.4em;font-weight:600}',
@@ -346,8 +347,17 @@
             '.sciMaintenance .sciDialog{border:1px solid var(--jf-palette-divider,rgba(255,255,255,.12))}',
             '.sciMaintenance .sciDialog:focus{outline:none}',
             '@media (max-width:40em){.sciCard{right:.5em;left:.5em;width:auto;max-width:none}}'
-        ].join('');
+        ].join(''));
         (document.head || document.documentElement).appendChild(style);
+    }
+
+    // An older engine (jellyfin-web still supports Chrome 38) drops a declaration with var() (Chrome 49) or env() (Chrome
+    // 69) whole: the card would have no background or no place, the maintenance screen no background. Each is written
+    // first with the fallbacks in place of var() and env(), then as it is, which a newer engine takes.
+    function plainFirst(css) {
+        return css.replace(/([\w-]+):([^;{}]*\b(?:var|env)\([^;{}]*)/g, function (all, property, value) {
+            return property + ':' + value.replace(/\b(?:var|env)\([\w-]+,((?:[^()]|\([^()]*\))*)\)/g, '$1') + ';' + all;
+        });
     }
 
     // ---------------------------------------------------------------- wraps
@@ -607,13 +617,17 @@
     // ---------------------------------------------------------------- following a restart
 
     function follow(kind) {
+        // A restart or shutdown under way: a held request has nothing left to decide, with the card or without. Not a
+        // dropped connection, which may be no restart (a moment without Wi-Fi): the dialog and the request it holds stay.
+        if (kind !== 'lost') {
+            closeDialog(true);
+        }
         if (!OPT.card) {
             return;
         }
         if (mon && ACTIVE[mon.phase]) {
             if (mon.kind === 'lost' && kind !== 'lost') {
                 mon.kind = kind; // the server said why after all
-                closeDialog(true);
                 save();
                 render();
             }
@@ -635,11 +649,6 @@
             title: mon && OUR_TITLE.test(document.title) ? mon.title : document.title // the page's, not a finished restart's
         };
         cardHidden = false;
-        // A restart or shutdown under way: a held request has nothing left to decide. Not a dropped connection, which
-        // may be no restart (a moment without Wi-Fi): the dialog and the request it holds stay.
-        if (kind !== 'lost') {
-            closeDialog(true);
-        }
         save();
         render();
         tick();
@@ -689,6 +698,9 @@
                 mon.phase = answer;
             } else {
                 answered(answer);
+            }
+            if (mon.kind === 'lost' && mon.phase === 'starting') {
+                closeDialog(true); // the dropped connection was a restart after all (as for follow and back)
             }
         }, function () {
             if (!stale()) {
@@ -1235,13 +1247,15 @@
 
     // -------------------------------- its buttons
 
-    // A button that rewrote the card it is on leaves focus on that card, if it is still there (a keyboard or screen
-    // reader user would otherwise start again from the top of the page): on the alerts' next Dismiss or the report's
-    // Done, else on the card itself. Never on Turn off or Cancel restart: they act at once, and a second Enter (after
-    // the last Dismiss, say) would act. Not once focus has moved on (while the server answered).
-    function keepFocus(card, b) {
+    // A button that rewrote the card it is on leaves focus on the card, if there is one (a keyboard or screen reader
+    // user would otherwise start again from the top of the page): on the alerts' next Dismiss or the report's Done, else
+    // on the card itself. The card may be a new element (the one under a restart's, once Done ends that). Never on Turn
+    // off or Cancel restart: they act at once, and a second Enter (after the last Dismiss, say) would act. Not once
+    // focus has moved on (while the server answered).
+    function keepFocus(b) {
+        var card = document.getElementById('sciCard');
         var a = document.activeElement;
-        if (!card.parentNode || card.contains(b) || (a && a !== document.body)) {
+        if (!card || card.contains(b) || (a && a !== document.body)) {
             return;
         }
         var next = card.querySelector('[data-sci="alertsSeen"]') || card.querySelector('[data-sci="done"]');
@@ -1259,6 +1273,7 @@
             return;
         }
         var what = b.getAttribute('data-sci');
+        var asked = statusAsked; // the latest look before a change sent from here
         if (what === 'reload') {
             reloadNow();
         } else if (what === 'stay') {
@@ -1280,13 +1295,13 @@
                 if (!r.ok && r.status !== 404) { // 404: no plan left to cancel
                     throw new Error();
                 }
-                // A look on its way may have been answered before the cancel.
-                statusAsked++;
+                // A look sent before the cancel may have been answered before it; one sent since, after it.
+                statusFloor = Math.max(statusFloor, asked);
                 if (status) {
                     status.Plan = null;
                 }
                 renderPlan();
-                keepFocus(card, b);
+                keepFocus(b);
             }).catch(function () {
                 b.disabled = false;
                 b.textContent = 'Didn\'t cancel. Try again';
@@ -1306,18 +1321,17 @@
         } else if (what === 'maintOff') {
             b.disabled = true;
             api('ServerControlInterface/Maintenance', { method: 'DELETE' }).then(json).then(function (line) {
-                // As for a cancel.
-                statusAsked++;
+                statusFloor = Math.max(statusFloor, asked); // as for a cancel
                 if (status) {
                     status.Maintenance = line;
                 }
                 renderPlan();
-                keepFocus(card, b);
+                keepFocus(b);
             }, function () {
                 b.disabled = false;
             });
         }
-        keepFocus(card, b);
+        keepFocus(b);
     }
 
     // -------------------------------- a scheduled restart, maintenance mode and the health alerts
@@ -1539,7 +1553,7 @@
     }
 
     function updateDialog(d) {
-        var s = status;
+        var s = d.status || status;
         var watching = s && s.Streams ? s.Streams.length : 0;
         d.part['desc-now'].textContent = watching
             ? 'Stops ' + plural(watching, 'stream', 'streams') + ' straight away.'
@@ -1571,6 +1585,7 @@
             if (dialog !== d) {
                 return;
             }
+            d.status = s; // its own: a later look may have failed, leaving the shared one older
             d.part.now.innerHTML = nowSummary(s);
             if (!d.typed) {
                 d.part.minutes.value = s.CountdownMinutes || 5;
@@ -1898,7 +1913,7 @@
             admin = null;
             status = null;
             statusAt = 0;
-            statusAsked++;
+            statusFloor = statusAsked;
             alertsShown = [];
             if (!following()) {
                 cardHidden = false;
@@ -1914,9 +1929,14 @@
                     sawBoot(p.bootId);
                 }, function () { /* asked again later */ });
             }
-            // At once from what it has (off the dashboard no card, on the Server health page no alerts), then from the
-            // server's answer: also under a restart's card, for when that goes (after the reload's report, say).
-            renderPlan();
+            // A card shown is drawn again at once for this page (off the dashboard none, on the Server health page no
+            // alerts); none is drawn from what this tab saw before it left the dashboard, which may be long gone. Then
+            // from the server's answer: also under a restart's card, for when that goes (after the reload's report, say).
+            if (document.querySelector('#sciCard:not([data-notice])')) {
+                renderPlan();
+            } else {
+                tell(); // as renderPlan does: the settings page hears of a sign-out's status cleared
+            }
             if (isAdmin === true && onAdminPage()) {
                 loadStatus().catch(function () { /* the card waits for the next look */ });
             }

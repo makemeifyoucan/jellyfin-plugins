@@ -304,12 +304,15 @@ Check("disk: server folders, plenty = ok", HealthRules.DiskLevel(100 * G, 500 * 
 Check("disk: libraries only, 3 GB = warning, 0.5 GB = error, 6 GB = ok", HealthRules.DiskLevel(3 * G, 8000 * G, false) == Level.Warning && HealthRules.DiskLevel(G / 2, 8000 * G, false) == Level.Error && HealthRules.DiskLevel(6 * G, 8000 * G, false) == Level.Ok);
 Check("disk: not measured = ok", HealthRules.DiskLevel(-1, 0, true) == Level.Ok);
 Check("disk: server folders on a disk of unknown size: the fixed limits", HealthRules.DiskLevel(8 * G, 0, true) == Level.Warning && HealthRules.DiskLevel(G, 0, true) == Level.Error);
-// A small disk kept for the server's folders (a 4 GB RAM disk for conversions, a 16 GB card): the limits are a tenth and a
-// quarter of its size, or it would never be clear of them.
-Check("disk: a small disk with server folders, against its size: 4 GB with 3 GB free = ok, 0.5 GB = warning, 0.25 GB = error; 16 GB with 8 GB free = ok",
-    HealthRules.DiskLevel(3 * G, 4 * G, true) == Level.Ok && HealthRules.DiskLevel(G / 2, 4 * G, true) == Level.Warning && HealthRules.DiskLevel(G / 4, 4 * G, true) == Level.Error
-    && HealthRules.DiskLevel(8 * G, 16 * G, true) == Level.Ok,
-    string.Join(",", HealthRules.DiskLevel(3 * G, 4 * G, true), HealthRules.DiskLevel(G / 2, 4 * G, true), HealthRules.DiskLevel(G / 4, 4 * G, true), HealthRules.DiskLevel(8 * G, 16 * G, true)));
+// A RAM disk kept small for conversions (4 GB): the limits are a tenth and a quarter of its size, or it would never be clear
+// of them. Only a RAM disk: a ZFS dataset's size is what it uses plus what is left in its pool, so a small one on a nearly
+// full pool (3 GB used, 1.5 GB left) would pass.
+Check("disk: a RAM disk with server folders, against its size: 4 GB with 3 GB free = ok, 0.5 GB = warning, 0.25 GB = error",
+    HealthRules.DiskLevel(3 * G, 4 * G, true, true) == Level.Ok && HealthRules.DiskLevel(G / 2, 4 * G, true, true) == Level.Warning && HealthRules.DiskLevel(G / 4, 4 * G, true, true) == Level.Error,
+    string.Join(",", HealthRules.DiskLevel(3 * G, 4 * G, true, true), HealthRules.DiskLevel(G / 2, 4 * G, true, true), HealthRules.DiskLevel(G / 4, 4 * G, true, true)));
+Check("disk: another small disk with server folders keeps the fixed limits: 1.5 GB free of 4.5 GB = error, 8 GB of 16 GB = warning",
+    HealthRules.DiskLevel(3 * G / 2, 9 * G / 2, true) == Level.Error && HealthRules.DiskLevel(8 * G, 16 * G, true) == Level.Warning,
+    string.Join(",", HealthRules.DiskLevel(3 * G / 2, 9 * G / 2, true), HealthRules.DiskLevel(8 * G, 16 * G, true)));
 var folders = new List<FolderLine>
 {
     new() { Label = "Server data", Path = "/config", Server = true, DeviceId = "a", FreeBytes = 50 * G, UsedBytes = 50 * G },
@@ -324,6 +327,10 @@ Check("disks: grouped by device, missing left out", disks.Count == 3 && disks.Su
 Check("disks: worst first", disks[0].Folders[0].Label == "Movies" && disks[0].Level == Level.Warning && disks[0].TotalBytes == 4000 * G);
 Check("disks: server folders first in a disk", string.Join(",", disks.First(d => d.Id == "a").Folders.Select(f => f.Label)) == "Cache,Server data,Anime" && disks.First(d => d.Id == "a").Level == Level.Ok);
 Check("disks: unknown device grouped by path", disks.Any(d => d.Id == "/music"));
+FolderLine Transcodes(string? type) => new() { Label = "Transcodes", Path = "/transcodes", Server = true, DeviceId = "t", StorageType = type, FreeBytes = 3 * G, UsedBytes = G };
+Check("disks: a RAM disk (Jellyfin's StorageType Ram) is measured against its size, another type isn't",
+    HealthRules.Disks(new[] { Transcodes("Ram") })[0].Level == Level.Ok && HealthRules.Disks(new[] { Transcodes("Fixed") })[0].Level == Level.Warning,
+    HealthRules.Disks(new[] { Transcodes("Ram") })[0].Level + "," + HealthRules.Disks(new[] { Transcodes("Fixed") })[0].Level);
 
 // ---------------- Health: the log
 var log = new[]

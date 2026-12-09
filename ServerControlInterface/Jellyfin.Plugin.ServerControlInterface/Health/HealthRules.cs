@@ -13,11 +13,11 @@ public static partial class HealthRules
 
     /// <summary>
     /// A disk's level. The server's own folders need room for the database, images and conversions: an error under
-    /// 2 GB free, a warning under 10 GB or 5%; on a small disk (a RAM disk for conversions, an SD card), an error under
-    /// a tenth of its size where that is less than 2 GB, and a warning under a quarter where that is less than 10 GB.
-    /// A disk of libraries only is often kept nearly full on purpose: an error under 1 GB, a warning under 5 GB.
+    /// 2 GB free, a warning under 10 GB or 5%; on a RAM disk (for conversions), an error under a tenth of its size where
+    /// that is less than 2 GB, and a warning under a quarter where that is less than 10 GB. A disk of libraries only is
+    /// often kept nearly full on purpose: an error under 1 GB, a warning under 5 GB.
     /// </summary>
-    public static Level DiskLevel(long freeBytes, long totalBytes, bool holdsServerFolders)
+    public static Level DiskLevel(long freeBytes, long totalBytes, bool holdsServerFolders, bool ramDisk = false)
     {
         if (freeBytes < 0)
         {
@@ -26,8 +26,10 @@ public static partial class HealthRules
 
         if (holdsServerFolders)
         {
-            // A small disk kept for them on purpose would never be clear of the fixed limits.
-            var size = totalBytes > 0 ? totalBytes : long.MaxValue;
+            // A RAM disk kept small on purpose would never be clear of the fixed limits. Only a RAM disk: the size other
+            // disks give isn't always theirs (a ZFS dataset's is what it uses plus what is left in its pool, so it shrinks
+            // as the pool fills).
+            var size = ramDisk && totalBytes > 0 ? totalBytes : long.MaxValue;
             if (freeBytes < Math.Min(2 * GB, size / 10))
             {
                 return Level.Error;
@@ -55,7 +57,7 @@ public static partial class HealthRules
                     TotalBytes = g.Max(f => f.FreeBytes + Math.Max(0, f.UsedBytes)),
                     Folders = g.OrderBy(f => f.Server ? 0 : 1).ThenBy(f => f.Label, StringComparer.OrdinalIgnoreCase).ToList()
                 };
-                disk.Level = DiskLevel(disk.FreeBytes, disk.TotalBytes, g.Any(f => f.Server));
+                disk.Level = DiskLevel(disk.FreeBytes, disk.TotalBytes, g.Any(f => f.Server), first.StorageType == nameof(System.IO.DriveType.Ram));
                 return disk;
             })
             .OrderByDescending(d => d.Level).ThenBy(d => d.TotalBytes > 0 ? (double)d.FreeBytes / d.TotalBytes : 1).ToList();

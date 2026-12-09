@@ -262,10 +262,10 @@ async function open(opts = {}) {
 }
 
 // An older engine, as the script finds it before jellyfin-web's polyfills: no URL searchParams (Chrome 51),
-// Object.assign (45), Element.closest (41) or fetch (42). Each is noted in taken as [object, key, descriptor], for the
-// test to put back as it was.
+// Object.assign (45), Element.closest (41), Element.matches (34: only webkitMatchesSelector) or fetch (42). Each is noted
+// in taken as [object, key, descriptor], for the test to put back as it was.
 function takeNewer(w, taken) {
-    [[w.URL.prototype, 'searchParams'], [w.Object, 'assign'], [w.Element.prototype, 'closest'], [w, 'fetch']].forEach(([obj, key]) => {
+    [[w.URL.prototype, 'searchParams'], [w.Object, 'assign'], [w.Element.prototype, 'closest'], [w.Element.prototype, 'matches'], [w, 'fetch']].forEach(([obj, key]) => {
         taken.push([obj, key, Object.getOwnPropertyDescriptor(obj, key)]);
         delete obj[key];
     });
@@ -711,6 +711,39 @@ async function restartThrough(t, opts = {}) {
         announce(t);
         await until(() => t.card() && /restarting/.test(t.card().textContent));
         check('lost: ...then the server saying it restarts closes the dialog, cancelling its request', !t.dialog() && !!xhr.aborted && t.xhrSent.length === 0,
+            !!t.dialog() + ' ' + xhr.aborted + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // The card off: a restart the server says is under way still closes the dialog, cancelling the request it held
+        // (sent once the server is back, it would restart it again).
+        const t = await open({ query: 'v=1&replace=1&card=0&reload=1' });
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        xhr.abort = () => { xhr.aborted = true; };
+        xhr.send();
+        const held = !!t.dialog();
+        announce(t);
+        await wait(30);
+        check('card off: a restart announced closes the dialog, cancelling its request', held && !t.dialog() && !!xhr.aborted && !t.card() && t.xhrSent.length === 0,
+            held + ' ' + !!t.dialog() + ' ' + xhr.aborted);
+        await shut(t);
+    }
+    {
+        // ...or answering as starting (Jellyfin's 503 while it starts): a restart is under way after all, so the dialog
+        // closes and the request it held is cancelled (sent once the server is up, it would restart it again).
+        const t = await open();
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Restart');
+        xhr.abort = () => { xhr.aborted = true; };
+        xhr.send();
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        t.server.state = 'down';
+        ws.dispatchEvent(new t.w.Event('close'));
+        await until(() => t.card() && /Lost the connection/.test(t.card().textContent));
+        t.server.state = 'starting';
+        await until(() => t.card() && /Jellyfin is starting/.test(t.card().textContent));
+        check('lost: ...then the server answering as starting closes the dialog, cancelling its request', !t.dialog() && !!xhr.aborted && t.xhrSent.length === 0,
             !!t.dialog() + ' ' + xhr.aborted + ' ' + (t.card() && t.card().textContent));
         await shut(t);
     }
@@ -1198,6 +1231,14 @@ async function restartThrough(t, opts = {}) {
         taken.forEach(([obj, key, desc]) => Object.defineProperty(obj, key, desc));
         check('old engine: loads with no error and adds no fetch; a refusal shows the maintenance screen, which asks with jellyfin-web\'s fetch, and its button works',
             loaded && shown && closed && t.errors.length === 0, [loaded, shown, closed, t.errors.join(' | ')].join(' '));
+        // Its styles: an older engine drops a declaration it can't read whole, so the screen must not need inset (Chrome
+        // 87), and each declaration with var() (49) or env() (69) comes after its plain form, which such an engine keeps.
+        const css = t.doc.getElementById('sciStyle') ? t.doc.getElementById('sciStyle').textContent : '';
+        const decls = css.split(/[;{}]/);
+        const newer = /\b(?:var|env)\(/;
+        const unplain = decls.filter((d, i) => newer.test(d) && !(i > 0 && !newer.test(decls[i - 1]) && decls[i - 1].split(':')[0] === d.split(':')[0]));
+        check('old engine: the styles need no inset, and each declaration with var() or env() follows its plain form',
+            css.length > 0 && !/[{;]inset:/.test(css) && unplain.length === 0, (/[{;]inset:/.test(css) ? 'inset; ' : '') + unplain.slice(0, 3).join(' | '));
         await shut(t);
     }
     {
@@ -1492,6 +1533,23 @@ async function restartThrough(t, opts = {}) {
         await shut(t);
     }
     {
+        // The report's Done with the maintenance card under it: that card is drawn in a new element, and focus goes onto
+        // it, not to the top of the page.
+        const server = makeServer();
+        server.maint = Object.assign({}, maintOn);
+        server.token = null;
+        setTimeout(() => { server.token = 'tok'; }, 100);
+        const t = await open({ server, timing: { reportFor: 60000 }, session: { kind: 'restart', startedAt: Date.now() - 30000, phase: 'report', seconds: 21, failed: [], stillWaiting: [] } });
+        await until(() => statusReads(server) > 0, 1000);
+        await wait(50);
+        const done = t.card() && t.card().querySelector('[data-sci="done"]');
+        done.focus();
+        t.click(done);
+        check('focus: the report\'s Done, the maintenance card under it: on that card, drawn anew', !!t.card() && /Maintenance mode is on/.test(t.card().textContent) &&
+            t.doc.activeElement === t.card(), t.doc.activeElement && t.doc.activeElement.outerHTML.slice(0, 60));
+        await shut(t);
+    }
+    {
         // The sign-in page's notice hidden, then an administrator signs in: the dashboard's maintenance card shows.
         const server = makeServer();
         server.maint = Object.assign({}, maintOn);
@@ -1565,6 +1623,15 @@ async function restartThrough(t, opts = {}) {
         await until(() => !t.card());
         await out;
         check('card: ...and one sent before Turn off succeeded: maintenance mode doesn\'t come back', !t.card(), t.card() && t.card().textContent);
+        server.maint = Object.assign({}, maintOn);
+        await t.w.ServerControlInterface.refresh();
+        t.click(t.card().querySelector('[data-sci="maintOff"]'));
+        server.plan = { Mode: 'idle', By: 'another admin' };
+        out = slowLook(); // sent after the Turn off was, so answered with what came after it
+        await out;
+        await wait(20);
+        check('card: ...but one sent after Turn off was sent is kept: another administrator\'s new plan shows', !!t.card() && /Restart scheduled/.test(t.card().textContent),
+            t.card() && t.card().textContent);
         await shut(t);
     }
     {
@@ -1677,6 +1744,25 @@ async function restartThrough(t, opts = {}) {
         const heads = Array.from(t.card().querySelectorAll('.sciHead b')).map(b => b.textContent);
         check('alerts: below a scheduled restart', heads.length === 2 && heads[0] === 'Restart scheduled' && /^Server health/.test(heads[1]) &&
             !!t.card().querySelectorAll('.sciHead')[1].classList.contains('sciSecond'), heads.join('|'));
+        await shut(t);
+    }
+    {
+        // Back on a dashboard page after a while away: no card drawn from the /Status this tab saw before it left (a plan
+        // cancelled elsewhere meanwhile would show, and stay while the look fails), only from the server's answer.
+        const server = makeServer();
+        server.plan = { Mode: 'idle', By: 'admin' };
+        const t = await open({ server });
+        await until(() => t.card() && /Restart scheduled/.test(t.card().textContent));
+        t.w.location.hash = '#/home';
+        await wait(60);
+        const away = !t.card();
+        server.plan = null;
+        server.statusFails = 1;
+        t.w.location.hash = '#/dashboard';
+        await until(() => server.statusFails === 0, 1000);
+        await wait(30);
+        check('card: back on the dashboard, nothing drawn from the /Status from before it left (a plan cancelled meanwhile), its look failing',
+            away && server.statusFails === 0 && !t.card(), away + ' ' + (t.card() && t.card().textContent));
         await shut(t);
     }
     {
@@ -1838,6 +1924,27 @@ async function restartThrough(t, opts = {}) {
     }
 
     // ---------------- the dialog
+    {
+        // The dialog's own answer is newer than the shared one when a look sent after it failed (only the latest look's
+        // answer is kept): what Now stops is said from the dialog's, as the list of who is watching above it.
+        const server = makeServer();
+        const t = await open({ server });
+        await until(() => statusReads(server) > 0);
+        await wait(50);
+        server.streams = [{ User: 'Sam', Device: 'Living room TV', Title: 'Film', Transcoding: false }];
+        server.statusDelay = 100;
+        t.w.ServerControlInterface.openRestartDialog();
+        await wait(20);
+        server.statusFails = 1;
+        await t.w.ServerControlInterface.refresh().catch(() => {});
+        await until(() => /Sam/.test(t.dialog().textContent), 1000);
+        t.click(t.dialog().querySelector('[data-mode="now"]'));
+        const go = t.dialog().querySelector('[data-act="go"]').textContent;
+        check('dialog: what Now stops, from its own answer when a look sent after it failed', go === 'Restart now, stopping 1 stream' && /Stops 1 stream/.test(t.dialog().textContent),
+            go + ' / ' + t.dialog().textContent.slice(0, 200));
+        t.dialog().querySelector('[data-act="cancel"]') && t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        await shut(t);
+    }
     {
         // Someone is watching: the dialog picks a warning first, and says what Now would do.
         const server = makeServer();
