@@ -472,8 +472,8 @@ static class Services
         check("sessions: only the video converted counts as converting, and its bitrate alone; the two streams converting only their audio apart",
             Count("Transcoding") == 1 && Count("TranscodeBitrate") == 8_000_000 && Count("AudioTranscoding") == 2, seen);
 
-        // A playing file's streams (its codecs, the page's "from"): read from Jellyfin (a database query) once while it
-        // plays, not at every look; once it has stopped, read again when it plays again.
+        // A playing file's streams (its codecs, the page's "from"): those of the version playing, which Jellyfin keeps on
+        // the session, with no database query at each look; without them, the item's own (a query).
         var asked = 0;
         var mediaSources = BaseItem.MediaSourceManager;
         BaseItem.MediaSourceManager = Fake<IMediaSourceManager>.Of((m, _) =>
@@ -489,17 +489,15 @@ static class Services
         try
         {
             var film = Playing("film");
-            film.FullNowPlayingItem = new Movie { Id = Guid.NewGuid(), Name = "Film" };
-            var now = new[] { film };
-            var watching = Sessions(Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? now : null));
-            var looks = new List<SessionsSnapshot> { await watching.SnapshotAsync(), await watching.SnapshotAsync() };
-            var askedWhilePlaying = asked;
-            now = Array.Empty<SessionInfo>();
-            await watching.SnapshotAsync();
-            now = new[] { film };
-            looks.Add(await watching.SnapshotAsync());
-            check("sessions: a playing file's streams read once while it plays, not at every look; again once it plays again",
-                askedWhilePlaying == 1 && asked == 2 && looks.All(l => l.Sessions.Single().Playing?.FromVideoCodec == "hevc"), $"asked {askedWhilePlaying} times while it played, {asked} in all");
+            film.FullNowPlayingItem = new Movie { Id = film.NowPlayingItem.Id, Name = "Film" };
+            film.NowPlayingItem.MediaStreams = new[] { new MediaStream { Type = MediaStreamType.Video, Codec = "h264", Width = 1920, Height = 1080 } };
+            var watching = Sessions(Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? new[] { film } : null));
+            var looks = new[] { await watching.SnapshotAsync(), await watching.SnapshotAsync() };
+            check("sessions: a playing file's streams are the playing version's, kept on the session: no query at each look",
+                asked == 0 && looks.All(l => l.Sessions.Single().Playing is { FromVideoCodec: "h264", FromWidth: 1920 }), $"asked {asked} times, from {looks[0].Sessions.Single().Playing?.FromVideoCodec}");
+            film.NowPlayingItem.MediaStreams = null;
+            var unprobed = await watching.SnapshotAsync();
+            check("sessions: without them (no media source), the item's own", asked == 1 && unprobed.Sessions.Single().Playing?.FromVideoCodec == "hevc", $"asked {asked} times");
         }
         finally
         {
