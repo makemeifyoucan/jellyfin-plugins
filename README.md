@@ -45,16 +45,19 @@ plugin's README has the details.
 
 It builds every plugin (each top-level folder with a `build.yaml`), or only the one `--plugin` names, runs their tests
 (DogEar's include a real `ffmpeg` combine), and writes one release zip per plugin to `artifacts/`. Rebuilding an
-unchanged version gives the same zip and checksum. What needs no build comes first, so a failure there stops it at
-once: it installs the npm packages again if `node_modules` isn't what `package-lock.json` names
-(`tools/npm-install.sh`; offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest
-already), runs the tests of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files
-against the organization rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A
-plugin's `tests/organization.json` lists what it still carries; until it has one, the findings are only printed. A
-compiler, analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build,
-`build.sh`'s or a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one,
-a plain `dotnet build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no
-such switch).
+unchanged version gives the same zip and checksum. What needs no build comes first, so a failure there stops it at once:
+it installs the npm packages again if `node_modules` isn't what `package-lock.json` names (`tools/npm-install.sh`;
+offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest already), runs the tests
+of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files against the organization
+rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A plugin's
+`tests/organization.json` lists what it still carries; until it has one, the findings are only printed. A compiler,
+analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build, `build.sh`'s or
+a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet
+build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch).
+With `--refdir`, every plugin project and test project compiles against the same Jellyfin DLLs from that folder, those
+of `Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a folder without
+`MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this way against a
+development build.
 
 Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
@@ -163,8 +166,9 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
 
 Give it a top-level folder like the others: a `build.yaml` (name, a new GUID, version, `targetAbi`, owner, changelog,
 the DLL under `artifacts`, and the `image` Jellyfin shows on its plugin pages: a 16:9 PNG in the folder, drawn in
-`tools/plugin-images.html` and rendered with `node tools/plugin-images.js`), the project in `Jellyfin.Plugin.<Name>/`,
-and tests in `tests/<Suite>/` (a .NET program printing "N passed, M failed") and `tests/js/*.test.js`. `build.sh` and
+`tools/plugin-images.html` and rendered with `node tools/plugin-images.js`), the project in `Jellyfin.Plugin.<Name>/`
+(its NuGet `Jellyfin.Controller` reference only: `Directory.Build.targets` gives it the `--refdir` ones), and tests in
+`tests/<Suite>/` (a .NET program printing "N passed, M failed") and `tests/js/*.test.js`. `build.sh` and
 `tools/package.py` find it by its `build.yaml`. Add the project to the solution with `dotnet sln jellyfin-plugins.sln
 add <Folder>/Jellyfin.Plugin.<Name>` and a row to the table above. Its settings page follows *Settings pages* below,
 with a jsdom test of it in `tests/js/page.test.js` (it loads and saves the settings).

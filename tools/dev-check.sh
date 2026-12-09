@@ -76,7 +76,9 @@ if git worktree add -q --detach "$WORKTREE" HEAD; then
         name=$(basename "$(dirname "$(dirname "$project")")")
         log=$(dotnet build "$project" -c Release -p:JellyfinRefDir="$DLLS" -nologo -v q 2>&1)
         status=$?
-        [ $status = 0 ] || echo "$log" | grep error | sed "s|$WORKTREE/||; s/^/  /" | sort -u | head -n 20
+        # Directory.Build.targets' warnings (a DLL this build lacks) whatever the result, and the errors of a failure.
+        shown='JellyfinRefDir:'; [ $status = 0 ] || shown="$shown|error"
+        echo "$log" | grep -E "$shown" | sed "s|$WORKTREE/||; s/^/  /" | sort -u | head -n 20
         result "$name compiles against $BUILD" $status
     done
 else
