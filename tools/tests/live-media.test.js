@@ -171,13 +171,14 @@ check('a failing ffmpeg: nothing from ffmpeg kept, and nothing part-made', list(
 const share = path.join(scratch, 'share');
 const stable = path.join(share, 'jellyfin-live');
 fs.mkdirSync(stable, { recursive: true });
-spawnSync('cp', ['-al', all.media, stable]);
+check('the stable folder\'s files: copied as links for the tests', spawnSync('cp', ['-al', all.media, stable]).status === 0);
 const rc = path.join(share, 'jellyfin-live-13.0-rc1');
 const linked = run(['--files-only', '--sets', 'movies,shows,music,books,livetv'], rc, { PATH: `${bin}:${process.env.PATH}` });
 const ino = (dir, f) => fs.statSync(path.join(dir, 'media', f)).ino;
 const madeHere = list(path.join(rc, 'media'));
-check('another build\'s folder: every file linked, no ffmpeg run', linked.status === 0 && /movies: 0 files made, 8 linked from /.test(linked.out)
-    && /livetv: 0 files made, 1 linked from .*, the guide rewritten/.test(linked.out), linked.out);
+const from = (set, n) => new RegExp(`^${set}: 0 files made, ${n} linked from ${stable}(, the guide rewritten)?$`, 'm');
+check('another build\'s folder: every file linked from the stable one, no ffmpeg run', linked.status === 0
+    && [['movies', 8], ['shows', 6], ['music', 4], ['books', 5], ['livetv', 1]].every(([set, n]) => from(set, n).test(linked.out)), linked.out);
 check('another build\'s folder: the same files, the guide its own', JSON.stringify(madeHere) === JSON.stringify(list(all.media))
     && madeHere.every((f) => (f === 'livetv/guide.xml') !== (ino(rc, f) === ino(stable, f))), madeHere);
 // What no other folder has is made; the rest comes from whichever has it.
