@@ -378,15 +378,21 @@ var rebuilds = 0;
 index.Rebuilt += (_, _) => Interlocked.Increment(ref rebuilds);
 index.Invalidate(); index.GetBooks();
 Check("book folders come from one query (no per-book lookups)", !findByPathCalls.Any(p => folders.Any(f => f.Path == p)) && index.GetBooks().Any(b => b.Representative is Folder f && folders.Contains(f)), string.Join(",", findByPathCalls) + " / " + string.Join(",", index.GetBooks().Select(b => b.Representative.GetType().Name + ":" + b.Representative.Path)));
-await Task.Delay(5100);
-var before = rebuilds;
-Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = "/media/Movies/Some Film" } });
-index.GetBooks();
-Check("changes in other libraries don't rebuild the index", rebuilds == before);
-Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = Root + "/Andy Weir" } });
-index.GetBooks();
+var rebuildInterval = BookIndex.MinRebuildInterval;
+BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
+// A rebuild happens in the read that finds a change (past the 50 ms between rebuilds, which the waits pass) and gives a
+// new list: the same list back is no rebuild, with nothing to wait for (Rebuilt comes later, on a worker thread). A read
+// while another thread rebuilds gets the old list, so a rebuild is waited for (up to 5 s).
 await Task.Delay(200);
-Check("changes inside the audiobook folders do", rebuilds == before + 1);
+var listed = index.GetBooks();
+Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = "/media/Movies/Some Film" } });
+Check("changes in other libraries don't rebuild the index", ReferenceEquals(index.GetBooks(), listed));
+Raise("ItemUpdated", new ItemChangeEventArgs { Item = new Folder { Path = Root + "/Andy Weir" } });
+var rebuildSeen = SpinWait.SpinUntil(() => !ReferenceEquals(index.GetBooks(), listed), 5000);
+var rebuiltList = index.GetBooks();
+await Task.Delay(200); // and once: a read past the interval rebuilds no more
+Check("changes inside the audiobook folders do", rebuildSeen && ReferenceEquals(index.GetBooks(), rebuiltList));
+BookIndex.MinRebuildInterval = rebuildInterval;
 Check("managed path test", index.IsManagedPath(Root) && index.IsManagedPath(Root + "/x/y.m4b") && !index.IsManagedPath(Root + "x/y.m4b") && !index.IsManagedPath("/elsewhere/a.mp3"));
 
 var counter = new CountingHandler();
@@ -1545,18 +1551,23 @@ var integUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 var integ = new LibraryIntegration(integUsers, index, NullLogger<LibraryIntegration>.Instance);
 var integConfig = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { HideNativeRecentlyAdded = true };
 var configSaves = 0;
-await integ.ApplyAsync(integConfig, () => configSaves++, removeAll: false);
+Task Integrate(bool removeAll) => integ.ApplyAsync(() => integConfig, record =>
+{
+    integConfig.ExcludedForUsers = record;
+    configSaves++;
+}, removeAll);
+await Integrate(removeAll: false);
 Check("recently added: the audiobook library excluded for the user, their own exclusions kept, the addition recorded for them",
     userConfig.LatestItemsExcludes.Contains(libId) && userConfig.LatestItemsExcludes.Contains(otherLib) && integConfig.ExcludedForUsers.Single() is { } rec && rec.UserId == user.Id && rec.LibraryIds.SequenceEqual(new[] { libId }) && configSaves == 1);
-await integ.ApplyAsync(integConfig, () => configSaves++, removeAll: true);
+await Integrate(removeAll: true);
 Check("uninstall: the plugin's exclusion removed, the user's own kept",
     !userConfig.LatestItemsExcludes.Contains(libId) && userConfig.LatestItemsExcludes.Contains(otherLib) && integConfig.ExcludedForUsers.Length == 0 && configSaves == 2);
 
 // a user who had excluded the audiobook library themselves keeps it, whatever the plugin does
 userConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
-await integ.ApplyAsync(integConfig, () => configSaves++, removeAll: false);
+await Integrate(removeAll: false);
 Check("their own exclusion: nothing to add, nothing recorded", integConfig.ExcludedForUsers.Length == 0 && userConfig.LatestItemsExcludes.SequenceEqual(new[] { libId }));
-await integ.ApplyAsync(integConfig, () => configSaves++, removeAll: true);
+await Integrate(removeAll: true);
 Check("their own exclusion survives the setting turned off or an uninstall", userConfig.LatestItemsExcludes.Contains(libId));
 
 // ---------- speed and voice boost: kept per user and book, the default from the last speed picked
@@ -1628,7 +1639,7 @@ var xmlFiles = Fake<MediaBrowser.Model.Serialization.IXmlSerializer>.Create((m, 
             return Common(m, a);
     }
 });
-var dogEarPlugin = new Jellyfin.Plugin.DogEar.Plugin(settingsPaths, xmlFiles);
+var dogEarPlugin = new Jellyfin.Plugin.DogEar.Plugin(settingsPaths, xmlFiles, Fake<MediaBrowser.Common.Plugins.IPluginManager>.Create(Common), NullLogger<Jellyfin.Plugin.DogEar.Plugin>.Instance);
 Check("plugin: its settings read from its own file, settings since removed ignored", dogEarPlugin.Configuration.SkipBackSeconds == 17 && dogEarPlugin.Configuration.CardSize == "large"
     && Jellyfin.Plugin.DogEar.Plugin.Instance == dogEarPlugin);
 
@@ -1648,6 +1659,51 @@ await welcome.OnEvent(new Jellyfin.Data.Events.Users.UserCreatedEventArgs(newcom
 Check("new user: nothing changed while Jellyfin is still creating them", newcomerConfig.LatestItemsExcludes.Length == 0);
 await Task.Delay(400);
 Check("new user: then the audiobook library is kept out of their Recently Added", newcomerConfig.LatestItemsExcludes.Contains(libId), string.Join(",", newcomerConfig.LatestItemsExcludes));
+
+// ---------- Recently Added's record of what it added outlasts settings saved while a pass runs, and a pass that waits for
+// another works on the settings as they are when it starts (with the plugin's own settings)
+var midUser = new User("mid", "Default", "Default");
+var midConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+TaskCompletionSource? midHold = null; // Jellyfin's save of the user's settings waits for it: the pass is part-way
+var midUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { midUser },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = midConfig },
+    "UpdateConfigurationAsync" => (midHold?.Task ?? Task.CompletedTask).ContinueWith(_ => { midConfig = (UserConfiguration)a![1]!; }, TaskScheduler.Default),
+    _ => Common(m, a)
+});
+var midIntegration = new LibraryIntegration(midUsers, index, NullLogger<LibraryIntegration>.Instance);
+// The settings as the settings page sends them: what it read, with its changes.
+Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration FromPage(Action<Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration> change)
+{
+    var read = JsonSerializer.Deserialize<Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration>(JsonSerializer.Serialize(dogEarPlugin.Configuration))!;
+    change(read);
+    return read;
+}
+
+bool MidRecorded() => dogEarPlugin.Configuration.ExcludedForUsers.Any(r => r.UserId == midUser.Id && r.LibraryIds.Contains(libId));
+var pageRead = FromPage(c => c.SkipBackSeconds = 19); // read before the pass
+midHold = new TaskCompletionSource();
+var midPass = midIntegration.ApplyAsync();
+dogEarPlugin.UpdateConfiguration(pageRead);
+midHold.SetResult();
+await midPass;
+Check("recently added: settings saved while a pass runs keep what it added on record, in the plugin and its file",
+    midConfig.LatestItemsExcludes.Contains(libId) && dogEarPlugin.Configuration.SkipBackSeconds == 19 && MidRecorded()
+    && File.ReadAllText(Path.Combine(settingsDir, "Jellyfin.Plugin.DogEar.xml")).Contains(midUser.Id.ToString(), StringComparison.Ordinal));
+dogEarPlugin.UpdateConfiguration(FromPage(c => { c.SkipBackSeconds = 18; c.ExcludedForUsers = Array.Empty<Jellyfin.Plugin.DogEar.Configuration.UserExclusions>(); }));
+Check("recently added: settings from a page read before the pass ended keep its record too (the record is the plugin's own)",
+    dogEarPlugin.Configuration.SkipBackSeconds == 18 && MidRecorded());
+midConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() }; // taken out elsewhere: the next pass adds it again
+midHold = new TaskCompletionSource();
+var addingAgain = midIntegration.ApplyAsync();
+var waiting = midIntegration.ApplyAsync(); // a new user's, say, queued behind it
+dogEarPlugin.UpdateConfiguration(FromPage(c => c.HideNativeRecentlyAdded = false));
+midHold.SetResult();
+await Task.WhenAll(addingAgain, waiting);
+Check("recently added: a pass that waits for another works on the settings as they are when it starts (switched off meanwhile: taken out again)",
+    !midConfig.LatestItemsExcludes.Contains(libId) && dogEarPlugin.Configuration.ExcludedForUsers.Length == 0, string.Join(",", midConfig.LatestItemsExcludes));
+dogEarPlugin.UpdateConfiguration(FromPage(c => { c.SkipBackSeconds = 17; c.HideNativeRecentlyAdded = true; }));
 
 // ---------- listening history: time listened, finishes, stats
 var t0 = new DateTime(2026, 3, 15, 12, 0, 0, DateTimeKind.Utc);
@@ -2069,6 +2125,9 @@ Check("finished in Jellyfin only, listened to again: the later parts reopen, hea
     $"{jfPart2?.F} {jfPart2?.T:o} / {jfPart3?.F} {jfPart3?.T:o}");
 Check("finished in Jellyfin only, listened to again: that listen counts, when it was last heard", listening.TimesFinished(user.Id, jfBook.Id) == 1
     && listening.Snapshot(user.Id).Finished.TryGetValue(jfBook.Id, out var jfFinishes) && jfFinishes.SequenceEqual(new[] { jfHeard }));
+
+// ---------- two copies of the plugin in one server (TwoCopies.cs)
+await TwoCopies.Run(Check);
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;

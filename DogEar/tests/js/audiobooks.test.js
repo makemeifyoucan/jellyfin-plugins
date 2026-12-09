@@ -3,6 +3,9 @@
 // element: a book plays on the page through Jellyfin's queue and DogEar's player, as in a browser, and audiobooks.js
 // follows it through window.__dogearPlayer.
 'use strict';
+// First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on a virtual
+// clock (virtual-clock.js says how; VCLOCK_OFF=1 runs on real time).
+const virtualClock = require('./virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
@@ -15,13 +18,26 @@ const WEB = path.join(process.env.DOGEAR_WEB || path.join(__dirname, '../../Jell
 const script = fs.readFileSync(WEB + 'audiobooks.js', 'utf8');
 const playerScript = fs.readFileSync(WEB + 'player.js', 'utf8');
 
-let pass = 0, fail = 0;
+let pass = 0, fail = 0, lastCheck = 'none yet';
 function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
+    lastCheck = name;
+    // A passing check is progress: the clock stops a run after 60 minutes of page time with none (a failure is not one,
+    // so a rejection that comes back every tick can't keep a stuck run going).
+    if (ok) { pass++; virtualClock.progress(); } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
 }
+// A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a failed
+// check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
+process.on('unhandledRejection', e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, (e && e.stack) || e));
+// A run that stops before its end (a test awaiting a promise nothing settles, with no timer left) would end with exit
+// code 0 and no summary line, which build.sh (it reads the last line) passes.
+process.on('beforeExit', () => {
+    check(`the run reaches its end (it stopped after "${lastCheck}")`, false);
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exit(1);
+});
 const wait = ms => new Promise(r => setTimeout(r, ms));
-// Waits until cond() holds, at most ms (checked every 50 ms): for what DogEar does on a real timer, which a busy machine
-// (every plugin's tests at once) can run late.
+// Waits until cond() holds, at most ms of page time (checked every 50 ms): for what DogEar does on a timer of its own,
+// which the clock's switches (VCLOCK_LATE, VCLOCK_JITTER, VCLOCK_CPU) can run late.
 const waitFor = async (cond, ms = 3000) => {
     const end = Date.now() + ms;
     while (!cond() && Date.now() < end) {
@@ -30,6 +46,120 @@ const waitFor = async (cond, ms = 3000) => {
 };
 // A few turns of the event loop: the element's queued events, jellyfin-web's promise chains.
 const turns = async (n = 10) => { for (let i = 0; i < n; i++) { await wait(0); } };
+// A page the browser hides (a locked phone, a tab in the background) or shows again: document.hidden and visibilityState
+// from now on, and the visibilitychange event a browser fires when they change.
+const setHidden = (doc, hidden, quiet) => {
+    const was = doc.hidden;
+    Object.defineProperty(doc, 'hidden', { get: () => hidden, configurable: true });
+    Object.defineProperty(doc, 'visibilityState', { get: () => (hidden ? 'hidden' : 'visible'), configurable: true });
+    if (was !== hidden && !quiet) {
+        doc.dispatchEvent(new doc.defaultView.Event('visibilitychange'));
+    }
+};
+// Counts the calls of obj[name] from now on (only those whose arguments match, when given): the count, as a function.
+const countCalls = (obj, name, match = () => true) => {
+    let n = 0;
+    const f = obj[name];
+    obj[name] = function (...args) {
+        if (match(...args)) {
+            n++;
+        }
+        return f.apply(this, args);
+    };
+    return () => n;
+};
+const favoritesLookups = doc => countCalls(doc, 'querySelectorAll', sel => /favoritesTab/.test(sel)); // watchFavorites'
+// watchFavorites' lookup throwing from now on (another script's broken DOM), what thrown() gives: a function that puts
+// it back.
+const failFavorites = (doc, thrown = () => new Error('a wrapper failed')) => {
+    const querySelectorAll = doc.querySelectorAll;
+    doc.querySelectorAll = function (sel) {
+        if (/favoritesTab/.test(sel)) {
+            throw thrown();
+        }
+        return querySelectorAll.apply(this, arguments);
+    };
+    return () => { doc.querySelectorAll = querySelectorAll; };
+};
+
+// What Jellyfin's ApiClient gives for a request the server refuses (a restart, say).
+const REFUSED = () => Promise.reject(Object.assign(new Error('503'), { status: 503 }));
+// A page hidden from its start (the Android app opened in the background) whose first `refusals` asks for DogEar's
+// settings are refused: setup's __before is .before, and .asks counts the asks.
+const refusingConfig = (refusals = 1) => {
+    const r = { asks: 0 };
+    r.before = d => {
+        setHidden(d, true);
+        const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+        api.getJSON = url => (/Client\/Config/.test(url) && r.asks++ < refusals ? REFUSED() : getJSON(url));
+    };
+    return r;
+};
+// ApiClient's getCurrentUserId throwing once, the first time when() holds (another script's wrapper of it failing);
+// next gives the user otherwise. .threw counts the throws.
+const userIdThrowing = (api, when, next = api.getCurrentUserId) => {
+    const r = { threw: 0 };
+    api.getCurrentUserId = function () {
+        if (!r.threw && when()) {
+            r.threw++;
+            throw new Error('a wrapper failed');
+        }
+        return next.apply(this, arguments);
+    };
+    return r;
+};
+// jellyfin-web's Events refusing listeners for one event (another script's wrapper failing, a later version): setup's
+// __before.
+const refusingListener = name => d => {
+    const events = d.defaultView.Events, on = events.on;
+    events.on = function (obj, event) {
+        if (event === name) {
+            throw new Error('a wrapper failed');
+        }
+        return on.apply(this, arguments);
+    };
+};
+// The page's 1 s timers running (eachSecond's is its only one), followed from before the script starts: setup's
+// __before is .before, and .live holds their ids.
+const secondTimers = () => {
+    const r = { live: new Set() };
+    r.before = d => {
+        const win = d.defaultView, setI = win.setInterval.bind(win), clearI = win.clearInterval.bind(win);
+        win.setInterval = (fn, ms, ...args) => {
+            const id = setI(fn, ms, ...args);
+            if (ms === 1000) {
+                r.live.add(id);
+            }
+            return id;
+        };
+        win.clearInterval = id => { r.live.delete(id); return clearI(id); };
+    };
+    return r;
+};
+
+// The page's timers from now on, each with when it is due by the page's clock (w.Date.now, which a test may shift):
+// dueIn(from, to) gives one still waiting (neither run nor cleared) that is due between those times, and its run() runs
+// it now; runDue() runs, soonest first, those due by now (and those they set that are due too), as when that much time
+// has passed.
+const captureTimers = w => {
+    const setT = w.setTimeout.bind(w), clearT = w.clearTimeout.bind(w), waiting = new Map();
+    w.setTimeout = (fn, ms, ...args) => {
+        const id = setT((...a) => { waiting.delete(id); fn(...a); }, ms, ...args);
+        waiting.set(id, { due: w.Date.now() + (ms || 0), run: () => { clearT(id); waiting.delete(id); fn(...args); } });
+        return id;
+    };
+    w.clearTimeout = id => { waiting.delete(id); return clearT(id); };
+    const runDue = () => {
+        for (let i = 0; i < 100; i++) {
+            const due = [...waiting.values()].filter(x => x.due <= w.Date.now()).sort((x, y) => x.due - y.due)[0];
+            if (!due) {
+                return;
+            }
+            due.run();
+        }
+    };
+    return { dueIn: (from, to) => [...waiting.values()].find(x => x.due >= from && x.due <= to), runDue };
+};
 
 // ---- fake library: one big m4b with embedded chapters, one multi-file book
 const single = {
@@ -109,7 +239,16 @@ async function setup(hash, overrides) {
         <div class="layout-mobile"><div class="nowPlayingBar"><div class="nowPlayingBarTop"><div class="nowPlayingBarPositionContainer sliderContainer"><input type="range" class="nowPlayingBarPositionSlider"></div><div class="nowPlayingBarInfoContainer"><div class="nowPlayingImage"></div><div class="nowPlayingBarText"><div><a>Track title</a></div></div></div><div class="nowPlayingBarRight"><button class="playPauseButton"></button></div></div></div></div>
         </body></html>`, { url: 'http://srv/web/index.html' + hash, runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
-    Object.defineProperty(w.HTMLElement.prototype, 'offsetParent', { get() { return this.parentNode; } });
+    // The layout reads the plugin makes, counted in w.__layoutReads (root CLAUDE.md, "Scripts every device loads": none
+    // on a page that isn't its own). jsdom lays nothing out: an element's offsetParent is its parent.
+    w.__layoutReads = 0;
+    Object.defineProperty(w.HTMLElement.prototype, 'offsetParent', { get() { w.__layoutReads++; return this.parentNode; } });
+    ['getBoundingClientRect', 'getClientRects'].forEach(name => {
+        const read = w.Element.prototype[name];
+        w.Element.prototype[name] = function () { w.__layoutReads++; return read.apply(this, arguments); };
+    });
+    const computedStyle = w.getComputedStyle;
+    w.getComputedStyle = function () { w.__layoutReads++; return computedStyle.apply(this, arguments); };
     w.HTMLElement.prototype.scrollIntoView = function () {};
     w.HTMLElement.prototype.scrollBy = function () {};
     w.scrollTo = () => {};
@@ -160,6 +299,8 @@ async function setup(hash, overrides) {
     delete extra.__deps;
     const morePm = extra.__pm; // more of the playbackManager's options (fake-jellyfin.js: jellyfinPlayer, Jellyfin's own player)
     delete extra.__pm;
+    const made = extra.__made; // (playbackManager, deps) => ...: as jellyfin-web has made them, before DogEar's player is
+    delete extra.__made;
     Object.keys(storage || {}).forEach(k => w.localStorage.setItem(k, storage[k]));
     Object.assign(routes, extra);
     const parse = url => {
@@ -257,6 +398,9 @@ async function setup(hash, overrides) {
         delete deps.toast;
         delete deps.confirm;
         Object.assign(deps, moreDeps || {});
+        if (made) {
+            made(pm, deps);
+        }
         player = new Player(deps);
         pm.attach(player);
         // jellyfin-web's media session handlers (mediaSessionSubscriber.ts): the media keys are playbackManager's.
@@ -572,6 +716,25 @@ function jellyfinBar(w, pm, player) {
         check('start-up: no early row request away from home', !calls.some(c => c.path === 'Audiobooks/Home' && !c.query.limit));
         w.close();
     }
+    {
+        // the device's clock set back while the settings were on their way (a TV or phone correcting its time): that
+        // answer, its age no longer known, isn't taken for the rows, which are asked for again
+        let realNow = null;
+        const { w, calls } = await setup('#/home', { __before: d => {
+            const win = d.defaultView, api = win.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (!/Client\/Config/.test(url) ? getJSON(url) : getJSON(url).then(conf => {
+                realNow = win.Date.now.bind(win.Date);
+                win.Date.now = () => realNow() - 600000;
+                return conf;
+            }));
+        } });
+        const home = calls.filter(c => c.path === 'Audiobooks/Home');
+        if (realNow) {
+            w.Date.now = realNow;
+        }
+        check('start-up, the clock set back before the settings come: the rows asked for again', home.length === 2 && !!home[1].query.limit, JSON.stringify(home.map(h => h.query)));
+        w.close();
+    }
 
     // ---------------- other media (music) keeps Jellyfin's own now-playing behaviour
     {
@@ -813,6 +976,25 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a start the server refuses or fails (a skip into another file), the place it was going to
+    // shown meanwhile (the element's next second, while the server is asked): where the book is shows again at once
+    for (const [how, answer] of [['refuses', plan => Object.assign(plan, { Error: 'busy' })], ['fails', REFUSED]]) {
+        const { w, doc } = await setup('#/home', { __play: plan => wait(300).then(() => answer(plan)) });
+        const a = await addAudio(w, multiFiles[1].ItemId, 10); // 10 s into part 2
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        const chapter = () => player.querySelector('.abp-chapter-name').textContent;
+        const before = chapter();
+        player.querySelector('[data-act="back"]').click(); // to 4:40 in part 1: the server works out where
+        playTo(w, a, 11);
+        await wait(50);
+        const during = chapter();
+        await wait(450); // the server's answer comes at 300 ms
+        check(`a start the server ${how}: where the book is shows again at once`, /Part 2/.test(before) && /Part 1/.test(during) && /Part 2/.test(chapter()), [before, during, chapter()].join(' | '));
+        w.close();
+    }
+
     // A Stop while a start is on its way: that start doesn't play, whether the server hasn't answered it yet (its plan
     // isn't played) or jellyfin-web is already on its way to the file (it plays what it was asked even after a Stop: the
     // player refuses it), and whether the Stop is DogEar's or Jellyfin's own (its now-playing bar, the Android
@@ -873,9 +1055,10 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
-    {
+    for (const setBack of [false, true]) {
         // The book's end asks no Stop once Jellyfin has stopped at the end of its last file: a start into the book still
-        // on its way then (a chapter picked just before) is dropped, and stopped as it lands.
+        // on its way then (a chapter picked just before) is dropped, and stopped as it lands. Also with the device's clock
+        // set back in between (a TV or phone correcting its time): the drop isn't taken as long ago.
         const { w, doc, pm, pmOptions, hub, calls } = await setup('#/home');
         const a = await addAudio(w, multiFiles[2].ItemId, 4 * 60 + 50); // 4:50 into part 3, the last
         await wait(1300);
@@ -884,11 +1067,68 @@ function jellyfinBar(w, pm, player) {
         doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
         await waitFor(() => pm.streamInfos.length === 1 && calls.some(c => c.path === 'Audiobooks/Books/book2/Play'));
         await wait(50);
+        const realNow = w.Date.now.bind(w.Date);
+        if (setBack) { // as Jellyfin stops, once DogEar has heard it (its listener is ahead of this one)
+            w.Events.on(pm, 'playbackstop', () => { w.Date.now = () => realNow() - 600000; });
+        }
         w.__t.media.finish(a); // part 3 ends: Jellyfin stops, nothing next, and the book has ended
         await waitFor(() => pm.stopCalls === 1, 3000);
         await wait(300);
-        check('the book\'s end while a start into it is on its way: the start stopped as it lands', pm.stopCalls === 1 && !hub.item() && pm.getCurrentPlayer() === null
+        w.Date.now = realNow;
+        check(`the book's end while a start into it is on its way${setBack ? ', the clock set back since' : ''}: the start stopped as it lands`,
+            pm.stopCalls === 1 && !hub.item() && pm.getCurrentPlayer() === null
             && calls.some(c => c.path === 'Audiobooks/Books/book2/Finished'), { stops: pm.stopCalls, item: hub.item() && hub.item().Id });
+        w.close();
+    }
+    {
+        // DogEar's Stop while jellyfin-web is on its way to a start's file, then the device's clock set back: that file
+        // played again through Jellyfin (its queue, say) well after the 20 s a dropped start can take isn't stopped
+        const { w, doc, pm, pmOptions, hub } = await setup('#/home');
+        await addAudio(w, multiFiles[1].ItemId, 10);
+        const starts = recordPlays(pm);
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        pmOptions.delay = 400; // jellyfin-web on its way to the file
+        player.querySelector('[data-act="back"]').click(); // to 4:40 in part 1
+        await waitFor(() => starts.length === 1);
+        player.querySelector('[data-act="stop"]').click();
+        await wait(1500); // the file arrives, and isn't played
+        const realNow = w.Date.now.bind(w.Date), realPerf = w.performance.now.bind(w.performance);
+        w.Date.now = () => realNow() - 600000 + 30000; // set back 10 minutes, then 30 s on
+        w.performance.now = () => realPerf() + 30000;
+        pmOptions.delay = 0;
+        await addAudio(w, multiFiles[0].ItemId, 0);
+        await wait(300);
+        w.Date.now = realNow;
+        check('a Stop while a start is on its way, the clock set back, its file played again 30 s on: not stopped',
+            starts.length === 2 && pm.stopCalls === 1 && !!hub.item() && hub.item().Id === multiFiles[0].ItemId, { stops: pm.stopCalls, item: hub.item() && hub.item().Id });
+        w.close();
+    }
+    {
+        // ... and the phone asleep for an hour since (locked: the page's performance.now stands still while Date.now
+        // moves on), that file then played again through Jellyfin: not stopped
+        const { w, doc, pm, pmOptions, hub } = await setup('#/home');
+        await addAudio(w, multiFiles[1].ItemId, 10);
+        const starts = recordPlays(pm);
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        pmOptions.delay = 400; // jellyfin-web on its way to the file
+        player.querySelector('[data-act="back"]').click(); // to 4:40 in part 1
+        await waitFor(() => starts.length === 1);
+        player.querySelector('[data-act="stop"]').click();
+        await wait(1500); // the file arrives, and isn't played
+        const realNow = w.Date.now.bind(w.Date), realPerf = w.performance.now.bind(w.performance), perfAt = realPerf();
+        w.Date.now = () => realNow() + 3600000;
+        w.performance.now = () => perfAt + 1000;
+        pmOptions.delay = 0;
+        await addAudio(w, multiFiles[0].ItemId, 0);
+        await wait(300);
+        w.Date.now = realNow;
+        w.performance.now = realPerf;
+        check('a Stop while a start is on its way, the phone asleep for an hour, its file played again: not stopped',
+            starts.length === 2 && pm.stopCalls === 1 && !!hub.item() && hub.item().Id === multiFiles[0].ItemId, { stops: pm.stopCalls, item: hub.item() && hub.item().Id });
         w.close();
     }
 
@@ -933,6 +1173,1042 @@ function jellyfinBar(w, pm, player) {
         const { w, calls, doc } = await setup('#/details?id=detailitem&serverId=s');
         await wait(600);
         check('plugin pages on: no detail buttons, no lookup', !doc.querySelector('.abp-detail-btn') && !calls.some(c => c.path === 'Audiobooks/Resolve/detailitem'));
+        w.close();
+    }
+    {
+        // the page Jellyfin keeps hidden under the one showing (viewContainer.js adds 'hide') gets no buttons: they go on
+        // the page showing
+        const { w, doc } = await setup('#/details?id=detailitem&serverId=s', {
+            __cfg: { OpenLibrariesInBrowser: false },
+            __before: d => {
+                const page = d.querySelector('.itemDetailPage'), kept = page.cloneNode(true);
+                kept.classList.add('hide', 'kept');
+                page.parentNode.insertBefore(kept, page);
+            }
+        });
+        await wait(600);
+        check('detail buttons on the page showing, not on the hidden one', doc.querySelectorAll('.itemDetailPage:not(.hide) .abp-detail-btn').length === 2
+            && !doc.querySelector('.kept .abp-detail-btn'), doc.querySelectorAll('.abp-detail-btn').length);
+        w.close();
+    }
+    {
+        // Jellyfin's detail page of something that isn't a book: the checks on each DOM change and each second ask the
+        // browser for no layout
+        const { w, doc } = await setup('#/details?id=movie1&serverId=s', { __cfg: { OpenLibrariesInBrowser: false } });
+        await wait(300);
+        w.__layoutReads = 0;
+        doc.body.appendChild(doc.createElement('div'));
+        await wait(1100); // the DOM change's check, and a run of the 1 s timer
+        check('not a book\'s detail page: no layout read on DOM changes or the timer', w.__layoutReads === 0, w.__layoutReads);
+        w.close();
+    }
+
+    // ---------------- a hidden page (a locked phone, a tab in the background), nothing playing: the 1 s timer does nothing
+    // (root CLAUDE.md, "Scripts every device loads"), and starts again once the page shows
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(1100);
+        setHidden(doc, true);
+        // What the timer asks for first (start()'s user check, which the page's showing asks for too), and its
+        // watchFavorites, which only the timer, the page's showing and a DOM change ask for (detailButtons' lookup needs
+        // a detail page).
+        const asked = countCalls(w.ApiClient, 'getCurrentUserId'), favorites = favoritesLookups(doc);
+        await wait(1200);
+        check('hidden page, nothing playing: the 1 s timer does nothing', asked() === 0 && favorites() === 0, asked() + ' ' + favorites());
+        setHidden(doc, false);
+        await waitFor(() => favorites() > 0, 1500); // the page's showing
+        await wait(100);
+        const caughtUp = favorites();
+        await wait(1100);
+        check('shown again: the timer runs again', favorites() > caughtUp, caughtUp + ' ' + favorites());
+        w.close();
+    }
+
+    // ---------------- ... a check of the page that throws as it shows (another script's broken DOM): the player still
+    // looked at
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(1100);
+        setHidden(doc, true);
+        await wait(100);
+        let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
+        Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
+        const restoreFavorites = failFavorites(doc);
+        setHidden(doc, false);
+        await wait(100);
+        restoreFavorites();
+        check('shown again, a check of the page throwing: the player still looked at', looks > 0, looks);
+        w.close();
+    }
+
+    // ---------------- ... Jellyfin controlling a device DogEar can't (a Chromecast, so each second looks for one it can),
+    // that look throwing (another plugin's wrapper of playbackManager): the page's checks after it still run each second
+    {
+        const { w, doc, pm } = await setup('#/home');
+        pm.setActivePlayer({ isLocalPlayer: false, name: 'Chromecast', id: 'chromecast' }, { id: 'cc', name: 'Chromecast', deviceName: 'Chromecast', supportedCommands: [] });
+        await wait(1100);
+        let fails = 2;
+        const getPlayerInfo = pm.getPlayerInfo;
+        pm.getPlayerInfo = function () {
+            if (fails-- > 0) {
+                throw new Error('a wrapper failed');
+            }
+            return getPlayerInfo.apply(this, arguments);
+        };
+        const favorites = favoritesLookups(doc);
+        await wait(2200);
+        check('a look for a device that throws: the page\'s checks still run each second', favorites() >= 2, favorites());
+        w.close();
+    }
+
+    // ---------------- a check of the page that throws at each DOM change (another script's broken DOM, here the
+    // Favorites tab's), an error or a value with no text (no prototype): the checks after it still run (the stop button
+    // put back as Jellyfin redraws its bar)
+    for (const [kind, thrown] of [['an error', undefined], ['a value with no text', () => Object.create(null)]]) {
+        const { w, doc } = await setup('#/home');
+        await wait(1100);
+        const restoreFavorites = failFavorites(doc, thrown);
+        doc.querySelector('.nowPlayingBarRight .abp-native-stop').remove();
+        await wait(150); // the DOM change's check (which only that check puts back)
+        const back = !!doc.querySelector('.nowPlayingBarRight .abp-native-stop');
+        restoreFavorites();
+        check(`a check of the page throwing ${kind} at each DOM change: the checks after it still run`, back);
+        w.close();
+    }
+
+    // ---------------- ... the home rows put back in the DOM change that took them off (Jellyfin rebuilding its home),
+    // and that throwing (another script's wrapper of the home's container): the page's checks still run after that
+    // change (the stop button, taken off in it too, put back)
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(1100);
+        const container = doc.querySelector('.homeSectionsContainer');
+        container.insertBefore = function (node) {
+            if (node.classList && node.classList.contains('abp-shelf')) {
+                throw new Error('a wrapper failed');
+            }
+            return w.Node.prototype.insertBefore.apply(this, arguments);
+        };
+        doc.querySelector('.nowPlayingBarRight .abp-native-stop').remove();
+        container.innerHTML = HOME_SLOTS;
+        await wait(150); // the DOM change's check (which only that check puts back)
+        const back = !!doc.querySelector('.nowPlayingBarRight .abp-native-stop');
+        delete container.insertBefore;
+        check('the home rows put back throwing at a DOM change: the page\'s checks still run after it', back);
+        w.close();
+    }
+
+    // ---------------- a step of the 1 s timer that throws each second: the steps after it still run each second. The
+    // Android app's hooks (another plugin's wrapper of NavigationHelper.goBack), then the Favorites tab's lookup
+    // (another script's broken DOM): the Favorites tab still looked at, then the rows' fallback poll still asked for
+    {
+        const { w, doc, calls } = await setup('#/home');
+        await wait(1100);
+        w.NavigationHelper = { get goBack() { throw new Error('a wrapper failed'); } };
+        const favorites = favoritesLookups(doc); // which only the timer, the page's showing and a DOM change ask for
+        await wait(2200);
+        check('the 1 s timer, the Android app\'s hooks throwing: the Favorites tab still looked at each second', favorites() >= 2, favorites());
+        delete w.NavigationHelper;
+        const restoreFavorites = failFavorites(doc);
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() + 301000; // past the poll's 5 minutes (with the connection open)
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        await wait(1200);
+        restoreFavorites();
+        check('... the Favorites tab throwing: the rows\' fallback poll still asked for', homeAsks() > asked, asked + ' ' + homeAsks());
+        w.close();
+    }
+
+    // ---------------- the Android app's hooks throwing from the start (another plugin's wrapper of
+    // NavigationHelper.goBack): the home rows still come as the settings arrive (their route), and DogEar's player and
+    // its menus still open
+    {
+        const { w, doc } = await setup('#/home', { __before: d => { d.defaultView.NavigationHelper = { get goBack() { throw new Error('a wrapper failed'); } }; } });
+        await wait(1100);
+        const rows = doc.querySelectorAll('.abp-shelf').length;
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await openQueue(w);
+        const sleep = doc.querySelector('.abp-player [data-act="sleep"]');
+        if (sleep) {
+            sleep.click();
+            await wait(20);
+        }
+        const menu = !!doc.querySelector('.abp-menu');
+        check('the Android app\'s hooks throwing from the start: the home rows, DogEar\'s player and its menus still there', rows > 0 && !!sleep && menu,
+            { rows, player: !!sleep, menu });
+        w.close();
+    }
+
+    // ---------------- a step that throws as the settings come: the steps after it still run. <head> refusing the stop
+    // button's style (another script's wrapper of appendChild): Jellyfin's own Continue Listening still hidden, live
+    // updates and the remote's messages still subscribed, the home rows up at once (their route, before the 1 s timer)
+    {
+        const subs = [];
+        const { w, doc } = await setup('#/home', {
+            __api: () => ({ subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; } }),
+            __before: d => {
+                const appendChild = d.head.appendChild;
+                d.head.appendChild = function (node) {
+                    if (node && node.id === 'abp-stop-css') {
+                        throw new Error('a wrapper failed');
+                    }
+                    return appendChild.apply(this, arguments);
+                };
+            }
+        });
+        const after = {
+            rowsCss: !!doc.getElementById('abp-native-rows-css'),
+            live: subs.some(s => s.types.includes('UserDataChanged')),
+            remote: subs.some(s => s.types.includes('GeneralCommand')),
+            rows: !!doc.querySelector('.abp-shelf-cl .abp-card')
+        };
+        check('the stop button\'s style throwing as the settings come: the steps after it still run', after.rowsCss && after.live && after.remote && after.rows,
+            after);
+        w.close();
+    }
+    {
+        // ... jellyfin-web's Events refusing the connection's listener (watchEnvironment's, which logs its opening):
+        // the home rows still up at once
+        const { w, doc } = await setup('#/home', { __before: refusingListener('websocketopen') });
+        const rows = !!doc.querySelector('.abp-shelf-cl .abp-card');
+        check('... Events refusing the connection\'s listener as the settings come: the home rows still up at once', rows);
+        w.close();
+    }
+    {
+        // ... the page's take-over throwing as the settings come (its first read of them; another script's wrapper of
+        // the answer failing): the home rows still up at once (the route, a step of its own)
+        let threw = 0;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (!/Client\/Config/.test(url) ? getJSON(url) : getJSON(url).then(conf => {
+                const open = conf.OpenLibrariesInBrowser;
+                return Object.defineProperty(conf, 'OpenLibrariesInBrowser', { get: () => {
+                    if (!threw++) {
+                        throw new Error('a wrapper failed');
+                    }
+                    return open;
+                } });
+            }));
+        } });
+        const rows = !!doc.querySelector('.abp-shelf-cl .abp-card');
+        check('... the take-over throwing as the settings come: the home rows still up at once', threw > 0 && rows, { threw, rows });
+        w.close();
+    }
+
+    // ---------------- a dialog of DogEar's that throws as a page change closes it (another script's broken DOM): the page
+    // change's route still runs (the home rows asked for again on the way home)
+    {
+        const { w, doc, calls } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="sleep"]').click();
+        await wait(20);
+        const backdrop = [...doc.querySelectorAll('.dialogBackdrop')].pop();
+        Object.defineProperty(backdrop, 'classList', { get() { throw new Error('a wrapper failed'); } });
+        await wait(3100); // the rows fetched more than 3 s ago: the home's route asks again
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        const container = [...doc.querySelectorAll('.dialogContainer')].pop();
+        w.location.hash = '#/home';
+        await wait(300);
+        check('a dialog throwing as a page change closes it: the page change\'s route still runs (the home rows asked for)', homeAsks() > asked, asked + ' ' + homeAsks());
+        check('... and the dialog gone from the page all the same', !backdrop.isConnected && !container.isConnected);
+        w.close();
+    }
+
+    // ---------------- a dialog of DogEar's that throws as jellyfin-web adds an entry of its own at the same page (the
+    // header's Home on the home page): jellyfin-web's pushState comes back, and the dialog goes all the same
+    {
+        const { w, doc } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="sleep"]').click();
+        await wait(20);
+        const backdrop = [...doc.querySelectorAll('.dialogBackdrop')].pop(), container = [...doc.querySelectorAll('.dialogContainer')].pop();
+        Object.defineProperty(backdrop, 'classList', { get() { throw new Error('a wrapper failed'); } });
+        let escaped = null;
+        try {
+            w.history.pushState({}, '', w.location.href);
+        } catch (e) {
+            escaped = e;
+        }
+        await wait(200);
+        check('a dialog throwing as jellyfin-web adds an entry at the same page: its pushState comes back, the dialog gone',
+            escaped === null && !backdrop.isConnected && !container.isConnected, String(escaped));
+        w.close();
+    }
+
+    // ---------------- a menu of DogEar's whose closing animation throws, and whose backdrop's removal throws (another
+    // script's broken DOM): what was picked still counts (the sleep timer set), and the menu goes
+    {
+        const { w, doc } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="sleep"]').click();
+        await wait(20);
+        const backdrop = [...doc.querySelectorAll('.dialogBackdrop')].pop(), container = [...doc.querySelectorAll('.dialogContainer')].pop();
+        Object.defineProperty(backdrop, 'classList', { get() { throw new Error('a wrapper failed'); } });
+        backdrop.remove = () => { throw new Error('a wrapper failed'); };
+        await pick(doc, '30');
+        await wait(200);
+        const label = doc.querySelector('.abp-player .abp-sleep-label');
+        check('a menu whose closing animation throws: what was picked counts (the sleep timer set)', !!label && /^(30:00|29:5\d)$/.test(label.textContent), label && label.textContent);
+        check('... and, its backdrop\'s removal throwing too, the menu gone from the page all the same', !container.isConnected);
+        w.close();
+    }
+
+    // ---------------- the now-playing bar's check throwing (another script's wrapper of the bar's title): a page change's
+    // route runs the rest (the home rows asked for again on the way home)
+    {
+        const { w, doc, calls } = await setup('#/home');
+        await wait(3200); // the rows fetched more than 3 s ago: the home's route asks again
+        const info = doc.querySelector('.nowPlayingBarInfoContainer');
+        Object.defineProperty(info, 'title', { get() { throw new Error('a wrapper failed'); }, set() { throw new Error('a wrapper failed'); }, configurable: true });
+        w.location.hash = '#/movies';
+        await wait(200);
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        w.location.hash = '#/home';
+        await wait(300);
+        delete info.title;
+        check('the bar\'s check throwing: a page change\'s route runs the rest (the home rows asked for)', homeAsks() > asked, asked + ' ' + homeAsks());
+        w.close();
+    }
+
+    // ---------------- ... and as the player shows the book's progress: the player still follows it
+    {
+        const { w, doc } = await setup('#/home');
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const info = doc.querySelector('.nowPlayingBarInfoContainer');
+        Object.defineProperty(info, 'title', { get() { throw new Error('a wrapper failed'); }, set() { throw new Error('a wrapper failed'); }, configurable: true });
+        playTo(w, a, 15 * 60); // 5 min into chapter 2
+        await wait(1100);
+        const elapsed = doc.querySelector('.abp-player .abp-t-el').textContent;
+        delete info.title;
+        check('the bar\'s check throwing as the player shows the book: the player still follows it', elapsed === '5:00', elapsed);
+        w.close();
+    }
+
+    // ---------------- a page hidden from its start (the Android app opened in the background), its first ask for the
+    // settings refused: they are asked for again, and a book played there (Play from another device) is followed
+    {
+        const config = refusingConfig();
+        const { w, doc } = await setup('#/home', { __before: config.before });
+        await waitFor(() => config.asks === 2, 2500); // asked again once a second has passed
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        await waitFor(() => bar() === 'Open the audiobook player');
+        check('hidden from its start, settings refused once: asked again, and the book playing is followed', config.asks === 2 && bar() === 'Open the audiobook player', config.asks + ' ' + bar());
+        w.close();
+    }
+
+    // ---------------- ... and a book already playing there before they were asked for again (Play from another device):
+    // followed once they come, though its events came before them
+    {
+        const config = refusingConfig();
+        const { w, doc } = await setup('#/home', { __before: config.before });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        const before = config.asks;
+        await waitFor(() => bar() === 'Open the audiobook player', 4000);
+        check('hidden from its start, settings refused once, a book playing before they come: followed once they do', before === 1 && config.asks === 2 && bar() === 'Open the audiobook player', before + ' ' + config.asks + ' ' + bar());
+        w.close();
+    }
+    {
+        // The same, with an error from Jellyfin's player as they come (another script's wrapper of getCurrentPlayer
+        // failing once, say): the book is still followed.
+        let asks = 0, answered = false, threw = false;
+        const { w, doc, pm } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (!/Client\/Config/.test(url) ? getJSON(url)
+                : ++asks === 1 ? REFUSED() : getJSON(url).then(conf => { answered = true; return conf; }));
+        } });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        const getCurrentPlayer = pm.getCurrentPlayer;
+        pm.getCurrentPlayer = function () {
+            if (answered && !threw) {
+                threw = true;
+                throw new Error('a wrapper failed');
+            }
+            return getCurrentPlayer.apply(this, arguments);
+        };
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        await waitFor(() => bar() === 'Open the audiobook player', 4000);
+        check('... an error from Jellyfin\'s player as the settings come: the book is still followed', threw && bar() === 'Open the audiobook player', threw + ' ' + bar());
+        w.close();
+    }
+    {
+        // ... or an error on the page as they come (another script's wrapper of getJSON failing for DogEar's rows, asked
+        // for as the home page is gone through): the book is still followed, and the error reported.
+        let asks = 0, answered = false, threw = false;
+        const { w, doc } = await setup('#/home', { __storage: { 'abp.homeRows': '0' }, __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url)) {
+                    return ++asks === 1 ? REFUSED() : getJSON(url).then(conf => { answered = true; return conf; });
+                }
+                if (answered && !threw && /Audiobooks\/Home/.test(url)) {
+                    threw = true;
+                    throw new Error('a wrapper failed');
+                }
+                return getJSON(url);
+            };
+        } });
+        const errors = [];
+        w.addEventListener('error', e => errors.push(e.message));
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        const bar = () => doc.querySelector('.nowPlayingBarInfoContainer').title;
+        await waitFor(() => bar() === 'Open the audiobook player', 4000);
+        check('... an error on the page as the settings come: the book is still followed, and the error reported', threw && bar() === 'Open the audiobook player' && errors.some(m => /a wrapper failed/.test(m)),
+            threw + ' ' + bar() + ' ' + JSON.stringify(errors));
+        w.close();
+    }
+
+    // ---------------- a request that throws before it goes out (ApiClient's getUrl with no server address yet, another
+    // script's wrapper): what waits for its answer isn't left waiting. The settings are asked for again, and the rows come
+    {
+        let thrown = 0;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && !thrown++) {
+                    throw new Error('serverAddress is yet not set');
+                }
+                return getJSON(url);
+            };
+        } });
+        await waitFor(() => doc.querySelectorAll('.abp-shelf').length > 0, 3000);
+        check('the settings\' request throwing before it goes out: asked for again, and the home rows come', thrown > 1 && doc.querySelectorAll('.abp-shelf').length > 0, thrown);
+        w.close();
+    }
+    {
+        // ... the home rows': asked for again on a later way home
+        const { w, calls } = await setup('#/home');
+        await wait(3200);
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length;
+        const api = w.ApiClient, getJSON = api.getJSON;
+        let thrown = 0;
+        api.getJSON = url => {
+            if (/Audiobooks\/Home/.test(url) && !thrown++) {
+                throw new Error('serverAddress is yet not set');
+            }
+            return getJSON(url);
+        };
+        w.location.hash = '#/movies';
+        await wait(200);
+        w.location.hash = '#/home';
+        await wait(3200); // asked for (it throws), and the 3 s before the rows are asked for again
+        const asked = homeAsks();
+        w.location.hash = '#/movies';
+        await wait(200);
+        w.location.hash = '#/home';
+        await wait(300);
+        check('... the home rows\' request throwing before it goes out: asked for again on a later way home', thrown > 1 && homeAsks() > asked, thrown + ' ' + asked + ' ' + homeAsks());
+        w.close();
+    }
+    {
+        // ... the settings' request giving no promise (another script's wrapper of getJSON that doesn't hand its answer
+        // on): failed as one that threw, so asked for again, and the home rows come
+        let given = 0;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (/Client\/Config/.test(url) && !given++ ? undefined : getJSON(url));
+        } });
+        await waitFor(() => doc.querySelectorAll('.abp-shelf').length > 0, 3000);
+        check('... the settings\' request giving no promise: asked for again, and the home rows come', given > 1 && doc.querySelectorAll('.abp-shelf').length > 0, given);
+        w.close();
+    }
+    {
+        // ... the early home rows' giving a promise of another kind, with no catch (an older library's): taken as one, the
+        // settings asked for, and the rows come
+        const { w, doc, calls } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => {
+                const p = getJSON(url);
+                return /Audiobooks\/Home/.test(url) ? { then: (ok, no) => p.then(ok, no) } : p;
+            };
+        } });
+        await waitFor(() => doc.querySelectorAll('.abp-shelf').length > 0, 3000);
+        const asked = calls.some(c => c.path === 'Audiobooks/Client/Config');
+        check('... the home rows\' request giving a promise with no catch: the settings asked for, and the rows come', asked && doc.querySelectorAll('.abp-shelf').length > 0, asked);
+        w.close();
+    }
+
+    // ---------------- ... the settings refused every time: asked again after 1, 2, 4 s ..., not each second, and at once
+    // when the page shows
+    {
+        const config = refusingConfig(Infinity);
+        const { w, doc } = await setup('#/home', { __before: config.before });
+        await wait(4200); // 4.5 s from the first ask: five asks, one a second
+        const hiddenAsks = config.asks;
+        setHidden(doc, false);
+        const shownAsks = config.asks; // read at once: the 1 s timer asks again a turn later
+        check('settings refused every time, the page hidden: asked again less and less often (at most 3 asks in 4.5 s)', hiddenAsks <= 3, hiddenAsks);
+        check('settings refused every time: asked again at once when the page shows', shownAsks === hiddenAsks + 1, shownAsks - hiddenAsks);
+        w.close();
+    }
+    {
+        // On a page that stays shown, where DogEar is seen missing: asked again each second.
+        let asks = 0;
+        const { w } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url)) {
+                    asks++;
+                    return REFUSED();
+                }
+                return getJSON(url);
+            };
+        } });
+        await wait(4200);
+        check('settings refused every time, the page shown: asked again each second (at least 4 asks in 4 s)', asks >= 4, asks);
+        w.close();
+    }
+    {
+        // Refused for 4 s on a shown page, then hidden as the server comes back: asked again after the hidden page's first
+        // wait (1 s), not after a backoff the shown page's asks each second built up (16 s and more).
+        let asks = 0, refuse = true;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url)) {
+                    asks++;
+                    return refuse ? REFUSED() : getJSON(url);
+                }
+                return getJSON(url);
+            };
+        } });
+        await wait(4200);
+        setHidden(doc, true);
+        refuse = false;
+        const before = asks;
+        await waitFor(() => asks > before, 2500);
+        check('settings refused for 4 s on a shown page, then hidden: asked again within 2.5 s', asks > before, asks - before);
+        w.close();
+    }
+    {
+        // A hidden page whose clock is set back an hour just after a refusal: no wait outlasts its backoff.
+        const config = refusingConfig();
+        const { w } = await setup('#/home', { __before: config.before });
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 3600000;
+        await waitFor(() => config.asks === 2, 2500);
+        check('settings refused, the clock set back an hour, the page hidden: asked again', config.asks === 2, config.asks);
+        w.close();
+    }
+    {
+        // ... start() throwing at the retry (another script's wrapper of the ApiClient, failing once): the retries go
+        // on, the settings asked for again later
+        const config = refusingConfig();
+        let failed;
+        const { w } = await setup('#/home', { __before: d => {
+            config.before(d);
+            // The next start() once refused: the retry's, a second on (the page hidden: nothing else asks).
+            failed = userIdThrowing(d.defaultView.ApiClient, () => config.asks === 1);
+        } });
+        await waitFor(() => config.asks === 2, 5000); // the retry after it, 2 s on
+        check('settings refused, the page hidden, start() throwing at the retry: asked for again later', failed.threw === 1 && config.asks === 2,
+            failed.threw + ' ' + config.asks);
+        w.close();
+    }
+
+    // ---------------- start() throwing at each try (another script's wrapper of the ApiClient, half made): the 50 ms
+    // tries still end after 1200 (a minute), as when nobody is signed in, rather than going on, each with an error, for
+    // good
+    {
+        const TRIES = 987654; // the 50 ms timer's id: run by the test, not by the clock
+        const tries = { fn: null, cleared: false };
+        const { w } = await setup('#/home', { __before: d => {
+            const win = d.defaultView, setI = win.setInterval.bind(win), clearI = win.clearInterval.bind(win);
+            win.setInterval = (fn, ms, ...args) => {
+                if (ms === 50 && !tries.fn) {
+                    tries.fn = fn;
+                    return TRIES;
+                }
+                return setI(fn, ms, ...args);
+            };
+            win.clearInterval = id => {
+                if (id === TRIES) {
+                    tries.cleared = true;
+                    return undefined;
+                }
+                return clearI(id);
+            };
+            win.ApiClient.getCurrentUserId = () => { throw new Error('a wrapper failed'); };
+            win.addEventListener('error', e => { // a thousand of them, reported a turn later: not printed
+                if (/a wrapper failed/.test(e.message)) {
+                    e.preventDefault();
+                }
+            });
+        } });
+        let threw = 0;
+        const run = n => {
+            for (let i = 0; i < n; i++) {
+                try {
+                    tries.fn();
+                } catch (e) {
+                    threw++;
+                }
+            }
+        };
+        run(1200);
+        const after1200 = tries.cleared;
+        run(1);
+        await turns();
+        check('start() throwing at each 50 ms try: the tries still end after 1200 (a minute)', !!tries.fn && !after1200 && tries.cleared,
+            { after1200, cleared: tries.cleared, threw });
+        w.close();
+    }
+    {
+        // ... and on a hidden page (nothing else asks there), start() working again after the last try: the settings'
+        // retries take over, and they are asked for
+        const tries = { fn: null };
+        let throwing = true;
+        const { w, calls } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            const win = d.defaultView, setI = win.setInterval.bind(win), getCurrentUserId = win.ApiClient.getCurrentUserId;
+            win.setInterval = (fn, ms, ...args) => {
+                if (ms === 50 && !tries.fn) {
+                    tries.fn = fn; // run by the test, not by the clock
+                    return 987654;
+                }
+                return setI(fn, ms, ...args);
+            };
+            win.ApiClient.getCurrentUserId = function () {
+                if (throwing) {
+                    throw new Error('a wrapper failed');
+                }
+                return getCurrentUserId.apply(this, arguments);
+            };
+            win.addEventListener('error', e => { // a thousand of them, reported a turn later: not printed
+                if (/a wrapper failed/.test(e.message)) {
+                    e.preventDefault();
+                }
+            });
+        } });
+        for (let i = 0; i < 1201; i++) {
+            tries.fn();
+        }
+        throwing = false;
+        const asked = () => calls.some(c => c.path === 'Audiobooks/Client/Config');
+        await waitFor(asked, 2500); // the retry, 1 s on
+        check('hidden page, start() throwing at each 50 ms try, then not: the settings asked for after the last', !!tries.fn && asked());
+        w.close();
+    }
+
+    // ---------------- ... and at a hash change, in a browser that sends no popstate with it (older TVs): the page
+    // change still taken (an audiobook library opens in DogEar's browser)
+    {
+        let failing = false;
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const win = d.defaultView, api = win.ApiClient, getCurrentUserId = api.getCurrentUserId;
+            win.addEventListener('popstate', e => e.stopImmediatePropagation()); // ahead of DogEar's: it hears none
+            api.getCurrentUserId = function () {
+                if (failing) {
+                    throw new Error('a wrapper failed');
+                }
+                return getCurrentUserId.apply(this, arguments);
+            };
+        } });
+        await wait(500);
+        w.addEventListener('hashchange', () => { failing = false; }); // after DogEar's own listener
+        failing = true;
+        w.location.hash = '#/list?parentId=abc00000000000000000000000000001&serverId=srv1';
+        await waitFor(() => !!doc.querySelector('.abp-browser'), 1500);
+        check('start() throwing at a hash change with no popstate: the page change still taken (the library opens)', !!doc.querySelector('.abp-browser'));
+        w.close();
+    }
+    {
+        // ... and on a hidden page, at Jellyfin's home after another user signed in (nothing else asks there): the
+        // settings' retries take over, and the new user's are asked for
+        let user = 'user1', asks = 0, failing = false, failed; // asks: user2's for the settings
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            failed = userIdThrowing(api, () => failing, () => user);
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && user === 'user2') {
+                    asks++;
+                }
+                return getJSON(url);
+            };
+        } });
+        setHidden(doc, true);
+        user = 'user2';
+        failing = true;
+        w.location.hash = '#/home?u=2';
+        await waitFor(() => asks === 1, 2500);
+        check('hidden page, start() throwing at a hash change after another user signed in: their settings asked for a moment later',
+            failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
+        w.close();
+    }
+    for (const at of ['a hash change', 'the same user\'s sign-in']) {
+        // ... but with the user's settings already in (a page change, or the same user signing in again): not asked for
+        // again
+        let asks = 0, failing = false, failed;
+        const { w, deps } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            failed = userIdThrowing(api, () => failing);
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url)) {
+                    asks++;
+                }
+                return getJSON(url);
+            };
+        } });
+        failing = true;
+        if (at === 'a hash change') {
+            w.location.hash = '#/home?u=1';
+        } else {
+            deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user1', ServerId: 'srv1' }]);
+        }
+        await wait(2500); // the 1 s timer's runs, and the retry's
+        check(`settings in, start() throwing at ${at}: not asked for again`, failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
+        w.close();
+    }
+
+    // ---------------- another user signs in without a reload (Jellyfin's sign out and in), their settings refused and
+    // the page hidden before they were asked for again: asked again
+    {
+        let user = 'user1', asks = 0; // user2's asks for the settings; the first is refused
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getCurrentUserId = () => user;
+            api.getJSON = url => (/Client\/Config/.test(url) && user === 'user2' && ++asks === 1 ? REFUSED() : getJSON(url));
+        } });
+        user = 'user2';
+        w.location.hash = '#/home?u=2'; // Jellyfin's home after the sign-in
+        await waitFor(() => asks === 1, 1500);
+        setHidden(doc, true);
+        await waitFor(() => asks === 2, 3500);
+        check('another user signs in, their settings refused, the page hidden: asked again', asks === 2, asks);
+        w.close();
+    }
+
+    // ---------------- ... another user signs in while the first one's settings are on their way, and the page is hidden
+    // before they come: the first one's answer isn't taken for the second's, whose settings are asked for at once
+    {
+        let user = 'user1', delayed = false, asks = 0; // user2's asks for the settings
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getCurrentUserId = () => user;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && user === 'user2') {
+                    asks++;
+                }
+                if (/Client\/Config/.test(url) && delayed) {
+                    return new Promise(resolve => setTimeout(resolve, 300)).then(() => getJSON(url));
+                }
+                return getJSON(url);
+            };
+            api.accessToken = () => (delayed ? 'token' : null); // signed in only once the test says
+        } });
+        delayed = true; // user1's settings take 300 ms to come
+        await wait(150); // asked for (start() each 50 ms until someone is signed in)
+        user = 'user2';
+        w.location.hash = '#/home?u=2'; // Jellyfin's home after the sign-in, while user1's are on their way
+        await wait(20);
+        setHidden(doc, true);
+        await wait(500);
+        check('another user signs in while the first one\'s settings are on their way, the page hidden: the second one\'s asked for', asks === 1, asks);
+        w.close();
+    }
+    {
+        // ... and start() throwing as the first one's answer comes (another script's wrapper of the ApiClient, failing
+        // once): the second one's are still asked for, a moment later
+        let user = 'user1', delayed = false, asks = 0, failing = false, failed; // asks: user2's for the settings
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            failed = userIdThrowing(api, () => failing, () => user);
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && user === 'user2') {
+                    asks++;
+                }
+                if (/Client\/Config/.test(url) && delayed && user === 'user1') {
+                    // user1's take 300 ms; as they come, the next start() (the one that asks for user2's) throws
+                    return new Promise(resolve => setTimeout(resolve, 300)).then(() => { failing = true; return getJSON(url); });
+                }
+                return getJSON(url);
+            };
+            api.accessToken = () => (delayed ? 'token' : null); // signed in only once the test says
+        } });
+        delayed = true;
+        await wait(150); // asked for (start() each 50 ms until someone is signed in)
+        user = 'user2';
+        w.location.hash = '#/home?u=2'; // Jellyfin's home after the sign-in, while user1's are on their way
+        await wait(20);
+        setHidden(doc, true);
+        await waitFor(() => asks === 1, 2500);
+        check('... start() throwing as the first one\'s answer comes: the second one\'s still asked for', failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
+        w.close();
+    }
+
+    // ---------------- ... nor is it there at all while the page is hidden: with a DogEar player, with none (jellyfin-web
+    // never made it: no playbackManager to hook), or with a book playing here (its player's events and its moments
+    // follow it); it comes back once the page shows
+    for (const [noPlayer, playing] of [[false, false], [true, false], [false, true]]) {
+        const timers = secondTimers(), live = timers.live;
+        const { w, doc } = await setup('#/home', { __noPlayer: noPlayer, __before: timers.before });
+        if (playing) {
+            await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+            await wait(1300);
+        }
+        const shown = live.size;
+        setHidden(doc, true);
+        const hidden = live.size;
+        setHidden(doc, false);
+        check('no 1 s timer while the page is hidden, one again once it shows' + (noPlayer ? ' (no DogEar player)' : playing ? ' (a book playing here)' : ''),
+            shown === 1 && hidden === 0 && live.size === 1, { shown, hidden, again: live.size });
+        w.close();
+    }
+
+    // ---------------- ... back from the browser's cache with no visibilitychange (pageshow alone says the page shows):
+    // the timer runs again
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(1100);
+        setHidden(doc, true);
+        setHidden(doc, false, true); // shown, with no visibilitychange
+        const favorites = favoritesLookups(doc); // which only the timer, the page's showing and a DOM change ask for
+        w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
+        await waitFor(() => favorites() > 0, 1500); // the page's showing
+        await wait(100);
+        const caughtUp = favorites();
+        await wait(1100);
+        check('back from the browser\'s cache, pageshow alone: the 1 s timer runs again', favorites() > caughtUp, caughtUp + ' ' + favorites());
+        w.close();
+    }
+
+    // ---------------- ... back from the browser's cache with no visibilitychange either way (frozen while shown): the
+    // player looked at at once, and one 1 s timer
+    {
+        const timers = secondTimers(), live = timers.live;
+        const { w } = await setup('#/home', { __before: timers.before });
+        await wait(1100);
+        let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
+        Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
+        w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
+        await wait(100);
+        check('back from the browser\'s cache, no visibilitychange either way: the player looked at at once', looks > 0, looks);
+        check('... and one 1 s timer, not two', live.size === 1, live.size);
+        w.close();
+    }
+
+    // ---------------- ... back from the browser's cache after its pagehide, a visibilitychange before pageshow, after
+    // it, or none (shown again with none; frozen while shown, never hidden): caught up once, at whichever comes first,
+    // with one 1 s timer
+    for (const [order, stepsOf] of Object.entries({
+        'visibilitychange, pageshow': (w, doc, pageshow) => [() => setHidden(doc, false), pageshow],
+        'pageshow, visibilitychange': (w, doc, pageshow) => [() => setHidden(doc, false, true), pageshow, () => doc.dispatchEvent(new w.Event('visibilitychange'))],
+        'pageshow alone': (w, doc, pageshow) => [() => setHidden(doc, false, true), pageshow],
+        'never hidden': (w, doc, pageshow) => [pageshow]
+    })) {
+        const timers = secondTimers(), live = timers.live;
+        const { w, doc } = await setup('#/home', { __before: timers.before });
+        await wait(1100);
+        w.dispatchEvent(new w.PageTransitionEvent('pagehide', { persisted: true })); // into the browser's cache
+        if (order !== 'never hidden') {
+            setHidden(doc, true);
+        }
+        const steps = stepsOf(w, doc, () => w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true })));
+        // A catch-up looks at the Favorites tab at once (the timer's run, the page's checks): the count after each step
+        const favorites = favoritesLookups(doc);
+        const counts = steps.map(step => { step(); return favorites(); });
+        const first = counts.find(n => n > 0), all = counts[counts.length - 1];
+        check(`back from the browser's cache (${order}): caught up once, with one 1 s timer`, first > 0 && all === first && live.size === 1,
+            { counts, timers: live.size });
+        w.close();
+    }
+
+    // ---------------- ... jellyfin-web's own pagehide (a CustomEvent from the page it leaves, at each page change) isn't
+    // the browser's: shown again, a page change, then pageshow from the browser's cache: caught up once, as it showed
+    {
+        const timers = secondTimers(), live = timers.live;
+        const { w, doc } = await setup('#/home', { __before: timers.before });
+        await wait(1100);
+        setHidden(doc, true);
+        setHidden(doc, false); // caught up here
+        const view = doc.createElement('div');
+        doc.body.appendChild(view);
+        view.dispatchEvent(new w.CustomEvent('pagehide', { bubbles: true, detail: {} })); // viewManager.js dispatchViewEvent
+        const favorites = favoritesLookups(doc);
+        w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
+        check('jellyfin-web\'s pagehide at a page change isn\'t the browser\'s: a pageshow after it catches up no more', favorites() === 0 && live.size === 1,
+            { looks: favorites(), timers: live.size });
+        w.close();
+    }
+
+    // ---------------- ... nor do DOM changes on a hidden page (Jellyfin's bar redrawn each 700 ms while a book plays, its
+    // home rebuilt): the page's checks wait until it shows, then run at once (the home rows back in place)
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(600);
+        setHidden(doc, true);
+        const favorites = favoritesLookups(doc); // one of the page's checks
+        const container = doc.querySelector('.homeSectionsContainer');
+        container.innerHTML = HOME_SLOTS; // Jellyfin rebuilds its home
+        await wait(300);
+        const hidden = { favorites: favorites(), row: !!container.querySelector('.abp-shelf-cl') };
+        setHidden(doc, false);
+        await wait(20);
+        check('hidden page: DOM changes run none of the page\'s checks, which run as it shows (the home rows back)', hidden.favorites === 0 && !hidden.row && !!container.querySelector('.abp-shelf-cl'),
+            { hidden, shown: !!container.querySelector('.abp-shelf-cl') });
+        w.close();
+    }
+
+    // ---------------- ... the same user signing in again on a hidden page while a refusal's wait runs (a session restored
+    // once the server answers, after the settings were refused while it was down): asked for at once, not after the wait
+    {
+        const config = refusingConfig(2);
+        const { w, deps } = await setup('#/home', { __before: config.before });
+        await waitFor(() => config.asks === 2, 2500); // refused twice: the next wait is 2 s
+        await wait(100);
+        const before = config.asks;
+        deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user1', ServerId: 'srv1' }]);
+        await wait(100);
+        check('hidden page, settings refused, the same user signs in again: asked for at once', config.asks === before + 1, config.asks - before);
+        w.close();
+    }
+
+    // ---------------- ... another user signing in on a hidden page without a reload (Jellyfin's sign-in, a session
+    // restored once the server answers): their settings are asked for at once
+    {
+        let user = 'user1', asks = 0; // user2's asks for the settings
+        const { w, doc, deps } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getCurrentUserId = () => user;
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && user === 'user2') {
+                    asks++;
+                }
+                return getJSON(url);
+            };
+        } });
+        setHidden(doc, true);
+        user = 'user2';
+        deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user2', ServerId: 'srv1' }]);
+        await wait(100);
+        check('hidden page, another user signs in: their settings asked for at once', asks === 1, asks);
+        w.close();
+    }
+    {
+        // ... and start() throwing at the sign-in (another script's wrapper of the ApiClient, failing once): their
+        // settings are still asked for, a moment later
+        let user = 'user1', asks = 0, failing = false, failed; // asks: user2's for the settings
+        const { w, doc, deps } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            failed = userIdThrowing(api, () => failing, () => user);
+            api.getJSON = url => {
+                if (/Client\/Config/.test(url) && user === 'user2') {
+                    asks++;
+                }
+                return getJSON(url);
+            };
+        } });
+        setHidden(doc, true);
+        user = 'user2';
+        failing = true;
+        deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user2', ServerId: 'srv1' }]);
+        await waitFor(() => asks === 1, 2500);
+        check('hidden page, another user signs in, start() throwing at the sign-in: their settings asked for a moment later', failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
+        w.close();
+    }
+    {
+        // ... the same user's sign-in while their settings are on their way, start() throwing at it (the same failing
+        // wrapper; the page shown): those settings, once they come, are taken, not asked for again
+        let asks = 0, failing = false, failed;
+        const { w, deps } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            failed = userIdThrowing(api, () => failing);
+            api.getJSON = url => {
+                if (!/Client\/Config/.test(url)) {
+                    return getJSON(url);
+                }
+                return ++asks === 1 ? wait(1000).then(() => getJSON(url)) : getJSON(url); // the first on its way for 1 s
+            };
+        } });
+        failing = true;
+        deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user1', ServerId: 'srv1' }]);
+        await wait(2500); // the answer, then the 1 s timer's runs
+        check('... the same user signs in while their settings are on their way, start() throwing at it: not asked for again', failed.threw === 1 && asks === 1, failed.threw + ' ' + asks);
+        w.close();
+    }
+    {
+        // ... another user's sign-in while the first one's settings are on their way, start() throwing at it (the page
+        // hidden): the first one's answer isn't taken, and the second one's settings are asked for
+        let user = 'user1', asks = 0, failing = false, failed, taken = false; // asks: user2's for the settings
+        const { w, deps } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            failed = userIdThrowing(api, () => failing, () => user);
+            api.getJSON = url => {
+                if (!/Client\/Config/.test(url)) {
+                    return getJSON(url);
+                }
+                if (user === 'user2') {
+                    asks++;
+                    return getJSON(url);
+                }
+                // user1's on their way for 1 s; taken once their card size is read
+                return wait(1000).then(() => getJSON(url)).then(conf => Object.defineProperty(conf, 'CardScale', { get: () => { taken = true; return 2; } }));
+            };
+        } });
+        user = 'user2';
+        failing = true;
+        deps.events.trigger(deps.ServerConnections, 'localusersignedin', [{ Id: 'user2', ServerId: 'srv1' }]);
+        await waitFor(() => asks === 1, 2500);
+        await turns();
+        check('hidden page, another user signs in while the first one\'s settings are on their way, start() throwing at it: those not taken, '
+            + 'the second one\'s asked for', failed.threw === 1 && !taken && asks === 1, { threw: failed.threw, taken, asks });
+        w.close();
+    }
+    {
+        // ... the ApiClient gone while the settings are on their way (jellyfin-web between two servers): their answer
+        // isn't taken, and no error is reported for it
+        let taken = false;
+        const { w } = await setup('#/home', { __before: d => {
+            setHidden(d, true);
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (!/Client\/Config/.test(url) ? getJSON(url)
+                : wait(1000).then(() => getJSON(url)).then(conf => Object.defineProperty(conf, 'CardScale', { get: () => { taken = true; return 2; } })));
+        } });
+        const errors = [];
+        w.addEventListener('error', e => errors.push(e.message));
+        delete w.ApiClient;
+        await wait(1000);
+        await turns();
+        check('hidden page, the ApiClient gone while the settings are on their way: not taken, no error reported', !taken && errors.length === 0,
+            { taken, errors });
+        w.close();
+    }
+
+    // ---------------- ... jellyfin-web's Events refusing DogEar's sign-in listener (a later version, say): DogEar's player
+    // is still made (the listener is added as jellyfin-web makes it)
+    {
+        let made = false;
+        try {
+            const { w } = await setup('#/home', { __before: refusingListener('localusersignedin') });
+            made = true;
+            w.close();
+        } catch (e) { /* jellyfin-web's making of the player threw */ }
+        check('Events refusing the sign-in listener: DogEar\'s player still made', made);
+    }
+
+    // ---------------- a shown page, the book stopped: nothing looks at the player until something happens (no check
+    // every 10 s)
+    {
+        const { w, pm } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        pm.stop();
+        await wait(500);
+        let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
+        Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() + 11000; // 11 s on, by the page's clock: what a check every 10 s would have caught
+        await wait(1100); // a run of the 1 s timer
+        check('a shown page, the book stopped: no look at the player for 11 s', looks === 0, looks);
         w.close();
     }
 
@@ -1069,6 +2345,59 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- the device's clock set back since the rows came (a TV or phone correcting its time): asked for
+    // again on the way home all the same, not after as long as the clock went back (the page hidden: no 1 s timer)
+    {
+        const { w, calls, doc } = await setup('#/home');
+        await wait(3200); // the rows fetched more than 3 s ago: the home's route asks again
+        setHidden(doc, true);
+        w.location.hash = '#/movies';
+        await wait(200);
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 600000;
+        w.location.hash = '#/home';
+        await wait(300);
+        const after = homeAsks();
+        w.Date.now = realNow;
+        check('the clock set back since the rows came: asked for again on the way home', after > asked, asked + ' ' + after);
+        w.close();
+    }
+    {
+        // ... and by the 1 s timer's fallback poll, at once
+        const { w, calls } = await setup('#/home');
+        await wait(1100);
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 600000;
+        await waitFor(() => homeAsks() > asked, 1500);
+        const after = homeAsks();
+        w.Date.now = realNow;
+        check('... the 1 s timer\'s fallback poll asks at once', after > asked, asked + ' ' + after);
+        w.close();
+    }
+    {
+        // ... and after a live refresh: a change reported later refreshes the rows after the burst's 2.5 s, not after
+        // the 30 s between live refreshes and as long as the clock went back
+        const subs = [];
+        const { w, calls } = await setup('#/home', { __api: () => ({ subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; } }) });
+        const userDataChanged = () => subs.filter(x => x.types.includes('UserDataChanged')).forEach(x => x.fn({ MessageType: 'UserDataChanged', Data: {} }));
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length;
+        await wait(900);
+        userDataChanged();
+        await waitFor(() => homeAsks() === 2, 3500); // the live refresh
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 600000;
+        await waitFor(() => homeAsks() === 3, 1500); // the 1 s timer's poll, which asks at once too
+        const asked = homeAsks(), changedAt = Date.now();
+        userDataChanged();
+        await waitFor(() => homeAsks() > asked, 3500); // after the burst's 2.5 s
+        const after = homeAsks(), took = Date.now() - changedAt;
+        w.Date.now = realNow;
+        check('... a change reported after a live refresh refreshes the rows after 2.5 s', after > asked && took >= 2000, { asked, after, took });
+        w.close();
+    }
+
     // ---------------- empty shelves are hidden
     {
         const { w, doc } = await setup('#/home', { 'Audiobooks/Home': { ContinueListening: [], RecentlyAdded: [multi.Book] } });
@@ -1169,6 +2498,22 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... the app's NavigationHelper coming just before one of DogEar's screens opens (no run of the 1 s
+    // timer in between): its back still closes the screen first
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(1200);
+        let exits = 0;
+        w.NavigationHelper = { goBack: () => { exits++; } };
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        const opened = doc.querySelectorAll('.abp-page').length;
+        w.NavigationHelper.goBack();
+        await wait(300);
+        check('Android back on a screen opened right after the app\'s NavigationHelper came: the screen closes, the app stays', opened === 1 && doc.querySelectorAll('.abp-page').length === 0 && exits === 0,
+            { opened, open: doc.querySelectorAll('.abp-page').length, exits });
+        w.close();
+    }
+
     // ================================================================ 1.6
     const posted = (calls, path) => calls.filter(c => c.type === 'POST' && c.path === path);
 
@@ -1191,7 +2536,7 @@ function jellyfinBar(w, pm, player) {
 
     // A seek, as Jellyfin's slider makes one (playbackManager.seek: in direct play the element's own, seeking then
     // seeked): the credits and the book's end are looked at as it lands. until: what the check after it expects, waited
-    // for a little longer on a busy machine.
+    // for up to a second more, for the clock's switches.
     const seekTo = async (w, a, seconds, until) => { w.__t.pm.seek(Math.round(seconds * TICKS)); await wait(300); if (until) { await waitFor(until, 1000); } };
     // DogEar asked Jellyfin to stop (its Stop on this device, or the server's): not an end of the queue.
     const stopSent = (calls, pm) => pm.stopCalls > 0 || calls.some(c => c.path === 'Audiobooks/Control' && c.body && c.body.Command === 'Stop');
@@ -1356,6 +2701,22 @@ function jellyfinBar(w, pm, player) {
         check('skip off: banner closed', !upNextShown(doc));
         w.close();
     }
+
+    // ---------------- up next counting down on a hidden page (a locked phone): no look each second for its label, one as
+    // it shows
+    {
+        const { w, doc } = await credBook(28 * 60 - 6, null, null, null, t => !!upNextShown(t.doc)); // 6 s before the end credits
+        setHidden(doc, true);
+        await wait(1200); // a wake set while the page showed (at most a second away) runs
+        let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
+        Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
+        await wait(3000);
+        const hidden = looks;
+        setHidden(doc, false);
+        await wait(300);
+        check('up next counting down, the page hidden: no look in 3 s, one as it shows', hidden === 0 && looks > 0, hidden + ' ' + looks);
+        w.close();
+    }
     {
         const { w, calls, doc, pm, a } = await credBook(30 * 60 - 6, PLAY_CREDITS);
         doc.querySelector('.abp-upnext [data-act="cancel"]').click();
@@ -1366,7 +2727,7 @@ function jellyfinBar(w, pm, player) {
 
     // ---------------- a moment a check waits for comes while the player is being looked at: still woken for
     // (a busy machine's timer fires a little early, and the clock has passed the moment by the time the next wake is
-    // set): the book of a playing file that couldn't be loaded is asked for again 5 s on, not at the next safety net.
+    // set): the book of a playing file that couldn't be loaded is asked for again 5 s on, not at some later look.
     {
         const { w, calls } = await setup('#/home');
         const realNow = w.Date.now.bind(w.Date), setT = w.setTimeout.bind(w), clearT = w.clearTimeout.bind(w);
@@ -1390,7 +2751,7 @@ function jellyfinBar(w, pm, player) {
             if (fails && /Resolve\/aaaa1111/.test(url)) {
                 fails--;
                 answer.catch(() => {});
-                return Promise.reject(Object.assign(new Error('503'), { status: 503 })); // the server busy for a moment
+                return REFUSED(); // the server busy for a moment
             }
             return answer;
         };
@@ -1788,6 +3149,49 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- a step of the page's checks that throws each time (another script's broken DOM, here the Favorites
+    // tab's), two errors by turns: each in the diagnostics once, not once a run, so they keep what came before them;
+    // again a minute on, and again with the clock set back
+    {
+        const { w, calls, doc } = await setup('#/home', { __noPlayer: true });
+        await wait(900);
+        let message = null, n = 0;
+        const restoreFavorites = failFavorites(doc, () => new Error(message || (n++ % 2 ? 'B' : 'A')));
+        await wait(5200); // four runs of the 1 s timer at least, under the clock's switches too
+        const runs = n;
+        message = 'A';
+        const realNow = w.Date.now;
+        w.Date.now = () => realNow() + 61000;
+        await wait(2100); // a run of the 1 s timer at least, under the clock's switches too
+        w.Date.now = () => realNow() - 600000; // the device's clock corrected
+        await wait(2100);
+        restoreFavorites();
+        w.Date.now = realNow; // the report's own timing by the real clock
+        await playFromLibrary(doc, 'book2'); // no DogEar player: reported to the server log, with the diagnostics
+        await wait(600);
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        const logged = which => (report ? report.body.Events.filter(e => new RegExp(' favorites Error: ' + which + '$').test(e)).length : -1);
+        check('a page check throwing at each run, two errors by turns: each in the diagnostics once, again a minute on and with the clock set back',
+            runs >= 4 && logged('A') === 3 && logged('B') === 1, runs + ' runs\n' + (report && report.body.Events.join('\n')));
+        w.close();
+    }
+
+    // ---------------- ... an error whose text changes each time (an id or a time in it): three lines a minute, not one a run
+    {
+        const { w, calls, doc } = await setup('#/home', { __noPlayer: true });
+        await wait(900);
+        let n = 0;
+        const restoreFavorites = failFavorites(doc, () => new Error('E' + n++));
+        await wait(5200); // four runs of the 1 s timer at least, under the clock's switches too
+        restoreFavorites();
+        await playFromLibrary(doc, 'book2');
+        await wait(600);
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        const lines = report ? report.body.Events.filter(e => / favorites Error: E\d+$/.test(e)).length : -1;
+        check('a page check throwing an error whose text changes each time: three lines in the diagnostics, not one a run', n >= 4 && lines === 3, n + ' runs, ' + lines + ' lines');
+        w.close();
+    }
+
     // ---------------- the player added itself (jellyfin-web's plugin list left it out): why, reported once a page
     {
         const { w, calls, doc, hub } = await setup('#/home');
@@ -1806,6 +3210,25 @@ function jellyfinBar(w, pm, player) {
         await playFromLibrary(doc, 'book1');
         await wait(600);
         check('player added: reported once a page', reports().filter(c => c.body.Reason.startsWith('DogEar added')).length === 1, reports().map(c => c.body.Reason));
+        w.close();
+    }
+
+    // ---------------- ... the device's clock set back since the last report (a TV or phone correcting its time): the
+    // next one is sent, not held back for as long as the clock went back
+    {
+        const { w, calls, doc } = await setup('#/home', { __noPlayer: true });
+        await wait(900);
+        const reports = () => calls.filter(c => c.path === 'Audiobooks/Diagnostics').length;
+        await playFromLibrary(doc, 'book2'); // no DogEar player: reported to the server log
+        await waitFor(() => reports() === 1, 1500);
+        const first = reports();
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 600000;
+        await playFromLibrary(doc, 'book1');
+        await waitFor(() => reports() === 2, 1500);
+        const second = reports();
+        w.Date.now = realNow;
+        check('the clock set back since the last report: the next one sent', first === 1 && second === 2, first + ' ' + second);
         w.close();
     }
 
@@ -1928,6 +3351,11 @@ function jellyfinBar(w, pm, player) {
         s.fn({ MessageType: 'GeneralCommand', Data: { Name: 'SendKey', ControllingUserId: user, Arguments: { Abp: op, From: from, To: to, Json: JSON.stringify(data || {}) } } }));
     const castSent = (calls, to) => posted(calls, 'Sessions/' + to + '/Command').filter(c => c.body.Name === 'SendKey' && !c.failed)
         .map(c => Object.assign({ op: c.body.Arguments.Abp, from: c.body.Arguments.From }, JSON.parse(c.body.Arguments.Json)));
+    const hellosTo = (calls, to) => castSent(calls, to).filter(m => m.op === 'hello').length;
+    // jellyfin-web's session player (another device this page controls, as its cast menu sets it), with what the server
+    // last sent of that device (state()), and that device as its target (with a web session's commands, unless given).
+    const sessionPlayer = (state = () => ({})) => ({ isLocalPlayer: false, name: 'Remote Control', id: 'remoteplayer', getPlayerState: state });
+    const sessionTarget = (id, commands = ['SendKey']) => ({ id, name: 'Chrome', deviceName: 'Chrome', supportedCommands: commands });
     const A1 = single.Files[0].ItemId, [B1, B2, B3] = multiFiles.map(f => f.ItemId);
 
     // ---------------- ... on the device that controls: its player and now-playing bar are the other device's
@@ -1938,21 +3366,18 @@ function jellyfinBar(w, pm, player) {
         // when (a new report each time, unless given: Jellyfin 12's server moves the position on between reports).
         let session = {}, reportsThere = 0;
         const playing = (item, seconds, checkIn = 'report ' + ++reportsThere) => {
-            session = { NowPlayingItem: { Id: item }, LastPlaybackCheckIn: checkIn, PlayState: { PositionTicks: seconds * TICKS, IsPaused: false } };
+            session = { Id: 'sessB', NowPlayingItem: { Id: item }, LastPlaybackCheckIn: checkIn, PlayState: { PositionTicks: seconds * TICKS, IsPaused: false } };
         };
-        const away = { isLocalPlayer: false, id: 'remoteplayer', getPlayerState: () => session }, here = { isLocalPlayer: true }, cast = { isLocalPlayer: false, id: 'chromecast' };
-        let current = away;
-        // jellyfin-web's playbackManager controlling another device (its cast menu): its current player is that one. As
-        // it gives them: a session's commands come from the server, Chromecast's are its own.
-        pm.getCurrentPlayer = () => current;
-        pm.getPlayerInfo = () => current === away ? { id: 'sessB', name: 'Chrome', deviceName: 'Chrome', supportedCommands: ['SendKey', 'SendString', 'DisplayMessage'] }
-            : current === cast ? { id: 'Chromecast', name: 'Chromecast', supportedCommands: ['VolumeUp', 'SetVolume', 'SetRepeatMode'] } : { id: 'local', name: 'My device' };
+        const away = sessionPlayer(() => session), cast = { isLocalPlayer: false, name: 'Chromecast', id: 'chromecast' };
+        // jellyfin-web's playbackManager controlling another device (its cast menu): its current player is that one, with
+        // the device as its target. As it gives them: a session's commands come from the server, Chromecast's are its own.
+        pm.setActivePlayer(away, sessionTarget('sessB', ['SendKey', 'SendString', 'DisplayMessage']));
         const plays = recordPlays(pm);
         const realNow = w.Date.now.bind(w.Date);
         let shift = 0;
         w.Date.now = () => realNow() + shift;
         const sent = () => castSent(calls, 'sessB');
-        const hellos = () => sent().filter(m => m.op === 'hello').length;
+        const hellos = () => hellosTo(calls, 'sessB');
         const report = (r, from = 'sessB', user) => castSend(subs, from, 'sessA', 'state', Object.assign({ tab: 't1' }, r), user);
         await wait(1300);
         check('cast: a hello to the device Jellyfin controls, signed with this session', hellos() === 1 && sent()[0].from === 'sessA', JSON.stringify(sent()));
@@ -2114,11 +3539,11 @@ function jellyfinBar(w, pm, player) {
         await wait(1100);
         check('cast: nothing playing there in Jellyfin\'s data for 10 s: stopped', paused() && !q('.abp-remote'));
         // Back to this device in Jellyfin's cast menu.
-        current = here;
-        await wait(1100);
+        pm.setActivePlayer('localplayer');
+        await waitFor(() => sent().length && sent()[sent().length - 1].op === 'bye', 1100);
         check('cast: back to this device, a goodbye there', sent().pop().op === 'bye');
         // A Chromecast can't take SendKey: nothing is sent to it, and Jellyfin's remote page stays.
-        current = cast;
+        pm.setActivePlayer(cast, { id: 'Chromecast', name: 'Chromecast', supportedCommands: ['VolumeUp', 'SetVolume', 'SetRepeatMode'] });
         await wait(1100);
         check('cast: no hello to a device that can\'t take one (Chromecast)', !calls.some(c => c.path === 'Sessions/Chromecast/Command'));
         w.close();
@@ -2207,10 +3632,11 @@ function jellyfinBar(w, pm, player) {
         send('playpause');
         await wait(500);
         check('cast there: pause', a.paused && reports().pop().paused === true);
-        // No heartbeat: nothing changes for a minute, nothing is sent (the safety-net look comes meanwhile).
+        // No heartbeat: nothing changes for a minute, nothing is sent (the player is looked at meanwhile: an element event).
         const realNow = w.Date.now.bind(w.Date);
         w.Date.now = () => realNow() + 60000;
         n = reports().length;
+        a.dispatchEvent(new w.Event('ratechange'));
         await wait(1500);
         check('cast there: nothing changes for a minute: no report', reports().length === n, reports().length - n);
         send('bye');
@@ -2242,6 +3668,53 @@ function jellyfinBar(w, pm, player) {
         media.finish(b);
         await wait(800);
         check('cast there: the next file of the book isn\'t reported', hub.item() && hub.item().Id === B2 && reports().length === n, JSON.stringify(reports().slice(n)));
+        w.close();
+    }
+
+    // ---------------- ... the sleep timer a remote sets, the player closed here: its moments are woken for at once (its
+    // last minute); "+5 min" from the remote in that minute: the new last minute too
+    {
+        const subs = [];
+        const { w } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        const timers = captureTimers(w);
+        await addAudio(w, A1, 12 * 60);
+        await wait(300);
+        const send = (op, data) => castSend(subs, 'sessA', 'sessB', op, Object.assign({ book: 'book1' }, data));
+        send('hello');
+        await wait(50);
+        send('sleep', { option: '5' }); // its last minute comes before the chapter's end (8 min on): the next moment
+        const endAt = w.Date.now() + 5 * 60000;
+        await wait(200);
+        check('cast there: a sleep timer from the remote, the player closed: its last minute woken for at once', !!timers.dueIn(endAt - 61000, endAt - 59000));
+        shift += 4 * 60000 + 30000; // 30 s left
+        timers.runDue();
+        await wait(50);
+        send('sleepmore');
+        await wait(200);
+        check('cast there: "+5 min" from the remote: the new last minute woken for at once', !!timers.dueIn(endAt + 4 * 60000 - 1000, endAt + 4 * 60000 + 1000));
+        w.close();
+    }
+
+    // ---------------- ... voice boost switched here while the book is paused: the remote watching hears at once
+    {
+        const subs = [];
+        const { w, calls, doc } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB'), __audio: true, __cfg: CFG16 });
+        await addAudio(w, A1, 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const reports = () => castSent(calls, 'sessA');
+        castSend(subs, 'sessA', 'sessB', 'hello', { book: 'book1' });
+        await wait(50);
+        doc.querySelector('.abp-player [data-act="play"]').click(); // paused
+        await wait(500);
+        const n = reports().length;
+        doc.querySelector('.abp-player [data-act="boost"]').click();
+        await wait(200);
+        const r = reports()[n];
+        check('cast there: voice boost switched here while paused: the remote hears at once', !!r && r.boost === true, JSON.stringify(reports().slice(n)));
         w.close();
     }
 
@@ -2293,9 +3766,8 @@ function jellyfinBar(w, pm, player) {
         const clock = setInterval(() => { if (B.hub.item() && !a.paused && !a.seeking) { B.media.advance(a, 0.1); } }, 100);
         await openQueue(B.w);
         const A = await setup('#/home', Object.assign({}, CRED_ROUTES, { __api: linked('devA', 'sessA') }));
-        const away = { isLocalPlayer: false, id: 'remoteplayer', getPlayerState: () => ({}) };
-        A.pm.getCurrentPlayer = () => away;
-        A.pm.getPlayerInfo = () => ({ id: 'sessB', name: 'Chrome', deviceName: 'Chrome', supportedCommands: ['SendKey'] });
+        const away = sessionPlayer();
+        A.pm.setActivePlayer(away, sessionTarget('sessB'));
         A.q = sel => A.doc.querySelector('.abp-player ' + sel);
         A.paused = () => /play_circle_filled/.test(A.q('[data-act="play"] .material-icons').className);
         A.sent = () => castSent(A.calls, 'sessB');
@@ -2389,6 +3861,380 @@ function jellyfinBar(w, pm, player) {
         close();
     }
 
+    // ---------------- ... the device that controls, its page hidden (a locked phone, a tab in the background): it goes on
+    // telling this browser's other pages each 2 s that it controls the playing device (so they don't say bye to it)
+    {
+        const { A, close } = await castPair(20 * 60, { AutoPlayNextInSeries: false });
+        setHidden(A.doc, true);
+        const hiddenAt = Date.now(), told = () => Number(A.w.localStorage.getItem('abp.remote.sessB')) - hiddenAt;
+        await waitFor(() => told() > 0, 4000);
+        check('cast, both ends: the device that controls, hidden, still tells its other pages', told() > 0, told());
+        close();
+    }
+
+    // ---------------- ... the device that controls, nothing playing here nor there (no DogEar answers there), its page
+    // hidden: it goes on telling this browser's other pages that it controls that device
+    {
+        const { w, doc, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        setHidden(doc, true);
+        const hiddenAt = Date.now(), told = () => Number(w.localStorage.getItem('abp.remote.sessB')) - hiddenAt;
+        await waitFor(() => told() > 0, 4000);
+        check('cast: the device that controls, hidden, nothing playing here nor there: still tells its other pages', told() > 0, told());
+        w.close();
+    }
+
+    // ---------------- ... and it looks at the device controlled each 2 s, on a timer of its own (not the 1 s timer, which
+    // does nothing on a hidden page)
+    {
+        const { w, doc, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        await wait(1100); // a run of the timer that follows it, on a shown page
+        setHidden(doc, true);
+        let looks = 0; // getPlayerInfo is what watchRemote asks first
+        const getPlayerInfo = pm.getPlayerInfo;
+        pm.getPlayerInfo = function () { looks++; return getPlayerInfo.apply(this, arguments); };
+        await wait(4100);
+        check('cast: the device that controls, hidden: the device controlled looked at each 2 s (2 or 3 looks in 4 s)', looks >= 2 && looks <= 3, looks);
+        w.close();
+    }
+
+    // ---------------- ... a look at the device controlled that throws (another plugin's wrapper of jellyfin-web's
+    // playbackManager, say): looked at again a second later, shown or hidden, and the page shown again still catches up
+    {
+        const { w, doc, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        let looks = 0, fails = 1;
+        const getPlayerInfo = pm.getPlayerInfo;
+        pm.getPlayerInfo = function () {
+            looks++;
+            if (fails-- > 0) {
+                throw new Error('a wrapper failed');
+            }
+            return getPlayerInfo.apply(this, arguments);
+        };
+        await wait(3100);
+        check('cast: the device that controls, a look at it that throws: looked at again each second after it', looks >= 3, looks);
+        setHidden(doc, true);
+        await wait(1100);
+        let playerLooks = 0; // each look at the player asks for the browser's media session first (hookMediaControls)
+        Object.defineProperty(w.navigator, 'mediaSession', { get: () => { playerLooks++; return undefined; }, configurable: true });
+        fails = 1;
+        setHidden(doc, false); // its look at the device throws
+        await wait(100);
+        check('cast: the device that controls, shown again, its look at the device throwing: the player still looked at', playerLooks > 0, playerLooks);
+        w.close();
+    }
+
+    // ---------------- ... ApiClient's getSessions throwing, or giving no promise, as the hello asks for this session's id
+    // (another script's wrapper, failing once): the hello sent 10 s on, as when that id isn't known yet
+    for (const how of ['throwing', 'giving no promise']) {
+        const { w, calls, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        const getSessions = w.ApiClient.getSessions;
+        let asked = 0;
+        w.ApiClient.getSessions = function () {
+            if (asked++) {
+                return getSessions.apply(this, arguments);
+            }
+            if (how === 'throwing') {
+                throw new Error('a wrapper failed');
+            }
+            return undefined;
+        };
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(300);
+        const first = hellosTo(calls, 'sessB');
+        shift = 11000; // 11 s on, by the page's clock
+        await waitFor(() => hellosTo(calls, 'sessB') === 1, 2500);
+        w.Date.now = realNow;
+        check(`cast: getSessions ${how} as the hello goes out: the hello sent 10 s on`, asked === 2 && first === 0 && hellosTo(calls, 'sessB') === 1,
+            { asked, first, hellos: hellosTo(calls, 'sessB') });
+        w.close();
+    }
+
+    // ---------------- ... the device's clock set back (a TV or phone correcting its time): the book playing there
+    // isn't moved back from where it last reported, and a book's details kept from before it are asked for again
+    {
+        const subs = [];
+        const { w, calls, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        const report = r => castSend(subs, 'sessB', 'sessA', 'state', Object.assign({ tab: 't1', paused: false, rate: 1, boost: false, boostOk: true, sleep: null }, r));
+        const gets = id => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/' + id).length;
+        // book1's details kept (its page, opened from its cover in Continue Listening)
+        doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardImageContainer img').dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
+        await waitFor(() => gets('book1') === 1, 1500);
+        report({ book: 'book2', pos: 7 * MIN }); // 2 min into Part 2
+        await wait(300);
+        await openQueue(w);
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 600000;
+        await wait(1100);
+        const q = sel => doc.querySelector('.abp-player ' + sel);
+        const shown = { chapter: q('.abp-chapter-name') && q('.abp-chapter-name').textContent, elapsed: q('.abp-t-el') && q('.abp-t-el').textContent };
+        const asked = gets('book1');
+        report({ book: 'book1', pos: 0 }); // another book there: its details, kept a second or two ago by the real clock
+        await wait(300);
+        const after = gets('book1');
+        w.Date.now = realNow;
+        check('cast: the clock set back: the book playing there held where it last reported, not moved back',
+            /^Part 2/.test(shown.chapter) && shown.elapsed === '2:00', shown);
+        check('cast: ... and a book\'s details kept from before it asked for again', asked === 1 && after === 2, asked + ' ' + after);
+        w.close();
+    }
+    {
+        // ... and as Jellyfin's session data shows nothing playing there (its page closed, or the data between two
+        // reports): the book there is taken as stopped 10 s on, not at once nor after as long as the clock went back
+        const subs = [];
+        let session = { Id: 'sessB', NowPlayingItem: { Id: B2 }, PlayState: { PositionTicks: 2 * MIN, IsPaused: false } };
+        const { w, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(() => session), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book2', pos: 7 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        await openQueue(w);
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        const shown = () => !!doc.querySelector('.abp-player .abp-remote');
+        await wait(1100); // a look at the session data, its book seen there
+        session = {};
+        await wait(1100); // nothing playing there, from this look
+        shift = -600000;
+        await wait(1100);
+        const atOnce = shown();
+        shift += 11000; // 11 s on
+        await wait(1100);
+        const later = shown();
+        w.Date.now = realNow;
+        check('cast: ... the clock set back as Jellyfin shows nothing playing there: not taken as stopped at once', atOnce);
+        check('cast: ... but 10 s after the set back', !later);
+        w.close();
+    }
+    {
+        // ... and just after the book there was paused from here: Jellyfin's session data from before the pause (still
+        // playing) isn't taken over the pause shown, as it isn't without the set back
+        const subs = [];
+        let session = { Id: 'sessB', NowPlayingItem: { Id: B2 }, PlayState: { PositionTicks: 2 * MIN, IsPaused: false }, LastPlaybackCheckIn: 'c1' };
+        const { w, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(() => session), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book2', pos: 7 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        await openQueue(w);
+        await wait(1100); // a look at the session data, as the report has it
+        const paused = () => /play_circle_filled/.test(doc.querySelector('.abp-player [data-act="play"] .material-icons').className);
+        doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(300);
+        const pausedHere = paused();
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() - 600000;
+        session = Object.assign({}, session, { PlayState: { PositionTicks: 2 * MIN + 2 * TICKS, IsPaused: false }, LastPlaybackCheckIn: 'c2' });
+        await wait(1100);
+        const after = paused();
+        w.Date.now = realNow;
+        check('cast: ... the clock set back just after a pause from here: session data from before it doesn\'t undo the pause shown', pausedHere && after,
+            { pausedHere, after });
+        w.close();
+    }
+
+    // ---------------- ... the user signs out (Jellyfin keeps its choice of device): the device let go, not followed on
+    {
+        let signedIn = true;
+        const { w, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        w.ApiClient.accessToken = () => (signedIn ? 'token' : null);
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        signedIn = false;
+        await wait(1200);
+        const told = w.localStorage.getItem('abp.remote.sessB');
+        await wait(2500);
+        check('cast: the device that controls, signed out: it lets the device go, and no longer tells its other pages it controls it',
+            told === null && w.localStorage.getItem('abp.remote.sessB') === null, told + ' ' + w.localStorage.getItem('abp.remote.sessB'));
+        check('... and sends no bye, with no token to send it with', !castSent(calls, 'sessB').some(m => m.op === 'bye'), JSON.stringify(castSent(calls, 'sessB')));
+        w.close();
+    }
+
+    // ---------------- ... on the device controlled, the user signs out there while a book plays on (Jellyfin doesn't stop
+    // it): no more reports to the device that controls it, with no token to send them with
+    {
+        let signedIn = true;
+        const subs = [];
+        const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
+        w.ApiClient.accessToken = () => (signedIn ? 'token' : null);
+        const a = await addAudio(w, A1, 12 * 60);
+        await wait(300);
+        castSend(subs, 'sessA', 'sessB', 'hello', { book: 'book1' });
+        await wait(100);
+        const n = castSent(calls, 'sessA').length;
+        signedIn = false;
+        a.pause();
+        await wait(300);
+        check('cast there: signed out, a book playing on: no report to the device that controls it', n > 0 && castSent(calls, 'sessA').length === n,
+            JSON.stringify(castSent(calls, 'sessA').slice(n)));
+        w.close();
+    }
+
+    // ---------------- ... the device that controls, hidden, its book on the open player: not redrawn each 2 s (nobody sees
+    // it), and redrawn as it shows
+    {
+        const subs = [];
+        const { w, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(1300);
+        await openQueue(w);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 12 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        const el = () => { const e = doc.querySelector('.abp-player .abp-t-el'); return e ? e.textContent : null; };
+        setHidden(doc, true);
+        await wait(100);
+        const before = el();
+        shift += 10000; // the book plays on there: 10 s on
+        await wait(2300);
+        const hidden = el();
+        setHidden(doc, false);
+        await wait(100);
+        check('cast: the device that controls, hidden, its book on the open player: not redrawn, and redrawn as it shows',
+            before !== null && hidden === before && el() !== before, [before, hidden, el()].join(' | '));
+        w.close();
+    }
+
+    // ---------------- ... the device that controls, its book on the open player, the player's redraw throwing each
+    // second (another plugin's wrapper on Jellyfin's bar, which it hooks first): the redraws after it still run,
+    // Jellyfin's bar showing the chapter there (which only that timer writes while the bar isn't hooked)
+    {
+        const subs = [];
+        const { w, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        const away = sessionPlayer();
+        pm.setActivePlayer(away, sessionTarget('sessB'));
+        await wait(1300);
+        await openQueue(w);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 25 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        const jf = jellyfinBar(w, pm, away);
+        Object.defineProperty(jf.slider, '__abpChapters', { get: () => false, set() { throw new Error('a wrapper failed'); } });
+        jf.update(25 * 60, 30 * 60); // Jellyfin writes the file's position
+        await wait(1100);
+        const v = parseFloat(jf.slider.value);
+        check('cast: the device that controls, the player\'s redraw throwing each second: Jellyfin\'s bar still shows the chapter',
+            v > 50 && v < 56 && /^5:\d\d \/ 10:00$/.test(jf.time.textContent), v + ' ' + jf.time.textContent);
+        w.close();
+    }
+
+    // ---------------- ... Jellyfin's data on the device controlled, naming that session (as the server sends it): a book
+    // playing there that DogEar hasn't reported gets a hello again, 8 s on
+    {
+        const { w, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        const session = { Id: 'sessC', NowPlayingItem: { Id: 'aaaa1111aaaa1111aaaa1111aaaa1111' }, PlayState: { PositionTicks: 60 * TICKS, IsPaused: false } };
+        pm.setActivePlayer(sessionPlayer(() => session), sessionTarget('sessC'));
+        const hellos = () => hellosTo(calls, 'sessC');
+        await waitFor(() => hellos() === 1, 1500);
+        shift += 9000;
+        await waitFor(() => hellos() === 2, 1500);
+        check('cast: Jellyfin\'s data naming the device controlled: a book playing there that DogEar hasn\'t reported, hello again', hellos() === 2, hellos());
+        w.close();
+    }
+    {
+        // The same with data that names no session (a player that keeps no session id): taken for the device's own.
+        const { w, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        const session = { NowPlayingItem: { Id: 'aaaa1111aaaa1111aaaa1111aaaa1111' }, PlayState: { PositionTicks: 60 * TICKS, IsPaused: false } };
+        pm.setActivePlayer(sessionPlayer(() => session), sessionTarget('sessC'));
+        const hellos = () => hellosTo(calls, 'sessC');
+        await waitFor(() => hellos() === 1, 1500);
+        shift += 9000;
+        await waitFor(() => hellos() === 2, 1500);
+        check('cast: Jellyfin\'s data naming no session: a book playing there that DogEar hasn\'t reported, hello again', hellos() === 2, hellos());
+        w.close();
+    }
+
+    // ---------------- ... a hidden page whose device Jellyfin switches to another one (autocast.js restoring the last
+    // one at sign-in, Jellyfin's cast menu): it controls that one at once, a hello there and this browser's other pages
+    // told
+    {
+        const { w, doc, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        setHidden(doc, true);
+        pm.trySetActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        const hellos = () => hellosTo(calls, 'sessB');
+        await waitFor(() => hellos() > 0 && !!w.localStorage.getItem('abp.remote.sessB'), 1500);
+        check('cast, hidden page: a switch to another device sends a hello there, and tells this browser\'s other pages', hellos() === 1 && !!w.localStorage.getItem('abp.remote.sessB'), hellos());
+        w.close();
+    }
+
+    // ---------------- ... the switch made before the settings came (a page hidden from its start, the first ask
+    // refused): the hello goes once they come
+    {
+        const config = refusingConfig();
+        const { w, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA'), __before: config.before });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        const hellos = () => hellosTo(calls, 'sessB');
+        await waitFor(() => config.asks === 2, 2500);
+        await waitFor(() => hellos() > 0, 1000);
+        check('cast, hidden from its start: a device chosen before the settings came gets its hello once they do', config.asks === 2 && hellos() === 1, config.asks + ' ' + hellos());
+        w.close();
+    }
+
+    // ---------------- ... from one device to another: Jellyfin's session player still holds the first one's data until
+    // the server reports the new one (sessionPlayer/plugin.js), which isn't the new device's: the book playing on the first
+    // isn't taken for one playing on the second (a hello for it, 8 s on; the second's own data is read: the test above)
+    {
+        const { w, pm, calls } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        const realNow = w.Date.now.bind(w.Date);
+        let shift = 0;
+        w.Date.now = () => realNow() + shift;
+        const session = { Id: 'sessB', NowPlayingItem: { Id: 'aaaa1111aaaa1111aaaa1111aaaa1111' }, PlayState: { PositionTicks: 60 * TICKS, IsPaused: false } };
+        const away = sessionPlayer(() => session);
+        pm.setActivePlayer(away, sessionTarget('sessB'));
+        await waitFor(() => hellosTo(calls, 'sessB') === 1, 1500);
+        pm.setActivePlayer(away, sessionTarget('sessC'));
+        const hellos = () => hellosTo(calls, 'sessC');
+        await waitFor(() => hellos() === 1, 1500);
+        shift += 9000;
+        await wait(1300);
+        check('cast: another device\'s data, still held after a switch, isn\'t the new device\'s (no hello for its book)', hellos() === 1, hellos());
+        w.close();
+    }
+
+    // ---------------- an error at Jellyfin's change of player (another script's wrapper of getPlayerInfo failing, say)
+    // stays out of jellyfin-web's start of playback (its later handlers still run), and is still reported, a turn later
+    {
+        const { w, pm } = await setup('#/home', { __api: castApi([], 'devA', 'sessA') });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60); // the page's first play: the player follows playbackManager from it
+        await wait(300);
+        pm.stop();
+        await wait(300);
+        const errors = [];
+        w.addEventListener('error', e => errors.push(e.message));
+        let failing = true, later = false;
+        const getPlayerInfo = pm.getPlayerInfo;
+        pm.getPlayerInfo = function () {
+            if (failing) {
+                throw new Error('a wrapper failed');
+            }
+            return getPlayerInfo.apply(this, arguments);
+        };
+        w.Events.on(pm, 'playerchange', () => { later = true; });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        failing = false;
+        await wait(50);
+        check('an error at Jellyfin\'s change of player: its later handlers still run, and the error is reported', later && errors.some(m => /a wrapper failed/.test(m)), later + ' ' + JSON.stringify(errors));
+        w.close();
+    }
+
     // ---------------- ... on the playing device, the end credits in a file of their own: a seek there (the Next of the
     // device that controls) ends the book at once, where it is, without starting their file
     {
@@ -2427,6 +4273,30 @@ function jellyfinBar(w, pm, player) {
         await wait(900);
         check('browser: reconnects first, then plays', order.join(',') === 'reopen,play', order.join(','));
         check('browser: server delivers', calls.find(c => c.path === 'Audiobooks/Books/book2/Play').query.deliver === undefined);
+        w.close();
+    }
+    {
+        // ... the device's clock set back while it reopens (a TV or phone correcting its time): the connection, open a
+        // moment later, is waited for, not given up on at once with Play sent over a closed one
+        const order = [];
+        const { w, doc } = await setup('#/home', { __noPlayer: true });
+        let open = false;
+        const realNow = w.Date.now.bind(w.Date);
+        w.ApiClient.isWebSocketOpen = () => open;
+        w.ApiClient.ensureWebSocket = () => {
+            order.push('reopen');
+            setTimeout(() => { w.Date.now = () => realNow() - 600000; }, 100);
+            setTimeout(() => { open = true; }, 600);
+        };
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => { if (/\/Play/.test(req.url)) { order.push(open ? 'play' : 'play, closed'); } return ajax(req); };
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(1200);
+        w.Date.now = realNow;
+        check('browser: the clock set back while it reconnects: still reconnects first, then plays', order.join(',') === 'reopen,play', order.join(','));
         w.close();
     }
 
@@ -2876,25 +4746,33 @@ function jellyfinBar(w, pm, player) {
         const realNow = w.Date.now.bind(w.Date);
         let shift = 0;
         w.Date.now = () => realNow() + shift;
+        const timers = captureTimers(w);
         const setTimer = minutes => setSleep(doc, String(minutes));
         await setTimer(5);
         shift = 5 * 60000 - 5000; // 5 s left: fading out
+        timers.runDue();
         await wait(1100);
         check('sleep timer fades out', a.volume < 0.9 && a.volume > 0, String(a.volume));
         await setTimer(10);
         check('a new timer during the fade gives the volume back', a.volume === 1, String(a.volume));
         shift += 10 * 60000 - 5000;
+        timers.runDue();
         await wait(1100);
         check('fading out again', a.volume < 0.9, String(a.volume));
         a.pause(); // the listener pauses during the fade
+        const pausedAt = w.Date.now();
         await wait(100);
         shift += 60000;
         await wait(1100);
         const frozen = player.querySelector('.abp-sleep-label').textContent;
         check('paused during the fade: the timer waits with the book, the volume back meanwhile', a.volume === 1 && /^0:0\d$/.test(frozen), String(a.volume) + ' ' + frozen);
-        shift += 16 * 60000; // paused past a break
-        await wait(1100);
-        check('paused past a break: the timer is over', !player.querySelector('.abp-sleep-label').textContent, player.querySelector('.abp-sleep-label').textContent);
+        shift += 16 * 60000; // paused past a break: the moment it ends, 15 minutes after the pause, is woken for
+        const wake = timers.dueIn(pausedAt + 15 * 60000, pausedAt + 15 * 60000 + 150);
+        if (wake) {
+            wake.run();
+        }
+        await wait(50);
+        check('paused past a break: the timer is over, woken for 15 minutes after the pause', !!wake && !player.querySelector('.abp-sleep-label').textContent, !!wake + ' ' + player.querySelector('.abp-sleep-label').textContent);
         check('the fades never touched the listener\'s saved volume', deps.appSettings.get('volume') === null, deps.appSettings.get('volume'));
         const paused = pauses(w, a);
         a.play();
@@ -3057,6 +4935,19 @@ function jellyfinBar(w, pm, player) {
         media.finish(a); // the next file: its speed is the book's
         await wait(800);
         check('...with the speed set here, not the older one the server answered with', hub.item() && hub.item().Id === multiFiles[1].ItemId && a.playbackRate === 1.5, String(a.playbackRate));
+        w.close();
+    }
+
+    // ---------------- a favourite whose change can't go out (ApiClient's updateFavoriteStatus throwing: another script's
+    // wrapper): said so, as when the server refuses it
+    {
+        const { w, doc } = await setup('#/home');
+        w.ApiClient.updateFavoriteStatus = () => { throw new Error('a wrapper failed'); };
+        await wait(600);
+        doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] [data-card-act="favorite"]').click();
+        await wait(100);
+        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
+        check('updateFavoriteStatus throwing: "Could not update favorites"', /Could not update favorites/.test(toasts), toasts);
         w.close();
     }
 
@@ -3276,9 +5167,11 @@ function jellyfinBar(w, pm, player) {
         const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
         await wait(1300);
         await openQueue(w);
+        const timers = captureTimers(w);
         await setSleep(doc, '5');
         const realNow = w.Date.now.bind(w.Date);
         w.Date.now = () => realNow() + 7 * 60000;
+        timers.runDue(); // the page's timers, all held back until now
         await wait(1300);
         check('a timer found 2 minutes overdue while playing: pauses', pauses(w, a) >= 1 && a.paused, String(pauses(w, a)));
         w.close();
@@ -4101,7 +5994,7 @@ function jellyfinBar(w, pm, player) {
         };
         pm.stop();
         await wait(300);
-        check('an unannounced stop: found by the next look (the safety net)', !bar() && pm.stops.length === 1, bar());
+        check('an unannounced stop: found by the next look (the player emptied)', !bar() && pm.stops.length === 1, bar());
         w.close();
     }
 
@@ -4436,6 +6329,84 @@ function jellyfinBar(w, pm, player) {
         check('notification: stopped: hidden, and not shown again', sent.length === before + 1 && sent[before] === 'hide', JSON.stringify(sent.slice(before)));
         w.close();
     }
+
+    // ---------------- a look that fails part way (here the Android app refuses DogEar's write to its notification): the
+    // next moment that matters is still woken for (the next chapter)
+    {
+        const refusing = { updateMediaSession: info => { if (/#/.test(info.itemId)) { throw new Error('refused'); } }, hideMediaSession: () => {} };
+        const { w } = await setup('#/home', { __before: d => { d.defaultView.NativeShell = refusing; } });
+        const timers = captureTimers(w);
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        try {
+            w.NativeShell.updateMediaSession({ action: 'playbackstart', isLocalPlayer: true, itemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', title: 'Project Hail Mary (file)',
+                artist: 'Andy Weir', album: 'PHM', duration: 1800000, position: 720000, canSeek: true, isPaused: false });
+        } catch (e) { /* DogEar's write of the chapter, refused */ }
+        a.currentTime = 15 * 60; // a seek: the next look writes the notification again
+        const at = w.Date.now();
+        await wait(200);
+        const next = timers.dueIn(at + 5 * 60000 - 1000, at + 5 * 60000 + 1000); // chapter 3, at 20:00
+        check('a look that fails part way: the next chapter is still woken for', !!next);
+        w.close();
+    }
+    // ---------------- ... and with another device controlling this one: the pause it comes with still reaches that device
+    {
+        const subs = [];
+        const refusing = { updateMediaSession: info => { if (/#/.test(info.itemId)) { throw new Error('refused'); } }, hideMediaSession: () => {} };
+        const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB'), __before: d => { d.defaultView.NativeShell = refusing; } });
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        try {
+            w.NativeShell.updateMediaSession({ action: 'playbackstart', isLocalPlayer: true, itemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', title: 'Project Hail Mary (file)',
+                artist: 'Andy Weir', album: 'PHM', duration: 1800000, position: 720000, canSeek: true, isPaused: false });
+        } catch (e) { /* DogEar's write of the chapter, refused */ }
+        castSend(subs, 'sessA', 'sessB', 'hello', { book: 'book1' });
+        await wait(100);
+        const n = castSent(calls, 'sessA').length;
+        a.pause(); // the notification written again (paused): refused
+        await wait(300);
+        const r = castSent(calls, 'sessA').slice(n);
+        check('a look that fails part way, another device controlling this one: the pause still reported to it', r.length > 0 && r[r.length - 1].paused === true, JSON.stringify(r));
+        w.close();
+    }
+
+    // ---------------- a chapter renamed while the book plays (the chapter editor): the Android app's notification shows
+    // the new title at once
+    {
+        const sent = [];
+        let saved = null; // the chapters the server holds once they are saved
+        const { w, doc } = await setup('#/home', { __before: d => {
+            const win = d.defaultView, api = win.ApiClient, getJSON = api.getJSON, ajax = api.ajax;
+            win.NativeShell = { updateMediaSession: info => sent.push(info), hideMediaSession: () => {} };
+            api.ajax = req => {
+                if (/Books\/book1\/Chapters/.test(req.url)) {
+                    saved = JSON.parse(req.data).Chapters;
+                }
+                return ajax(req);
+            };
+            api.getJSON = url => getJSON(url).then(r => {
+                if (saved && /Audiobooks\/Books\/book1(\?|$)/.test(url)) {
+                    r.Chapters.forEach((c, i) => { c.Title = saved[i].Title; });
+                }
+                return r;
+            });
+        } });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        w.NativeShell.updateMediaSession({ action: 'playbackstart', isLocalPlayer: true, itemId: 'aaaa1111aaaa1111aaaa1111aaaa1111', title: 'Project Hail Mary (file)',
+            artist: 'Andy Weir', album: 'PHM', duration: 1800000, position: 720000, canSeek: true, isPaused: false });
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        player.querySelector('.abp-chapter-list [data-chapter-menu="1"]').click();
+        await wait(50);
+        await pick(doc, 'rename');
+        const form = doc.querySelector('.abp-prompt form');
+        form.querySelector('input').value = 'The Petrova Line';
+        form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await waitFor(() => sent.length && sent[sent.length - 1].title === 'The Petrova Line', 600);
+        check('a chapter renamed while the book plays: the notification shows the new title at once', sent[sent.length - 1].title === 'The Petrova Line', JSON.stringify(sent[sent.length - 1]));
+        w.close();
+    }
     {
         // The switch off: the notification shows the file. At a speed other than 1x, in listening time under
         // '<id>@<speed>' (the app moves its bar on at 1x); a seek from its bar multiplied back; and the position sent
@@ -4539,6 +6510,30 @@ function jellyfinBar(w, pm, player) {
         check('events: the next file shows at once (loadedmetadata)', player.querySelector('.abp-chapter-name').textContent.includes('Part 2'), player.querySelector('.abp-chapter-name').textContent);
         check('speed: set again on the next file', a.playbackRate === 1.5, String(a.playbackRate));
         check('events: no settings saved by it', !calls.some(c => c.path === 'Audiobooks/Books/book2/Settings'));
+        w.close();
+    }
+
+    // ---------------- a hidden page with DogEar's player open, a book playing and its sleep timer running: nothing looks
+    // each second (the time shown, the sleep timer's label), and the page catches up as it shows
+    {
+        const { w, doc } = await setup('#/home');
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        await setSleep(doc, '30');
+        await wait(200);
+        setHidden(doc, true);
+        await wait(1100); // a wake set while the page showed (at most a second away) runs
+        let looks = 0; // each look asks for the browser's media session first (hookMediaControls)
+        Object.defineProperty(w.navigator, 'mediaSession', { get: () => { looks++; return undefined; }, configurable: true });
+        for (let s = 0; s < 3; s++) {
+            w.__t.media.advance(a, 1); // the stream's next second (timeupdate)
+            await wait(400);
+        }
+        const hidden = looks;
+        setHidden(doc, false);
+        await wait(100);
+        check('hidden page, DogEar\'s player open, a book playing, a sleep timer: no look each second, one as it shows', hidden === 0 && looks > 0, { hidden, shown: looks });
         w.close();
     }
 
@@ -4658,6 +6653,149 @@ function jellyfinBar(w, pm, player) {
         a.play();
         await wait(1300);
         check('playing again: the same rows, the indicator plays', list.querySelector('[data-chapter]') === row && !pausedLook());
+        w.close();
+    }
+
+    // ================================================================ budgets: what every device loads
+    // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
+    // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
+    // (ClientController compresses them itself, with Brotli at its smallest) is held by the server tests
+    // (tests/Harness), which print it on every build. Here: player.js's length, and the shared functions the scripts
+    // wrap. Raise a budget, or add a wrap to the list, only on purpose, and say why in the commit.
+    // [name, text]. player.js first: a function is the first script's whose text holds its source.
+    const SCRIPTS = [['player.js', playerScript], ['audiobooks.js', script]];
+
+    // ---------------- player.js under 2,000 lines, so with no start-up budget of its own
+    {
+        // Past 2,000 lines a device script also needs a start-up budget, checked live (audiobooks.js has one: DogEar's
+        // CLAUDE.md): give player.js one there, then take this check out.
+        const playerLines = playerScript.replace(/\n$/, '').split('\n').length;
+        check('player.js at most 2,000 lines, so with no start-up budget of its own', playerLines <= 2000, playerLines + ' lines');
+    }
+
+    // ---------------- the shared functions each script wraps: each once, the list as recorded
+    // Watched from before the scripts start: jellyfin-web's Events and playbackManager, its router (one of the parts it
+    // hands its plugins), the page's history, a browser's media session, the Android app's NativeShell and
+    // NavigationHelper, and the now-playing bar's slider. Each function a script puts in one of their properties goes
+    // on top of that property's wraps, and comes off when the property is set back to what the script found there
+    // (player.js's appRouter.back, during a stop's listeners); Object.defineProperty is watched for them too. A
+    // function is a script's when it comes from the page (the scripts run in it; jsdom's functions and these tests'
+    // come from Node) and its source is in that script's text. Then the page, every prototype and those objects are
+    // searched for any other function of DogEar's.
+    // Through a book's play and the bar, Now Playing and home, the page hidden and back from the browser's cache, a
+    // stop, and another book's play.
+    {
+        const scriptOf = fn => {
+            const found = typeof fn === 'function' && !(fn instanceof Function) && SCRIPTS.find(([, text]) => text.includes(Function.prototype.toString.call(fn)));
+            return found ? found[0] : null;
+        };
+        const heldBy = d => d && [d.value, d.get, d.set].find(scriptOf); // a property's function of DogEar's, if it has one
+        const watched = new Map(), layers = new Map(), most = new Map(); // most: 'script: object.name' → its wraps there at once
+        const put = (where, found, fn) => {
+            const on = layers.get(where) || [];
+            layers.set(where, on);
+            const by = scriptOf(fn);
+            if (by) {
+                on.push({ by, found });
+                const key = by + ': ' + where;
+                most.set(key, Math.max(most.get(key) || 0, on.filter(l => l.by === by).length));
+            } else if (on.length && on[on.length - 1].found === fn) {
+                on.pop();
+            }
+        };
+        const watch = (obj, label, names) => {
+            watched.set(obj, label);
+            (names || Object.keys(obj)).forEach(name => {
+                const d = Object.getOwnPropertyDescriptor(obj, name) || { value: obj[name] };
+                let value = d.value;
+                if (typeof value === 'function') {
+                    Object.defineProperty(obj, name, { configurable: true, enumerable: true, get: () => value, set(fn) { put(label + '.' + name, value, fn); value = fn; } });
+                }
+            });
+        };
+        const watchDefines = win => {
+            const define = win.Object.defineProperty;
+            win.Object.defineProperty = function (obj, name, d) {
+                const fn = watched.has(obj) && heldBy(d);
+                if (fn) {
+                    put(watched.get(obj) + '.' + String(name), undefined, fn);
+                }
+                return define.apply(this, arguments);
+            };
+        };
+        const { w, pm, player: here } = await setup('#/home', {
+            __before: d => {
+                const win = d.defaultView;
+                fakeMediaSession(win, [], []);
+                win.NativeShell = { updateMediaSession() {}, hideMediaSession() {} };
+                win.NavigationHelper = { goBack() {} };
+                win.fetch = () => win.Promise.resolve({ ok: true }); // a browser's (jsdom has none): a wrap of it is seen
+                watchDefines(win);
+                watch(win.Events, 'Events');
+                watch(win.history, 'history', ['pushState', 'replaceState']);
+                watched.set(win.navigator.mediaSession, 'navigator.mediaSession'); // its metadata accessor, defined
+                watch(win.NativeShell, 'NativeShell');
+                watch(win.NavigationHelper, 'NavigationHelper');
+            },
+            __made: (made, deps) => {
+                watch(made, 'playbackManager');
+                watch(deps.appRouter, 'appRouter');
+            }
+        });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        const jf = jellyfinBar(w, pm, here);
+        watch(jf.slider, 'the now-playing bar\'s slider', ['getBubbleText', 'setBufferedRanges']);
+        await wait(1300);
+        jf.update(12 * 60, 30 * 60);
+        await openQueue(w);
+        w.location.hash = '#/home';
+        await wait(300);
+        setHidden(w.document, true);
+        await wait(1100);
+        setHidden(w.document, false);
+        w.dispatchEvent(new w.PageTransitionEvent('pageshow', { persisted: true }));
+        await wait(1100);
+        pm.stop();
+        await wait(300);
+        await addAudio(w, multiFiles[1].ItemId, 10);
+        await wait(1300);
+        // Anything else of DogEar's on the page, a prototype or those objects (a wrap of fetch, say), but player.js's
+        // plugin, which jellyfin-web asks for by its name on window.
+        const prototypes = Object.getOwnPropertyNames(w).map(name => [Object.getOwnPropertyDescriptor(w, name).value, name])
+            .filter(([fn]) => typeof fn === 'function' && !scriptOf(fn) && fn.prototype && typeof fn.prototype === 'object')
+            .map(([fn, name]) => [fn.prototype, name + '.prototype']);
+        const others = [];
+        [[w, 'window'], ...prototypes, [w.document, 'document'], [w.navigator, 'navigator'], ...watched].forEach(([obj, label]) => {
+            Object.getOwnPropertyNames(obj).forEach(name => {
+                const key = scriptOf(heldBy(Object.getOwnPropertyDescriptor(obj, name))) + ': ' + label + '.' + name;
+                if (!key.startsWith('null:') && !most.has(key) && key !== 'player.js: window.DogEarPlayer') {
+                    others.push(key);
+                }
+            });
+        });
+        const WRAPS = [
+            // player.js, at its first play: its own moves and stops noted, then jellyfin-web's run
+            'player.js: playbackManager.play', 'player.js: playbackManager.stop', 'player.js: playbackManager.seek',
+            'player.js: playbackManager.nextTrack', 'player.js: playbackManager.previousTrack',
+            'player.js: playbackManager.setCurrentPlaylistItem',
+            // one wrapper for its 'playbackstop' listeners called one by one and, until jellyfin-web asks for the
+            // player, the plugin list watched; and whether one of a stop's listeners went back
+            'player.js: Events.trigger', 'player.js: appRouter.back',
+            // audiobooks.js: the chapter on Jellyfin's own controls (the now-playing bar, the lock screen, the
+            // notification)
+            'audiobooks.js: playbackManager.seekPercent', 'audiobooks.js: playbackManager.seekMs',
+            'audiobooks.js: playbackManager.nextTrack', 'audiobooks.js: playbackManager.previousTrack',
+            'audiobooks.js: the now-playing bar\'s slider.getBubbleText', 'audiobooks.js: the now-playing bar\'s slider.setBufferedRanges',
+            'audiobooks.js: navigator.mediaSession.metadata',
+            'audiobooks.js: NativeShell.updateMediaSession', 'audiobooks.js: NativeShell.hideMediaSession',
+            // the Android app's back closes DogEar's screens first; Jellyfin's router changes pages
+            'audiobooks.js: NavigationHelper.goBack', 'audiobooks.js: history.pushState', 'audiobooks.js: history.replaceState'
+        ];
+        const listed = [...most.keys()].sort();
+        check('wraps: each script wraps the shared functions recorded, and no others', listed.join() === [...WRAPS].sort().join(), listed.join(', '));
+        const twice = [...most].filter(([, n]) => n > 1);
+        check('wraps: each wrapped once by each script, however often its hook runs', twice.length === 0, JSON.stringify(twice));
+        check('wraps: no other function of DogEar\'s on the page, a prototype or the objects watched', others.length === 0, others.join(', '));
         w.close();
     }
 

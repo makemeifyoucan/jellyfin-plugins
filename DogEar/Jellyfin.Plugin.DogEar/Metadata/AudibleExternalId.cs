@@ -25,7 +25,8 @@ public sealed class AudibleExternalId : IExternalId
     public ExternalIdMediaType? Type => ExternalIdMediaType.Book;
 
     // Audiobooks, and the plain folders of the plugin's audiobook libraries (multi-file books): not TV series, seasons,
-    // albums or collections, which are folders too.
+    // albums or collections, which are folders too. Not in a copy of the plugin that stands aside (see the remarks on
+    // Plugin): the editor would show the field twice.
     public bool Supports(IHasProviderIds item) =>
-        item is AudioBook || (item is BaseItem b && b.GetType() == typeof(Folder) && _index.IsManagedPath(b.Path));
+        !Plugin.StandsAside && (item is AudioBook || (item is BaseItem b && b.GetType() == typeof(Folder) && _index.IsManagedPath(b.Path)));
 }

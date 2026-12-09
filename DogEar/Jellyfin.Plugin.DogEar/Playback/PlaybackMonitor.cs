@@ -54,6 +54,11 @@ public sealed class PlaybackMonitor : IHostedService
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        if (Plugin.StandsAside)
+        {
+            return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it records the positions
+        }
+
         _sessions.PlaybackStart += OnPlaybackStart;
         _sessions.PlaybackProgress += OnPlaybackProgress;
         _sessions.PlaybackStopped += OnPlaybackStopped;
@@ -65,6 +70,11 @@ public sealed class PlaybackMonitor : IHostedService
         _sessions.PlaybackStart -= OnPlaybackStart;
         _sessions.PlaybackProgress -= OnPlaybackProgress;
         _sessions.PlaybackStopped -= OnPlaybackStopped;
+        if (Plugin.StandsAside)
+        {
+            return Task.CompletedTask; // the other copy saves the files: this one's copies of them are older
+        }
+
         _store.Flush();
         _books.Listening.Flush();
         return Task.CompletedTask;

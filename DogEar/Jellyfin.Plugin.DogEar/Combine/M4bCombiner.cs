@@ -84,6 +84,11 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        if (Plugin.StandsAside)
+        {
+            return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it carries the progress
+        }
+
         _index.Rebuilt += OnRebuilt;
         return Task.CompletedTask;
     }

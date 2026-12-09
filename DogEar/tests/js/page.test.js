@@ -7,10 +7,21 @@ const { JSDOM } = require('jsdom');
 
 const HTML = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Configuration/configPage.html'), 'utf8');
 const wait = ms => new Promise(r => setTimeout(r, ms));
-let pass = 0, fail = 0;
+let pass = 0, fail = 0, lastCheck = 'none yet';
 function check(name, ok, detail) {
+    lastCheck = name;
     if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + detail : '')); }
 }
+// A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a failed
+// check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
+process.on('unhandledRejection', e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, (e && e.stack) || e));
+// A run that stops before its end (a test awaiting a promise nothing settles, with no timer left) would end with exit
+// code 0 and no summary line, which build.sh (it reads the last line) passes.
+process.on('beforeExit', () => {
+    check(`the run reaches its end (it stopped after "${lastCheck}")`, false);
+    console.log(`\n${pass} passed, ${fail} failed`);
+    process.exit(1);
+});
 
 const BOOLS = ['AutoResumeSingleFile', 'AutoResumeMultiFile', 'InjectWebClient', 'ShowHomeShelf', 'ShowRecentlyAddedShelf', 'ShowNextInSeries',
     'ShowNewInSeriesShelf', 'ShowListenAgainShelf', 'HideNativeContinueListening', 'HideNativeRecentlyAdded', 'OpenLibrariesInBrowser', 'ShowDetailButtons', 'AlwaysShowNativeStopButton',
@@ -31,7 +42,7 @@ const FOLDERS = [
     { Name: 'Kids <books>', CollectionType: 'books', ItemId: 'bbbb2222', LibraryOptions: { EnableRealtimeMonitor: false } },
     { Name: 'Movies', CollectionType: 'movies', ItemId: 'cccc3333' }
 ];
-// opts: load ('ok'|'fail'), save ('ok'|'fail'), health (array or 'fail')
+// opts: load ('ok'|'fail'|'slow': 100 ms), save ('ok'|'fail'), health (array or 'fail'). s.failLoads makes later loads fail.
 async function open(opts = {}) {
     const dom = new JSDOM(HTML, { runScripts: 'outside-only' });
     const w = dom.window;
@@ -45,7 +56,8 @@ async function open(opts = {}) {
         getInstalledPlugins: () => { s.pluginLists++; return Promise.resolve([]); },
         getJSON: url => {
             if (/VirtualFolders/.test(url)) {
-                return opts.load === 'fail' ? Promise.reject(new Error('500')) : Promise.resolve(FOLDERS);
+                return opts.load === 'fail' || s.failLoads ? Promise.reject(new Error('500'))
+                    : opts.load === 'slow' ? wait(100).then(() => FOLDERS) : Promise.resolve(FOLDERS);
             }
             if (/Health/.test(url)) {
                 return opts.health === 'fail' ? Promise.reject(new Error('500')) : Promise.resolve(opts.health || []);
@@ -61,13 +73,16 @@ async function open(opts = {}) {
         s.q('AudiobooksConfigForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
         await wait(20);
     };
+    s.show = async () => {
+        w.document.querySelector('#AudiobooksConfigPage').dispatchEvent(new w.Event('pageshow'));
+        await wait(20);
+    };
     s.health = async () => {
         s.q('abHealthRun').click();
         await wait(20);
         return s.q('abHealth');
     };
-    w.document.querySelector('#AudiobooksConfigPage').dispatchEvent(new w.Event('pageshow'));
-    await wait(20);
+    await s.show();
     return s;
 }
 
@@ -116,6 +131,40 @@ async function open(opts = {}) {
     {
         const s = await open({ load: 'fail' });
         check('page: settings that fail to load: says so, spinner gone', s.alerts.length === 1 && s.loading === 0, s.alerts.join());
+        // Every switch reads as off and no library as chosen: a Save would turn them all off.
+        await s.save();
+        check('save: refused while the settings haven\'t loaded, and says so: nothing saved, no spinner', s.saved.length === 0 && s.alerts.length === 2 &&
+            /nothing was saved/.test(s.alerts[1]) && s.loading === 0, s.alerts.join(' | '));
+        s.w.close();
+    }
+    {
+        const s = await open({ load: 'slow' });
+        await s.save();
+        check('save: refused while the settings are still loading', s.saved.length === 0 && /nothing was saved/.test(s.alerts.join()), s.alerts.join(' | '));
+        await wait(150);
+        await s.save();
+        check('save: once they have loaded, saved as shown', s.saved.length === 1 && s.saved[0].ShowHomeShelf === CONFIG.ShowHomeShelf &&
+            s.saved[0].LibraryIds.join() === 'aaaa1111' && s.loading === 0, JSON.stringify(s.saved[0]));
+        s.w.close();
+    }
+    {
+        // Jellyfin shows a page again from its cache, with the last visit's settings on it.
+        const s = await open();
+        s.failLoads = true;
+        await s.show();
+        await s.save();
+        check('save: refused when the page is shown again and this visit\'s settings fail to load', s.saved.length === 0 && /nothing was saved/.test(s.alerts.join()), s.alerts.join(' | '));
+        s.w.close();
+    }
+    {
+        // Shown, left and shown again on a slow server: the first showing's load answers after the second's has failed.
+        const s = await open({ load: 'slow' });
+        s.failLoads = true;
+        await s.show();
+        await wait(150);
+        await s.save();
+        check('save: refused when an earlier showing\'s load answers after this one\'s failed, and the form isn\'t filled from it',
+            s.saved.length === 0 && /nothing was saved/.test(s.alerts.join()) && s.q('abLibraries').querySelectorAll('.abLib').length === 0, s.alerts.join(' | '));
         s.w.close();
     }
     {

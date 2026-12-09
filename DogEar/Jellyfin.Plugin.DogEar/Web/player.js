@@ -24,9 +24,9 @@
  * player reaches DogEar: through the hooks audiobooks.js sets on it (hub.log, hub.rewindSeconds, hub.ended,
  * hub.started, hub.seeked, hub.rateChosen and hub.ready), each called where it applies.
  *
- * One script, one closure: constants, what the device has and DogEar's answers until the player is made, then five
- * parts (marked "// ===="), some in sections (marked "// ----"). The first three are the player's constructor
- * (DogEarPlayer) and share its state; the other two are outside it.
+ * One script, one closure: constants, what the device has, DogEar's answers until the player is made and the one
+ * wrapper of Events.trigger (onTrigger), then five parts (marked "// ===="), some in sections (marked "// ----"). The
+ * first three are the player's constructor (DogEarPlayer) and share its state; the other two are outside it.
  *   the player          (its state first) where it is in the file · the element · smart rewind ·
  *                       a file's end, a stop, an error · how a start went · speed and volume · where a seek lands ·
  *                       what jellyfin-web asks of a player · the voice boost's sound path
@@ -98,6 +98,42 @@
         return 0;
     };
     hub.boostAvailable = boostAvailable;
+
+    // jellyfin-web's Events.trigger runs for every event on the page. player.js wraps it once, for good, with one
+    // wrapper that holds a job per event type, each switched on and off as its part needs it: the watch on plugin
+    // registrations (see "when jellyfin-web leaves it out") and the guard on this player's 'playbackstop' events (see
+    // "a failing 'playbackstop' listener"). A job's handler(obj, args) returns true when it has called the event's
+    // listeners itself; otherwise, and for every other event, the call goes on at once to the trigger the wrapper
+    // found. The wrapper is never taken off: something may have wrapped it since (Web Client Fixes does), and then
+    // putting back the trigger found does nothing, leaving the wrapper in the chain for a second one to go on top. So
+    // an Events object gets one wrapper: one this script has wrapped is known here, whatever wraps it since, and one
+    // whose trigger already carries the mark (__dogearStop, which Web Client Fixes' wrappers keep from the function
+    // they wrap) has this script's wrapper in its chain, reached through another object (a second copy of the script
+    // stops at its start). The jobs are this script's, whichever of its wrappers a call goes through.
+    var triggerJobs = Object.create(null); // event type → handler
+    var triggersWrapped = []; // the Events objects whose trigger this script has wrapped
+
+    function onTrigger(ev, type, handler) {
+        triggerJobs[type] = handler;
+        if (!ev || triggersWrapped.indexOf(ev) >= 0 || typeof ev.trigger !== 'function' || ev.trigger.__dogearStop) {
+            return;
+        }
+        var trigger = ev.trigger;
+        var wrapper = function (obj, eventType, args) {
+            var job = triggerJobs[eventType];
+            if (job && job(obj, args)) {
+                return undefined;
+            }
+            return trigger.apply(this, arguments);
+        };
+        wrapper.__dogearStop = true;
+        triggersWrapped.push(ev);
+        ev.trigger = wrapper;
+    }
+
+    function offTrigger(type) {
+        delete triggerJobs[type];
+    }
 
     // ================================================================ the player
 
@@ -1425,26 +1461,18 @@
         // back with the old book and a play button that does nothing; Now Playing's own step back is skipped too. Here the
         // 'playbackstop' events of this player (its own, and playbackManager's naming it) call each listener on its own
         // (a failure is still thrown, on its own, for the console), and when one failed and none went back, with nothing
-        // to play next and Now Playing open, the step back is taken. Events.trigger is shared by everything: wrapped once,
-        // every other event goes on to the trigger it had.
+        // to play next and Now Playing open, the step back is taken. Events.trigger is shared by everything: this is a
+        // job of the script's one wrapper of it (onTrigger), and every other event goes on to the trigger it found.
         function guardStopEvents() {
-            if (!events || typeof events.trigger !== 'function' || events.trigger.__dogearStop) {
-                return;
-            }
-            var trigger = events.trigger;
-            var guarded = function (obj, type, args) {
-                if (type !== 'playbackstop') {
-                    return trigger.apply(this, arguments);
-                }
+            onTrigger(events, 'playbackstop', function (obj, args) {
                 var info = args && args[0];
-                var list = obj && obj._callbacks && obj._callbacks[type];
+                var list = obj && obj._callbacks && obj._callbacks.playbackstop;
                 if (!(obj === self || (info && info.player === self)) || !Array.isArray(list)) {
-                    return trigger.apply(this, arguments);
+                    return false;
                 }
-                runStopListeners(obj, list.slice(0), [{ type: type }].concat(args || []), info);
-            };
-            guarded.__dogearStop = true;
-            events.trigger = guarded;
+                runStopListeners(obj, list.slice(0), [{ type: 'playbackstop' }].concat(args || []), info);
+                return true;
+            });
         }
 
         function runStopListeners(obj, list, eventArgs, info) {
@@ -1689,10 +1717,9 @@
     // ================================================================ registration
 
     var PLUGIN_NAME = 'DogEarPlayer';
-    var unwatch = noop; // takes the watch on plugin registrations off again (see "when jellyfin-web leaves it out")
     window[PLUGIN_NAME] = function () {
         hub.asked = true; // jellyfin-web has asked for the player: it's on the list
-        unwatch();
+        offTrigger('registered'); // the watch on plugin registrations off (see "when jellyfin-web leaves it out")
         return Promise.resolve(DogEarPlayer);
     };
 
@@ -1731,23 +1758,16 @@
         look();
     }
 
-    // Until the player is asked for, or the first plugin is registered.
+    // Until the player is asked for, or the first plugin is registered: a job of the script's one wrapper of
+    // Events.trigger (onTrigger), switched off then, the wrapper left for the player's guard on 'playbackstop' events.
     function watchRegistrations(ev) {
-        var trigger = ev.trigger, done = false;
-        var watching = function (obj, type) {
-            if (!done && type === 'registered' && obj && typeof obj.loadPlugin === 'function') {
-                unwatch();
+        onTrigger(ev, 'registered', function (obj) {
+            if (obj && typeof obj.loadPlugin === 'function') {
+                offTrigger('registered');
                 setTimeout(addTo, 0, obj);
             }
-            return trigger.apply(this, arguments);
-        };
-        unwatch = function () {
-            done = true;
-            if (ev.trigger === watching) {
-                ev.trigger = trigger; // out of the way again, unless something has wrapped it since
-            }
-        };
-        ev.trigger = watching;
+            return false;
+        });
     }
 
     function addTo(pluginManager) {

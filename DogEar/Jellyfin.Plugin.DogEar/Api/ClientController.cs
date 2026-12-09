@@ -1,11 +1,15 @@
 using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.IO.Compression;
 using System.Linq;
-using System.Reflection;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.DogEar.Api;
 
@@ -77,17 +81,106 @@ public sealed class ClientController : DogEarControllerBase
         };
     }
 
+    /// <summary>
+    /// Whether an Accept-Encoding header takes Brotli: br named, with a q above 0 and none lower than gzip's, or else
+    /// "*"'s. That follows the q values as RFC 9110 gives them (the highest wins; Brotli, the smaller, on a tie), which
+    /// ASP.NET's response compression doesn't always do: there "*" gives its q to every coding not named before it
+    /// ("*;q=0.8, br;q=0.5" gets Brotli), and to a coding refused with q=0 ("br;q=0.5, gzip;q=0, *" gets gzip). "*"
+    /// alone is left to gzip, which every device decodes. Read with ASP.NET's parser. Pure, for tests.
+    /// </summary>
+    public static bool AcceptsBrotli(string acceptEncoding)
+    {
+        var brotli = Quality(acceptEncoding, "br", false);
+        return brotli > 0 && brotli >= Quality(acceptEncoding, "gzip", true);
+    }
+
+    /// <summary>
+    /// Whether an Accept-Encoding header takes gzip: named, or else "*", with a q above 0. Pure, for tests.
+    /// </summary>
+    public static bool AcceptsGzip(string acceptEncoding) => Quality(acceptEncoding, "gzip", true) > 0;
+
+    // Compressed here, as the device asks. Jellyfin's own response compression (12.4 registers ASP.NET's with its
+    // defaults) compresses at its fastest, and over HTTPS only jellyfin-web's files (its static files middleware asks
+    // for it), never a controller's answer, so a device on HTTPS downloaded both scripts whole (420 KB) each version.
+    // It leaves alone a response that has a Content-Encoding, so nothing is compressed twice; and a file goes out plain
+    // only to a device that takes neither br nor gzip, the only codings it has.
     private ActionResult Resource(string name, string contentType)
     {
-        var asm = Assembly.GetExecutingAssembly();
-        var stream = asm.GetManifestResourceStream(typeof(Plugin).Namespace + ".Web." + name);
-        if (stream is null)
+        var file = Files.GetOrAdd(name, n => new Lazy<WebFile?>(() => WebFile.Load(n))).Value;
+        if (file is null)
         {
             return NotFound();
         }
 
         // The page always asks for these with ?v=<plugin version>, so a versioned copy never changes.
         Response.Headers.CacheControl = Request.Query.ContainsKey("v") ? "public, max-age=31536000, immutable" : "public, max-age=3600";
-        return File(stream, contentType + "; charset=utf-8");
+        Response.Headers.Append(HeaderNames.Vary, HeaderNames.AcceptEncoding);
+        var acceptEncoding = Request.Headers.AcceptEncoding.ToString();
+        contentType += "; charset=utf-8";
+        if (AcceptsBrotli(acceptEncoding))
+        {
+            Response.Headers.ContentEncoding = "br";
+            return File(file.Brotli, contentType);
+        }
+
+        if (AcceptsGzip(acceptEncoding))
+        {
+            Response.Headers.ContentEncoding = "gzip";
+            return File(file.Gzip, contentType);
+        }
+
+        return File(WebFile.Open(name)!, contentType);
+    }
+
+    // The coding's q where the header names it, else (with orAny) "*"'s; 0 with neither, or an unreadable header.
+    private static double Quality(string acceptEncoding, string coding, bool orAny)
+    {
+        if (!StringWithQualityHeaderValue.TryParseList(new[] { acceptEncoding }, out var codings))
+        {
+            return 0;
+        }
+
+        var match = codings.FirstOrDefault(c => c.Value.Equals(coding, StringComparison.OrdinalIgnoreCase))
+            ?? (orAny ? codings.FirstOrDefault(c => c.Value.Equals("*", StringComparison.Ordinal)) : null);
+        return match is null ? 0 : match.Quality ?? 1;
+    }
+
+    // Each file read and compressed once, the first time it is asked for (a request meanwhile waits for that one), and
+    // the two compressed copies kept for as long as the server runs: about 220 KB in all. The file as it is, which only
+    // a device that takes neither coding gets, is read from the plugin's assembly each time.
+    private static readonly ConcurrentDictionary<string, Lazy<WebFile?>> Files = new(StringComparer.Ordinal);
+
+    // An embedded web file with Brotli and gzip at their smallest (Brotli's quality 11: audiobooks.js comes to about
+    // two thirds of what Jellyfin's Brotli at its fastest made of it).
+    private sealed record WebFile(byte[] Brotli, byte[] Gzip)
+    {
+        public static Stream? Open(string name)
+            => typeof(Plugin).Assembly.GetManifestResourceStream(typeof(Plugin).Namespace + ".Web." + name);
+
+        public static WebFile? Load(string name)
+        {
+            using var stream = Open(name);
+            if (stream is null)
+            {
+                return null;
+            }
+
+            var bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            return new WebFile(Compress(bytes, true), Compress(bytes, false));
+        }
+
+        private static byte[] Compress(byte[] bytes, bool brotli)
+        {
+            using var output = new MemoryStream();
+            using (Stream compressing = brotli
+                ? new BrotliStream(output, CompressionLevel.SmallestSize, true)
+                : new GZipStream(output, CompressionLevel.SmallestSize, true))
+            {
+                compressing.Write(bytes);
+            }
+
+            return output.ToArray();
+        }
     }
 }

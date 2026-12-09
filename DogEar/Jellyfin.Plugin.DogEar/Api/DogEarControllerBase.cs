@@ -10,11 +10,13 @@ using Book = Jellyfin.Plugin.DogEar.Library.Book;
 namespace Jellyfin.Plugin.DogEar.Api;
 
 /// <summary>
-/// What the plugin's controllers share: the calling user, and a book that user may open. All routes are under /Audiobooks.
+/// What the plugin's controllers share: the calling user, and a book that user may open. All routes are under /Audiobooks,
+/// and answer only in the copy of the plugin Jellyfin runs (<see cref="CurrentCopyAttribute"/>).
 /// </summary>
 [ApiController]
 [Route("Audiobooks")]
 [Authorize]
+[CurrentCopy]
 public abstract class DogEarControllerBase : ControllerBase
 {
     protected const string UserIdClaim = "Jellyfin-UserId";
