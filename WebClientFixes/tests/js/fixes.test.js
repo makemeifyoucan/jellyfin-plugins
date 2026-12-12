@@ -40,8 +40,13 @@ function test(group, fn) {
     inGroup[group] = (inGroup[group] || 0) + 1;
     tests.push({ name: group + ' ' + inGroup[group], fn });
 }
+// WCF_TRACE=<file>: every check's block, name and result, a JSON line each, to compare two runs (sorted: the blocks run
+// at once, so their checks interleave differently from run to run).
+const TRACE = process.env.WCF_TRACE;
+if (TRACE) { fs.writeFileSync(TRACE, ''); }
 function checker(block) {
     return (name, ok, detail) => {
+        if (TRACE) { fs.appendFileSync(TRACE, JSON.stringify({ block, name, ok: !!ok }) + '\n'); }
         if (ok) { pass++; } else { fail++; console.log('FAIL [' + block + '] ' + name + (detail !== undefined ? ' ' + detail : '')); }
     };
 }
@@ -10570,6 +10575,15 @@ async function speedChanges(fixes, opts = {}) {
         await p.advance();
         check('keep-sign-in: fetch set after the script (the polyfill): the failure held, asked again, the sign-in kept', p.tries.length === 2 && outcome() === 'kept' && p.count() === 1, `${p.tries.length} ${outcome()}`);
     });
+    // A run that stops before its end (a block awaiting what never comes, with no timer left to wait for) would exit 0
+    // with no summary: build.sh fails that too, but this says which blocks were still running, and a run by hand exits 1.
+    const unfinished = new Set(tests.map(t => t.name));
+    process.on('beforeExit', () => {
+        fail++;
+        console.log('FAIL the run reaches its end: it stopped in ' + [...unfinished].join(', '));
+        console.log(`\n${pass} passed, ${fail} failed`);
+        process.exit(1);
+    });
     // Started one at a time, with the timers due let run between them: building every block's first window takes
     // seconds, and no timer of a block started early would fire until the last one had begun.
     const running = [];
@@ -10578,7 +10592,7 @@ async function speedChanges(fixes, opts = {}) {
         running.push(opened.run(windows, () => t.fn(checker(t.name))).catch(e => {
             fail++;
             console.log('FAIL [' + t.name + '] threw: ' + ((e && e.stack) || e));
-        }).finally(() => windows.forEach(w => w.close())));
+        }).finally(() => { unfinished.delete(t.name); windows.forEach(w => w.close()); }));
         await new Promise(r => setImmediate(r));
     }
     await Promise.all(running);
