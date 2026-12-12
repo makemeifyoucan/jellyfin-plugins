@@ -1469,13 +1469,15 @@
         var c = client();
         // The SDK reconnects on its own: a socket of jellyfin-apiclient's beside it could take this device's commands
         // from the server, which sends them to one socket (WebSocketController.cs 98-128), unheard.
-        diag(sdkSocket(c) ? 'connection closed, waiting' : 'connection closed, reopening');
-        try {
-            if (!sdkSocket(c)) {
+        if (sdkSocket(c)) {
+            diag('connection closed, waiting');
+        } else {
+            diag('connection closed, reopening');
+            try {
                 (c.ensureWebSocket || c.openWebSocket).call(c);
+            } catch (e) {
+                diag('reopen failed', String(e));
             }
-        } catch (e) {
-            diag('reopen failed', String(e));
         }
         return new Promise(function (resolve) {
             var since = { at: Date.now() };
