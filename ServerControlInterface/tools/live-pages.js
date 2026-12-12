@@ -118,7 +118,8 @@ function getPage(headers, where = '/web/') {
     const br = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' });
     const etag = br.headers.etag || '';
     // Beside other plugins that edit the page, the outermost one's ETag goes out, hashed from the whole page (ours in it).
-    const only = (process.env.JELLYFIN_LIVE_PLUGINS || '').split(/\s+/).filter(Boolean); // as tools/live-server.sh reads it
+    // As tools/live-server.sh reads it (and tools/live-pages.js): split on space, tab and newline, a trailing slash dropped.
+    const only = (process.env.JELLYFIN_LIVE_PLUGINS || '').split(/[ \t\n]+/).filter(Boolean).map(d => d.replace(/\/$/, ''));
     const alone = only.length > 0 && only.every(f => f === 'ServerControlInterface');
     check(`page: Brotli, with the script, a weak ${alone ? 'sci-' : 'plugin'} ETag and Vary`, br.status === 200 && br.headers['content-encoding'] === 'br' && /ServerControlInterface\/sci\.js/.test(br.page)
         && (alone ? /^W\/"sci-[0-9a-f]{16}"$/ : /^W\/"[a-z]+-[0-9a-f]{16}"$/).test(etag) && /Accept-Encoding/i.test(br.headers.vary || ''), `${br.status} ${br.headers['content-encoding']} ${etag}`);
