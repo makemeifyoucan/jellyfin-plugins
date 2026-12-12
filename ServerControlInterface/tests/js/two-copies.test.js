@@ -4,12 +4,20 @@
 // Copies of the scripts run in a made-up git repository, with a stand-in pgrep (no live server is stopped) and curl
 // (nothing is downloaded), and no zip in artifacts/, so live-server.sh stops at "missing" once it is past the lock; the
 // lock they take is that repository's, never this one's, and the live folder is a scratch one.
+// Linux only, as tools/build-lock.sh (flock(1) and /proc): without flock nothing is locked, and this suite has nothing to
+// check.
 // Run: node ServerControlInterface/tests/js/two-copies.test.js
 'use strict';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+
+if (spawnSync('flock', ['--version']).error) {
+    console.log('no flock(1) here: tools/build-lock.sh locks nothing, so there is nothing to check');
+    console.log('0 passed, 0 failed');
+    process.exit(0);
+}
 
 const ROOT = path.join(__dirname, '..', '..', '..');
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sci-two-copies-test-')));
@@ -60,6 +68,7 @@ function holdFor(ms) {
     for (let i = 0; i < 200 && spawnSync('flock', ['-n', LOCK, 'true']).status === 0; i++) sleepMs(10);
     return h;
 }
+const isHeld = () => spawnSync('flock', ['-n', LOCK, 'true']).status !== 0;
 const waited = (r) => /waiting for the build lock \(.*build\.lock\), held by pid \d+ in .*: flock -o .*sleep/.test(r.err);
 // Past the lock: live-server.sh went on to look for the plugin's zip, instead of refusing to start outside the lock.
 const started = (r) => /missing .*servercontrolinterface_.*\.zip/.test(r.err) && !r.err.includes('only under the build lock');
@@ -67,6 +76,8 @@ const started = (r) => /missing .*servercontrolinterface_.*\.zip/.test(r.err) &&
 let r = run(['bash', SCRIPT]);
 check('bare, with the lock free: takes it and starts the server under it', r.status === 1 && !waited(r) && started(r), r);
 holdFor(1500);
+// A holder that hasn't taken the lock yet (a loaded machine) would fail the next check against the script instead.
+check('setup: another process holds the lock', isHeld());
 r = run(['bash', SCRIPT]);
 check('bare, with the lock held: says who holds it, waits, then starts under it', r.status === 1 && waited(r) &&
     r.ms >= 1000 && started(r), r);
