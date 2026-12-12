@@ -24,6 +24,7 @@ const out = path.resolve(process.argv[2] || 'live-pages');
 const SERVER = 'http://127.0.0.1:8096';
 const BASE = SERVER + '/web/';
 const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
+const LIVE_DIR = path.resolve(process.env.JELLYFIN_LIVE_DIR || '/tmp/jellyfin-live');
 const DEVICES = [
     ['desktop', { viewport: { width: 1440, height: 900 } }],
     ['phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]
@@ -51,8 +52,7 @@ async function api(method, url, { device = 'Test TV', token, body } = {}) {
 // scanned to the end, made or added only when missing; then each item's id by its path under media/.
 function liveMovies() {
     execFileSync(path.join(__dirname, '../../tools/live-media.py'), ['--sets', 'movies'], { stdio: ['ignore', 2, 2] });
-    const dir = path.resolve(process.env.JELLYFIN_LIVE_DIR || '/tmp/jellyfin-live');
-    return JSON.parse(fs.readFileSync(path.join(dir, 'media', 'items.json'), 'utf8'));
+    return JSON.parse(fs.readFileSync(path.join(LIVE_DIR, 'media', 'items.json'), 'utf8'));
 }
 
 async function setUp() {
@@ -273,7 +273,7 @@ function getPage(headers, where = '/web/') {
                 // names the newest log, so following moves on to it at the next follow. Its write time a day ahead keeps
                 // it the newest while Jellyfin goes on writing its own file; it is removed straight after.
                 const part = file.replace(/\.log$/, '_001.log');
-                const partPath = path.join(path.resolve(process.env.JELLYFIN_LIVE_DIR || '/tmp/jellyfin-live'), 'log', part);
+                const partPath = path.join(LIVE_DIR, 'log', part);
                 try {
                     fs.writeFileSync(partPath, `[${new Date().toISOString().replace('T', ' ').slice(0, 23)} +00:00] [INF] [1] Main: SCI live check: the next part\n`);
                     const ahead = new Date(Date.now() + 86400000);

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Jellyfin.Plugin.ServerControlInterface.Logs;
@@ -33,14 +34,7 @@ public sealed class LogController : ControllerBase
     public ActionResult<LogFileLine[]> Files()
     {
         Response.Headers.CacheControl = "no-store";
-        var dir = new DirectoryInfo(_paths.LogDirectoryPath);
-        if (!dir.Exists)
-        {
-            return Array.Empty<LogFileLine>();
-        }
-
-        return LogReader.Ordered(dir.EnumerateFiles().Where(f => LogReader.SafeName(f.Name))
-            .Select(f => new LogFileLine { Name = f.Name, Size = f.Length, ModifiedUtc = f.LastWriteTimeUtc, Kind = LogReader.KindOf(f.Name) })).ToArray();
+        return LogReader.Ordered(LogFiles(_ => true)).ToArray();
     }
 
     /// <summary>
@@ -75,15 +69,11 @@ public sealed class LogController : ControllerBase
 
         try
         {
-            LogPage page;
-            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            {
-                page = LogReader.Read(stream, name, LogReader.MinLevel(level), q, before, after, Math.Clamp(limit ?? 200, 1, MaxLimit));
-            }
-
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var page = LogReader.Read(stream, name, LogReader.MinLevel(level), q, before, after, Math.Clamp(limit ?? 200, 1, MaxLimit));
             if (after is not null)
             {
-                page.Newest = NewestServerLog();
+                page.Newest = string.IsNullOrEmpty(file) ? name : NewestServerLog();
             }
 
             return page;
@@ -97,19 +87,18 @@ public sealed class LogController : ControllerBase
 
     /// <summary>
     /// The newest of Jellyfin's own logs, or null. Asked at every follow (every 2 s while a page follows), so the names
-    /// are sorted out first and only the server's few logs are looked at, not every conversion's (FFmpeg) log as
-    /// <see cref="Files"/> does.
+    /// are sorted out first: only the server's few logs have their size and write time read, not every conversion's
+    /// (FFmpeg) log as <see cref="Files"/> does.
     /// </summary>
-    private string? NewestServerLog()
-    {
-        var dir = _paths.LogDirectoryPath;
-        if (!Directory.Exists(dir))
-        {
-            return null;
-        }
+    private string? NewestServerLog() => LogReader.Newest(LogFiles(name => LogReader.KindOf(name) == "server"));
 
-        return LogReader.Newest(Directory.EnumerateFiles(dir).Select(f => Path.GetFileName(f))
-            .Where(n => LogReader.SafeName(n) && LogReader.KindOf(n) == "server")
-            .Select(n => new LogFileLine { Name = n, ModifiedUtc = System.IO.File.GetLastWriteTimeUtc(Path.Combine(dir, n)), Kind = "server" }));
+    /// <summary>The log files whose names pass <paramref name="keep"/>; each one's size and write time read only then.</summary>
+    private IEnumerable<LogFileLine> LogFiles(Func<string, bool> keep)
+    {
+        var dir = new DirectoryInfo(_paths.LogDirectoryPath);
+        return dir.Exists
+            ? dir.EnumerateFiles().Where(f => LogReader.SafeName(f.Name) && keep(f.Name))
+                .Select(f => new LogFileLine { Name = f.Name, Size = f.Length, ModifiedUtc = f.LastWriteTimeUtc, Kind = LogReader.KindOf(f.Name) })
+            : Array.Empty<LogFileLine>();
     }
 }

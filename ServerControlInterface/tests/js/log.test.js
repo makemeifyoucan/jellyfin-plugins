@@ -493,8 +493,6 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
         server.files.unshift({ Name: tomorrow, Size: 1024, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' });
         server.log = [entry(0, 'Information', 'A new day')];
-        const n = follows(server).length;
-        await until(() => follows(server).length >= n + 3); // past the follow that reads the smaller log again
         await until(() => failedAt >= 0);
         await until(() => doc.querySelector('#sciFile').value === tomorrow, 500);
         const since = server.asked.slice(failedAt + 1).map(u => u.pathname.endsWith('/Log/Files') ? 'files' : u.searchParams.has('after') ? 'follow' : 'read');

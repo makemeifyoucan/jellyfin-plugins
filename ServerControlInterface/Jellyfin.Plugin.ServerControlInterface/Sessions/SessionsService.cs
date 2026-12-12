@@ -108,7 +108,7 @@ public sealed class SessionsService
             await SessionMessages.SendAsync(_sessions, session, "Playback stopped", message, 20000, _logger).ConfigureAwait(false);
         }
 
-        await _sessions.SendPlaystateCommand(null!, sessionId, new PlaystateRequest { Command = PlaystateCommand.Stop }, CancellationToken.None).ConfigureAwait(false);
+        await _sessions.SendPlaystateCommand(null, sessionId, new PlaystateRequest { Command = PlaystateCommand.Stop }, CancellationToken.None).ConfigureAwait(false);
         _logger.LogInformation("Server Control Interface: stopped playback on {Device} ({User})", session.DeviceName, session.UserName);
         return true;
     }
