@@ -6359,22 +6359,13 @@
                 };
                 var saveBtn = form.querySelector('[type=submit]');
                 saveBtn.disabled = true;
-                var steps = Promise.resolve();
-                if (coverFile) {
-                    steps = steps.then(function () {
-                        return client().ajax({ type: 'POST', url: api.url('Books/' + book.Id + '/Image'), data: coverFile, contentType: coverFile.type || 'image/jpeg' });
-                    });
-                } else if (f('coverUrl').value.trim()) {
-                    steps = steps.then(function () {
-                        return api.post('Books/' + book.Id + '/ImageUrl', null, { Url: f('coverUrl').value.trim() });
-                    });
-                }
-                // The fields are saved even when the cover isn't (a bad URL, or a cover the server keeps but couldn't
-                // write: it answers 500), then the cover's failure is shown, the dialog left open.
-                steps.then(null, function (e) { return e || 1; }).then(function (coverFailed) {
-                    return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
-                        if (coverFailed) throw coverFailed;
-                    });
+                var url = f('coverUrl').value.trim();
+                // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
+                Promise.resolve().then(function () {
+                    return coverFile ? client().ajax({ type: 'POST', url: api.url('Books/' + book.Id + '/Image'), data: coverFile, contentType: coverFile.type || 'image/jpeg' })
+                        : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
+                }).then(null, function (e) { return e || 1; }).then(function (coverFailed) {
+                    return api.post('Books/' + book.Id + '/Edit', null, body).then(function () { if (coverFailed) throw coverFailed; });
                 }).then(function () {
                     toast('Saved');
                     detailCache = {}; // its title, series and author show on other books' pages too
