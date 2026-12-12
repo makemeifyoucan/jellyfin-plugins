@@ -25,9 +25,10 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // Keeps on record the originals an undo couldn't put back, and only them: the next start tries again (CleanUp), no
-    // job starts meanwhile (RunAsync), and the originals folder isn't deleted (DeleteOriginals). Never throws: a record it
-    // can't write is logged with its moves, for putting them back by hand.
+    // Keeps the originals an undo couldn't put back, and only them, in memory and on record: no job starts meanwhile
+    // (Stuck), the originals folder isn't deleted (DeleteOriginals), and the next start tries again (CleanUp). Never
+    // throws: a record it can't write is logged with its moves, for putting them back by hand, and the job that follows
+    // is still refused (in memory), so it can't write its own record over the old one.
     private void KeepUndo(RunningJob job)
     {
         var left = new RunningJob
@@ -37,6 +38,11 @@ public sealed partial class M4bCombiner
             Undoing = true,
             Originals = job.Originals.Where(m => File.Exists(m.To)).ToList()
         };
+        lock (_stuckLock)
+        {
+            _stuck = left;
+        }
+
         var json = System.Text.Json.JsonSerializer.Serialize(left);
         if (!_runningFile.Write(json))
         {
@@ -44,11 +50,32 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // Why no change starts while an earlier one's undo left originals aside (KeepUndo): its record must stay until a start
-    // puts them back, and a job writes its own.
-    private string? Stuck() => _runningFile.Read<RunningJob>() is { Undoing: true } stuck
+    /// <summary>
+    /// Why no change can start: an earlier one's undo left originals aside (KeepUndo), and its record must stay until a
+    /// start puts them back. Null once every one of them is out of the originals folder (moved back by hand): the record
+    /// then goes.
+    /// </summary>
+    /// <returns>The reason, or null.</returns>
+    public string? Stuck() => StuckJob() is { } stuck
         ? $"An earlier change couldn't put back all the original files of {stuck.Folder} (see the server log). Restart the server to try again, or move them back from {OriginalsFolder} by hand."
         : null;
+
+    // Under the lock: two requests that find the originals back by hand delete the record once, before any job can start
+    // and write its own (the job checks Stuck first).
+    private RunningJob? StuckJob()
+    {
+        lock (_stuckLock)
+        {
+            if (_stuck is { } stuck && stuck.Originals.All(m => !File.Exists(m.To)))
+            {
+                _runningFile.Delete();
+                _stuck = null;
+                _logger.LogInformation("DogEar: the originals of {Folder} that an earlier change couldn't put back are out of the originals folder: changes can start again", stuck.Folder);
+            }
+
+            return _stuck;
+        }
+    }
 
     // At start, before any job can run. Never fails the start: a hosted service's StartAsync that throws stops
     // Jellyfin's (jellyfin-server v12.4 `Jellyfin.Server/Program.cs:235`), at every start while the record stays.
@@ -73,8 +100,7 @@ public sealed partial class M4bCombiner
             }
             catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException)
             {
-                _runningFile.Delete();
-                aside = "(deleted: it couldn't be moved)";
+                aside = _runningFile.Delete() ? "(deleted: it couldn't be moved)" : "(still in place: it couldn't be moved or deleted)";
             }
 
             _logger.LogError(ex, "DogEar couldn't clean up after the change the server was stopped in ({Folder}); its record is set aside as {Aside}", job?.Folder, aside);
@@ -86,14 +112,15 @@ public sealed partial class M4bCombiner
     {
         if (job.Undoing)
         {
-            if (!RestoreOriginals(job.Folder, Aside(job)))
+            var back = RestoreOriginals(job.Folder, Aside(job));
+            ReportChanged(job.Folder); // some may have come back
+            if (!back)
             {
                 KeepUndo(job);
                 _logger.LogError("DogEar: not every original of {Folder} could be put back yet: the next start tries again", job.Folder);
                 return false;
             }
 
-            ReportChanged(job.Folder);
             _logger.LogWarning("DogEar: put back the originals of {Folder} that an earlier change couldn't", job.Folder);
             return true;
         }
@@ -111,19 +138,21 @@ public sealed partial class M4bCombiner
         }
         else if (placed.Count == job.Finals.Count && job.Originals.All(m => File.Exists(m.To) && !File.Exists(m.From)))
         {
+            ReportChanged(job.Folder); // the job's own report may have been lost with the server
             what = "the change had finished, and is kept";
         }
         else if (job.Originals.All(m => File.Exists(m.To) || File.Exists(m.From)))
         {
             // An original aside whose place something else has taken can't go back: the undo says so (KeepUndo).
-            if (!UndoCommit(job.Folder, placed, Aside(job), job.NewPaths))
+            var back = UndoCommit(job.Folder, placed, Aside(job), job.NewPaths);
+            ReportChanged(job.Folder); // new files went, and originals came back, even when not all of them could
+            if (!back)
             {
                 KeepUndo(job);
                 _logger.LogError("DogEar: the server was stopped while it changed the files of {Folder}, and not every original could be put back yet: the next start tries again", job.Folder);
                 return false;
             }
 
-            ReportChanged(job.Folder);
             what = "the change was undone, and the book is as it was";
         }
         else

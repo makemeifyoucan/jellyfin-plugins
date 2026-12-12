@@ -50,6 +50,8 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     private readonly ILogger<M4bCombiner> _logger;
     private readonly Storage.JsonFile _pendingFile;
     private readonly Storage.JsonFile _runningFile;
+    private readonly object _stuckLock = new();
+    private RunningJob? _stuck; // see KeepUndo; under _stuckLock
     private readonly SemaphoreSlim _one = new(1, 1);
     private readonly ConcurrentDictionary<Guid, CombineStatusDto> _jobs = new();
     private readonly object _startLock = new();
@@ -205,7 +207,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         // moment, and after a failed change the originals folder may still hold a file that couldn't be put back.
         var dir = OriginalsDir(book);
         if (dir is null || !Directory.Exists(dir) || book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)) || Busy(Status(book.Id))
-            || _runningFile.Read<RunningJob>()?.Folder == book.FolderPath) // a change's originals still to put back (KeepUndo), past a rescan
+            || StuckJob()?.Folder == book.FolderPath) // a change's originals still to put back (KeepUndo), past a rescan
         {
             return false;
         }
