@@ -366,14 +366,16 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     string CodingOf(HttpResponseMessage r) => string.Join(",", r.Content.Headers.ContentEncoding);
     string TagOf(HttpResponseMessage r) => r.Headers.ETag?.ToString() ?? string.Empty;
     bool Varies(HttpResponseMessage r) => r.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase);
-    bool Sized(HttpResponseMessage r, byte[] raw) => r.Content.Headers.ContentLength is { } length ? length == raw.Length : CodingOf(r).Length > 0;
+    // Sent with its length, unless compressed (chunked, as Jellyfin's own compression sends it). Read from
+    // TransferEncodingChunked: once the body is read, HttpClient fills ContentLength in from it, sent or not.
+    bool Sized(HttpResponseMessage r) => r.Headers.TransferEncodingChunked != true || CodingOf(r).Length > 0;
 
     foreach (var path in new[] { "/jf/web/", "/jf/web/index.html" })
     {
         var (resp, body, raw) = await Load(path, "gzip, br", "\"abc\"");
         Eq("status " + path, HttpStatusCode.OK, resp.StatusCode);
         Check("injected " + path, body.Contains("../Audiobooks/Client/audiobooks.js") && body.Contains("<div id=\"reactRoot\">"), body.Length.ToString());
-        Check("length right where one is given (a compressed page goes out chunked, as Jellyfin's own does) " + path, Sized(resp, raw), $"{resp.Content.Headers.ContentLength} {raw.Length}");
+        Check("length right where one is given (a compressed page goes out chunked, as Jellyfin's own does) " + path, Sized(resp), $"{resp.Content.Headers.ContentLength} {raw.Length}");
         Check("Brotli where the device takes br (Jellyfin's compression), with a weak dogear- ETag and Vary " + path,
             CodingOf(resp) == "br" && raw.Length * 3 < System.Text.Encoding.UTF8.GetByteCount(body) && System.Text.RegularExpressions.Regex.IsMatch(TagOf(resp), "^W/\"dogear-[0-9a-f]{16}\"$") && Varies(resp),
             $"{CodingOf(resp)} {TagOf(resp)} {raw.Length} of {body.Length}");
@@ -386,7 +388,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var plain = await Load("/jf/web/", null);
     var refused = await Load("/jf/web/", "identity;q=1, gzip;q=0.5");
     Check("plain where the device takes neither (or prefers identity): the same page, ETag and length",
-        new[] { plain, refused }.All(p => CodingOf(p.Resp) == string.Empty && p.Body == page.Body && TagOf(p.Resp) == etag && p.Resp.Content.Headers.ContentLength == p.Raw.Length),
+        new[] { plain, refused }.All(p => CodingOf(p.Resp) == string.Empty && p.Body == page.Body && TagOf(p.Resp) == etag && Sized(p.Resp)),
         $"{CodingOf(plain.Resp)} {CodingOf(refused.Resp)}");
     var reload = await Load("/jf/web/", "gzip, br", etag);
     Check("a reload with the page's ETag gets a 304: no body, the ETag, Vary", reload.Resp.StatusCode == HttpStatusCode.NotModified && reload.Raw.Length == 0 && TagOf(reload.Resp) == etag && Varies(reload.Resp), $"{reload.Resp.StatusCode} {reload.Raw.Length}");
@@ -396,7 +398,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
 
     var cfgFile = await Load("/jf/web/config.json", "gzip, br");
     Check("config.json served with the player", cfgFile.Resp.StatusCode == HttpStatusCode.OK && cfgFile.Body.Contains("\"DogEarPlayer\"") && cfgFile.Body.Contains("htmlAudioPlayer/plugin"), cfgFile.Body.Length.ToString());
-    Check("config.json length right where one is given", Sized(cfgFile.Resp, cfgFile.Raw));
+    Check("config.json length right where one is given", Sized(cfgFile.Resp));
     var cfgTag = TagOf(cfgFile.Resp);
     var cfgReload = await Load("/jf/web/config.json", "gzip, br", cfgTag);
     Check("config.json: compressed, its own ETag, and a 304 on a reload", CodingOf(cfgFile.Resp) == "br" && cfgTag.StartsWith("W/\"dogear-", StringComparison.Ordinal) && cfgTag != etag && cfgReload.Resp.StatusCode == HttpStatusCode.NotModified, $"{CodingOf(cfgFile.Resp)} {cfgTag} {cfgReload.Resp.StatusCode}");
