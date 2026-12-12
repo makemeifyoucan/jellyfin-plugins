@@ -20,6 +20,7 @@ using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Session;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 int pass = 0, fail = 0;
@@ -164,9 +165,10 @@ var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
 });
 var chapterReads = 0;
 var failChapterSaves = 0;
+Action? onChapterRead = null; // runs as Jellyfin's chapters are read, once
 var chapterMgr = Fake<IChapterManager>.Create((m, a) => m.Name switch
 {
-    "GetChapters" => ++chapterReads > 0 && chapters.TryGetValue((Guid)a![0]!, out var c) ? c : Array.Empty<ChapterInfo>(),
+    "GetChapters" => ++chapterReads > 0 && OnChapterRead() && chapters.TryGetValue((Guid)a![0]!, out var c) ? c : Array.Empty<ChapterInfo>(),
     "SaveChapters" => failChapterSaves > 0 && failChapterSaves-- > 0 ? throw new InvalidOperationException("database busy") : chapters[((BaseItem)a![0]!).Id] = ((IReadOnlyList<ChapterInfo>)a[1]!).ToList(),
     _ => Common(m, a)
 });
@@ -180,6 +182,14 @@ sessions = Fake<ISessionManager>.Create((m, a) => m.Name switch
     "SendPlaystateCommand" => Record(() => sentState.Add((PlaystateRequest)a![2]!)),
     _ => Common(m, a)
 });
+bool OnChapterRead()
+{
+    var run = onChapterRead;
+    onChapterRead = null;
+    run?.Invoke();
+    return true;
+}
+
 Task Record(Action act) { lock (sentLock) { act(); } return Task.CompletedTask; }
 var images = Fake<IImageProcessor>.Create(Common);
 var tmp = Directory.CreateTempSubdirectory().FullName;
@@ -416,6 +426,58 @@ Check("remove series + revert title", edited.Series is null && edited.Title == "
 Check("an emptied year stays empty", edited.Year is null && mistFolder.ProductionYear is null && svc.GetEditInfo(edited).Year is null, $"{edited.Year} {mistFolder.ProductionYear}");
 var overrides2 = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
 Check("overrides persisted", overrides2.Get(mist.Key)?.Series == "");
+// An edit whose write fails (dogear-edit-save-ignored; here the write's temporary file has a folder at its name, as a full
+// disk or a read-only folder would fail it): it stays in effect, the store says it isn't saved, and the next write that
+// works saves it, the next change's or the last try at shutdown. It used to be answered as saved and lost at a restart.
+var unsavedDir = Directory.CreateTempSubdirectory("abp-unsaved").FullName;
+var unsavedPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? unsavedDir : Common(m, a));
+var unsavedBlock = Path.Combine(unsavedDir, "Audiobooks", "overrides.json.tmp");
+BookOverride? OnDisk(string key)
+{
+    using var read = new BookOverrides(unsavedPaths, NullLogger<BookOverrides>.Instance);
+    return read.Get(key);
+}
+
+using (var failing = new BookOverrides(unsavedPaths, NullLogger<BookOverrides>.Instance))
+{
+    failing.Set("/x/first", new BookOverride { Title = "First" });
+    Directory.CreateDirectory(unsavedBlock);
+    failing.Set("/x/second", new BookOverride { Title = "Second" });
+    var (unsavedThen, inEffect, onDiskThen) = (failing.Unsaved, failing.Get("/x/second")?.Title, OnDisk("/x/second"));
+    Directory.Delete(unsavedBlock);
+    failing.Set("/x/third", new BookOverride { Title = "Third" });
+    Check("overrides: an edit whose write fails stays in effect and shows as unsaved; the next change's write saves it too",
+        unsavedThen && inEffect == "Second" && onDiskThen is null && !failing.Unsaved && OnDisk("/x/second")?.Title == "Second" && OnDisk("/x/first")?.Title == "First",
+        $"{unsavedThen} {inEffect} {onDiskThen?.Title} {failing.Unsaved}");
+    Directory.CreateDirectory(unsavedBlock);
+    failing.Update("/x/third", o => { o!.Title = "Third, changed"; return o; }); // set just above: never null
+    Directory.Delete(unsavedBlock);
+}
+
+// A store's write on its way still counts as unsaved (read here as the failing write logs, before it returns): it used
+// to read saved until the write had failed.
+var dirtyDuring = new List<bool>();
+Jellyfin.Plugin.DogEar.Storage.BatchedSave? watched = null;
+var watchedLock = new object();
+var watchedFile = new Jellyfin.Plugin.DogEar.Storage.JsonFile(unsavedPaths, "watched.json", new Watch(() => dirtyDuring.Add(watched!.Dirty))); // set just below, before any write
+using (watched = new Jellyfin.Plugin.DogEar.Storage.BatchedSave(watchedFile, watchedLock, () => "{}", null))
+{
+    Directory.CreateDirectory(Path.Combine(unsavedDir, "Audiobooks", "watched.json.tmp"));
+    lock (watchedLock)
+    {
+        watched.MarkDirty();
+    }
+
+    watched.Flush();
+    var dirtyAfter = watched.Dirty;
+    Directory.Delete(Path.Combine(unsavedDir, "Audiobooks", "watched.json.tmp"));
+    watched.Flush();
+    Check("a store's write on its way reads as unsaved, a failed one stays so, and one that works clears it",
+        dirtyDuring is [true] && dirtyAfter && !watched.Dirty, string.Join(",", dirtyDuring));
+}
+
+Check("overrides: a change whose write failed is saved by the last try as the server stops", OnDisk("/x/third")?.Title == "Third, changed", OnDisk("/x/third")?.Title);
+Directory.Delete(unsavedDir, true);
 overrides.Set("/x/rekey-from", new BookOverride { Title = "Moved" });
 overrides.Set("/x/rekey-to", new BookOverride { Title = "Own" });
 overrides.Rekey("/x/rekey-from", "/x/rekey-to");
@@ -1047,20 +1109,285 @@ var lateUsers = Fake<IUserManager>.Create((m, a) =>
     return m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a);
 });
 var latePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? Path.Combine(work + "-late") : Common(m, a));
+// An earlier convert's migration of one of the same files, not applied yet: the failed change puts it back.
+var lateEarlier = new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(lateDir, "01 One.m4b"), Path.Combine(lateDir, "02 Two.mp3") }, OldBookId = Guid.NewGuid() };
+new Jellyfin.Plugin.DogEar.Storage.JsonFile(latePaths, "combine-pending.json", NullLogger.Instance).Write(JsonSerializer.Serialize(new[] { lateEarlier }));
 using (var lateCombiner = new M4bCombiner(index, svc, store, overrides, lateUsers, userDataMgr, encoder, libMonitor, sessions, latePaths, NullLogger<M4bCombiner>.Instance))
 {
     Check("combine, a listener during the record: starts", await lateCombiner.StartAsync(lateBook, false, AudioFormat.Aac, default) is null);
     var lateStatus = await Done(lateBook.Id, lateCombiner);
     var latePending = Path.Combine(work + "-late", "Audiobooks", "combine-pending.json");
-    Check("combine, a listener during the record: failed with the listening message, every original in place, no new file or originals folder, nothing left to carry over",
+    Check("combine, a listener during the record: failed with the listening message, every original in place, no new file or originals folder, nothing left to carry over but the earlier migration it replaced",
         lateRecorded && lateStatus.State == "failed" && lateStatus.Message.StartsWith("Someone started listening", StringComparison.Ordinal) && lateFiles.All(File.Exists)
         && !Directory.EnumerateFiles(lateDir, "*.m4b").Any() && !Directory.EnumerateFiles(lateDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(lateDir, M4bCombiner.OriginalsFolder))
-        && (!File.Exists(latePending) || !File.ReadAllText(latePending).Contains(lateDir, StringComparison.Ordinal)),
+        && File.Exists(latePending) && JsonSerializer.Deserialize<List<M4bCombiner.PendingMigration>>(File.ReadAllText(latePending)) is [{ } lateKept] && lateKept.OldBookId == lateEarlier.OldBookId,
         $"{lateRecorded} {lateStatus.State} {lateStatus.Message} | {string.Join(",", Directory.EnumerateFiles(lateDir, "*", SearchOption.AllDirectories).Select(Path.GetFileName))} | {(File.Exists(latePending) ? File.ReadAllText(latePending) : "no pending file")}");
 }
 
 sessionList.Remove(lateListener);
 Directory.Delete(work + "-late", true);
+
+// ---------- combining: a migration record that can't be saved stops the change before any file moves
+// (dogear-edit-save-ignored, part 2): only in memory, a restart before it is applied would lose everyone's places.
+var unsavedWork = work + "-unsaved";
+var unsavedBookDir = Path.Combine(unsavedWork, "Author", "Unsaved Record");
+Directory.CreateDirectory(unsavedBookDir);
+var unsavedFiles = new[] { Path.Combine(unsavedBookDir, "01 One.mp3"), Path.Combine(unsavedBookDir, "02 Two.mp3") };
+foreach (var f in unsavedFiles)
+{
+    await Make(f, "sine=frequency=440:duration=2", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k");
+}
+
+var unsavedItems = unsavedFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(2).Ticks, IsInMixedFolder = true }).ToList();
+var unsavedRep = new Folder { Id = Guid.NewGuid(), Path = unsavedBookDir, Name = "Unsaved Record" };
+var unsavedBook = new Book { Key = unsavedBookDir, Id = unsavedRep.Id, LibraryId = libId, Representative = unsavedRep, Files = unsavedItems, Title = "Unsaved Record", FolderTitle = "Unsaved Record", Author = "Author", FolderPath = unsavedBookDir, DateAdded = DateTime.UtcNow, Keys = unsavedItems.Select(_ => (FileKey?)null).ToList() };
+var unsavedCombinePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? unsavedWork : Common(m, a));
+// An earlier convert's migration of one of the same files, not applied yet: the failed record must not drop it.
+var unsavedEarlier = new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(unsavedBookDir, "01 One.m4b"), Path.Combine(unsavedBookDir, "02 Two.mp3") }, OldBookId = Guid.NewGuid() };
+new Jellyfin.Plugin.DogEar.Storage.JsonFile(unsavedCombinePaths, "combine-pending.json", NullLogger.Instance).Write(JsonSerializer.Serialize(new[] { unsavedEarlier }));
+var pendingBlock = Path.Combine(unsavedWork, "Audiobooks", "combine-pending.json.tmp");
+Directory.CreateDirectory(pendingBlock);
+using (var unsavedCombiner = new M4bCombiner(index, svc, store, overrides, Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a)), userDataMgr, encoder, libMonitor, sessions, unsavedCombinePaths, NullLogger<M4bCombiner>.Instance))
+{
+    Check("combine, its record not saved: starts", await unsavedCombiner.StartAsync(unsavedBook, false, AudioFormat.Aac, default) is null);
+    var unsavedStatus = await Done(unsavedBook.Id, unsavedCombiner);
+    Check("combine, its record not saved: failed saying so, every original in place, no new file or originals folder",
+        unsavedStatus.State == "failed" && unsavedStatus.Message.StartsWith("DogEar couldn't save everyone's places", StringComparison.Ordinal) && unsavedFiles.All(File.Exists)
+        && !Directory.EnumerateFiles(unsavedBookDir, "*.m4b").Any() && !Directory.EnumerateFiles(unsavedBookDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(unsavedBookDir, M4bCombiner.OriginalsFolder)),
+        $"{unsavedStatus.State} {unsavedStatus.Message} | {string.Join(",", Directory.EnumerateFiles(unsavedBookDir, "*", SearchOption.AllDirectories).Select(Path.GetFileName))}");
+    Directory.Delete(pendingBlock);
+    await unsavedCombiner.ApplyPendingAsync(Array.Empty<Book>()); // the next rebuild writes the list again
+    var unsavedKept = new Jellyfin.Plugin.DogEar.Storage.JsonFile(unsavedCombinePaths, "combine-pending.json", NullLogger.Instance).Read<List<M4bCombiner.PendingMigration>>();
+    Check("combine, its record not saved: the earlier migration of the same files it would have replaced is kept",
+        unsavedKept is [{ } stillThere] && stillThere.OldBookId == unsavedEarlier.OldBookId, JsonSerializer.Serialize(unsavedKept));
+}
+
+Directory.Delete(unsavedWork, true);
+
+// ---------- a server killed during a change (dogear-convert-killed-leftovers): the next start cleans up after the job on
+// record. Cut off in its commit (one original moved aside, its new file placed, the other still a partial file that an
+// orphaned ffmpeg still writes): the book is put back as it was, the migration forgotten. A commit that finished is kept.
+// Cut off while encoding: its partial files and work folder go.
+var killedWork = work + "-killed";
+var killedPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? killedWork : Common(m, a));
+var killedData = new Jellyfin.Plugin.DogEar.Storage.JsonFile(killedPaths, "combine-running.json", NullLogger.Instance);
+var killedPending = new Jellyfin.Plugin.DogEar.Storage.JsonFile(killedPaths, "combine-pending.json", NullLogger.Instance);
+(string Dir, string[] Originals, string[] Finals, string[] Partials, string Work) KilledBook(string name)
+{
+    var dir = Path.Combine(killedWork, "Author", name);
+    Directory.CreateDirectory(dir);
+    var originals = new[] { Path.Combine(dir, "01 One.mp3"), Path.Combine(dir, "02 Two.mp3") };
+    originals.ToList().ForEach(f => File.WriteAllText(f, "audio " + f));
+    var finals = originals.Select(f => Path.ChangeExtension(f, ".m4b")).ToArray();
+    var w = Path.Combine(killedWork, "work-" + name);
+    Directory.CreateDirectory(w);
+    File.WriteAllText(Path.Combine(w, "chapters.txt"), "x");
+    return (dir, originals, finals, finals.Select(f => f + ".abp-partial").ToArray(), w);
+}
+
+M4bCombiner.RunningJob KilledJob((string Dir, string[] Originals, string[] Finals, string[] Partials, string Work) b, bool committing) => new()
+{
+    Folder = b.Dir,
+    Work = b.Work,
+    Partials = b.Partials.ToList(),
+    Finals = b.Finals.ToList(),
+    Committing = committing,
+    NewPaths = committing ? b.Finals.ToList() : new(),
+    Originals = committing ? b.Originals.Select(f => new M4bCombiner.RunningMove { From = f, To = Path.Combine(b.Dir, M4bCombiner.OriginalsFolder, Path.GetFileName(f)) }).ToList() : new()
+};
+
+async Task StartKilled()
+{
+    using var c = new M4bCombiner(index, svc, store, overrides, users, userDataMgr, encoder, libMonitor, sessions, killedPaths, NullLogger<M4bCombiner>.Instance);
+    await c.StartAsync(default);
+    await c.StopAsync(default);
+}
+
+var cut = KilledBook("Cut In Commit");
+Directory.CreateDirectory(Path.Combine(cut.Dir, M4bCombiner.OriginalsFolder));
+File.WriteAllText(Path.Combine(cut.Dir, M4bCombiner.OriginalsFolder, ".ignore"), string.Empty);
+File.Move(cut.Originals[0], Path.Combine(cut.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
+File.WriteAllText(cut.Finals[0], "new one");
+File.WriteAllText(cut.Partials[1], "half of new two");
+File.WriteAllText(cut.Finals[1], "a file of that name put there since, not the job's"); // its partial is still there
+killedData.Write(JsonSerializer.Serialize(KilledJob(cut, true)));
+killedPending.Write(JsonSerializer.Serialize(new[] { new M4bCombiner.PendingMigration { NewPaths = cut.Finals.ToList(), OldBookId = Guid.NewGuid() } }));
+// An orphaned ffmpeg still writing the partial file: here tail, by the name ffmpeg, following it (Linux only, as the cleanup).
+System.Diagnostics.Process? orphan = null;
+if (OperatingSystem.IsLinux())
+{
+    var fakeFfmpeg = Path.Combine(killedWork, "ffmpeg");
+    File.CreateSymbolicLink(fakeFfmpeg, "/usr/bin/tail");
+    orphan = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(fakeFfmpeg) { ArgumentList = { "-f", cut.Partials[1] }, RedirectStandardOutput = true });
+}
+
+await StartKilled();
+var orphanGone = orphan is null || orphan.WaitForExit(5000);
+Check("killed in its commit: at the next start the originals are back, the new files and partial files gone, the work folder, the record and the migration too, and its ffmpeg stopped",
+    cut.Originals.All(File.Exists) && !File.Exists(cut.Finals[0]) && File.Exists(cut.Finals[1]) && !cut.Partials.Any(File.Exists) && !Directory.Exists(Path.Combine(cut.Dir, M4bCombiner.OriginalsFolder))
+    && !Directory.Exists(cut.Work) && killedData.Read<M4bCombiner.RunningJob>() is null
+    && (killedPending.Read<List<M4bCombiner.PendingMigration>>() ?? new()).Count == 0 && orphanGone,
+    $"{string.Join(",", Directory.EnumerateFileSystemEntries(cut.Dir, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(cut.Dir, f)))} {Directory.Exists(cut.Work)} {orphanGone}");
+if (orphan is { HasExited: false })
+{
+    orphan.Kill();
+}
+
+orphan?.Dispose();
+
+var whole = KilledBook("Commit Finished");
+Directory.CreateDirectory(Path.Combine(whole.Dir, M4bCombiner.OriginalsFolder));
+foreach (var (f, n) in whole.Originals.Zip(whole.Finals))
+{
+    File.Move(f, Path.Combine(whole.Dir, M4bCombiner.OriginalsFolder, Path.GetFileName(f)));
+    File.WriteAllText(n, "new");
+}
+
+killedData.Write(JsonSerializer.Serialize(KilledJob(whole, true)));
+killedPending.Write(JsonSerializer.Serialize(new[] { new M4bCombiner.PendingMigration { NewPaths = whole.Finals.ToList(), OldBookId = Guid.NewGuid() } }));
+reported.Clear();
+await StartKilled();
+Check("killed after its commit finished: the change is kept, its migration still to apply, and Jellyfin told (the job's own report may be lost); the work folder and the record go",
+    reported.Contains(whole.Dir) && whole.Finals.All(File.Exists) && !whole.Originals.Any(File.Exists) && !Directory.Exists(whole.Work) && killedData.Read<M4bCombiner.RunningJob>() is null
+    && killedPending.Read<List<M4bCombiner.PendingMigration>>() is [{ } keptMove] && keptMove.NewPaths.SequenceEqual(whole.Finals));
+
+// An undo that can't put an original back yet (here a folder has taken its name): the record stays, and the next start,
+// once the way is clear, finishes it.
+var throwingMonitor = Fake<ILibraryMonitor>.Create((m, a) => m.Name == "ReportFileSystemChanged" ? throw new InvalidOperationException("monitor down") : Common(m, a));
+async Task<Exception?> StartKilledWithAsync(ILibraryMonitor monitor)
+{
+    using var c = new M4bCombiner(index, svc, store, overrides, users, userDataMgr, encoder, monitor, sessions, killedPaths, NullLogger<M4bCombiner>.Instance);
+    try
+    {
+        await c.StartAsync(default);
+        await c.StopAsync(default);
+        return null;
+    }
+    catch (Exception ex)
+    {
+        return ex;
+    }
+}
+
+// An undo that can't put an original back yet (here a folder has taken its name; Jellyfin's library monitor throwing too):
+// the record stays, with only that original left to put back; meanwhile no change starts and the originals folder can't
+// be deleted; the next start, the way clear, puts it back.
+var stuck = KilledBook("Stuck Original");
+Directory.CreateDirectory(Path.Combine(stuck.Dir, M4bCombiner.OriginalsFolder));
+File.Move(stuck.Originals[0], Path.Combine(stuck.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
+Directory.CreateDirectory(stuck.Originals[0]);
+File.WriteAllText(stuck.Finals[0], "new one");
+killedData.Write(JsonSerializer.Serialize(KilledJob(stuck, true)));
+var stuckStart = await StartKilledWithAsync(throwingMonitor);
+var stuckLeft = killedData.Read<M4bCombiner.RunningJob>();
+var otherDir = Path.Combine(killedWork, "Author", "Another Book");
+Directory.CreateDirectory(otherDir);
+var otherFiles = new[] { Path.Combine(otherDir, "01.mp3"), Path.Combine(otherDir, "02.mp3") };
+otherFiles.ToList().ForEach(f => File.WriteAllText(f, "audio"));
+var otherItems = otherFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(2).Ticks, IsInMixedFolder = true }).ToList();
+var otherRep = new Folder { Id = Guid.NewGuid(), Path = otherDir, Name = "Another Book" };
+var otherBook = new Book { Key = otherDir, Id = otherRep.Id, LibraryId = libId, Representative = otherRep, Files = otherItems, Title = "Another Book", FolderTitle = "Another Book", Author = "Author", FolderPath = otherDir, DateAdded = DateTime.UtcNow, Keys = otherItems.Select(_ => (FileKey?)null).ToList() };
+var stuckItems = new[] { stuck.Originals[1] }.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(2).Ticks, IsInMixedFolder = true }).ToList();
+var stuckRep = new Folder { Id = Guid.NewGuid(), Path = stuck.Dir, Name = "Stuck Original" };
+var stuckBook = new Book { Key = stuck.Dir, Id = stuckRep.Id, LibraryId = libId, Representative = stuckRep, Files = stuckItems, Title = "Stuck Original", FolderTitle = "Stuck Original", Author = "Author", FolderPath = stuck.Dir, DateAdded = DateTime.UtcNow, Keys = stuckItems.Select(_ => (FileKey?)null).ToList() };
+CombineStatusDto stuckJob;
+bool stuckDeleted;
+string? stuckShown;
+using (var c = new M4bCombiner(index, svc, store, overrides, users, userDataMgr, encoder, libMonitor, sessions, killedPaths, NullLogger<M4bCombiner>.Instance))
+{
+    await c.StartAsync(default); // as a server's start: the undo is tried again, and still can't be done
+    var refusedAtOnce = await c.StartAsync(otherBook, false, AudioFormat.Opus, default); // another book: no change starts
+    stuckJob = refusedAtOnce is null ? await Done(otherBook.Id, c) : new CombineStatusDto { State = "failed", Message = refusedAtOnce };
+    stuckDeleted = c.DeleteOriginals(stuckBook);
+    stuckShown = c.Stuck(); // the book page's reason (ToolsController.InfoAsync)
+}
+
+var stuckStill = killedData.Read<M4bCombiner.RunningJob>();
+Directory.Delete(stuck.Originals[0]);
+var stuckRestart = await StartKilledWithAsync(throwingMonitor);
+Check("killed in its commit, an original that can't be put back yet: the record stays with only it to put back (the library monitor throwing too), no change starts and the originals aren't deleted meanwhile, and the next start puts it back",
+    stuckStart is null && stuckLeft is { Undoing: true, Finals.Count: 0, Partials.Count: 0, Originals.Count: 1 } && stuckJob.State == "failed"
+    && stuckJob.Message.StartsWith("An earlier change couldn't put back", StringComparison.Ordinal) && !stuckDeleted && stuckShown == stuckJob.Message
+    && stuckStill is { Undoing: true } && stuckRestart is null
+    && stuck.Originals.All(File.Exists) && !File.Exists(stuck.Finals[0]) && killedData.Read<M4bCombiner.RunningJob>() is null,
+    $"{stuckStart?.Message} {JsonSerializer.Serialize(stuckLeft)} {stuckJob.State} {stuckJob.Message} {stuckDeleted} {stuckRestart?.Message}");
+
+// The same, with the record that keeps the undo unwritable (a folder at its temporary name): the job that follows is
+// still refused, so it can't write its own record over the one left; once the original is moved back by hand, changes
+// start again, and the record goes.
+var unwritten = KilledBook("Undo Unwritten");
+Directory.CreateDirectory(Path.Combine(unwritten.Dir, M4bCombiner.OriginalsFolder));
+var unwrittenAside = Path.Combine(unwritten.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3");
+File.Move(unwritten.Originals[0], unwrittenAside);
+Directory.CreateDirectory(unwritten.Originals[0]);
+killedData.Write(JsonSerializer.Serialize(KilledJob(unwritten, true)));
+Directory.CreateDirectory(killedData.Path + ".tmp");
+string? unwrittenRefused, unwrittenByHand;
+M4bCombiner.RunningJob? unwrittenLeft, unwrittenAfter;
+using (var c = new M4bCombiner(index, svc, store, overrides, users, userDataMgr, encoder, libMonitor, sessions, killedPaths, NullLogger<M4bCombiner>.Instance))
+{
+    await c.StartAsync(default);
+    unwrittenLeft = killedData.Read<M4bCombiner.RunningJob>();
+    unwrittenRefused = c.Stuck();
+    Directory.Delete(killedData.Path + ".tmp");
+    Directory.Delete(unwritten.Originals[0]);
+    File.Move(unwrittenAside, unwritten.Originals[0]); // by hand
+    unwrittenByHand = c.Stuck();
+    unwrittenAfter = killedData.Read<M4bCombiner.RunningJob>();
+}
+
+Check("an undo whose record can't be written: changes are still refused (the full record left as it was), and once the original is moved back by hand they start again and the record goes",
+    unwrittenLeft is { Committing: true, Undoing: false, Finals.Count: 2 } && unwrittenRefused?.StartsWith("An earlier change couldn't put back", StringComparison.Ordinal) == true
+    && unwrittenByHand is null && unwrittenAfter is null && unwritten.Originals.All(File.Exists),
+    $"{JsonSerializer.Serialize(unwrittenLeft)} {unwrittenRefused} {unwrittenByHand} {JsonSerializer.Serialize(unwrittenAfter)}");
+
+// The same with a file in an original's place: it can't go back either, and the record says so.
+var taken = KilledBook("Taken Original");
+Directory.CreateDirectory(Path.Combine(taken.Dir, M4bCombiner.OriginalsFolder));
+File.Move(taken.Originals[0], Path.Combine(taken.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
+File.WriteAllText(taken.Originals[0], "something else, put there since");
+killedData.Write(JsonSerializer.Serialize(KilledJob(taken, true)));
+reported.Clear();
+await StartKilled();
+var takenTold = reported.Contains(taken.Dir); // an undo part done: what it did is reported
+var takenLeft = killedData.Read<M4bCombiner.RunningJob>();
+File.Delete(taken.Originals[0]);
+await StartKilled();
+Check("killed in its commit, a file in an original's place: kept to put back (Jellyfin told of what the undo did), and put back once it's gone",
+    takenTold && takenLeft is { Undoing: true, Originals.Count: 1 } && File.Exists(taken.Originals[0]) && File.ReadAllText(taken.Originals[0]).StartsWith("audio", StringComparison.Ordinal) && killedData.Read<M4bCombiner.RunningJob>() is null,
+    JsonSerializer.Serialize(takenLeft));
+
+// A cleanup that fails (here a record whose lists don't match) never fails the server's start, and its record is set
+// aside, out of the next start's way and kept for reading.
+var throws = KilledBook("Cleanup Throws");
+var throwsJob = KilledJob(throws, true);
+throwsJob.Partials.RemoveAt(1);
+File.WriteAllText(throws.Finals[1], "new two"); // read with its partial, which the record lacks
+killedData.Write(JsonSerializer.Serialize(throwsJob));
+var startFailed = await StartKilledWithAsync(libMonitor);
+Check("a cleanup at start that fails doesn't fail the server's start, and its record is set aside",
+    startFailed is null && killedData.Read<M4bCombiner.RunningJob>() is null && Directory.EnumerateFiles(killedData.Directory, "combine-running.json.failed-*").Any(),
+    startFailed?.Message);
+
+// A record left behind after an original was removed by hand: the new files may be all the book has, so they stay.
+var gone = KilledBook("Original Gone");
+Directory.CreateDirectory(Path.Combine(gone.Dir, M4bCombiner.OriginalsFolder));
+File.Move(gone.Originals[0], Path.Combine(gone.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
+File.Delete(gone.Originals[1]);
+File.WriteAllText(gone.Finals[0], "new one");
+killedData.Write(JsonSerializer.Serialize(KilledJob(gone, true)));
+await StartKilled();
+Check("killed in its commit, an original since removed by hand: nothing undone, the new file kept; the record goes",
+    File.Exists(gone.Finals[0]) && File.Exists(Path.Combine(gone.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3")) && killedData.Read<M4bCombiner.RunningJob>() is null);
+
+var encoding = KilledBook("Cut While Encoding");
+File.WriteAllText(encoding.Partials[0], "half");
+killedData.Write(JsonSerializer.Serialize(KilledJob(encoding, false)));
+await StartKilled();
+Check("killed while encoding: at the next start its partial files and work folder go, the originals untouched",
+    encoding.Originals.All(File.Exists) && !encoding.Partials.Any(File.Exists) && !encoding.Finals.Any(File.Exists) && !Directory.Exists(encoding.Work)
+    && killedData.Read<M4bCombiner.RunningJob>() is null);
+Directory.Delete(killedWork, true);
 
 // ================================================================ combine or convert: AAC, Opus or MP3, with real ffmpeg
 
@@ -2715,6 +3042,36 @@ Check("chapter editor: Jellyfin failing to save still keeps the edit", svc.EditC
     && Chs(edBook).Contains("Part Two, saved later", StringComparison.Ordinal) && chapters[edFile.Id][1].Name == "Part Two", Chs(edBook));
 await processor.FillChaptersAsync(edBook, default);
 Check("chapter editor: ...and the next scan saves it into Jellyfin", chapters[edFile.Id][1].Name == "Part Two, saved later", chapters[edFile.Id][1].Name);
+// A chapter save landing while another is built on the record as it was (another admin's, or a convert's migration moving
+// the chapters to the new files: dogear-chapter-save-races): the later save is refused and writes nothing, so the one
+// that landed is kept, in the record and in Jellyfin. It used to be replaced by the later list whole.
+// The book's edit taken away first, so this save reads Jellyfin's chapters (an edited file's aren't read): the other save
+// lands as they are read, after this one read the record.
+var raceKept = overrides.Get(edBook.Key)!; // the book has edits: the chapter saves above
+overrides.Update(edBook.Key, o =>
+{
+    o!.Chapters = null; // raceKept was just read from it
+    return o;
+});
+BookService.ChaptersChanged();
+var raceList = svc.GetChapters(edBook, out _).Select(c => Ce(c.FileIndex, c.StartTicks / (double)Min(1), c.Title == "Part One" ? "Mine" : c.Title)).ToList();
+var raceJellyfin = chapters[edFile.Id][0].Name;
+BookService.ChaptersChanged(); // so this save reads Jellyfin's chapters again, after the record
+onChapterRead = () => overrides.Update(edBook.Key, o =>
+{
+    o ??= new BookOverride();
+    o.Chapters = raceKept.Chapters;
+    return o;
+});
+var raceAnswer = svc.EditChapters(edBook, raceList);
+var raceRecord = overrides.Get(edBook.Key)?.Chapters?.Marks?[0][0].Title;
+Check("chapter editor: a save that lands while another is built is kept: the other is refused, and writes nothing to Jellyfin",
+    raceAnswer?.StartsWith("The chapters changed while these were edited", StringComparison.Ordinal) == true && onChapterRead is null
+    && raceRecord == "Part One" && chapters[edFile.Id][0].Name == raceJellyfin,
+    $"{raceAnswer} {raceRecord} {chapters[edFile.Id][0].Name} {raceJellyfin}");
+onChapterRead = null;
+overrides.Set(edBook.Key, raceKept);
+BookService.ChaptersChanged();
 edExpected = Chs(edBook);
 await svc.EditAsync(edBook, new EditRequest { Title = "Kindred", Author = "Octavia E. Butler", Series = "Standalones", SeriesIndex = 1 }, default);
 index.Invalidate();
@@ -2733,6 +3090,16 @@ Check("sleep timer: the settings endpoint refuses a timer that isn't minutes or 
 Check("chapter editor: the endpoint saves a good one (a chapter deleted, one renamed)",
     edits.SaveChapters(edBook.Id, new ChaptersEditRequest { Chapters = { Ce(0, 0, "Part One"), Ce(0, 150, "Finale") } }) is Microsoft.AspNetCore.Mvc.NoContentResult
     && Chs(edBook) == "0:0:Part One|0:150:Finale", Chs(edBook));
+// A save DogEar couldn't write to disk: the endpoint says so (500), so the page doesn't say Saved; once writes work again,
+// the next save answers as before (dogear-edit-save-ignored).
+var edBlock = Path.Combine(tmp, "Audiobooks", "overrides.json.tmp");
+Directory.CreateDirectory(edBlock);
+var edUnsaved = edits.SaveChapters(edBook.Id, new ChaptersEditRequest { Chapters = { Ce(0, 0, "Part One"), Ce(0, 150, "Finale") } });
+Directory.Delete(edBlock);
+var edSavedAgain = edits.SaveChapters(edBook.Id, new ChaptersEditRequest { Chapters = { Ce(0, 0, "Part One"), Ce(0, 150, "Finale") } });
+Check("chapter editor: a save that can't be written to disk answers 500, and the next one that can answers as before",
+    edUnsaved is Microsoft.AspNetCore.Mvc.ObjectResult { StatusCode: 500 } && edSavedAgain is Microsoft.AspNetCore.Mvc.NoContentResult && !svc.EditsUnsaved,
+    $"{edUnsaved} {edSavedAgain}");
 var edFileRenamed = Ab($"{Root}/Octavia E. Butler/Kindred/01 - Kindred.m4b", 200, mixed: false, name: "Kindred"); edFileRenamed.Size = edFile.Size;
 allItems.Remove(edFile); allItems.Add(edFileRenamed); // the file renamed: Jellyfin makes a new item, reading the file's own chapters
 chapters[edFileRenamed.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Track 1" } };
@@ -3349,5 +3716,26 @@ public class TestRoot : Folder
         }
 
         return NoAccess.Contains(user.Id) ? Array.Empty<BaseItem>() : new[] { _lib };
+    }
+}
+
+// A logger that runs an action at each warning.
+public sealed class Watch : ILogger
+{
+    private readonly Action _onWarning;
+
+    public Watch(Action onWarning) => _onWarning = onWarning;
+
+    public IDisposable? BeginScope<TState>(TState state)
+        where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+    {
+        if (logLevel == LogLevel.Warning)
+        {
+            _onWarning();
+        }
     }
 }

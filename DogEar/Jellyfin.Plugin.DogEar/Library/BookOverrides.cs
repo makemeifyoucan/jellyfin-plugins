@@ -10,12 +10,18 @@ namespace Jellyfin.Plugin.DogEar.Library;
 
 /// <summary>
 /// Persists overrides keyed by the book's folder (or file) path, so they survive library rescans and item id changes.
-/// Hands out and takes in copies, so an edit in progress never changes what is being saved on another thread.
+/// Hands out and takes in copies, so an edit in progress never changes what is being saved on another thread. Each
+/// change is written at once; one whose write fails stays in effect, is written again every
+/// <see cref="RetryEvery"/> and at shutdown until a write works, and shows in <see cref="Unsaved"/> meanwhile.
 /// </summary>
-public sealed class BookOverrides
+public sealed class BookOverrides : IDisposable
 {
+    /// <summary>How often a failed write is tried again.</summary>
+    public static readonly TimeSpan RetryEvery = TimeSpan.FromSeconds(30);
+
     private readonly object _lock = new();
     private readonly Storage.JsonFile _file;
+    private readonly Storage.BatchedSave _save;
     private readonly Dictionary<string, BookOverride> _items;
 
     public BookOverrides(IApplicationPaths paths, ILogger<BookOverrides> logger)
@@ -24,6 +30,23 @@ public sealed class BookOverrides
         _items = new Dictionary<string, BookOverride>(_file.Read<Dictionary<string, BookOverride>>() ?? new(), StringComparer.Ordinal);
         CoverDirectory = Path.Combine(_file.Directory, "covers");
         Directory.CreateDirectory(CoverDirectory);
+        _save = new Storage.BatchedSave(_file, _lock, () => JsonSerializer.Serialize(_items), RetryEvery);
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether edits made are not all on disk: a write failed (a full disk, a read-only folder),
+    /// and none has worked since. They apply until the server restarts, and would be lost then. Read right after an edit,
+    /// it says whether that edit was saved.
+    /// </summary>
+    public bool Unsaved
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _save.Dirty;
+            }
+        }
     }
 
     /// <summary>Gets the folder for copies of uploaded covers.</summary>
@@ -122,6 +145,14 @@ public sealed class BookOverrides
         }
     }
 
-    // Called under the lock, so writes happen in the order of the changes.
-    private void Save() => _file.Write(JsonSerializer.Serialize(_items));
+    /// <summary>Stops the retries, and tries a failed write once more (the server stopping).</summary>
+    public void Dispose() => _save.Dispose();
+
+    // Called under the lock, so writes happen in the order of the changes. JsonFile.Write used to have its failure
+    // dropped here: the edit was answered as saved and lost at the next restart (dogear-edit-save-ignored).
+    private void Save()
+    {
+        _save.MarkDirty();
+        _save.Flush();
+    }
 }
