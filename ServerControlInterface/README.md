@@ -161,8 +161,8 @@ kept together under **Details** rather than spread over many lines.
   warnings with a dot, debug faded. *Where* is the short name of what wrote it, the full name as its tip. Times are the
   log's own (the server's clock).
 - **Follow** (today's log only) asks every 2 seconds for what's new and adds it at the top, marked; an entry that grew
-  since (its exception written after it) is updated in place. At midnight it moves on to the new day's file. It asks
-  only while the page is open and the tab is in front.
+  since (its exception written after it) is updated in place. Within 30 seconds of midnight it moves on to the new
+  day's file. It asks only while the page is open and the tab is in front.
 - A file over 64 MB is read from its end. *Dashboard › Logs* (the link in the intro) has the file as it is.
 
 ## Maintenance mode

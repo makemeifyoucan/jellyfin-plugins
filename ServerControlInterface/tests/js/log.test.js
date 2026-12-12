@@ -70,11 +70,14 @@ function makeServer() {
     };
 }
 
-async function open(server) {
+// listEvery: how often following lists the files, for a new day's (ms). 1 by default, after every follow answer, as most
+// cases wait only a follow or two for a new day's file; null leaves the page's own (30 s).
+async function open(server, { listEvery = 1 } = {}) {
     const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=ServerControlLog', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
     const shown = { loading: 0 };
     w.SCI_TEST_LOG_EVERY = 40;
+    w.SCI_TEST_LOG_LIST_EVERY = listEvery; // null: the page's own
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
     w.ApiClient = { getUrl: p => 'http://srv/' + p, getJSON: url => server.answer(url).then(x => JSON.parse(JSON.stringify(x))) };
     const errors = [];
@@ -86,6 +89,14 @@ async function open(server) {
     await wait(50);
     const doc = w.document;
     return { w, doc, shown, errors, rows: () => [...doc.querySelectorAll('#sciEntries tbody tr')], close: () => { pageEl.dispatchEvent(new w.Event('pagehide')); setTimeout(() => w.close(), 80); } };
+}
+// Moves the page's clock (its Date.now) on by ms: a case reaches LIST_EVERY without waiting for it, so how long a busy
+// machine takes between two follows doesn't decide when the files are due to be listed.
+function clock(w) {
+    const now = w.Date.now.bind(w.Date);
+    let ahead = 0;
+    w.Date.now = () => now() + ahead;
+    return ms => { ahead += ms; };
 }
 const asked = (server, name) => server.asked.filter(u => u.pathname.endsWith('/Log')).map(u => u.searchParams.get(name));
 const follows = server => asked(server, 'after').filter(a => a !== null);
@@ -351,6 +362,33 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         close();
     }
     {
+        // Follow turned off: the marks are taken off the rows shown, which stay as they are (an open Details stays open,
+        // the place read too), rather than the whole list drawn again; the table is then what a full draw shows.
+        const server = makeServer();
+        server.log[4].Detail = 'System.Exception: locked\n   at Y()';
+        const { w, doc, errors, rows, close } = await open(server);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log.push(entry(500, 'Error', 'New error'));
+        await until(() => rows().length === 3);
+        const before = rows();
+        before[1].querySelector('details').open = true;
+        const marked = !!before[0].classList.contains('sciNew');
+        doc.querySelector('#sciFollow').checked = false;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        const kept = rows().length === 3 && rows().every((r, i) => r === before[i]) && before[1].querySelector('details').open;
+        const unmarked = !doc.querySelector('#sciEntries .sciNew') && !/Following/.test(doc.querySelector('#sciSummary').textContent);
+        before[1].querySelector('details').open = false;
+        const shown = doc.querySelector('#sciEntries').innerHTML;
+        server.limit = 3;
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('follow off: the marks taken off the rows shown, which stay (an open Details stays open), as a full draw shows them', marked && kept && unmarked &&
+            doc.querySelector('#sciEntries').innerHTML === shown && errors.length === 0, marked + ' / ' + kept + ' / ' + unmarked + ' / ' + rows().map(r => r.textContent.slice(0, 20) + ':' + r.className).join(' / '));
+        close();
+    }
+    {
         // Follow turned off while a follow request is out (a slow server): its answer isn't merged, so nothing new comes in
         // marked after the marks went.
         const server = makeServer();
@@ -396,6 +434,79 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         check('follow off while the files are listed for a new day: the file shown stays, the new one not read', off && doc.querySelector('#sciFile').value === today &&
             !asked(server, 'file').includes(tomorrow) && !doc.querySelector('#sciFollow').checked && errors.length === 0,
             doc.querySelector('#sciFile').value + ' / ' + asked(server, 'file').join(','));
+        close();
+    }
+    {
+        // Following lists the files (to notice a new day's) at most every 30 seconds, not after every follow answer: none
+        // in the follows after Follow is turned on just after the page listed them, and only the page's own listing when
+        // it is shown again.
+        const server = makeServer();
+        const { w, doc, errors, close } = await open(server, { listEvery: null });
+        const lists = () => server.asked.filter(u => u.pathname.endsWith('/Log/Files')).length;
+        const before = lists();
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        let n = follows(server).length;
+        await until(() => follows(server).length >= n + 6);
+        const turnedOn = lists() - before, followed = follows(server).length - n;
+        const pageEl = doc.querySelector('#SciLogPage');
+        pageEl.dispatchEvent(new w.Event('pagehide'));
+        const atShow = lists();
+        pageEl.dispatchEvent(new w.Event('pageshow'));
+        n = follows(server).length;
+        await until(() => follows(server).length >= n + 6);
+        check('follow: the files listed at most every 30 s, not after every follow answer (none after Follow is turned on, the page\'s own when shown)',
+            followed >= 6 && turnedOn === 0 && follows(server).length >= n + 6 && lists() - atShow === 1 && errors.length === 0,
+            followed + ' follows: ' + turnedOn + ' lists / shown again: ' + (lists() - atShow) + ' lists');
+        close();
+    }
+    {
+        // A new day's file while following, the page's own LIST_EVERY (30 s), its clock moved on to reach it: not noticed
+        // at the follows before the files are due to be listed again, then it takes over.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server, { listEvery: null });
+        const later = clock(w);
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        server.files.unshift({ Name: tomorrow, Size: 1024, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' });
+        server.log = [entry(0, 'Information', 'A new day')];
+        const n = follows(server).length;
+        await until(() => follows(server).length >= n + 3);
+        const early = doc.querySelector('#sciFile').value, followed = follows(server).length - n;
+        later(30000);
+        await until(() => doc.querySelector('#sciFile').value === tomorrow);
+        check('follow: a new day\'s file noticed once the files are due to be listed again, not at the follows before', followed >= 1 && early === today &&
+            doc.querySelector('#sciFile').value === tomorrow && /A new day/.test(rows()[0].textContent) && errors.length === 0, followed + ' / ' + early + ' / ' + doc.querySelector('#sciFile').value);
+        close();
+    }
+    {
+        // The files due to be listed while following, and that listing failing (a brief 5xx, the server restarting): they
+        // are listed again at the very next follow, not LIST_EVERY later, so a new day's file begun meanwhile takes over.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server, { listEvery: null });
+        const later = clock(w);
+        const read = server.read;
+        let failedAt = -1; // the failed listing's place in server.asked
+        server.read = function (u) {
+            if (failedAt < 0 && u.pathname.endsWith('/Log/Files')) {
+                failedAt = this.asked.length - 1;
+                return Promise.reject(new Error('503'));
+            }
+            return read.call(this, u);
+        };
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        server.files.unshift({ Name: tomorrow, Size: 1024, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' });
+        server.log = [entry(0, 'Information', 'A new day')];
+        const n = follows(server).length;
+        await until(() => follows(server).length >= n + 3); // past the follow that reads the smaller log again
+        later(30000);
+        await until(() => failedAt >= 0);
+        await until(() => doc.querySelector('#sciFile').value === tomorrow, 500);
+        const since = server.asked.slice(failedAt + 1).map(u => u.pathname.endsWith('/Log/Files') ? 'files' : u.searchParams.has('after') ? 'follow' : 'read');
+        check('follow: a listing of the files that failed is tried again at the next follow, not LIST_EVERY later', failedAt >= 0 &&
+            since.slice(0, 2).join(',') === 'follow,files' && doc.querySelector('#sciFile').value === tomorrow && /A new day/.test(rows()[0].textContent) &&
+            doc.querySelector('#sciFollow').checked && errors.length === 0, since.slice(0, 4).join(',') + ' / ' + doc.querySelector('#sciFile').value);
         close();
     }
     {
@@ -581,6 +692,54 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         check('back after a new day\'s file: Follow off and unchecked, not said, the old file not followed', doc.querySelector('#sciFile').value === today &&
             doc.querySelector('#sciFollow').disabled && !doc.querySelector('#sciFollow').checked && !/Following/.test(doc.querySelector('#sciSummary').textContent) &&
             follows(server).length === n, doc.querySelector('#sciSummary').textContent + ' / ' + (follows(server).length - n));
+        close();
+    }
+    {
+        // Show older adds the older rows below the ones shown, which stay as they are (an open Details stays open, the
+        // place read too), rather than the whole list drawn again; the table is then what a full draw shows.
+        const server = makeServer();
+        server.log[3].Detail = 'System.Exception: slow\n   at S()';
+        const { w, doc, errors, rows, close } = await open(server);
+        const before = rows();
+        before[1].querySelector('details').open = true;
+        doc.querySelector('#sciOlder').click();
+        await until(() => rows().length === 4);
+        const kept = rows()[0] === before[0] && rows()[1] === before[1] && before[1].querySelector('details').open && /Error downloading image/.test(rows()[2].textContent) &&
+            /^The newest 4 entries\./.test(doc.querySelector('#sciSummary').textContent) && !doc.querySelector('#sciOlder').classList.contains('hide');
+        doc.querySelector('#sciOlder').click();
+        await until(() => rows().length === 5);
+        const all = rows()[0] === before[0] && rows()[1] === before[1] && /Jellyfin version/.test(rows()[4].textContent) &&
+            /^5 entries\./.test(doc.querySelector('#sciSummary').textContent) && doc.querySelector('#sciOlder').classList.contains('hide');
+        before[1].querySelector('details').open = false;
+        const shown = doc.querySelector('#sciEntries').innerHTML;
+        server.limit = 10;
+        doc.querySelector('#sciLevel').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        check('Show older: the older rows added below the ones shown, which stay (an open Details stays open), as a full draw shows them', kept && all &&
+            doc.querySelector('#sciEntries').innerHTML === shown && errors.length === 0, kept + ' / ' + all + ' / ' + rows().map(r => r.textContent.slice(0, 20)).join(' / '));
+        close();
+    }
+    {
+        // The rows shown not the list's (one gone from the table): Follow turned off and Show older draw the whole list
+        // again, rather than unmarking or adding to rows that don't match it.
+        const server = makeServer();
+        const { w, doc, errors, rows, close } = await open(server);
+        const body = () => doc.querySelector('#sciEntries tbody');
+        const texts = () => rows().map(r => r.querySelector('.sciMessage').textContent).join('|');
+        doc.querySelector('#sciFollow').checked = true;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        server.log.push(entry(500, 'Error', 'New error'));
+        await until(() => rows().length === 3);
+        body().removeChild(rows()[2]);
+        doc.querySelector('#sciFollow').checked = false;
+        doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        const off = texts() + (doc.querySelector('#sciEntries .sciNew') ? ' (marked)' : '');
+        body().removeChild(rows()[1]);
+        doc.querySelector('#sciOlder').click();
+        await until(() => rows().length === 5);
+        check('the rows shown not the list\'s: Follow off and Show older draw the whole list again', off === 'New error|Database is locked|Slow start' &&
+            texts() === 'New error|Database is locked|Slow start|Error downloading image|quiet' && errors.length === 0, off + ' / ' + texts());
         close();
     }
     {
