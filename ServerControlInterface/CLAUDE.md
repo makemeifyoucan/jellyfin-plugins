@@ -13,6 +13,8 @@ Server Control Interface's own parts.
     reload), sessions, health, the log;
   - `node ServerControlInterface/tools/live-restart.js <dir>`: a real restart from the dashboard;
   - `node ServerControlInterface/tools/live-maintenance.js <dir>`: maintenance mode with a real viewer;
+  - `node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 20,8
+    --android`: sci.js's start-up, when sci.js changed (*Budgets*);
   - and `node tools/live-pages.js <dir>`, with `JELLYFIN_LIVE_PLUGINS` exported.
 - `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed.
 
@@ -53,8 +55,9 @@ on an older commit, use a worktree at that commit (`git worktree add <dir> <comm
   four times, as a computer's browser and as the Android app. Run it with this plugin alone whenever sci.js changes, and
   with `--together` in the final check before a release:
   `node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 20,8 --android`.
-  Measured at 0.3.1.0 (four runs in the cloud container, default settings, maintenance off): medians 5.5-7.9 ms and
-  1.6-2.1 ms. When it fails, make the change cheaper first.
+  README *Build* gives the measured medians. It loads the page with the settings as saved (by default every feature on)
+  and maintenance mode off, so a change to what sci.js does at load with maintenance on (`m=1`) needs a run with it on.
+  When it fails, make the change cheaper first.
 - Raise any of them only on purpose, and say why in the commit.
 
 ## Reviews and agents

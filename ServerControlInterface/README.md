@@ -230,7 +230,8 @@ Its tests: `tests/Tests` (the scheduled-restart rules, the history, the script i
 the disk levels, the log grouping and the health findings) and `tests/js` (the page script in jsdom against a fake
 server that restarts, the settings page, and the Sessions and Server health pages).
 
-In a real Jellyfin, with this plugin alone:
+In a real Jellyfin, with this plugin alone, inside the build lock with a trap that stops the server (README at the
+repository root, *Checking the plugins in a real Jellyfin*):
 
 ```
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
@@ -244,7 +245,8 @@ node tools/live-start.js --plugin ServerControlInterface --script ServerControlI
 
 `tools/live-start.js` (the repository's, README *Checking the plugins in a real Jellyfin*) times sci.js's start with
 the CPU slowed four times, as a computer's browser and as the Android app, and fails when the median passes 20 ms on
-first visits or 8 ms on reloads (0.3.1.0's medians in the cloud container: 5.5-7.9 ms and 1.6-2.1 ms).
+first visits or 8 ms on reloads (0.3.1.0's medians in the cloud container, four runs with the default settings and
+maintenance mode off: 5.5-7.9 ms and 1.6-2.1 ms).
 
 `live-restart.js` uses the real dashboard on a desktop and a phone. It schedules a restart and cancels it, then
 restarts with the Restart button, Now. It watches the card through each stage, the page's own reload and the report
