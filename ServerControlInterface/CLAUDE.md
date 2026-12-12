@@ -13,6 +13,9 @@ Server Control Interface's own parts.
     reload), sessions, health, the log;
   - `node ServerControlInterface/tools/live-restart.js <dir>`: a real restart from the dashboard;
   - `node ServerControlInterface/tools/live-maintenance.js <dir>`: maintenance mode with a real viewer;
+  - sci.js's start-up, when sci.js changed (*Budgets*): `node tools/live-start.js --plugin ServerControlInterface
+    --script ServerControlInterface/sci.js --budget 25,10 --android`, then the same command again after
+    `node ServerControlInterface/tools/maintenance.js` (maintenance mode on while it runs);
   - and `node tools/live-pages.js <dir>`.
 - `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed, so it
   runs inside the lock too: `flock -o <main checkout>/.git/build.lock ServerControlInterface/tools/live-two-copies.sh`.
@@ -49,7 +52,18 @@ on an older commit, use a worktree at that commit (`git worktree add <dir> <comm
   Every test window, as it closes, fails on any other change to window, document, history, navigator, console, JSON,
   the shared prototypes (`surfacesOf` lists them) or jellyfin-web's ApiClient (a value, a getter, a setter or a flag,
   added or removed), besides the script's own global.
-- Raise either only on purpose, and say why in the commit.
+- **Start-up:** sci.js is over 2,000 lines, so the shared `tools/live-start.js` holds its start-up in a real Jellyfin
+  (the root's *Scripts every device loads*): 25 ms on first visits and 10 ms on reloads, the median with the CPU slowed
+  four times, as a computer's browser and as the Android app. Run it with this plugin alone whenever sci.js changes, and
+  with `--together` in the final check before a release:
+  `node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android`.
+  It loads the sign-in page with the settings as saved (by default every feature on). Run it twice: as it is, and with
+  maintenance mode on (`node ServerControlInterface/tools/maintenance.js <the same command>`, which turns it on, runs
+  the command, and turns it off however it ends), the slower path, where the page is served with `m=1` and sci.js
+  sends the request for the maintenance message as it starts (`signInNotice`, from `start()`). Only that is timed: the
+  notice drawn from the answer runs in a promise callback, which `live-start.js` doesn't count. README *Build* gives
+  the measured medians. When it fails, make the change cheaper first.
+- Raise any of them only on purpose, and say why in the commit.
 
 ## Reviews and agents
 
