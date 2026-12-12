@@ -24,7 +24,8 @@ public sealed partial class M4bCombiner
     // A change to _pending not on disk: see SavePending.
     private bool _pendingUnsaved;
 
-    private void RecordMigration(Book book, IReadOnlyList<string> newPaths)
+    // Returns the earlier migrations of the same files this one replaced, to put back if the change fails.
+    private List<PendingMigration> RecordMigration(Book book, IReadOnlyList<string> newPaths)
     {
         var m = new PendingMigration
         {
@@ -75,16 +76,20 @@ public sealed partial class M4bCombiner
                 _pending.AddRange(replaced);
                 throw new InvalidOperationException("DogEar couldn't save everyone's places for the new files (see the server log), so nothing was changed.");
             }
+
+            return replaced;
         }
     }
 
-    // A change that failed after recording its migration: there will be no new files to move anything to.
-    private void ForgetMigration(IReadOnlyList<string> newPaths)
+    // A change that failed after recording its migration: there will be no new files to move anything to. The earlier
+    // migrations it replaced (RecordMigration), if known, go back: their files are as they were.
+    private void ForgetMigration(IReadOnlyList<string> newPaths, IReadOnlyList<PendingMigration>? replaced = null)
     {
         lock (_pendingLock)
         {
-            if (_pending.RemoveAll(p => p.Paths.SequenceEqual(newPaths)) > 0)
+            if (_pending.RemoveAll(p => p.Paths.SequenceEqual(newPaths)) > 0 || replaced is { Count: > 0 })
             {
+                _pending.AddRange((replaced ?? Array.Empty<PendingMigration>()).Where(r => !_pending.Contains(r)));
                 SavePending();
             }
         }

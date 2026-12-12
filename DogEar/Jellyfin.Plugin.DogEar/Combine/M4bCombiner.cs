@@ -204,7 +204,8 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         // Only once every file of the book is in place: right after a change Jellyfin still lists the old files for a
         // moment, and after a failed change the originals folder may still hold a file that couldn't be put back.
         var dir = OriginalsDir(book);
-        if (dir is null || !Directory.Exists(dir) || book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)) || Busy(Status(book.Id)))
+        if (dir is null || !Directory.Exists(dir) || book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)) || Busy(Status(book.Id))
+            || _runningFile.Read<RunningJob>()?.Folder == book.FolderPath) // a change's originals still to put back (KeepUndo), past a rescan
         {
             return false;
         }
@@ -229,7 +230,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     /// </summary>
     public async Task<string?> StartAsync(Book book, bool oneFile, AudioFormat format, CancellationToken ct)
     {
-        if ((oneFile ? CannotCombine(book) : CannotConvert(book)) is { } why)
+        if ((Stuck() ?? (oneFile ? CannotCombine(book) : CannotConvert(book))) is { } why)
         {
             return why;
         }

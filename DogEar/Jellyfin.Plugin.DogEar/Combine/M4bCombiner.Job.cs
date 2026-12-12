@@ -34,9 +34,15 @@ public sealed partial class M4bCombiner
         var folder = book.FolderPath!;
         var work = Path.Combine(Path.GetTempPath(), "abp-combine-" + book.Id.ToString("N"));
         var outputs = new List<Output>();
+        var noted = false; // this job's record is written: the job deletes it when it ends
         var keepRecord = false; // an undo that couldn't put every original back: the next start tries again
         try
         {
+            if (Stuck() is { } stuck)
+            {
+                throw new InvalidOperationException(stuck);
+            }
+
             Directory.CreateDirectory(work);
             status.State = "running";
             status.Message = "Reading the files";
@@ -61,6 +67,7 @@ public sealed partial class M4bCombiner
             // On record before the first file is written, so a start after the server was killed finds what to clean up.
             var job = new RunningJob { Folder = folder, Work = work, Partials = outputs.Select(o => o.Partial).ToList(), Finals = outputs.Select(o => o.Final).ToList() };
             NoteJob(job);
+            noted = true;
             var cover = CoverPath(book);
             var total = outputs.Sum(o => o.Seconds);
             var before = 0.0;
@@ -97,7 +104,7 @@ public sealed partial class M4bCombiner
             }
 
             Commit(book, folder, oneFile, outputs, job, ref keepRecord);
-            _monitor.ReportFileSystemChanged(folder);
+            ReportChanged(folder);
             status.State = "done";
             status.Percent = 100;
             status.OutputPath = outputs[0].Final;
@@ -118,10 +125,11 @@ public sealed partial class M4bCombiner
         finally
         {
             TryDeleteWork(work);
-            if (!keepRecord)
+            if (noted && !keepRecord)
             {
                 _runningFile.Delete(); // done, or undone: nothing left for a start to clean up (a failure is logged)
             }
+
             _one.Release();
         }
     }
@@ -140,7 +148,7 @@ public sealed partial class M4bCombiner
         job.NewPaths = newPaths;
         job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
         NoteJob(job);
-        RecordMigration(book, newPaths);
+        var replaced = RecordMigration(book, newPaths);
         var moved = new List<(string From, string To)>();
         var placed = new List<string>();
         try
@@ -159,7 +167,12 @@ public sealed partial class M4bCombiner
         }
         catch
         {
-            keepRecord = !UndoCommit(folder, placed, moved, newPaths);
+            if (!UndoCommit(folder, placed, moved, newPaths, replaced))
+            {
+                KeepUndo(job);
+                keepRecord = true;
+            }
+
             throw;
         }
     }
@@ -416,9 +429,9 @@ public sealed partial class M4bCombiner
     private static string OriginalsTarget(string folder, string file) => Path.Combine(folder, OriginalsFolder, Path.GetRelativePath(folder, file));
 
     // Undoes a commit cut off part way: the new files placed so far go (never an original's path: new files always get a
-    // name of their own), the originals moved so far come back, and the migration recorded for it is forgotten. Returns
-    // false when an original couldn't be put back: the job's record then stays, so the next start tries again.
-    private bool UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, IReadOnlyList<string> newPaths)
+    // name of their own), the originals moved so far come back, and the migration recorded for it is forgotten (the
+    // earlier ones it replaced back, when known). Returns false when an original couldn't be put back (KeepUndo).
+    private bool UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, IReadOnlyList<string> newPaths, IReadOnlyList<PendingMigration>? replaced = null)
     {
         foreach (var file in placed)
         {
@@ -426,8 +439,21 @@ public sealed partial class M4bCombiner
         }
 
         var back = RestoreOriginals(folder, moved);
-        ForgetMigration(newPaths);
+        ForgetMigration(newPaths, replaced);
         return back;
+    }
+
+    // Tells Jellyfin the book's folder changed. Its failure changes nothing of the job's: the next scan finds the files.
+    private void ReportChanged(string folder)
+    {
+        try
+        {
+            _monitor.ReportFileSystemChanged(folder);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't tell Jellyfin that {Folder} changed: the next library scan finds it", folder);
+        }
     }
 
     private void TryDeleteWork(string work)

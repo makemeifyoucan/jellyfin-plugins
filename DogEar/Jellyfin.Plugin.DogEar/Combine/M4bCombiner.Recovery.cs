@@ -25,6 +25,31 @@ public sealed partial class M4bCombiner
         }
     }
 
+    // Keeps on record the originals an undo couldn't put back, and only them: the next start tries again (CleanUp), no
+    // job starts meanwhile (RunAsync), and the originals folder isn't deleted (DeleteOriginals). Never throws: a record it
+    // can't write is logged with its moves, for putting them back by hand.
+    private void KeepUndo(RunningJob job)
+    {
+        var left = new RunningJob
+        {
+            Folder = job.Folder,
+            Committing = true,
+            Undoing = true,
+            Originals = job.Originals.Where(m => File.Exists(m.To)).ToList()
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(left);
+        if (!_runningFile.Write(json))
+        {
+            _logger.LogError("DogEar couldn't keep its record of the originals still to put back in {Folder}: {Moves}", job.Folder, json);
+        }
+    }
+
+    // Why no change starts while an earlier one's undo left originals aside (KeepUndo): its record must stay until a start
+    // puts them back, and a job writes its own.
+    private string? Stuck() => _runningFile.Read<RunningJob>() is { Undoing: true } stuck
+        ? $"An earlier change couldn't put back all the original files of {stuck.Folder} (see the server log). Restart the server to try again, or move them back from {OriginalsFolder} by hand."
+        : null;
+
     // At start, before any job can run. Never fails the start: a hosted service's StartAsync that throws stops
     // Jellyfin's (jellyfin-server v12.4 `Jellyfin.Server/Program.cs:235`), at every start while the record stays.
     private void CleanUpKilledJob()
@@ -40,14 +65,39 @@ public sealed partial class M4bCombiner
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "DogEar couldn't clean up after the change the server was stopped in ({Folder}); its record is set aside", job?.Folder);
-            _runningFile.Delete();
+            // Kept beside it for reading (what moved where), out of the way of the next start and of new jobs.
+            var aside = _runningFile.Path + ".failed-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            try
+            {
+                File.Move(_runningFile.Path, aside, true);
+            }
+            catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException)
+            {
+                _runningFile.Delete();
+                aside = "(deleted: it couldn't be moved)";
+            }
+
+            _logger.LogError(ex, "DogEar couldn't clean up after the change the server was stopped in ({Folder}); its record is set aside as {Aside}", job?.Folder, aside);
         }
     }
 
     // Returns false when the record must stay: an original that couldn't be put back is tried again at the next start.
     private bool CleanUp(RunningJob job)
     {
+        if (job.Undoing)
+        {
+            if (!RestoreOriginals(job.Folder, Aside(job)))
+            {
+                KeepUndo(job);
+                _logger.LogError("DogEar: not every original of {Folder} could be put back yet: the next start tries again", job.Folder);
+                return false;
+            }
+
+            ReportChanged(job.Folder);
+            _logger.LogWarning("DogEar: put back the originals of {Folder} that an earlier change couldn't", job.Folder);
+            return true;
+        }
+
         // The new files the commit placed: there, with their partial file gone (moved to them). A file of that name that
         // came since, with its partial still there, isn't the job's.
         var placed = job.Finals.Where((f, i) => File.Exists(f) && !File.Exists(job.Partials[i])).ToList();
@@ -59,20 +109,21 @@ public sealed partial class M4bCombiner
         {
             what = "its unfinished new files were deleted, and the book is as it was";
         }
-        else if (placed.Count == job.Finals.Count && job.Originals.All(Moved))
+        else if (placed.Count == job.Finals.Count && job.Originals.All(m => File.Exists(m.To) && !File.Exists(m.From)))
         {
             what = "the change had finished, and is kept";
         }
-        else if (job.Originals.All(m => Moved(m) || File.Exists(m.From)))
+        else if (job.Originals.All(m => File.Exists(m.To) || File.Exists(m.From)))
         {
-            var back = UndoCommit(job.Folder, placed, job.Originals.Where(Moved).Select(m => (m.From, m.To)).ToList(), job.NewPaths);
-            _monitor.ReportFileSystemChanged(job.Folder);
-            if (!back)
+            // An original aside whose place something else has taken can't go back: the undo says so (KeepUndo).
+            if (!UndoCommit(job.Folder, placed, Aside(job), job.NewPaths))
             {
+                KeepUndo(job);
                 _logger.LogError("DogEar: the server was stopped while it changed the files of {Folder}, and not every original could be put back yet: the next start tries again", job.Folder);
                 return false;
             }
 
+            ReportChanged(job.Folder);
             what = "the change was undone, and the book is as it was";
         }
         else
@@ -85,7 +136,7 @@ public sealed partial class M4bCombiner
         _logger.LogWarning("DogEar: the server was stopped while it changed the files of {Folder}; {What}", job.Folder, what);
         return true;
 
-        static bool Moved(RunningMove m) => File.Exists(m.To) && !File.Exists(m.From);
+        static List<(string From, string To)> Aside(RunningJob job) => job.Originals.Where(m => File.Exists(m.To)).Select(m => (m.From, m.To)).ToList();
     }
 
     // The ffmpeg of a killed server goes on writing a partial file with no one waiting for it. Found by its command line,
@@ -142,6 +193,12 @@ public sealed partial class M4bCombiner
 
         /// <summary>Gets or sets the book's files once changed (its recorded migration's).</summary>
         public List<string> NewPaths { get; set; } = new();
+
+        /// <summary>
+        /// Gets or sets a value indicating whether an undo left the originals in <see cref="Originals"/> aside: only they
+        /// are put back (KeepUndo).
+        /// </summary>
+        public bool Undoing { get; set; }
 
         /// <summary>Gets or sets where each original goes in the commit.</summary>
         public List<RunningMove> Originals { get; set; } = new();

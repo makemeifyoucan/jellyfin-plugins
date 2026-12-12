@@ -1109,15 +1109,18 @@ var lateUsers = Fake<IUserManager>.Create((m, a) =>
     return m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a);
 });
 var latePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? Path.Combine(work + "-late") : Common(m, a));
+// An earlier convert's migration of one of the same files, not applied yet: the failed change puts it back.
+var lateEarlier = new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(lateDir, "01 One.m4b"), Path.Combine(lateDir, "02 Two.mp3") }, OldBookId = Guid.NewGuid() };
+new Jellyfin.Plugin.DogEar.Storage.JsonFile(latePaths, "combine-pending.json", NullLogger.Instance).Write(JsonSerializer.Serialize(new[] { lateEarlier }));
 using (var lateCombiner = new M4bCombiner(index, svc, store, overrides, lateUsers, userDataMgr, encoder, libMonitor, sessions, latePaths, NullLogger<M4bCombiner>.Instance))
 {
     Check("combine, a listener during the record: starts", await lateCombiner.StartAsync(lateBook, false, AudioFormat.Aac, default) is null);
     var lateStatus = await Done(lateBook.Id, lateCombiner);
     var latePending = Path.Combine(work + "-late", "Audiobooks", "combine-pending.json");
-    Check("combine, a listener during the record: failed with the listening message, every original in place, no new file or originals folder, nothing left to carry over",
+    Check("combine, a listener during the record: failed with the listening message, every original in place, no new file or originals folder, nothing left to carry over but the earlier migration it replaced",
         lateRecorded && lateStatus.State == "failed" && lateStatus.Message.StartsWith("Someone started listening", StringComparison.Ordinal) && lateFiles.All(File.Exists)
         && !Directory.EnumerateFiles(lateDir, "*.m4b").Any() && !Directory.EnumerateFiles(lateDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(lateDir, M4bCombiner.OriginalsFolder))
-        && (!File.Exists(latePending) || !File.ReadAllText(latePending).Contains(lateDir, StringComparison.Ordinal)),
+        && JsonSerializer.Deserialize<List<M4bCombiner.PendingMigration>>(File.ReadAllText(latePending)) is [{ } lateKept] && lateKept.OldBookId == lateEarlier.OldBookId,
         $"{lateRecorded} {lateStatus.State} {lateStatus.Message} | {string.Join(",", Directory.EnumerateFiles(lateDir, "*", SearchOption.AllDirectories).Select(Path.GetFileName))} | {(File.Exists(latePending) ? File.ReadAllText(latePending) : "no pending file")}");
 }
 
@@ -1249,43 +1252,86 @@ Check("killed after its commit finished: the change is kept, its migration still
 
 // An undo that can't put an original back yet (here a folder has taken its name): the record stays, and the next start,
 // once the way is clear, finishes it.
+var throwingMonitor = Fake<ILibraryMonitor>.Create((m, a) => m.Name == "ReportFileSystemChanged" ? throw new InvalidOperationException("monitor down") : Common(m, a));
+async Task<Exception?> StartKilledWith(ILibraryMonitor monitor)
+{
+    using var c = new M4bCombiner(index, svc, store, overrides, users, userDataMgr, encoder, monitor, sessions, killedPaths, NullLogger<M4bCombiner>.Instance);
+    try
+    {
+        await c.StartAsync(default);
+        await c.StopAsync(default);
+        return null;
+    }
+    catch (Exception ex)
+    {
+        return ex;
+    }
+}
+
+// An undo that can't put an original back yet (here a folder has taken its name; Jellyfin's library monitor throwing too):
+// the record stays, with only that original left to put back; meanwhile no change starts and the originals folder can't
+// be deleted; the next start, the way clear, puts it back.
 var stuck = KilledBook("Stuck Original");
 Directory.CreateDirectory(Path.Combine(stuck.Dir, M4bCombiner.OriginalsFolder));
 File.Move(stuck.Originals[0], Path.Combine(stuck.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
 Directory.CreateDirectory(stuck.Originals[0]);
 File.WriteAllText(stuck.Finals[0], "new one");
 killedData.Write(JsonSerializer.Serialize(KilledJob(stuck, true)));
-await StartKilled();
-var stuckKept = killedData.Read<M4bCombiner.RunningJob>() is not null;
-Directory.Delete(stuck.Originals[0]);
-await StartKilled();
-Check("killed in its commit, an original that can't be put back yet: the record stays, and the next start puts it back",
-    stuckKept && stuck.Originals.All(File.Exists) && !File.Exists(stuck.Finals[0]) && killedData.Read<M4bCombiner.RunningJob>() is null);
-
-// A cleanup that fails (here Jellyfin's library monitor throws) never fails the server's start, and its record is set
-// aside, so the next start isn't stopped by it either.
-var throws = KilledBook("Cleanup Throws");
-Directory.CreateDirectory(Path.Combine(throws.Dir, M4bCombiner.OriginalsFolder));
-File.Move(throws.Originals[0], Path.Combine(throws.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
-File.WriteAllText(throws.Finals[0], "new one");
-killedData.Write(JsonSerializer.Serialize(KilledJob(throws, true)));
-var throwingMonitor = Fake<ILibraryMonitor>.Create((m, a) => m.Name == "ReportFileSystemChanged" ? throw new InvalidOperationException("monitor down") : Common(m, a));
-Exception? startFailed = null;
-using (var c = new M4bCombiner(index, svc, store, overrides, users, userDataMgr, encoder, throwingMonitor, sessions, killedPaths, NullLogger<M4bCombiner>.Instance))
+var stuckStart = await StartKilledWith(throwingMonitor);
+var stuckLeft = killedData.Read<M4bCombiner.RunningJob>();
+var otherDir = Path.Combine(killedWork, "Author", "Another Book");
+Directory.CreateDirectory(otherDir);
+var otherFiles = new[] { Path.Combine(otherDir, "01.mp3"), Path.Combine(otherDir, "02.mp3") };
+otherFiles.ToList().ForEach(f => File.WriteAllText(f, "audio"));
+var otherItems = otherFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(2).Ticks, IsInMixedFolder = true }).ToList();
+var otherRep = new Folder { Id = Guid.NewGuid(), Path = otherDir, Name = "Another Book" };
+var otherBook = new Book { Key = otherDir, Id = otherRep.Id, LibraryId = libId, Representative = otherRep, Files = otherItems, Title = "Another Book", FolderTitle = "Another Book", Author = "Author", FolderPath = otherDir, DateAdded = DateTime.UtcNow, Keys = otherItems.Select(_ => (FileKey?)null).ToList() };
+var stuckItems = new[] { stuck.Originals[1] }.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(2).Ticks, IsInMixedFolder = true }).ToList();
+var stuckRep = new Folder { Id = Guid.NewGuid(), Path = stuck.Dir, Name = "Stuck Original" };
+var stuckBook = new Book { Key = stuck.Dir, Id = stuckRep.Id, LibraryId = libId, Representative = stuckRep, Files = stuckItems, Title = "Stuck Original", FolderTitle = "Stuck Original", Author = "Author", FolderPath = stuck.Dir, DateAdded = DateTime.UtcNow, Keys = stuckItems.Select(_ => (FileKey?)null).ToList() };
+CombineStatusDto stuckJob;
+bool stuckDeleted;
+using (var c = new M4bCombiner(index, svc, store, overrides, users, userDataMgr, encoder, libMonitor, sessions, killedPaths, NullLogger<M4bCombiner>.Instance))
 {
-    try
-    {
-        await c.StartAsync(default);
-        await c.StopAsync(default);
-    }
-    catch (Exception ex)
-    {
-        startFailed = ex;
-    }
+    var refusedAtOnce = await c.StartAsync(otherBook, false, AudioFormat.Opus, default); // another book: no change starts
+    stuckJob = refusedAtOnce is null ? await Done(otherBook.Id, c) : new CombineStatusDto { State = "failed", Message = refusedAtOnce };
+    stuckDeleted = c.DeleteOriginals(stuckBook);
 }
 
+var stuckStill = killedData.Read<M4bCombiner.RunningJob>();
+Directory.Delete(stuck.Originals[0]);
+await StartKilled();
+Check("killed in its commit, an original that can't be put back yet: the record stays with only it to put back (the library monitor throwing too), no change starts and the originals aren't deleted meanwhile, and the next start puts it back",
+    stuckStart is null && stuckLeft is { Undoing: true, Finals.Count: 0, Partials.Count: 0, Originals.Count: 1 } && stuckJob.State == "failed"
+    && stuckJob.Message.StartsWith("An earlier change couldn't put back", StringComparison.Ordinal) && !stuckDeleted && stuckStill is { Undoing: true }
+    && stuck.Originals.All(File.Exists) && !File.Exists(stuck.Finals[0]) && killedData.Read<M4bCombiner.RunningJob>() is null,
+    $"{stuckStart?.Message} {JsonSerializer.Serialize(stuckLeft)} {stuckJob.State} {stuckJob.Message} {stuckDeleted}");
+
+// The same with a file in an original's place: it can't go back either, and the record says so.
+var taken = KilledBook("Taken Original");
+Directory.CreateDirectory(Path.Combine(taken.Dir, M4bCombiner.OriginalsFolder));
+File.Move(taken.Originals[0], Path.Combine(taken.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
+File.WriteAllText(taken.Originals[0], "something else, put there since");
+killedData.Write(JsonSerializer.Serialize(KilledJob(taken, true)));
+await StartKilled();
+var takenLeft = killedData.Read<M4bCombiner.RunningJob>();
+File.Delete(taken.Originals[0]);
+await StartKilled();
+Check("killed in its commit, a file in an original's place: kept to put back, and put back once it's gone",
+    takenLeft is { Undoing: true, Originals.Count: 1 } && File.ReadAllText(taken.Originals[0]).StartsWith("audio", StringComparison.Ordinal) && killedData.Read<M4bCombiner.RunningJob>() is null,
+    JsonSerializer.Serialize(takenLeft));
+
+// A cleanup that fails (here a record whose lists don't match) never fails the server's start, and its record is set
+// aside, out of the next start's way and kept for reading.
+var throws = KilledBook("Cleanup Throws");
+var throwsJob = KilledJob(throws, true);
+throwsJob.Partials.RemoveAt(1);
+File.WriteAllText(throws.Finals[1], "new two"); // read with its partial, which the record lacks
+killedData.Write(JsonSerializer.Serialize(throwsJob));
+var startFailed = await StartKilledWith(libMonitor);
 Check("a cleanup at start that fails doesn't fail the server's start, and its record is set aside",
-    startFailed is null && killedData.Read<M4bCombiner.RunningJob>() is null, startFailed?.Message);
+    startFailed is null && killedData.Read<M4bCombiner.RunningJob>() is null && Directory.EnumerateFiles(Path.GetDirectoryName(killedData.Path)!, "combine-running.json.failed-*").Any(),
+    startFailed?.Message);
 
 // A record left behind after an original was removed by hand: the new files may be all the book has, so they stay.
 var gone = KilledBook("Original Gone");
