@@ -1,10 +1,11 @@
 'use strict';
 // fixes.test.js's blocks split across processes: its blocks share nothing, and one process runs them on one core, so
-// the run takes as long as their CPU work. WCF_PARTS=<n> (4 when not set): this process starts n runs of the suite,
-// each with WCF_PART=<k> running the blocks whose index modulo n is k, passes their output on, and adds up their
-// counts into the one "N passed, M failed" line build.sh reads. WCF_PARTS=1 runs every block in this process; WCF_PART
-// set by hand runs that part alone.
+// the run takes as long as their CPU work. WCF_PARTS=<n> (4 when not set, fewer on fewer cores): this process starts n
+// runs of the suite, each with WCF_PART=<k> running the blocks whose index modulo n is k, passes their output on, and
+// adds up their counts into the one "N passed, M failed" line build.sh reads. WCF_PARTS=1 runs every block in this
+// process; WCF_PART set by hand runs that part alone.
 const { spawn } = require('child_process');
+const os = require('os');
 
 function whole(name, value, min, max) {
     if (!/^[0-9]+$/.test(value) || Number(value) < min || Number(value) > max) {
@@ -12,7 +13,9 @@ function whole(name, value, min, max) {
     }
     return Number(value);
 }
-const count = process.env.WCF_PARTS === undefined ? 4 : whole('WCF_PARTS', process.env.WCF_PARTS, 1, 64);
+// Four, or one a core where there are fewer: on two cores four would only take turns, each paying its start-up.
+const count = process.env.WCF_PARTS === undefined ? Math.min(4, os.availableParallelism())
+    : whole('WCF_PARTS', process.env.WCF_PARTS, 1, 64);
 const part = process.env.WCF_PART === undefined ? null : whole('WCF_PART', process.env.WCF_PART, 0, count - 1);
 
 // Whether block i (its index in the suite's order) runs in this process.
@@ -24,7 +27,7 @@ function run(file) {
     let pass = 0, fail = 0;
     const SUMMARY = /^(\d+) passed, (\d+) failed$/;
     const ends = Array.from({ length: count }, (_, k) => new Promise(resolve => {
-        const child = spawn(process.execPath, [file], { env: Object.assign({}, process.env, { WCF_PART: String(k) }), stdio: ['ignore', 'pipe', 'inherit'] });
+        const child = spawn(process.execPath, [file], { env: Object.assign({}, process.env, { WCF_PARTS: String(count), WCF_PART: String(k) }), stdio: ['ignore', 'pipe', 'inherit'] });
         let out = '';
         child.stdout.setEncoding('utf8');
         child.stdout.on('data', d => { out += d; });

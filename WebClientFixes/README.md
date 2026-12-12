@@ -598,7 +598,7 @@ listing's sign-in.
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls   # offline
     cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=… -p:ProbeDll=…]
     npm ci                                      # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests)
-    node tests/js/fixes.test.js                 # on the shared virtual clock, in 4 processes; VCLOCK_OFF=1: real time; WCF_PARTS=1: one process
+    node tests/js/fixes.test.js                 # on the shared virtual clock, in 4 processes; WCF_PARTS=1: one process; VCLOCK_OFF=1: real time, for a timing question (minutes: blocks wait out the report's minute)
     # the start-up check, from the repository root, inside the build lock with a live server (README at the repository root):
     flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
       'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=WebClientFixes; ./tools/live-server.sh &&
