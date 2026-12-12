@@ -3,12 +3,13 @@
 # settings pages, APIs and device scripts live instead of only in jsdom and stylesheet renders.
 #
 #   ./build.sh                    (the zips the server installs)
-#   ./tools/live-server.sh        start (or restart) it: http://127.0.0.1:8096, user "admin"
-#   node tools/live-pages.js out  screenshots of every plugin's settings page, desktop and phone
-#   ./tools/live-server.sh stop
+#   flock -o <repository>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
+#       export JELLYFIN_LIVE_PLUGINS=<Folder>; ./tools/live-server.sh && node tools/live-pages.js out'
 #
-# A start runs only under the build lock, held around the whole check (it refuses otherwise, naming the command):
-#   flock -o <repository>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT; ./tools/live-server.sh && ...'
+# The check runs inside the build lock, which the server needs for its whole life (a start outside it is refused,
+# naming this command); the trap stops it however the check ends. ./tools/live-server.sh starts (or restarts) it at
+# http://127.0.0.1:8096, user "admin"; live-pages.js screenshots the settings page of each plugin it runs, desktop
+# and phone; ./tools/live-server.sh stop stops it (and outside the lock, waits for it first).
 #
 # Needs repo.jellyfin.org and Jellyfin's download mirrors (the jellyfin-plugins cloud environment allows them).
 # JELLYFIN_VERSION (default 12.4), JELLYFIN_LIVE_DIR (default /tmp/jellyfin-live), JELLYFIN_LIVE_PASSWORD (default
@@ -62,7 +63,7 @@ fi
 # The plugins asked for, checked before anything is downloaded or stopped: a misspelt folder would otherwise be left out
 # like any other, and the server would start without the plugin it was meant to check. Names are split on space, tab and
 # newline (read -d '' reads past the first line), lose a trailing "/" (shell completion, as build.sh's --plugin), and
-# only spaces is as unset. live-pages.js reads the same value the same way.
+# only spaces is as unset.
 FOLDERS=()
 for yaml in "$ROOT"/*/build.yaml; do FOLDERS+=("$(basename "$(dirname "$yaml")")"); done
 read -rd '' -a WANTED <<< "${JELLYFIN_LIVE_PLUGINS:-}" || true

@@ -599,8 +599,11 @@ listing's sign-in.
     cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=… -p:ProbeDll=…]
     npm ci                                      # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests)
     node tests/js/fixes.test.js
-    node ../tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android \
-        --init-module tools/live-start-init.js  # with the live server running (README at the repository root)
+    # the start-up check, from the repository root, inside the build lock with a live server (README at the repository root):
+    flock -o <repository>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
+      export JELLYFIN_LIVE_PLUGINS=WebClientFixes; ./tools/live-server.sh &&
+      node tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android \
+        --init-module WebClientFixes/tools/live-start-init.js'
 
 A warning fails the plugin's build, as it does every plugin's (the repository's `Directory.Build.targets`, top README);
 `-p:TreatWarningsAsErrors=false` on a plain `dotnet build` builds past one while you fix it.

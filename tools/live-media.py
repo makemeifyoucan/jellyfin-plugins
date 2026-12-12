@@ -2,10 +2,13 @@
 # Test media for the live checks: short files made with ffmpeg under $JELLYFIN_LIVE_DIR/media, a library for each set
 # on the server tools/live-server.sh runs, a wait for the scan, and a map of the items' ids for probes to read.
 #
-#   ./tools/live-server.sh
 #   ./tools/live-media.py                      movies, shows, music and books
 #   ./tools/live-media.py --sets movies,livetv
 #   ./tools/live-media.py --files-only         the files alone, no server
+#
+# With a server, in the same check as its start, inside the build lock (CLAUDE.md, The lock):
+#   flock -o <repository>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
+#       ./tools/live-server.sh && ./tools/live-media.py && <the checks>'
 #
 # Run it again at any time: it makes only the files that are missing, adds only the libraries that are missing, and
 # scans only when a library lacks a file. A missing file another live folder beside this one already has (the stable

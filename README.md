@@ -70,7 +70,7 @@ Each check runs inside the build lock (below); the commands it runs:
 
 ```
 JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # Jellyfin 12.4 at http://127.0.0.1:8096, one plugin installed
-JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page in the real dashboard, desktop and phone
+node tools/live-pages.js out                          # the installed plugins' settings pages, desktop and phone
 ./tools/live-media.py                                 # test media and their libraries (--sets ...,livetv for the guide)
 node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget <first>,<later> --android
 JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin installed: is the bug Jellyfin's own?
@@ -84,13 +84,14 @@ names (only the plugin folders `JELLYFIN_LIVE_PLUGINS` names, when set, removing
 removes every other plugin in its data folder, and a name that is no plugin folder, or a missing zip for a plugin to
 install, stops it before it downloads or stops anything); it lists the plugins that loaded. A start runs only under
 the build lock (`tools/build-lock.sh`), taken around the whole check, which stops the server however it ends:
-`flock -o "$(cd "$(git rev-parse --git-common-dir)" && pwd)/build.lock" bash -c 'trap "./tools/live-server.sh stop" EXIT;
-./tools/live-server.sh && ...'` (the main checkout's `.git`, from a worktree too). Outside
-it, the script refuses and prints that command. `build.sh` and `dev-check.sh` take the lock themselves, waiting while
-another build or check holds it.
-`live-pages.js` signs in, opens each settings page, saves screenshots and fails on a page that doesn't open or a script
-error. `live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the
-CPU slowed 4 times) over first visits and reloads, as a browser and with `--android` as the app (the app's own scripts
+`flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c
+'trap "./tools/live-server.sh stop" EXIT; ./tools/live-server.sh && ...'` (the main checkout's `.git`, from a worktree
+too). Outside it, the script refuses and prints that command. `build.sh` and `dev-check.sh` take the lock themselves,
+waiting while another build or check holds it.
+`live-pages.js` signs in, opens the settings page of each of this repository's plugins the server lists, saves
+screenshots and fails on a page that doesn't open, a script error, or a plugin listed but not active.
+`live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the CPU
+slowed 4 times) over first visits and reloads, as a browser and with `--android` as the app (the app's own scripts
 included, `nativeshell.js` and the rest of its assets, from `../jellyfin/jellyfin-android` or `$JELLYFIN_ANDROID`), and
 fails when a median passes its budget in ms or the script throws: the start-up check of every device script over 2,000
 lines (`CLAUDE.md`, *Scripts every device loads*). It also prints the script's time with its later work during the load
@@ -125,8 +126,9 @@ plugin loading, how `index.html` is served). A plugin built for 12 loads on a ne
 ```
 ./build.sh --no-tests                                 # the zips, as users install them
 ./tools/dev-check.sh 13.0-rc1                         # or unstable, unstable-<YYYYMMDDHH>
-export JELLYFIN_VERSION=13.0-rc1 JELLYFIN_LIVE_DIR=/tmp/jellyfin-live-13.0-rc1   # a plugin's own checks on it:
-JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # that plugin alone, then its live checks
+export JELLYFIN_VERSION=13.0-rc1 JELLYFIN_LIVE_DIR=/tmp/jellyfin-live-13.0-rc1   # a plugin's own checks on it, alone:
+flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+    'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=DogEar; ./tools/live-server.sh && <checks>'
 unset JELLYFIN_VERSION JELLYFIN_LIVE_DIR              # back to the stable server
 ```
 
@@ -173,7 +175,8 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
 2. The final check, the one time every plugin is built and tested together: `./build.sh --manifest --release <Folder>`
    (one `--release` for each plugin released) builds them all, runs every test (the side-by-side ones included), adds
    the new version to `manifest.json`, and writes the zip and its release notes to `artifacts/`. A release that changes
-   a settings page or a device script is also checked live with every plugin installed (`./tools/live-server.sh`).
+   a settings page or a device script is also checked live with every plugin installed (`./tools/live-server.sh`, inside
+   the build lock: *Checking the plugins in a real Jellyfin*).
    Versions already listed are left alone. A plugin `--release` names whose build changed under its listed version, or
    didn't change at all, stops it and asks for a new version number; another plugin's changed build only gets a warning,
    as not released (a plugin changes after its release until its next version is set). Run it once per version
