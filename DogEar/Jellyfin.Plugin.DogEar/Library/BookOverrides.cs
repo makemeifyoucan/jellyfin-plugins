@@ -53,20 +53,48 @@ public sealed class BookOverrides
     {
         lock (_lock)
         {
-            var empty = value.Title is null && value.Author is null && value.Series is null && value.SeriesIndex is null && value.Year is null
-                && !value.HasItemEdits && !value.HasOwnCover
-                && value.Chapters is not { IsEmpty: false };
-            if (empty)
+            SetLocked(key, value);
+        }
+    }
+
+    /// <summary>
+    /// Reads the book's edits, changes them and saves them in one hold of the store's lock, so no other change to the
+    /// book's record lands between the read and the save and is lost (a match's ForgetItemEdits during a chapter edit
+    /// would otherwise come back). <paramref name="change"/> gets a copy, or null when the book has no edits, and returns
+    /// what to save, or null to leave the record as it is; it runs under the lock, so it does no I/O and doesn't wait.
+    /// Returns what was saved (the caller's own object; one left with no edits removes the book's record, as
+    /// <see cref="Set"/> does, and is returned all the same), or null.
+    /// </summary>
+    public BookOverride? Update(string key, Func<BookOverride?, BookOverride?> change)
+    {
+        lock (_lock)
+        {
+            var next = change(_items.TryGetValue(key, out var o) ? o.Copy() : null);
+            if (next is not null)
             {
-                _items.Remove(key);
-            }
-            else
-            {
-                _items[key] = value.Copy();
+                SetLocked(key, next);
             }
 
-            Save();
+            return next;
         }
+    }
+
+    // Called under the lock.
+    private void SetLocked(string key, BookOverride value)
+    {
+        var empty = value.Title is null && value.Author is null && value.Series is null && value.SeriesIndex is null && value.Year is null
+            && !value.HasItemEdits && !value.HasOwnCover
+            && value.Chapters is not { IsEmpty: false };
+        if (empty)
+        {
+            _items.Remove(key);
+        }
+        else
+        {
+            _items[key] = value.Copy();
+        }
+
+        Save();
     }
 
     /// <summary>Copies of the edits of the book paths <paramref name="include"/> picks.</summary>
