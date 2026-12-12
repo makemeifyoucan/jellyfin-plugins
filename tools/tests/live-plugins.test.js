@@ -26,7 +26,7 @@ const write = (file, text, mode) => {
 
 // The made-up repository.
 const repo = path.join(scratch, 'repo');
-for (const tool of ['live-server.sh', 'live-pages.js']) {
+for (const tool of ['live-server.sh', 'live-pages.js', 'build-lock.sh']) {
     write(path.join(repo, 'tools', tool), fs.readFileSync(path.join(TOOLS, tool), 'utf8'), 0o755);
 }
 for (const d of ['Alpha', 'Beta', 'Gamma']) {

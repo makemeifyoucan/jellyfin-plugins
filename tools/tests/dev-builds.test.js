@@ -46,14 +46,16 @@ function listing(rel, names) {
     write(path.join(site, rel, 'index.html'), names.map((n) => `<a href="${n}">${n}</a>`).join('\n') + '\n');
 }
 let runs = 0;
+const lock = path.join(scratch, 'build.lock');
 function liveServer(version, dir) {
     fs.rmSync(downloads, { force: true });
     dir = dir || path.join(scratch, 'live-' + runs++);
     // No plugin, whatever the caller's environment names: these runs check versions, and a plugin to install needs its
     // zip in artifacts/ before live-server.sh gets that far (one built with ./build.sh --plugin may be all there is).
-    const r = spawnSync('bash', [path.join(TOOLS, 'live-server.sh')], { encoding: 'utf8',
+    // Under a lock of its own, as a start must be (tools/build-lock.sh): not the repository's, which build.sh holds.
+    const r = spawnSync('flock', ['-o', lock, 'bash', path.join(TOOLS, 'live-server.sh')], { encoding: 'utf8',
         env: { ...process.env, PATH: bin + ':' + process.env.PATH, JELLYFIN_VERSION: version, JELLYFIN_LIVE_DIR: dir,
-            JELLYFIN_LIVE_PLUGINS: 'none' } });
+            JELLYFIN_LIVE_PLUGINS: 'none', JELLYFIN_PLUGINS_BUILD_LOCK: lock } });
     const got = fs.existsSync(downloads) ? fs.readFileSync(downloads, 'utf8').trim().split('\n') : [];
     return { status: r.status, out: r.stdout + r.stderr, downloads: got };
 }
@@ -127,6 +129,7 @@ check('a newer stable version in a stable folder: goes on', r.downloads.length =
 const root = path.join(scratch, 'root');
 const given = path.join(scratch, 'given.log');
 write(path.join(root, 'tools', 'dev-check.sh'), fs.readFileSync(path.join(TOOLS, 'dev-check.sh'), 'utf8'), 0o755);
+write(path.join(root, 'tools', 'build-lock.sh'), fs.readFileSync(path.join(TOOLS, 'build-lock.sh'), 'utf8'));
 write(path.join(root, 'tools', 'live-server.sh'), `#!/bin/bash
 [ "\${1:-}" = stop ] && exit 0
 echo "version=$JELLYFIN_VERSION dir=\${JELLYFIN_LIVE_DIR:-unset}" >> "${given}"

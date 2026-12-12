@@ -5,7 +5,7 @@
 # opened in desktop and phone sizes.
 #
 #   ./build.sh --no-tests                                        (the zips the server installs)
-#   flock -o <lock> ./tools/dev-check.sh 13.0-rc1                (or unstable, unstable-<YYYYMMDDHH>)
+#   ./tools/dev-check.sh 13.0-rc1                                (or unstable, unstable-<YYYYMMDDHH>)
 #
 # The compile runs in a temporary git worktree of HEAD, removed afterwards, so artifacts/ and each plugin's bin and obj
 # stay as they are. The server runs in the build's own folder (tools/live-server.sh), and is stopped however the check
@@ -14,6 +14,10 @@
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# The whole check under the build lock (tools/build-lock.sh): taken here when nothing this runs under holds it.
+. "$ROOT/tools/build-lock.sh"
+LOCK=$(build_lock_path "$ROOT")
+[ -z "$LOCK" ] || build_lock_take "$LOCK" "$BASH" "$0" "$@"
 cd "$ROOT"
 case "${1:-}" in
     unstable | unstable-* | *-rc*) ;; # the names tools/live-server.sh takes as a development build
