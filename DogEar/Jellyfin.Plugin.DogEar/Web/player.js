@@ -605,8 +605,7 @@
 
         self.play = function (streamInfo) {
             if (streamChange(streamInfo) && staleChange(streamInfo)) {
-                // jellyfin-web made it the player's stream before play(): given back, so it reports nothing for it
-                self.streamInfo = opts;
+                self.streamInfo = opts; // jellyfin-web set it before play(): given back, so it reports nothing for it
                 return Promise.resolve();
             }
             if (overtaken(streamInfo)) {
@@ -938,10 +937,9 @@
 
         // ================================================================ Jellyfin's bugs
         //
-        // Bugs of jellyfin-web's and the apps' that reach books in this player, each worked around here for this player
-        // and its element alone. Elsewhere in this file: a remote source keeps CORS once the element is routed (play),
-        // and the speed and the position survive every new stream (applyRate, fileMs and addedMs), where jellyfin-web
-        // would lose them.
+        // Bugs of jellyfin-web's and the apps' that reach books in this player, worked around for it and its element
+        // alone. Elsewhere in this file: a remote source keeps CORS once the element is routed (play), and the speed and
+        // the position survive every new stream (applyRate, fileMs and addedMs), where jellyfin-web would lose them.
 
         function elementPlays() {
             return !!el && !!opts && !el.paused && !el.ended;
@@ -1268,9 +1266,9 @@
             return latest > 0 ? latest + PLAY_SETTLES : 0;
         }
 
-        // Hooked at this player's first play, the earliest it can be left over (or between two items). Its play(),
-        // stop() and moves run and answer as they are. A fresh page's playbackManager has no _currentPlayer yet (jellyfin-web makes
-        // it once this first play has landed), so it isn't asked for here: leftover reads it whenever it is there.
+        // Hooked at this player's first play, the earliest it can be left over (or between two items); its play(), stop()
+        // and moves run and answer as they are. A fresh page's playbackManager has no _currentPlayer until that play has
+        // landed (jellyfin-web makes it then): leftover reads it whenever it is there.
         function watchPlaybackManager() {
             var pm = deps.playbackManager;
             if (watchedPm || !pm || typeof pm.play !== 'function') {
@@ -1369,8 +1367,8 @@
         // that reaches this player holding nothing sends 'stopped' again, and jellyfin-web, with nothing to play next
         // now, stops as for any Stop: the stop reported again if it still holds the file (where it ended, as
         // onPlaybackChanging's second report), the queue reset, 'playbackstop' with nothing next, this player dropped.
-        // (jellyfin-web's own stops as it changes items come from onPlaybackChanging, not playbackManager.stop. This
-        // player's stop is over at once, with no fade-out as Jellyfin's audio player has, so no Stop comes during it.)
+        // (jellyfin-web's own stops as it changes items come from onPlaybackChanging, not playbackManager.stop; this
+        // player's stop is over at once, with no fade-out (Jellyfin's audio player has one) for a Stop to come during.)
         // Only this player's plays are refused: a move to another player (a video or music in Jellyfin's own after a
         // book) goes on as Jellyfin has it.
         var stopAsked = false; // within playbackManager.stop: a Stop that ended a change of item or a move
