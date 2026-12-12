@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
 const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('./fake-jellyfin');
-const { checks } = require('./checks');
+const { checks } = require('../../../tools/checks');
 
 const TICKS = 10000000;
 const MIN = 60 * TICKS;
@@ -19,7 +19,7 @@ const WEB = path.join(process.env.DOGEAR_WEB || path.join(__dirname, '../../Jell
 const script = fs.readFileSync(WEB + 'audiobooks.js', 'utf8');
 const playerScript = fs.readFileSync(WEB + 'player.js', 'utf8');
 
-// A passing check is progress for the clock (checks.js says why).
+// A passing check is progress for the clock (tools/checks.js says why).
 const { check, run } = checks({ onPass: () => virtualClock.progress() });
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // Waits until cond() holds, at most ms of page time (checked every 50 ms): for what DogEar does on a timer of its own,
