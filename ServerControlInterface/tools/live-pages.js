@@ -5,10 +5,10 @@
 // folder is removed afterwards, so Server health has a missing folder to report. Then it stops that playback from the
 // Sessions page and sends a message to everyone, searches, filters and follows the server log, and saves screenshots.
 // From the repository root, inside the build lock (CLAUDE.md The lock: live-server.sh starts a server only there):
-//   flock -o <repository>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
+//   flock -o <main checkout>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
 //     export JELLYFIN_LIVE_PLUGINS=ServerControlInterface; ./tools/live-server.sh &&
 //     node ServerControlInterface/tools/live-pages.js <out-dir>'
-// (or every plugin installed, for the check before a release: leave JELLYFIN_LIVE_PLUGINS unset)
+// (or every plugin installed, for the check before a release: the same without the export)
 // Uses the Playwright that comes with the cloud container, and tools/live-media.py (ffmpeg from the PATH) with the same
 // JELLYFIN_LIVE_DIR.
 const fs = require('fs');
