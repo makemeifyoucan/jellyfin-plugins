@@ -52,7 +52,7 @@ public sealed class MaintenanceController : ControllerBase
         }
 
         DateTime? until = request.Hours is > 0 ? DateTime.UtcNow.AddHours(request.Hours.Value) : null;
-        return await _maintenance.TurnOnAsync(AskedBy(), await UserIdAsync().ConfigureAwait(false), request.Message, mode, until).ConfigureAwait(false);
+        return await _maintenance.TurnOnAsync(Requester.NameOf(User), await UserIdAsync().ConfigureAwait(false), request.Message, mode, until).ConfigureAwait(false);
     }
 
     /// <summary>Turns maintenance mode off.</summary>
@@ -60,12 +60,8 @@ public sealed class MaintenanceController : ControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public async Task<ActionResult<MaintenanceLine>> TurnOff()
     {
-        return await _maintenance.TurnOffAsync(AskedBy() ?? "an administrator", await UserIdAsync().ConfigureAwait(false)).ConfigureAwait(false);
+        return await _maintenance.TurnOffAsync(Requester.NameOf(User) ?? "an administrator", await UserIdAsync().ConfigureAwait(false)).ConfigureAwait(false);
     }
-
-    // The name of who asked, or null for an API key: Jellyfin names its requests ""
-    // (Jellyfin.Api/Auth/CustomAuthenticationHandler.cs:62, User?.Username ?? string.Empty).
-    private string? AskedBy() => User.Identity?.Name is { Length: > 0 } name ? name : null;
 
     private async Task<Guid> UserIdAsync()
     {
