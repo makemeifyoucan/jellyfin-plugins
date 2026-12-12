@@ -13,7 +13,7 @@ Server Control Interface's own parts.
     reload), sessions, health, the log;
   - `node ServerControlInterface/tools/live-restart.js <dir>`: a real restart from the dashboard;
   - `node ServerControlInterface/tools/live-maintenance.js <dir>`: maintenance mode with a real viewer;
-  - and `node tools/live-pages.js <dir>`, with `JELLYFIN_LIVE_PLUGINS` exported.
+  - and `node tools/live-pages.js <dir>`.
 - `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed.
 
 ## A test on the old code
