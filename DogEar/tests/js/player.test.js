@@ -1542,6 +1542,37 @@ run(async () => {
         done(t, 'hub');
     }
     {
+        // hub.clock(): the page's clock for every time the two scripts take and compare (dogear-clock-deadlines): Date.now()
+        // plus how far the device's clock has gone back so far. It never goes back, moves on at the real rate after a set
+        // back, and passes a jump forward through. No callers yet.
+        let back = 0;
+        const t = await setup({ beforeLoad: w => { const real = w.Date.now; w.Date.now = () => real() - back; } });
+        const start = t.w.Date.now();
+        const clock = () => (typeof t.hub.clock === 'function' ? t.hub.clock() : NaN); // a FAIL, not a crash, without it
+        const c0 = clock();
+        t.clock(5000);
+        const c1 = clock();
+        back = 10 * 60000; // set back 10 min
+        const c2 = clock();
+        t.clock(3000);
+        const c3 = clock();
+        back += 60000; // and another minute
+        const c4 = clock();
+        t.clock(2000);
+        const c5 = clock();
+        back -= 20 * 60000; // forward 20 min
+        const c6 = clock();
+        t.clock(1000);
+        const c7 = clock();
+        check('hub.clock: Date.now() until the device\'s clock goes back', c0 === start && c1 === start + 5000, { c0, c1, start });
+        check('hub.clock: a set back doesn\'t take it back, and it moves on at the real rate from there', c2 === c1 && c3 === c1 + 3000, { c1, c2, c3 });
+        check('hub.clock: set backs add up', c4 === c3 && c5 === c3 + 2000, { c3, c4, c5 });
+        check('hub.clock: a jump forward passes through', c6 === c5 + 20 * 60000 && c7 === c6 + 1000, { c5, c6, c7 });
+        check('hub.clock: the same function before the player is made and after, as the player\'s answers change', typeof t.hub.clock === 'function'
+            && (t.w.eval(SRC), true) && clock() === c7);
+        done(t, 'hub.clock');
+    }
+    {
         // hub.changing: until when jellyfin-web may still be changing items (0: it isn't), which DogEar asks when its book's
         // player is empty (between two items, or stopped): from playbackManager.play until it settles, and from a stop
         // that names a next item until playbackstart, playbackcancelled or playbackerror; 15 s at most. Watched from this
