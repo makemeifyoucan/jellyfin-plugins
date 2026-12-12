@@ -5,7 +5,6 @@ using System.Net.Http;
 using System.Net.Mime;
 using System.Threading;
 using System.Threading.Tasks;
-using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
@@ -22,9 +21,8 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// given none, so that the write isn't cut off, the download goes on after its request is cut off too, and can land
 /// over a cover set since. The download still goes through that same client of Jellyfin's, so a cover connects as the
 /// rest of Jellyfin does (over IPv4 alone while "Enable IPv6" is off, as it is by default:
-/// `Jellyfin.Server/Startup.cs:88-108`, `src/Jellyfin.Networking/HappyEyeballs/HttpClientExtension.cs:55-67`,
-/// `src/Jellyfin.Networking/Manager/NetworkManager.cs:649`), not as the sources' client, which keeps .NET's own
-/// connection handling; with the sources' timeout and cap on an answer (<see cref="SourceBase"/>) set on it.
+/// `src/Jellyfin.Networking/Manager/NetworkManager.cs:649`): the sources' client (<see cref="SourceBase.Client"/>),
+/// with their timeout and cap on an answer.
 /// Once the image is in, the caller has Jellyfin write it on the item as Jellyfin has it then
 /// (<see cref="Library.ItemWrites"/>), with no token, as Jellyfin's own upload does
 /// (`Jellyfin.Api/Controllers/ImageController.cs:379-380`): it writes over the cover's file
@@ -60,15 +58,11 @@ public sealed class CoverDownloader
     /// </summary>
     public async Task<HttpResponseMessage> GetImageAsync(string url, CancellationToken ct)
     {
-        // A client made for this request, so its timeout and cap are its own (`IHttpClientFactory` makes a new one each
-        // time; Jellyfin sets its own on one the same way: `src/Jellyfin.LiveTv/Listings/XmlTvListingsProvider.cs:104-105`).
-        var client = _http.CreateClient(NamedClient.Default);
-        client.Timeout = SourceBase.RequestTimeout;
-        client.MaxResponseContentBufferSize = SourceBase.MaxAnswerBytes;
         // Not disposed here: the answer carries it, and Jellyfin's refresh reads the address back from it
         // (`MediaBrowser.Providers/Manager/ItemImageProvider.cs:599`); a GET holds nothing to free.
         var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
         request.Headers.Accept.ParseAdd("image/*");
+        using var client = SourceBase.Client(_http); // the answer is read whole before SendAsync returns
         return await client.SendAsync(request, ct).ConfigureAwait(false);
     }
 

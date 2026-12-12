@@ -185,6 +185,15 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
         context.Request.Headers.Remove("If-None-Match");
         context.Request.Headers.Remove("If-Modified-Since");
 
+        // A part of the unedited file would be no part of the edited one (Jellyfin's static files answer Range with a 206
+        // of the file): the whole file goes out, as RFC 9110 lets a server do. If-Unmodified-Since, which static files
+        // check against the file's date: the edited file has no Last-Modified, so it is ignored (RFC 9110 13.1.4).
+        // If-Match stays, as in Server Control Interface: no tag compared strongly matches the edited file's weak one, and
+        // static files' 412 says so for any tag but the unedited file's own, which no device is sent ("*" passes).
+        context.Request.Headers.Remove("Range");
+        context.Request.Headers.Remove("If-Range");
+        context.Request.Headers.Remove("If-Unmodified-Since");
+
         var original = context.Response.Body;
         var buffer = new MemoryStream();
         await using (buffer.ConfigureAwait(false))
@@ -235,8 +244,10 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
             var headers = context.Response.Headers;
             var etag = EntityTag(edited);
             headers.Remove("Last-Modified");
+            headers.Remove("Accept-Ranges");
             headers.ETag = etag;
-            if (!headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.OrdinalIgnoreCase))
+            // Matched as a token: a header name that only holds the text (X-Accept-Encoding-Hint) isn't it.
+            if (!headers.GetCommaSeparatedValues("Vary").Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase))
             {
                 headers.Append("Vary", "Accept-Encoding");
             }

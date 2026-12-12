@@ -41,7 +41,9 @@ using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 static class TwoCopies
 {
@@ -181,9 +183,9 @@ static class TwoCopies
             var tasksB = Tasks(bothApp, copyB);
             check($"copies ({order}): only the acting copy's scheduled tasks are listed and run on their schedule (the other's hidden and off)",
                 tasksA.All(t => !t.IsHidden && t.IsEnabled && t.IsLogged) && tasksB.All(t => t.IsHidden && !t.IsEnabled) && tasksA.Count == 2 && tasksB.Count == 2, null);
-            var lookups = bothApp.Services.GetRequiredService<IHttpClientFactory>().CreateClient("Audiobooks").DefaultRequestHeaders;
-            check($"copies ({order}): the metadata lookups send one User-Agent and one Accept (both copies set up the one named client)",
-                lookups.UserAgent.Count == 1 && lookups.Accept.Count == 1 && lookups.UserAgent.First().Product?.Name == "Jellyfin-DogEar-Plugin", lookups.ToString());
+            var clientSetUps = bothApp.Services.GetService<IOptionsMonitor<HttpClientFactoryOptions>>()?.Get("Audiobooks");
+            check($"copies ({order}): no named client of the plugin's own for both copies to set up (the metadata lookups use Jellyfin's, with their headers on each request)",
+                clientSetUps is null || clientSetUps.HttpClientActions.Count == 0, clientSetUps is null ? "no client factory" : clientSetUps.HttpClientActions.Count.ToString());
             await bothApp.StopAsync();
             await bothApp.DisposeAsync();
             check($"copies ({order}): the settings file as it was after the server ran with both", File.ReadAllText(settingsFile) == settingsSaved && SkipBackIn(copyA) == 17 && jellyfinSerializer.Uses == 0, null);

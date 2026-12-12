@@ -196,16 +196,13 @@ var imageTokens = new List<CancellationToken>(); // the token each image save wa
 // While cutWhileWriting is set, the request is cut off while Jellyfin writes the image, whose copy honours the token it
 // was given (MediaBrowser.Providers/Manager/ImageSaver.cs:303).
 var cutWhileWriting = false;
-// Image addresses are reached through one IHttpClientFactory, the server's, as Jellyfin's and the plugin's clients reach
-// them (ImageHosts, at the end), each request noting its client's name: the plugin's client set up as
-// PluginServiceRegistrator sets it up (its timeout, its cap on answers, its User-Agent and Accept), Jellyfin's default
-// client with no timeout or cap of its own, so HttpClient's 100 s and none (Jellyfin.Server/Startup.cs:101-108).
-var pluginServices = new ServiceCollection();
-new Jellyfin.Plugin.DogEar.PluginServiceRegistrator().RegisterServices(pluginServices, null!);
-var pluginClient = pluginServices.BuildServiceProvider().GetRequiredService<System.Net.Http.IHttpClientFactory>().CreateClient(SourceBase.HttpClientName);
-var pluginTimeout = pluginClient.Timeout;
+// Image addresses, and the sources' lookups, are reached through one IHttpClientFactory, the server's, as Jellyfin's
+// clients reach them (ImageHosts, at the end), each request noting its client's name: Jellyfin's default client with no
+// timeout or cap of its own, so HttpClient's 100 s and none (Jellyfin.Server/Startup.cs:101-108); the plugin sets its own
+// on the client it gets (SourceBase.RequestTimeout, MaxAnswerBytes).
+var pluginTimeout = SourceBase.RequestTimeout;
 var imageHosts = new ImageHosts();
-var imageHttp = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => imageHosts.Client((string)a![0]!, (string)a[0]! == SourceBase.HttpClientName ? pluginClient : null));
+var imageHttp = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => imageHosts.Client((string)a![0]!));
 // Jellyfin's write of an image (ImageSaver.SaveImage): the file goes into the item's metadata folder, named as a cover
 // with the image's extension (MediaBrowser.Providers/Manager/ImageSaver.cs:502-562), it is set on the object Jellyfin
 // was given, and the image that object had before is deleted when it was another file there (:148-190); the caller
@@ -447,10 +444,21 @@ Check("a cover from an address past the plugin's 16 MB cap on answers is refused
     hugeEnd == nameof(System.Net.Http.HttpRequestException) && savedImages.Count == hugeImages && overrides.Get(edited.Key)?.CoverUrl == "https://example.org/c.jpg",
     $"{hugeEnd} {savedImages.Count - hugeImages} {overrides.Get(edited.Key)?.CoverUrl}");
 // Jellyfin's default client connects as the rest of Jellyfin does (over IPv4 alone while "Enable IPv6" is off:
-// Jellyfin.Server/Startup.cs:88-108, src/Jellyfin.Networking/HappyEyeballs/HttpClientExtension.cs:55-67); the sources'
-// client has .NET's own handler, which tries the host's addresses in DNS order
+// Jellyfin.Server/Startup.cs:88-108, src/Jellyfin.Networking/HappyEyeballs/HttpClientExtension.cs:53-75); a client with
+// .NET's own handler tries the host's addresses in DNS order, and waits on a broken IPv6 route until its timeout.
 Check("a cover from an address is downloaded with Jellyfin's own client, which follows its network settings",
     coverAsked >= 0 && imageHosts.Clients[coverAsked] == MediaBrowser.Common.Net.NamedClient.Default, coverAsked >= 0 ? imageHosts.Clients[coverAsked] : "not asked");
+// dogear-sources-ipv6: the sources' lookups too, with the plugin's timeout, its own User-Agent and JSON alone.
+var lookupAsked = imageHosts.Requested.Count;
+imageHosts.Hanging = "api.audnex.us";
+var lookedUp = await new AudibleSource(imageHttp, NullLogger<AudibleSource>.Instance).GetAsync("B0IPV6TEST", default);
+imageHosts.Hanging = null;
+var lookupVersion = typeof(SourceBase).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"; // as SourceBase names itself
+Check("a source's lookup goes through Jellyfin's own client, which follows its network settings, with the plugin's 15 s timeout, its own User-Agent and an Accept of JSON alone",
+    lookedUp is null && imageHosts.Requested.Count > lookupAsked && imageHosts.TimedOut.LastOrDefault().Seconds == 15
+    && Enumerable.Range(lookupAsked, imageHosts.Requested.Count - lookupAsked).All(i => imageHosts.Clients[i] == MediaBrowser.Common.Net.NamedClient.Default
+        && imageHosts.UserAgents[i] == "Jellyfin-DogEar-Plugin/" + lookupVersion && imageHosts.Accepts[i] == "application/json"),
+    string.Join(" | ", Enumerable.Range(lookupAsked, imageHosts.Requested.Count - lookupAsked).Select(i => $"{imageHosts.Requested[i]} {imageHosts.Clients[i]} [{imageHosts.UserAgents[i]}] [{imageHosts.Accepts[i]}]")) + $" {imageHosts.TimedOut.LastOrDefault().Seconds} s {lookedUp is null}");
 
 // ---------- 1.2: fingerprints
 Check("file keys", mist.Keys.Count == 3 && mist.Keys[1]!.Size == 27_300_002 && mist.Keys[1]!.Name == "02 chapter one.mp3");
@@ -560,7 +568,7 @@ BookIndex.MinRebuildInterval = rebuildInterval;
 Check("managed path test", index.IsManagedPath(Root) && index.IsManagedPath(Root + "/x/y.m4b") && !index.IsManagedPath(Root + "x/y.m4b") && !index.IsManagedPath("/elsewhere/a.mp3"));
 
 var counter = new CountingHandler();
-var http2 = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(counter));
+var http2 = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(counter, disposeHandler: false));
 var meta2 = new BookMetadataService(new AudibleSource(http2, NullLogger<AudibleSource>.Instance), new ITunesSource(http2, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(http2, NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(http2, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance);
 ResponseCache.Clear();
 var r1 = await meta2.SearchAsync("Unfindable Book", "Nobody", default);
@@ -652,7 +660,7 @@ var displayPrefsMgr = Fake<MediaBrowser.Controller.IDisplayPreferencesManager>.C
 // New in your series: canned Audible listings, changed between the checks below
 var newsRoutes = new Dictionary<string, string>();
 var newsHttp = new RouteHandler(newsRoutes);
-var newsLookup = new SeriesLookup(new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(newsHttp)), NullLogger<AudibleSource>.Instance), svc, NullLogger<SeriesLookup>.Instance);
+var newsLookup = new SeriesLookup(new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(newsHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance), svc, NullLogger<SeriesLookup>.Instance);
 var stranger = new User("stranger", "Default", "Default");
 var everyone = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user, stranger } : m.Name == "GetUserById" ? user : Common(m, a));
 var news = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
@@ -832,7 +840,7 @@ var seriesHttp = new RouteHandler(new Dictionary<string, string>
     ["/1.0/catalog/products"] = """{"products":[{"asin":"B002V0QCYU","title":"The Final Empire","release_date":"2009-06-01"},{"asin":"B002V5GLQ4","title":"The Well of Ascension","release_date":"2009-08-01"}, {"asin":"B07F88TSBT","title":"Secret History","release_date":"2016-01-26"},{"asin":"B0PLACEHLD","title":"Ghostbloods","release_date":"2031-01-01"}]}"""
 });
 ResponseCache.Clear();
-var seriesSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(seriesHttp)), NullLogger<AudibleSource>.Instance);
+var seriesSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(seriesHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance);
 var entries = await seriesSrc.GetSeriesAsync("B002V0QCYU", "The Mistborn Saga", default);
 Check("series: one entry per number, numbered only", entries.Select(e => e.Sequence).SequenceEqual(new[] { "1", "2", "3.5", "8" }), string.Join(",", entries.Select(e => e.Sequence)));
 Check("series: titles and placeholders", entries[1].Title == "The Well of Ascension" && entries[0].Asin == "B002V0QCYU" && entries[3].Upcoming && !entries[1].Upcoming);
@@ -844,7 +852,7 @@ var boxHttp = new RouteHandler(new Dictionary<string, string>
     ["/1.0/catalog/products"] = """{"products":[{"asin":"B0BOXSET13","title":"Boxed: Books 1-3","release_date":"2020-01-01"},{"asin":"B0BOXBOOK1","title":"Boxed One","release_date":"2018-01-01"}]}"""
 });
 ResponseCache.Clear();
-var boxed = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(boxHttp)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+var boxed = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(boxHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
 Check("series: a box set keeps its own place beside book 1", boxed.Select(e => e.NumberKey).SequenceEqual(new[] { "1", "1-3" }) && boxed[0].Asin == "B0BOXBOOK1",
     string.Join(",", boxed.Select(e => e.NumberKey + "=" + e.Asin)));
 index.GetBooks().First(b => b.Title == "The Final Empire").Representative.SetProviderId("Audible", "B002V0QCYU");
@@ -977,6 +985,49 @@ Check("combine failure: no new file, no partial, no originals folder", !Director
 Check("combine failure: nothing left to carry over", await combiner.ApplyPendingAsync(new[] { new Book { Key = failDir, Id = Guid.NewGuid(), LibraryId = libId, Representative = failRep, Files = new[] { new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(failDir, "Fail Me.m4b"), RunTimeTicks = TimeSpan.FromSeconds(4).Ticks } }, Title = "Fail Me", FolderTitle = "Fail Me", DateAdded = DateTime.UtcNow } }) == 0);
 Directory.Delete(work + "-fail", true);
 
+// ---------- combining: a listener who starts during the migration's record stops the change before any file moves
+// (dogear-convert-playing-check). Recording the migration reads every user's place, bookmarks and, for a convert, played
+// marks: Play pressed meanwhile would have the originals moved out from under the player.
+var lateDir = Path.Combine(work + "-late", "Author", "Late Listener");
+Directory.CreateDirectory(lateDir);
+var lateFiles = new[] { Path.Combine(lateDir, "01 One.mp3"), Path.Combine(lateDir, "02 Two.mp3") };
+foreach (var f in lateFiles)
+{
+    await Make(f, "sine=frequency=440:duration=2", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k");
+}
+
+var lateItems = lateFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(2).Ticks, IsInMixedFolder = true }).ToList();
+var lateRep = new Folder { Id = Guid.NewGuid(), Path = lateDir, Name = "Late Listener" };
+var lateBook = new Book { Key = lateDir, Id = lateRep.Id, LibraryId = libId, Representative = lateRep, Files = lateItems, Title = "Late Listener", FolderTitle = "Late Listener", Author = "Author", FolderPath = lateDir, DateAdded = DateTime.UtcNow, Keys = lateItems.Select(_ => (FileKey?)null).ToList() };
+var lateListener = new SessionInfo(sessions, NullLogger.Instance) { Id = "s-late", UserId = user.Id, DeviceId = "dev-late", DeviceName = "Phone", NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = lateItems[1].Id } };
+var lateRecorded = false;
+// The users are asked for first thing in the record, after the check before it: the listener presses Play then.
+var lateUsers = Fake<IUserManager>.Create((m, a) =>
+{
+    if (m.Name == "GetUsers" && !lateRecorded)
+    {
+        lateRecorded = true;
+        sessionList.Add(lateListener);
+    }
+
+    return m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a);
+});
+var latePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? Path.Combine(work + "-late") : Common(m, a));
+using (var lateCombiner = new M4bCombiner(index, svc, store, overrides, lateUsers, userDataMgr, encoder, libMonitor, sessions, latePaths, NullLogger<M4bCombiner>.Instance))
+{
+    Check("combine, a listener during the record: starts", await lateCombiner.StartAsync(lateBook, false, AudioFormat.Aac, default) is null);
+    var lateStatus = await Done(lateBook.Id, lateCombiner);
+    var latePending = Path.Combine(work + "-late", "Audiobooks", "combine-pending.json");
+    Check("combine, a listener during the record: failed with the listening message, every original in place, no new file or originals folder, nothing left to carry over",
+        lateRecorded && lateStatus.State == "failed" && lateStatus.Message.StartsWith("Someone started listening", StringComparison.Ordinal) && lateFiles.All(File.Exists)
+        && !Directory.EnumerateFiles(lateDir, "*.m4b").Any() && !Directory.EnumerateFiles(lateDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(lateDir, M4bCombiner.OriginalsFolder))
+        && (!File.Exists(latePending) || !File.ReadAllText(latePending).Contains(lateDir, StringComparison.Ordinal)),
+        $"{lateRecorded} {lateStatus.State} {lateStatus.Message} | {string.Join(",", Directory.EnumerateFiles(lateDir, "*", SearchOption.AllDirectories).Select(Path.GetFileName))} | {(File.Exists(latePending) ? File.ReadAllText(latePending) : "no pending file")}");
+}
+
+sessionList.Remove(lateListener);
+Directory.Delete(work + "-late", true);
+
 // ================================================================ combine or convert: AAC, Opus or MP3, with real ffmpeg
 
 var cvWork = Directory.CreateTempSubdirectory("abp-convert-test").FullName;
@@ -987,10 +1038,11 @@ async Task Make(string file, string source, params string[] output)
     var (code, _, err) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", source }.Concat(output).Append(file), null, default);
     if (code != 0) { Console.WriteLine(err); }
 }
-async Task<CombineStatusDto> Done(Guid bookId)
+async Task<CombineStatusDto> Done(Guid bookId, M4bCombiner? by = null)
 {
-    for (var w = 0; w < 160 && combiner.Status(bookId).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
-    return combiner.Status(bookId);
+    var c = by ?? combiner;
+    for (var w = 0; w < 160 && c.Status(bookId).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
+    return c.Status(bookId);
 }
 async Task<JsonElement> ProbeAll(string file)
 {
@@ -1341,7 +1393,7 @@ var asinHttp = new RouteHandler(new Dictionary<string, string>
     ["/1.0/catalog/products/B0TESTASIN"] = """{"product":{"asin":"B0TESTASIN","title":"Catalog Only","authors":[{"name":"Some Author"}],"series":[{"title":"A Series","sequence":"2"}]}}""",
 });
 ResponseCache.Clear();
-var asinSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(asinHttp)), NullLogger<AudibleSource>.Instance);
+var asinSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(asinHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance);
 var lookup = asinSrc.GetAsync("B0TESTASIN", default);
 Check("audible: unknown to Audnexus -> the catalog's own record", await Task.WhenAny(lookup, Task.Delay(5000)) == lookup && lookup.Result is { Title: "Catalog Only", Series: "A Series", SeriesIndex: "2" } && asinHttp.Calls == 2, asinHttp.Calls.ToString());
 var nowhere = asinSrc.GetAsync("B0NOWHERE1", default);
@@ -1669,7 +1721,7 @@ Check("a book split across two folders: each bookmark goes with its file, none i
     $"{string.Join(",", store.GetBookmarks(user.Id, phlebas.Id).Select(b => b.Note))} | {string.Join(",", store.GetBookmarks(user.Id, games.Id).Select(b => b.Note))}");
 
 // ---------- Identify: the picked match replaces the previous one's leftovers; automatic runs keep an admin's cover
-System.Net.Http.IHttpClientFactory Http(System.Net.Http.HttpMessageHandler h) => Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(h));
+System.Net.Http.IHttpClientFactory Http(System.Net.Http.HttpMessageHandler h) => Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(h, disposeHandler: false)); // as Jellyfin's factory: lookups dispose their client
 BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary)
 {
     var none = Http(new NotFoundHandler());
@@ -3158,9 +3210,8 @@ public class StatusHandler : System.Net.Http.HttpMessageHandler
     }
 }
 
-// Image hosts, as the server's IHttpClientFactory's clients reach them: Client makes one by name, set up as the client
-// it is given is (the plugin's, as its registrator sets it up) or with HttpClient's defaults; Jellyfin's default client
-// also with the User-Agent and Accept Jellyfin gives it (Jellyfin.Server/Startup.cs:82-87, :101-107), so a request's
+// Image hosts, as the server's IHttpClientFactory's clients reach them: Client makes one by name, with HttpClient's
+// defaults; Jellyfin's default client also with the User-Agent and Accept Jellyfin gives it (Jellyfin.Server/Startup.cs:82-87, :101-107), so a request's
 // own Accept is told from one added to the client's; the code that asked for it may set its own timeout or cap before
 // it sends, as HttpClient allows. Every address answers a small JPEG, but: a request to Hanging is taken and never
 // answered, so its client's timeout ends it (not waited out: the time it would wait, its client's Timeout as it sends,
@@ -3172,6 +3223,7 @@ public sealed class ImageHosts
     public const string Huge = "huge.example.org";
     public List<string> Requested { get; } = new();
     public List<string> Accepts { get; } = new(); // what each request asked for, by its Accept
+    public List<string> UserAgents { get; } = new(); // who each request said it was, by its User-Agent
     public List<string> Clients { get; } = new(); // the name of each request's client, as the factory was asked for it
     public List<(string Url, double Seconds)> TimedOut { get; } = new();
     public string? Hanging { get; set; }
@@ -3183,20 +3235,10 @@ public sealed class ImageHosts
         return Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    public System.Net.Http.HttpClient Client(string name, System.Net.Http.HttpClient? setUp)
+    public System.Net.Http.HttpClient Client(string name)
     {
         var handler = new Handler(this, name);
         var client = handler.Client = new System.Net.Http.HttpClient(handler);
-        if (setUp is not null)
-        {
-            client.Timeout = setUp.Timeout;
-            client.MaxResponseContentBufferSize = setUp.MaxResponseContentBufferSize;
-            foreach (var header in setUp.DefaultRequestHeaders)
-            {
-                client.DefaultRequestHeaders.TryAddWithoutValidation(header.Key, header.Value);
-            }
-        }
-
         if (name == MediaBrowser.Common.Net.NamedClient.Default)
         {
             var version = typeof(MediaBrowser.Common.Net.NamedClient).Assembly.GetName().Version!.ToString(3);
@@ -3216,7 +3258,7 @@ public sealed class ImageHosts
         protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var url = request.RequestUri!.ToString();
-            lock (hosts.Requested) { hosts.Requested.Add(url); hosts.Accepts.Add(request.Headers.Accept.ToString()); hosts.Clients.Add(name); }
+            lock (hosts.Requested) { hosts.Requested.Add(url); hosts.Accepts.Add(request.Headers.Accept.ToString()); hosts.UserAgents.Add(request.Headers.UserAgent.ToString()); hosts.Clients.Add(name); }
             if (request.RequestUri.Host == hosts.Hanging)
             {
                 var timeout = Client!.Timeout;

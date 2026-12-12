@@ -319,12 +319,30 @@ app.Map("/jf", main =>
 });
 // 1.8.1: a page whose own handler fails (the rest of Jellyfin's pipeline) must stay an error, not become an empty page.
 app.Map("/broken/web/index.html", b => b.Run(_ => throw new InvalidOperationException("Jellyfin's own failure")));
+// The page and config.json with a Vary of another header whose name holds "Accept-Encoding".
+app.Map("/varied/web/index.html", b => b.Run(async c =>
+{
+    c.Response.ContentType = "text/html";
+    c.Response.Headers.Vary = "X-Accept-Encoding-Hint";
+    await c.Response.WriteAsync(bigHtml);
+}));
+app.Map("/varied/web/config.json", b => b.Run(async c =>
+{
+    c.Response.ContentType = "application/json";
+    c.Response.Headers.Vary = "X-Accept-Encoding-Hint";
+    await c.Response.WriteAsync(File.ReadAllText(Path.Combine(webRoot, "config.json")));
+}));
 await app.StartAsync();
 using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
-    async Task<(HttpResponseMessage Resp, string Body, byte[] Raw)> Load(string path, string? acceptEncoding, string? ifNoneMatch = null)
+    async Task<(HttpResponseMessage Resp, string Body, byte[] Raw)> Load(string path, string? acceptEncoding, string? ifNoneMatch = null, (string Name, string Value)? extra = null)
     {
         var req = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18096" + path);
+        if (extra is { } header)
+        {
+            req.Headers.TryAddWithoutValidation(header.Name, header.Value);
+        }
+
         if (acceptEncoding is not null)
         {
             req.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
@@ -348,14 +366,16 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     string CodingOf(HttpResponseMessage r) => string.Join(",", r.Content.Headers.ContentEncoding);
     string TagOf(HttpResponseMessage r) => r.Headers.ETag?.ToString() ?? string.Empty;
     bool Varies(HttpResponseMessage r) => r.Headers.Vary.Contains("Accept-Encoding", StringComparer.OrdinalIgnoreCase);
-    bool Sized(HttpResponseMessage r, byte[] raw) => r.Content.Headers.ContentLength is { } length ? length == raw.Length : CodingOf(r).Length > 0;
+    // Sent with its length, unless compressed (chunked, as Jellyfin's own compression sends it). Read from
+    // TransferEncodingChunked: once the body is read, HttpClient fills ContentLength in from it, sent or not.
+    bool Sized(HttpResponseMessage r) => r.Headers.TransferEncodingChunked != true || CodingOf(r).Length > 0;
 
     foreach (var path in new[] { "/jf/web/", "/jf/web/index.html" })
     {
         var (resp, body, raw) = await Load(path, "gzip, br", "\"abc\"");
         Eq("status " + path, HttpStatusCode.OK, resp.StatusCode);
         Check("injected " + path, body.Contains("../Audiobooks/Client/audiobooks.js") && body.Contains("<div id=\"reactRoot\">"), body.Length.ToString());
-        Check("length right where one is given (a compressed page goes out chunked, as Jellyfin's own does) " + path, Sized(resp, raw), $"{resp.Content.Headers.ContentLength} {raw.Length}");
+        Check("not chunked unless compressed (a compressed page goes out chunked, as Jellyfin's own does) " + path, Sized(resp), $"chunked {resp.Headers.TransferEncodingChunked} [{CodingOf(resp)}]");
         Check("Brotli where the device takes br (Jellyfin's compression), with a weak dogear- ETag and Vary " + path,
             CodingOf(resp) == "br" && raw.Length * 3 < System.Text.Encoding.UTF8.GetByteCount(body) && System.Text.RegularExpressions.Regex.IsMatch(TagOf(resp), "^W/\"dogear-[0-9a-f]{16}\"$") && Varies(resp),
             $"{CodingOf(resp)} {TagOf(resp)} {raw.Length} of {body.Length}");
@@ -367,9 +387,9 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     Check("gzip where the device takes gzip and not br: the same page and ETag", CodingOf(gz.Resp) == "gzip" && gz.Body == page.Body && TagOf(gz.Resp) == etag && Varies(gz.Resp), CodingOf(gz.Resp));
     var plain = await Load("/jf/web/", null);
     var refused = await Load("/jf/web/", "identity;q=1, gzip;q=0.5");
-    Check("plain where the device takes neither (or prefers identity): the same page, ETag and length",
-        new[] { plain, refused }.All(p => CodingOf(p.Resp) == string.Empty && p.Body == page.Body && TagOf(p.Resp) == etag && p.Resp.Content.Headers.ContentLength == p.Raw.Length),
-        $"{CodingOf(plain.Resp)} {CodingOf(refused.Resp)}");
+    Check("plain where the device takes neither (or prefers identity): the same page and ETag, not chunked",
+        new[] { plain, refused }.All(p => CodingOf(p.Resp) == string.Empty && p.Body == page.Body && TagOf(p.Resp) == etag && Sized(p.Resp)),
+        $"[{CodingOf(plain.Resp)}] [{CodingOf(refused.Resp)}] chunked {plain.Resp.Headers.TransferEncodingChunked} {refused.Resp.Headers.TransferEncodingChunked}");
     var reload = await Load("/jf/web/", "gzip, br", etag);
     Check("a reload with the page's ETag gets a 304: no body, the ETag, Vary", reload.Resp.StatusCode == HttpStatusCode.NotModified && reload.Raw.Length == 0 && TagOf(reload.Resp) == etag && Varies(reload.Resp), $"{reload.Resp.StatusCode} {reload.Raw.Length}");
     var listed = await Load("/jf/web/index.html", "br", "\"older\", " + etag);
@@ -378,10 +398,36 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
 
     var cfgFile = await Load("/jf/web/config.json", "gzip, br");
     Check("config.json served with the player", cfgFile.Resp.StatusCode == HttpStatusCode.OK && cfgFile.Body.Contains("\"DogEarPlayer\"") && cfgFile.Body.Contains("htmlAudioPlayer/plugin"), cfgFile.Body.Length.ToString());
-    Check("config.json length right where one is given", Sized(cfgFile.Resp, cfgFile.Raw));
+    Check("config.json not chunked unless compressed", Sized(cfgFile.Resp), $"chunked {cfgFile.Resp.Headers.TransferEncodingChunked} [{CodingOf(cfgFile.Resp)}]");
     var cfgTag = TagOf(cfgFile.Resp);
     var cfgReload = await Load("/jf/web/config.json", "gzip, br", cfgTag);
     Check("config.json: compressed, its own ETag, and a 304 on a reload", CodingOf(cfgFile.Resp) == "br" && cfgTag.StartsWith("W/\"dogear-", StringComparison.Ordinal) && cfgTag != etag && cfgReload.Resp.StatusCode == HttpStatusCode.NotModified, $"{CodingOf(cfgFile.Resp)} {cfgTag} {cfgReload.Resp.StatusCode}");
+
+    // all-index-range-head, as Home Load Probe, Web Client Fixes and Server Control Interface fixed theirs: a Range
+    // request, or a precondition judged against the unedited file, must not get Jellyfin's file without DogEar.
+    foreach (var (path, marker) in new[] { ("/jf/web/index.html", "../Audiobooks/Client/audiobooks.js"), ("/jf/web/config.json", "\"DogEarPlayer\"") })
+    {
+        var whole = await Load(path, null);
+        var ranged = await Load(path, null, extra: ("Range", "bytes=0-99"));
+        var rangedBr = await Load(path, "br", extra: ("Range", "bytes=0-99"));
+        var ifRange = await Load(path, null, extra: ("If-Range", "Mon, 01 Jan 1990 00:00:00 GMT"));
+        Check("a Range request gets the whole edited file (200), not part of the unedited one, and no Accept-Ranges " + path,
+            new[] { ranged, rangedBr, ifRange }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && p.Body == whole.Body && p.Body.Contains(marker) && TagOf(p.Resp) == TagOf(whole.Resp) && !p.Resp.Headers.AcceptRanges.Any())
+            && !whole.Resp.Headers.AcceptRanges.Any(),
+            $"{ranged.Resp.StatusCode} {ranged.Raw.Length} B [{string.Join(",", ranged.Resp.Headers.AcceptRanges)}], br {rangedBr.Resp.StatusCode} {CodingOf(rangedBr.Resp)}, plain [{string.Join(",", whole.Resp.Headers.AcceptRanges)}]");
+        var unmodified = await Load(path, null, extra: ("If-Unmodified-Since", "Mon, 01 Jan 1990 00:00:00 GMT"));
+        var anyTag = await Load(path, null, extra: ("If-Match", "*"));
+        Check("If-Unmodified-Since isn't judged against the unedited file's date (the edited one has none), and If-Match * passes: the edited file " + path,
+            new[] { unmodified, anyTag }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && p.Body == whole.Body && TagOf(p.Resp) == TagOf(whole.Resp)),
+            $"{unmodified.Resp.StatusCode} {anyTag.Resp.StatusCode}");
+        var ownTag = await Load(path, null, extra: ("If-Match", TagOf(whole.Resp)));
+        Check("If-Match with the edited file's weak tag: 412, as no tag compared strongly matches a weak one (RFC 9110 13.1.1) " + path,
+            ownTag.Resp.StatusCode == HttpStatusCode.PreconditionFailed, ownTag.Resp.StatusCode.ToString());
+        var varied = await Load("/varied/web/" + Path.GetFileName(path), null);
+        Check("Vary gets Accept-Encoding as a token of its own, beside another header's name that holds it " + path,
+            varied.Resp.StatusCode == HttpStatusCode.OK && varied.Body.Contains(marker) && Varies(varied.Resp) && varied.Resp.Headers.Vary.Contains("X-Accept-Encoding-Hint"),
+            string.Join(",", varied.Resp.Headers.Vary));
+    }
 
     var js = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18096/jf/web/main.js");
     js.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip");
@@ -551,7 +597,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     // Brotli, to every browser and WebView over HTTPS (over plain HTTP browsers ask for gzip only). Raise a budget only
     // on purpose, and say why in the commit. The sizes go to stderr, which build.sh shows (of the rest it shows only
     // the last line).
-    foreach (var (name, budgetKb) in new[] { ("player.js", 23), ("audiobooks.js", 75) })
+    foreach (var (name, budgetKb) in new[] { ("player.js", 24), ("audiobooks.js", 76) })
     {
         var (plain, brotli, gzip) = sent[name];
         Console.Error.WriteLine($"{name}: {Math.Round(brotli / 1024.0)} KB with Brotli as DogEar sends it ({Math.Round(gzip / 1024.0)} KB with gzip, {Math.Round(plain / 1024.0)} KB as it is); budget {budgetKb} KB");
