@@ -9,7 +9,6 @@ using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Session;
-using MediaBrowser.Model.Session;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -390,18 +389,9 @@ public sealed class RestartService : IHostedService, IDisposable
 
     private async Task WarnAsync(RestartPlan plan, string text)
     {
-        var command = new MessageCommand { Header = "Restart", Text = text, TimeoutMs = 15000 };
         foreach (var session in _sessions.Sessions.Where(s => s.IsActive).ToList())
         {
-            try
-            {
-                await _sessions.SendMessageCommand(null!, session.Id, command, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                // A client that can't show messages (or has just gone) misses the warning; the rest still get it.
-                _logger.LogDebug(ex, "Server Control Interface: couldn't warn {Device}", session.DeviceName);
-            }
+            await SessionMessages.SendAsync(_sessions, session, "Restart", text, 15000, _logger).ConfigureAwait(false);
         }
 
         _logger.LogInformation("Server Control Interface: warned viewers ({Mode}): {Text}", plan.Mode, text);

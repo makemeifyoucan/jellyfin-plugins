@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
+using Jellyfin.Plugin.ServerControlInterface.Sessions;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
@@ -182,7 +183,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             // would be skipped (telling and stopping each go on past a failure, failing at once).
             foreach (var s in viewers)
             {
-                await TellAsync(s, finish && s.NowPlayingItem is not null ? text + " You can finish what you're watching." : text).ConfigureAwait(false);
+                await SessionMessages.SendAsync(_sessions, s, "Maintenance", finish && s.NowPlayingItem is not null ? text + " You can finish what you're watching." : text, 20000, _logger).ConfigureAwait(false);
                 if (!finish && s.NowPlayingItem is not null)
                 {
                     try
@@ -282,18 +283,6 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Server Control Interface: maintenance check failed");
-        }
-    }
-
-    private async Task TellAsync(SessionInfo s, string text)
-    {
-        try
-        {
-            await _sessions.SendMessageCommand(null, s.Id, new MessageCommand { Header = "Maintenance", Text = text, TimeoutMs = 20000 }, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Server Control Interface: couldn't tell {Device} about maintenance", s.DeviceName);
         }
     }
 
