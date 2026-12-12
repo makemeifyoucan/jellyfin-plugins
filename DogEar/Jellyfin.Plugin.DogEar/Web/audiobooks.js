@@ -1584,8 +1584,7 @@
             var to = remote, name = to.name || 'the other device', asked = to.asked = normId(bookId);
             sendRemote(to.id, 'play', { tab: to.tab, book: bookId, opts: opts }).then(function (s) {
                 if (s !== 'sent') {
-                    toast('Could not start playback on ' + name);
-                    return;
+                    return remote === to && toast('Could not start playback on ' + name); // none once userChanged
                 }
                 setTimeout(function () {
                     if (remote === to && to.asked === asked && !(to.last && normId(to.last.book) === asked)) {
@@ -2915,8 +2914,7 @@
 
     function onRemoteMessage(msg) {
         var cmd = msg && msg.Data, args = cmd && cmd.Arguments, op = args && args.Abp;
-        userChanged();
-        if (!op || cmd.Name !== 'SendKey' || !args.From || normId(cmd.ControllingUserId) !== knownUser) {
+        if (userChanged() || !op || cmd.Name !== 'SendKey' || !args.From || normId(cmd.ControllingUserId) !== knownUser) {
             return;
         }
         var data = null;
@@ -3037,9 +3035,8 @@
     // had it heading (a seek; a new file isn't a change), or forced (an action). While a book switches the old file is
     // still loaded: the report waits until it has.
     function reportToWatchers(force) {
-        userChanged();
         var ids = Object.keys(watchers);
-        if (!ids.length) {
+        if (!ids.length || userChanged()) {
             return;
         }
         if (switching()) {
@@ -3332,7 +3329,9 @@
             if (s === 'sent') {
                 return;
             }
-            toast('Couldn\'t reach ' + name);
+            if (remote === to) {
+                toast('Couldn\'t reach ' + name);
+            }
             if (shown && remote === to && to.last === shown) {
                 to.last = before;
                 to.got = got;
