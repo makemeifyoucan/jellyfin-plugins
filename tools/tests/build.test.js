@@ -7,6 +7,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+// The copies run without the repository's lock (no git there), whatever the caller's environment names.
+delete process.env.JELLYFIN_PLUGINS_BUILD_LOCK;
 
 const ROOT = path.join(__dirname, '..', '..');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'build-test-'));

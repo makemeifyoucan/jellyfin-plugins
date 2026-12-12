@@ -19,7 +19,8 @@ build_lock_path() {
     local git
     command -v flock >/dev/null || return 0
     if [ -n "${JELLYFIN_PLUGINS_BUILD_LOCK:-}" ]; then echo "$JELLYFIN_PLUGINS_BUILD_LOCK"; return 0; fi
-    git=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
+    # Relative to DIR when git gives it so (git before 2.31 has no --path-format=absolute).
+    git=$(cd "$1" && git=$(git rev-parse --git-common-dir 2>/dev/null) && cd "$git" && pwd -P) || return 0
     echo "$git/build.lock"
 }
 
@@ -38,12 +39,21 @@ build_lock_holders() {
 }
 
 build_lock_held() {
-    local holders pid=$BASHPID
+    local holders pid=$BASHPID path fd
     holders=$(build_lock_holders "$1")
-    [ -n "$holders" ] || return 1
+    if [ -z "$holders" ]; then
+        # Free, or held where /proc/locks names another device than stat gives (btrfs subvolumes, overlayfs): taken as
+        # held by this process or a parent when one of them has the file open, as flock(1) does while it holds it.
+        flock -n -o "$1" true 2>/dev/null && return 1
+        path=$(readlink -f "$1")
+    fi
     # This process, then each parent up to init.
     while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
-        grep -qx "$pid" <<< "$holders" && return 0
+        if [ -n "$holders" ]; then
+            grep -qx "$pid" <<< "$holders" && return 0
+        else
+            for fd in "/proc/$pid/fd/"*; do [ "$(readlink "$fd" 2>/dev/null)" = "$path" ] && return 0; done
+        fi
         pid=$(awk '/^PPid:/ { print $2 }' "/proc/$pid/status" 2>/dev/null) || return 1
     done
     return 1
@@ -53,10 +63,14 @@ build_lock_take() {
     local lock=$1 pid
     shift
     build_lock_held "$lock" && return 0
-    for pid in $(build_lock_holders "$lock"); do
-        echo "waiting for the build lock ($lock), held by pid $pid in $(readlink "/proc/$pid/cwd" 2>/dev/null):" \
-            "$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" >&2
-    done
+    if ! flock -n -o "$lock" true 2>/dev/null; then
+        pid=$(build_lock_holders "$lock")
+        [ -n "$pid" ] || echo "waiting for the build lock ($lock)" >&2
+        for pid in $pid; do
+            echo "waiting for the build lock ($lock), held by pid $pid in $(readlink "/proc/$pid/cwd" 2>/dev/null)" \
+                "(kill $pid frees it): $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" >&2
+        done
+    fi
     exec flock -o "$lock" "$@"
 }
 

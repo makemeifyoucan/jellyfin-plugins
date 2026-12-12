@@ -23,11 +23,15 @@ build, the live checks and the release steps in full. This file says what a Clau
 ```bash
 ./build.sh --plugin <Folder>                          # build, test and package one plugin
 ./build.sh                                            # every plugin
-JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh # a real Jellyfin with that plugin alone
+JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh # a real Jellyfin with that plugin alone (inside the lock, below)
 node tools/live-pages.js <out-dir>                    # the installed plugins' settings pages, screenshotted
 JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin: is the bug Jellyfin's own?
 ./tools/live-server.sh stop
 ```
+
+A live check runs inside the lock (*The lock*), the server started and stopped there:
+`flock -o /home/user/jellyfin-plugins/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
+JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh && node tools/live-pages.js <out-dir>'`.
 
 Not `dotnet test`: each plugin's tests are .NET programs (`tests/<Suite>/`) and Node scripts (`tests/js/*.test.js`),
 and `build.sh` runs them. A test prints each failed check on a line starting with `FAIL`, prints `N passed, M failed`

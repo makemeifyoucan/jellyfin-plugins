@@ -71,7 +71,7 @@ function holdFor(ms) {
     for (let i = 0; i < 200 && spawnSync('flock', ['-n', LOCK, 'true']).status === 0; i++) sleepMs(10);
     return h;
 }
-const waited = (r) => /waiting for the build lock \(.*build\.lock\), held by pid \d+ in .*: flock -o .*sleep/.test(r.err);
+const waited = (r) => /waiting for the build lock \(.*build\.lock\), held by pid (\d+) in .* \(kill \1 frees it\): flock -o .*sleep/.test(r.err);
 
 // ---- where the lock is ----
 
@@ -97,6 +97,17 @@ check('held: two processes below the holder', r.out.trim() === 'held', r);
 let h = holdFor(5000);
 r = bash(`build_lock_held "${LOCK}" && echo held || echo free`);
 check('held: not by a process this one doesn\'t run under', r.out === 'free', r);
+h.kill('SIGKILL');
+// Where /proc/locks names another device than stat gives (btrfs subvolumes, overlayfs), no holder is found by its key:
+// a parent holding it has the file open.
+const noKey = 'build_lock_key() { echo 00:00:0; }; ';
+r = underLock(['bash', '-c', `. "${helper}"; ${noKey}build_lock_held "${LOCK}" && echo held || echo free`]);
+check('held, no key match: under an outer flock -o, by the file it has open', r.out.trim() === 'held', r);
+h = holdFor(1500);
+r = bash(`${noKey}build_lock_held "${LOCK}" && echo held || echo free`);
+check('held, no key match: not by a process this one doesn\'t run under', r.out === 'free', r);
+r = run(['bash', '-c', `. "${helper}"; ${noKey}build_lock_take "${LOCK}" true`], { env: {} });
+check('take, no key match: says it waits, without a holder to name', r.err.includes(`waiting for the build lock (${LOCK})\n`), r);
 h.kill('SIGKILL');
 
 // ---- build.sh ----
