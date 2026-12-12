@@ -18,8 +18,8 @@ function checks({ onPass = () => {} } = {}) {
     const summary = () => console.log(`\n${pass} passed, ${fail} failed`);
     // detail on the FAIL line itself, whole, since build.sh shows only the FAIL lines: a string quoted (JSON), its line
     // breaks and spaces written out; anything else through util.inspect on one line, the line breaks of an Error's stack
-    // in it written \n. Every item and character, to a depth of 8: deeper than any test's detail, and a detail that
-    // holds a jsdom window still comes to tens of KB, not megabytes.
+    // in it written \n. Every item and character, to a depth of 8: deeper than any test's detail. A detail that holds a
+    // jsdom window comes to hundreds of KB (about 280 KB for a page that runs scripts): pass the part that matters.
     const ONE_LINE = { breakLength: Infinity, compact: true, depth: 8, maxArrayLength: Infinity, maxStringLength: Infinity };
     function check(name, ok, detail) {
         lastCheck = name;
