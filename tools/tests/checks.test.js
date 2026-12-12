@@ -64,12 +64,25 @@ const last = list => list[list.length - 1];
 }
 {
     const r = suite("check('a', true); Promise.reject(new Error('to the hook'));\n" +
-        "await new Promise(r => setTimeout(r, 10)); check('b', true); Promise.reject(new Error('as main ends'));",
-    "onRejection: e => console.log('hook ' + e.message)");
-    check('onRejection: each rejection nothing catches goes to it, as main ends too',
-        r.lines.includes('hook to the hook') && r.lines.includes('hook as main ends'), r.lines);
+        "await new Promise(r => setTimeout(r, 10)); check('b', true);",
+    "onRejection: (e, after) => console.log('hook ' + e.message + ' after ' + after)");
+    check('onRejection: a rejection nothing catches while main runs goes to it, with the last check',
+        r.lines.includes('hook to the hook after a'), r.lines);
     check('onRejection: no FAIL line of its own, and the run goes on to its end',
         !r.lines.some(l => l.startsWith('FAIL')) && r.status === 0 && last(r.lines) === '2 passed, 0 failed', r);
+}
+{
+    const r = suite("check('a', true); Promise.reject(new Error('as main ends'));", "onRejection: e => console.log('hook ' + e.message)");
+    check('onRejection: a rejection as main ends, past every check that could count it, is still a FAIL',
+        !r.lines.includes('hook as main ends') && r.lines.some(l => l.startsWith('FAIL a promise rejected with nothing to catch it, after "a"')) &&
+        r.status === 1 && last(r.lines) === '1 passed, 1 failed', r);
+}
+{
+    const r = suite("Promise.reject(new Error('stray')); await new Promise(r => setTimeout(r, 10)); check('a', true);",
+        "onRejection: () => { null.push(1); }");
+    check('onRejection that throws: the rejection and the throw are FAILs, and the run goes on',
+        r.lines.some(l => l.startsWith('FAIL a promise rejected with nothing to catch it, after "none yet" "Error: stray')) &&
+        r.lines.some(l => l.startsWith('FAIL onRejection handles it "TypeError')) && r.status === 1 && last(r.lines) === '1 passed, 2 failed', r);
 }
 {
     const r = suite("check('a', true); await new Promise(() => {}); check('b', true);", "onRejection: () => {}");

@@ -6,9 +6,10 @@
 //   run(async () => { ...; check(name, ok, detail); ... });
 // onPass runs on each passing check: a suite on the virtual clock passes its progress(), since the clock stops a run
 // after 60 minutes of page time with none. A failure is not progress, so a rejection that comes back every tick can't
-// keep a stuck run going. onRejection, when given, takes each promise rejected with nothing to catch it instead of the
-// FAIL line below: a suite that counts one as an error of the page open at the time (its own 'no errors' check) keeps
-// that count and meaning.
+// keep a stuck run going. onRejection(e, lastCheck), when given, takes each promise rejected with nothing to catch
+// it while main runs, instead of the FAIL line below: a suite that counts one as an error of the page open at the time
+// (its own 'no errors' check) keeps that count and meaning. One after main has ended (no check of the suite's can
+// count it), or one onRejection throws on, is still a FAIL.
 const util = require('util');
 
 let made = false;
@@ -16,7 +17,7 @@ function checks({ onPass = () => {}, onRejection } = {}) {
     // A second call would add its own listeners: each rejection counted twice, and two summaries at a stop.
     if (made) { throw new Error('checks() is called once per run'); }
     made = true;
-    let pass = 0, fail = 0, lastCheck = 'none yet';
+    let pass = 0, fail = 0, lastCheck = 'none yet', ended = false;
     const summary = () => console.log(`\n${pass} passed, ${fail} failed`);
     // detail on the FAIL line itself, whole, since build.sh shows only the FAIL lines: a string quoted (JSON), its line
     // breaks and spaces written out; anything else through util.inspect on one line, the line breaks of an Error's stack
@@ -32,7 +33,11 @@ function checks({ onPass = () => {}, onRejection } = {}) {
     }
     // A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a
     // failed check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
-    process.on('unhandledRejection', e => onRejection ? onRejection(e) : check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, (e && e.stack) || e));
+    const unhandled = e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, (e && e.stack) || e);
+    process.on('unhandledRejection', e => {
+        if (!onRejection || ended) { unhandled(e); return; }
+        try { onRejection(e, lastCheck); } catch (thrown) { unhandled(e); check('onRejection handles it', false, (thrown && thrown.stack) || thrown); }
+    });
     // A run that stops before its end (a test awaiting a promise nothing settles, with no timer left) would exit 0 with no
     // summary. build.sh fails that too, but this FAIL line says where it stopped, and a run started by hand exits 1.
     process.on('beforeExit', () => {
@@ -43,7 +48,7 @@ function checks({ onPass = () => {}, onRejection } = {}) {
     // The summary waits one turn after main: Node reports a rejection left by main's last steps only once the microtasks
     // have run, and an exit at once would leave it uncounted. (Not one on a timer: the virtual clock runs none first.)
     function run(main) {
-        main().then(() => setImmediate(() => { summary(); process.exit(fail ? 1 : 0); }), e => { console.error(e); process.exit(2); });
+        main().then(() => { ended = true; setImmediate(() => { summary(); process.exit(fail ? 1 : 0); }); }, e => { console.error(e); process.exit(2); });
     }
     return { check, run };
 }
