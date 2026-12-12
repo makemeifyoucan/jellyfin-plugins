@@ -6,7 +6,7 @@
 // Sessions page and sends a message to everyone, searches, filters and follows the server log, and saves screenshots.
 //   JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
 //   node ServerControlInterface/tools/live-pages.js <out-dir>
-// (or every plugin installed, for the check before a release: leave JELLYFIN_LIVE_PLUGINS unset for both)
+// (or every plugin installed, for the check before a release: leave JELLYFIN_LIVE_PLUGINS unset)
 // Uses the Playwright that comes with the cloud container, and tools/live-media.py (ffmpeg from the PATH) with the same
 // JELLYFIN_LIVE_DIR.
 const fs = require('fs');
@@ -16,6 +16,7 @@ const http = require('http');
 const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
+const { pluginsToCheck, ourPlugins } = require('../../tools/live-start.js');
 
 const out = path.resolve(process.argv[2] || 'live-pages');
 const SERVER = 'http://127.0.0.1:8096';
@@ -118,9 +119,9 @@ function getPage(headers, where = '/web/') {
     const br = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' });
     const etag = br.headers.etag || '';
     // Beside other plugins that edit the page, the outermost one's ETag goes out, hashed from the whole page (ours in it).
-    // As tools/live-server.sh reads it (and tools/live-pages.js): split on space, tab and newline, a trailing slash dropped.
-    const only = (process.env.JELLYFIN_LIVE_PLUGINS || '').split(/[ \t\n]+/).filter(Boolean).map(d => d.replace(/\/$/, ''));
-    const alone = only.length > 0 && only.every(f => f === 'ServerControlInterface');
+    // Alone when it is the only one of this repository's plugins active on the server (one not active edits no page).
+    const { active } = pluginsToCheck(await api('GET', '/Plugins', { token }), ourPlugins());
+    const alone = active.length === 1 && active[0] === 'Server Control Interface';
     check(`page: Brotli, with the script, a weak ${alone ? 'sci-' : 'plugin'} ETag and Vary`, br.status === 200 && br.headers['content-encoding'] === 'br' && /ServerControlInterface\/sci\.js/.test(br.page)
         && (alone ? /^W\/"sci-[0-9a-f]{16}"$/ : /^W\/"[a-z]+-[0-9a-f]{16}"$/).test(etag) && /Accept-Encoding/i.test(br.headers.vary || ''), `${br.status} ${br.headers['content-encoding']} ${etag}`);
     check(`page: ${br.raw.length} bytes sent for ${Buffer.byteLength(br.page)}`, br.raw.length * 3 < Buffer.byteLength(br.page));

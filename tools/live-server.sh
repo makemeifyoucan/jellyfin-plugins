@@ -8,7 +8,7 @@
 #
 # The check runs inside the build lock, which the server needs for its whole life (a start outside it is refused,
 # naming this command); the trap stops it however the check ends. ./tools/live-server.sh starts (or restarts) it at
-# http://127.0.0.1:8096, user "admin"; live-pages.js screenshots every plugin's settings page, desktop and phone;
+# http://127.0.0.1:8096, user "admin"; live-pages.js screenshots the settings page of each plugin it runs, desktop and phone;
 # ./tools/live-server.sh stop stops it (and outside the lock, waits for it first).
 #
 # Needs repo.jellyfin.org and Jellyfin's download mirrors (the jellyfin-plugins cloud environment allows them).
@@ -63,7 +63,7 @@ fi
 # The plugins asked for, checked before anything is downloaded or stopped: a misspelt folder would otherwise be left out
 # like any other, and the server would start without the plugin it was meant to check. Names are split on space, tab and
 # newline (read -d '' reads past the first line), lose a trailing "/" (shell completion, as build.sh's --plugin), and
-# only spaces is as unset. live-pages.js reads the same value the same way.
+# only spaces is as unset.
 FOLDERS=()
 for yaml in "$ROOT"/*/build.yaml; do FOLDERS+=("$(basename "$(dirname "$yaml")")"); done
 read -rd '' -a WANTED <<< "${JELLYFIN_LIVE_PLUGINS:-}" || true

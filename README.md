@@ -70,7 +70,7 @@ Each check runs inside the build lock (below); the commands it runs:
 
 ```
 JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # Jellyfin 12.4 at http://127.0.0.1:8096, one plugin installed
-JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page in the real dashboard, desktop and phone
+node tools/live-pages.js out                          # the installed plugins' settings pages, desktop and phone
 ./tools/live-media.py                                 # test media and their libraries (--sets ...,livetv for the guide)
 node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget <first>,<later> --android
 JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin installed: is the bug Jellyfin's own?
@@ -88,9 +88,10 @@ the build lock (`tools/build-lock.sh`), taken around the whole check, which stop
 'trap "./tools/live-server.sh stop" EXIT; ./tools/live-server.sh && ...'` (the main checkout's `.git`, from a worktree
 too). Outside it, the script refuses and prints that command. `build.sh` and `dev-check.sh` take the lock themselves,
 waiting while another build or check holds it.
-`live-pages.js` signs in, opens each settings page, saves screenshots and fails on a page that doesn't open or a script
-error. `live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the
-CPU slowed 4 times) over first visits and reloads, as a browser and with `--android` as the app (the app's own scripts
+`live-pages.js` signs in, opens the settings page of each of this repository's plugins the server lists, saves
+screenshots and fails on a page that doesn't open, a script error, or a plugin listed but not active.
+`live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the CPU
+slowed 4 times) over first visits and reloads, as a browser and with `--android` as the app (the app's own scripts
 included, `nativeshell.js` and the rest of its assets, from `../jellyfin/jellyfin-android` or `$JELLYFIN_ANDROID`), and
 fails when a median passes its budget in ms or the script throws: the start-up check of every device script over 2,000
 lines (`CLAUDE.md`, *Scripts every device loads*). It also prints the script's time with its later work during the load
