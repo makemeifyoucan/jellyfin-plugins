@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
 const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('./fake-jellyfin');
+const { checks } = require('./checks');
 
 const TICKS = 10000000;
 const MIN = 60 * TICKS;
@@ -18,23 +19,9 @@ const WEB = path.join(process.env.DOGEAR_WEB || path.join(__dirname, '../../Jell
 const script = fs.readFileSync(WEB + 'audiobooks.js', 'utf8');
 const playerScript = fs.readFileSync(WEB + 'player.js', 'utf8');
 
-let pass = 0, fail = 0, lastCheck = 'none yet';
-function check(name, ok, detail) {
-    lastCheck = name;
-    // A passing check is progress: the clock stops a run after 60 minutes of page time with none (a failure is not one,
-    // so a rejection that comes back every tick can't keep a stuck run going).
-    if (ok) { pass++; virtualClock.progress(); } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
-}
-// A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a failed
-// check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
-process.on('unhandledRejection', e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, (e && e.stack) || e));
-// A run that stops before its end (a test awaiting a promise nothing settles, with no timer left) would end with exit
-// code 0 and no summary line, which build.sh (it reads the last line) passes.
-process.on('beforeExit', () => {
-    check(`the run reaches its end (it stopped after "${lastCheck}")`, false);
-    console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(1);
-});
+// A passing check is progress: the clock stops a run after 60 minutes of page time with none (a failure is not one,
+// so a rejection that comes back every tick can't keep a stuck run going).
+const { check, run } = checks({ onPass: () => virtualClock.progress() });
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // Waits until cond() holds, at most ms of page time (checked every 50 ms): for what DogEar does on a timer of its own,
 // which the clock's switches (VCLOCK_LATE, VCLOCK_JITTER, VCLOCK_CPU) can run late.
@@ -572,7 +559,7 @@ function jellyfinBar(w, pm, player) {
     };
 }
 
-(async () => {
+run(async () => {
     // ---------------- home shelf, FAB, browser
     {
         const { w, calls, doc } = await setup('#/home');
@@ -8178,7 +8165,4 @@ function jellyfinBar(w, pm, player) {
         check('wraps: no other function of DogEar\'s on the page, a prototype or the objects watched', others.length === 0, others.join(', '));
         w.close();
     }
-
-    console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(fail ? 1 : 0);
-})().catch(e => { console.error(e); process.exit(2); });
+});
