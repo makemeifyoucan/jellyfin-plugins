@@ -305,7 +305,7 @@ function pluginName(folder) {
 async function installedPlugins() {
     const json = { 'Content-Type': 'application/json', Authorization: AUTH };
     const signIn = await fetch(BASE + '/Users/AuthenticateByName', { method: 'POST', headers: json, body: JSON.stringify({ Username: 'admin', Pw: PASSWORD }) })
-        .catch(e => { throw new Error('no live server at ' + BASE + ' (start it with tools/live-server.sh): ' + e.message); });
+        .catch(e => { throw new Error('no live server at ' + BASE + ' (start it with tools/live-server.sh, inside the build lock): ' + e.message); });
     if (!signIn.ok) throw new Error('signing in to the live server failed: ' + signIn.status);
     const token = (await signIn.json()).AccessToken;
     const plugins = await fetch(BASE + '/Plugins', { headers: { Authorization: `${AUTH}, Token="${token}"` } });
@@ -418,7 +418,7 @@ async function main() {
     const ours = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml'))).map(pluginName);
     const { own, others, missing } = splitPlugins(plugins, name, ours);
     if (!own || own.Status !== 'Active') {
-        console.error(`${name} isn't active on the live server (${own ? own.Status : 'not installed'}): ./build.sh --plugin ${options.plugin}, then JELLYFIN_LIVE_PLUGINS=${options.plugin} ./tools/live-server.sh`);
+        console.error(`${name} isn't active on the live server (${own ? own.Status : 'not installed'}): ./build.sh --plugin ${options.plugin}, then JELLYFIN_LIVE_PLUGINS=${options.plugin} ./tools/live-server.sh, inside the build lock`);
         process.exit(2);
     }
     if (others.length && !options.together) {
