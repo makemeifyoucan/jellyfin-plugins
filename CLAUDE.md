@@ -15,7 +15,9 @@ build, the live checks and the release steps in full. This file says what a Clau
 - Device scripts in JavaScript (`Web/*.js` in each project) run inside jellyfin-web, on every device that opens
   Jellyfin.
 - Jellyfin's source is in `../jellyfin/`: `jellyfin-web` and `jellyfin-server` at the live server's version (`v12.4`),
-  `jellyfin-android` at its latest release. Check Jellyfin's behaviour there, and cite its file and line.
+  `jellyfin-android` at its latest release. Check Jellyfin's behaviour there, and cite its file and line, with the
+  version. Before the first citation, check that `git -C ../jellyfin/<dir> describe --tags --exact-match` names that
+  tag (*The cloud environment*): a line number from another version is wrong.
 - Shared build and test code is in `tools/`, `build.sh` and the root `Directory.Build.*` files.
 
 ## Common commands
@@ -204,6 +206,15 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   `../jellyfin/`, and the Jellyfin 12.4 server in `/tmp/jellyfin-live`. Its network allows GitHub and Jellyfin's
   download mirrors.
 - In the Default environment these are missing: tell the user.
+- The environment's setup script pins those versions: `jellyfin-web` (github.com/jellyfin/jellyfin-web) and
+  `jellyfin-server` (github.com/jellyfin/jellyfin, not jellyfin-server) at `v<V>`, `V=12.4`; `jellyfin-android` at the
+  app's latest `vX.Y.Z` tag (`git ls-remote --tags --refs https://github.com/jellyfin/jellyfin-android 'v*'`, the
+  highest; v2.7.3 on 2026-12-12). The script runs only when a container is built, so a container built from an older
+  script can hold another version: master's `jellyfin-web` and `jellyfin-android` were seen on 2026-12-12. A copy whose
+  `describe` names another tag, or none, is cloned again at its tag, from the repository's root:
+  `rm -rf ../jellyfin/<dir> && git -c advice.detachedHead=false clone -q --depth 1 --branch <tag>
+  https://github.com/jellyfin/<repository> ../jellyfin/<dir>`. Only the user can change the script (the environment's
+  settings): moving to a new Jellyfin changes its `V`, and the versions named in this section, too.
 - Tests and live checks run on the current stable Jellyfin. When a new one ships, the All plugins conversation moves
   everything to it.
 - Refused requests to `www.gstatic.com` and metadata providers in live checks are expected.
