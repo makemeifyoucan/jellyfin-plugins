@@ -240,7 +240,7 @@ function wrapTrigger(Events, keepMarks) {
 // registered ('registered' triggered on pluginManager). OtherPlugin stands for the rest (the Android app's are on window
 // too). o: config (the server's answer to a request, see answerRequests: config.json without the player by default),
 // eventsFirst (window.Events there before player.js runs), wrapFirst (another plugin's wrapper on Events.trigger from the
-// moment window.Events is set, as Web Client Fixes puts its own), wrapAfter ('keepMarks' or 'plain': another plugin's
+// moment window.Events is set, as Web Client Fixes puts its own), eventsLate (ms before window.Events is set), wrapAfter ('keepMarks' or 'plain': another plugin's
 // wrapper on it once player.js has found window.Events, before the plugins load), depsEvents (the Events object the
 // player is made with, window.Events by default), fail (a name whose loading fails). chain: Events.trigger's, followed.
 async function startLikeJellyfin(list, o = {}) {
@@ -254,6 +254,9 @@ async function startLikeJellyfin(list, o = {}) {
     let chain = Events && followTrigger(Events);
     w.eval(SRC);
     await turns(3);
+    if (o.eventsLate) {
+        await new Promise(r => setTimeout(r, o.eventsLate)); // jellyfin-web's script added this long after (the Android app)
+    }
     if (!Events) {
         Events = eventsOf(w); // as jellyfin-web's script runs (index.ts init)
         chain = followTrigger(Events);
@@ -361,6 +364,15 @@ run(async () => {
         const t = await startLikeJellyfin(['DogEarPlayer', 'OtherPlugin'], { wrapFirst: true });
         check('on the list, another plugin\'s wrapper on Events.trigger first: DogEar\'s one wrapper on top of it, kept once the player is asked for',
             playerJs(t.afterAsked[0]) && t.Events.trigger === t.afterAsked[0] && t.chain.most === 1 && !t.hub.added && t.errors.length === 0, t.errors);
+        t.close();
+    }
+    for (const late of [55000, 65000]) {
+        // window.Events looked for a minute (LOOK_FOR_MS; dogear-tests-timer-gaps): jellyfin-web's script 55 s late is
+        // still seen, 65 s late isn't.
+        const t = await startLikeJellyfin(['OtherPlugin'], { eventsLate: late });
+        const added = t.pluginManager.plugins.some(p => p.id === 'dogearplayer');
+        check(`left out, jellyfin-web's script ${late / 1000} s late: the player ${late < 60000 ? 'adds' : 'no longer adds'} itself`, added === late < 60000 && t.errors.length === 0,
+            { loads: t.loads, errors: t.errors });
         t.close();
     }
     for (const how of ['', 'eventsFirst', 'wrapFirst']) {
