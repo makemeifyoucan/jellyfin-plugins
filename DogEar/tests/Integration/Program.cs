@@ -196,16 +196,13 @@ var imageTokens = new List<CancellationToken>(); // the token each image save wa
 // While cutWhileWriting is set, the request is cut off while Jellyfin writes the image, whose copy honours the token it
 // was given (MediaBrowser.Providers/Manager/ImageSaver.cs:303).
 var cutWhileWriting = false;
-// Image addresses are reached through one IHttpClientFactory, the server's, as Jellyfin's and the plugin's clients reach
-// them (ImageHosts, at the end), each request noting its client's name: the plugin's client set up as
-// PluginServiceRegistrator sets it up (its timeout, its cap on answers, its User-Agent and Accept), Jellyfin's default
-// client with no timeout or cap of its own, so HttpClient's 100 s and none (Jellyfin.Server/Startup.cs:101-108).
-var pluginServices = new ServiceCollection();
-new Jellyfin.Plugin.DogEar.PluginServiceRegistrator().RegisterServices(pluginServices, null!);
-var pluginClient = pluginServices.BuildServiceProvider().GetRequiredService<System.Net.Http.IHttpClientFactory>().CreateClient(SourceBase.HttpClientName);
-var pluginTimeout = pluginClient.Timeout;
+// Image addresses, and the sources' lookups, are reached through one IHttpClientFactory, the server's, as Jellyfin's
+// clients reach them (ImageHosts, at the end), each request noting its client's name: Jellyfin's default client with no
+// timeout or cap of its own, so HttpClient's 100 s and none (Jellyfin.Server/Startup.cs:101-108); the plugin sets its own
+// on the client it gets (SourceBase.RequestTimeout, MaxAnswerBytes).
+var pluginTimeout = SourceBase.RequestTimeout;
 var imageHosts = new ImageHosts();
-var imageHttp = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => imageHosts.Client((string)a![0]!, (string)a[0]! == SourceBase.HttpClientName ? pluginClient : null));
+var imageHttp = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => imageHosts.Client((string)a![0]!));
 // Jellyfin's write of an image (ImageSaver.SaveImage): the file goes into the item's metadata folder, named as a cover
 // with the image's extension (MediaBrowser.Providers/Manager/ImageSaver.cs:502-562), it is set on the object Jellyfin
 // was given, and the image that object had before is deleted when it was another file there (:148-190); the caller
@@ -447,10 +444,21 @@ Check("a cover from an address past the plugin's 16 MB cap on answers is refused
     hugeEnd == nameof(System.Net.Http.HttpRequestException) && savedImages.Count == hugeImages && overrides.Get(edited.Key)?.CoverUrl == "https://example.org/c.jpg",
     $"{hugeEnd} {savedImages.Count - hugeImages} {overrides.Get(edited.Key)?.CoverUrl}");
 // Jellyfin's default client connects as the rest of Jellyfin does (over IPv4 alone while "Enable IPv6" is off:
-// Jellyfin.Server/Startup.cs:88-108, src/Jellyfin.Networking/HappyEyeballs/HttpClientExtension.cs:55-67); the sources'
-// client has .NET's own handler, which tries the host's addresses in DNS order
+// Jellyfin.Server/Startup.cs:88-108, src/Jellyfin.Networking/HappyEyeballs/HttpClientExtension.cs:53-75); a client with
+// .NET's own handler tries the host's addresses in DNS order, and waits on a broken IPv6 route until its timeout.
 Check("a cover from an address is downloaded with Jellyfin's own client, which follows its network settings",
     coverAsked >= 0 && imageHosts.Clients[coverAsked] == MediaBrowser.Common.Net.NamedClient.Default, coverAsked >= 0 ? imageHosts.Clients[coverAsked] : "not asked");
+// dogear-sources-ipv6: the sources' lookups too, with the plugin's timeout, its own User-Agent and JSON alone.
+var lookupAsked = imageHosts.Requested.Count;
+imageHosts.Hanging = "api.audnex.us";
+var lookedUp = await new AudibleSource(imageHttp, NullLogger<AudibleSource>.Instance).GetAsync("B0IPV6TEST", default);
+imageHosts.Hanging = null;
+var lookupVersion = typeof(SourceBase).Assembly.GetName().Version!.ToString(3);
+Check("a source's lookup goes through Jellyfin's own client, which follows its network settings, with the plugin's 15 s timeout, its own User-Agent and an Accept of JSON alone",
+    lookedUp is null && imageHosts.Requested.Count > lookupAsked && imageHosts.TimedOut.LastOrDefault().Seconds == 15
+    && Enumerable.Range(lookupAsked, imageHosts.Requested.Count - lookupAsked).All(i => imageHosts.Clients[i] == MediaBrowser.Common.Net.NamedClient.Default
+        && imageHosts.UserAgents[i] == "Jellyfin-DogEar-Plugin/" + lookupVersion && imageHosts.Accepts[i] == "application/json"),
+    string.Join(" | ", Enumerable.Range(lookupAsked, imageHosts.Requested.Count - lookupAsked).Select(i => $"{imageHosts.Requested[i]} {imageHosts.Clients[i]} [{imageHosts.UserAgents[i]}] [{imageHosts.Accepts[i]}]")) + $" {imageHosts.TimedOut.LastOrDefault().Seconds} s {lookedUp is null}");
 
 // ---------- 1.2: fingerprints
 Check("file keys", mist.Keys.Count == 3 && mist.Keys[1]!.Size == 27_300_002 && mist.Keys[1]!.Name == "02 chapter one.mp3");
@@ -3158,9 +3166,8 @@ public class StatusHandler : System.Net.Http.HttpMessageHandler
     }
 }
 
-// Image hosts, as the server's IHttpClientFactory's clients reach them: Client makes one by name, set up as the client
-// it is given is (the plugin's, as its registrator sets it up) or with HttpClient's defaults; Jellyfin's default client
-// also with the User-Agent and Accept Jellyfin gives it (Jellyfin.Server/Startup.cs:82-87, :101-107), so a request's
+// Image hosts, as the server's IHttpClientFactory's clients reach them: Client makes one by name, with HttpClient's
+// defaults; Jellyfin's default client also with the User-Agent and Accept Jellyfin gives it (Jellyfin.Server/Startup.cs:82-87, :101-107), so a request's
 // own Accept is told from one added to the client's; the code that asked for it may set its own timeout or cap before
 // it sends, as HttpClient allows. Every address answers a small JPEG, but: a request to Hanging is taken and never
 // answered, so its client's timeout ends it (not waited out: the time it would wait, its client's Timeout as it sends,
@@ -3172,6 +3179,7 @@ public sealed class ImageHosts
     public const string Huge = "huge.example.org";
     public List<string> Requested { get; } = new();
     public List<string> Accepts { get; } = new(); // what each request asked for, by its Accept
+    public List<string> UserAgents { get; } = new(); // who each request said it was, by its User-Agent
     public List<string> Clients { get; } = new(); // the name of each request's client, as the factory was asked for it
     public List<(string Url, double Seconds)> TimedOut { get; } = new();
     public string? Hanging { get; set; }
@@ -3183,20 +3191,10 @@ public sealed class ImageHosts
         return Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    public System.Net.Http.HttpClient Client(string name, System.Net.Http.HttpClient? setUp)
+    public System.Net.Http.HttpClient Client(string name)
     {
         var handler = new Handler(this, name);
         var client = handler.Client = new System.Net.Http.HttpClient(handler);
-        if (setUp is not null)
-        {
-            client.Timeout = setUp.Timeout;
-            client.MaxResponseContentBufferSize = setUp.MaxResponseContentBufferSize;
-            foreach (var header in setUp.DefaultRequestHeaders)
-            {
-                client.DefaultRequestHeaders.TryAddWithoutValidation(header.Key, header.Value);
-            }
-        }
-
         if (name == MediaBrowser.Common.Net.NamedClient.Default)
         {
             var version = typeof(MediaBrowser.Common.Net.NamedClient).Assembly.GetName().Version!.ToString(3);
@@ -3216,7 +3214,7 @@ public sealed class ImageHosts
         protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var url = request.RequestUri!.ToString();
-            lock (hosts.Requested) { hosts.Requested.Add(url); hosts.Accepts.Add(request.Headers.Accept.ToString()); hosts.Clients.Add(name); }
+            lock (hosts.Requested) { hosts.Requested.Add(url); hosts.Accepts.Add(request.Headers.Accept.ToString()); hosts.UserAgents.Add(request.Headers.UserAgent.ToString()); hosts.Clients.Add(name); }
             if (request.RequestUri.Host == hosts.Hanging)
             {
                 var timeout = Client!.Timeout;
