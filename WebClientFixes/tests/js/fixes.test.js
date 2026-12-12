@@ -5467,6 +5467,7 @@ async function speedChanges(fixes, opts = {}) {
         await wait(30 * 60000);
         s.key('#txtNewPlaylistName');
         await wait(30);
+        // A passing check is also the clock's progress: without one here, the 61 minutes would pass its 60-minute cap.
         check('queue-space check: not tried again half an hour after the last', checksOf(s) === 'queue-space:clean' && s.copies() === 1, `${checksOf(s)} ${s.copies()}`);
         await wait(31 * 60000);
         s.key('#txtNewPlaylistName');
