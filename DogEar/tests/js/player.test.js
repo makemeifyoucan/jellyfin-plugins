@@ -5,7 +5,7 @@
 // First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on a virtual
 // clock (virtual-clock.js says how; VCLOCK_OFF=1 runs on real time). setup()'s own clock (t.clock) still holds its
 // window's Date.now and the timers of a second or more.
-const virtualClock = require('./virtual-clock');
+const virtualClock = require('../../../tools/virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');

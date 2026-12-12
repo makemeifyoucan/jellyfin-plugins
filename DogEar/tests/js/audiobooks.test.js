@@ -5,7 +5,7 @@
 'use strict';
 // First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on a virtual
 // clock (virtual-clock.js says how; VCLOCK_OFF=1 runs on real time).
-const virtualClock = require('./virtual-clock');
+const virtualClock = require('../../../tools/virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
