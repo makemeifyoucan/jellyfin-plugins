@@ -147,24 +147,25 @@ check('pages, our plugins: the names in the plugin folders\' build.yaml, no hidd
 const listed = (...entries) => entries.map(([Name, Status]) => ({ Name, Status }));
 const jellyfins = [['TMDb', 'Active'], ['Studio Images', 'Active']];
 let p = pluginsToCheck(listed(...jellyfins), ours);
-check('pages, none of ours listed (JELLYFIN_LIVE_PLUGINS=none): no page, no finding', JSON.stringify(p) ===
-    '{"active":[],"inactive":[]}', p);
+check('pages, none of ours listed (a start with "none"): no page, no finding, each one absent', JSON.stringify(p) ===
+    '{"active":[],"inactive":[],"absent":["Alpha Plugin","Beta Plugin","Gamma Plugin"]}', p);
 p = pluginsToCheck(listed(...jellyfins, ['Beta Plugin', 'Active']), ours);
 check('pages, one of ours listed: its page alone, Jellyfin\'s own left out', JSON.stringify(p) ===
-    '{"active":["Beta Plugin"],"inactive":[]}', p);
+    '{"active":["Beta Plugin"],"inactive":[],"absent":["Alpha Plugin","Gamma Plugin"]}', p);
 p = pluginsToCheck(listed(['Gamma Plugin', 'Active'], ['Alpha Plugin', 'Active'], ['Beta Plugin', 'Active']), ours);
 check('pages, every one listed: every page, in folder order', JSON.stringify(p.active) ===
-    '["Alpha Plugin","Beta Plugin","Gamma Plugin"]' && !p.inactive.length, p);
+    '["Alpha Plugin","Beta Plugin","Gamma Plugin"]' && !p.inactive.length && !p.absent.length, p);
 p = pluginsToCheck(listed(['Alpha Plugin', 'Superseded'], ['Alpha Plugin', 'Active']), ours);
 check('pages, two versions of one, one of them active: its page, no finding', JSON.stringify(p) ===
-    '{"active":["Alpha Plugin"],"inactive":[]}', p);
+    '{"active":["Alpha Plugin"],"inactive":[],"absent":["Beta Plugin","Gamma Plugin"]}', p);
 p = pluginsToCheck(listed(['Alpha Plugin', 'Active'], ['Beta Plugin', 'Malfunctioned'], ['Gamma Plugin', 'Superseded'],
     ['Gamma Plugin', 'Restart']), ours);
 check('pages, listed but not active: a finding with each status, its page left out', JSON.stringify(p) ===
-    '{"active":["Alpha Plugin"],"inactive":["Beta Plugin (Malfunctioned)","Gamma Plugin (Superseded, Restart)"]}', p);
+    '{"active":["Alpha Plugin"],"inactive":["Beta Plugin (Malfunctioned)","Gamma Plugin (Superseded, Restart)"],' +
+    '"absent":[]}', p);
 p = pluginsToCheck(listed(['Hidden', 'Active'], ['alpha plugin', 'Active']), ours);
 check('pages, names that are no plugin of ours (a hidden folder\'s, another case): left out', JSON.stringify(p) ===
-    '{"active":[],"inactive":[]}', p);
+    '{"active":[],"inactive":[],"absent":["Alpha Plugin","Beta Plugin","Gamma Plugin"]}', p);
 check('pages, loading the tool: no Playwright', !Object.keys(require.cache).some(f => f.includes('playwright')));
 
 console.log(`live-plugins: ${pass} passed, ${fail} failed`);

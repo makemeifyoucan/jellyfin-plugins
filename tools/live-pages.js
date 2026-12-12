@@ -20,7 +20,9 @@ const DEVICES = [
 
 async function main() {
     // Each plugin's page is named after the plugin: the name in its build.yaml, which Jellyfin lists.
-    const { active: pages, inactive } = pluginsToCheck(await installedPlugins(), ourPlugins());
+    const { active: pages, inactive, absent } = pluginsToCheck(await installedPlugins(), ourPlugins());
+    // Said, so a run against a server started with other plugins than meant shows what it skipped.
+    if (absent.length) console.log(`not installed, so not checked: ${absent.join(', ')}`);
     let failed = 0;
     if (inactive.length) {
         failed += inactive.length;
@@ -79,5 +81,5 @@ async function main() {
 }
 
 if (require.main === module) {
-    main().catch(e => { console.error(e.message || e); process.exit(2); });
+    main().catch(e => { console.error(e); process.exit(2); });
 }

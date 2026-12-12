@@ -290,17 +290,19 @@ function splitPlugins(plugins, name, ours) {
     return { own, others, missing };
 }
 
-// This repository's plugins in the server's list (the others, Jellyfin's own TMDb and the like, don't count): the names
-// of those active, and of the rest with their statuses (Disabled, Malfunctioned, NotSupported, Restart; one listed in
-// several versions is active when one of them is, as in splitPlugins). For tools/live-pages.js and the plugins' own.
+// This repository's plugins by the server's list (the others, Jellyfin's own TMDb and the like, don't count): the names
+// of those active, of those listed but not, with their statuses (Disabled, Malfunctioned, NotSupported, Restart; one
+// listed in several versions is active when one of them is, as in splitPlugins), and of those not listed. For
+// tools/live-pages.js and the plugins' own live checks.
 function pluginsToCheck(plugins, ours) {
-    const active = [], inactive = [];
+    const active = [], inactive = [], absent = [];
     for (const name of ours) {
         const entries = plugins.filter(p => p.Name === name);
         if (entries.some(p => p.Status === 'Active')) active.push(name);
         else if (entries.length) inactive.push(`${name} (${entries.map(p => p.Status).join(', ')})`);
+        else absent.push(name);
     }
-    return { active, inactive };
+    return { active, inactive, absent };
 }
 
 // ---- The live server ----
