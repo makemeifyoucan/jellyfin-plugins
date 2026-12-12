@@ -2870,6 +2870,30 @@ function done(t, name) {
         done(t, 'seek the wrapper missed');
     }
     {
+        // More seeks than the notes the player keeps of superseded changes (20), SyncPlay left as above: none is the
+        // wrapper's, so none lands and each one's note, where the player was, stays live; each stream still plays.
+        const A = book('a1', 60);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        const original = t.pm.seek;
+        t.pm.seek = function seekRequest(ticks, player) { return original.call(t.pm, ticks, player); }; // localBindToPlayer
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        t.pm.seek = original; // localUnbindFromPlayer
+        const el = t.el(), played = [];
+        for (let i = 1; i <= 25; i++) {
+            t.media.advance(el, 0.5);
+            t.media.advance(el, 4.5);
+            t.pm.seek((10 + i) * MIN);
+            await turns();
+            const change = last(t.pm.streamInfos);
+            played.push(change.playerStartPositionTicks === (10 + i) * MIN && el.getAttribute('src') === change.url && t.player.streamInfo === change);
+        }
+        check('twenty-five seeks playbackManager.seek\'s wrapper missed (SyncPlay left), one after another: each one\'s stream plays',
+            played.every(Boolean) && t.pm.streamInfos.length === 26 && logged(t, 'stream change of an earlier start or seek: not played').length === 0,
+        { played: played.map(p => (p ? 1 : 0)).join(''), streams: t.pm.streamInfos.length });
+        done(t, 'twenty-five seeks the wrapper missed');
+    }
+    {
         // Direct play fails mid-file (a network error) and jellyfin-web asks a transcode from there, which is slow; the
         // listener taps back 30 s meanwhile, and the element seeks in what it has (the fake does, as the spec's fatal
         // network error after the metadata leaves it seekable; Chromium 158 fires 'seeking' and never 'seeked'). The
@@ -3121,6 +3145,52 @@ function done(t, name) {
         check('Jellyfin\'s Pause between two files, the change over unseen: forgotten, Next later plays the next file', kept && over && t.hub.item() === A2
             && el.paused === false && t.player.paused() === false, { kept, over, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused });
         done(t, 'pause between files, change over unseen');
+    }
+    {
+        // A Pause between two files before jellyfin-web goes on to the next one (its nextTrack waits for getCurrentUser,
+        // held here): that nextTrack, a move begun while the change is under way, keeps it.
+        const A1 = book('a1', 30), A2 = book('a2', 30);
+        const t = await setup({ items: { a1: A1, a2: A2 } });
+        await t.pm.play({ items: [A1, A2] });
+        await turns();
+        const el = t.el(), next = t.pm.nextTrack, plays = () => t.media.log.filter(e => e.el === el && e.type === 'play').length;
+        let goOn = null;
+        t.pm.nextTrack = () => { goOn = next; };
+        t.media.advance(el, 5);
+        t.media.finish(el);
+        await turns();
+        t.pm.playPause();
+        const kept = goOn !== null && t.hub.item() === null && t.hub.changing() > 0, before = plays();
+        t.pm.nextTrack = next;
+        goOn.call(t.pm);
+        await turns();
+        const start = reportsOf(t, 'start', 'a2');
+        check('Jellyfin\'s Pause between two files, before jellyfin-web goes on to the next one: the next file starts paused, with no sound', kept
+            && t.hub.item() === A2 && el.paused === true && t.player.paused() === true && plays() === before && start.length === 1 && start[0].IsPaused === true,
+        { kept, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused, plays: plays() - before, start });
+        done(t, 'pause between files, before jellyfin-web goes on');
+    }
+    {
+        // A Pause after Next, 5 s into the file, whose item another player plays (a song, in Jellyfin's own player): that
+        // player's start ends the move, and the Pause with it.
+        const A1 = book('a1', 30), A2 = book('a2', 30), S = { Id: 's1', Name: 'Song', Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' };
+        const t = await setup({ items: { a1: A1, a2: A2 }, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A1, S, A2] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 5);
+        t.clock(5000);
+        t.pm.nextTrack();
+        t.pm.playPause();
+        const pausedOld = el.paused === true;
+        await turns();
+        const songOn = t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer && t.pm.jellyfinPlays.join() === 's1', forgotten = t.player.paused() === false;
+        t.pm.jellyfinEnded();
+        await turns();
+        check('Jellyfin\'s Pause after Next, its item a song in Jellyfin\'s own player: forgotten as the song starts, the book\'s file after it plays', pausedOld
+            && songOn && forgotten && t.hub.item() === A2 && el.paused === false && t.player.paused() === false,
+        { pausedOld, songOn, forgotten, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused });
+        done(t, 'pause after next to a song');
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a failing playbackstop listener
