@@ -48,7 +48,14 @@ on an older commit, use a worktree at that commit (`git worktree add <dir> <comm
   Every test window, as it closes, fails on any other change to window, document, history, navigator, console, JSON,
   the shared prototypes (`surfacesOf` lists them) or jellyfin-web's ApiClient (a value, a getter, a setter or a flag,
   added or removed), besides the script's own global.
-- Raise either only on purpose, and say why in the commit.
+- **Start-up:** sci.js is over 2,000 lines, so the shared `tools/live-start.js` holds its start-up in a real Jellyfin
+  (the root's *Scripts every device loads*): 20 ms on first visits and 8 ms on reloads, the median with the CPU slowed
+  four times, as a computer's browser and as the Android app. Run it with this plugin alone whenever sci.js changes, and
+  with `--together` in the final check before a release:
+  `node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 20,8 --android`.
+  Measured at 0.3.1.0 (four runs in the cloud container, default settings, maintenance off): medians 5.5-7.9 ms and
+  1.6-2.1 ms. When it fails, make the change cheaper first.
+- Raise any of them only on purpose, and say why in the commit.
 
 ## Reviews and agents
 

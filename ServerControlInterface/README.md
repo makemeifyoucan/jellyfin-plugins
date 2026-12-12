@@ -238,8 +238,13 @@ JELLYFIN_LIVE_PLUGINS=ServerControlInterface node tools/live-pages.js out
 node ServerControlInterface/tools/live-restart.js out
 node ServerControlInterface/tools/live-pages.js out
 node ServerControlInterface/tools/live-maintenance.js out
+node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 20,8 --android
 ./tools/live-server.sh stop
 ```
+
+`tools/live-start.js` (the repository's, README *Checking the plugins in a real Jellyfin*) times sci.js's start with
+the CPU slowed four times, as a computer's browser and as the Android app, and fails when the median passes 20 ms on
+first visits or 8 ms on reloads (0.3.1.0's medians in the cloud container: 5.5-7.9 ms and 1.6-2.1 ms).
 
 `live-restart.js` uses the real dashboard on a desktop and a phone. It schedules a restart and cancels it, then
 restarts with the Restart button, Now. It watches the card through each stage, the page's own reload and the report
