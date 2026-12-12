@@ -14,8 +14,8 @@ build, the live checks and the release steps in full. This file says what a Clau
   Jellyfin API: they change between versions.
 - Device scripts in JavaScript (`Web/*.js` in each project) run inside jellyfin-web, on every device that opens
   Jellyfin.
-- Jellyfin's source, at the live server's version, is in `../jellyfin/` (`jellyfin-web`, `jellyfin-android`,
-  `jellyfin-server`). Check Jellyfin's behaviour there, and cite its file and line.
+- Jellyfin's source is in `../jellyfin/`: `jellyfin-web` and `jellyfin-server` at the live server's version (`v12.4`),
+  `jellyfin-android` at its latest release. Check Jellyfin's behaviour there, and cite its file and line.
 - Shared build and test code is in `tools/`, `build.sh` and the root `Directory.Build.*` files.
 
 ## Common commands
