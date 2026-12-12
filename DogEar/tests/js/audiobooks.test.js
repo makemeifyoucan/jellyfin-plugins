@@ -4798,6 +4798,8 @@ run(async () => {
         let user = 'user1';
         const { w, doc, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
         w.ApiClient.getCurrentUserId = () => user;
+        // Jellyfin 12's session key holds the user (SessionManager.cs:481-482): another user, another session here.
+        w.ApiClient.getSessions = () => Promise.resolve([{ Id: user === 'user1' ? 'sessA' : 'sessA2' }]);
         pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
         await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
         castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book2', pos: 7 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
@@ -4812,6 +4814,10 @@ run(async () => {
         check('cast: the device that controls, another user signed in between two looks: the last user\'s book there no longer shown',
             !!before && /Well|Hero|Ascension|Empire/.test(before) && after !== before && title() !== before, { before, after, later: title() });
         check('... and no bye sent under the new user\'s token', !castSent(calls, 'sessB').some(m => m.op === 'bye'), JSON.stringify(castSent(calls, 'sessB').map(m => m.op)));
+        await waitFor(() => castSent(calls, 'sessB').filter(m => m.op === 'hello').length > 1, 3000);
+        const hellos = castSent(calls, 'sessB').filter(m => m.op === 'hello');
+        check('... and the new user\'s hello is signed with their own session', hellos.length > 1 && hellos[0].from === 'sessA'
+            && hellos[hellos.length - 1].from === 'sessA2', JSON.stringify(hellos.map(m => m.from)));
         w.close();
     }
 

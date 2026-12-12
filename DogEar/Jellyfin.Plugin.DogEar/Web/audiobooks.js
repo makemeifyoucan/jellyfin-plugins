@@ -6935,6 +6935,7 @@
         watchers = {};
         reported = { key: null, at: 0, owed: false };
         observed = null;
+        mySession = null; // Jellyfin 12's session key holds the user (SessionManager.cs:481-482): theirs is another
         if (remote) {
             // Signed out and in between two of watchRemote's looks, which see Jellyfin's same choice of device: the last
             // user's control of it and its book go. No bye: the new user's token would send it for the last user's watch.

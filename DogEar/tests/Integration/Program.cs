@@ -568,7 +568,7 @@ BookIndex.MinRebuildInterval = rebuildInterval;
 Check("managed path test", index.IsManagedPath(Root) && index.IsManagedPath(Root + "/x/y.m4b") && !index.IsManagedPath(Root + "x/y.m4b") && !index.IsManagedPath("/elsewhere/a.mp3"));
 
 var counter = new CountingHandler();
-var http2 = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(counter));
+var http2 = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(counter, disposeHandler: false));
 var meta2 = new BookMetadataService(new AudibleSource(http2, NullLogger<AudibleSource>.Instance), new ITunesSource(http2, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(http2, NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(http2, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance);
 ResponseCache.Clear();
 var r1 = await meta2.SearchAsync("Unfindable Book", "Nobody", default);
@@ -660,7 +660,7 @@ var displayPrefsMgr = Fake<MediaBrowser.Controller.IDisplayPreferencesManager>.C
 // New in your series: canned Audible listings, changed between the checks below
 var newsRoutes = new Dictionary<string, string>();
 var newsHttp = new RouteHandler(newsRoutes);
-var newsLookup = new SeriesLookup(new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(newsHttp)), NullLogger<AudibleSource>.Instance), svc, NullLogger<SeriesLookup>.Instance);
+var newsLookup = new SeriesLookup(new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(newsHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance), svc, NullLogger<SeriesLookup>.Instance);
 var stranger = new User("stranger", "Default", "Default");
 var everyone = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user, stranger } : m.Name == "GetUserById" ? user : Common(m, a));
 var news = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
@@ -840,7 +840,7 @@ var seriesHttp = new RouteHandler(new Dictionary<string, string>
     ["/1.0/catalog/products"] = """{"products":[{"asin":"B002V0QCYU","title":"The Final Empire","release_date":"2009-06-01"},{"asin":"B002V5GLQ4","title":"The Well of Ascension","release_date":"2009-08-01"}, {"asin":"B07F88TSBT","title":"Secret History","release_date":"2016-01-26"},{"asin":"B0PLACEHLD","title":"Ghostbloods","release_date":"2031-01-01"}]}"""
 });
 ResponseCache.Clear();
-var seriesSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(seriesHttp)), NullLogger<AudibleSource>.Instance);
+var seriesSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(seriesHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance);
 var entries = await seriesSrc.GetSeriesAsync("B002V0QCYU", "The Mistborn Saga", default);
 Check("series: one entry per number, numbered only", entries.Select(e => e.Sequence).SequenceEqual(new[] { "1", "2", "3.5", "8" }), string.Join(",", entries.Select(e => e.Sequence)));
 Check("series: titles and placeholders", entries[1].Title == "The Well of Ascension" && entries[0].Asin == "B002V0QCYU" && entries[3].Upcoming && !entries[1].Upcoming);
@@ -852,7 +852,7 @@ var boxHttp = new RouteHandler(new Dictionary<string, string>
     ["/1.0/catalog/products"] = """{"products":[{"asin":"B0BOXSET13","title":"Boxed: Books 1-3","release_date":"2020-01-01"},{"asin":"B0BOXBOOK1","title":"Boxed One","release_date":"2018-01-01"}]}"""
 });
 ResponseCache.Clear();
-var boxed = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(boxHttp)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+var boxed = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(boxHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
 Check("series: a box set keeps its own place beside book 1", boxed.Select(e => e.NumberKey).SequenceEqual(new[] { "1", "1-3" }) && boxed[0].Asin == "B0BOXBOOK1",
     string.Join(",", boxed.Select(e => e.NumberKey + "=" + e.Asin)));
 index.GetBooks().First(b => b.Title == "The Final Empire").Representative.SetProviderId("Audible", "B002V0QCYU");
@@ -1393,7 +1393,7 @@ var asinHttp = new RouteHandler(new Dictionary<string, string>
     ["/1.0/catalog/products/B0TESTASIN"] = """{"product":{"asin":"B0TESTASIN","title":"Catalog Only","authors":[{"name":"Some Author"}],"series":[{"title":"A Series","sequence":"2"}]}}""",
 });
 ResponseCache.Clear();
-var asinSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(asinHttp)), NullLogger<AudibleSource>.Instance);
+var asinSrc = new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(asinHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance);
 var lookup = asinSrc.GetAsync("B0TESTASIN", default);
 Check("audible: unknown to Audnexus -> the catalog's own record", await Task.WhenAny(lookup, Task.Delay(5000)) == lookup && lookup.Result is { Title: "Catalog Only", Series: "A Series", SeriesIndex: "2" } && asinHttp.Calls == 2, asinHttp.Calls.ToString());
 var nowhere = asinSrc.GetAsync("B0NOWHERE1", default);
@@ -1721,7 +1721,7 @@ Check("a book split across two folders: each bookmark goes with its file, none i
     $"{string.Join(",", store.GetBookmarks(user.Id, phlebas.Id).Select(b => b.Note))} | {string.Join(",", store.GetBookmarks(user.Id, games.Id).Select(b => b.Note))}");
 
 // ---------- Identify: the picked match replaces the previous one's leftovers; automatic runs keep an admin's cover
-System.Net.Http.IHttpClientFactory Http(System.Net.Http.HttpMessageHandler h) => Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(h));
+System.Net.Http.IHttpClientFactory Http(System.Net.Http.HttpMessageHandler h) => Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(h, disposeHandler: false)); // as Jellyfin's factory: lookups dispose their client
 BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary)
 {
     var none = Http(new NotFoundHandler());

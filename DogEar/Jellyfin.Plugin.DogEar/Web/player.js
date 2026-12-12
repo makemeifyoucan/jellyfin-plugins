@@ -178,7 +178,7 @@
         var absolute = null;      // whether a transcode's clock starts at the file's (true) or at 0; null: not known yet
         var pendingStartS = null; // direct play: the start position, until the element has gone there
         var startSeek = false;    // the element is seeking to that start (its 'seeking' is queued): no seek of the listener's
-        var seekTo = null;        // {ms, from, at, element, n, late}: a seek on its way (see "where a seek lands")
+        var seekTo = null;        // {ms, from, at, element, n, late, held}: a seek on its way (see "where a seek lands")
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
         var pausedAt = 0;         // when the listener paused (smart rewind)

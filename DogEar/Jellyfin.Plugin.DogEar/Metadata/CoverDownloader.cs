@@ -62,7 +62,8 @@ public sealed class CoverDownloader
         // (`MediaBrowser.Providers/Manager/ItemImageProvider.cs:599`); a GET holds nothing to free.
         var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
         request.Headers.Accept.ParseAdd("image/*");
-        return await SourceBase.Client(_http).SendAsync(request, ct).ConfigureAwait(false);
+        using var client = SourceBase.Client(_http); // the answer is read whole before SendAsync returns
+        return await client.SendAsync(request, ct).ConfigureAwait(false);
     }
 
     /// <summary>
