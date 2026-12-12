@@ -52,7 +52,8 @@ as its last line, and exits non-zero on a failure.
 - Respect nullable types. Use `!` only with a comment saying why.
 - Dispose with `using`.
 - The build has 0 warnings. `Directory.Build.targets` makes every warning in a plugin's project an error, unused usings
-  (IDE0005) included, except NuGet's audit warnings: an advisory on a package Jellyfin pulls in is no plugin's to fix.
+  (IDE0005) included, except NuGet's audit warnings (NU1900-NU1905): an advisory on a package Jellyfin pulls in is no
+  plugin's to fix.
 - A type per file, except small types only one other type uses (a plugin's `CLAUDE.md` names any other exception).
 
 ## One plugin per conversation
@@ -65,7 +66,7 @@ as its last line, and exits non-zero on a failure.
 - Exception: a Jellyfin bug that hits audiobooks in DogEar's player is fixed in DogEar.
 - Web Client Fixes acts only on Jellyfin's own players; DogEar only on its own. Neither looks for the other. A hook both
   wrap (`Events.trigger`, playbackManager's `play`, `stop`, `seekMs`) is wrapped once by each, and each passes the call
-  on. Each keeps the marks the other sets on its wrapper (DogEar's `__dogearStop`, kept by Web Client Fixes'
+  on. Web Client Fixes' wrappers keep the marks other plugins set on theirs (DogEar's `__dogearStop`, through
   `keepMarks`). Either can load first.
 - Shipped code (what goes in a plugin's zip) is never shared. A patch two plugins need is written in each. The first to
   fix it puts a copy (commit, code, tests) in an item for the other, and does the same for later changes. DogEar first:
@@ -102,8 +103,8 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 
 **One kind of change per commit:**
 - **Reorganize:** moves, comments, layout. Nothing else. Prove it with `tools/check-moves.sh --plugin <Folder> <base>`,
-  not by reading. Read what the tool lists as not checked, and give those files a `medium` review. Every suite keeps
-  its pass count.
+  not by reading. Read what the tool lists as not checked. CSS, HTML or a moved shell script take a `medium` review; a
+  reorganize the tool checks in full needs none. Every suite keeps its pass count.
 - **Simplify:** the same behaviour from different code, never inside a reorganize commit. A test pinning the path goes
   first and still passes after. A bug it finds is a fix, in its own commit. A redesign it suggests becomes an item.
 - **Fix:** the steps below.
@@ -177,7 +178,7 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   A first release and a batch over 1,000 lines reorganize before the next version commit. Reorganize only when no other
   open branch changes the same files, and never between a version commit and its manifest. When such a branch holds up
   a release, merge it if it is yours; otherwise the user chooses between waiting and releasing without the reorganize
-  (it then comes before the following version commit). A first release always waits.
+  (it then comes before the following version commit). A first release always waits for its reorganize.
 
 ## The cloud environment
 
