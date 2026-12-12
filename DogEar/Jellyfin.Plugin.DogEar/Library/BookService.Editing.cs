@@ -70,8 +70,12 @@ public sealed partial class BookService
     // Saves the edit with the plugin, so a rename or a conversion puts it back (ReapplyAsync), and returns it.
     private BookOverride RecordEdit(Book book, EditRequest req)
     {
-        // The fields an edit doesn't touch (cover, chapters) stay as they are.
-        var o = _overrides.Get(book.Key) ?? new BookOverride();
+        // The fields an edit doesn't touch (cover, chapters) stay as they are, also when they change meanwhile (Update).
+        return _overrides.Update(book.Key, had => Edited(had ?? new BookOverride(), book, req))!; // never null: Edited returns it
+    }
+
+    private static BookOverride Edited(BookOverride o, Book book, EditRequest req)
+    {
         o.Title = Changed(req.Title, book.FolderTitle);
         o.Author = Trimmed(req.Author);
         o.Series = req.Series is null ? null : req.Series.Trim();
@@ -85,7 +89,6 @@ public sealed partial class BookService
         o.Publisher = Trimmed(req.Publisher);
         o.Asin = Trimmed(req.Asin)?.ToUpperInvariant();
         o.TieTo(book.KeyAt(0), replace: true);
-        _overrides.Set(book.Key, o);
         return o;
     }
 
@@ -165,8 +168,14 @@ public sealed partial class BookService
     public void ForgetItemEdits(Book book, bool coverReplaced)
     {
         // A cover set on its own (upload or URL) is no item edit, and is replaced all the same.
-        if (_overrides.Get(book.Key) is { } o && (o.HasItemEdits || (coverReplaced && o.HasOwnCover)))
+        string? copy = null;
+        _overrides.Update(book.Key, o =>
         {
+            if (o is null || !(o.HasItemEdits || (coverReplaced && o.HasOwnCover)))
+            {
+                return null;
+            }
+
             o.HasItemEdits = false;
             o.Overview = null;
             o.Genres = null;
@@ -175,16 +184,16 @@ public sealed partial class BookService
             o.Asin = null;
             if (coverReplaced)
             {
-                if (o.CoverFile is not null)
-                {
-                    DeleteCoverCopy(o.CoverFile); // the match's cover replaced it: the copy would only take up space
-                }
-
+                copy = o.CoverFile; // the match's cover replaced it: the copy would only take up space
                 o.CoverFile = null;
                 o.CoverUrl = null;
             }
 
-            _overrides.Set(book.Key, o);
+            return o;
+        });
+        if (copy is not null)
+        {
+            DeleteCoverCopy(copy);
         }
     }
 
@@ -213,8 +222,7 @@ public sealed partial class BookService
         }
 
         var current = GetChapters(book, out var embedded);
-        var o = _overrides.Get(book.Key) ?? new BookOverride();
-        var edit = o.ChaptersFor(book) ?? new ChapterEdit { Files = book.FileKeys() };
+        var edit = _overrides.Get(book.Key)?.ChaptersFor(book) ?? new ChapterEdit { Files = book.FileKeys() };
 
         string Title(ChapterEditDto c, int number) =>
             string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : c.Title.Trim()[..Math.Min(200, c.Title.Trim().Length)];
@@ -275,9 +283,16 @@ public sealed partial class BookService
             }
         }
 
-        o.Chapters = edit;
-        o.TieTo(book.KeyAt(0));
-        _overrides.Set(book.Key, o);
+        // Onto the record as it is now: its other fields changed since the read above (an Identify's ForgetItemEdits, a
+        // cover) stay. The chapters are this list's, built on the read above: a chapter save or a migration landing in
+        // between is replaced (dogear-chapter-save-races).
+        _overrides.Update(book.Key, o =>
+        {
+            o ??= new BookOverride();
+            o.Chapters = edit;
+            o.TieTo(book.KeyAt(0));
+            return o;
+        });
         foreach (var (file, marks) in save)
         {
             try
@@ -415,16 +430,20 @@ public sealed partial class BookService
 
     private void RememberCover(Book book, string? file, string? url)
     {
-        var o = _overrides.Get(book.Key) ?? new BookOverride();
-        if (o.CoverFile is not null && o.CoverFile != file)
+        string? replaced = null;
+        _overrides.Update(book.Key, o =>
         {
-            DeleteCoverCopy(o.CoverFile);
+            o ??= new BookOverride();
+            replaced = o.CoverFile != file ? o.CoverFile : null;
+            o.CoverFile = file;
+            o.CoverUrl = url;
+            o.TieTo(book.KeyAt(0));
+            return o;
+        });
+        if (replaced is not null)
+        {
+            DeleteCoverCopy(replaced);
         }
-
-        o.CoverFile = file;
-        o.CoverUrl = url;
-        o.TieTo(book.KeyAt(0));
-        _overrides.Set(book.Key, o);
     }
 
     private void DeleteCoverCopy(string path)

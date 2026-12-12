@@ -3,7 +3,9 @@
 //   ./build.sh --plugin DogEar
 //   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
 //     'trap "./tools/live-server.sh stop" EXIT; JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh &&
-//      node DogEar/tools/live-player.js'
+//      ./tools/live-media.py --sets books && node DogEar/tools/live-player.js'
+// tools/live-media.py makes the Books library it reads (Live Author's Long Book, Multi Book and Live Book); run again,
+// it adds only what is missing. Without it a fresh server has no books and the set-up fails.
 // tools/live-server.sh starts a server only inside the build lock, held around the whole check (the repository's
 // README, Checking the plugins in a real Jellyfin). Before a release, again with every plugin installed: the same with
 // no JELLYFIN_LIVE_PLUGINS.

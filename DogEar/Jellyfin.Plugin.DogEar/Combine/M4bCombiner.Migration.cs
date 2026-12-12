@@ -185,10 +185,17 @@ public sealed partial class M4bCombiner
         _store.MoveSettings(null, m.OldBookId, book.Id, key); // everyone's speed and voice boost for the book
         _books.Listening.MoveBook(m.OldBookId, book.Id, key); // and everyone's listening history
 
-        if (_overrides.Get(book.Key) is { } o)
+        // Read, moved and saved in one hold of the store's lock: an edit saved meanwhile isn't lost (BookOverrides.Update).
+        if (_overrides.Update(book.Key, o =>
+            {
+                if (o is not null)
+                {
+                    FollowFiles(o, m, book);
+                }
+
+                return o;
+            }) is { } o)
         {
-            FollowFiles(o, m, book);
-            _overrides.Set(book.Key, o);
             BookService.ChaptersChanged();
             try
             {
