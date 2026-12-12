@@ -4,7 +4,8 @@
 // (or point NODE_PATH at any node_modules folder with the root package.json's packages; WCF_SCRIPT=<file> tests
 // another copy of the script, such as the one the server sends)
 //
-// Each test(group, fn) block has a window of its own and shares nothing with the others, so they all run at once.
+// Each test(group, fn) block has a window of its own and shares nothing with the others, so they all run at once, on the
+// shared virtual clock (tools/virtual-clock.js), shared out among up to four processes (parts.js).
 // A block's checks print their failures under its name: its group (the fix) and its number in that group. The windows a
 // block opens (setup) are closed when it ends.
 // Sections: the shared helpers (the runner; what a page did, and cases; the page (setup), events, media, requests; the
@@ -14,6 +15,22 @@
 // this file to that order.
 
 // ================================================================ shared: the runner (the script, waits, test, check)
+// Up to four processes (one a core), each running its share of the blocks, unless WCF_PARTS says otherwise (parts.js
+// says how): this one only starts them and adds up their counts, so it loads nothing else.
+const parts = require('./parts');
+// WCF_TRACE=<file>: every check's block, name and result, a JSON line each, to compare two runs (sorted: the blocks run
+// at once, so their checks interleave differently from run to run). Emptied once per run, here: the parts it starts add
+// to it.
+const TRACE = process.env.WCF_TRACE;
+if (TRACE && !parts.started) { require('fs').writeFileSync(TRACE, ''); }
+if (parts.parent) {
+    parts.run(__filename);
+    return; // node runs this file as a function (CommonJS), so it can end here
+}
+// First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on the shared
+// virtual clock (tools/virtual-clock.js says how; VCLOCK_OFF=1 runs on real time), so a wait for fixes.js's own seconds
+// takes none.
+const virtualClock = require('../../../tools/virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
@@ -42,7 +59,8 @@ function test(group, fn) {
 }
 function checker(block) {
     return (name, ok, detail) => {
-        if (ok) { pass++; } else { fail++; console.log('FAIL [' + block + '] ' + name + (detail !== undefined ? ' ' + detail : '')); }
+        if (TRACE) { fs.appendFileSync(TRACE, JSON.stringify({ block, name, ok: !!ok }) + '\n'); }
+        if (ok) { pass++; virtualClock.progress(); } else { fail++; console.log('FAIL [' + block + '] ' + name + (detail !== undefined ? ' ' + detail : '')); }
     };
 }
 
@@ -350,9 +368,23 @@ function renderReact(w, client) {
 // ================================================================ shared: clocks, timers, players and playbackManager
 // A page clock ahead of the real one by by() ms.
 const shiftClock = (win, by) => { const clock = win.Date.now.bind(win.Date); win.Date.now = () => clock() + by(); };
-// A page's timers whose delay hold(ms) picks, kept in held ({ fn, ms }) for the test to run; the others set as usual.
-// A held timer's id is above any jsdom gives (above 0, as browsers give), so clearing it can't clear a real timer.
-const holdTimers = (win, held, hold) => { const later = win.setTimeout.bind(win); win.setTimeout = (fn, ms) => (hold(ms) ? 1e6 + held.push({ fn, ms }) : later(fn, ms)); };
+// A page's timers whose delay pick(ms) picks, noted in list ({ ms, at, ran, cleared }) as they are set, and run as
+// usual, on the clock: the fix's waits, for a test to check. pending(list): those still to run; runNext(list) lets the
+// clock run until the first of them has, runAll(list) until all have, those they set included.
+function noteTimers(win, list, pick) {
+    const later = win.setTimeout.bind(win), unset = win.clearTimeout.bind(win);
+    win.setTimeout = (fn, ms, ...a) => {
+        if (!pick(ms)) { return later(fn, ms, ...a); }
+        const t = { ms, at: Date.now() + ms };
+        list.push(t);
+        return (t.id = later((...args) => { t.ran = true; fn(...args); }, ms, ...a));
+    };
+    win.clearTimeout = id => { const t = list.find(x => x.id === id); if (t) { t.cleared = true; } unset(id); };
+}
+const pending = list => list.filter(t => !t.ran && !t.cleared);
+// Until it has run, not only fallen due: VCLOCK_LATE and VCLOCK_JITTER run a timer late.
+const runNext = async list => { const [t] = pending(list); while (t && !t.ran && !t.cleared) { await wait(Math.max(1, t.at - Date.now())); } };
+const runAll = async list => { while (pending(list).length) { await runNext(list); } };
 
 // jellyfin-web's own local players as playbackManager lists them, and another plugin's.
 const playsType = type => mediaType => mediaType === type;
@@ -389,7 +421,7 @@ const castWorld = async (fixes, opts = {}) => {
     const app = opts.app !== false, jf = opts.jellyfin || {};
     const events = jellyfinEvents();
     let win = null, sessionCount = 0, currentResolve = null, currentReject = null, pairingId = null;
-    const c = { noChoice: false, sent: [], sessions: [], newest: null, requests: 0, initializes: 0, activations: 0, pairErrors: 0, bar: null, closed: 0, timeupdates: 0, looks: [] };
+    const c = { noChoice: false, sent: [], sessions: [], newest: null, requests: 0, initializes: 0, activations: 0, pairErrors: 0, bar: null, closed: 0, timeupdates: 0 };
     const receiver = {
         item: null, position: 0,
         // To the sender: the bridge hands it to its newest Session (Chrome's library has one a session).
@@ -531,12 +563,6 @@ const castWorld = async (fixes, opts = {}) => {
             if (app) { w.NativeInterface = {}; }
             w.Events = events;
             w.chrome = { cast: chromeCast };
-            // opts.holdLooks: the 10 s look after playbackstart is held, to be run by hand (c.looks)
-            if (opts.holdLooks) {
-                const later = w.setTimeout.bind(w), clear = w.clearTimeout.bind(w);
-                w.setTimeout = (fn, ms) => (ms === 10000 ? 1e6 + c.looks.push({ fn, cleared: false }) : later(fn, ms));
-                w.clearTimeout = id => (id > 1e6 ? (c.looks[id - 1e6 - 1].cleared = true) : clear(id));
-            }
         }
     });
     if (app) { s.w.NavigationHelper = { playbackManager: pm }; }
@@ -1122,16 +1148,14 @@ async function speedChanges(fixes, opts = {}) {
         check('report: sent once signed in', later.length === 1 && later[0].length === 1 && later[0][0].Fix === 'wake-audio' && /play \(was suspended\)/.test(later[0][0].Detail));
     });
     test('reports', async check => {
-        // A clock of our own, and the minute-long report timers held so the test can run them.
+        // The minute-long report timers noted, to check the fix's wait.
         const pm = buggyPm();
-        const held = [];
-        let offset = 0;
+        const timers = [];
         const { w, posts } = await setup(['stale-player', 'wake-audio'], {
             before: win => {
                 win.NativeInterface = {};
                 win.NavigationHelper = { playbackManager: pm };
-                holdTimers(win, held, ms => ms > 30000);
-                shiftClock(win, () => offset);
+                noteTimers(win, timers, ms => ms > 30000);
             }
         });
         await wait(300);
@@ -1148,48 +1172,41 @@ async function speedChanges(fixes, opts = {}) {
         await wait(50);
         const counts = () => posts.map(p => p.body.map(r => r.Fix + ':' + r.Count).join('+')).join();
         check('count: the first step is reported at once, as 1', posts.length === 1 && counts() === 'stale-player:1', counts());
-        check('count: the next steps that minute, of every fix, wait for one report at its end', held.length === 1 && held[0].ms <= 60000 && held[0].ms > 59000, JSON.stringify(held.map(h => h.ms)));
-        offset = 61000;
-        held[0].fn();
+        check('count: the next steps that minute, of every fix, wait for one report at its end', timers.length === 1 && pending(timers).length === 1 && timers[0].ms <= 60000 && timers[0].ms > 59000, JSON.stringify(timers));
+        await runNext(timers);
         await wait(50);
         check('count: ...one request, which carries both fixes, each with its count and latest detail', counts() === 'stale-player:1,stale-player:2+wake-audio:1' && /before play/.test(posts[1].body[0].Detail) &&
             /play \(was suspended\)/.test(posts[1].body[1].Detail) && appliedCount(w, 'stale-player') === 3, counts());
-        check('count: nothing left to report: no further timer', held.length === 1);
+        check('count: nothing left to report: no further timer', timers.length === 1 && !pending(timers).length, JSON.stringify(timers));
     });
     test('reports', async check => {
-        // A report waits for the sign-in however long that takes (a fix stepping in on the sign-in page): the 2-second
-        // looks held, so the test runs them.
+        // A report waits for the sign-in however long that takes (a fix stepping in on the sign-in page).
+        const { w } = await setup(['wake-audio'], { apiClient: false });
         const looks = [];
-        const { w } = await setup(['wake-audio'], {
-            apiClient: false,
-            before: win => { const later = win.setTimeout.bind(win); win.setTimeout = (fn, ms) => (ms === 2000 ? looks.push(fn) : later(fn, ms)); }
-        });
+        noteTimers(w, looks, ms => ms >= 1000);
         const ctx = new w.AudioContext(), a = addMedia(w, 'audio');
         a.className = 'mediaPlayerAudio hide';
         ctx.createMediaElementSource(a);
         ctx.state = 'suspended';
         a.dispatchEvent(new w.Event('play'));
-        await wait(50);
-        for (let i = 0; i < 45 && looks.length; i++) {
-            looks.shift()(); // a minute and a half without a sign-in
-        }
-        const waiting = looks.length;
+        await wait(90000); // a minute and a half without a sign-in
+        const waiting = pending(looks).length, looked = looks.length;
         const sent = [];
         w.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { sent.push(JSON.parse(r.data)); return Promise.resolve(); } };
-        looks.splice(0).forEach(f => f());
-        check('report: still waiting after a minute and a half without a sign-in, one look at a time; sent once signed in', waiting === 1 && sent.length === 1 && sent[0].length === 1 && sent[0][0].Fix === 'wake-audio' && sent[0][0].Count === 1 && looks.length === 0, waiting + ' ' + JSON.stringify(sent));
+        await wait(2100);
+        check('report: still waiting after a minute and a half without a sign-in, one look at a time; sent once signed in, no look left', waiting === 1 && looked > 40 && sent.length === 1 && sent[0].length === 1 && sent[0][0].Fix === 'wake-audio' && sent[0][0].Count === 1 && !pending(looks).length,
+            `${waiting} ${looked} ${pending(looks).length} ${JSON.stringify(sent)}`);
     });
     function failingServer(fixes) {
-        const pm = buggyPm(), held = [], sent = [];
-        const t = { pm, held, sent, offset: 0, answer: () => Promise.resolve() };
+        const pm = buggyPm(), timers = [], sent = [];
+        const t = { pm, timers, sent, answer: () => Promise.resolve() };
         t.ready = setup(fixes, {
             apiClient: false,
             before: win => {
                 win.NativeInterface = {};
                 win.NavigationHelper = { playbackManager: pm };
                 win.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { sent.push({ url: r.url, body: JSON.parse(r.data) }); return t.answer(); } };
-                holdTimers(win, held, ms => ms > 30000);
-                shiftClock(win, () => t.offset);
+                noteTimers(win, timers, ms => ms > 30000);
             }
         });
         t.step = async id => { pm._loaded = false; await pm.play({ ids: [id] }); await wait(50); };
@@ -1203,20 +1220,18 @@ async function speedChanges(fixes, opts = {}) {
         await wait(300);
         t.answer = () => Promise.reject({ status: 503 });
         await t.step('a');
-        const resent = t.applied().join() === '1' && t.held.length === 1;
+        const resent = t.applied().join() === '1' && pending(t.timers).length === 1;
         await t.step('b');
         t.answer = () => Promise.resolve();
-        t.offset = 61000;
-        t.held.shift().fn();
+        await runNext(t.timers);
         await wait(50);
-        check('report: not taken (503): sent again a minute later, with what stepped in since', resent && t.applied().join() === '1,2' && !t.held.length, t.applied().join() + ' ' + t.held.length);
+        check('report: not taken (503): sent again a minute later, with what stepped in since', resent && t.applied().join() === '1,2' && !pending(t.timers).length, t.applied().join() + ' ' + JSON.stringify(t.timers));
         // Refused (400: a fix this server doesn't know): final.
         t.answer = () => Promise.reject({ status: 400 });
         await t.step('c');
-        t.offset = 122000;
-        t.held.shift().fn();
+        await runNext(t.timers);
         await wait(50);
-        check('report: refused (400): not sent again', t.applied().join() === '1,2,1' && !t.held.length, t.applied().join() + ' ' + t.held.length);
+        check('report: refused (400): not sent again', t.applied().join() === '1,2,1' && !pending(t.timers).length, t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
     test('reports', async check => {
         // The page hidden (another app, the screen off, a tab closing) while steps wait for their minute: sent then.
@@ -1225,13 +1240,13 @@ async function speedChanges(fixes, opts = {}) {
         await wait(300);
         await t.step('a');
         await t.step('b');
-        const waited = t.applied().join() === '1' && t.held.length === 1;
+        const waited = t.applied().join() === '1' && pending(t.timers).length === 1;
         const hide = hidden => { Object.defineProperty(w.document, 'hidden', { value: hidden, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); };
         hide(true);
         await wait(50);
         check('report: the page hidden while a step waits for its minute: sent then', waited && t.applied().join() === '1,1', t.applied().join());
         await t.step('c'); // still hidden: audio playing in the background, say
-        check('report: ...a step while hidden waits for its minute again', t.applied().join() === '1,1' && t.held.length === 2, t.applied().join() + ' ' + t.held.length);
+        check('report: ...a step while hidden waits for its minute again', t.applied().join() === '1,1' && t.timers.length === 2 && pending(t.timers).length === 1, t.applied().join() + ' ' + JSON.stringify(t.timers));
         hide(false);
         await wait(50);
         const shown = t.applied().join() === '1,1';
@@ -1254,7 +1269,7 @@ async function speedChanges(fixes, opts = {}) {
         t.answer = () => Promise.resolve();
         answer();
         await wait(50);
-        check('report: the page hidden while a report is on its way: what waits behind it goes as that one is answered', t.applied().join() === '1,1' && !t.held.length, t.applied().join() + ' ' + t.held.length);
+        check('report: the page hidden while a report is on its way: what waits behind it goes as that one is answered', t.applied().join() === '1,1' && !t.timers.length, t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
     test('reports', async check => {
         // Hidden and back again before the report on its way is answered: what waits behind it keeps its minute.
@@ -1271,7 +1286,7 @@ async function speedChanges(fixes, opts = {}) {
         t.answer = () => Promise.resolve();
         answer();
         await wait(50);
-        check('report: hidden and shown again while a report is on its way: what waits behind it waits for its minute', t.applied().join() === '1' && t.held.length === 1, t.applied().join() + ' ' + t.held.length);
+        check('report: hidden and shown again while a report is on its way: what waits behind it waits for its minute', t.applied().join() === '1' && pending(t.timers).length === 1, t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
     test('reports', async check => {
         // A report held until a late sign-in: the next minute counts from its answer, so what stepped in while it waited
@@ -1282,25 +1297,28 @@ async function speedChanges(fixes, opts = {}) {
         w.ApiClient.accessToken = () => token;
         await wait(300);
         await t.step('a'); // on the sign-in page
-        t.offset = 60000;
+        await wait(60000);
         await t.step('b');
-        t.offset = 300000;
+        await wait(240000);
         token = 't'; // signed in five minutes later
         await wait(2100); // the next look for the sign-in
-        check('report: held until a late sign-in: sent then, and what stepped in meanwhile a minute after it', t.applied().join() === '1' && t.held.length === 1 && t.held[0].ms > 59000 && t.held[0].ms <= 60000,
-            t.applied().join() + ' ' + JSON.stringify(t.held.map(h => h.ms)));
+        const next = pending(t.timers);
+        check('report: held until a late sign-in: sent then, and what stepped in meanwhile a minute after it (the one minute timer set)', t.applied().join() === '1' && t.timers.length === 1 && next.length === 1 && next[0].ms > 59000 && next[0].ms <= 60000,
+            t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
     test('reports', async check => {
         // The clock set back after a report (a TV's clock put right): the next report waits a minute at most.
         const t = failingServer(['stale-player']);
-        await t.ready;
+        const { w } = await t.ready;
+        let offset = 0;
+        shiftClock(w, () => offset);
         await wait(300);
-        t.offset = 3 * 3600000;
+        offset = 3 * 3600000;
         await t.step('a');
-        t.offset = 0;
+        offset = 0;
         await t.step('b');
-        check('report: the clock set back three hours after a report: the next waits a minute, not three hours', t.applied().join() === '1' && t.held.length === 1 && t.held[0].ms <= 60000,
-            t.applied().join() + ' ' + JSON.stringify(t.held.map(h => h.ms)));
+        check('report: the clock set back three hours after a report: the next waits a minute, not three hours', t.applied().join() === '1' && pending(t.timers).length === 1 && t.timers[0].ms <= 60000,
+            t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
     test('reports', async check => {
         // Checking, the server out of reach (a network error): the check's result is sent again a minute later.
@@ -1310,12 +1328,11 @@ async function speedChanges(fixes, opts = {}) {
         t.answer = () => Promise.reject(new TypeError('Failed to fetch'));
         await t.step('a');
         const checked = () => t.sent.filter(x => /Checked$/.test(x.url)).map(x => x.body.Result);
-        const first = checked().join() === 'bug' && t.held.some(h => h.ms === 60000);
+        const first = checked().join() === 'bug' && pending(t.timers).some(h => h.ms === 60000);
         t.answer = () => Promise.resolve();
-        t.offset = 61000;
-        t.held.splice(0).forEach(h => h.fn());
+        await runAll(t.timers);
         await wait(50);
-        check('report: a check\'s result not taken: sent again a minute later, then no more', first && checked().join() === 'bug,bug' && t.applied().join() === '1,1' && !t.held.length, checked().join() + ' ' + t.applied().join() + ' ' + t.held.length);
+        check('report: a check\'s result not taken: sent again a minute later, then no more', first && checked().join() === 'bug,bug' && t.applied().join() === '1,1' && !pending(t.timers).length, checked().join() + ' ' + t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
 
     // ================================================================ stale-player (#8900)
@@ -1619,9 +1636,8 @@ async function speedChanges(fixes, opts = {}) {
         check('0.15 stale: a change of item from nextTrack holds back the clearing before play too', !appliedCount(next.w, 'stale-player') && next.pm.started.join() === 'song2' && next.pm.swallowed === 1, JSON.stringify(next.w.__webClientFixes.log));
     });
     test('stale-player', async check => {
-        // A play whose promise never settles holds the judgement back for 15 s at most (the clock moved on here).
-        const held = [];
-        let offset = 0;
+        // A play whose promise never settles holds the judgement back for 15 s at most.
+        const timers = [];
         const events = jellyfinEvents();
         const audioPlayer = htmlAudioPlayer();
         const pm = currentPm(audioPlayer, {
@@ -1634,16 +1650,14 @@ async function speedChanges(fixes, opts = {}) {
                 win.NativeInterface = {};
                 win.NavigationHelper = { playbackManager: pm };
                 win.Events = events;
-                holdTimers(win, held, ms => ms > 10000);
-                shiftClock(win, () => offset);
+                noteTimers(win, timers, ms => ms > 10000);
             }
         });
         await wait(50);
         pm.play({ items: [{ Id: 'song2' }] });
         await wait(4000);
-        check('0.15 stale: a play that never settles: nothing cleared while it may still land', pm._currentPlayer === audioPlayer && held.length === 1 && held[0].ms > 15000 && held[0].ms < 16000, JSON.stringify(held.map(h => h.ms)));
-        offset = 15200;
-        held[0].fn();
+        check('0.15 stale: a play that never settles: nothing cleared while it may still land', pm._currentPlayer === audioPlayer && timers.length === 1 && pending(timers).length === 1 && timers[0].ms > 15000 && timers[0].ms < 16000, JSON.stringify(timers));
+        await runNext(timers);
         await wait(3700);
         await until(() => pm._currentPlayer === null);
         check('0.15 stale: ...15 s on, the leftover is cleared as idle', pm._currentPlayer === null && /idle/.test(logDetail(w, 0)), JSON.stringify(w.__webClientFixes.log));
@@ -2278,15 +2292,12 @@ async function speedChanges(fixes, opts = {}) {
     // playbackManager, and never sends "itemstopped". A home row (emby-itemscontainer, data-monitor "videoplayback")
     // reloads on playbackManager's "playbackstop" for a video. fixed: an app that announces the stop itself.
     const homeSetup = async (query, opts = {}) => {
-        let offset = 0;
         const s = await setup(query, {
             before: win => {
                 win.NativeInterface = {}; // the app's bridge, there before the page loads
                 win.Events = jellyfinEvents();
-                shiftClock(win, () => offset);
             }
         });
-        s.later = ms => { offset += ms; };
         s.pm = {};
         s.reloads = [];
         s.w.Events.on(s.pm, 'playbackstop', (e, info) => {
@@ -2324,27 +2335,27 @@ async function speedChanges(fixes, opts = {}) {
         check('home: the app\'s player still gets the video', s.exo.played.join() === 'ep1');
         s.touch();
         check('home: a touch while the player is starting isn\'t "back"', s.reloads.length === 0);
-        s.later(60000);
+        await wait(60000);
         s.touch();
         check('home: back from the app\'s player: the end is announced, and the rows reload', s.reloads.join() === 'ep1' && appliedCount(s.w, 'home-refresh') === 1 && /Episode 1/.test(logDetail(s.w, 0)));
         s.touch();
         check('home: once per video', s.reloads.length === 1);
         s.watch({ Id: 'song', MediaType: 'Audio' });
-        s.later(60000);
+        await wait(60000);
         s.touch();
         check('home: audio isn\'t watched (it plays in Jellyfin\'s own player)', s.reloads.length === 1);
     });
     test('home-refresh', async check => {
         const s = await homeSetup([]);
         s.watch(EP);
-        s.later(60000);
+        await wait(60000);
         s.touch();
         check('home: switched off: nothing announced', s.reloads.length === 0 && s.exo.played.join() === 'ep1');
     });
     test('home-refresh', async check => {
         const s = await homeSetup('f=&c=home-refresh');
         s.watch(EP);
-        s.later(60000);
+        await wait(60000);
         s.touch();
         await wait(30);
         check('home check: not announced by Jellyfin: "bug", and announced', checksOf(s) === 'home-refresh:bug' && s.reloads.join() === 'ep1', checksOf(s));
@@ -2352,7 +2363,7 @@ async function speedChanges(fixes, opts = {}) {
     test('home-refresh', async check => {
         const s = await homeSetup('f=&c=home-refresh', { fixed: true });
         s.watch(EP);
-        s.later(60000);
+        await wait(60000);
         s.close();
         s.touch();
         await wait(30);
@@ -2361,7 +2372,7 @@ async function speedChanges(fixes, opts = {}) {
     test('home-refresh', async check => {
         const s = await homeSetup('f=&w=home-refresh');
         s.watch(EP);
-        s.later(60000);
+        await wait(60000);
         s.touch();
         await wait(30);
         check('home watch: not announced: told, the fix is on again, and announced', checksOf(s) === 'home-refresh:bug' && modeOf(s.w, 'home-refresh') === 'fix' && s.reloads.join() === 'ep1', checksOf(s));
@@ -2369,7 +2380,6 @@ async function speedChanges(fixes, opts = {}) {
     test('home-refresh', async check => {
         // home-refresh listens for touches and keys only while a video is out in the app's player.
         const listening = new Set();
-        let offset = 0;
         const s = await setup(['home-refresh'], {
             before: win => {
                 win.NativeInterface = {};
@@ -2377,7 +2387,6 @@ async function speedChanges(fixes, opts = {}) {
                 const add = win.document.addEventListener.bind(win.document), remove = win.document.removeEventListener.bind(win.document);
                 win.document.addEventListener = (type, fn, o) => { if (type === 'pointerdown') { listening.add(fn); } return add(type, fn, o); };
                 win.document.removeEventListener = (type, fn, o) => { if (type === 'pointerdown') { listening.delete(fn); } return remove(type, fn, o); };
-                shiftClock(win, () => offset);
             }
         });
         check('0.14 home: no touch listener until a video goes to the app\'s player', listening.size === 0);
@@ -2385,7 +2394,7 @@ async function speedChanges(fixes, opts = {}) {
         const exo = new (class { constructor() { s.w.ExoPlayer = this; this.playbackManager = pm; } play() { return Promise.resolve(); } })();
         exo.play({ items: [{ Id: 'ep1', MediaType: 'Video' }] });
         check('0.14 home: ...one while it is there', listening.size === 1);
-        offset = 60000;
+        await wait(60000);
         s.doc.dispatchEvent(new s.w.Event('pointerdown', { bubbles: true }));
         check('0.14 home: ...and none again once back', listening.size === 0 && appliedCount(s.w, 'home-refresh') === 1);
     });
@@ -3009,11 +3018,12 @@ async function speedChanges(fixes, opts = {}) {
         check('0.17 cast-rejoin: a new connection after it is Jellyfin\'s own: paired, the player, identified', c.pm.getCurrentPlayer() === c.player && c.world.requests === 2 && c.cast.session.sessionId === 's2' && c.identifies() === 2 && c.count('cast-rejoin') === 1);
     });
     test('cast-rejoin', async check => {
-        const c = await castWorld('f=&c=cast-rejoin', { holdLooks: true });
+        const c = await castWorld('f=&c=cast-rejoin');
         await c.playing();
         check('0.17 cast-rejoin check: 12.4 taking the reconnect for a new connection is the bug (and held back)', checksOf(c) === 'cast-rejoin:bug' && c.world.bar === 'Episode 1' && c.world.closed === 0 && c.identifies() === 1, checksOf(c));
         check('0.17 cast-rejoin check: ...naming the first step seen', /\(connect\)$/.test(c.w.__webClientFixes.checks[0].detail), c.w.__webClientFixes.checks[0].detail);
-        check('0.17 cast-rejoin check: ...the look for a reconnect after playbackstart ended by it', c.world.looks.length === 1 && c.world.looks[0].cleared);
+        await wait(10100);
+        check('0.17 cast-rejoin check: ...the look for a reconnect after playbackstart ended by it: no clean pass 10 s later', checksOf(c) === 'cast-rejoin:bug', checksOf(c));
     });
     test('cast-rejoin', async check => {
         const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { rejoin: true } });
@@ -3036,21 +3046,22 @@ async function speedChanges(fixes, opts = {}) {
         check('0.17 cast-rejoin check: a reconnect Jellyfin failed on halfway is no clean pass, its failure Jellyfin\'s own', threw && checksOf(c) === '' && c.count('cast-rejoin') === 0 && !Object.prototype.hasOwnProperty.call(c.cast, 'sendMessage'), checksOf(c));
     });
     test('cast-rejoin', async check => {
-        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true }, holdLooks: true });
+        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true } });
         await c.playing();
-        check('0.17 cast-rejoin check: a Jellyfin not setting up again on playbackstart: no reconnect, nothing said yet', c.world.sessions.length === 1 && checksOf(c) === '' && c.world.looks.length === 1 && !c.world.looks[0].cleared);
-        c.world.looks[0].fn();
-        await wait(5);
+        await wait(9500);
+        check('0.17 cast-rejoin check: a Jellyfin not setting up again on playbackstart: no reconnect, nothing said for 10 s', c.world.sessions.length === 1 && checksOf(c) === '', checksOf(c));
+        await wait(600);
         check('0.17 cast-rejoin check: ...none 10 s later is a clean pass', checksOf(c) === 'cast-rejoin:clean' && c.count('cast-rejoin') === 0, checksOf(c));
     });
     test('cast-rejoin', async check => {
         // the cast stopped on the TV before the app reconnected (so no reconnect), and another started within the 10 s
-        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true }, holdLooks: true });
+        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true } });
+        const looks = [];
+        noteTimers(c.w, looks, ms => ms >= 1000);
         await c.playing();
         c.cast.onSessionConnected({ sessionId: 'another', media: [], receiver: { friendlyName: 'TV' }, addMessageListener() {}, addMediaListener() {}, addUpdateListener() {}, sendMessage() {} });
-        c.world.looks[0].fn();
-        await wait(5);
-        check('0.17 cast-rejoin check: a new cast session within the 10 s is no clean pass', c.world.looks.length === 1 && checksOf(c) === '', checksOf(c));
+        await wait(10100);
+        check('0.17 cast-rejoin check: a new cast session within the 10 s is no clean pass, nor a second look', checksOf(c) === '' && looks.length === 1, `${checksOf(c)} ${JSON.stringify(looks)}`);
     });
     test('cast-rejoin', async check => {
         // A reconnect is the same session again while connected: another session (another Chromecast, the receiver
@@ -3070,12 +3081,10 @@ async function speedChanges(fixes, opts = {}) {
         check('0.17 cast-rejoin: the same session after the cast ended: connected anew (Identify, the Chromecast the player)', again.identifies() === againIds + 1 && again.pm.getCurrentPlayer() === again.player && again.count('cast-rejoin') === againHeld, `${again.identifies()} ${again.count('cast-rejoin')}`);
     });
     test('cast-rejoin', async check => {
-        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true }, holdLooks: true });
+        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true } });
         await c.playing();
         c.endOnTv();
-        await wait(5);
-        c.world.looks[0].fn();
-        await wait(5);
+        await wait(10100);
         check('0.17 cast-rejoin check: the cast ended before the 10 s were up: nothing said', checksOf(c) === '', checksOf(c));
     });
     test('cast-rejoin', async check => {
@@ -3955,16 +3964,12 @@ async function speedChanges(fixes, opts = {}) {
     test('pause-key', async check => {
         // The server counts one clean pass an hour per device and fix (CleanSpacing): a device sends no more than that.
         const s = await pauseSetup('f=&c=pause-key', { fixed: true });
-        const clock = s.w.Date.now.bind(s.w.Date);
-        let offset = 0;
-        s.w.Date.now = () => clock() + offset;
         s.press(19, '');
-        await wait(20);
-        offset = 11 * 60000;
+        await wait(11 * 60000);
         s.press(19, '');
         await wait(20);
         check('0.15 pause check: a clean pass 11 minutes after the last isn\'t sent (the server wouldn\'t count it)', checksOf(s) === 'pause-key:clean', checksOf(s));
-        offset = 61 * 60000;
+        await wait(50 * 60000);
         s.press(19, '');
         await wait(20);
         check('0.15 pause check: ...one an hour after it is', checksOf(s) === 'pause-key:clean,pause-key:clean', checksOf(s));
@@ -5458,12 +5463,13 @@ async function speedChanges(fixes, opts = {}) {
     test('queue-space', async check => {
         // A clean pass is sent at most once an hour (CleanSpacing): the same kind of field is tried again an hour later.
         const s = await queueSetup('f=&c=queue-space', { fixed: true });
-        let offset = 0;
-        shiftClock(s.w, () => offset);
         s.key('#txtNewPlaylistName');
-        offset = 30 * 60000;
+        await wait(30 * 60000);
         s.key('#txtNewPlaylistName');
-        offset = 61 * 60000;
+        await wait(30);
+        // A passing check is also the clock's progress: without one here, the 61 minutes would pass its 60-minute cap.
+        check('queue-space check: not tried again half an hour after the last', checksOf(s) === 'queue-space:clean' && s.copies() === 1, `${checksOf(s)} ${s.copies()}`);
+        await wait(31 * 60000);
         s.key('#txtNewPlaylistName');
         await wait(30);
         check('queue-space check: tried again, and a clean pass sent again, an hour after the last', checksOf(s) === 'queue-space:clean,queue-space:clean' && s.copies() === 2, `${checksOf(s)} ${s.copies()}`);
@@ -8253,8 +8259,8 @@ async function speedChanges(fixes, opts = {}) {
     // songs play in another plugin's player, opts.ownQueue in one of Jellyfin's with a queue of its own (getPlaylist, as
     // the Android app's ExoPlayer: playbackManager's flow kept here, to show the fix stays out); opts.appVideo: the video
     // player is the Android app's (getPlaylist), which playbackManager hands the list once the server has answered
-    // (sendPlaybackListToPlayer: play({ items })), never current nor announcing playbackstart; opts.quick: the 10 s a clean pass waits made short;
-    // opts.fixedStop: the audio player fires 'stopped' even holding nothing (as a Jellyfin without the bug would);
+    // (sendPlaybackListToPlayer: play({ items })), never current nor announcing playbackstart; opts.fixedStop: the audio
+    // player fires 'stopped' even holding nothing (as a Jellyfin without the bug would);
     // opts.precheck: playInternal's checks before playAfterBitrateDetect (runInterceptors, detectBitrate) held
     // (precheck()); opts.fade: the audio player's stop(true) fades out first (fade(): its end, then 'stopped' and
     // destroy), and a stop during a fade cancels it (cancelFadeTimeout: that fade's promise never settles). Next is
@@ -8265,10 +8271,6 @@ async function speedChanges(fixes, opts = {}) {
         const s = await setup(fixes, { before: win => {
             win.Events = jellyfinEvents();
             win.Loading = { shown: false, show() { this.shown = true; }, hide() { this.shown = false; } };
-            if (opts.quick) {
-                const later = win.setTimeout.bind(win);
-                win.setTimeout = (fn, ms, ...a) => later(fn, ms === 10000 ? 100 : ms, ...a);
-            }
         } });
         const w = s.w, ev = w.Events;
         const held = list => new Promise((resolve, reject) => list.push({ resolve, reject }));
@@ -8653,16 +8655,16 @@ async function speedChanges(fixes, opts = {}) {
     });
     test('next-stop', async check => {
         // Checking and watching: the bug reported, and repaired. A Stop Jellyfin carried out with nothing played after,
-        // Stop before nextTrack: a clean pass once 10 s have gone by (made short here) where the player held nothing (a
-        // song's end, the audio player hearing the Stop as a Jellyfin without the bug would); two episodes (the video
-        // player hears a Stop even empty) tell nothing.
-        const runs = await Promise.all([['f=&c=next-stop', 'audio'], ['f=&w=next-stop', 'audio'], ['f=&c=next-stop', 'audio', { quick: true, fixedStop: true }], ['f=&c=next-stop', 'video', { quick: true }],
-            ['f=&c=next-stop', 'video', { quick: true }]].map(([f, kind, o]) => nextStops(f, kind, o)));
+        // Stop before nextTrack: a clean pass once 10 s have gone by where the player held nothing (a song's end, the
+        // audio player hearing the Stop as a Jellyfin without the bug would); two episodes (the video player hears a Stop
+        // even empty) tell nothing.
+        const runs = await Promise.all([['f=&c=next-stop', 'audio'], ['f=&w=next-stop', 'audio'], ['f=&c=next-stop', 'audio', { fixedStop: true }], ['f=&c=next-stop', 'video'],
+            ['f=&c=next-stop', 'video']].map(([f, kind, o]) => nextStops(f, kind, o)));
         const [asked, watched, clean, episodes, late] = runs;
         for (const t of [asked, watched]) { await t.ends(); await t.user(); await t.stop(); await t.fetch(); }
         for (const t of [clean, episodes]) { await t.ends(); await t.stop(); await t.user(); }
         await late.ends(); await late.user(); await late.stop(); await late.fetch();
-        await wait(300);
+        await wait(10100);
         check('next-stop check: the bug, once, and repaired', checksOf(asked) === 'next-stop:bug' && asked.stopped() && asked.next.plays === 0, `${checks(asked.posts)} ${nextStopDetail(asked)}`);
         check('next-stop watch: the bug reported, and the fix back on (repaired)', checksOf(watched) === 'next-stop:bug' && watched.stopped() && modeOf(watched.w, 'next-stop') === 'fix', checksOf(watched));
         check('next-stop check: Jellyfin carrying out a Stop the player held nothing for (a song\'s end), nothing played after: a clean pass, nothing counted', clean.stopped() && checksOf(clean) === 'next-stop:clean' && !appliedCount(clean.w, 'next-stop'), `${checks(clean.posts)} ${nextStopDetail(clean)}`);
@@ -10218,22 +10220,6 @@ async function speedChanges(fixes, opts = {}) {
         const s = await setup(fixes, {
             hash: opts.hash || '#/movies',
             before: win => {
-                // The page's timers of 100 ms or more (the router's message, the fix's look for it) run in the order they
-                // fall due, as a browser runs them: Node runs its timers by delay, so after a stall a 250 ms timer of
-                // another block's could take the fix's ahead of the router's 100 ms one.
-                const later = win.setTimeout.bind(win), clear = win.clearTimeout.bind(win), due = [];
-                let ids = 1e6;
-                win.setTimeout = (fn, ms, ...args) => {
-                    if (!(ms >= 100)) { return later(fn, ms, ...args); }
-                    due.push({ id: ++ids, at: Date.now() + ms, fn, args });
-                    return ids;
-                };
-                win.clearTimeout = id => { const i = due.findIndex(d => d.id === id); if (i >= 0) { due.splice(i, 1); } else { clear(id); } };
-                later(function tick() {
-                    due.sort((x, y) => x.at - y.at || x.id - y.id);
-                    while (due.length && due[0].at <= Date.now()) { const d = due.shift(); d.fn(...d.args); }
-                    later(tick, 5);
-                }, 5);
                 stubs = fakeRequests(win, (method, url) => {
                     if (/\/WebClientFixes\//.test(url) || opts.allowed) { return { ok: true, status: 204 }; }
                     return { ok: false, status: 403, headers: opts.code === null ? {} : coded };
@@ -10402,13 +10388,11 @@ async function speedChanges(fixes, opts = {}) {
     // failure. Then the connection manager announces 'connected'.
     const SIGNED_IN = 'MediaBrowser Client="Jellyfin%20Web", Device="Firefox", DeviceId="d1", Version="12.4.0", Token="tok"';
     // A page whose fetch answers from answers, one a try (the last one repeating): { status, headers, body }, 'error' for
-    // a network failure, or a function giving the promise (one answered later). On a clock of its own: each wait of a
-    // second or more (the fix's) is held until advance() runs it, moving the clock on by all of it, then the next one it
-    // set, and so on; waits: those asked for. fetch is set before the script, as browsers have it, or after (late:
-    // jellyfin-web's polyfill on old TVs).
+    // a network failure, or a function giving the promise (one answered later). waits: the fix's waits asked for (the
+    // page's timers of 1 to 30 s); advance() lets the clock run until each has run or been cleared, those they set
+    // included. fetch is set before the script, as browsers have it, or after (late: jellyfin-web's polyfill on old TVs).
     async function signInPage(fixes, answers, opts = {}) {
         const tries = [], timers = [];
-        let offset = 0;
         const fakeFetch = win => (url, init = {}) => {
             tries.push({ url: String(url), init });
             const a = answers.length > 1 ? answers.shift() : answers[0];
@@ -10420,10 +10404,7 @@ async function speedChanges(fixes, opts = {}) {
         };
         const s = await setup(fixes, {
             before: win => {
-                const later = win.setTimeout.bind(win), unset = win.clearTimeout.bind(win), clock = win.Date.now.bind(win.Date);
-                win.Date.now = () => clock() + offset;
-                win.setTimeout = (fn, ms, ...a) => (ms >= 1000 && ms <= 30000 ? 1e6 + timers.push({ fn, ms, a }) : later(fn, ms, ...a));
-                win.clearTimeout = id => (id > 1e6 ? (timers[id - 1e6 - 1] || {}).cleared = true : unset(id));
+                noteTimers(win, timers, ms => ms >= 1000 && ms <= 30000);
                 if (!opts.late) { win.fetch = fakeFetch(win); }
             }
         });
@@ -10434,14 +10415,7 @@ async function speedChanges(fixes, opts = {}) {
         const page = {
             w: s.w, tries, server, manager,
             get waits() { return timers.map(t => t.ms); },
-            async advance() {
-                for (let t; (t = timers.find(x => !x.ran && !x.cleared));) {
-                    t.ran = true;
-                    offset += t.ms;
-                    t.fn(...t.a);
-                    await wait(1);
-                }
-            },
+            advance: () => runAll(timers),
             count: () => appliedCount(s.w, 'keep-sign-in'),
             // validateAuthentication as 12.4 has it; outcome() is its result once settled ('kept', 'erased'), null till then
             check(url = 'http://srv/System/Info', init) {
@@ -10570,18 +10544,36 @@ async function speedChanges(fixes, opts = {}) {
         await p.advance();
         check('keep-sign-in: fetch set after the script (the polyfill): the failure held, asked again, the sign-in kept', p.tries.length === 2 && outcome() === 'kept' && p.count() === 1, `${p.tries.length} ${outcome()}`);
     });
-    // Started one at a time, with the timers due let run between them: building every block's first window takes
-    // seconds, and no timer of a block started early would fire until the last one had begun.
+    // A run that stops before its end (a block awaiting what never comes, with no timer left to wait for) would exit 0
+    // with no summary: build.sh fails that too, but this says which blocks were still running, and a run by hand exits 1.
+    const mine = tests.filter((t, i) => parts.mine(i));
+    const unfinished = new Set(mine.map(t => t.name));
+    process.on('beforeExit', () => {
+        fail++;
+        console.log('FAIL the run reaches its end: it stopped in ' + [...unfinished].join(', '));
+        console.log(`\n${pass} passed, ${fail} failed`);
+        process.exit(1);
+    });
+    // A promise rejected with nothing to catch it (a throw in a callback of the script's, a fake's or a test's) is a
+    // failed check, and the run goes on: Node would end the run there, with the checks after it never run. A test of an
+    // older script (WCF_SCRIPT) meets these most.
+    process.on('unhandledRejection', e => {
+        fail++;
+        console.log('FAIL a promise rejected with nothing to catch it: ' + String((e && e.stack) || e).replace(/\n/g, '\\n'));
+    });
+    // Started one at a time, with the timers due let run between them: on real time (VCLOCK_OFF=1) building every
+    // block's first window takes seconds, and no timer of a block started early would fire until the last one had begun.
     const running = [];
-    for (const t of tests) {
+    for (const t of mine) {
         const windows = [];
         running.push(opened.run(windows, () => t.fn(checker(t.name))).catch(e => {
             fail++;
             console.log('FAIL [' + t.name + '] threw: ' + ((e && e.stack) || e));
-        }).finally(() => windows.forEach(w => w.close())));
+        }).finally(() => { unfinished.delete(t.name); windows.forEach(w => w.close()); }));
         await new Promise(r => setImmediate(r));
     }
     await Promise.all(running);
+    await new Promise(r => setImmediate(r)); // a rejection the last block's last steps left is counted too
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });

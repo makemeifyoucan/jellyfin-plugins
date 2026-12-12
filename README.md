@@ -203,10 +203,13 @@ the DLL under `artifacts`, and the `image` Jellyfin shows on its plugin pages: a
 (its NuGet `Jellyfin.Controller` reference only: `Directory.Build.targets` gives it the `--refdir` ones), and tests in
 `tests/<Suite>/` (a .NET program) and `tests/js/*.test.js`, and `tests/organization.json` (`{}`, or the list its first
 build prints: `tools/check-organization.js`): each test prints a failing check on a line that starts with `FAIL`, ends
-with "N passed, M failed", and exits non-zero on a failure, which is what `build.sh` shows of it. `build.sh` and
-`tools/package.py` find it by its `build.yaml`. Add the project to the solution with `dotnet sln jellyfin-plugins.sln
-add <Folder>/Jellyfin.Plugin.<Name>` and a row to the table above. Its settings page follows *Settings pages* below,
-with a jsdom test of it in `tests/js/page.test.js` (it loads and saves the settings).
+with "N passed, M failed", and exits non-zero on a failure, which is what `build.sh` shows of it. A JS suite gets that
+from `tools/checks.js` (`const { check, run } = require('../../../tools/checks').checks()`, then `run(async () => {
+... })`): each FAIL detail on its line, a stray promise rejection or a run that stops early as a FAIL naming where
+(`onPass` and `onRejection` are in its header). `build.sh` and `tools/package.py` find it by its `build.yaml`. Add
+the project to the solution with `dotnet sln jellyfin-plugins.sln add <Folder>/Jellyfin.Plugin.<Name>` and a row to
+the table above. Its settings page follows *Settings pages* below, with a jsdom test of it in `tests/js/page.test.js`
+(it loads and saves the settings).
 
 ## Settings pages
 

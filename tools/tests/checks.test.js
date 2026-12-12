@@ -1,6 +1,6 @@
 'use strict';
-// checks.js, the end of a run every DogEar JS suite shares: each way a run ends, in a child process of a few lines.
-// node tests/js/checks.test.js
+// tools/checks.js, the end of a run a plugin's JS suites share: each way a run ends, in a child process of a few lines.
+// node tools/tests/checks.test.js
 const path = require('path');
 const { spawnSync } = require('child_process');
 
@@ -9,8 +9,9 @@ function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail === undefined ? '' : ' ' + JSON.stringify(detail))); }
 }
 // A suite of a few lines, its main's body `body`: its exit code, its stdout's lines with something on them, its stderr.
-const suite = body => {
-    const code = `const { check, run } = require(${JSON.stringify(path.join(__dirname, 'checks'))}).checks({ onPass: () => console.log('progress') });\n` +
+// `options`, when given, is the source of more of checks()'s options.
+const suite = (body, options = '') => {
+    const code = `const { check, run } = require(${JSON.stringify(path.join(__dirname, '..', 'checks'))}).checks({ onPass: () => console.log('progress'), ${options} });\n` +
         `run(async () => {\n${body}\n});\n`;
     const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 30000 });
     return { status: r.status, lines: r.stdout.split('\n').filter(l => l.trim()), stderr: r.stderr };
@@ -62,12 +63,46 @@ const last = list => list[list.length - 1];
     check('a run that stops before its end: exit 1, its summary last', r.status === 1 && last(r.lines) === '1 passed, 1 failed', r);
 }
 {
+    const r = suite("check('a', true); Promise.reject(new Error('to the hook'));\n" +
+        "await new Promise(r => setTimeout(r, 10)); check('b', true);",
+    "onRejection: (e, after) => console.log('hook ' + e.message + ' after ' + after)");
+    check('onRejection: a rejection nothing catches while main runs goes to it, with the last check',
+        r.lines.includes('hook to the hook after a'), r.lines);
+    check('onRejection: no FAIL line of its own, and the run goes on to its end',
+        !r.lines.some(l => l.startsWith('FAIL')) && r.status === 0 && last(r.lines) === '2 passed, 0 failed', r);
+}
+{
+    const r = suite("check('a', true); Promise.reject(new Error('as main ends'));", "onRejection: e => console.log('hook ' + e.message)");
+    check('onRejection: a rejection as main ends, past every check that could count it, is still a FAIL',
+        !r.lines.includes('hook as main ends') && r.lines.some(l => l.startsWith('FAIL a promise rejected with nothing to catch it, after "a"')) &&
+        r.status === 1 && last(r.lines) === '1 passed, 1 failed', r);
+}
+{
+    const r = suite("Promise.reject(new Error('stray')); await new Promise(r => setTimeout(r, 10)); check('a', true);",
+        "onRejection: () => { null.push(1); }");
+    check('onRejection that throws: the rejection and the throw are FAILs, and the run goes on',
+        r.lines.some(l => l.startsWith('FAIL a promise rejected with nothing to catch it, after "none yet" "Error: stray')) &&
+        r.lines.some(l => l.startsWith('FAIL onRejection handles it, after "none yet" "TypeError')) && r.status === 1 &&
+        last(r.lines) === '1 passed, 2 failed', r);
+}
+{
+    const r = suite("check('a', true); Promise.reject();", "onRejection: () => { null.push(1); }");
+    check('onRejection: a rejection after main, with no reason, is one FAIL, the hook not called',
+        r.lines.filter(l => l.startsWith('FAIL')).length === 1 && r.lines.includes('FAIL a promise rejected with nothing to catch it, after "a"') &&
+        r.status === 1 && last(r.lines) === '1 passed, 1 failed', r);
+}
+{
+    const r = suite("check('a', true); await new Promise(() => {}); check('b', true);", "onRejection: () => {}");
+    check('onRejection: a run that stops before its end still fails, naming where',
+        r.lines.includes('FAIL the run reaches its end (it stopped after "a")') && r.status === 1 && last(r.lines) === '1 passed, 1 failed', r);
+}
+{
     const r = suite("check('a', true); throw new Error('main throws');");
     check('a main that throws: exit 2, the error on stderr', r.status === 2 && /Error: main throws/.test(r.stderr), r);
     check('a main that throws: no summary, so build.sh shows its output', !r.lines.some(l => / passed, /.test(l)), r.lines);
 }
 {
-    const r = suite("check('a', true); try { require(" + JSON.stringify(path.join(__dirname, 'checks')) + ").checks(); } " +
+    const r = suite("check('a', true); try { require(" + JSON.stringify(path.join(__dirname, '..', 'checks')) + ").checks(); } " +
         "catch (e) { check('second: ' + e.message, false); }\n" +
         "check('listeners', process.listenerCount('unhandledRejection') === 1 && process.listenerCount('beforeExit') === 1);");
     check('checks() a second time in a run: it throws, adding no listeners', r.lines.includes('FAIL second: checks() is called once per run') &&
