@@ -14,6 +14,10 @@
 // this file to that order.
 
 // ================================================================ shared: the runner (the script, waits, test, check)
+// First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on the shared
+// virtual clock (tools/virtual-clock.js says how; VCLOCK_OFF=1 runs on real time), so a wait for fixes.js's own seconds
+// takes none.
+const virtualClock = require('../../../tools/virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
@@ -47,7 +51,7 @@ if (TRACE) { fs.writeFileSync(TRACE, ''); }
 function checker(block) {
     return (name, ok, detail) => {
         if (TRACE) { fs.appendFileSync(TRACE, JSON.stringify({ block, name, ok: !!ok }) + '\n'); }
-        if (ok) { pass++; } else { fail++; console.log('FAIL [' + block + '] ' + name + (detail !== undefined ? ' ' + detail : '')); }
+        if (ok) { pass++; virtualClock.progress(); } else { fail++; console.log('FAIL [' + block + '] ' + name + (detail !== undefined ? ' ' + detail : '')); }
     };
 }
 
