@@ -9,8 +9,9 @@ function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail === undefined ? '' : ' ' + JSON.stringify(detail))); }
 }
 // A suite of a few lines, its main's body `body`: its exit code, its stdout's lines with something on them, its stderr.
-const suite = body => {
-    const code = `const { check, run } = require(${JSON.stringify(path.join(__dirname, '..', 'checks'))}).checks({ onPass: () => console.log('progress') });\n` +
+// `options`, when given, is the source of more of checks()'s options.
+const suite = (body, options = '') => {
+    const code = `const { check, run } = require(${JSON.stringify(path.join(__dirname, '..', 'checks'))}).checks({ onPass: () => console.log('progress'), ${options} });\n` +
         `run(async () => {\n${body}\n});\n`;
     const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 30000 });
     return { status: r.status, lines: r.stdout.split('\n').filter(l => l.trim()), stderr: r.stderr };
@@ -60,6 +61,20 @@ const last = list => list[list.length - 1];
     const r = suite("check('a', true); await new Promise(() => {}); check('b', true);");
     check('a run that stops before its end: a FAIL naming where', r.lines.includes('FAIL the run reaches its end (it stopped after "a")'), r.lines);
     check('a run that stops before its end: exit 1, its summary last', r.status === 1 && last(r.lines) === '1 passed, 1 failed', r);
+}
+{
+    const r = suite("check('a', true); Promise.reject(new Error('to the hook'));\n" +
+        "await new Promise(r => setTimeout(r, 10)); check('b', true); Promise.reject(new Error('as main ends'));",
+    "onRejection: e => console.log('hook ' + e.message)");
+    check('onRejection: each rejection nothing catches goes to it, as main ends too',
+        r.lines.includes('hook to the hook') && r.lines.includes('hook as main ends'), r.lines);
+    check('onRejection: no FAIL line of its own, and the run goes on to its end',
+        !r.lines.some(l => l.startsWith('FAIL')) && r.status === 0 && last(r.lines) === '2 passed, 0 failed', r);
+}
+{
+    const r = suite("check('a', true); await new Promise(() => {}); check('b', true);", "onRejection: () => {}");
+    check('onRejection: a run that stops before its end still fails, naming where',
+        r.lines.includes('FAIL the run reaches its end (it stopped after "a")') && r.status === 1 && last(r.lines) === '1 passed, 1 failed', r);
 }
 {
     const r = suite("check('a', true); throw new Error('main throws');");
