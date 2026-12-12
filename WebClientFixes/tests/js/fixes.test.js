@@ -367,9 +367,21 @@ function renderReact(w, client) {
 // ================================================================ shared: clocks, timers, players and playbackManager
 // A page clock ahead of the real one by by() ms.
 const shiftClock = (win, by) => { const clock = win.Date.now.bind(win.Date); win.Date.now = () => clock() + by(); };
-// A page's timers whose delay hold(ms) picks, kept in held ({ fn, ms }) for the test to run; the others set as usual.
-// A held timer's id is above any jsdom gives (above 0, as browsers give), so clearing it can't clear a real timer.
-const holdTimers = (win, held, hold) => { const later = win.setTimeout.bind(win); win.setTimeout = (fn, ms) => (hold(ms) ? 1e6 + held.push({ fn, ms }) : later(fn, ms)); };
+// A page's timers whose delay pick(ms) picks, noted in list ({ ms, at, ran, cleared }) as they are set, and run as
+// usual, on the clock: the fix's waits, for a test to check. pending(list): those still to run; runNext(list) lets the
+// clock run until the first of them has.
+function noteTimers(win, list, pick) {
+    const later = win.setTimeout.bind(win), unset = win.clearTimeout.bind(win);
+    win.setTimeout = (fn, ms, ...a) => {
+        if (!pick(ms)) { return later(fn, ms, ...a); }
+        const t = { ms, at: Date.now() + ms };
+        list.push(t);
+        return (t.id = later((...args) => { t.ran = true; fn(...args); }, ms, ...a));
+    };
+    win.clearTimeout = id => { list.filter(t => t.id === id).forEach(t => { t.cleared = true; }); unset(id); };
+}
+const pending = list => list.filter(t => !t.ran && !t.cleared);
+const runNext = async list => { const [t] = pending(list); if (t) { await wait(Math.max(0, t.at - Date.now())); } };
 
 // jellyfin-web's own local players as playbackManager lists them, and another plugin's.
 const playsType = type => mediaType => mediaType === type;
@@ -1133,16 +1145,14 @@ async function speedChanges(fixes, opts = {}) {
         check('report: sent once signed in', later.length === 1 && later[0].length === 1 && later[0][0].Fix === 'wake-audio' && /play \(was suspended\)/.test(later[0][0].Detail));
     });
     test('reports', async check => {
-        // A clock of our own, and the minute-long report timers held so the test can run them.
+        // The minute-long report timers noted, to check the fix's wait.
         const pm = buggyPm();
-        const held = [];
-        let offset = 0;
+        const timers = [];
         const { w, posts } = await setup(['stale-player', 'wake-audio'], {
             before: win => {
                 win.NativeInterface = {};
                 win.NavigationHelper = { playbackManager: pm };
-                holdTimers(win, held, ms => ms > 30000);
-                shiftClock(win, () => offset);
+                noteTimers(win, timers, ms => ms > 30000);
             }
         });
         await wait(300);
@@ -1159,13 +1169,12 @@ async function speedChanges(fixes, opts = {}) {
         await wait(50);
         const counts = () => posts.map(p => p.body.map(r => r.Fix + ':' + r.Count).join('+')).join();
         check('count: the first step is reported at once, as 1', posts.length === 1 && counts() === 'stale-player:1', counts());
-        check('count: the next steps that minute, of every fix, wait for one report at its end', held.length === 1 && held[0].ms <= 60000 && held[0].ms > 59000, JSON.stringify(held.map(h => h.ms)));
-        offset = 61000;
-        held[0].fn();
+        check('count: the next steps that minute, of every fix, wait for one report at its end', timers.length === 1 && pending(timers).length === 1 && timers[0].ms <= 60000 && timers[0].ms > 59000, JSON.stringify(timers));
+        await runNext(timers);
         await wait(50);
         check('count: ...one request, which carries both fixes, each with its count and latest detail', counts() === 'stale-player:1,stale-player:2+wake-audio:1' && /before play/.test(posts[1].body[0].Detail) &&
             /play \(was suspended\)/.test(posts[1].body[1].Detail) && appliedCount(w, 'stale-player') === 3, counts());
-        check('count: nothing left to report: no further timer', held.length === 1);
+        check('count: nothing left to report: no further timer', timers.length === 1 && !pending(timers).length, JSON.stringify(timers));
     });
     test('reports', async check => {
         // A report waits for the sign-in however long that takes (a fix stepping in on the sign-in page).
@@ -1182,16 +1191,16 @@ async function speedChanges(fixes, opts = {}) {
         check('report: still waiting after a minute and a half without a sign-in; sent once signed in', sent.length === 1 && sent[0].length === 1 && sent[0][0].Fix === 'wake-audio' && sent[0][0].Count === 1, JSON.stringify(sent));
     });
     function failingServer(fixes) {
-        const pm = buggyPm(), held = [], sent = [];
-        const t = { pm, held, sent, offset: 0, answer: () => Promise.resolve() };
+        const pm = buggyPm(), timers = [], sent = [];
+        const t = { pm, timers, sent, offset: 0, answer: () => Promise.resolve() };
         t.ready = setup(fixes, {
             apiClient: false,
             before: win => {
                 win.NativeInterface = {};
                 win.NavigationHelper = { playbackManager: pm };
                 win.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { sent.push({ url: r.url, body: JSON.parse(r.data) }); return t.answer(); } };
-                holdTimers(win, held, ms => ms > 30000);
-                shiftClock(win, () => t.offset);
+                noteTimers(win, timers, ms => ms > 30000);
+                shiftClock(win, () => t.offset); // the page's clock put right (t.offset), for one block
             }
         });
         t.step = async id => { pm._loaded = false; await pm.play({ ids: [id] }); await wait(50); };
@@ -1205,20 +1214,18 @@ async function speedChanges(fixes, opts = {}) {
         await wait(300);
         t.answer = () => Promise.reject({ status: 503 });
         await t.step('a');
-        const resent = t.applied().join() === '1' && t.held.length === 1;
+        const resent = t.applied().join() === '1' && pending(t.timers).length === 1;
         await t.step('b');
         t.answer = () => Promise.resolve();
-        t.offset = 61000;
-        t.held.shift().fn();
+        await runNext(t.timers);
         await wait(50);
-        check('report: not taken (503): sent again a minute later, with what stepped in since', resent && t.applied().join() === '1,2' && !t.held.length, t.applied().join() + ' ' + t.held.length);
+        check('report: not taken (503): sent again a minute later, with what stepped in since', resent && t.applied().join() === '1,2' && !pending(t.timers).length, t.applied().join() + ' ' + JSON.stringify(t.timers));
         // Refused (400: a fix this server doesn't know): final.
         t.answer = () => Promise.reject({ status: 400 });
         await t.step('c');
-        t.offset = 122000;
-        t.held.shift().fn();
+        await runNext(t.timers);
         await wait(50);
-        check('report: refused (400): not sent again', t.applied().join() === '1,2,1' && !t.held.length, t.applied().join() + ' ' + t.held.length);
+        check('report: refused (400): not sent again', t.applied().join() === '1,2,1' && !pending(t.timers).length, t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
     test('reports', async check => {
         // The page hidden (another app, the screen off, a tab closing) while steps wait for their minute: sent then.
@@ -1227,13 +1234,13 @@ async function speedChanges(fixes, opts = {}) {
         await wait(300);
         await t.step('a');
         await t.step('b');
-        const waited = t.applied().join() === '1' && t.held.length === 1;
+        const waited = t.applied().join() === '1' && pending(t.timers).length === 1;
         const hide = hidden => { Object.defineProperty(w.document, 'hidden', { value: hidden, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')); };
         hide(true);
         await wait(50);
         check('report: the page hidden while a step waits for its minute: sent then', waited && t.applied().join() === '1,1', t.applied().join());
         await t.step('c'); // still hidden: audio playing in the background, say
-        check('report: ...a step while hidden waits for its minute again', t.applied().join() === '1,1' && t.held.length === 2, t.applied().join() + ' ' + t.held.length);
+        check('report: ...a step while hidden waits for its minute again', t.applied().join() === '1,1' && t.timers.length === 2 && pending(t.timers).length === 1, t.applied().join() + ' ' + JSON.stringify(t.timers));
         hide(false);
         await wait(50);
         const shown = t.applied().join() === '1,1';
@@ -1256,7 +1263,7 @@ async function speedChanges(fixes, opts = {}) {
         t.answer = () => Promise.resolve();
         answer();
         await wait(50);
-        check('report: the page hidden while a report is on its way: what waits behind it goes as that one is answered', t.applied().join() === '1,1' && !t.held.length, t.applied().join() + ' ' + t.held.length);
+        check('report: the page hidden while a report is on its way: what waits behind it goes as that one is answered', t.applied().join() === '1,1' && !t.timers.length, t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
     test('reports', async check => {
         // Hidden and back again before the report on its way is answered: what waits behind it keeps its minute.
@@ -1273,7 +1280,7 @@ async function speedChanges(fixes, opts = {}) {
         t.answer = () => Promise.resolve();
         answer();
         await wait(50);
-        check('report: hidden and shown again while a report is on its way: what waits behind it waits for its minute', t.applied().join() === '1' && t.held.length === 1, t.applied().join() + ' ' + t.held.length);
+        check('report: hidden and shown again while a report is on its way: what waits behind it waits for its minute', t.applied().join() === '1' && pending(t.timers).length === 1, t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
     test('reports', async check => {
         // A report held until a late sign-in: the next minute counts from its answer, so what stepped in while it waited
@@ -1284,13 +1291,14 @@ async function speedChanges(fixes, opts = {}) {
         w.ApiClient.accessToken = () => token;
         await wait(300);
         await t.step('a'); // on the sign-in page
-        t.offset = 60000;
+        await wait(60000);
         await t.step('b');
-        t.offset = 300000;
+        await wait(240000);
         token = 't'; // signed in five minutes later
         await wait(2100); // the next look for the sign-in
-        check('report: held until a late sign-in: sent then, and what stepped in meanwhile a minute after it', t.applied().join() === '1' && t.held.length === 1 && t.held[0].ms > 59000 && t.held[0].ms <= 60000,
-            t.applied().join() + ' ' + JSON.stringify(t.held.map(h => h.ms)));
+        const [next] = pending(t.timers);
+        check('report: held until a late sign-in: sent then, and what stepped in meanwhile a minute after it', t.applied().join() === '1' && pending(t.timers).length === 1 && next.ms > 59000 && next.ms <= 60000,
+            t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
     test('reports', async check => {
         // The clock set back after a report (a TV's clock put right): the next report waits a minute at most.
@@ -1301,8 +1309,8 @@ async function speedChanges(fixes, opts = {}) {
         await t.step('a');
         t.offset = 0;
         await t.step('b');
-        check('report: the clock set back three hours after a report: the next waits a minute, not three hours', t.applied().join() === '1' && t.held.length === 1 && t.held[0].ms <= 60000,
-            t.applied().join() + ' ' + JSON.stringify(t.held.map(h => h.ms)));
+        check('report: the clock set back three hours after a report: the next waits a minute, not three hours', t.applied().join() === '1' && pending(t.timers).length === 1 && t.timers[0].ms <= 60000,
+            t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
     test('reports', async check => {
         // Checking, the server out of reach (a network error): the check's result is sent again a minute later.
@@ -1312,12 +1320,11 @@ async function speedChanges(fixes, opts = {}) {
         t.answer = () => Promise.reject(new TypeError('Failed to fetch'));
         await t.step('a');
         const checked = () => t.sent.filter(x => /Checked$/.test(x.url)).map(x => x.body.Result);
-        const first = checked().join() === 'bug' && t.held.some(h => h.ms === 60000);
+        const first = checked().join() === 'bug' && pending(t.timers).some(h => h.ms === 60000);
         t.answer = () => Promise.resolve();
-        t.offset = 61000;
-        t.held.splice(0).forEach(h => h.fn());
+        while (pending(t.timers).length) { await runNext(t.timers); }
         await wait(50);
-        check('report: a check\'s result not taken: sent again a minute later, then no more', first && checked().join() === 'bug,bug' && t.applied().join() === '1,1' && !t.held.length, checked().join() + ' ' + t.applied().join() + ' ' + t.held.length);
+        check('report: a check\'s result not taken: sent again a minute later, then no more', first && checked().join() === 'bug,bug' && t.applied().join() === '1,1' && !pending(t.timers).length, checked().join() + ' ' + t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
 
     // ================================================================ stale-player (#8900)
@@ -1621,9 +1628,8 @@ async function speedChanges(fixes, opts = {}) {
         check('0.15 stale: a change of item from nextTrack holds back the clearing before play too', !appliedCount(next.w, 'stale-player') && next.pm.started.join() === 'song2' && next.pm.swallowed === 1, JSON.stringify(next.w.__webClientFixes.log));
     });
     test('stale-player', async check => {
-        // A play whose promise never settles holds the judgement back for 15 s at most (the clock moved on here).
-        const held = [];
-        let offset = 0;
+        // A play whose promise never settles holds the judgement back for 15 s at most.
+        const timers = [];
         const events = jellyfinEvents();
         const audioPlayer = htmlAudioPlayer();
         const pm = currentPm(audioPlayer, {
@@ -1636,16 +1642,14 @@ async function speedChanges(fixes, opts = {}) {
                 win.NativeInterface = {};
                 win.NavigationHelper = { playbackManager: pm };
                 win.Events = events;
-                holdTimers(win, held, ms => ms > 10000);
-                shiftClock(win, () => offset);
+                noteTimers(win, timers, ms => ms > 10000);
             }
         });
         await wait(50);
         pm.play({ items: [{ Id: 'song2' }] });
         await wait(4000);
-        check('0.15 stale: a play that never settles: nothing cleared while it may still land', pm._currentPlayer === audioPlayer && held.length === 1 && held[0].ms > 15000 && held[0].ms < 16000, JSON.stringify(held.map(h => h.ms)));
-        offset = 15200;
-        held[0].fn();
+        check('0.15 stale: a play that never settles: nothing cleared while it may still land', pm._currentPlayer === audioPlayer && timers.length === 1 && pending(timers).length === 1 && timers[0].ms > 15000 && timers[0].ms < 16000, JSON.stringify(timers));
+        await runNext(timers);
         await wait(3700);
         await until(() => pm._currentPlayer === null);
         check('0.15 stale: ...15 s on, the leftover is cleared as idle', pm._currentPlayer === null && /idle/.test(logDetail(w, 0)), JSON.stringify(w.__webClientFixes.log));
@@ -10398,14 +10402,7 @@ async function speedChanges(fixes, opts = {}) {
         };
         const s = await setup(fixes, {
             before: win => {
-                const later = win.setTimeout.bind(win), unset = win.clearTimeout.bind(win);
-                win.setTimeout = (fn, ms, ...a) => {
-                    if (!(ms >= 1000 && ms <= 30000)) { return later(fn, ms, ...a); }
-                    const t = { ms, at: Date.now() + ms };
-                    timers.push(t);
-                    return (t.id = later((...args) => { t.ran = true; fn(...args); }, ms, ...a));
-                };
-                win.clearTimeout = id => { timers.filter(t => t.id === id).forEach(t => { t.cleared = true; }); unset(id); };
+                noteTimers(win, timers, ms => ms >= 1000 && ms <= 30000);
                 if (!opts.late) { win.fetch = fakeFetch(win); }
             }
         });
@@ -10417,9 +10414,7 @@ async function speedChanges(fixes, opts = {}) {
             w: s.w, tries, server, manager,
             get waits() { return timers.map(t => t.ms); },
             async advance() {
-                for (let t; (t = timers.find(x => !x.ran && !x.cleared));) {
-                    await wait(Math.max(0, t.at - Date.now()));
-                }
+                while (pending(timers).length) { await runNext(timers); }
             },
             count: () => appliedCount(s.w, 'keep-sign-in'),
             // validateAuthentication as 12.4 has it; outcome() is its result once settled ('kept', 'erased'), null till then
