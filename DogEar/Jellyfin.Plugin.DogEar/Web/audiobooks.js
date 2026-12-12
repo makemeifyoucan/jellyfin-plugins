@@ -5367,8 +5367,35 @@
         if (!nameOf(GROUPS, st.group)) {
             st.group = 'author';
         }
-        s.el.innerHTML =
-            '<div class="abp-toolbar padded-left padded-right">' +
+        s.el.innerHTML = browserToolbarHtml(st) + '<div class="abp-groups"></div>';
+        var filter = s.el.querySelector('.abp-filter');
+
+        // Redraws once typing pauses: a big library is a lot of cards to rebuild for every letter.
+        var typing = null;
+        filter.addEventListener('input', function () {
+            clearTimeout(typing);
+            typing = setTimeout(function () {
+                st.search = filter.value;
+                drawBrowser(s);
+            }, 150);
+        });
+        wireCards(s.el, function (id) {
+            for (var i = 0; i < st.all.length; i++) {
+                if (st.all[i].Id === id) {
+                    return st.all[i];
+                }
+            }
+            return null;
+        });
+        s.el.addEventListener('click', function (e) { browserClick(s, e); });
+        s.refresh = function () {
+            return loadBrowser(s, st.withPeople);
+        };
+        loadBrowser(s, st.group === 'narrator' || !!st.search);
+    };
+
+    function browserToolbarHtml(st) {
+        return '<div class="abp-toolbar padded-left padded-right">' +
                 '<button type="button" class="abp-view-button" data-act="group" title="' + esc(L('ButtonMore', 'More')) + '"><span class="abp-view-title"></span>' + icon('arrow_drop_down') + '</button>' +
                 '<span class="abp-chip abp-count"></span>' +
                 '<span class="abp-toolbar-spacer"></span>' +
@@ -5382,175 +5409,156 @@
                     toolButton('collapse-all', 'unfold_less', 'Collapse all') +
                 '</div>' +
                 '<div class="abp-tool-group">' + toolButton('stats', 'insights', 'Listening stats') + '</div>' +
-            '</div>' +
-            '<div class="abp-groups"></div>';
-        var wrap = s.el.querySelector('.abp-groups');
-        var filter = s.el.querySelector('.abp-filter');
+            '</div>';
+    }
 
-        var load = function (people) {
-            var q = opts.libraryId ? { libraryId: opts.libraryId } : {};
-            if (people) {
-                q.people = true;
-            }
-            return newestLoad(s, api.get('Books', q)).then(function (books) {
-                books.forEach(function (b) {
-                    // What a search looks in, lower-cased once per load rather than on every key typed.
-                    b.searchText = [b.Title, b.Author, b.Series].concat(b.Narrators || [], b.Genres || []).filter(Boolean).join('\n').toLowerCase();
-                });
-                st.all = books;
-                st.withPeople = st.withPeople || !!people;
-                draw();
-            }, function () {
-                st.withPeople = st.withPeople && !people; // the narrators, asked for again at the next draw
-                wrap.innerHTML = emptyHtml('Could not load audiobooks.');
+    // The library's books, people: with their narrators.
+    function loadBrowser(s, people) {
+        var st = s.view, opts = s.arg || {};
+        var q = opts.libraryId ? { libraryId: opts.libraryId } : {};
+        if (people) {
+            q.people = true;
+        }
+        return newestLoad(s, api.get('Books', q)).then(function (books) {
+            books.forEach(function (b) {
+                // What a search looks in, lower-cased once per load rather than on every key typed.
+                b.searchText = [b.Title, b.Author, b.Series].concat(b.Narrators || [], b.Genres || []).filter(Boolean).join('\n').toLowerCase();
             });
-        };
-
-        var draw = function () {
-            var qtext = st.search.trim().toLowerCase();
-            if (store('browser.group') !== st.group) {
-                store('browser.group', st.group); // written when it changes, not on every keystroke
-            }
-            if ((st.group === 'narrator' || qtext) && !st.withPeople) {
-                st.withPeople = true; // narrators come from the server on request (they cost a lookup per book the first time)
-                load(true);
-            }
-            s.el.querySelector('.abp-view-title').textContent = nameOf(GROUPS, st.group);
-            s.el.querySelector('.abp-badge').classList.toggle('hide', st.mode === 'all');
-            var list = st.all.filter(function (b) {
-                if (st.mode === 'inprogress' && !isStarted(b)) { return false; }
-                if (st.mode === 'unplayed' && b.Progress && b.Progress.IsStarted) { return false; }
-                if (st.mode === 'finished' && !isFinished(b)) { return false; }
-                if (st.mode === 'favorites' && !b.IsFavorite) { return false; }
-                return !qtext || b.searchText.indexOf(qtext) >= 0;
-            });
-            if (st.mode === 'recent') {
-                list = list.slice().sort(function (a, b) { return (b.DateAdded || '').localeCompare(a.DateAdded || ''); }).slice(0, 50);
-            }
-            var count = s.el.querySelector('.abp-count');
-            count.textContent = list.length;
-            count.classList.toggle('hide', !st.all.length);
-            if (!list.length) {
-                wrap.innerHTML = emptyHtml(st.all.length
-                    ? 'Nothing matches.'
-                    : 'No audiobooks found. Books need to be in a library with content type “Books”.');
-                st.shownKeys = [];
-                return;
-            }
-            var groups = {}, order = [];
-            list.forEach(function (b) {
-                groupKeys(b, st.group).forEach(function (key) {
-                    if (!groups[key]) {
-                        groups[key] = [];
-                        order.push(key);
-                    }
-                    groups[key].push(b);
-                });
-            });
-            if (st.mode !== 'recent' || st.group !== 'title') {
-                order.sort(compareNames);
-            }
-            st.shownKeys = order;
-            st.groups = groups;
-            var collapsed = {}; // while searching, every match shows
-            (qtext ? [] : collapsedSet(st.group)).forEach(function (k) { collapsed['g' + k] = true; });
-            wrap.innerHTML = order.map(function (k) {
-                var shut = collapsed['g' + k] === true;
-                return '<div class="verticalSection abp-group' + (shut ? ' abp-collapsed' : '') + '">' +
-                    '<div class="sectionTitleContainer sectionTitleContainer-cards padded-left padded-right">' +
-                        '<button type="button" class="sectionTitleTextButton button-flat abp-group-title" data-group="' + esc(k) + '" aria-expanded="' + !shut + '">' +
-                            '<h2 class="sectionTitle sectionTitle-cards">' + esc(k) + '</h2>' +
-                            '<span class="abp-group-count">' + groups[k].length + '</span>' + icon(shut ? 'chevron_right' : 'expand_more', 'abp-chev') +
-                        '</button></div>' +
-                    '<div class="itemsContainer vertical-wrap padded-left padded-right abp-grid">' + (shut ? '' : gridCards(groups[k])) + '</div></div>';
-            }).join('');
-        };
-
-        var setGroupOpen = function (btn, open) {
-            var key = btn.getAttribute('data-group');
-            var list = collapsedSet(st.group).filter(function (x) { return x !== key; });
-            if (!open) {
-                list.push(key);
-            }
-            saveCollapsed(st.group, list);
-            var box = btn.closest('.abp-group');
-            box.classList.toggle('abp-collapsed', !open);
-            btn.setAttribute('aria-expanded', String(open));
-            var chev = btn.querySelector('.abp-chev');
-            chev.classList.toggle('expand_more', open);
-            chev.classList.toggle('chevron_right', !open);
-            // Collapsed groups hold no cards.
-            box.querySelector('.abp-grid').innerHTML = open ? gridCards(st.groups[key] || []) : '';
-        };
-
-        // Redraws once typing pauses: a big library is a lot of cards to rebuild for every letter.
-        var typing = null;
-        filter.addEventListener('input', function () {
-            clearTimeout(typing);
-            typing = setTimeout(function () {
-                st.search = filter.value;
-                draw();
-            }, 150);
+            st.all = books;
+            st.withPeople = st.withPeople || !!people;
+            drawBrowser(s);
+        }, function () {
+            st.withPeople = st.withPeople && !people; // the narrators, asked for again at the next draw
+            s.el.querySelector('.abp-groups').innerHTML = emptyHtml('Could not load audiobooks.');
         });
-        wireCards(s.el, function (id) {
-            for (var i = 0; i < st.all.length; i++) {
-                if (st.all[i].Id === id) {
-                    return st.all[i];
+    }
+
+    function drawBrowser(s) {
+        var st = s.view, wrap = s.el.querySelector('.abp-groups');
+        var qtext = st.search.trim().toLowerCase();
+        if (store('browser.group') !== st.group) {
+            store('browser.group', st.group); // written when it changes, not on every keystroke
+        }
+        if ((st.group === 'narrator' || qtext) && !st.withPeople) {
+            st.withPeople = true; // narrators come from the server on request (they cost a lookup per book the first time)
+            loadBrowser(s, true);
+        }
+        s.el.querySelector('.abp-view-title').textContent = nameOf(GROUPS, st.group);
+        s.el.querySelector('.abp-badge').classList.toggle('hide', st.mode === 'all');
+        var list = st.all.filter(function (b) {
+            if (st.mode === 'inprogress' && !isStarted(b)) { return false; }
+            if (st.mode === 'unplayed' && b.Progress && b.Progress.IsStarted) { return false; }
+            if (st.mode === 'finished' && !isFinished(b)) { return false; }
+            if (st.mode === 'favorites' && !b.IsFavorite) { return false; }
+            return !qtext || b.searchText.indexOf(qtext) >= 0;
+        });
+        if (st.mode === 'recent') {
+            list = list.slice().sort(function (a, b) { return (b.DateAdded || '').localeCompare(a.DateAdded || ''); }).slice(0, 50);
+        }
+        var count = s.el.querySelector('.abp-count');
+        count.textContent = list.length;
+        count.classList.toggle('hide', !st.all.length);
+        if (!list.length) {
+            wrap.innerHTML = emptyHtml(st.all.length
+                ? 'Nothing matches.'
+                : 'No audiobooks found. Books need to be in a library with content type “Books”.');
+            st.shownKeys = [];
+            return;
+        }
+        var groups = {}, order = [];
+        list.forEach(function (b) {
+            groupKeys(b, st.group).forEach(function (key) {
+                if (!groups[key]) {
+                    groups[key] = [];
+                    order.push(key);
                 }
-            }
-            return null;
+                groups[key].push(b);
+            });
         });
-        s.el.addEventListener('click', function (e) {
-            if (e.target.closest('.card')) {
-                return;
-            }
-            var head = e.target.closest('[data-group]');
-            if (head) {
-                setGroupOpen(head, head.getAttribute('aria-expanded') !== 'true');
-                return;
-            }
-            var act = e.target.closest('[data-act]');
-            if (!act) {
-                return;
-            }
-            // The Group by and Filter menus: the choice goes into st[field].
-            function pick(anchor, list, field) {
-                actionSheet({ anchor: anchor, items: list.map(function (o) { return { id: o.id, name: o.name, selected: o.id === st[field] }; }) }).then(function (id) {
-                    if (id) {
-                        st[field] = id;
-                        draw();
-                    }
-                });
-            }
-            switch (act.getAttribute('data-act')) {
-                case 'group':
-                    pick(act, GROUPS, 'group');
-                    break;
-                case 'filter':
-                    pick(act, filterModes(), 'mode');
-                    break;
-                case 'search':
-                    var box = s.el.querySelector('.abp-searchbox');
-                    box.classList.toggle('hide', !box.classList.contains('hide') && !filter.value);
-                    if (!box.classList.contains('hide')) {
-                        filter.focus();
-                    }
-                    break;
-                case 'expand-all':
-                case 'collapse-all':
-                    saveCollapsed(st.group, act.getAttribute('data-act') === 'collapse-all' ? st.shownKeys.slice() : []);
-                    draw();
-                    break;
-                case 'stats':
-                    openStats();
-                    break;
-            }
-        });
-        s.refresh = function () {
-            return load(st.withPeople);
-        };
-        load(st.group === 'narrator' || !!st.search);
-    };
+        if (st.mode !== 'recent' || st.group !== 'title') {
+            order.sort(compareNames);
+        }
+        st.shownKeys = order;
+        st.groups = groups;
+        var collapsed = {}; // while searching, every match shows
+        (qtext ? [] : collapsedSet(st.group)).forEach(function (k) { collapsed['g' + k] = true; });
+        wrap.innerHTML = order.map(function (k) {
+            var shut = collapsed['g' + k] === true;
+            return '<div class="verticalSection abp-group' + (shut ? ' abp-collapsed' : '') + '">' +
+                '<div class="sectionTitleContainer sectionTitleContainer-cards padded-left padded-right">' +
+                    '<button type="button" class="sectionTitleTextButton button-flat abp-group-title" data-group="' + esc(k) + '" aria-expanded="' + !shut + '">' +
+                        '<h2 class="sectionTitle sectionTitle-cards">' + esc(k) + '</h2>' +
+                        '<span class="abp-group-count">' + groups[k].length + '</span>' + icon(shut ? 'chevron_right' : 'expand_more', 'abp-chev') +
+                    '</button></div>' +
+                '<div class="itemsContainer vertical-wrap padded-left padded-right abp-grid">' + (shut ? '' : gridCards(groups[k])) + '</div></div>';
+        }).join('');
+    }
+
+    function setGroupOpen(s, btn, open) {
+        var st = s.view;
+        var key = btn.getAttribute('data-group');
+        var list = collapsedSet(st.group).filter(function (x) { return x !== key; });
+        if (!open) {
+            list.push(key);
+        }
+        saveCollapsed(st.group, list);
+        var box = btn.closest('.abp-group');
+        box.classList.toggle('abp-collapsed', !open);
+        btn.setAttribute('aria-expanded', String(open));
+        var chev = btn.querySelector('.abp-chev');
+        chev.classList.toggle('expand_more', open);
+        chev.classList.toggle('chevron_right', !open);
+        // Collapsed groups hold no cards.
+        box.querySelector('.abp-grid').innerHTML = open ? gridCards(st.groups[key] || []) : '';
+    }
+
+    function browserClick(s, e) {
+        var st = s.view;
+        if (e.target.closest('.card')) {
+            return;
+        }
+        var head = e.target.closest('[data-group]');
+        if (head) {
+            setGroupOpen(s, head, head.getAttribute('aria-expanded') !== 'true');
+            return;
+        }
+        var act = e.target.closest('[data-act]');
+        if (!act) {
+            return;
+        }
+        // The Group by and Filter menus: the choice goes into st[field].
+        function pick(anchor, list, field) {
+            actionSheet({ anchor: anchor, items: list.map(function (o) { return { id: o.id, name: o.name, selected: o.id === st[field] }; }) }).then(function (id) {
+                if (id) {
+                    st[field] = id;
+                    drawBrowser(s);
+                }
+            });
+        }
+        switch (act.getAttribute('data-act')) {
+            case 'group':
+                pick(act, GROUPS, 'group');
+                break;
+            case 'filter':
+                pick(act, filterModes(), 'mode');
+                break;
+            case 'search':
+                var box = s.el.querySelector('.abp-searchbox'), filter = s.el.querySelector('.abp-filter');
+                box.classList.toggle('hide', !box.classList.contains('hide') && !filter.value);
+                if (!box.classList.contains('hide')) {
+                    filter.focus();
+                }
+                break;
+            case 'expand-all':
+            case 'collapse-all':
+                saveCollapsed(st.group, act.getAttribute('data-act') === 'collapse-all' ? st.shownKeys.slice() : []);
+                drawBrowser(s);
+                break;
+            case 'stats':
+                openStats();
+                break;
+        }
+    }
 
     // ------------------------------------------------------------------ listening stats (from the library page's toolbar)
 
