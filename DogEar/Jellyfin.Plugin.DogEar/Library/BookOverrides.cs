@@ -62,7 +62,8 @@ public sealed class BookOverrides
     /// book's record lands between the read and the save and is lost (a match's ForgetItemEdits during a chapter edit
     /// would otherwise come back). <paramref name="change"/> gets a copy, or null when the book has no edits, and returns
     /// what to save, or null to leave the record as it is; it runs under the lock, so it does no I/O and doesn't wait.
-    /// Returns what was saved (the caller's own object), or null.
+    /// Returns what was saved (the caller's own object; one left with no edits removes the book's record, as
+    /// <see cref="Set"/> does, and is returned all the same), or null.
     /// </summary>
     public BookOverride? Update(string key, Func<BookOverride?, BookOverride?> change)
     {

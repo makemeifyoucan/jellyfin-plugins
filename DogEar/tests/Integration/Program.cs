@@ -425,24 +425,36 @@ Check("overrides: moved onto a free path", overrides.Get("/x/rekey-free")?.Title
 // Update reads, changes and saves in one hold of the store's lock (dogear-record-writes-lock): a change started while
 // another is held inside its own waits for it and starts from what it saved, so neither is lost. With Get, then Set,
 // the second would read before the first saves and put the record back without the first's change.
-overrides.Set("/x/update", new BookOverride { Title = "Start" });
+overrides.Set("/x/update", new BookOverride { Title = "Start" }); // so each change below is given a copy, never null
 using (var inside = new ManualResetEventSlim())
 using (var go = new ManualResetEventSlim())
+using (var started = new ManualResetEventSlim())
 {
-    var first = Task.Run(() => overrides.Update("/x/update", o => { inside.Set(); go.Wait(); o!.Author = "First"; return o; }));
-    inside.Wait();
-    var second = Task.Run(() => overrides.Update("/x/update", o => { o!.Series = "Second"; return o; }));
-    var waited = !second.Wait(300);
-    go.Set();
-    await Task.WhenAll(first, second);
-    var both = overrides.Get("/x/update");
+    var first = Task.Run(() => overrides.Update("/x/update", o => { inside.Set(); go.Wait(10000); o!.Author = "First"; return o; }));
+    var held = inside.Wait(10000);
+    var second = Task.Run(() => { started.Set(); return overrides.Update("/x/update", o => { o!.Series = "Second"; return o; }); });
+    bool waited;
+    try
+    {
+        // Timed once the second is running, so it is the lock it waits on, not a thread to run on.
+        waited = started.Wait(10000) && await Task.WhenAny(second, Task.Delay(300)) != second;
+    }
+    finally
+    {
+        go.Set();
+    }
+
+    var all = Task.WhenAll(first, second);
+    var ended = await Task.WhenAny(all, Task.Delay(10000)) == all && !all.IsFaulted;
+    var both = ended ? overrides.Get("/x/update") : null; // not ended: an Update may still hold the lock Get waits on
     Check("overrides: a change waits for one held inside its own, and both are kept",
-        waited && both?.Title == "Start" && both.Author == "First" && both.Series == "Second", $"{waited} {both?.Title}|{both?.Author}|{both?.Series}");
+        held && waited && ended && both?.Title == "Start" && both.Author == "First" && both.Series == "Second",
+        $"{held} {waited} {ended} {both?.Title}|{both?.Author}|{both?.Series}");
 }
 
 BookOverride? updateSaw = new();
 Check("overrides: an update that returns null changes nothing, and one of a book with no edits is given null",
-    overrides.Update("/x/update", _ => null) is null && overrides.Get("/x/update")?.Author == "First"
+    overrides.Update("/x/update", o => { o!.Author = "Changed"; return null; }) is null && overrides.Get("/x/update")?.Author == "First"
     && overrides.Update("/x/none", o => { updateSaw = o; return null; }) is null && updateSaw is null && overrides.Get("/x/none") is null);
 var coverImages = savedImages.Count;
 await svc.SaveCoverFromUrlAsync(edited, "https://example.org/c.jpg", default);

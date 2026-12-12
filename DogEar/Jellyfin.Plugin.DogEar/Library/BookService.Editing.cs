@@ -283,7 +283,9 @@ public sealed partial class BookService
             }
         }
 
-        // Onto the record as it is now: what changed since the read above (an Identify's ForgetItemEdits, a cover) stays.
+        // Onto the record as it is now: its other fields changed since the read above (an Identify's ForgetItemEdits, a
+        // cover) stay. The chapters are this list's, built on the read above: a chapter save or a migration landing in
+        // between is replaced (dogear-chapter-save-races).
         _overrides.Update(book.Key, o =>
         {
             o ??= new BookOverride();
