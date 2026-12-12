@@ -68,6 +68,7 @@ static class Services
             await HealthChecks(check, Path.Combine(root, "health"));
             await ControllerChecks(check, Path.Combine(root, "api"));
             await StreamChecks(check, Path.Combine(root, "streams"));
+            await MessageChecks(check, Path.Combine(root, "messages"));
             PlanTickChecks(check, Path.Combine(root, "plan-ticks"));
             ReadyTickChecks(check, Path.Combine(root, "ready-ticks"));
             await MaintenanceTickChecks(check, Path.Combine(root, "maintenance-ticks"));
@@ -575,6 +576,73 @@ static class Services
 
         var marked = string.Join(",", Restart(TwoCopies.PathsIn(root), NoPlugins, false, sessions).Snapshot().Streams.Select(x => x.Transcoding ? "converting" : "not"));
         check("restart: the card marks the three conversions, not the song repackaged (it has no video to convert)", marked == "converting,converting,converting,not", marked);
+    }
+
+    // Every message the plugin sends a session (Sessions' Message everyone and Stop…, maintenance mode, a restart's
+    // warning): its header, text and time on screen, from no controlling session; a session that fails to take it
+    // doesn't keep it from the others, nor a Stop from stopping.
+    private static async Task MessageChecks(Action<string, bool, string?> check, string root)
+    {
+        var paths = TwoCopies.PathsIn(root);
+        var sent = new List<string>();
+        var stopped = new List<string>();
+        var viewers = new[] { Playing("one"), Playing("two") };
+        var sessions = Fake<ISessionManager>.Of((m, args) =>
+        {
+            switch (m.Name)
+            {
+                case "get_Sessions":
+                    return viewers;
+                case nameof(ISessionManager.SendMessageCommand):
+                    if ((string)args![1]! == "one")
+                    {
+                        return Task.FromException(new InvalidOperationException("gone"));
+                    }
+
+                    var c = (MessageCommand)args[2]!;
+                    return Reach(sent, $"{c.Header}|{c.Text}|{c.TimeoutMs}|{args[0] ?? "none"}", (CancellationToken)args[3]!);
+                case nameof(ISessionManager.SendPlaystateCommand):
+                    return Reach(stopped, (string)args![1]!, (CancellationToken)args[3]!);
+                default:
+                    return null;
+            }
+        });
+        string Sent()
+        {
+            lock (sent)
+            {
+                var all = string.Join(" / ", sent);
+                sent.Clear();
+                return all;
+            }
+        }
+
+        var service = Sessions(sessions);
+        var everyone = await service.MessageAsync("Hello", null);
+        var all = Sent();
+        var stoppedOne = await service.StopAsync("one", "Bye");
+        var stoppedTwo = await service.StopAsync("two", "Bye");
+        var stops = Sent();
+        check("messages: Message everyone (one session failing) and Stop… with a message",
+            everyone == 1 && all == "Message from the administrator|Hello|20000|none" && stoppedOne && stoppedTwo
+            && stops == "Playback stopped|Bye|20000|none" && string.Join(",", stopped) == "one,two",
+            $"{everyone}: {all} / {stoppedOne},{stoppedTwo}: {stops} / stopped {string.Join(",", stopped)}");
+
+        var maintenance = Maintenance(paths, sessions);
+        var auth = Fake<IAuthorizationContext>.Of((_, _) => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, IsApiKey = true }));
+        var maintenanceApi = new MaintenanceController(maintenance, auth) { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        await maintenanceApi.TurnOn(new MaintenanceRequest { Mode = "now", Message = "Back soon" });
+        var told = Sent();
+        await maintenanceApi.TurnOff();
+        maintenance.Dispose();
+        check("messages: maintenance mode \"now\" tells the viewer it reaches", told == "Maintenance|Back soon|20000|none", told);
+
+        var restart = Restart(paths, NoPlugins, true, sessions);
+        restart.Schedule(RestartPlan.Countdown(DateTime.UtcNow, 10, string.Empty, "admin")); // it warns at its first check
+        Private(restart, "OnTick")();
+        var warned = Sent();
+        restart.Cancel();
+        check("messages: a restart's warning", warned == "Restart|Jellyfin restarts in 10 minutes.|15000|none", warned);
     }
 
     // The restart plan's and maintenance mode's checks decide and act in one turn of their lock: a Cancel, a new plan or a
