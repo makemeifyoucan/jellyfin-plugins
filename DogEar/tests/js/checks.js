@@ -16,14 +16,16 @@ function checks({ onPass = () => {} } = {}) {
     made = true;
     let pass = 0, fail = 0, lastCheck = 'none yet';
     const summary = () => console.log(`\n${pass} passed, ${fail} failed`);
-    // detail on the FAIL line itself, whole, since build.sh shows only the FAIL lines: a string's lines joined with
-    // ' | ' (a stack), anything else through util.inspect on one line, to a depth of 8 (a jsdom node's insides stay out).
+    // detail on the FAIL line itself, whole, since build.sh shows only the FAIL lines: a string quoted (JSON), its line
+    // breaks and spaces written out; anything else through util.inspect on one line, the line breaks of an Error's stack
+    // in it written \n. Every item and character, to a depth of 8: deeper than any test's detail, and a detail that
+    // holds a jsdom window still comes to tens of KB, not megabytes.
     const ONE_LINE = { breakLength: Infinity, compact: true, depth: 8, maxArrayLength: Infinity, maxStringLength: Infinity };
     function check(name, ok, detail) {
         lastCheck = name;
         if (ok) { pass++; onPass(); return; }
         fail++;
-        const shown = typeof detail === 'string' ? detail.replace(/\s*\n\s*/g, ' | ') : util.inspect(detail, ONE_LINE);
+        const shown = typeof detail === 'string' ? JSON.stringify(detail) : util.inspect(detail, ONE_LINE).replace(/\n/g, '\\n');
         console.log('FAIL ' + name + (detail === undefined ? '' : ' ' + shown));
     }
     // A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a
@@ -37,7 +39,7 @@ function checks({ onPass = () => {} } = {}) {
         process.exit(1);
     });
     // The summary waits one turn after main: Node reports a rejection left by main's last steps only once the microtasks
-    // have run, and an exit at once would leave it uncounted.
+    // have run, and an exit at once would leave it uncounted. (Not one on a timer: the virtual clock runs none first.)
     function run(main) {
         main().then(() => setImmediate(() => { summary(); process.exit(fail ? 1 : 0); }), e => { console.error(e); process.exit(2); });
     }

@@ -25,27 +25,35 @@ const last = list => list[list.length - 1];
 {
     const r = suite("check('a', true); check('b', false, 'as text\\nsecond line'); check('c', false, { at: 3, list: [1, 2] }); check('d', false);");
     check('a check fails: exit 1, the failures counted last', r.status === 1 && last(r.lines) === '1 passed, 3 failed', r);
-    check('a check fails: a string detail on one line, so build.sh shows it whole', r.lines.includes('FAIL b as text | second line'), r.lines);
+    check('a check fails: a string detail quoted on one line, so build.sh shows it whole', r.lines.includes('FAIL b "as text\\nsecond line"'), r.lines);
     check('a check fails: any other detail on one line', r.lines.includes('FAIL c { at: 3, list: [ 1, 2 ] }'), r.lines);
     check('a check fails: no detail, the name alone', r.lines.includes('FAIL d'), r.lines);
     check('a check fails: onPass is for passing checks only', r.lines.filter(l => l === 'progress').length === 1, r.lines);
 }
 {
-    const r = suite("check('deep', false, { a: { b: { c: { d: 'deepest' } } }, list: Array.from({ length: 150 }, (_, i) => i) });");
-    const line = r.lines.find(l => l.startsWith('FAIL deep')) || '';
-    check('a check fails: a detail nested deep or long shown whole', line.includes('deepest') && line.includes('149'), line);
+    const r = suite("check('deep', false, { a: { b: { c: { d: 'deepest' } } }, list: Array.from({ length: 150 }, (_, i) => i), " +
+        "long: 'x'.repeat(12000) + 'end' });\n" +
+        "check('deeper', false, { 1: { 2: { 3: { 4: { 5: { 6: { 7: { 8: { 9: { 10: 'too deep' } } } } } } } } } });\n" +
+        "check('err', false, { e: new Error('inside') });\n" +
+        "check('spaces', false, 'a\\n\\n  b');");
+    const line = name => r.lines.find(l => l.startsWith('FAIL ' + name + ' ')) || '';
+    check('a check fails: a detail nested deep, a long list, a long string, shown whole',
+        line('deep').includes('deepest') && line('deep').includes('149') && line('deep').includes('xxend'), line('deep').slice(0, 200));
+    check('a check fails: past a depth of 8, [Object]', line('deeper').includes('[Object]') && !line('deeper').includes('too deep'), line('deeper'));
+    check('a check fails: an Error inside a detail, its stack on the FAIL line', /Error: inside\\n +at /.test(line('err')), line('err').slice(0, 200));
+    check('a check fails: a string\'s blank lines and spaces kept', line('spaces') === 'FAIL spaces "a\\n\\n  b"', line('spaces'));
 }
 {
     const r = suite("check('a', true); Promise.reject(new Error('nobody catches this'));\n" +
         "await new Promise(r => setTimeout(r, 10)); check('b', true);");
     check('a rejection nothing catches: a FAIL naming the last check and the error, its stack on the line',
-        r.lines.some(l => l.startsWith('FAIL a promise rejected with nothing to catch it, after "a" Error: nobody catches this | at ')), r.lines);
+        r.lines.some(l => /^FAIL a promise rejected with nothing to catch it, after "a" "Error: nobody catches this\\n +at /.test(l)), r.lines);
     check('a rejection nothing catches: the run goes on to its end', r.status === 1 && last(r.lines) === '2 passed, 1 failed', r);
 }
 {
     const r = suite("check('a', true); Promise.reject(new Error('as main ends'));");
     check('a rejection nothing catches, in main\'s last turn: counted before the summary',
-        r.lines.some(l => l.startsWith('FAIL a promise rejected with nothing to catch it, after "a" Error: as main ends')) &&
+        r.lines.some(l => l.startsWith('FAIL a promise rejected with nothing to catch it, after "a" "Error: as main ends\\n')) &&
         r.status === 1 && last(r.lines) === '1 passed, 1 failed', r);
 }
 {
