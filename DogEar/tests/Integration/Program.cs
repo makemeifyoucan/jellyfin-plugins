@@ -1139,6 +1139,8 @@ Check("convert each: position moved to the same place in the new file", store.Ge
 Check("convert each: Jellyfin gets the time the place is kept at (past the file heard meanwhile), so its own resume row agrees",
     store.Get(user.Id, mxNewItems[1].Id) is { } mxPlace && mxPlace.T > store.Get(user.Id, mxItems[2].Id)!.T && userData[(user.Id, mxNewItems[1].Id)].LastPlayedDate == mxPlace.T,
     $"{store.Get(user.Id, mxNewItems[1].Id)?.T:o} {store.Get(user.Id, mxItems[2].Id)?.T:o} {userData[(user.Id, mxNewItems[1].Id)].LastPlayedDate:o}");
+Check("convert each: a file Jellyfin didn't mark played isn't marked (the place's file keeps only its place)",
+    userData[(user.Id, mxNewItems[1].Id)] is { Played: false } mxTwo && mxTwo.PlaybackPositionTicks == TimeSpan.FromSeconds(2).Ticks);
 var mxMarks = store.GetBookmarks(user.Id, mxRep.Id);
 Check("convert each: bookmark follows its new file, the book keeps its voice boost", mxMarks.Count == 1 && mxMarks[0].FileIndex == 0 && mxMarks[0].PositionTicks == TimeSpan.FromSeconds(1).Ticks
     && mxMarks[0].Key?.Name == "01 one.mp3" && svc.ToDetail(mxNew, user).Settings is { Boost: true });
