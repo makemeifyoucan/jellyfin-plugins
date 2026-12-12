@@ -47,6 +47,12 @@ const last = list => list[list.length - 1];
     check('a main that throws: exit 2, the error on stderr', r.status === 2 && /Error: main throws/.test(r.stderr), r);
     check('a main that throws: no summary, so build.sh shows its output', !r.lines.some(l => / passed, /.test(l)), r.lines);
 }
+{
+    const r = suite("check('a', true); try { require(" + JSON.stringify(path.join(__dirname, 'checks')) + ").checks(); } " +
+        "catch (e) { check('second: ' + e.message, false); }");
+    check('checks() a second time in a run: it throws, adding no listeners', r.lines.includes('FAIL second: checks() is called once per run') &&
+        last(r.lines) === '1 passed, 1 failed', r.lines);
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
