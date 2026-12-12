@@ -3335,6 +3335,55 @@ function jellyfinBar(w, pm, player) {
         check('grouped by genre', !!b.querySelector('[data-group="Sci-Fi"]') && !!b.querySelector('[data-group="Fantasy"]'));
         w.close();
     }
+    for (const [act, how] of [['collapse-all', 'filter'], ['collapse-all', 'search'], ['expand-all', 'filter'], ['expand-all', 'search']]) {
+        // Collapse all or Expand all under a filter or a search (Unplayed, or "sanderson": Andy Weir's group hidden): the
+        // groups shown take it, the hidden one keeps its state (Collapse all saved only the groups shown, Expand all none:
+        // Andy Weir's opened)
+        const collapse = act === 'collapse-all';
+        const { w, doc } = await setup('#/home', { __storage: { 'abp.browser.collapsed.author': JSON.stringify(collapse ? ['Andy Weir'] : ['Andy Weir', 'Brandon Sanderson']) } });
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(300);
+        const b = doc.querySelector('.abp-browser'), filter = b.querySelector('.abp-filter');
+        const groups = () => [...b.querySelectorAll('.abp-group-title')].map(g => g.getAttribute('data-group') + ':' + (g.getAttribute('aria-expanded') === 'true' ? 'open' : 'shut')).join();
+        const narrow = async on => {
+            if (how === 'filter') {
+                b.querySelector('[data-act="filter"]').click();
+                await wait(30);
+                await pick(doc, on ? 'unplayed' : 'all');
+            } else {
+                filter.value = on ? 'sanderson' : '';
+                filter.dispatchEvent(new w.Event('input'));
+                await wait(200);
+            }
+        };
+        await narrow(true);
+        const during = groups();
+        b.querySelector('[data-act="' + act + '"]').click();
+        await wait(30);
+        await narrow(false);
+        const want = 'Andy Weir:shut,Brandon Sanderson:' + (collapse ? 'shut' : 'open');
+        check(`${collapse ? 'Collapse' : 'Expand'} all under a ${how}: the groups shown take it, the one hidden keeps its state`, /^Brandon Sanderson:[a-z]+$/.test(during) && groups() === want,
+            { during, after: groups(), stored: w.localStorage.getItem('abp.browser.collapsed.author') });
+        w.close();
+    }
+    {
+        // Collapse all before the library page's first answer, nothing shown yet: nothing changes (it saved none, and every
+        // group opened)
+        const { w, doc } = await setup('#/home', { __storage: { 'abp.browser.collapsed.author': '["Andy Weir"]' } });
+        await wait(900);
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => (new URL(url).pathname === '/Audiobooks/Books' ? getJSON(url).then(x => wait(1000).then(() => x)) : getJSON(url));
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(100);
+        const b = doc.querySelector('.abp-browser');
+        b.querySelector('[data-act="collapse-all"]').click();
+        await wait(1500);
+        const groups = [...b.querySelectorAll('.abp-group-title')].map(g => g.getAttribute('data-group') + ':' + g.getAttribute('aria-expanded')).join();
+        check('Collapse all before the library page\'s first answer: nothing changes', groups === 'Andy Weir:false,Brandon Sanderson:true',
+            { groups, stored: w.localStorage.getItem('abp.browser.collapsed.author') });
+        w.close();
+    }
 
     // ---------------- the library page's toolbar: opened searching for an author (the series page's link), the view's name
     // and count, the grouping remembered, the filters, the search box, and its load failing
@@ -3412,6 +3461,23 @@ function jellyfinBar(w, pm, player) {
         const b = doc.querySelector('.abp-browser');
         check('the library page\'s load failing: it says so, no count', /Could not load audiobooks\./.test(b.querySelector('.abp-groups').textContent)
             && b.querySelector('.abp-count').textContent === '', b.querySelector('.abp-groups').textContent);
+        w.close();
+    }
+    {
+        // The library page drawn, then its refresh failing (a favourite changed): it says so, with no count (the count of
+        // the books it no longer showed stayed)
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(300);
+        const b = doc.querySelector('.abp-browser'), count = b.querySelector('.abp-count');
+        const drawn = count.textContent + (count.classList.contains('hide') ? ' hidden' : '');
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => (new URL(url).pathname === '/Audiobooks/Books' ? wait(300).then(REFUSED) : getJSON(url));
+        doc.querySelector('.abp-shelf .abp-card [data-card-act="favorite"]').click(); // a refresh of the pages showing books
+        await wait(1000);
+        check('the library page\'s refresh failing: it says so, no count', drawn === '2' && /Could not load audiobooks\./.test(b.querySelector('.abp-groups').textContent)
+            && count.classList.contains('hide'), { drawn, text: b.querySelector('.abp-groups').textContent, count: count.className });
         w.close();
     }
     {
@@ -5878,11 +5944,11 @@ function jellyfinBar(w, pm, player) {
         ['a skip forward in the file it starts in', 'data-act="fwd"', 2, false],
         ['the chapter it starts at again', 'data-chapter="2"', 2, false]
     ];
-    for (const [where, target, file, plays, gap] of [...afterChapter, ...afterChapter.slice(0, 2).map(m => m.concat(true))]) {
+    for (const [where, target, file, plays, gap] of [...afterChapter, ...afterChapter.map(m => m.concat(true))]) {
         // DogEar's Pause while a start is on its way (chapter 3, the start of Part 3), then a skip or a chapter: out of the
         // file it starts in, a start of its own, which plays, as a chapter in another file does; in it, a start only
         // because the start's stream isn't playing yet, which the Pause holds, as a move while paused (the skip's start
-        // played)
+        // played; so did the chapter's, made while the player held nothing)
         const { w, doc, calls, hub } = await setup('#/home', Object.assign({ __play: placedPlay }, gap && { __pm: { delay: 1000 } }));
         await addAudio(w, multiFiles[0].ItemId, 60);
         await wait(1300);
@@ -5915,10 +5981,11 @@ function jellyfinBar(w, pm, player) {
         ['the lock screen\'s seek', t => t.pm.seekMs(60 * 1000, t.player)],
         ['a chapter tapped', t => t.doc.querySelector('.abp-player [data-chapter="1"]').click()]
     ];
-    for (const [where, move, gap] of [...inFile, ...inFile.filter(([where]) => /skip|seek/.test(where)).map(m => m.concat(true))]) {
+    for (const [where, move, gap] of [...inFile, ...inFile.map(m => m.concat(true))]) {
         // DogEar's Pause while a start in the file playing is on its way (a bookmark at 15:00 in a book of one file), then
         // a move in that file: a start only because the start's stream isn't playing yet, which the Pause holds, as a
-        // move while paused (it played: the Pause was kept for the bookmark's start, which the move's replaced)
+        // move while paused (it played: the Pause was kept for the bookmark's start, which the move's replaced; a chapter's
+        // played too, made while the player held nothing)
         const slow = plan => new Promise(r => setTimeout(() => r(plan), 1500));
         const meta = [], positions = [];
         const t = await setup('#/home', Object.assign({ __play: slow, __before: d => fakeMediaSession(d.defaultView, meta, positions) }, gap && { __pm: { delay: 1000 } }));

@@ -1962,8 +1962,8 @@
     }
 
     // A seek or a chapter that starts the book again (seekBook, goChapter). inFile: in the file a start on its way goes
-    // to, a start only because the old stream still plays, so a Pause kept for that start holds for this one, as a seek
-    // keeps a Pause (seekInFile). Into another file it is a start of its own, which plays (pauseAsTapped).
+    // to, a start only because that start's stream doesn't play yet, so a Pause kept for it holds for this one, as a
+    // seek keeps a Pause (seekInFile). Into another file it is a start of its own, which plays (pauseAsTapped).
     function startMove(opts, inFile) {
         var kept = state.pauseNext, was = state.planned;
         playBook(state.detail.Book.Id, opts);
@@ -2091,12 +2091,12 @@
             remoteDo('chapter', { n: index }, { pos: c.BookStartTicks }); // credits picked there are allowed there too
             return;
         }
-        var inFile = c.FileIndex === place().file && !!audioEl();
-        if (inFile && !planPlaced()) { // see seekBook
+        var inFile = c.FileIndex === place().file;
+        if (inFile && audioEl() && !planPlaced()) { // see seekBook
             seekInFile(c.StartTicks);
             retargetSleep();
         } else {
-            startMove({ chapterIndex: index }, inFile);
+            startMove({ chapterIndex: index }, inFile && planPlaced());
         }
     }
 
@@ -5449,6 +5449,7 @@
                 return;
             }
             st.withPeople = st.withPeople && !people; // the narrators, asked for again at the next draw
+            s.el.querySelector('.abp-count').classList.add('hide');
             s.el.querySelector('.abp-groups').innerHTML = emptyHtml('Could not load audiobooks.');
         });
     }
@@ -5577,7 +5578,9 @@
                 break;
             case 'expand-all':
             case 'collapse-all':
-                saveCollapsed(st.group, act.getAttribute('data-act') === 'collapse-all' ? st.shownKeys.slice() : []);
+                // The groups shown (those a filter or a search hides keep their state).
+                saveCollapsed(st.group, collapsedSet(st.group).filter(function (x) { return st.shownKeys.indexOf(x) < 0; })
+                    .concat(act.getAttribute('data-act') === 'collapse-all' ? st.shownKeys : []));
                 drawBrowser(s);
                 break;
             case 'stats':
