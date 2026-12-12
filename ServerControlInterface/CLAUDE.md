@@ -18,7 +18,8 @@ Server Control Interface's own parts.
     `node ServerControlInterface/tools/maintenance.js` (maintenance mode on while it runs);
   - and `node tools/live-pages.js <dir>`.
 - `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed, so it
-  runs inside the lock too: `flock -o <main checkout>/.git/build.lock ServerControlInterface/tools/live-two-copies.sh`.
+  takes the lock itself, as `build.sh` does (inside an outer `flock -o` it goes straight on):
+  `ServerControlInterface/tools/live-two-copies.sh`.
 
 ## A test on the old code
 

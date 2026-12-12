@@ -1,0 +1,80 @@
+// tools/live-two-copies.sh takes the build lock itself (the root's CLAUDE.md, The lock), as build.sh does: run bare, it
+// waits with a message while another conversation holds the lock, then goes on; under an outer `flock -o` it doesn't
+// wait for itself. Either way tools/live-server.sh then starts under the lock instead of refusing.
+// Copies of the scripts run in a made-up git repository, with a stand-in pgrep (no live server is stopped) and curl
+// (nothing is downloaded), and no zip in artifacts/, so live-server.sh stops at "missing" once it is past the lock; the
+// lock they take is that repository's, never this one's, and the live folder is a scratch one.
+// Run: node ServerControlInterface/tests/js/two-copies.test.js
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn, spawnSync } = require('child_process');
+
+const ROOT = path.join(__dirname, '..', '..', '..');
+const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sci-two-copies-test-')));
+const holders = [];
+process.on('exit', () => {
+    for (const h of holders) h.kill('SIGKILL');
+    fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+let pass = 0, fail = 0;
+function check(name, ok, detail) {
+    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : JSON.stringify(detail)); }
+}
+const write = (file, text, mode) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text, { mode: mode || 0o644 });
+};
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// The environment: git finds only the made-up repository, no lock is named from outside, the live folder is scratch.
+const env = { ...process.env, GIT_CEILING_DIRECTORIES: scratch, JELLYFIN_LIVE_DIR: path.join(scratch, 'live') };
+for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'JELLYFIN_PLUGINS_BUILD_LOCK', 'JELLYFIN_LIVE_PLUGINS']) {
+    delete env[k];
+}
+const bin = path.join(scratch, 'bin');
+write(path.join(bin, 'pgrep'), '#!/bin/bash\nexit 1\n', 0o755);
+write(path.join(bin, 'curl'), '#!/bin/bash\nexit 22\n', 0o755);
+env.PATH = bin + ':' + env.PATH;
+
+// The made-up repository: the scripts as they are now and the plugin's build.yaml, nothing built.
+const repo = path.join(scratch, 'repo');
+const SCRIPT = 'ServerControlInterface/tools/live-two-copies.sh';
+for (const f of ['tools/build-lock.sh', 'tools/live-server.sh', SCRIPT, 'ServerControlInterface/build.yaml']) {
+    write(path.join(repo, f), fs.readFileSync(path.join(ROOT, f), 'utf8'), 0o755);
+}
+spawnSync('git', ['init', '-q'], { cwd: repo, env });
+const LOCK = path.join(repo, '.git', 'build.lock');
+
+function run(args) {
+    const start = Date.now();
+    const r = spawnSync(args[0], args.slice(1), { cwd: repo, encoding: 'utf8', env, timeout: 20000 });
+    return { status: r.status, out: r.stdout, err: r.stderr, ms: Date.now() - start };
+}
+// Another conversation holding the lock for ms, from a process that isn't the caller's parent.
+function holdFor(ms) {
+    const h = spawn('flock', ['-o', LOCK, 'sleep', String(ms / 1000)], { stdio: 'ignore' });
+    holders.push(h);
+    for (let i = 0; i < 200 && spawnSync('flock', ['-n', LOCK, 'true']).status === 0; i++) sleepMs(10);
+    return h;
+}
+const waited = (r) => /waiting for the build lock \(.*build\.lock\), held by pid \d+ in .*: flock -o .*sleep/.test(r.err);
+// Past the lock: live-server.sh went on to look for the plugin's zip, instead of refusing to start outside the lock.
+const started = (r) => /missing .*servercontrolinterface_.*\.zip/.test(r.err) && !r.err.includes('only under the build lock');
+
+let r = run(['bash', SCRIPT]);
+check('bare, with the lock free: takes it and starts the server under it', r.status === 1 && !waited(r) && started(r), r);
+holdFor(1500);
+r = run(['bash', SCRIPT]);
+check('bare, with the lock held: says who holds it, waits, then starts under it', r.status === 1 && waited(r) &&
+    r.ms >= 1000 && started(r), r);
+r = run(['flock', '-o', LOCK, 'bash', SCRIPT]);
+check('under an outer flock -o: doesn\'t wait for itself', r.status === 1 && !waited(r) && r.ms < 10000 && started(r), r);
+r = run(['flock', '-o', LOCK, 'bash', '-c', `bash ${SCRIPT}`]);
+check('under an outer flock -o bash -c: doesn\'t wait for itself', r.status === 1 && !waited(r) && r.ms < 10000 &&
+    started(r), r);
+
+console.log(`${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
