@@ -79,8 +79,8 @@ if (spawnSync('dotnet', ['--version']).status !== 0) {
 for (const file of ['Directory.Build.props', 'Directory.Build.targets']) {
     fs.writeFileSync(path.join(scratch, file), `<Project><Import Project="${path.join(ROOT, file)}" /></Project>\n`);
 }
-// Each with only the NuGet reference a new project might copy, unconditional (no --refdir block of its own), or also
-// such a block and their own framework reference (`own`), as the plugins have.
+// Each with only the NuGet reference a new project might copy, unconditional, and what else it is given (`own`): a
+// framework reference and a Reference that isn't Jellyfin's, or an old --refdir block of its own.
 function project(rel, own = '') {
     const file = path.join(scratch, rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -94,11 +94,15 @@ ${own}</Project>
 const plugin = project('Fifth/Jellyfin.Plugin.Fifth/Jellyfin.Plugin.Fifth.csproj');
 const tests = project('Fifth/tests/Tests/Tests.csproj');
 const other = project('Fifth/Tools/Tools.csproj');
-const older = project('Sixth/Jellyfin.Plugin.Sixth/Jellyfin.Plugin.Sixth.csproj', `  <ItemGroup Condition="'$(JellyfinRefDir)' != ''">
+const older = project('Sixth/Jellyfin.Plugin.Sixth/Jellyfin.Plugin.Sixth.csproj', `  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Reference Include="Other.Library"><HintPath>lib/Other.Library.dll</HintPath></Reference>
+  </ItemGroup>
+`);
+const blocky = project('Seventh/Jellyfin.Plugin.Seventh/Jellyfin.Plugin.Seventh.csproj', `  <ItemGroup Condition="'$(JellyfinRefDir)' != ''">
     <Reference Include="MediaBrowser.Controller"><HintPath>$(JellyfinRefDir)/../elsewhere/MediaBrowser.Controller.dll</HintPath><Private>true</Private></Reference>
     <Reference Include="Jellyfin.Data"><HintPath>$(JellyfinRefDir)/../elsewhere/Jellyfin.Data.dll</HintPath></Reference>
   </ItemGroup>
-  <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup>
 `);
 // The restores write the project's obj/: each on a project of its own, apart from the ones evaluated.
 const wrongProject = project('Restore/Jellyfin.Plugin.Wrong/Jellyfin.Plugin.Wrong.csproj');
@@ -131,20 +135,31 @@ const hints = (refs) => refs.every((r) => path.normalize(r.HintPath) === path.jo
 const wrong = path.join(scratch, 'not-jellyfin');
 
 (async () => {
-    const [inPlugin, inTests, inOlder, inOther, defPlugin, defTests, restore, restoreShort, inShort, inShortTests, checkShort] = await Promise.all([
+    const [inPlugin, inTests, inOlder, inOther, defPlugin, defTests, restore, restoreShort, inShort, inShortTests, checkShort,
+        checkBlocky, defBlocky] = await Promise.all([
         items(plugin, dir), items(tests, dir), items(older, dir), items(other, dir), items(plugin, []), items(tests, []),
         dotnet(['restore', wrongProject, '-nologo', '-p:JellyfinRefDir=' + wrong]),
         dotnet(['restore', shortProject, '-nologo', '-p:JellyfinRefDir=' + short]),
         items(plugin, ['-p:JellyfinRefDir=' + short], ['-t:_JellyfinRefDirCheck']),
         items(tests, ['-p:JellyfinRefDir=' + short], ['-t:_JellyfinRefDirCheck']),
-        dotnet(['msbuild', shortProject, '-nologo', '-t:_JellyfinRefDirCheck', '-p:JellyfinRefDir=' + short])]);
+        dotnet(['msbuild', shortProject, '-nologo', '-t:_JellyfinRefDirCheck', '-p:JellyfinRefDir=' + short]),
+        dotnet(['msbuild', blocky, '-nologo', '-t:_JellyfinRefDirCheck', ...dir]),
+        dotnet(['msbuild', blocky, '-nologo', '-t:_JellyfinRefDirCheck'])]);
     for (const [name, r, copied] of [
         ['a new plugin, --refdir: the DLLs, from the folder, not copied beside it', inPlugin, 'false'],
-        ['a test project, --refdir: the DLLs, copied beside its build (it runs Jellyfin\'s code)', inTests, 'true'],
-        ['a plugin with --refdir References of its own: the DLLs once each, from the folder, not copied beside it', inOlder, 'false']]) {
+        ['a test project, --refdir: the DLLs, copied beside its build (it runs Jellyfin\'s code)', inTests, 'true']]) {
         check(name, r.references.length === given.length && same(r.references.map((x) => x.Identity), given)
             && hints(r.references) && r.references.every((x) => x.Private === copied), r);
     }
+    const ours = inOlder.references.filter((x) => x.Identity !== 'Other.Library');
+    check('a plugin with a Reference of its own that isn\'t Jellyfin\'s, --refdir: it stays, beside the DLLs',
+        inOlder.references.length === given.length + 1 && same(ours.map((x) => x.Identity), given) && hints(ours), inOlder);
+    check('a plugin with --refdir References of its own: the build stops, naming the project and those DLLs',
+        checkBlocky.status !== 0 && checkBlocky.stdout.split('\n').some((l) => l.includes('error')
+            && l.includes('Jellyfin.Plugin.Seventh.csproj lists Jellyfin\'s MediaBrowser.Controller, Jellyfin.Data itself')),
+        checkBlocky.stdout.slice(-1500));
+    check('a plugin with --refdir References of its own, default mode: no error (the block is off)', defBlocky.status === 0,
+        defBlocky.stdout.slice(-1500));
     for (const [name, r] of [['a new plugin', inPlugin], ['a test project', inTests], ['a plugin with its own framework reference', inOlder]]) {
         check(`${name}, --refdir: the framework Jellyfin's packages brought, once`,
             framework.length > 0 && framework.every((f) => r.frameworks.filter((x) => x === f).length === 1), r);

@@ -1,7 +1,8 @@
 'use strict';
-// The virtual clock for jsdom suites (virtual-clock.js) on its own: Node's order of timers, the windows' clocks, its
-// guards and its switches. The guards and switches run in child processes, each a few lines on the clock.
-// npm ci (once, at the repository root), then: node tests/js/virtual-clock.test.js
+// The virtual clock for jsdom suites (tools/virtual-clock.js) on its own: Node's order of timers, the windows' clocks,
+// its guards and its switches. The guards and switches run in child processes, each a few lines on the clock.
+// npm ci (once, at the repository root), then: node tools/tests/virtual-clock.test.js
+const path = require('path');
 const { spawnSync } = require('child_process');
 // The checks expect the clock as it is with no switch: run under one (a loop over every suite, say), the test runs
 // again without them, and its children with it.
@@ -11,7 +12,7 @@ if (switches.length) {
     switches.forEach(k => delete env[k]);
     process.exit(spawnSync(process.execPath, [__filename], { env, stdio: 'inherit' }).status ?? 1);
 }
-const clock = require('./virtual-clock');
+const clock = require('../virtual-clock');
 const { JSDOM } = require('jsdom');
 
 let pass = 0, fail = 0, lastCheck = 'none yet';
@@ -28,10 +29,11 @@ process.on('beforeExit', () => {
     process.exit(1);
 });
 const wait = ms => new Promise(r => setTimeout(r, ms));
-// A script run in a child process with the clock required first: its exit code, stdout and stderr.
+// A script run in a child process with the clock required first, from the clock's folder (its require("./virtual-clock")
+// is the same clock): its exit code, stdout and stderr.
 const child = (code, env) => {
-    const r = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(require.resolve('./virtual-clock'))});\n${code}`],
-        { cwd: __dirname, env: Object.assign({}, process.env, env), encoding: 'utf8', timeout: 60000 });
+    const r = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(require.resolve('../virtual-clock'))});\n${code}`],
+        { cwd: path.join(__dirname, '..'), env: Object.assign({}, process.env, env), encoding: 'utf8', timeout: 60000 });
     return { status: r.status, out: r.stdout, err: r.stderr };
 };
 

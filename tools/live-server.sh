@@ -7,6 +7,9 @@
 #   node tools/live-pages.js out  screenshots of every plugin's settings page, desktop and phone
 #   ./tools/live-server.sh stop
 #
+# A start runs only under the build lock, held around the whole check (it refuses otherwise, naming the command):
+#   flock -o <repository>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT; ./tools/live-server.sh && ...'
+#
 # Needs repo.jellyfin.org and Jellyfin's download mirrors (the jellyfin-plugins cloud environment allows them).
 # JELLYFIN_VERSION (default 12.4), JELLYFIN_LIVE_DIR (default /tmp/jellyfin-live), JELLYFIN_LIVE_PASSWORD (default
 # "live-test": a throwaway account on a server that only this container can reach).
@@ -39,9 +42,21 @@ stop() {
     fi
 }
 
+# The build lock (tools/build-lock.sh). The server outlives this script, so a start can't hold the lock itself: it runs
+# only under one taken around the whole check, which stops it however it ends. A stop takes the lock when nothing this
+# runs under holds it, so it waits for another conversation's check instead of stopping its server.
+. "$ROOT/tools/build-lock.sh"
+LOCK=$(build_lock_path "$ROOT")
 if [ "${1:-start}" = stop ]; then
+    build_lock_enter "$ROOT" "$@"
     stop
     exit 0
+fi
+if [ -n "$LOCK" ] && ! build_lock_held "$LOCK"; then
+    echo "tools/live-server.sh starts a server only under the build lock, so live checks and builds take turns" \
+        "(CLAUDE.md, The lock), with a trap that stops it however the check ends:" >&2
+    echo "  flock -o $LOCK bash -c 'trap \"./tools/live-server.sh stop\" EXIT; ./tools/live-server.sh && <the checks>'" >&2
+    exit 1
 fi
 
 # The plugins asked for, checked before anything is downloaded or stopped: a misspelt folder would otherwise be left out

@@ -54,8 +54,14 @@
   <ItemGroup Condition="'$(_JellyfinRefDirProject)' == 'true'">
     <_JellyfinRefDll Include="MediaBrowser.Controller;MediaBrowser.Model;MediaBrowser.Common;Jellyfin.Data;Jellyfin.Database.Implementations;Jellyfin.Extensions;Emby.Naming;Jellyfin.MediaEncoding.Keyframes"
                      HintPath="$(JellyfinRefDir)/%(Identity).dll" Private="$(_JellyfinTestProject)" />
+    <!-- A project's own References to these DLLs (the old per-project blocks, every one of them gone: a copy from an
+         old project, say) would be silently replaced: they stop the build instead (_JellyfinRefDirCheck), so the block
+         is deleted. Its own NuGet reference stays, as README tells a new project to keep it. Taken before ours are
+         added: the project's References that are one of ours (A minus (A minus B)), by the name as written: an Include
+         with a version (MediaBrowser.Controller, Version=…) or a path isn't caught. -->
+    <_JellyfinNotRefDll Include="@(Reference)" Exclude="@(_JellyfinRefDll)" />
+    <_JellyfinOwnRefDll Include="@(Reference)" Exclude="@(_JellyfinNotRefDll)" />
     <PackageReference Remove="Jellyfin.Controller;Jellyfin.Model;Jellyfin.Common;Jellyfin.Data;Jellyfin.Database.Implementations;Jellyfin.Extensions;Jellyfin.Naming;Jellyfin.MediaEncoding.Keyframes" />
-    <Reference Remove="@(_JellyfinRefDll)" />
     <Reference Include="@(_JellyfinRefDll)" />
     <FrameworkReference Remove="Microsoft.AspNetCore.App" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
@@ -69,6 +75,8 @@
     <ItemGroup>
       <_JellyfinRefDllMissing Include="@(_JellyfinRefDll)" Condition="!Exists('%(HintPath)')" />
     </ItemGroup>
+    <Error Condition="'@(_JellyfinOwnRefDll)' != ''"
+           Text="JellyfinRefDir: $(MSBuildProjectFile) lists Jellyfin's @(_JellyfinOwnRefDll->'%(Identity)', ', ') itself: delete its own --refdir References (Directory.Build.targets gives every project the same ones, from the folder)" />
     <Error Condition="!Exists('$(JellyfinRefDir)/MediaBrowser.Controller.dll')"
            Text="JellyfinRefDir: no $(JellyfinRefDir)/MediaBrowser.Controller.dll; give the folder that holds Jellyfin's DLLs (a Jellyfin server's install folder), as an absolute path" />
     <!-- Once per project: in the build, not again in its restore. -->

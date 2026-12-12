@@ -13,11 +13,12 @@ worktree at the parent commit, with only the test file brought over.
 
 ## Tests on a virtual clock
 
-`tests/js/audiobooks.test.js` and `player.test.js` require `tests/js/virtual-clock.js` before jsdom. Every timer of the
-run (the scripts', the fakes', jsdom's and the tests' own), `Date.now` and `performance.now`, in every window (an
+`tests/js/audiobooks.test.js` and `player.test.js` require the virtual clock before jsdom: the repository's
+`tools/virtual-clock.js`, shared by every plugin's suites (`tests/js/virtual-clock.js` passes it on, for now). Every timer
+of the run (the scripts', the fakes', jsdom's and the tests' own), `Date.now` and `performance.now`, in every window (an
 iframe's keeps a real `Date.now`), then run on a clock that moves to the next timer whenever the process is idle:
-minutes of page time take seconds, the same way each time. Its header says how; `tests/js/virtual-clock.test.js` tests
-it. `player.test.js`'s `setup()` keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a second
+minutes of page time take seconds, the same way each time. Its header says how; `tools/tests/virtual-clock.test.js`
+tests it, in every build. `player.test.js`'s `setup()` keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a second
 or more.
 - Wait as before, with `wait(ms)`, `turns()` and `waitFor(cond, ms)`. Give a wait the page time the code needs: a margin
   for a busy machine no longer buys anything. A check that something did *not* happen still waits past the timer that
