@@ -64,12 +64,15 @@ public sealed partial class M4bCombiner
 
         lock (_pendingLock)
         {
-            _pending.RemoveAll(p => p.Paths.Any(newPaths.Contains));
+            var replaced = _pending.Where(p => p.Paths.Any(newPaths.Contains)).ToList();
+            _pending.RemoveAll(replaced.Contains);
             _pending.Add(m);
             if (!SavePending())
             {
                 // Before any file moves: a migration only in memory is lost at a restart, and everyone's places with it.
+                // The list goes back as it was, the migrations this one replaced included.
                 _pending.Remove(m);
+                _pending.AddRange(replaced);
                 throw new InvalidOperationException("DogEar couldn't save everyone's places for the new files (see the server log), so nothing was changed.");
             }
         }

@@ -377,6 +377,13 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 }
             }
 
+            if (!File.Exists(path))
+            {
+                // No file yet, and only the cut-off copy of a first save that failed: as with no file, the defaults.
+                _logger.LogWarning("DogEar's first settings save didn't finish ({Copy} can't be read): using the defaults", copy);
+                return new PluginConfiguration();
+            }
+
             _logger.LogError(ex, "DogEar couldn't read its settings file {Path}: using the defaults until the settings are saved, without saving them or changing anyone's Recently Added by them (the file is left as it is)", path);
             _unread = true;
             return new PluginConfiguration();

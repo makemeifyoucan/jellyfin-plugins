@@ -25,14 +25,32 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // At start, before any job can run.
+    // At start, before any job can run. Never fails the start: a hosted service's StartAsync that throws stops
+    // Jellyfin's (jellyfin-server v12.4 `Jellyfin.Server/Program.cs:235`), at every start while the record stays.
     private void CleanUpKilledJob()
     {
-        if (_runningFile.Read<RunningJob>() is not { } job)
+        RunningJob? job = null;
+        try
         {
-            return;
+            job = _runningFile.Read<RunningJob>();
+            if (job is not null && CleanUp(job))
+            {
+                _runningFile.Delete();
+            }
         }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "DogEar couldn't clean up after the change the server was stopped in ({Folder}); its record is set aside", job?.Folder);
+            _runningFile.Delete();
+        }
+    }
 
+    // Returns false when the record must stay: an original that couldn't be put back is tried again at the next start.
+    private bool CleanUp(RunningJob job)
+    {
+        // The new files the commit placed: there, with their partial file gone (moved to them). A file of that name that
+        // came since, with its partial still there, isn't the job's.
+        var placed = job.Finals.Where((f, i) => File.Exists(f) && !File.Exists(job.Partials[i])).ToList();
         KillWriters(job.Partials);
         job.Partials.ForEach(TryDelete);
         TryDeleteWork(job.Work);
@@ -41,14 +59,20 @@ public sealed partial class M4bCombiner
         {
             what = "its unfinished new files were deleted, and the book is as it was";
         }
-        else if (job.Finals.All(File.Exists) && job.Originals.All(Moved))
+        else if (placed.Count == job.Finals.Count && job.Originals.All(Moved))
         {
             what = "the change had finished, and is kept";
         }
         else if (job.Originals.All(m => Moved(m) || File.Exists(m.From)))
         {
-            UndoCommit(job.Folder, job.Finals, job.Originals.Where(Moved).Select(m => (m.From, m.To)).ToList(), job.NewPaths);
+            var back = UndoCommit(job.Folder, placed, job.Originals.Where(Moved).Select(m => (m.From, m.To)).ToList(), job.NewPaths);
             _monitor.ReportFileSystemChanged(job.Folder);
+            if (!back)
+            {
+                _logger.LogError("DogEar: the server was stopped while it changed the files of {Folder}, and not every original could be put back yet: the next start tries again", job.Folder);
+                return false;
+            }
+
             what = "the change was undone, and the book is as it was";
         }
         else
@@ -59,7 +83,7 @@ public sealed partial class M4bCombiner
         }
 
         _logger.LogWarning("DogEar: the server was stopped while it changed the files of {Folder}; {What}", job.Folder, what);
-        _runningFile.Delete();
+        return true;
 
         static bool Moved(RunningMove m) => File.Exists(m.To) && !File.Exists(m.From);
     }

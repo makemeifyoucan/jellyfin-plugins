@@ -34,6 +34,7 @@ public sealed partial class M4bCombiner
         var folder = book.FolderPath!;
         var work = Path.Combine(Path.GetTempPath(), "abp-combine-" + book.Id.ToString("N"));
         var outputs = new List<Output>();
+        var keepRecord = false; // an undo that couldn't put every original back: the next start tries again
         try
         {
             Directory.CreateDirectory(work);
@@ -125,7 +126,7 @@ public sealed partial class M4bCombiner
             }
             catch
             {
-                UndoCommit(folder, placed, moved, newPaths);
+                keepRecord = !UndoCommit(folder, placed, moved, newPaths);
                 throw;
             }
 
@@ -150,7 +151,10 @@ public sealed partial class M4bCombiner
         finally
         {
             TryDeleteWork(work);
-            _runningFile.Delete(); // done, or undone: nothing left for a start to clean up (a failure is logged)
+            if (!keepRecord)
+            {
+                _runningFile.Delete(); // done, or undone: nothing left for a start to clean up (a failure is logged)
+            }
             _one.Release();
         }
     }
@@ -407,16 +411,18 @@ public sealed partial class M4bCombiner
     private static string OriginalsTarget(string folder, string file) => Path.Combine(folder, OriginalsFolder, Path.GetRelativePath(folder, file));
 
     // Undoes a commit cut off part way: the new files placed so far go (never an original's path: new files always get a
-    // name of their own), the originals moved so far come back, and the migration recorded for it is forgotten.
-    private void UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, IReadOnlyList<string> newPaths)
+    // name of their own), the originals moved so far come back, and the migration recorded for it is forgotten. Returns
+    // false when an original couldn't be put back: the job's record then stays, so the next start tries again.
+    private bool UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, IReadOnlyList<string> newPaths)
     {
         foreach (var file in placed)
         {
             TryDelete(file);
         }
 
-        RestoreOriginals(folder, moved);
+        var back = RestoreOriginals(folder, moved);
         ForgetMigration(newPaths);
+        return back;
     }
 
     private void TryDeleteWork(string work)
@@ -436,8 +442,10 @@ public sealed partial class M4bCombiner
 
     // Undoes MoveOriginals after a failed commit: files go back in reverse order (re-creating "Disc N" folders), and
     // the originals folder goes if the attempt left nothing in it but its .ignore.
-    private void RestoreOriginals(string folder, List<(string From, string To)> moved)
+    // Returns false when an original couldn't be put back.
+    private bool RestoreOriginals(string folder, List<(string From, string To)> moved)
     {
+        var all = true;
         for (var i = moved.Count - 1; i >= 0; i--)
         {
             var (from, to) = moved[i];
@@ -449,6 +457,7 @@ public sealed partial class M4bCombiner
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogError(ex, "DogEar: could not put {File} back after a failed change; it is at {Kept}", from, to);
+                all = false;
             }
         }
 
@@ -464,6 +473,8 @@ public sealed partial class M4bCombiner
         {
             _logger.LogDebug(ex, "Could not remove the empty {Folder}", dir);
         }
+
+        return all;
     }
 
     private static void TryDelete(string path)
@@ -475,8 +486,9 @@ public sealed partial class M4bCombiner
                 File.Delete(path);
             }
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            // left: a leftover new or partial file, never the book's own
         }
     }
 
