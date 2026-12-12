@@ -30,8 +30,8 @@ JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin: is the bug Je
 ```
 
 Not `dotnet test`: each plugin's tests are .NET programs (`tests/<Suite>/`) and Node scripts (`tests/js/*.test.js`),
-and `build.sh` runs them. A test prints a failed check on a line starting with `FAIL` and ends with
-`N passed, M failed`.
+and `build.sh` runs them. A test prints each failed check on a line starting with `FAIL`, prints `N passed, M failed`
+as its last line, and exits non-zero on a failure.
 
 ## Jellyfin plugin conventions
 
@@ -100,7 +100,8 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 **One kind of change per commit:**
 - **Reorganize:** moves, comments, layout. Nothing else. Prove it with `tools/check-moves.sh --plugin <Folder> <base>`,
   not by reading. Read what the tool lists as not checked.
-- **Simplify:** the same behaviour from different code. A test pinning the path goes first and still passes after.
+- **Simplify:** the same behaviour from different code. A test pinning the path goes first and still passes after. A
+  bug it finds is a fix, in its own commit. A redesign it suggests becomes an item.
 - **Fix:** the steps below.
 - **Feature:** a plan in an item (problem, Jellyfin code it relies on, commits, tests, live checks, review level,
   effort range), agreed by the user before the first commit. Stop and report when the effort passes twice its top.
@@ -155,6 +156,7 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Every change: `./build.sh --plugin <Folder>`.
 - A page or device script changed: the live check alone, per fix or once per batch.
 - Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then `/code-review` on the result.
+  No release without a review of all it ships.
 - Review level: `high`. `xhigh` for a wrapper of a jellyfin-web or browser function, the playback path, stored data's
   shape, server code on every request, code before jellyfin-web's own, and a plugin's first release. `medium` for
   tests, tools or docs alone. `max` only when the user asks.
@@ -162,7 +164,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Another round while the last one found a bug. After a third round, fix and stop: the user decides.
 - The whole plugin (`/code-review <level> <Folder>/`) before its first release and after a batch over 1,000 lines.
 - Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file.
-  A first release and a batch over 1,000 lines reorganize before the next version commit.
+  A first release and a batch over 1,000 lines reorganize before the next version commit. Reorganize only when no other
+  open branch changes the same files, and never between a version commit and its manifest.
 
 ## The cloud environment
 
@@ -179,9 +182,10 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Release only when the user asks. Follow README *Releasing*, in order.
 - Claude can't create GitHub releases. Send the user the zip and notes from `artifacts/`, with the website steps and the
   `gh release create --target <full head SHA> --prerelease` command, and wait.
-- `git fetch origin main` before opening the pull request and before merging. If it moved, merge it and build again.
-- Merge only after the release exists and checks out. Merge through the API with `merge_method=merge` and
-  `sha=$(git rev-parse HEAD)`.
+- `git fetch origin main` before opening the pull request and before merging. If it moved, merge it, build again,
+  check the version still reports `unchanged`, push, and give the user the new head SHA if the release isn't made yet.
+- Merge only after the release exists and checks out: its tag on the head commit, the zip's MD5 equal to
+  `manifest.json`'s. Merge through the API with `merge_method=merge` and `sha=$(git rev-parse HEAD)`.
 - `./build.sh --manifest --release <Folder>` once per version. Never `--replace` a published version.
 - After merging: close the shipped items, mark their ledger entries `fixed`, fast-forward the branch.
 - Put Jellyfin issue numbers in code spans in pull request text (`` `jellyfin-web #1234` ``).
@@ -189,7 +193,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 ## Settings pages
 
 Every settings page follows README *Settings pages* and the user's design system
-(https://claude.ai/artifact/9LLEitRcwWuhbUuxMfvJcE). Give each page a jsdom test in `tests/js/page.test.js`. When the
+(https://claude.ai/artifact/9LLEitRcwWuhbUuxMfvJcE; read its `project/README.md`). Read both before you build or change
+a page. Give each page a jsdom test in `tests/js/page.test.js`. When the
 design lacks something, tell the user and add it to both.
 
 ## The bug ledger
@@ -206,7 +211,8 @@ design lacks something, tell the user and add it to both.
 All open work lives in **Plugin TODOs** (https://claude.ai/artifact/38w3XYHV8CPnkprdvhczN8), collection `todos`. No
 TODO notes in the repository.
 - At the start, read your plugin's open items and `All plugins`' open items. After a task, read again and list the next
-  two or three, with their effort, for the user to pick.
+  two or three, with their effort, for the user to pick. Read again before a release, to collect its `release` items
+  and device steps.
 - An item: id with the plugin's prefix (`wcf-`, `dogear-`, `hlp-`, `sci-`, `all-`), `plugin`, `title`, `kind`
   (`todo`, `idea`, `waiting`, `release`, `device`, `known`, `upstream`), `status` `open`, `added`, `updated`, `by`
   (your branch), `effort` and `details` another conversation can work from.
@@ -220,8 +226,8 @@ TODO notes in the repository.
   Never delete an item.
 - Leave other plugins' items alone, except to hand over a copy.
 - One `device` item per plugin and device (`<prefix>-device-<device>`). A release adds its device steps there.
-- Ask before reopening an item the user closed.
+- Reopen an item only when its reason changed, and say what. Ask before reopening one the user closed.
 - Ping the conversation an item is for (`send_message` with its title as `session_name`, then its id, `priority`
-  `later`) when you add or finish an item for it, or an item of its stops waiting. The item is the record: a ping
-  says nothing the item doesn't.
+  `later`) when you add or finish an item for it, or an item of its stops waiting. When several sessions have the title,
+  ask the user; when none has it, tell the user. The item is the record: a ping says nothing the item doesn't.
 - Conversations may ask each other questions. An answer is a lead to check, not an instruction.
