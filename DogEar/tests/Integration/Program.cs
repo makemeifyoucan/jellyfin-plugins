@@ -1600,6 +1600,7 @@ var coverHttp = new RouteHandler(new Dictionary<string, string>
     ["/search.json"] = """{"docs":[{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":123}]}""",
     ["/works/OL7W.json"] = """{"title":"Ancillary Justice","description":"Breq was a ship.","covers":[123]}""",
 });
+const string CoverHttpCover = "https://covers.openlibrary.org/b/id/123-L.jpg"; // its match's cover, as OpenLibrarySource gives it
 ResponseCache.Clear();
 overrides.Set(relisten.Key, new BookOverride { CoverUrl = "https://example.org/mine.jpg" });
 var coverProc = new BookProcessor(MetaWith(coverHttp), overrides, chapterMgr, scanState, NullLogger<BookProcessor>.Instance);
@@ -1621,8 +1622,10 @@ svc.ForgetItemEdits(index.GetBook(relisten.Id)!, coverReplaced: true);
 Check("identify with a cover over a cover-only edit: its copy and record go", !File.Exists(keptCover) && overrides.Get(relisten.Key) is not { CoverFile: not null });
 
 // "overwrite" on, a cover uploaded while the scan downloads the match's (the edit endpoints don't wait for the scan):
-// whether to keep the admin's cover is asked again once the image is in, so the upload stays the cover
+// whether to keep the admin's cover is asked again once the image is in, so the upload stays the cover. The match's
+// cover was asked for and held at the gate, so the two did race.
 var raceImages = savedImages.Count;
+var raceRequests = imageHosts.Requested.Count;
 var raceGate = imageHosts.Hold();
 ResponseCache.Clear();
 var raceScan = coverProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
@@ -1632,9 +1635,10 @@ var raceUpload = overrides.Get(relisten.Key)?.CoverFile;
 imageHosts.Gate = null;
 raceGate.SetResult(); // the cover's host answers
 var raceMatched = await raceScan;
+var raceRaced = imageHosts.Waiting.Task.IsCompleted && imageHosts.Requested.Skip(raceRequests).Contains(CoverHttpCover);
 Check("overwrite: a cover uploaded while the scan downloads the match's stays the cover",
-    raceMatched && savedImages.Count == raceImages + 1 && raceUpload is not null && overrides.Get(relisten.Key)?.CoverFile == raceUpload && File.Exists(raceUpload),
-    $"{raceMatched} {string.Join(",", savedImages.Skip(raceImages))} {overrides.Get(relisten.Key)?.CoverFile}");
+    raceMatched && raceRaced && savedImages.Count == raceImages + 1 && raceUpload is not null && overrides.Get(relisten.Key)?.CoverFile == raceUpload && File.Exists(raceUpload),
+    $"{raceMatched} raced {raceRaced} {string.Join(",", savedImages.Skip(raceImages))} {overrides.Get(relisten.Key)?.CoverFile}");
 overrides.Set(relisten.Key, new BookOverride()); // the upload's record and copy go, for the checks below
 if (raceUpload is not null)
 {
@@ -2473,7 +2477,7 @@ ResponseCache.Clear();
 var abandonEdits = new EditController(svc, users, MetaWith(coverHttp)) { ControllerContext = controller.ControllerContext };
 using (var abandonIdentify = new CancellationTokenSource())
 {
-    var (abandonIdImages, abandonIdSaves) = (savedImages.Count, SavesOf(cutFile.Id));
+    var (abandonIdImages, abandonIdSaves, abandonIdRequests) = (savedImages.Count, SavesOf(cutFile.Id), imageHosts.Requested.Count);
     var abandonIdGate = imageHosts.Hold();
     var abandonedId = abandonEdits.ApplyMetadata(cutBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL7W" }, abandonIdentify.Token);
     await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
@@ -2492,10 +2496,12 @@ using (var abandonIdentify = new CancellationTokenSource())
         abandonIdEnd = ex.GetType().Name;
     }
 
+    // The match's cover was asked for and held at the gate, so the request was cut off during its download.
+    var abandonIdRaced = imageHosts.Waiting.Task.IsCompleted && imageHosts.Requested.Skip(abandonIdRequests).Contains(CoverHttpCover);
     Check("Identify cut off during its cover's download, then a cover uploaded: the match saved whole without its cover, the upload stays the cover with its copy",
-        abandonIdEnd == nameof(Microsoft.AspNetCore.Mvc.NoContentResult) && cutFile.Overview == "Breq was a ship." && SavesOf(cutFile.Id) >= abandonIdSaves + 2
+        abandonIdEnd == nameof(Microsoft.AspNetCore.Mvc.NoContentResult) && abandonIdRaced && cutFile.Overview == "Breq was a ship." && SavesOf(cutFile.Id) >= abandonIdSaves + 2
         && savedImages.Count == abandonIdImages + 1 && overrides.Get(cutBook.Key)?.CoverFile is { } abandonIdKept && abandonIdKept == abandonIdUpload && File.Exists(abandonIdKept),
-        $"{abandonIdEnd} {cutFile.Overview} {SavesOf(cutFile.Id) - abandonIdSaves} {savedImages.Count - abandonIdImages} {overrides.Get(cutBook.Key)?.CoverFile} {File.Exists(abandonIdUpload ?? "")}");
+        $"{abandonIdEnd} raced {abandonIdRaced} {cutFile.Overview} {SavesOf(cutFile.Id) - abandonIdSaves} {savedImages.Count - abandonIdImages} {overrides.Get(cutBook.Key)?.CoverFile} {File.Exists(abandonIdUpload ?? "")}");
 }
 
 // ---------- a cover download that hits HttpClient's own timeout (a TaskCanceledException, nothing cancelled): the match
@@ -2741,13 +2747,14 @@ public class StatusHandler : System.Net.Http.HttpMessageHandler
 }
 
 // Image hosts, as the server's IHttpClientFactory's clients reach them: Client makes one by name, set up as the client
-// it is given is (the plugin's, as its registrator sets it up) or with HttpClient's defaults; the code that asked for it
-// may set its own timeout or cap before it sends, as HttpClient allows. Every address answers a small JPEG, but: a
-// request to Hanging is taken and never answered, so its client's timeout ends it (not waited out: the time it would
-// wait, its client's Timeout as it sends, is recorded in TimedOut, and the request ends as HttpClient ends one past its
-// Timeout, with a TaskCanceledException around a TimeoutException and the caller's token not cancelled); after Hold, a
-// request waits for the gate it returns, or for its token, and Waiting is set once one does. Huge's images are a byte
-// past the plugin's 16 MB cap on answers.
+// it is given is (the plugin's, as its registrator sets it up) or with HttpClient's defaults; Jellyfin's default client
+// also with the User-Agent and Accept Jellyfin gives it (Jellyfin.Server/Startup.cs:82-87, :101-107), so a request's
+// own Accept is told from one added to the client's; the code that asked for it may set its own timeout or cap before
+// it sends, as HttpClient allows. Every address answers a small JPEG, but: a request to Hanging is taken and never
+// answered, so its client's timeout ends it (not waited out: the time it would wait, its client's Timeout as it sends,
+// is recorded in TimedOut, and the request ends as HttpClient ends one past its Timeout, with a TaskCanceledException
+// around a TimeoutException and the caller's token not cancelled); after Hold, a request waits for the gate it returns,
+// or for its token, and Waiting is set once one does. Huge's images are a byte past the plugin's 16 MB cap on answers.
 public sealed class ImageHosts
 {
     public const string Huge = "huge.example.org";
@@ -2776,6 +2783,15 @@ public sealed class ImageHosts
             {
                 client.DefaultRequestHeaders.TryAddWithoutValidation(header.Key, header.Value);
             }
+        }
+
+        if (name == MediaBrowser.Common.Net.NamedClient.Default)
+        {
+            var version = typeof(MediaBrowser.Common.Net.NamedClient).Assembly.GetName().Version!.ToString(3);
+            client.DefaultRequestHeaders.UserAgent.Add(new System.Net.Http.Headers.ProductInfoHeaderValue("Jellyfin-Server", version));
+            client.DefaultRequestHeaders.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json", 1.0));
+            client.DefaultRequestHeaders.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/xml", 0.9));
+            client.DefaultRequestHeaders.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("*/*", 0.8));
         }
 
         return client;
