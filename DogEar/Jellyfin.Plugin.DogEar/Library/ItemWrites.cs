@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using MediaBrowser.Common.Extensions;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 
@@ -23,16 +24,26 @@ internal static class ItemWrites
 
     /// <summary>
     /// Runs <paramref name="write"/> on the item as Jellyfin has it now (read again by its id), with no other of the
-    /// plugin's writes running. What <paramref name="write"/> records with the plugin about it (a cover's record, the
-    /// edits a match replaces) goes in the same write, so another write sees both or neither.
+    /// plugin's writes running. What <paramref name="write"/> records with the plugin about it (the edit itself, a
+    /// cover's record, the edits a match replaces) goes in the same write, so another write sees both or neither.
+    /// <paramref name="ct"/> stops the wait for the other writes, and a write not started yet; once started, a write
+    /// goes on whole. An item Jellyfin no longer has (removed since it was read: a rename or a move) is not written,
+    /// nor is <paramref name="write"/> run: saved, it would be inserted again as a new row
+    /// (`Jellyfin.Server.Implementations/Item/ItemPersistenceService.cs:344-346`), a book with its old name in the
+    /// library until a library scan removes it, which a rename's bookmarks and settings wouldn't follow. The caller
+    /// gets a <see cref="ResourceNotFoundException"/> then, which Jellyfin answers an API request with as a 404
+    /// (`Jellyfin.Api/Middleware/ExceptionMiddleware.cs:132`); the scheduled scan, the new-book watcher and an edit put
+    /// back after a rename or a conversion log it and go on.
     /// </summary>
-    public static async Task<T> RunAsync<T>(ILibraryManager library, BaseItem item, Func<BaseItem, Task<T>> write)
+    public static async Task<T> RunAsync<T>(ILibraryManager library, BaseItem item, Func<BaseItem, Task<T>> write, CancellationToken ct = default)
     {
-        await Lock.WaitAsync().ConfigureAwait(false);
+        await Lock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            // An item Jellyfin can't read back (removed meanwhile) is written as it was given, as before this read.
-            return await write(library.RetrieveItem(item.Id) ?? item).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            var current = library.RetrieveItem(item.Id)
+                ?? throw new ResourceNotFoundException($"'{item.Name}' is no longer in Jellyfin's library (moved or removed since it was read): nothing written");
+            return await write(current).ConfigureAwait(false);
         }
         finally
         {
@@ -41,10 +52,10 @@ internal static class ItemWrites
     }
 
     /// <inheritdoc cref="RunAsync{T}"/>
-    public static Task RunAsync(ILibraryManager library, BaseItem item, Func<BaseItem, Task> write) =>
+    public static Task RunAsync(ILibraryManager library, BaseItem item, Func<BaseItem, Task> write, CancellationToken ct = default) =>
         RunAsync(library, item, async current =>
         {
             await write(current).ConfigureAwait(false);
             return true;
-        });
+        }, ct);
 }

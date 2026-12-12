@@ -71,7 +71,8 @@ public sealed class BookProcessor
         }
 
         // Decided on the index's item, which most books pass without a read of Jellyfin's; the match is written on the
-        // item as Jellyfin has it then (ApplyAsync), and the item saved tells whether it is complete now.
+        // item as Jellyfin has it then (ApplyAsync), where this is asked again, and that item tells whether it is
+        // complete now.
         static bool Complete(BaseItem f) => f.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(f.Overview) && f.HasImage(ImageType.Primary, 0);
         if (!overwrite && Complete(folder))
         {
@@ -91,9 +92,17 @@ public sealed class BookProcessor
         {
             // A cover an admin uploaded or set from a URL stays, even with "overwrite" on, and so does an ASIN an admin
             // edited: both are asked again when the match is written, so one set during the lookup or the cover's
-            // download counts (the edit endpoints don't wait for the gate).
+            // download counts (the edit endpoints don't wait for the gate). So is whether the match is still wanted: it
+            // was chosen from the book's match as the lookup began, so not when an Identify has chosen another since,
+            // nor, in Fill mode, once the book is complete.
+            var lookedUp = folder.GetProviderId(ProviderKeys.Match);
             await _metadata.ApplyAsync(folder, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct,
                 keepCover: () => _overrides.Get(book.Key) is { HasOwnCover: true }, keepAsin: () => _overrides.Get(book.Key) is { HasItemEdits: true },
+                stillWanted: current =>
+                {
+                    complete = Complete(current);
+                    return current.GetProviderId(ProviderKeys.Match) == lookedUp && (overwrite || !complete);
+                },
                 saved: (item, _) => complete = Complete(item)).ConfigureAwait(false);
         }
 

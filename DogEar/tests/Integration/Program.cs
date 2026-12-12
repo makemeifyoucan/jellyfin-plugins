@@ -72,10 +72,12 @@ var chapters = new Dictionary<Guid, IReadOnlyList<ChapterInfo>>
 // Jellyfin's database, as the plugin meets it: the test's own items (allItems, folders) are its rows. Every query reads
 // them into new objects, as Jellyfin's do (an index build's included: each row is deserialized,
 // Jellyfin.Server.Implementations/Item/BaseItemRepository.Querying.cs:103), and a save writes the object saved onto its
-// row whole, its images, ids and locks included (ItemPersistenceService.cs:350-358, :479-486). GetItemById gives the
-// row itself, as Jellyfin's cache gives one object for a folder
-// (Emby.Server.Implementations/Library/LibraryManager.cs:1696).
-BaseItem? RowOf(Guid id) => allItems.Concat(folders).FirstOrDefault(i => i.Id == id);
+// row whole, its images, ids and locks included (ItemPersistenceService.cs:350-358, :479-486); an item saved with no row
+// (removed since it was read) is inserted as a new one (:344-346). GetItemById gives the row itself, as Jellyfin's cache
+// gives one object for a folder (Emby.Server.Implementations/Library/LibraryManager.cs:1696). otherRows: rows that no
+// query of the library lists (items of no library, the slow scan's books, which its own library lists).
+var otherRows = new List<BaseItem>();
+BaseItem? RowOf(Guid id) => allItems.Concat(folders).Concat(otherRows).FirstOrDefault(i => i.Id == id);
 BaseItem? FindByPath(string path)
 {
     findByPathCalls.Add(path);
@@ -100,18 +102,39 @@ IReadOnlyList<BaseItem> ItemList(InternalItemsQuery q)
 var userRoot = new TestRoot(collection);
 var favoriteIds = new List<Guid>();
 // Jellyfin's people and item saves honour their token, as LibraryManager's do (UpdatePeopleAsync, and SaveItems in
-// UpdateItemAsync). While abortRequest is set, the request is cut off as Jellyfin saves the people or an image: the save
-// itself is done, what comes after it sees the request's token cancelled.
+// UpdateItemAsync), the people once they are saved (Emby.Server.Implementations/Library/LibraryManager.cs:3746-3747):
+// peopleSaves notes the item of each. While abortRequest is set, the request is cut off as Jellyfin saves the people or an
+// image: the save itself is done, what comes after it sees the request's token cancelled. After HoldPeople, the next
+// save of that item's people waits for the gate it returns (inside the write that made it, which holds the plugin's
+// lock), and Reached is set once it does.
 CancellationTokenSource? abortRequest = null;
 var itemSaves = new List<Guid>();
-Task SavePeople(CancellationToken ct) { abortRequest?.Cancel(); return ct.IsCancellationRequested ? Task.FromCanceled(ct) : Task.CompletedTask; }
+var peopleSaves = new List<Guid>();
+(Guid Item, TaskCompletionSource Reached, TaskCompletionSource Gate)? peopleHeld = null;
+Task SavePeople(BaseItem item, CancellationToken ct)
+{
+    lock (peopleSaves) { peopleSaves.Add(item.Id); }
+    if (peopleHeld is not { } held || held.Item != item.Id) { return PeopleSaved(ct); }
+    peopleHeld = null;
+    held.Reached.TrySetResult();
+    return held.Gate.Task.ContinueWith(_ => PeopleSaved(ct), TaskScheduler.Default).Unwrap();
+}
+Task PeopleSaved(CancellationToken ct) { abortRequest?.Cancel(); return ct.IsCancellationRequested ? Task.FromCanceled(ct) : Task.CompletedTask; }
+int PeopleSavesOf(Guid id) { lock (peopleSaves) { return peopleSaves.Count(i => i == id); } }
+(TaskCompletionSource Reached, TaskCompletionSource Gate) HoldPeople(Guid item)
+{
+    var (reached, gate) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+    peopleHeld = (item, reached, gate);
+    return (reached, gate);
+}
 Task SaveItem(BaseItem item, CancellationToken ct)
 {
     if (ct.IsCancellationRequested) { return Task.FromCanceled(ct); }
     lock (itemSaves)
     {
         itemSaves.Add(item.Id);
-        if (RowOf(item.Id) is { } row && !ReferenceEquals(row, item)) { Stored.Write(item, row); }
+        if (RowOf(item.Id) is not { } row) { otherRows.Add(Stored.Read(item)); }
+        else if (!ReferenceEquals(row, item)) { Stored.Write(item, row); }
     }
 
     return Task.CompletedTask;
@@ -126,7 +149,7 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
     "GetUserRootFolder" => userRoot,
     "GetPeople" when a!.Length == 1 => new List<PersonInfo>(),
     "GetItemIds" => favoriteIds.ToList(),
-    "UpdatePeopleAsync" when a!.Length == 3 => SavePeople((CancellationToken)a[2]!),
+    "UpdatePeopleAsync" when a!.Length == 3 => SavePeople((BaseItem)a[0]!, (CancellationToken)a[2]!),
     "UpdateItemAsync" when a!.Length == 4 => SaveItem((BaseItem)a[0]!, (CancellationToken)a[3]!),
     _ => Common(m, a)
 });
@@ -1626,6 +1649,7 @@ var idMeta = MetaWith(olHttp);
 var idItem = new Folder { Id = Guid.NewGuid(), Path = "/x/identify", Name = "Some Book", ProductionYear = 1990, Overview = "The wrong book's text.", Studios = new[] { "Wrong House" }, LockedFields = new[] { MetadataField.Name } };
 idItem.SetProviderId("Audible", "B0WRONG000");
 idItem.SetProviderId("ISBN", "9780000000001");
+otherRows.Add(idItem); // a row of Jellyfin's, as an item the plugin writes is
 var picked = await idMeta.GetByMatchIdAsync("OpenLibrary:OL42W", default);
 Check("an Open Library match is completed from its search index (the work record has no authors, publisher or ISBN)", picked is { Publisher: "Right House", Isbn: "9781111111111" } && picked.Authors.Contains("Right Author"), picked?.Publisher);
 await idMeta.ApplyAsync(idItem, picked!, ApplyMode.Replace, default);
@@ -1640,8 +1664,10 @@ await idMeta.ApplyAsync(idItem, new BookCandidate { Source = "Audible", Id = "B0
 Check("identify: the picked ASIN wins over an edited one", idItem.GetProviderId("Audible") == "B0RIGHT000");
 var asinItem = new Folder { Id = Guid.NewGuid(), Path = "/x/asin-edit", Name = "Folder Title" }; // edited with the title left blank: Name not locked
 asinItem.SetProviderId("Audible", "B0EDITED01");
+otherRows.Add(asinItem);
 await idMeta.ApplyAsync(asinItem, new BookCandidate { Source = "Audible", Id = "B0OTHER001", Asin = "B0OTHER001", Title = "Folder Title" }, ApplyMode.Overwrite, default, keepAsin: () => true);
 var clearedItem = new Folder { Id = Guid.NewGuid(), Path = "/x/asin-cleared", Name = "Folder Title" }; // the edit emptied the ASIN
+otherRows.Add(clearedItem);
 await idMeta.ApplyAsync(clearedItem, new BookCandidate { Source = "Audible", Id = "B0OTHER002", Asin = "B0OTHER002", Title = "Folder Title" }, ApplyMode.Fill, default, keepAsin: () => true);
 Check("automatic refresh: an edited or emptied ASIN stays, title locked or not", asinItem.GetProviderId("Audible") == "B0EDITED01" && clearedItem.GetProviderId("Audible") is null,
     asinItem.GetProviderId("Audible") + " " + clearedItem.GetProviderId("Audible"));
@@ -1751,6 +1777,210 @@ await svc.EditAsync(pageBook, new EditRequest { Title = "Ancillary Justice", Aut
 Check("an edit from a book page read before the scan saved its match keeps the match's cover and id in Jellyfin's stored item",
     scanCover is not null && againFolder.GetImagePath(ImageType.Primary, 0) == scanCover && againFolder.HasProviderId(ProviderKeys.Match) && againFolder.Overview == "Edited from an older page.",
     $"{scanCover} {againFolder.GetImagePath(ImageType.Primary, 0)} {againFolder.GetProviderId(ProviderKeys.Match)} {againFolder.Overview}");
+againFolder.LockedFields = Array.Empty<MetadataField>(); // the book as the checks below had it: no edit
+overrides.Set(relisten.Key, new BookOverride());
+index.Invalidate();
+
+// ---------- the plugin's writes take turns (ItemWrites), each deciding on the item, and on the plugin's record of the
+// book, as they are when it writes
+// Runs Identify while it holds the plugin's lock (held as Jellyfin saves the match's people), starts `during` then, and
+// lets Identify go on; true when Identify did hold the lock as `during` started.
+var turnEdits = new EditController(svc, users, MetaWith(olHttp)) { ControllerContext = controller.ControllerContext };
+async Task<bool> DuringIdentify(Func<Task> during)
+{
+    var held = HoldPeople(againFolder.Id);
+    ResponseCache.Clear();
+    var identify = turnEdits.ApplyMetadata(relisten.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, default);
+    var holding = await Task.WhenAny(held.Reached.Task, Task.Delay(TimeSpan.FromSeconds(10))) == held.Reached.Task;
+    var meanwhile = during();
+    held.Gate.SetResult();
+    await identify;
+    await meanwhile;
+    return holding;
+}
+
+// An edit sent while Identify writes its match waits for it, then is recorded in its own write, after Identify forgot
+// the book's edits: the record keeps the edit Jellyfin shows, so a rename or a conversion puts it back.
+var editTurn = await DuringIdentify(() => svc.EditAsync(index.GetBook(relisten.Id)!, new EditRequest { Title = "Ancillary Justice", Author = "Ann Leckie", Overview = "Edited while Identify wrote." }, default));
+Check("an edit sent while Identify writes its match: written after it, and kept with the plugin (a rename puts it back)",
+    editTurn && againFolder.Overview == "Edited while Identify wrote." && overrides.Get(relisten.Key) is { HasItemEdits: true, Overview: "Edited while Identify wrote." },
+    $"{editTurn} {againFolder.Overview} {overrides.Get(relisten.Key)?.HasItemEdits} {overrides.Get(relisten.Key)?.Overview}");
+
+// An edit put back after a rename (the record as the rename read it) while Identify writes a match: asked again in its
+// write, the edit Identify forgot isn't put back over the match.
+await svc.EditAsync(index.GetBook(relisten.Id)!, new EditRequest { Title = "Ancillary Justice", Author = "Ann Leckie", Overview = "Edited before the rename." }, default);
+var renameRead = overrides.Get(relisten.Key)!;
+var reapplyTurn = await DuringIdentify(() => svc.ReapplyAsync(index.GetBook(relisten.Id)!, renameRead));
+Check("an edit put back after a rename while Identify writes a match: the edit Identify forgot isn't put back over it",
+    reapplyTurn && renameRead.HasItemEdits && againFolder.Overview is null && !againFolder.LockedFields.Contains(MetadataField.Overview) && overrides.Get(relisten.Key) is { HasItemEdits: false },
+    $"{reapplyTurn} {againFolder.Overview} {string.Join(",", againFolder.LockedFields)} {overrides.Get(relisten.Key)?.HasItemEdits}");
+
+// A cover put back from its address while Identify brings a cover of its own (during the address's download): asked
+// again once the image is in, the address Identify replaced isn't put back over its cover.
+const string KeptAddress = "https://example.org/kept.jpg";
+overrides.Set(relisten.Key, new BookOverride { CoverUrl = KeptAddress });
+var (keptImages, keptRequests) = (savedImages.Count, imageHosts.Requested.Count);
+var keptGate = imageHosts.Hold();
+var keptReapply = svc.ReapplyAsync(index.GetBook(relisten.Id)!, overrides.Get(relisten.Key)!);
+await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+imageHosts.Gate = null; // Identify's own cover isn't held
+ResponseCache.Clear();
+var keptIdentify = await new EditController(svc, users, MetaWith(coverHttp)) { ControllerContext = controller.ControllerContext }
+    .ApplyMetadata(relisten.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL7W" }, default);
+keptGate.SetResult(); // the kept address answers
+await keptReapply;
+var keptRaced = imageHosts.Waiting.Task.IsCompleted && imageHosts.Requested.Skip(keptRequests).Contains(KeptAddress) && imageHosts.Requested.Skip(keptRequests).Contains(CoverHttpCover);
+Check("a cover put back from its address while Identify brings its own: Identify's cover stays, the address isn't put back over it",
+    keptRaced && keptIdentify is Microsoft.AspNetCore.Mvc.NoContentResult && savedImages.Count == keptImages + 1 && overrides.Get(relisten.Key) is not { CoverUrl: not null },
+    $"raced {keptRaced} {keptIdentify?.GetType().Name} {savedImages.Count - keptImages} {overrides.Get(relisten.Key)?.CoverUrl}");
+
+// The scheduled scan chooses its match from the book's match as its lookup began ("overwrite" on): an Identify made
+// since (during the match's cover download) stays, and the scan writes nothing.
+againFolder.LockedFields = Array.Empty<MetadataField>();
+overrides.Set(relisten.Key, new BookOverride());
+index.Invalidate();
+var sinceIdRequests = imageHosts.Requested.Count;
+var sinceIdGate = imageHosts.Hold();
+ResponseCache.Clear();
+var sinceIdScan = coverProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
+await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+imageHosts.Gate = null;
+var sinceIdentify = await turnEdits.ApplyMetadata(relisten.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL42W" }, default);
+sinceIdGate.SetResult(); // the match's cover answers
+await sinceIdScan;
+var sinceIdRaced = imageHosts.Waiting.Task.IsCompleted && imageHosts.Requested.Skip(sinceIdRequests).Contains(CoverHttpCover);
+Check("the scheduled scan reaching a book Identified since its lookup began (\"overwrite\" on): Identify's match stays",
+    sinceIdRaced && sinceIdentify is Microsoft.AspNetCore.Mvc.NoContentResult && againFolder.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL42W" && againFolder.Overview is null,
+    $"raced {sinceIdRaced} {sinceIdentify?.GetType().Name} {againFolder.GetProviderId(ProviderKeys.Match)} {againFolder.Overview}");
+
+// ...and in Fill mode (the default), a book completed since its lookup began (a cover uploaded during the download, its
+// match the same) is left as it is. The book starts with the match's id and description, and no cover; the scan has a
+// state of its own, so no earlier attempt holds it back.
+againFolder.SetProviderId(ProviderKeys.Match, "OpenLibrary:OL7W");
+againFolder.Overview = "Breq was a ship.";
+againFolder.ImageInfos = Array.Empty<ItemImageInfo>();
+index.Invalidate();
+var fillDir = Directory.CreateTempSubdirectory().FullName;
+var fillState = new ScanState(Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? fillDir : Common(m, a)), NullLogger<ScanState>.Instance);
+var fillProc = new BookProcessor(MetaWith(coverHttp), overrides, chapterMgr, fillState, NullLogger<BookProcessor>.Instance);
+var fillRequests = imageHosts.Requested.Count;
+var fillGate = imageHosts.Hold();
+ResponseCache.Clear();
+var fillScan = fillProc.FillMetadataAsync(index.GetBook(relisten.Id)!, false, default);
+await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+index.Invalidate();
+await svc.SaveCoverAsync(index.GetBook(relisten.Id)!, new MemoryStream(new byte[] { 3, 4, 5 }), "image/png", default);
+var (fillSaves, fillPeople) = (SavesOf(againFolder.Id), PeopleSavesOf(againFolder.Id));
+imageHosts.Gate = null;
+fillGate.SetResult(); // the match's cover answers
+await fillScan;
+var fillRaced = imageHosts.Waiting.Task.IsCompleted && imageHosts.Requested.Skip(fillRequests).Contains(CoverHttpCover);
+Check("a Fill-mode scan reaching a book completed since its lookup began (a cover uploaded during the download): nothing written",
+    fillRaced && SavesOf(againFolder.Id) == fillSaves && PeopleSavesOf(againFolder.Id) == fillPeople,
+    $"raced {fillRaced} {SavesOf(againFolder.Id) - fillSaves} {PeopleSavesOf(againFolder.Id) - fillPeople}");
+fillState.Dispose();
+Directory.Delete(fillDir, true);
+if (overrides.Get(relisten.Key)?.CoverFile is { } fillUpload)
+{
+    File.Delete(fillUpload);
+}
+
+// A book whose item Jellyfin removed since the request or the scan read it (a rename, before the index's rebuild): no
+// write of the plugin's puts it back as a new row; each tells its caller the book is gone, and leaves no record or kept
+// copy behind. The book has a match, so the scan writes it.
+var ghostPath = $"{Root}/Becky Chambers/The Galaxy, and the Ground Within";
+var ghostFolder = new Folder { Id = Guid.NewGuid(), Path = ghostPath, Name = "The Galaxy, and the Ground Within" };
+ghostFolder.SetProviderId(ProviderKeys.Match, "OpenLibrary:OL7W");
+var ghostFiles = Enumerable.Range(1, 2).Select(n => { var x = Ab($"{ghostPath}/0{n} Part {n}.mp3", 30, name: "Part " + n); x.Size = 46_000_000 + n; return x; }).ToList();
+folders.Add(ghostFolder);
+allItems.AddRange(ghostFiles);
+index.Invalidate();
+var ghostBook = index.FindByAnyId(ghostFiles[0].Id)!;
+folders.Remove(ghostFolder); // renamed: Jellyfin removed its items
+allItems.RemoveAll(i => ghostFiles.Contains(i));
+var ghostCopies = Directory.GetFiles(overrides.CoverDirectory).Length;
+async Task<string> Gone(Func<Task> write)
+{
+    try
+    {
+        await write();
+        return "written";
+    }
+    catch (MediaBrowser.Common.Extensions.ResourceNotFoundException)
+    {
+        return "gone";
+    }
+}
+
+ResponseCache.Clear();
+var ghostEnds = new[]
+{
+    await Gone(() => svc.EditAsync(ghostBook, new EditRequest { Title = "The Galaxy, and the Ground Within", Overview = "Edited after the rename." }, default)),
+    await Gone(() => svc.SaveCoverAsync(ghostBook, new MemoryStream(new byte[] { 1, 2 }), "image/png", default)),
+    await Gone(() => coverProc.FillMetadataAsync(ghostBook, true, default)),
+};
+Check("a book removed since it was read: an edit, an upload and the scheduled scan write nothing back, and keep no record or copy",
+    ghostEnds.All(e => e == "gone") && RowOf(ghostFolder.Id) is null && overrides.Get(ghostBook.Key) is null && Directory.GetFiles(overrides.CoverDirectory).Length == ghostCopies,
+    $"{string.Join(",", ghostEnds)} row {RowOf(ghostFolder.Id) is not null} record {overrides.Get(ghostBook.Key) is not null} copies {Directory.GetFiles(overrides.CoverDirectory).Length - ghostCopies}");
+index.Invalidate();
+
+// A scan cancelled (Jellyfin shutting down, the task stopped) while another write holds the lock writes nothing once it
+// has it, not the match's people alone (Jellyfin saves them before it looks at the token:
+// Emby.Server.Implementations/Library/LibraryManager.cs:3746-3747); cut off once its write has started, it writes the
+// match whole.
+var cancelItem = new Folder { Id = Guid.NewGuid(), Path = "/x/cancelled", Name = "The Right Book" };
+otherRows.Add(cancelItem);
+var cancelMatch = new BookCandidate { Source = "OpenLibrary", Id = "OL42W", Title = "The Right Book", Description = "The right book's text.", Authors = { "Right Author" } };
+var holderHeld = HoldPeople(againFolder.Id);
+var holder = svc.EditAsync(index.GetBook(relisten.Id)!, new EditRequest { Title = "Ancillary Justice", Author = "Ann Leckie" }, default);
+var (cancelPeople, cancelSaves) = (PeopleSavesOf(cancelItem.Id), SavesOf(cancelItem.Id));
+using (var cancelScan = new CancellationTokenSource())
+{
+    var cancelWaiting = idMeta.ApplyAsync(cancelItem, cancelMatch, ApplyMode.Overwrite, cancelScan.Token);
+    var waited = holderHeld.Reached.Task.IsCompleted && !cancelWaiting.IsCompleted;
+    cancelScan.Cancel();
+    holderHeld.Gate.SetResult();
+    await holder;
+    string cancelEnd;
+    try
+    {
+        await cancelWaiting;
+        cancelEnd = "ran";
+    }
+    catch (OperationCanceledException ex)
+    {
+        cancelEnd = ex.GetType().Name;
+    }
+
+    Check("a scan cancelled while another write holds the lock: nothing written once it has it, not the match's people alone",
+        waited && cancelEnd != "ran" && PeopleSavesOf(cancelItem.Id) == cancelPeople && SavesOf(cancelItem.Id) == cancelSaves,
+        $"{waited} {cancelEnd} {PeopleSavesOf(cancelItem.Id) - cancelPeople} {SavesOf(cancelItem.Id) - cancelSaves}");
+}
+
+var cutScanSaves = SavesOf(cancelItem.Id);
+using (var cutScan = new CancellationTokenSource())
+{
+    abortRequest = cutScan;
+    string cutScanEnd;
+    try
+    {
+        await idMeta.ApplyAsync(cancelItem, cancelMatch, ApplyMode.Overwrite, cutScan.Token);
+        cutScanEnd = "ran";
+    }
+    catch (OperationCanceledException ex)
+    {
+        cutScanEnd = ex.GetType().Name;
+    }
+    finally
+    {
+        abortRequest = null;
+    }
+
+    Check("a scan cut off once its write has started (as Jellyfin saves the match's people): the match written whole, the item saved with them",
+        cutScan.IsCancellationRequested && cutScanEnd == "ran" && SavesOf(cancelItem.Id) == cutScanSaves + 1 && cancelItem.Overview == "The right book's text.",
+        $"{cutScan.IsCancellationRequested} {cutScanEnd} {SavesOf(cancelItem.Id) - cutScanSaves} {cancelItem.Overview}");
+}
+
 againFolder.LockedFields = Array.Empty<MetadataField>(); // the book as the checks below had it: no edit
 overrides.Set(relisten.Key, new BookOverride());
 index.Invalidate();
@@ -2642,6 +2872,7 @@ var slowBooks = new[] { "Ancillary Justice", "Ancillary Sword" }.Select((title, 
     var parts = Enumerable.Range(1, 2).Select(i => { var x = Ab($"{dir}/0{i} Part {i}.mp3", 60, name: "Part " + i); x.Size = 67_000_000 + 10 * n + i; return x; }).ToList();
     return (Folder: new Folder { Id = Guid.NewGuid(), Path = dir, Name = title }, Parts: parts);
 }).ToList();
+otherRows.AddRange(slowBooks.Select(b => b.Folder)); // rows of the server's database too, where the scan writes them
 List<BaseItem> SlowItems(InternalItemsQuery q) => q.ParentId != libId ? new List<BaseItem>()
     : q.IncludeItemTypes.Contains(BaseItemKind.Folder) ? slowBooks.Select(b => (BaseItem)b.Folder).ToList() : slowBooks.SelectMany(b => b.Parts).Cast<BaseItem>().ToList();
 var slowLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name switch

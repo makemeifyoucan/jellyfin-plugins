@@ -164,35 +164,47 @@ public sealed class BookMetadataService
     /// Copies a match onto a library item (used for multi-file book folders, which Jellyfin's provider pipeline skips).
     /// <see cref="ApplyMode.Replace"/> (Identify) replaces what the previous match brought, clearing what the new one
     /// lacks, so a wrong book's year, people, publisher, ids or description don't stay behind. The match's cover is
-    /// downloaded first, then the match is written on the item as Jellyfin has it then (<see cref="ItemWrites"/>), so an
-    /// edit, a cover or a match saved during the lookup or the download stays. <paramref name="keepCover"/>: whether the
-    /// book has a cover an admin chose (uploaded or from a URL), which automatic runs leave alone; asked before the
-    /// download and again when the match is written. <paramref name="keepAsin"/>: whether an admin edited the book, so
-    /// automatic runs leave its ASIN as the edit set it; asked when the match is written. <paramref name="coverCt"/>: the
-    /// cover download's token, when it isn't <paramref name="ct"/> (Identify, whose writes go on whole): cut off by it,
-    /// the download stops and the match is saved without the cover. <paramref name="saved"/>: run once the item is saved,
-    /// in the same write, with the item saved and whether the cover was.
+    /// downloaded first, then the match is written on the item as Jellyfin has it then (<see cref="ItemWrites"/>), so
+    /// an edit (its locked fields, and its ASIN: <paramref name="keepAsin"/>) or a cover saved during the lookup or the
+    /// download stays; whether a match saved since stays is the caller's to say (<paramref name="stillWanted"/>).
+    /// <paramref name="ct"/> stops the download and the wait for the plugin's other writes; once its write starts, the
+    /// match is written whole, as Identify's always is: Jellyfin saves the people before it looks at the token
+    /// (`Emby.Server.Implementations/Library/LibraryManager.cs:3746-3747`), so cut off between them, the book would
+    /// keep the match's people without the rest of it. <paramref name="keepCover"/>: whether the book has a cover an
+    /// admin chose (uploaded or from a URL), which automatic runs leave alone; asked before the download and again when
+    /// the match is written. <paramref name="keepAsin"/>: whether an admin edited the book, so automatic runs leave its
+    /// ASIN as the edit set it; asked when the match is written. <paramref name="coverCt"/>: the cover download's
+    /// token, when it isn't <paramref name="ct"/> (Identify, whose writes go on whole): cut off by it, the download
+    /// stops and the match is saved without the cover. <paramref name="stillWanted"/>: whether the match is still to be
+    /// written, asked first in the write on the item as Jellyfin has it then; when it isn't, nothing is written.
+    /// <paramref name="saved"/>: run once the item is saved, in the same write, with the item saved and whether the
+    /// cover was.
     /// </summary>
     /// <returns>Whether the match's cover was saved.</returns>
-    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, Func<bool>? keepCover = null, Func<bool>? keepAsin = null, CancellationToken? coverCt = null, Action<BaseItem, bool>? saved = null)
+    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, Func<bool>? keepCover = null, Func<bool>? keepAsin = null, CancellationToken? coverCt = null, Func<BaseItem, bool>? stillWanted = null, Action<BaseItem, bool>? saved = null)
     {
         bool CoverWanted(BaseItem i) => (mode != ApplyMode.Fill || !i.HasImage(ImageType.Primary, 0)) && keepCover?.Invoke() != true;
         var cover = !string.IsNullOrEmpty(c.CoverUrl) && CoverWanted(item) ? await DownloadCoverAsync(item.Name, c.CoverUrl, ct, coverCt).ConfigureAwait(false) : null;
         return await ItemWrites.RunAsync(_library, item, async current =>
         {
+            if (stillWanted?.Invoke(current) == false)
+            {
+                return false;
+            }
+
             var locked = ApplyFields(current, c, mode, keepAsin?.Invoke() == true);
             var people = BuildPeople(c);
             if ((people.Count > 0 || mode == ApplyMode.Replace) && !locked.Contains(MetadataField.Cast))
             {
-                await _library.UpdatePeopleAsync(current, people, ct).ConfigureAwait(false);
+                await _library.UpdatePeopleAsync(current, people, CancellationToken.None).ConfigureAwait(false);
             }
 
             // Asked again on the item as it is now: a cover an admin set during the download stays.
             var coverSaved = cover is { } image && CoverWanted(current) && await SaveCoverAsync(current, image).ConfigureAwait(false);
-            await current.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, ct).ConfigureAwait(false);
+            await current.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).ConfigureAwait(false);
             saved?.Invoke(current, coverSaved);
             return coverSaved;
-        }).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
     }
 
     // The match's fields and ids, onto the item in memory. Returns the fields that stay locked.
