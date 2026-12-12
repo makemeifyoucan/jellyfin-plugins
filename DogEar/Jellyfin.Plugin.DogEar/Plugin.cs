@@ -49,7 +49,8 @@ namespace Jellyfin.Plugin.DogEar;
 /// to write the defaults over it (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:192-196`) into a file it had opened
 /// with FileMode.Create (`MyXmlSerializer.cs:74`), which left nothing in it but the XML declaration. The settings are
 /// read once, as the plugin is created; a file that can't be read gives the defaults, is left as it is, and is replaced
-/// only when the settings are saved. Until then the defaults stay in the plugin (<see cref="SettingsUnread"/>).
+/// only when the settings are saved. A save writes the whole file beside it first, so a save that fails half-way (a full
+/// disk) leaves a whole copy that the next start reads instead. Until then the defaults stay in the plugin (<see cref="SettingsUnread"/>).
 /// </para>
 /// </remarks>
 public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
@@ -216,13 +217,27 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 Serializer.Serialize(xml, config);
             }
 
+            // The whole new file goes beside it first (SavingCopy), so a write that fails in place (a full disk) leaves
+            // the settings somewhere whole: in place, FileMode.Create empties the file before writing, which a full
+            // disk then left cut short, and the next start ran on the defaults. A copy that can't be written leaves the
+            // file untouched. Jellyfin's own save has the same gap (`MyXmlSerializer.cs:72-78`).
+            var path = ConfigurationFilePath;
+            var copy = SavingCopy(path);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            try
+            {
+                WriteWhole(copy, buffer);
+            }
+            catch (Exception)
+            {
+                TryDelete(copy);
+                throw;
+            }
+
             // In place, as Jellyfin writes it: a file moved over it would replace a link, and fail on a file mounted on
             // its own (a container's settings file, say).
-            var path = ConfigurationFilePath;
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            using var stream = new FileStream(path, FileMode.Create, FileAccess.Write);
-            stream.Write(buffer.GetBuffer(), 0, (int)buffer.Length);
-            stream.Flush(true);
+            WriteWhole(path, buffer);
+            TryDelete(copy);
         }
     }
 
@@ -331,26 +346,69 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     }
 
     // The settings as the plugin starts: the file's; the defaults if there is none yet (saved with the first change),
-    // or if it can't be read (left as it is).
+    // or if it can't be read (left as it is). A file a failed save cut short gives the whole copy that save wrote beside
+    // it first (SaveConfiguration).
     private PluginConfiguration LoadSettings()
     {
         var path = ConfigurationFilePath;
-        if (!File.Exists(path))
+        var copy = SavingCopy(path);
+        if (!File.Exists(path) && !File.Exists(copy))
         {
             return new PluginConfiguration();
         }
 
         try
         {
-            using var stream = File.OpenRead(path);
-            using var reader = XmlReader.Create(stream);
-            return Serializer.Deserialize(reader) as PluginConfiguration ?? throw new InvalidDataException("The settings file holds no settings");
+            return ReadSettings(path);
         }
         catch (Exception ex)
         {
+            if (File.Exists(copy))
+            {
+                try
+                {
+                    var saved = ReadSettings(copy);
+                    _logger.LogWarning(ex, "DogEar couldn't read its settings file {Path}: using the settings its last save wrote beside it ({Copy}), as that save didn't finish; the next save writes them into the file", path, copy);
+                    return saved;
+                }
+                catch (Exception)
+                {
+                    // the copy's own save failed half-way too: the file, as before
+                }
+            }
+
             _logger.LogError(ex, "DogEar couldn't read its settings file {Path}: using the defaults until the settings are saved, without saving them or changing anyone's Recently Added by them (the file is left as it is)", path);
             _unread = true;
             return new PluginConfiguration();
+        }
+    }
+
+    private static PluginConfiguration ReadSettings(string path)
+    {
+        using var stream = File.OpenRead(path);
+        using var reader = XmlReader.Create(stream);
+        return Serializer.Deserialize(reader) as PluginConfiguration ?? throw new InvalidDataException("The settings file holds no settings");
+    }
+
+    // Where a save writes the whole new file before writing it in place.
+    private static string SavingCopy(string path) => path + ".saving";
+
+    private static void WriteWhole(string path, MemoryStream buffer)
+    {
+        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write);
+        stream.Write(buffer.GetBuffer(), 0, (int)buffer.Length);
+        stream.Flush(true);
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // left: the next save writes it again, and a start reads it only when the file itself can't be read
         }
     }
 }
