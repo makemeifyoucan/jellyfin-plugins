@@ -25,7 +25,7 @@ build, the live checks and the release steps in full. This file says what a Clau
 ./build.sh                                            # every plugin
 JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh # a real Jellyfin with that plugin alone (inside the lock, below)
 node tools/live-pages.js <out-dir>                    # the installed plugins' settings pages, screenshotted
-JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin: is the bug Jellyfin's own?
+JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin: is the bug Jellyfin's own? (inside the lock)
 ./tools/live-server.sh stop
 ```
 

@@ -98,14 +98,13 @@ let h = holdFor(5000);
 r = bash(`build_lock_held "${LOCK}" && echo held || echo free`);
 check('held: not by a process this one doesn\'t run under', r.out === 'free', r);
 h.kill('SIGKILL');
+// A shell that took it through a descriptor: /proc/locks names the flock(1) that took it, long gone.
+r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock 9; bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'`]);
+check('held: by a parent shell that took it through a descriptor', r.out.trim() === 'held', r);
 // Where /proc/locks names another device than stat gives (btrfs subvolumes, overlayfs), no holder is found by its key:
-// a parent holding it has the file open.
+// the waiting message says so without one.
 const noKey = 'build_lock_key() { echo 00:00:0; }; ';
-r = underLock(['bash', '-c', `. "${helper}"; ${noKey}build_lock_held "${LOCK}" && echo held || echo free`]);
-check('held, no key match: under an outer flock -o, by the file it has open', r.out.trim() === 'held', r);
 h = holdFor(1500);
-r = bash(`${noKey}build_lock_held "${LOCK}" && echo held || echo free`);
-check('held, no key match: not by a process this one doesn\'t run under', r.out === 'free', r);
 r = run(['bash', '-c', `. "${helper}"; ${noKey}build_lock_take "${LOCK}" true`], { env: {} });
 check('take, no key match: says it waits, without a holder to name', r.err.includes(`waiting for the build lock (${LOCK})\n`), r);
 h.kill('SIGKILL');
@@ -133,12 +132,17 @@ check('build.sh: run by a relative path from elsewhere', r.status === 2 && r.err
 
 // ---- dev-check.sh ----
 
+// For "unstable", it starts the server first: the made-up repository's live-server.sh finds no zip for Alpha (exit 1).
 h = holdFor(1500);
-r = run(['bash', 'tools/dev-check.sh']);
-check('dev-check.sh: waits for another holder, then goes on (its usage, exit 2)', r.status === 2 && waited(r) &&
-    r.out.includes('usage:'), r);
-r = underLock(['bash', 'tools/dev-check.sh']);
-check('dev-check.sh: under an outer flock -o, doesn\'t wait for itself', r.status === 2 && !waited(r), r);
+r = run(['bash', 'tools/dev-check.sh', '13.0']);
+check('dev-check.sh: a wrong argument gets its usage at once, without waiting', r.status === 2 && !waited(r) &&
+    r.ms < 1000 && r.out.includes('usage:'), r);
+r = run(['bash', 'tools/dev-check.sh', 'unstable']);
+check('dev-check.sh: waits for another holder, then goes on', r.status === 1 && waited(r) && r.ms >= 1000 &&
+    r.out.includes('FAIL the server starts') && r.out.includes('missing'), r);
+r = underLock(['bash', 'tools/dev-check.sh', 'unstable']);
+check('dev-check.sh: under an outer flock -o, doesn\'t wait for itself', r.status === 1 && !waited(r) &&
+    r.out.includes('FAIL the server starts'), r);
 
 // ---- live-server.sh ----
 

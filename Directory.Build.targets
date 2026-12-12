@@ -57,7 +57,8 @@
     <!-- A project's own References to these DLLs (the old per-project blocks, every one of them gone: a copy from an
          old project, say) would be silently replaced: they stop the build instead (_JellyfinRefDirCheck), so the block
          is deleted. Its own NuGet reference stays, as README tells a new project to keep it. Taken before ours are
-         added: the project's References that are one of ours (A minus (A minus B)). -->
+         added: the project's References that are one of ours (A minus (A minus B)), by the name as written: an Include
+         with a version (MediaBrowser.Controller, Version=…) or a path isn't caught. -->
     <_JellyfinNotRefDll Include="@(Reference)" Exclude="@(_JellyfinRefDll)" />
     <_JellyfinOwnRefDll Include="@(Reference)" Exclude="@(_JellyfinNotRefDll)" />
     <PackageReference Remove="Jellyfin.Controller;Jellyfin.Model;Jellyfin.Common;Jellyfin.Data;Jellyfin.Database.Implementations;Jellyfin.Extensions;Jellyfin.Naming;Jellyfin.MediaEncoding.Keyframes" />

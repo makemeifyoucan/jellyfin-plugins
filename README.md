@@ -84,8 +84,8 @@ names (only the plugin folders `JELLYFIN_LIVE_PLUGINS` names, when set, removing
 removes every other plugin in its data folder, and a name that is no plugin folder, or a missing zip for a plugin to
 install, stops it before it downloads or stops anything); it lists the plugins that loaded. A start runs only under
 the build lock (`tools/build-lock.sh`), taken around the whole check, which stops the server however it ends:
-`flock -o "$(git rev-parse --path-format=absolute --git-common-dir)/build.lock" bash -c 'trap "./tools/live-server.sh stop"
-EXIT; ./tools/live-server.sh && ...'` (the main checkout's `.git`, a worktree's too). Outside
+`flock -o "$(cd "$(git rev-parse --git-common-dir)" && pwd)/build.lock" bash -c 'trap "./tools/live-server.sh stop" EXIT;
+./tools/live-server.sh && ...'` (the main checkout's `.git`, from a worktree too). Outside
 it, the script refuses and prints that command. `build.sh` and `dev-check.sh` take the lock themselves, waiting while
 another build or check holds it.
 `live-pages.js` signs in, opens each settings page, saves screenshots and fails on a page that doesn't open or a script

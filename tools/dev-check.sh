@@ -14,14 +14,15 @@
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-# The whole check under the build lock (tools/build-lock.sh): taken here when nothing this runs under holds it.
-. "$ROOT/tools/build-lock.sh"
-build_lock_enter "$ROOT" "$@"
-cd "$ROOT"
 case "${1:-}" in
     unstable | unstable-* | *-rc*) ;; # the names tools/live-server.sh takes as a development build
     *) echo "usage: $0 <unstable | unstable-YYYYMMDDHH | VERSION-rcN>: a development build of Jellyfin"; exit 2 ;;
 esac
+# The whole check under the build lock (tools/build-lock.sh), once its argument is known good: taken here when nothing
+# this runs under holds it.
+. "$ROOT/tools/build-lock.sh"
+build_lock_enter "$ROOT" "$@"
+cd "$ROOT"
 export JELLYFIN_VERSION=$1
 # Every plugin, in the build's own folder: a JELLYFIN_LIVE_DIR left exported for another build would put this one over
 # that build's data (Jellyfin migrates a database it finds to its own version).
