@@ -99,16 +99,15 @@ public sealed partial class M4bCombiner
             var converted = outputs.SelectMany(o => o.Inputs).ToHashSet();
             var newPaths = NewFileList(book, oneFile, outputs);
             RecordMigration(book, newPaths);
-            if (IsPlaying(book))
-            {
-                ForgetMigration(newPaths);
-                throw new InvalidOperationException("Someone started listening while it was being converted; nothing was changed. Try again later.");
-            }
-
             var moved = new List<(string From, string To)>();
             var placed = new List<string>();
             try
             {
+                if (IsPlaying(book))
+                {
+                    throw new InvalidOperationException("Someone started listening while it was being converted; nothing was changed. Try again later.");
+                }
+
                 MoveOriginals(folder, book.Files.Where((_, i) => converted.Contains(i)).Select(f => f.Path), moved);
                 foreach (var o in outputs)
                 {

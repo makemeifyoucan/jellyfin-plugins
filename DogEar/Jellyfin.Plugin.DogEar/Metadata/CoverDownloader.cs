@@ -5,7 +5,6 @@ using System.Net.Http;
 using System.Net.Mime;
 using System.Threading;
 using System.Threading.Tasks;
-using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
@@ -60,16 +59,11 @@ public sealed class CoverDownloader
     /// </summary>
     public async Task<HttpResponseMessage> GetImageAsync(string url, CancellationToken ct)
     {
-        // A client made for this request, so its timeout and cap are its own (`IHttpClientFactory` makes a new one each
-        // time; Jellyfin sets its own on one the same way: `src/Jellyfin.LiveTv/Listings/XmlTvListingsProvider.cs:104-105`).
-        var client = _http.CreateClient(NamedClient.Default);
-        client.Timeout = SourceBase.RequestTimeout;
-        client.MaxResponseContentBufferSize = SourceBase.MaxAnswerBytes;
         // Not disposed here: the answer carries it, and Jellyfin's refresh reads the address back from it
         // (`MediaBrowser.Providers/Manager/ItemImageProvider.cs:599`); a GET holds nothing to free.
         var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
         request.Headers.Accept.ParseAdd("image/*");
-        return await client.SendAsync(request, ct).ConfigureAwait(false);
+        return await SourceBase.Client(_http).SendAsync(request, ct).ConfigureAwait(false);
     }
 
     /// <summary>

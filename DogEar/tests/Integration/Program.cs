@@ -993,7 +993,7 @@ Directory.CreateDirectory(lateDir);
 var lateFiles = new[] { Path.Combine(lateDir, "01 One.mp3"), Path.Combine(lateDir, "02 Two.mp3") };
 foreach (var f in lateFiles)
 {
-    await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k", f }, null, default);
+    await Make(f, "sine=frequency=440:duration=2", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k");
 }
 
 var lateItems = lateFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(2).Ticks, IsInMixedFolder = true }).ToList();
@@ -1016,8 +1016,7 @@ var latePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginCo
 using (var lateCombiner = new M4bCombiner(index, svc, store, overrides, lateUsers, userDataMgr, encoder, libMonitor, sessions, latePaths, NullLogger<M4bCombiner>.Instance))
 {
     Check("combine, a listener during the record: starts", await lateCombiner.StartAsync(lateBook, false, AudioFormat.Aac, default) is null);
-    for (var w = 0; w < 120 && lateCombiner.Status(lateBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
-    var lateStatus = lateCombiner.Status(lateBook.Id);
+    var lateStatus = await Done(lateBook.Id, lateCombiner);
     var latePending = Path.Combine(work + "-late", "Audiobooks", "combine-pending.json");
     Check("combine, a listener during the record: failed with the listening message, every original in place, no new file or originals folder, nothing left to carry over",
         lateRecorded && lateStatus.State == "failed" && lateStatus.Message.StartsWith("Someone started listening", StringComparison.Ordinal) && lateFiles.All(File.Exists)
@@ -1039,10 +1038,11 @@ async Task Make(string file, string source, params string[] output)
     var (code, _, err) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", source }.Concat(output).Append(file), null, default);
     if (code != 0) { Console.WriteLine(err); }
 }
-async Task<CombineStatusDto> Done(Guid bookId)
+async Task<CombineStatusDto> Done(Guid bookId, M4bCombiner? by = null)
 {
-    for (var w = 0; w < 160 && combiner.Status(bookId).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
-    return combiner.Status(bookId);
+    var c = by ?? combiner;
+    for (var w = 0; w < 160 && c.Status(bookId).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
+    return c.Status(bookId);
 }
 async Task<JsonElement> ProbeAll(string file)
 {

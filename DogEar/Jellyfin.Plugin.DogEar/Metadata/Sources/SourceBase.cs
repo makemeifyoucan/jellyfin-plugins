@@ -31,6 +31,25 @@ public abstract class SourceBase : IBookMetadataSource
 
     private readonly IHttpClientFactory _http;
 
+    /// <summary>
+    /// The client for one lookup or cover: Jellyfin's own, with the sources' timeout and cap.
+    /// </summary>
+    /// <remarks>
+    /// Jellyfin's own, so requests connect as Jellyfin's network settings say: IPv4 alone while IPv6 is off, its
+    /// default, and with it on IPv4 too once IPv6 hasn't answered in 200 ms (its handler's ConnectCallback:
+    /// jellyfin-server Jellyfin.Server/Startup.cs:88-108, src/Jellyfin.Networking/HappyEyeballs/
+    /// HttpClientExtension.cs:53-75). A client of the plugin's own would wait on a broken IPv6 route until the timeout.
+    /// Made for each request, so the timeout and cap set on it are its own (`IHttpClientFactory` makes a new one each
+    /// time; Jellyfin sets its own on one the same way: `src/Jellyfin.LiveTv/Listings/XmlTvListingsProvider.cs:104-105`).
+    /// </remarks>
+    internal static HttpClient Client(IHttpClientFactory http)
+    {
+        var client = http.CreateClient(NamedClient.Default);
+        client.Timeout = RequestTimeout;
+        client.MaxResponseContentBufferSize = MaxAnswerBytes;
+        return client;
+    }
+
     protected SourceBase(IHttpClientFactory http, ILogger logger)
     {
         _http = http;
@@ -65,19 +84,11 @@ public abstract class SourceBase : IBookMetadataSource
 
         try
         {
-            // Jellyfin's own client, so lookups connect as Jellyfin's network settings say: IPv4 alone while IPv6 is off,
-            // its default, and with it on IPv4 too once IPv6 hasn't answered in 200 ms (its handler's ConnectCallback:
-            // jellyfin-server Jellyfin.Server/Startup.cs:88-108, src/Jellyfin.Networking/HappyEyeballs/
-            // HttpClientExtension.cs:53-75). A client of the plugin's own would wait on a broken IPv6 route until the
-            // timeout. It is made for this request, so the timeout and cap set on it are its own, as for covers
-            // (CoverDownloader.GetImageAsync); the User-Agent and Accept are the request's, in place of the client's.
-            var client = _http.CreateClient(NamedClient.Default);
-            client.Timeout = RequestTimeout;
-            client.MaxResponseContentBufferSize = MaxAnswerBytes;
+            // The User-Agent and Accept are the request's, in place of the client's.
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
             request.Headers.UserAgent.ParseAdd(UserAgent);
             request.Headers.Accept.ParseAdd("application/json");
-            using var resp = await client.SendAsync(request, ct).ConfigureAwait(false);
+            using var resp = await Client(_http).SendAsync(request, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 Logger.LogDebug("{Source} returned {Status} for {Url}", Name, (int)resp.StatusCode, url);
