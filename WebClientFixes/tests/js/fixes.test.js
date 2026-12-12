@@ -4,7 +4,8 @@
 // (or point NODE_PATH at any node_modules folder with the root package.json's packages; WCF_SCRIPT=<file> tests
 // another copy of the script, such as the one the server sends)
 //
-// Each test(group, fn) block has a window of its own and shares nothing with the others, so they all run at once.
+// Each test(group, fn) block has a window of its own and shares nothing with the others, so they all run at once, on the
+// shared virtual clock (tools/virtual-clock.js), a quarter of them in each of four processes (parts.js).
 // A block's checks print their failures under its name: its group (the fix) and its number in that group. The windows a
 // block opens (setup) are closed when it ends.
 // Sections: the shared helpers (the runner; what a page did, and cases; the page (setup), events, media, requests; the
@@ -14,6 +15,17 @@
 // this file to that order.
 
 // ================================================================ shared: the runner (the script, waits, test, check)
+// Four processes, each running a quarter of the blocks, unless WCF_PARTS says otherwise (parts.js says how): this one
+// only starts them and adds up their counts, so it loads nothing else.
+const parts = require('./parts');
+// WCF_TRACE=<file>: every check's block, name and result, a JSON line each, to compare two runs (sorted: the blocks run
+// at once, so their checks interleave differently from run to run). Emptied once per run, here: its parts add to it.
+const TRACE = process.env.WCF_TRACE;
+if (TRACE && parts.part === null) { require('fs').writeFileSync(TRACE, ''); }
+if (parts.parent) {
+    parts.run(__filename);
+    return; // node runs this file as a function (CommonJS), so it can end here
+}
 // First, before jsdom: every timer, Date.now and performance.now of the run, the windows' included, run on the shared
 // virtual clock (tools/virtual-clock.js says how; VCLOCK_OFF=1 runs on real time), so a wait for fixes.js's own seconds
 // takes none.
@@ -44,10 +56,6 @@ function test(group, fn) {
     inGroup[group] = (inGroup[group] || 0) + 1;
     tests.push({ name: group + ' ' + inGroup[group], fn });
 }
-// WCF_TRACE=<file>: every check's block, name and result, a JSON line each, to compare two runs (sorted: the blocks run
-// at once, so their checks interleave differently from run to run).
-const TRACE = process.env.WCF_TRACE;
-if (TRACE) { fs.writeFileSync(TRACE, ''); }
 function checker(block) {
     return (name, ok, detail) => {
         if (TRACE) { fs.appendFileSync(TRACE, JSON.stringify({ block, name, ok: !!ok }) + '\n'); }
@@ -10581,7 +10589,8 @@ async function speedChanges(fixes, opts = {}) {
     });
     // A run that stops before its end (a block awaiting what never comes, with no timer left to wait for) would exit 0
     // with no summary: build.sh fails that too, but this says which blocks were still running, and a run by hand exits 1.
-    const unfinished = new Set(tests.map(t => t.name));
+    const mine = tests.filter((t, i) => parts.mine(i));
+    const unfinished = new Set(mine.map(t => t.name));
     process.on('beforeExit', () => {
         fail++;
         console.log('FAIL the run reaches its end: it stopped in ' + [...unfinished].join(', '));
@@ -10598,7 +10607,7 @@ async function speedChanges(fixes, opts = {}) {
     // Started one at a time, with the timers due let run between them: building every block's first window takes
     // seconds, and no timer of a block started early would fire until the last one had begun.
     const running = [];
-    for (const t of tests) {
+    for (const t of mine) {
         const windows = [];
         running.push(opened.run(windows, () => t.fn(checker(t.name))).catch(e => {
             fail++;
