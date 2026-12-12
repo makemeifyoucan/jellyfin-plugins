@@ -2897,8 +2897,19 @@
         }
     }
 
+    // Another user signed in since start() last looked (each second, or at jellyfin-web's localusersignedin, which comes
+    // after its own work): forgotten now, so no Cast message goes or is taken for the last one meanwhile.
+    function userChanged() {
+        var c = client(), uid = knownUser && c && typeof c.getCurrentUserId === 'function' && safely('start', function () { return normId(c.getCurrentUserId()); });
+        if (uid && uid !== knownUser) {
+            safely('start', start);
+            return true;
+        }
+    }
+
     function onRemoteMessage(msg) {
         var cmd = msg && msg.Data, args = cmd && cmd.Arguments, op = args && args.Abp;
+        userChanged();
         if (!op || cmd.Name !== 'SendKey' || !args.From || normId(cmd.ControllingUserId) !== knownUser) {
             return;
         }
@@ -2920,7 +2931,7 @@
     // remote knows it by (from). Resolves to 'sent', 'failed', or 'gone' (the server has no such session).
     function sendRemote(to, op, data, from) {
         var c = client();
-        if (!c || !to || !signedIn()) {
+        if (!c || !to || !signedIn() || userChanged()) {
             return Promise.resolve('failed'); // signed out: no token to send it with (and Jellyfin ends the session)
         }
         return (from ? Promise.resolve(from) : ownSessionId()).then(function (me) {
@@ -3020,6 +3031,7 @@
     // had it heading (a seek; a new file isn't a change), or forced (an action). While a book switches the old file is
     // still loaded: the report waits until it has.
     function reportToWatchers(force) {
+        userChanged();
         var ids = Object.keys(watchers);
         if (!ids.length) {
             return;

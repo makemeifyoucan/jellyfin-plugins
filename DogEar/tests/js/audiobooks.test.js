@@ -4918,6 +4918,28 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... on the device controlled, another user signs in there and, before DogEar's next look, pauses, and
+    // the last user's remote sends Play (dogear-remote-user-window): no report goes to that remote, the Play isn't done
+    {
+        const subs = [];
+        let user = 'user1';
+        const { w, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
+        w.ApiClient.getCurrentUserId = () => user;
+        const plays = recordPlays(pm);
+        const a = await addAudio(w, A1, 12 * 60);
+        await wait(300);
+        castSend(subs, 'sessA', 'sessB', 'hello', { book: 'book1' });
+        await wait(100);
+        const n = castSent(calls, 'sessA').length, p = plays.length;
+        user = 'user2';
+        a.pause();
+        castSend(subs, 'sessA', 'sessB', 'play', { book: 'book2' });
+        await wait(150);
+        check('cast there: another user signed in, before DogEar\'s next look: no report to the last user\'s remote, its Play not done',
+            n > 0 && castSent(calls, 'sessA').length === n && plays.length === p, { reports: castSent(calls, 'sessA').slice(n).map(m => m.op), plays: plays.length - p });
+        w.close();
+    }
+
     // ---------------- ... a book's details kept for 15 s (dogear-tests-timer-gaps): the book's page loaded them, then the
     // device controlled reports that book: within 15 s shown from the copy kept, after them asked for again
     for (const after of [11000, 16500]) {
