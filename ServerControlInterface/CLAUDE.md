@@ -17,7 +17,8 @@ Server Control Interface's own parts.
     --script ServerControlInterface/sci.js --budget 25,10 --android`, then the same command again after
     `node ServerControlInterface/tools/maintenance.js` (maintenance mode on while it runs);
   - and `node tools/live-pages.js <dir>`.
-- `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed.
+- `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed, so it
+  runs inside the lock too: `flock -o <main checkout>/.git/build.lock ServerControlInterface/tools/live-two-copies.sh`.
 
 ## A test on the old code
 

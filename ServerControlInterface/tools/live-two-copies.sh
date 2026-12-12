@@ -8,7 +8,9 @@
 # the one it links to and moved over it. Then what the warning says: the dashboard's Plugins page shows only the copy
 # that runs, and a plain restart deletes the older copy and loads the newer one alone.
 #   ./build.sh --plugin ServerControlInterface
-#   ServerControlInterface/tools/live-two-copies.sh      (starts and stops the server itself)
+#   flock -o <main checkout>/.git/build.lock ServerControlInterface/tools/live-two-copies.sh
+# It starts and stops the server itself, so it runs only inside the build lock (CLAUDE.md The lock):
+# tools/live-server.sh refuses to start a server outside it. Its trap stops the server however it ends.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 D=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live}

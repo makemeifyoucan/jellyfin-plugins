@@ -230,10 +230,12 @@ Its tests: `tests/Tests` (the scheduled-restart rules, the history, the script i
 the disk levels, the log grouping and the health findings) and `tests/js` (the page script in jsdom against a fake
 server that restarts, the settings page, and the Sessions and Server health pages).
 
-In a real Jellyfin, with this plugin alone, inside the build lock with a trap that stops the server (README at the
-repository root, *Checking the plugins in a real Jellyfin*):
+In a real Jellyfin, with this plugin alone:
 
 ```
+flock -o "$(cd "$(git rev-parse --git-common-dir)" && pwd)/build.lock" bash -c '
+set -e
+trap "./tools/live-server.sh stop" EXIT
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
 node tools/live-pages.js out
 node ServerControlInterface/tools/live-restart.js out
@@ -241,9 +243,12 @@ node ServerControlInterface/tools/live-pages.js out
 node ServerControlInterface/tools/live-maintenance.js out
 node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android
 node ServerControlInterface/tools/maintenance.js \
-    node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android
-./tools/live-server.sh stop
+    node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android'
 ```
+
+From the repository root. `live-server.sh` starts a server only inside the build lock (the repository's `CLAUDE.md`
+*The lock*), so builds and live checks take turns; the trap stops the server however the checks end, and the first
+check that fails ends the run with its exit status.
 
 `tools/live-start.js` (the repository's, README *Checking the plugins in a real Jellyfin*) times sci.js's start with
 the CPU slowed four times, as a computer's browser and as the Android app, and fails when the median passes 25 ms on
@@ -252,7 +257,7 @@ where sci.js sends the request for the sign-in page's maintenance notice as it s
 on as the administrator, runs the command it is given, and turns it off however the command ends (it refuses to start
 when maintenance mode is already on). 0.3.1.0's medians in the cloud container, with the default settings: 5.5-7.9 ms
 on first visits in four runs of five (12.1 ms in the fifth, the container's noise) and 1.6-2.1 ms on reloads; with
-maintenance mode on, 6.4-13.5 ms and 3.0-4.2 ms (four runs).
+maintenance mode on, 6.4-13.5 ms and 3.0-4.2 ms (five runs).
 
 `live-restart.js` uses the real dashboard on a desktop and a phone. It schedules a restart and cancels it, then
 restarts with the Restart button, Now. It watches the card through each stage, the page's own reload and the report

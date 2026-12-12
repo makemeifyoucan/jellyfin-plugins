@@ -4,9 +4,11 @@
 // (tools/live-media.py's movies, which it runs first: it makes only what is missing), and a library of its own whose
 // folder is removed afterwards, so Server health has a missing folder to report. Then it stops that playback from the
 // Sessions page and sends a message to everyone, searches, filters and follows the server log, and saves screenshots.
-//   JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
-//   node ServerControlInterface/tools/live-pages.js <out-dir>
-// (or every plugin installed, for the check before a release: leave JELLYFIN_LIVE_PLUGINS unset)
+// From the repository root, inside the build lock (CLAUDE.md The lock: live-server.sh starts a server only there):
+//   flock -o <main checkout>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
+//     JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh &&
+//     node ServerControlInterface/tools/live-pages.js <out-dir>'
+// (or every plugin installed, for the check before a release: the same with JELLYFIN_LIVE_PLUGINS left unset)
 // Uses the Playwright that comes with the cloud container, and tools/live-media.py (ffmpeg from the PATH) with the same
 // JELLYFIN_LIVE_DIR.
 const fs = require('fs');
