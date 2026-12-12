@@ -50,7 +50,7 @@ it installs the npm packages again if `node_modules` isn't what `package-lock.js
 offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest already), runs the tests
 of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files against the organization
 rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A plugin's
-`tests/organization.json` lists what it still carries; until it has one, the findings are only printed. A compiler,
+`tests/organization.json` lists what it still carries (`{}` when nothing); a plugin without it fails. A compiler,
 analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build, `build.sh`'s or
 a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet
 build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch).
@@ -62,7 +62,7 @@ development build.
 Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
 with `--plugin` they leave it out. All the plugins come together only in the final check before a release (*Releasing*,
-step 2), so a release is seen working beside the others.
+step 2), so a release is seen working beside the others, and in `tools/dev-check.sh` on Jellyfin's next version (below).
 
 ### Checking the plugins in a real Jellyfin
 
@@ -71,13 +71,16 @@ JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # Jellyfin 12.4 at http://
 JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page in the real dashboard, desktop and phone
 ./tools/live-media.py                                 # test media and their libraries (--sets ...,livetv for the guide)
 node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget <first>,<later> --android
+JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin installed: is the bug Jellyfin's own?
 ./tools/live-server.sh                                # every plugin installed: the final check before a release
 ./tools/live-server.sh stop
 ```
 
 `live-server.sh` downloads Jellyfin's portable Linux build (from `repo.jellyfin.org` and its mirrors), runs the
 first-run setup with a throwaway `admin` account, and installs each plugin's zip for the version its `build.yaml`
-names (only the plugins `JELLYFIN_LIVE_PLUGINS` names, when set, removing the others); it lists the plugins that loaded.
+names (only the plugin folders `JELLYFIN_LIVE_PLUGINS` names, when set, removing the others; `none` installs none and
+removes every other plugin in its data folder, and a name that is no plugin folder, or a missing zip for a plugin to
+install, stops it before it downloads or stops anything); it lists the plugins that loaded.
 `live-pages.js` signs in, opens each settings page, saves screenshots and fails on a page that doesn't open or a script
 error. `live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the
 CPU slowed 4 times) over first visits and reloads, as a browser and with `--android` as the app (the app's own scripts
@@ -126,12 +129,32 @@ every settings page opens. `live-server.sh` takes the build as `JELLYFIN_VERSION
 `unstable-<YYYYMMDDHH>`, or a release candidate, looked up under `repo.jellyfin.org`'s `preview/`; each runs in a folder
 of its own (`/tmp/jellyfin-live-<build>`), so the stable server's data stays as it is (it refuses a folder holding
 another build's data, which Jellyfin migrates to its own version). In a Claude session both go through the lock, as
-every live check does (CLAUDE.md). `dev-check.sh` ends by naming the build and its folder: a plugin's own checks on it
-set both, as above. `JELLYFIN_LIVE_DIR` is how the other live tools (`live-media.py`, a plugin's own) find that folder,
-and for `unstable` the build named (`unstable-<YYYYMMDDHH>`) keeps a weekly build that lands in between from starting
-another folder. A weekly scheduled check in the All plugins conversation watches for release candidates (Plugin TODOs,
-`all-jellyfin-next-watch`) and, at each one, runs `dev-check.sh` and hands each plugin its own checks on it, with that
-plugin alone.
+every live check does (CLAUDE.md *The lock*). `dev-check.sh` ends by naming the build and its folder: a plugin's own
+checks on it set both, as above. `JELLYFIN_LIVE_DIR` is how the other live tools (`live-media.py`, a plugin's own)
+find that folder, and for `unstable` the build named (`unstable-<YYYYMMDDHH>`) keeps a weekly build that lands in
+between from starting another folder. A weekly scheduled check in the All plugins conversation watches for release
+candidates (Plugin TODOs, `all-jellyfin-next-watch`) and, at each one, runs `dev-check.sh` and hands each plugin its
+own checks on it, with that plugin alone.
+
+### jellyfin-web's own tests and build
+
+To run jellyfin-web's own tests or build (to see a bug in Jellyfin's code run, say): its `npm ci` stops on
+`classlist.js`, a GitHub archive download (for old browsers) that the session's GitHub access refuses, and it expects
+Node 24 and npm 11 (the environment has Node 22). Work in a copy, so `../jellyfin/jellyfin-web` stays as cloned:
+```bash
+cp -r ../jellyfin/jellyfin-web <scratchpad>/jellyfin-web && cd <scratchpad>/jellyfin-web
+node -e 'const fs = require("fs"), rd = f => JSON.parse(fs.readFileSync(f));
+  const wr = (f, j) => fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
+  const p = rd("package.json"), l = rd("package-lock.json"); delete p.dependencies["classlist.js"];
+  delete l.packages[""].dependencies["classlist.js"]; delete l.packages["node_modules/classlist.js"];
+  wr("package.json", p); wr("package-lock.json", l)'
+sed -i '/classlist.js/d' src/lib/legacy/index.ts
+npx -y npm@11 ci --ignore-scripts --engine-strict=false --no-audit --no-fund
+npm test
+```
+Checked on jellyfin-web's main (13.0.0, December 2026) with Node 22: `npm ci` takes about 30 seconds, `npm test`
+passes (236 tests), and `npm run build:development` builds in about a minute. The `sed` line matters only to a build:
+the tests don't load `src/lib/legacy/index.ts`.
 
 ## Releasing
 
@@ -168,7 +191,9 @@ Give it a top-level folder like the others: a `build.yaml` (name, a new GUID, ve
 the DLL under `artifacts`, and the `image` Jellyfin shows on its plugin pages: a 16:9 PNG in the folder, drawn in
 `tools/plugin-images.html` and rendered with `node tools/plugin-images.js`), the project in `Jellyfin.Plugin.<Name>/`
 (its NuGet `Jellyfin.Controller` reference only: `Directory.Build.targets` gives it the `--refdir` ones), and tests in
-`tests/<Suite>/` (a .NET program printing "N passed, M failed") and `tests/js/*.test.js`. `build.sh` and
+`tests/<Suite>/` (a .NET program) and `tests/js/*.test.js`, and `tests/organization.json` (`{}`, or the list its first
+build prints: `tools/check-organization.js`): each test prints a failing check on a line that starts with `FAIL`, ends
+with "N passed, M failed", and exits non-zero on a failure, which is what `build.sh` shows of it. `build.sh` and
 `tools/package.py` find it by its `build.yaml`. Add the project to the solution with `dotnet sln jellyfin-plugins.sln
 add <Folder>/Jellyfin.Plugin.<Name>` and a row to the table above. Its settings page follows *Settings pages* below,
 with a jsdom test of it in `tests/js/page.test.js` (it loads and saves the settings).

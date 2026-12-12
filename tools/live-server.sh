@@ -16,7 +16,9 @@
 # stable server's data stays as it is; live-media.py shares its files between the jellyfin-live* folders. One server
 # runs at a time: starting one, or stop, stops whichever runs.
 # JELLYFIN_LIVE_PLUGINS (default: all): the plugin folders to install, space-separated, e.g. "DogEar" to check one
-# plugin alone; the others are removed from the server.
+# plugin alone; the others are removed from the server. "none" installs none, removing every plugin in the data folder
+# (this repository's and any other): Jellyfin as it is, to show a bug is Jellyfin's own (CLAUDE.md, fix step 2). Any
+# other name stops it at once.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -41,6 +43,39 @@ if [ "${1:-start}" = stop ]; then
     stop
     exit 0
 fi
+
+# The plugins asked for, checked before anything is downloaded or stopped: a misspelt folder would otherwise be left out
+# like any other, and the server would start without the plugin it was meant to check. Names are split on space, tab and
+# newline (read -d '' reads past the first line), lose a trailing "/" (shell completion, as build.sh's --plugin), and
+# only spaces is as unset. live-pages.js reads the same value the same way.
+FOLDERS=()
+for yaml in "$ROOT"/*/build.yaml; do FOLDERS+=("$(basename "$(dirname "$yaml")")"); done
+read -rd '' -a WANTED <<< "${JELLYFIN_LIVE_PLUGINS:-}" || true
+WANTED=("${WANTED[@]%/}")
+if [ "${WANTED[*]}" != none ]; then
+    for want in "${WANTED[@]}"; do
+        if [ "$want" = none ] || [[ " ${FOLDERS[*]} " != *" $want "* ]]; then
+            echo "JELLYFIN_LIVE_PLUGINS: \"$want\" isn't a plugin folder (${FOLDERS[*]}), or \"none\" alone" >&2
+            exit 1
+        fi
+    done
+fi
+# Whether a plugin folder is to be installed: every one when none is named.
+wanted() { [ ${#WANTED[@]} = 0 ] || [[ " ${WANTED[*]} " == *" $1 "* ]]; }
+# A plugin's zip for the version its build.yaml names: each one to install must be there before a running server is
+# stopped, so a missing one (another plugin's, after ./build.sh --plugin) leaves port 8096 as it was.
+zip_of() {
+    local slug version
+    slug=$(echo "$1" | tr '[:upper:]' '[:lower:]')
+    version=$(sed -n 's/^version: *"\(.*\)"/\1/p' "$ROOT/$1/build.yaml")
+    echo "$ROOT/artifacts/${slug}_$version.zip"
+}
+for folder in "${FOLDERS[@]}"; do
+    if wanted "$folder" && [ ! -f "$(zip_of "$folder")" ]; then
+        echo "missing $(zip_of "$folder"): run ./build.sh first" >&2
+        exit 1
+    fi
+done
 
 # The folders a listing on repo.jellyfin.org links to, one a line; none when it can't be read or lists nothing (it
 # never fails, so a lookup that finds nothing gets to its own message instead of ending the script under set -e).
@@ -118,22 +153,27 @@ remove_old() {
     [ -n "$name" ] && named=(-o -name "$(printf '%s' "$name" | sed 's/[][*?\\]/\\&/g')_*")
     find "$DIR/data/plugins" -maxdepth 1 \( -iname "${slug}_*" "${named[@]}" \) -exec rm -rf {} +
 }
-for yaml in "$ROOT"/*/build.yaml; do
-    folder=$(basename "$(dirname "$yaml")")
+for folder in "${FOLDERS[@]}"; do
+    yaml=$ROOT/$folder/build.yaml
     slug=$(echo "$folder" | tr '[:upper:]' '[:lower:]')
     name=$(sed -n 's/^name: *"\(.*\)"/\1/p' "$yaml")
-    if [ -n "${JELLYFIN_LIVE_PLUGINS:-}" ] && [[ " $JELLYFIN_LIVE_PLUGINS " != *" $folder "* ]]; then
+    if ! wanted "$folder"; then
         remove_old
         echo "left out $folder"
         continue
     fi
     version=$(sed -n 's/^version: *"\(.*\)"/\1/p' "$yaml")
-    zip="$ROOT/artifacts/${slug}_$version.zip"
-    [ -f "$zip" ] || { echo "missing $zip: run ./build.sh first"; exit 1; }
+    zip=$(zip_of "$folder")
     remove_old
     python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$zip" "$DIR/data/plugins/${slug}_$version"
     echo "installed $folder $version"
 done
+# "none" is Jellyfin as it is: a plugin installed in this data folder some other way (from a repository, through the
+# dashboard, a link to a build) goes too; rm removes a link, not what it points to. Plugin settings stay in
+# configurations/.
+if [ "${WANTED[*]}" = none ]; then
+    find "$DIR/data/plugins" -mindepth 1 -maxdepth 1 ! -name configurations -printf 'removed %f\n' -exec rm -rf {} +
+fi
 
 FFMPEG=$(command -v ffmpeg || true)
 nohup "$BIN" --datadir "$DIR/data" --cachedir "$DIR/cache" --logdir "$DIR/log" \

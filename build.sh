@@ -39,6 +39,54 @@ if [[ " ${PACKAGE_ARGS[*]} " == *" --release "* && " ${PACKAGE_ARGS[*]} " != *" 
     exit 2
 fi
 
+# A test suite's stdout goes to a log; its stderr still goes to the terminal. A suite passes when it exits 0 and its
+# last line with something on it is "N passed, 0 failed" (some print a "name: " first, or more after it: ", 1 skipped"):
+# it shows that line and its log is deleted. Exit 0 alone isn't enough: a JS suite whose async chain never settles lets
+# Node exit 0 before its summary line. A failing one shows its first 40 FAIL lines and that last line (or says there is
+# none: it stopped early), or the log's last 40 lines when it printed no FAIL line (a compile error, a crash, an early
+# stop), and keeps its log. The build goes on to the next suite and stops after the group (stop_on_failures), so one run
+# names every suite that fails.
+LOGS=$(mktemp -d "${TMPDIR:-/tmp}/build-tests.XXXXXX")
+FAILED=()
+trap '[ ${#FAILED[@]} -gt 0 ] || rm -rf "$LOGS"' EXIT
+run_suite() {  # run_suite NAME DIR COMMAND...: COMMAND runs in DIR
+    local name=$1 dir=$2 log status=0 fails last
+    shift 2
+    log="$LOGS/${name//\//_}.log"
+    echo "== $name"
+    (cd "$dir" && "$@") >"$log" || status=$?
+    # -a: a NUL byte in its output would make grep take the log for binary and print none of it.
+    last=$(grep -av '^[[:space:]]*$' "$log" | tail -n 1 || true)
+    if [ "$status" = 0 ]; then
+        if [[ $last =~ (^|: )[0-9]+\ passed,\ 0\ failed([^[:alnum:]_]|$) ]]; then
+            echo "$last"
+            rm "$log"
+            return
+        fi
+        echo "   exit 0, with no \"N passed, 0 failed\" line last: it stopped early, or its summary counts failures"
+    fi
+    fails=$(grep -c '^FAIL' "$log" || true)
+    if [ "$fails" -gt 0 ]; then
+        grep -m 40 '^FAIL' "$log"
+        [ "$fails" -le 40 ] || echo "   ... and $((fails - 40)) more FAIL lines in its log"
+        if [[ $last =~ (^|: )[0-9]+\ passed,\ [0-9]+\ failed([^[:alnum:]_]|$) ]]; then
+            echo "$last"
+        else
+            echo "   (no \"N passed, M failed\" line: it stopped early)"
+        fi
+    else
+        tail -n 40 "$log"
+    fi
+    echo "   exit $status; its stdout: $log"
+    FAILED+=("$name")
+}
+stop_on_failures() {
+    [ ${#FAILED[@]} -eq 0 ] && return
+    echo "${#FAILED[@]} suite(s) failed (logs in $LOGS):" >&2
+    printf '  %s\n' "${FAILED[@]}" >&2
+    exit 1
+}
+
 PROPS=(-c Release -nologo)
 [ -n "$REFDIR" ] && PROPS+=("-p:JellyfinRefDir=$REFDIR")
 
@@ -62,15 +110,15 @@ else
 fi
 
 if [ "$TESTS" = 1 ]; then
-    # What needs no build comes first, so a failure there stops the build at once: the npm packages (acorn for the
-    # tools, jsdom for the browser tests), the repository's own tools (whichever plugins are built), and CLAUDE.md's
-    # organization rules in each plugin's shipped scripts (maps, long sections, long functions): what the plugin's
-    # tests/organization.json doesn't allow fails; with no such file yet, what is found is only printed.
+    # What needs no build comes first, so a failure there stops the build before it builds anything: the npm packages
+    # (acorn for the tools, jsdom for the browser tests), the repository's own tools (whichever plugins are built), and
+    # CLAUDE.md's organization rules in each plugin's shipped scripts (maps, long sections, long functions): what the
+    # plugin's tests/organization.json doesn't allow fails, and so does a plugin without that file.
     tools/npm-install.sh "$REFDIR"
     for suite in tools/tests/*.test.js; do
-        echo "== $suite"
-        node "$suite" | tail -n 1
+        run_suite "$suite" . node "$suite"
     done
+    stop_on_failures
     for plugin in "${PLUGINS[@]}"; do
         echo "== organization: $plugin"
         node tools/check-organization.js "$plugin"
@@ -86,21 +134,20 @@ for plugin in "${PLUGINS[@]}"; do
 done
 
 if [ "$TESTS" = 1 ]; then
-    # Each test program prints "N passed, M failed" and exits non-zero on a failure. Some open the built DLL by a
-    # relative path, so every suite runs from its own folder.
+    # Each test program prints a failing check as a line starting with FAIL, ends with "N passed, M failed", and exits
+    # non-zero on a failure. Some open the built DLL by a relative path, so every C# suite runs from its own folder.
     for plugin in "${PLUGINS[@]}"; do
         for csproj in "$plugin"/tests/*/*.csproj; do
             suite="$(dirname "$csproj")"
-            echo "== $suite"
-            (cd "$suite" && dotnet run "${PROPS[@]}" | tail -n 1)
+            run_suite "$suite" "$suite" dotnet run "${PROPS[@]}"
         done
     done
     for plugin in "${PLUGINS[@]}"; do
         for suite in "$plugin"/tests/js/*.test.js; do
-            echo "== $suite"
-            node "$suite" | tail -n 1
+            run_suite "$suite" . node "$suite"
         done
     done
+    stop_on_failures
 fi
 
 python3 tools/package.py "${PACKAGE_ARGS[@]}"

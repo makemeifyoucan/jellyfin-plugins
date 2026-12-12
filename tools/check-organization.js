@@ -20,13 +20,14 @@
 //   stray semicolons aside).
 //
 // <Folder>/tests/organization.json lists the long stretches and functions the plugin still carries, each with its
-// length as a ceiling: {"<script, from the folder>": {"functions": {"<name>": 120}, "stretches": {"<title>": 340}}}.
-// A function is listed by the name this prints, a stretch by the title of the header it starts at ("(top)" before the
-// first); an entry covers one of them, so long functions of one name can't be listed. Without the file, what is found
-// is only printed. With it, anything else found fails, and so does a listed one past its ceiling or no longer there:
-// remove it, so the list only shrinks. A map is never listed: it is kept in step.
-// Exit 0: nothing the list doesn't allow (or no list yet). Exit 1: what the list doesn't allow. Exit 2: can't check
-// (the tool's own failure included).
+// length as a ceiling: {"<script, from the folder>": {"functions": {"<name>": 120}, "stretches": {"<title>": 340}}}. A
+// function is listed by the name this prints, a stretch by the title of the header it starts at ("(top)" before the
+// first); an entry covers one of them, so long functions of one name can't be listed. Every plugin has the file ({}
+// when nothing is found): without it, what is found is printed and the check fails, so a new plugin is held to the
+// rules from its first build. With it, anything else found fails, and so does a listed one past its ceiling or no
+// longer there: remove it, so the list only shrinks. A map is never listed: it is kept in step.
+// Exit 0: nothing the list doesn't allow. Exit 1: what the list doesn't allow, or no list. Exit 2: can't check (the
+// tool's own failure included).
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -451,8 +452,21 @@ function main(args) {
         for (const [script, findings] of results) {
             findings.forEach(f => console.log(`${where(script, f.line)}: ${f.text}`));
         }
-        console.log(`organization: not checked yet (no ${listName}): ${found} found in ${scriptCount}`);
-        return 0;
+        // The list that allows what is found, to save as it is: a map can't be listed, so those need fixing first.
+        const suggested = {};
+        let maps = 0;
+        for (const [script, findings] of results) {
+            for (const f of findings) {
+                if (f.kind === 'map') {
+                    maps++;
+                } else {
+                    ((suggested[script] ??= {})[f.kind] ??= {})[f.key] = f.length;
+                }
+            }
+        }
+        console.log(`organization: no ${listName} (${found} found in ${scriptCount}): add it, with`
+            + `${maps ? ` the map findings fixed (${maps}) and` : ''} this:\n${JSON.stringify(suggested, null, 4)}`);
+        return 1;
     }
     const refused = judge(results, list, listName);
     refused.forEach(r => console.log(`${where(r.script, r.line)}: ${r.text}`));
