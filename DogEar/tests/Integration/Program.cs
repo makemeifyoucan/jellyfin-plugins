@@ -1214,6 +1214,17 @@ Check("killed after its commit finished: the change is kept, its migration still
     whole.Finals.All(File.Exists) && !whole.Originals.Any(File.Exists) && !Directory.Exists(whole.Work) && killedData.Read<M4bCombiner.RunningJob>() is null
     && killedPending.Read<List<M4bCombiner.PendingMigration>>() is [{ } keptMove] && keptMove.NewPaths.SequenceEqual(whole.Finals));
 
+// A record left behind after an original was removed by hand: the new files may be all the book has, so they stay.
+var gone = KilledBook("Original Gone");
+Directory.CreateDirectory(Path.Combine(gone.Dir, M4bCombiner.OriginalsFolder));
+File.Move(gone.Originals[0], Path.Combine(gone.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
+File.Delete(gone.Originals[1]);
+File.WriteAllText(gone.Finals[0], "new one");
+killedData.Write(JsonSerializer.Serialize(KilledJob(gone, true)));
+await StartKilled();
+Check("killed in its commit, an original since removed by hand: nothing undone, the new file kept; the record goes",
+    File.Exists(gone.Finals[0]) && File.Exists(Path.Combine(gone.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3")) && killedData.Read<M4bCombiner.RunningJob>() is null);
+
 var encoding = KilledBook("Cut While Encoding");
 File.WriteAllText(encoding.Partials[0], "half");
 killedData.Write(JsonSerializer.Serialize(KilledJob(encoding, false)));

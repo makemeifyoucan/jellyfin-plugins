@@ -103,7 +103,7 @@ public sealed partial class M4bCombiner
             var newPaths = NewFileList(book, oneFile, outputs);
             var originals = book.Files.Where((_, i) => converted.Contains(i)).Select(f => f.Path).ToList();
             job.Committing = true;
-            job.NewPaths = newPaths.ToList();
+            job.NewPaths = newPaths;
             job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
             NoteJob(job);
             RecordMigration(book, newPaths);
@@ -125,9 +125,7 @@ public sealed partial class M4bCombiner
             }
             catch
             {
-                placed.ForEach(TryDelete); // never an original's path: new files always get a name of their own
-                RestoreOriginals(folder, moved);
-                ForgetMigration(newPaths);
+                UndoCommit(folder, placed, moved, newPaths);
                 throw;
             }
 
@@ -151,15 +149,8 @@ public sealed partial class M4bCombiner
         }
         finally
         {
-            try
-            {
-                Directory.Delete(work, true);
-            }
-            catch (IOException)
-            {
-            }
-
-            _runningFile.Delete(); // done, or undone: nothing left for a start to clean up
+            TryDeleteWork(work);
+            _runningFile.Delete(); // done, or undone: nothing left for a start to clean up (a failure is logged)
             _one.Release();
         }
     }
@@ -414,6 +405,34 @@ public sealed partial class M4bCombiner
 
     // Where MoveOriginals puts an original: the same place under the originals folder.
     private static string OriginalsTarget(string folder, string file) => Path.Combine(folder, OriginalsFolder, Path.GetRelativePath(folder, file));
+
+    // Undoes a commit cut off part way: the new files placed so far go (never an original's path: new files always get a
+    // name of their own), the originals moved so far come back, and the migration recorded for it is forgotten.
+    private void UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, IReadOnlyList<string> newPaths)
+    {
+        foreach (var file in placed)
+        {
+            TryDelete(file);
+        }
+
+        RestoreOriginals(folder, moved);
+        ForgetMigration(newPaths);
+    }
+
+    private void TryDeleteWork(string work)
+    {
+        try
+        {
+            if (Directory.Exists(work))
+            {
+                Directory.Delete(work, true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't delete the work folder {Folder}", work);
+        }
+    }
 
     // Undoes MoveOriginals after a failed commit: files go back in reverse order (re-creating "Disc N" folders), and
     // the originals folder goes if the attempt left nothing in it but its .ignore.

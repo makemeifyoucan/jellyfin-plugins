@@ -33,47 +33,42 @@ public sealed partial class M4bCombiner
             return;
         }
 
-        foreach (var partial in job.Partials)
+        KillWriters(job.Partials);
+        job.Partials.ForEach(TryDelete);
+        TryDeleteWork(job.Work);
+        string what;
+        if (!job.Committing)
         {
-            KillWriter(partial);
-            TryDelete(partial);
+            what = "its unfinished new files were deleted, and the book is as it was";
         }
-
-        try
+        else if (job.Finals.All(File.Exists) && job.Originals.All(Moved))
         {
-            if (Directory.Exists(job.Work))
-            {
-                Directory.Delete(job.Work, true);
-            }
+            what = "the change had finished, and is kept";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        else if (job.Originals.All(m => Moved(m) || File.Exists(m.From)))
         {
-            _logger.LogWarning(ex, "DogEar couldn't delete the work folder {Folder} of a change the server was stopped in", job.Work);
-        }
-
-        var finished = job.Committing && job.Finals.All(File.Exists) && job.Originals.All(m => File.Exists(m.To) && !File.Exists(m.From));
-        if (job.Committing && !finished)
-        {
-            // Cut off in its commit: the new files placed so far go (each has a name of its own: FreeName), and the
-            // originals moved so far come back.
-            job.Finals.ForEach(TryDelete);
-            RestoreOriginals(job.Folder, job.Originals.Where(m => File.Exists(m.To) && !File.Exists(m.From)).Select(m => (m.From, m.To)).ToList());
-            ForgetMigration(job.NewPaths);
+            UndoCommit(job.Folder, job.Finals, job.Originals.Where(Moved).Select(m => (m.From, m.To)).ToList(), job.NewPaths);
             _monitor.ReportFileSystemChanged(job.Folder);
+            what = "the change was undone, and the book is as it was";
+        }
+        else
+        {
+            // An original in neither place (removed by hand since, the record left behind): the new files may be all the
+            // book has, so nothing is undone.
+            what = "some of its original files are gone, so its new files were left as they are";
         }
 
-        _logger.LogWarning(
-            "DogEar: the server was stopped while it changed the files of {Folder}; {What}",
-            job.Folder,
-            !job.Committing ? "its unfinished new files were deleted, and the book is as it was" : finished ? "the change had finished, and is kept" : "the change was undone, and the book is as it was");
+        _logger.LogWarning("DogEar: the server was stopped while it changed the files of {Folder}; {What}", job.Folder, what);
         _runningFile.Delete();
+
+        static bool Moved(RunningMove m) => File.Exists(m.To) && !File.Exists(m.From);
     }
 
     // The ffmpeg of a killed server goes on writing a partial file with no one waiting for it. Found by its command line,
     // which names the file (Linux; elsewhere it ends with the stop of the server's own process group, or runs out).
-    private void KillWriter(string partial)
+    private void KillWriters(IReadOnlyCollection<string> partials)
     {
-        if (!OperatingSystem.IsLinux())
+        if (!OperatingSystem.IsLinux() || partials.Count == 0)
         {
             return;
         }
@@ -89,7 +84,7 @@ public sealed partial class M4bCombiner
 
                 var args = File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0');
                 if (args.Length > 1 && Path.GetFileNameWithoutExtension(args[0]).Contains("ffmpeg", StringComparison.OrdinalIgnoreCase)
-                    && args.Contains(partial, StringComparer.Ordinal))
+                    && args.FirstOrDefault(a => partials.Contains(a)) is { } partial)
                 {
                     using var writer = Process.GetProcessById(pid);
                     writer.Kill();
