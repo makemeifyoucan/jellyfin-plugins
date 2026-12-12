@@ -2292,15 +2292,12 @@ async function speedChanges(fixes, opts = {}) {
     // playbackManager, and never sends "itemstopped". A home row (emby-itemscontainer, data-monitor "videoplayback")
     // reloads on playbackManager's "playbackstop" for a video. fixed: an app that announces the stop itself.
     const homeSetup = async (query, opts = {}) => {
-        let offset = 0;
         const s = await setup(query, {
             before: win => {
                 win.NativeInterface = {}; // the app's bridge, there before the page loads
                 win.Events = jellyfinEvents();
-                shiftClock(win, () => offset);
             }
         });
-        s.later = ms => { offset += ms; };
         s.pm = {};
         s.reloads = [];
         s.w.Events.on(s.pm, 'playbackstop', (e, info) => {
@@ -2338,27 +2335,27 @@ async function speedChanges(fixes, opts = {}) {
         check('home: the app\'s player still gets the video', s.exo.played.join() === 'ep1');
         s.touch();
         check('home: a touch while the player is starting isn\'t "back"', s.reloads.length === 0);
-        s.later(60000);
+        await wait(60000);
         s.touch();
         check('home: back from the app\'s player: the end is announced, and the rows reload', s.reloads.join() === 'ep1' && appliedCount(s.w, 'home-refresh') === 1 && /Episode 1/.test(logDetail(s.w, 0)));
         s.touch();
         check('home: once per video', s.reloads.length === 1);
         s.watch({ Id: 'song', MediaType: 'Audio' });
-        s.later(60000);
+        await wait(60000);
         s.touch();
         check('home: audio isn\'t watched (it plays in Jellyfin\'s own player)', s.reloads.length === 1);
     });
     test('home-refresh', async check => {
         const s = await homeSetup([]);
         s.watch(EP);
-        s.later(60000);
+        await wait(60000);
         s.touch();
         check('home: switched off: nothing announced', s.reloads.length === 0 && s.exo.played.join() === 'ep1');
     });
     test('home-refresh', async check => {
         const s = await homeSetup('f=&c=home-refresh');
         s.watch(EP);
-        s.later(60000);
+        await wait(60000);
         s.touch();
         await wait(30);
         check('home check: not announced by Jellyfin: "bug", and announced', checksOf(s) === 'home-refresh:bug' && s.reloads.join() === 'ep1', checksOf(s));
@@ -2366,7 +2363,7 @@ async function speedChanges(fixes, opts = {}) {
     test('home-refresh', async check => {
         const s = await homeSetup('f=&c=home-refresh', { fixed: true });
         s.watch(EP);
-        s.later(60000);
+        await wait(60000);
         s.close();
         s.touch();
         await wait(30);
@@ -2375,7 +2372,7 @@ async function speedChanges(fixes, opts = {}) {
     test('home-refresh', async check => {
         const s = await homeSetup('f=&w=home-refresh');
         s.watch(EP);
-        s.later(60000);
+        await wait(60000);
         s.touch();
         await wait(30);
         check('home watch: not announced: told, the fix is on again, and announced', checksOf(s) === 'home-refresh:bug' && modeOf(s.w, 'home-refresh') === 'fix' && s.reloads.join() === 'ep1', checksOf(s));
@@ -2383,7 +2380,6 @@ async function speedChanges(fixes, opts = {}) {
     test('home-refresh', async check => {
         // home-refresh listens for touches and keys only while a video is out in the app's player.
         const listening = new Set();
-        let offset = 0;
         const s = await setup(['home-refresh'], {
             before: win => {
                 win.NativeInterface = {};
@@ -2391,7 +2387,6 @@ async function speedChanges(fixes, opts = {}) {
                 const add = win.document.addEventListener.bind(win.document), remove = win.document.removeEventListener.bind(win.document);
                 win.document.addEventListener = (type, fn, o) => { if (type === 'pointerdown') { listening.add(fn); } return add(type, fn, o); };
                 win.document.removeEventListener = (type, fn, o) => { if (type === 'pointerdown') { listening.delete(fn); } return remove(type, fn, o); };
-                shiftClock(win, () => offset);
             }
         });
         check('0.14 home: no touch listener until a video goes to the app\'s player', listening.size === 0);
@@ -2399,7 +2394,7 @@ async function speedChanges(fixes, opts = {}) {
         const exo = new (class { constructor() { s.w.ExoPlayer = this; this.playbackManager = pm; } play() { return Promise.resolve(); } })();
         exo.play({ items: [{ Id: 'ep1', MediaType: 'Video' }] });
         check('0.14 home: ...one while it is there', listening.size === 1);
-        offset = 60000;
+        await wait(60000);
         s.doc.dispatchEvent(new s.w.Event('pointerdown', { bubbles: true }));
         check('0.14 home: ...and none again once back', listening.size === 0 && appliedCount(s.w, 'home-refresh') === 1);
     });
@@ -3969,16 +3964,12 @@ async function speedChanges(fixes, opts = {}) {
     test('pause-key', async check => {
         // The server counts one clean pass an hour per device and fix (CleanSpacing): a device sends no more than that.
         const s = await pauseSetup('f=&c=pause-key', { fixed: true });
-        const clock = s.w.Date.now.bind(s.w.Date);
-        let offset = 0;
-        s.w.Date.now = () => clock() + offset;
         s.press(19, '');
-        await wait(20);
-        offset = 11 * 60000;
+        await wait(11 * 60000);
         s.press(19, '');
         await wait(20);
         check('0.15 pause check: a clean pass 11 minutes after the last isn\'t sent (the server wouldn\'t count it)', checksOf(s) === 'pause-key:clean', checksOf(s));
-        offset = 61 * 60000;
+        await wait(50 * 60000);
         s.press(19, '');
         await wait(20);
         check('0.15 pause check: ...one an hour after it is', checksOf(s) === 'pause-key:clean,pause-key:clean', checksOf(s));
@@ -5472,12 +5463,12 @@ async function speedChanges(fixes, opts = {}) {
     test('queue-space', async check => {
         // A clean pass is sent at most once an hour (CleanSpacing): the same kind of field is tried again an hour later.
         const s = await queueSetup('f=&c=queue-space', { fixed: true });
-        let offset = 0;
-        shiftClock(s.w, () => offset);
         s.key('#txtNewPlaylistName');
-        offset = 30 * 60000;
+        await wait(30 * 60000);
         s.key('#txtNewPlaylistName');
-        offset = 61 * 60000;
+        await wait(30);
+        check('queue-space check: not tried again half an hour after the last', checksOf(s) === 'queue-space:clean' && s.copies() === 1, `${checksOf(s)} ${s.copies()}`);
+        await wait(31 * 60000);
         s.key('#txtNewPlaylistName');
         await wait(30);
         check('queue-space check: tried again, and a clean pass sent again, an hour after the last', checksOf(s) === 'queue-space:clean,queue-space:clean' && s.copies() === 2, `${checksOf(s)} ${s.copies()}`);
