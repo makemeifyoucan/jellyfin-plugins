@@ -8,8 +8,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
-    <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- The warning settings (unused usings reported, every warning an error) are the repository's, for every plugin:
+         the root Directory.Build.targets and .editorconfig. -->
     <!-- Only the plugin DLL ships; Jellyfin provides everything else at runtime. -->
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <GenerateDependencyFile>false</GenerateDependencyFile>
