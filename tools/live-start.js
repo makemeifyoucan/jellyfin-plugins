@@ -451,4 +451,4 @@ async function main() {
 if (require.main === module) {
     main().catch(e => { console.error(e.message || e); process.exit(2); });
 }
-module.exports = { parseArgs, moduleScript, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES };
+module.exports = { parseArgs, moduleScript, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, installedPlugins, DEVICES };
