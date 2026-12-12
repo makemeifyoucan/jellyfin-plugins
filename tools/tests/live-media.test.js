@@ -17,7 +17,7 @@ function check(name, ok, detail) {
 }
 
 if ([['ffmpeg', '-version'], ['ffprobe', '-version'], ['python3', '--version']].some(([tool, arg]) => spawnSync(tool, [arg]).status !== 0)) {
-    console.log('live-media: skipped (needs python3 and ffmpeg)');
+    console.log('live-media: 0 passed, 0 failed (skipped: needs python3 and ffmpeg)');
     process.exit(0);
 }
 
