@@ -226,63 +226,11 @@ public sealed partial class BookService
         var current = GetChapters(book, out var embedded);
         var edit = record?.ChaptersFor(book) ?? new ChapterEdit { Files = book.FileKeys() };
 
-        string Title(ChapterEditDto c, int number) =>
-            string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : c.Title.Trim()[..Math.Min(200, c.Title.Trim().Length)];
-
         var save = new List<(BaseItem File, IReadOnlyList<ChapterMark> Marks)>();
-        if (book.Files.Count > 1 && !embedded)
+        var why = book.Files.Count > 1 && !embedded ? EditFileTitles(book, chapters, edit, current) : EditMarks(book, chapters, edit, current, save);
+        if (why is not null)
         {
-            if (chapters.Count != book.Files.Count || chapters.Any(c => c.StartTicks != 0))
-            {
-                return "This book's chapters are its files: only their titles can change.";
-            }
-
-            // Kept: a title given now or before. An emptied one goes back to the file's own, as does one left as the file's.
-            var titles = new Dictionary<int, string>();
-            foreach (var c in chapters.Where(c => !string.IsNullOrWhiteSpace(c.Title)))
-            {
-                var title = Title(c, 0);
-                if (edit.Titles?.ContainsKey(c.FileIndex) == true || title != current[c.FileIndex].Title)
-                {
-                    titles[c.FileIndex] = title;
-                }
-            }
-
-            edit.Titles = titles;
-        }
-        else
-        {
-            var number = 0;
-            foreach (var g in chapters.GroupBy(c => c.FileIndex).OrderBy(g => g.Key))
-            {
-                var file = book.Files[g.Key];
-                var runtime = file.RunTimeTicks ?? 0;
-                if (g.Any(c => c.StartTicks < 0 || (runtime > 0 && c.StartTicks >= runtime)))
-                {
-                    return "A chapter starts past the end of its file.";
-                }
-
-                if (g.GroupBy(c => c.StartTicks).Any(s => s.Count() > 1))
-                {
-                    return "Two chapters of a file can't start at the same time.";
-                }
-
-                // In time order; the file's first chapter starts at its beginning.
-                var marks = g.OrderBy(c => c.StartTicks)
-                    .Select((c, i) => new ChapterMark { Start = i == 0 ? 0 : c.StartTicks, Title = Title(c, ++number) })
-                    .ToList();
-                var had = current.Where(c => c.FileIndex == g.Key).Select(c => (c.StartTicks, c.Title)).ToList();
-                if (TooShort(marks, had.Select(c => c.StartTicks).ToHashSet(), runtime) is { } why)
-                {
-                    return why;
-                }
-
-                if (!had.SequenceEqual(marks.Select(m => (m.Start, m.Title))))
-                {
-                    (edit.Marks ??= new())[g.Key] = marks;
-                    save.Add((file, marks));
-                }
-            }
+            return why;
         }
 
         if (SaveChapterEdit(book, read, edit, save) is { } refused)
@@ -291,6 +239,71 @@ public sealed partial class BookService
         }
 
         ChaptersChanged();
+        return null;
+    }
+
+    private static string ChapterTitle(ChapterEditDto c, int number) =>
+        string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : c.Title.Trim()[..Math.Min(200, c.Title.Trim().Length)];
+
+    // A book whose chapters are its files: only their titles change. Returns why the list can't be saved, or null.
+    private static string? EditFileTitles(Book book, IReadOnlyList<ChapterEditDto> chapters, ChapterEdit edit, IReadOnlyList<ChapterDto> current)
+    {
+        if (chapters.Count != book.Files.Count || chapters.Any(c => c.StartTicks != 0))
+        {
+            return "This book's chapters are its files: only their titles can change.";
+        }
+
+        // Kept: a title given now or before. An emptied one goes back to the file's own, as does one left as the file's.
+        var titles = new Dictionary<int, string>();
+        foreach (var c in chapters.Where(c => !string.IsNullOrWhiteSpace(c.Title)))
+        {
+            var title = ChapterTitle(c, 0);
+            if (edit.Titles?.ContainsKey(c.FileIndex) == true || title != current[c.FileIndex].Title)
+            {
+                titles[c.FileIndex] = title;
+            }
+        }
+
+        edit.Titles = titles;
+        return null;
+    }
+
+    // Chapters at times within the files: each changed file's markers go into the edit and onto the list to save in
+    // Jellyfin (<paramref name="save"/>). Returns why the list can't be saved, or null.
+    private static string? EditMarks(Book book, IReadOnlyList<ChapterEditDto> chapters, ChapterEdit edit, IReadOnlyList<ChapterDto> current, List<(BaseItem File, IReadOnlyList<ChapterMark> Marks)> save)
+    {
+        var number = 0;
+        foreach (var g in chapters.GroupBy(c => c.FileIndex).OrderBy(g => g.Key))
+        {
+            var file = book.Files[g.Key];
+            var runtime = file.RunTimeTicks ?? 0;
+            if (g.Any(c => c.StartTicks < 0 || (runtime > 0 && c.StartTicks >= runtime)))
+            {
+                return "A chapter starts past the end of its file.";
+            }
+
+            if (g.GroupBy(c => c.StartTicks).Any(s => s.Count() > 1))
+            {
+                return "Two chapters of a file can't start at the same time.";
+            }
+
+            // In time order; the file's first chapter starts at its beginning.
+            var marks = g.OrderBy(c => c.StartTicks)
+                .Select((c, i) => new ChapterMark { Start = i == 0 ? 0 : c.StartTicks, Title = ChapterTitle(c, ++number) })
+                .ToList();
+            var had = current.Where(c => c.FileIndex == g.Key).Select(c => (c.StartTicks, c.Title)).ToList();
+            if (TooShort(marks, had.Select(c => c.StartTicks).ToHashSet(), runtime) is { } why)
+            {
+                return why;
+            }
+
+            if (!had.SequenceEqual(marks.Select(m => (m.Start, m.Title))))
+            {
+                (edit.Marks ??= new())[g.Key] = marks;
+                save.Add((file, marks));
+            }
+        }
+
         return null;
     }
 
