@@ -49,6 +49,9 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     private readonly ISessionManager _sessions;
     private readonly ILogger<M4bCombiner> _logger;
     private readonly Storage.JsonFile _pendingFile;
+    private readonly Storage.JsonFile _runningFile;
+    private readonly object _stuckLock = new();
+    private RunningJob? _stuck; // see KeepUndo; under _stuckLock
     private readonly SemaphoreSlim _one = new(1, 1);
     private readonly ConcurrentDictionary<Guid, CombineStatusDto> _jobs = new();
     private readonly object _startLock = new();
@@ -80,6 +83,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         _logger = logger;
         _pendingFile = new Storage.JsonFile(paths, "combine-pending.json", logger);
         _pending = _pendingFile.Read<List<PendingMigration>>() ?? new();
+        _runningFile = new Storage.JsonFile(paths, "combine-running.json", logger);
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -89,6 +93,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it carries the progress
         }
 
+        CleanUpKilledJob();
         _index.Rebuilt += OnRebuilt;
         return Task.CompletedTask;
     }
@@ -97,6 +102,14 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     {
         _index.Rebuilt -= OnRebuilt;
         _stopping.Cancel();
+        lock (_pendingLock)
+        {
+            if (_pendingUnsaved)
+            {
+                SavePending(); // a last try (see SavePending)
+            }
+        }
+
         return Task.CompletedTask;
     }
 
@@ -193,7 +206,8 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         // Only once every file of the book is in place: right after a change Jellyfin still lists the old files for a
         // moment, and after a failed change the originals folder may still hold a file that couldn't be put back.
         var dir = OriginalsDir(book);
-        if (dir is null || !Directory.Exists(dir) || book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)) || Busy(Status(book.Id)))
+        if (dir is null || !Directory.Exists(dir) || book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)) || Busy(Status(book.Id))
+            || StuckJob()?.Folder == book.FolderPath) // a change's originals still to put back (KeepUndo), past a rescan
         {
             return false;
         }
@@ -218,7 +232,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     /// </summary>
     public async Task<string?> StartAsync(Book book, bool oneFile, AudioFormat format, CancellationToken ct)
     {
-        if ((oneFile ? CannotCombine(book) : CannotConvert(book)) is { } why)
+        if ((Stuck() ?? (oneFile ? CannotCombine(book) : CannotConvert(book))) is { } why)
         {
             return why;
         }

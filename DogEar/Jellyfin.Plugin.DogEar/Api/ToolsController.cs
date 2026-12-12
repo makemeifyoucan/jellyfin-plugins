@@ -101,7 +101,7 @@ public sealed class ToolsController : DogEarControllerBase
     {
         var (files, bytes) = M4bCombiner.Originals(book);
         var s = _combiner.Status(book, files);
-        var cannotConvert = M4bCombiner.CannotConvert(book, files);
+        var cannotConvert = _combiner.Stuck() ?? M4bCombiner.CannotConvert(book, files);
         var dto = new CombineStatusDto
         {
             State = s.State,

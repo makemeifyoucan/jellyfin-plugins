@@ -33,6 +33,12 @@ public sealed class BatchedSave : IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets a value indicating whether the store has changes not yet on disk: a write on its way, or a failed one,
+    /// included. Read under the store's lock.
+    /// </summary>
+    public bool Dirty => _dirty;
+
     /// <summary>Notes a change to the store's data. Called under the store's lock.</summary>
     public void MarkDirty()
     {
@@ -40,7 +46,8 @@ public sealed class BatchedSave : IDisposable
         _version++;
     }
 
-    public void Flush()
+    /// <summary>Writes the store's changes, if any. Returns false when the write failed (tried again with the next).</summary>
+    public bool Flush()
     {
         string json;
         long version;
@@ -48,21 +55,28 @@ public sealed class BatchedSave : IDisposable
         {
             if (!_dirty)
             {
-                return;
+                return true;
             }
 
             json = _serialize();
             version = _version;
-            _dirty = false;
         }
 
+        // Dirty until a write of the latest changes works, so Dirty never reads clean while a write is on its way.
         if (!_file.Write(json, version))
         {
-            lock (_lock)
+            return false;
+        }
+
+        lock (_lock)
+        {
+            if (_version == version)
             {
-                _dirty = true; // try again with the next save
+                _dirty = false;
             }
         }
+
+        return true;
     }
 
     public void Dispose()

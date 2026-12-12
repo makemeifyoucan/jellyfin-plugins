@@ -34,8 +34,15 @@ public sealed partial class M4bCombiner
         var folder = book.FolderPath!;
         var work = Path.Combine(Path.GetTempPath(), "abp-combine-" + book.Id.ToString("N"));
         var outputs = new List<Output>();
+        var noted = false; // this job's record is written: the job deletes it when it ends
+        var keepRecord = false; // an undo that couldn't put every original back: the next start tries again
         try
         {
+            if (Stuck() is { } stuck)
+            {
+                throw new InvalidOperationException(stuck);
+            }
+
             Directory.CreateDirectory(work);
             status.State = "running";
             status.Message = "Reading the files";
@@ -57,6 +64,10 @@ public sealed partial class M4bCombiner
                 throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
             }
 
+            // On record before the first file is written, so a start after the server was killed finds what to clean up.
+            var job = new RunningJob { Folder = folder, Work = work, Partials = outputs.Select(o => o.Partial).ToList(), Finals = outputs.Select(o => o.Final).ToList() };
+            NoteJob(job);
+            noted = true;
             var cover = CoverPath(book);
             var total = outputs.Sum(o => o.Seconds);
             var before = 0.0;
@@ -92,38 +103,8 @@ public sealed partial class M4bCombiner
                 }
             }
 
-            // The commit: originals aside, the new files in place. If any of it fails, everything moved goes back, so
-            // the book is left as it was (the new files are then deleted with the other leftovers below). A listener is
-            // looked for once the migration is recorded, just before the files move: recording it reads every user's
-            // place, bookmarks and played marks, and Play pressed meanwhile would have the files moved from under it.
-            var converted = outputs.SelectMany(o => o.Inputs).ToHashSet();
-            var newPaths = NewFileList(book, oneFile, outputs);
-            RecordMigration(book, newPaths);
-            var moved = new List<(string From, string To)>();
-            var placed = new List<string>();
-            try
-            {
-                if (IsPlaying(book))
-                {
-                    throw new InvalidOperationException("Someone started listening while it was being converted; nothing was changed. Try again later.");
-                }
-
-                MoveOriginals(folder, book.Files.Where((_, i) => converted.Contains(i)).Select(f => f.Path), moved);
-                foreach (var o in outputs)
-                {
-                    File.Move(o.Partial, o.Final);
-                    placed.Add(o.Final);
-                }
-            }
-            catch
-            {
-                placed.ForEach(TryDelete); // never an original's path: new files always get a name of their own
-                RestoreOriginals(folder, moved);
-                ForgetMigration(newPaths);
-                throw;
-            }
-
-            _monitor.ReportFileSystemChanged(folder);
+            Commit(book, folder, oneFile, outputs, job, ref keepRecord);
+            ReportChanged(folder);
             status.State = "done";
             status.Percent = 100;
             status.OutputPath = outputs[0].Final;
@@ -143,15 +124,56 @@ public sealed partial class M4bCombiner
         }
         finally
         {
-            try
+            TryDeleteWork(work);
+            if (noted && !keepRecord)
             {
-                Directory.Delete(work, true);
-            }
-            catch (IOException)
-            {
+                _runningFile.Delete(); // done, or undone: nothing left for a start to clean up (a failure is logged)
             }
 
             _one.Release();
+        }
+    }
+
+    // The commit: originals aside, the new files in place. If any of it fails, everything moved goes back, so the book is
+    // left as it was (the new files are then deleted with the other leftovers). <paramref name="keepRecord"/> is set when
+    // an original couldn't be put back: the job's record stays for the next start.
+    private void Commit(Book book, string folder, bool oneFile, List<Output> outputs, RunningJob job, ref bool keepRecord)
+    {
+        // A listener is looked for once the migration is recorded, just before the files move: recording it reads every
+        // user's place, bookmarks and played marks, and Play pressed meanwhile would have the files moved from under it.
+        var converted = outputs.SelectMany(o => o.Inputs).ToHashSet();
+        var newPaths = NewFileList(book, oneFile, outputs);
+        var originals = book.Files.Where((_, i) => converted.Contains(i)).Select(f => f.Path).ToList();
+        job.Committing = true;
+        job.NewPaths = newPaths;
+        job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
+        NoteJob(job);
+        var replaced = RecordMigration(book, newPaths);
+        var moved = new List<(string From, string To)>();
+        var placed = new List<string>();
+        try
+        {
+            if (IsPlaying(book))
+            {
+                throw new InvalidOperationException("Someone started listening while it was being converted; nothing was changed. Try again later.");
+            }
+
+            MoveOriginals(folder, originals, moved);
+            foreach (var o in outputs)
+            {
+                File.Move(o.Partial, o.Final);
+                placed.Add(o.Final);
+            }
+        }
+        catch
+        {
+            if (!UndoCommit(folder, placed, moved, newPaths, replaced))
+            {
+                KeepUndo(job);
+                keepRecord = true;
+            }
+
+            throw;
         }
     }
 
@@ -377,8 +399,7 @@ public sealed partial class M4bCombiner
         var dirs = new HashSet<string>(StringComparer.Ordinal);
         foreach (var f in files)
         {
-            var rel = Path.GetRelativePath(folder, f);
-            var dest = Path.Combine(target, rel);
+            var dest = OriginalsTarget(folder, f);
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             File.Move(f, dest, false);
             moved.Add((f, dest));
@@ -404,10 +425,58 @@ public sealed partial class M4bCombiner
         }
     }
 
+    // Where MoveOriginals puts an original: the same place under the originals folder.
+    private static string OriginalsTarget(string folder, string file) => Path.Combine(folder, OriginalsFolder, Path.GetRelativePath(folder, file));
+
+    // Undoes a commit cut off part way: the new files placed so far go (never an original's path: new files always get a
+    // name of their own), the originals moved so far come back, and the migration recorded for it is forgotten (the
+    // earlier ones it replaced back, when known). Returns false when an original couldn't be put back (KeepUndo).
+    private bool UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, IReadOnlyList<string> newPaths, IReadOnlyList<PendingMigration>? replaced = null)
+    {
+        foreach (var file in placed)
+        {
+            TryDelete(file);
+        }
+
+        var back = RestoreOriginals(folder, moved);
+        ForgetMigration(newPaths, replaced);
+        return back;
+    }
+
+    // Tells Jellyfin the book's folder changed. Its failure changes nothing of the job's: the next scan finds the files.
+    private void ReportChanged(string folder)
+    {
+        try
+        {
+            _monitor.ReportFileSystemChanged(folder);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't tell Jellyfin that {Folder} changed: the next library scan finds it", folder);
+        }
+    }
+
+    private void TryDeleteWork(string work)
+    {
+        try
+        {
+            if (Directory.Exists(work))
+            {
+                Directory.Delete(work, true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't delete the work folder {Folder}", work);
+        }
+    }
+
     // Undoes MoveOriginals after a failed commit: files go back in reverse order (re-creating "Disc N" folders), and
     // the originals folder goes if the attempt left nothing in it but its .ignore.
-    private void RestoreOriginals(string folder, List<(string From, string To)> moved)
+    // Returns false when an original couldn't be put back.
+    private bool RestoreOriginals(string folder, List<(string From, string To)> moved)
     {
+        var all = true;
         for (var i = moved.Count - 1; i >= 0; i--)
         {
             var (from, to) = moved[i];
@@ -419,6 +488,7 @@ public sealed partial class M4bCombiner
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogError(ex, "DogEar: could not put {File} back after a failed change; it is at {Kept}", from, to);
+                all = false;
             }
         }
 
@@ -434,6 +504,8 @@ public sealed partial class M4bCombiner
         {
             _logger.LogDebug(ex, "Could not remove the empty {Folder}", dir);
         }
+
+        return all;
     }
 
     private static void TryDelete(string path)
@@ -445,8 +517,9 @@ public sealed partial class M4bCombiner
                 File.Delete(path);
             }
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            // left: a leftover new or partial file, never the book's own
         }
     }
 

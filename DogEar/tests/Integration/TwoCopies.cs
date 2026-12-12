@@ -346,6 +346,55 @@ static class TwoCopies
             readThroughLink == 17 && new FileInfo(linkFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<SkipBackSeconds>26</SkipBackSeconds>", StringComparison.Ordinal),
             readThroughLink + " " + new FileInfo(linkFile).LinkTarget);
 
+        // A save writes the whole file beside it first: in place, a full disk once left the file cut short, and the next
+        // start ran on the defaults. A save that can't write that copy (here a folder takes its name) fails and leaves the
+        // file as it was; a save that finishes leaves no copy; a file cut short with the copy beside it starts with the
+        // copy's settings, and the next save puts them in the file.
+        var cutDir = NewDir();
+        var cutFile = SettingsIn(cutDir);
+        var cutCopy = cutFile + ".saving";
+        var cutBefore = File.ReadAllText(cutFile);
+        IPlugin? cutter = null;
+        cutter = NewPlugin(copyD, PathsIn(cutDir), new JellyfinXmlSerializer(), Manager(() => cutter), linesD);
+        Directory.CreateDirectory(cutCopy);
+        var copyRefused = false;
+        try
+        {
+            ((IHasPluginConfiguration)cutter).UpdateConfiguration(NewSettings(copyD, 21));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            copyRefused = true;
+        }
+
+        check("copies: a save that can't write the whole file beside it first fails, and leaves the settings file as it was",
+            copyRefused && File.ReadAllText(cutFile) == cutBefore, copyRefused + " " + File.ReadAllText(cutFile));
+        Directory.Delete(cutCopy);
+        ((IHasPluginConfiguration)cutter).UpdateConfiguration(NewSettings(copyD, 22));
+        var cutWhole = File.ReadAllText(cutFile);
+        check("copies: a save that finishes leaves the settings file alone, with the settings",
+            Directory.GetFiles(Path.GetDirectoryName(cutFile)!).Length == 1 && cutWhole.Contains("<SkipBackSeconds>22</SkipBackSeconds>", StringComparison.Ordinal),
+            Files(cutDir));
+        File.WriteAllText(cutCopy, cutWhole);
+        File.WriteAllText(cutFile, cutWhole[..(cutWhole.Length / 2)]);
+        linesD.Clear();
+        cutter = NewPlugin(copyD, PathsIn(cutDir), new JellyfinXmlSerializer(), Manager(() => cutter), linesD);
+        var startedWith = SkipBackIn(copyD);
+        cutter.GetType().GetMethod(nameof(Plugin.SaveConfiguration), Type.EmptyTypes)!.Invoke(cutter, null);
+        check("copies: a settings file a failed save cut short: the whole copy it wrote beside it, logged once, and the next save puts it in the file",
+            startedWith == 22 && linesD.Count == 1 && linesD[0].StartsWith("Warning: DogEar couldn't read its settings file", StringComparison.Ordinal)
+            && File.ReadAllText(cutFile) == cutWhole && !File.Exists(cutCopy), startedWith + " " + string.Join(" | ", linesD) + " " + Files(cutDir));
+
+        // No file yet, and only the cut-off copy of a first save that failed: the defaults, as with no file, not the
+        // settings-unread state (which holds back Recently Added and every save until an admin saves).
+        File.Delete(cutFile);
+        File.WriteAllText(cutCopy, cutWhole[..(cutWhole.Length / 2)]);
+        linesD.Clear();
+        cutter = NewPlugin(copyD, PathsIn(cutDir), new JellyfinXmlSerializer(), Manager(() => cutter), linesD);
+        check("copies: no settings file and only a cut-off copy of a first save: the defaults, not unread, a warning",
+            SkipBackIn(copyD) == 30 && !(bool)cutter.GetType().GetProperty(nameof(Plugin.SettingsUnread))!.GetValue(cutter)! // a bool property of the plugin
+            && linesD.Count == 1 && linesD[0].StartsWith("Warning:", StringComparison.Ordinal), string.Join(" | ", linesD));
+
         // Settings changed at the same moment (the settings page open in two browsers, say), and the settings saved as they
         // are (Recently Added's pass saves through Jellyfin's SaveConfiguration()) at the same moment as changes: each time,
         // the file is whole and has the settings the plugin has.

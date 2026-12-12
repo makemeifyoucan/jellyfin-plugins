@@ -21,7 +21,11 @@ public sealed partial class M4bCombiner
 {
     private readonly object _pendingLock = new();
 
-    private void RecordMigration(Book book, IReadOnlyList<string> newPaths)
+    // A change to _pending not on disk: see SavePending.
+    private bool _pendingUnsaved;
+
+    // Returns the earlier migrations of the same files this one replaced, to put back if the change fails.
+    private List<PendingMigration> RecordMigration(Book book, IReadOnlyList<string> newPaths)
     {
         var m = new PendingMigration
         {
@@ -61,19 +65,31 @@ public sealed partial class M4bCombiner
 
         lock (_pendingLock)
         {
-            _pending.RemoveAll(p => p.Paths.Any(newPaths.Contains));
+            var replaced = _pending.Where(p => p.Paths.Any(newPaths.Contains)).ToList();
+            _pending.RemoveAll(replaced.Contains);
             _pending.Add(m);
-            SavePending();
+            if (!SavePending())
+            {
+                // Before any file moves: a migration only in memory is lost at a restart, and everyone's places with it.
+                // The list goes back as it was, the migrations this one replaced included.
+                _pending.Remove(m);
+                _pending.AddRange(replaced);
+                throw new InvalidOperationException("DogEar couldn't save everyone's places for the new files (see the server log), so nothing was changed.");
+            }
+
+            return replaced;
         }
     }
 
-    // A change that failed after recording its migration: there will be no new files to move anything to.
-    private void ForgetMigration(IReadOnlyList<string> newPaths)
+    // A change that failed after recording its migration: there will be no new files to move anything to. The earlier
+    // migrations it replaced (RecordMigration), if known, go back: their files are as they were.
+    private void ForgetMigration(IReadOnlyList<string> newPaths, IReadOnlyList<PendingMigration>? replaced = null)
     {
         lock (_pendingLock)
         {
-            if (_pending.RemoveAll(p => p.Paths.SequenceEqual(newPaths)) > 0)
+            if (_pending.RemoveAll(p => p.Paths.SequenceEqual(newPaths)) > 0 || replaced is { Count: > 0 })
             {
+                _pending.AddRange((replaced ?? Array.Empty<PendingMigration>()).Where(r => !_pending.Contains(r)));
                 SavePending();
             }
         }
@@ -87,7 +103,11 @@ public sealed partial class M4bCombiner
         List<PendingMigration> todo;
         lock (_pendingLock)
         {
-            _pending.RemoveAll(p => DateTime.UtcNow - p.CreatedUtc > TimeSpan.FromDays(30));
+            if (_pending.RemoveAll(p => DateTime.UtcNow - p.CreatedUtc > TimeSpan.FromDays(30)) > 0 || _pendingUnsaved)
+            {
+                SavePending();
+            }
+
             todo = _pending.ToList();
         }
 
@@ -203,7 +223,7 @@ public sealed partial class M4bCombiner
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Could not re-apply edits to {Title}", book.Title);
+                _logger.LogWarning(ex, "DogEar couldn't put the edits of '{Title}' back on its new files", book.Title);
             }
         }
 
@@ -243,17 +263,20 @@ public sealed partial class M4bCombiner
         };
     }
 
-    // Called under _pendingLock.
-    private void SavePending()
+    // Called under _pendingLock. A write that fails is tried again at the next index rebuild (ApplyPendingAsync) and at
+    // shutdown: a migration applied but still on file would be applied again after a restart.
+    private bool SavePending()
     {
         if (_pending.Count == 0)
         {
-            _pendingFile.Delete();
+            _pendingUnsaved = !_pendingFile.Delete();
         }
         else
         {
-            _pendingFile.Write(JsonSerializer.Serialize(_pending));
+            _pendingUnsaved = !_pendingFile.Write(JsonSerializer.Serialize(_pending));
         }
+
+        return !_pendingUnsaved;
     }
 
     public sealed class PendingMigration
