@@ -161,9 +161,9 @@ sed -i '/classlist.js/d' src/lib/legacy/index.ts
 npx -y npm@11 ci --ignore-scripts --engine-strict=false --no-audit --no-fund
 npm test
 ```
-Checked on jellyfin-web's main (13.0.0, December 2026) with Node 22: `npm ci` takes about 30 seconds, `npm test`
-passes (236 tests), and `npm run build:development` builds in about a minute. The `sed` line matters only to a build:
-the tests don't load `src/lib/legacy/index.ts`.
+Checked on jellyfin-web `v12.4`, the clone the environment makes (December 2026), with Node 22: `npm ci` takes about 40
+seconds, `npm test` passes (164 tests), and `npm run build:development` builds in about a minute. The `sed` line
+matters only to a build: the tests don't load `src/lib/legacy/index.ts`.
 
 ## Releasing
 
