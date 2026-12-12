@@ -25,7 +25,8 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// `Jellyfin.Server/Startup.cs:88-108`, `src/Jellyfin.Networking/HappyEyeballs/HttpClientExtension.cs:55-67`,
 /// `src/Jellyfin.Networking/Manager/NetworkManager.cs:649`), not as the sources' client, which keeps .NET's own
 /// connection handling; with the sources' timeout and cap on an answer (<see cref="SourceBase"/>) set on it.
-/// Once the image is in, Jellyfin writes it with no token, as its own upload does
+/// Once the image is in, the caller has Jellyfin write it on the item as Jellyfin has it then
+/// (<see cref="Library.ItemWrites"/>), with no token, as Jellyfin's own upload does
 /// (`Jellyfin.Api/Controllers/ImageController.cs:379-380`): it writes over the cover's file
 /// (`MediaBrowser.Providers/Manager/ImageSaver.cs:293`, `:303`), so a write cut off part way could leave a cut cover.
 /// </summary>
@@ -41,28 +42,15 @@ public sealed class CoverDownloader
     }
 
     /// <summary>
-    /// Downloads the image and has Jellyfin write it as the item's cover; the caller saves the item. It fails as
-    /// Jellyfin's own download does: an error status or an answer that isn't an image is an
-    /// <see cref="HttpRequestException"/>, and the timeout a <see cref="TaskCanceledException"/> with
-    /// <paramref name="ct"/> not cancelled. <paramref name="stillWanted"/>, asked once the image is in: false leaves the
-    /// item's cover as it is (one an admin set during the download).
+    /// Has Jellyfin write a downloaded image (<see cref="DownloadAsync"/>) as the item's cover; the caller saves the item.
     /// </summary>
-    /// <returns>Whether the image was written.</returns>
-    public async Task<bool> SaveAsync(BaseItem item, string url, CancellationToken ct, Func<bool>? stillWanted = null)
+    public async Task SaveAsync(BaseItem item, (byte[] Image, string MimeType) cover)
     {
-        var (image, mimeType) = await DownloadAsync(url, ct).ConfigureAwait(false);
-        if (stillWanted is not null && !stillWanted())
-        {
-            return false;
-        }
-
-        var stream = new MemoryStream(image, writable: false);
+        var stream = new MemoryStream(cover.Image, writable: false);
         await using (stream.ConfigureAwait(false))
         {
-            await _providers.SaveImage(item, stream, mimeType, ImageType.Primary, null, CancellationToken.None).ConfigureAwait(false);
+            await _providers.SaveImage(item, stream, cover.MimeType, ImageType.Primary, null, CancellationToken.None).ConfigureAwait(false);
         }
-
-        return true;
     }
 
     /// <summary>
@@ -84,7 +72,12 @@ public sealed class CoverDownloader
         return await client.SendAsync(request, ct).ConfigureAwait(false);
     }
 
-    private async Task<(byte[] Image, string MimeType)> DownloadAsync(string url, CancellationToken ct)
+    /// <summary>
+    /// Downloads the image at the address, whole, with its type. It fails as Jellyfin's own download does: an error
+    /// status or an answer that isn't an image is an <see cref="HttpRequestException"/>, and the timeout a
+    /// <see cref="TaskCanceledException"/> with <paramref name="ct"/> not cancelled.
+    /// </summary>
+    public async Task<(byte[] Image, string MimeType)> DownloadAsync(string url, CancellationToken ct)
     {
         using var response = await GetImageAsync(url, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();

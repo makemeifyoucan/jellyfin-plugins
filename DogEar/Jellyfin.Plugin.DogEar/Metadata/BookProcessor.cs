@@ -70,7 +70,9 @@ public sealed class BookProcessor
             return false;
         }
 
-        static bool Complete(Folder f) => f.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(f.Overview) && f.HasImage(ImageType.Primary, 0);
+        // Decided on the index's item, which most books pass without a read of Jellyfin's; the match is written on the
+        // item as Jellyfin has it then (ApplyAsync), and the item saved tells whether it is complete now.
+        static bool Complete(BaseItem f) => f.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(f.Overview) && f.HasImage(ImageType.Primary, 0);
         if (!overwrite && Complete(folder))
         {
             return false;
@@ -84,16 +86,18 @@ public sealed class BookProcessor
         }
 
         var c = await _metadata.FindBestAsync(book.Title, book.Author, folder.ProviderIds, ct).ConfigureAwait(false);
+        var complete = Complete(folder);
         if (c is not null)
         {
-            // A cover an admin uploaded or set from a URL stays, even with "overwrite" on, and so does one set while the
-            // match's downloads (the edit endpoints don't wait for the gate): it is asked again once the image is in.
-            var o = _overrides.Get(book.Key);
+            // A cover an admin uploaded or set from a URL stays, even with "overwrite" on, and so does an ASIN an admin
+            // edited: both are asked again when the match is written, so one set during the lookup or the cover's
+            // download counts (the edit endpoints don't wait for the gate).
             await _metadata.ApplyAsync(folder, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct,
-                keepCover: () => _overrides.Get(book.Key) is { HasOwnCover: true }, keepAsin: o is { HasItemEdits: true }).ConfigureAwait(false);
+                keepCover: () => _overrides.Get(book.Key) is { HasOwnCover: true }, keepAsin: () => _overrides.Get(book.Key) is { HasItemEdits: true },
+                saved: (item, _) => complete = Complete(item)).ConfigureAwait(false);
         }
 
-        _state.MarkTried(attempt, complete: Complete(folder));
+        _state.MarkTried(attempt, complete);
         return c is not null;
     }
 
