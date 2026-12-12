@@ -571,7 +571,9 @@
                 return false;
             }
             log(what + ' before a seek\'s stream', { toS: Math.round(s.ms / 1000) });
+            s.held = held; // until the timer below: unpause plays nothing before it, late or not
             setTimeout(function () {
+                s.held = null;
                 if (opts === held) {
                     again();
                 }
@@ -822,9 +824,10 @@
             if (!el || !opts) {
                 return;
             }
-            var s = seekOnItsWay();
-            if (el.ended && s && !s.element) {
-                // Ran out while a seek's new stream comes (waitsForSeek): play would replay it from its start.
+            var s = seekTo;
+            if (el.ended && s && !s.element && (seekOnItsWay() || s.held === opts)) {
+                // Ran out while a seek's new stream comes (waitsForSeek), or late with waitsForSeek's timer not run yet (a
+                // hidden page's timers come late): play would replay it from its start.
                 log('play before a seek\'s stream', { toS: Math.round(s.ms / 1000) });
                 return;
             }

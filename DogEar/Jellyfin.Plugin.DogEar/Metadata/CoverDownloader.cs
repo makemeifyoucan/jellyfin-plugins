@@ -21,9 +21,8 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// given none, so that the write isn't cut off, the download goes on after its request is cut off too, and can land
 /// over a cover set since. The download still goes through that same client of Jellyfin's, so a cover connects as the
 /// rest of Jellyfin does (over IPv4 alone while "Enable IPv6" is off, as it is by default:
-/// `Jellyfin.Server/Startup.cs:88-108`, `src/Jellyfin.Networking/HappyEyeballs/HttpClientExtension.cs:55-67`,
-/// `src/Jellyfin.Networking/Manager/NetworkManager.cs:649`), not as the sources' client, which keeps .NET's own
-/// connection handling; with the sources' timeout and cap on an answer (<see cref="SourceBase"/>) set on it.
+/// `src/Jellyfin.Networking/Manager/NetworkManager.cs:649`): the sources' client (<see cref="SourceBase.Client"/>),
+/// with their timeout and cap on an answer.
 /// Once the image is in, the caller has Jellyfin write it on the item as Jellyfin has it then
 /// (<see cref="Library.ItemWrites"/>), with no token, as Jellyfin's own upload does
 /// (`Jellyfin.Api/Controllers/ImageController.cs:379-380`): it writes over the cover's file

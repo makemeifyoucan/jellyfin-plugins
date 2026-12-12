@@ -88,7 +88,8 @@ public abstract class SourceBase : IBookMetadataSource
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
             request.Headers.UserAgent.ParseAdd(UserAgent);
             request.Headers.Accept.ParseAdd("application/json");
-            using var resp = await Client(_http).SendAsync(request, ct).ConfigureAwait(false);
+            using var client = Client(_http);
+            using var resp = await client.SendAsync(request, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 Logger.LogDebug("{Source} returned {Status} for {Url}", Name, (int)resp.StatusCode, url);

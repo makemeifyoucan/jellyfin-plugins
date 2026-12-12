@@ -907,6 +907,26 @@ run(async () => {
         done(t, `seek: ${how} while the end waits`);
     }
     {
+        // Play once the seek is late but before waitsForSeek's timer runs (a hidden page's timers come late): the old
+        // stream isn't replayed either; the timer then ends the file.
+        const { t, el, B } = await seekWithStreamHeld(25, 270, 20);
+        t.media.finish(el);
+        await turns();
+        const before = el.currentTime, now = t.w.Date.now;
+        t.w.Date.now = () => now() + 15300;
+        t.pm.unpause();
+        await turns();
+        t.w.Date.now = now;
+        check('play once the seek is late, its timer not run yet: the old stream isn\'t replayed', before > 0 && el.currentTime === before
+            && el.ended === true && t.rec.ended.length === 0 && logged(t, 'play before a seek\'s stream').length === 1,
+        { before, now: el.currentTime, ended: t.rec.ended });
+        t.clock(15300);
+        await turns();
+        check('play once the seek is late, its timer not run yet: then the timer ends the file, and the next plays', t.rec.ended.length === 1
+            && t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].item === B, { ended: t.rec.ended, streams: t.pm.streamInfos.length });
+        done(t, 'seek: play late, before the timer');
+    }
+    {
         // No new stream comes (the server never answers): once the seek is late, the end is the old stream's after all.
         const { t, el, B, g } = await seekWithStreamHeld(25, 270, 20);
         t.media.finish(el);

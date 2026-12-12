@@ -453,7 +453,7 @@ var lookupAsked = imageHosts.Requested.Count;
 imageHosts.Hanging = "api.audnex.us";
 var lookedUp = await new AudibleSource(imageHttp, NullLogger<AudibleSource>.Instance).GetAsync("B0IPV6TEST", default);
 imageHosts.Hanging = null;
-var lookupVersion = typeof(SourceBase).Assembly.GetName().Version!.ToString(3);
+var lookupVersion = typeof(SourceBase).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"; // as SourceBase names itself
 Check("a source's lookup goes through Jellyfin's own client, which follows its network settings, with the plugin's 15 s timeout, its own User-Agent and an Accept of JSON alone",
     lookedUp is null && imageHosts.Requested.Count > lookupAsked && imageHosts.TimedOut.LastOrDefault().Seconds == 15
     && Enumerable.Range(lookupAsked, imageHosts.Requested.Count - lookupAsked).All(i => imageHosts.Clients[i] == MediaBrowser.Common.Net.NamedClient.Default

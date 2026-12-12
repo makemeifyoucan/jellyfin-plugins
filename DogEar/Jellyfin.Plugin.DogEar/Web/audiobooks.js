@@ -1450,9 +1450,9 @@
     // connected, reopened again and the command retried.
     var LOCAL_COMMANDS = { Seek: 'seek', Stop: 'stop' };
 
-    // jellyfin-web 12.4's live connection is the SDK's socket (ServerConnections.js 51-57: apiClient.subscribe is
-    // apiClient._sdk's; WebSocketService.socketStatus is WebSocket.OPEN while open), and it never opens
-    // jellyfin-apiclient's own (isWebSocketOpen false for good). An older jellyfin-web's is jellyfin-apiclient's.
+    // jellyfin-web's live connection (12.0 to 12.4) is the SDK's socket (ServerConnections.js 51-57: apiClient.subscribe
+    // is apiClient._sdk's; WebSocketService.socketStatus is WebSocket.OPEN while open), and it never opens
+    // jellyfin-apiclient's own (isWebSocketOpen false for good). Without an SDK, jellyfin-apiclient's.
     function sdkSocket(c) {
         return c && c._sdk ? c._sdk.webSocket || {} : null;
     }
