@@ -58,7 +58,7 @@ public sealed class RestartService : IHostedService, IDisposable
         _plugins = plugins;
         _lifetime = lifetime;
         _logger = logger;
-        History = new RestartHistory(Path.Combine(paths.PluginConfigurationsPath, "ServerControlInterface"), logger);
+        History = new RestartHistory(Plugin.StateFolder(paths), logger);
     }
 
     /// <summary>Gets this start's id: a new one each time the server starts, in-process restarts included.</summary>

@@ -45,8 +45,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         _users = users;
         _activity = activity;
         _logger = logger;
-        var dir = Path.Combine(paths.PluginConfigurationsPath, "ServerControlInterface");
-        _path = Path.Combine(dir, "maintenance.json");
+        _path = Path.Combine(Plugin.StateFolder(paths), "maintenance.json");
         _state = Read() ?? new MaintenanceState();
 
         // A file edited by hand can hold null where the rest of the code expects a value (and Jellyfin wouldn't start
