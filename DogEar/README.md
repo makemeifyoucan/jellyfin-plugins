@@ -178,7 +178,7 @@ Installing an older version over a newer one makes Jellyfin 12.4 load both copie
 dotnet build Jellyfin.Plugin.DogEar/Jellyfin.Plugin.DogEar.csproj -c Release
 ```
 
-This uses the `Jellyfin.Controller` / `Jellyfin.Model` 12.x NuGet packages. To build offline against a Jellyfin install, use:
+This uses the `Jellyfin.Controller` / `Jellyfin.Model` 12.x NuGet packages. Any compiler or analyzer warning (an unused `using` included) fails the build, as for every plugin in the repository (its `Directory.Build.targets`); `-p:TreatWarningsAsErrors=false` builds past one, such as a new warning a newer SDK brings, until it is fixed. To build offline against a Jellyfin install, use:
 
 ```
 dotnet build ... -c Release -p:JellyfinRefDir=/path/to/jellyfin
