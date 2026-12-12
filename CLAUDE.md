@@ -52,8 +52,8 @@ as its last line, and exits non-zero on a failure.
 - Respect nullable types. Use `!` only with a comment saying why.
 - Dispose with `using`.
 - The build has 0 warnings. `Directory.Build.targets` makes every warning in a plugin's project an error, unused usings
-  (IDE0005) included, except NuGet's audit warnings (NU1900-NU1905): an advisory on a package Jellyfin pulls in is no
-  plugin's to fix.
+  (IDE0005) included, except NuGet's audit warnings (NU1900-NU1904) and NU1905: they'd fail every build with nothing
+  changed here.
 - A type per file, except small types only one other type uses (a plugin's `CLAUDE.md` names any other exception).
 
 ## One plugin per conversation
@@ -72,6 +72,8 @@ as its last line, and exits non-zero on a failure.
   fix it puts a copy (commit, code, tests) in an item for the other, and does the same for later changes. DogEar first:
   a `wcf-` item when the bug also hits Jellyfin's own players. Web Client Fixes first: a `dogear-` item only when it
   also hits books in DogEar's player or pages. A patch every plugin needs gets an item for each, plus an `all-` item.
+  The copy names the parts specific to its own players or pages; the other conversation adapts it rather than pasting
+  it, or compares it with its own fix and takes what it missed.
 - When your plugin conflicts with Web Client Fixes, Web Client Fixes changes: add a `wcf-` item.
 
 ## Each plugin alone
@@ -103,8 +105,8 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 
 **One kind of change per commit:**
 - **Reorganize:** moves, comments, layout. Nothing else. Prove it with `tools/check-moves.sh --plugin <Folder> <base>`,
-  not by reading. Read what the tool lists as not checked. CSS, HTML or a moved shell script take a `medium` review; a
-  reorganize the tool checks in full needs none. Every suite keeps its pass count.
+  not by reading. Read what the tool lists as not checked or new. CSS, HTML, a moved shell script or a script split into
+  a new file take a `medium` review; a reorganize the tool checks in full needs none. Every suite keeps its pass count.
 - **Simplify:** the same behaviour from different code, never inside a reorganize commit. A test pinning the path goes
   first and still passes after. A bug it finds is a fix, in its own commit. A redesign it suggests becomes an item.
 - **Fix:** the steps below.
@@ -174,11 +176,12 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Another round while the last one found a bug. After a third round, fix and stop: the user decides.
 - The whole plugin (`/code-review <level> <Folder>/`, one run per lane over 2,000 lines) before its first release,
   after a batch over 1,000 lines, and when the user asks.
-- Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file.
-  A first release and a batch over 1,000 lines reorganize before the next version commit. Reorganize only when no other
-  open branch changes the same files, and never between a version commit and its manifest. When such a branch holds up
-  a release, merge it if it is yours; otherwise the user chooses between waiting and releasing without the reorganize
-  (it then comes before the following version commit). A first release always waits for its reorganize.
+- Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file. A
+  first release and a batch over 1,000 lines reorganize before the next version commit. Reorganize only when no other
+  open branch changes the same files, and never between a version commit and its manifest. When another open branch that
+  changes the same files holds up a release, merge it if it is yours; otherwise the user chooses between waiting and
+  releasing without the reorganize (it then comes before the following version commit). A first release always waits for
+  its reorganize.
 
 ## The cloud environment
 
@@ -202,8 +205,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Merge only after the release exists and checks out: its tag on the head commit, the zip's MD5 equal to
   `manifest.json`'s. Merge through the API with `merge_method=merge` and `sha=$(git rev-parse HEAD)`.
 - `./build.sh --manifest --release <Folder>` once per version. Never `--replace` a published version.
-- After merging: close the shipped items, mark their ledger entries `fixed` with `fix` and `since`, fast-forward the
-  branch.
+- After merging: move the shipped items' device steps to their device checklists, close the shipped items, mark their
+  ledger entries `fixed` with `fix` and `since`, fast-forward the branch.
 - Put Jellyfin issue numbers in code spans in pull request text (`` `jellyfin-web #1234` ``).
 
 ## Settings pages
