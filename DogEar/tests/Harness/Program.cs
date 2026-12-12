@@ -319,12 +319,30 @@ app.Map("/jf", main =>
 });
 // 1.8.1: a page whose own handler fails (the rest of Jellyfin's pipeline) must stay an error, not become an empty page.
 app.Map("/broken/web/index.html", b => b.Run(_ => throw new InvalidOperationException("Jellyfin's own failure")));
+// The page and config.json with a Vary of another header whose name holds "Accept-Encoding".
+app.Map("/varied/web/index.html", b => b.Run(async c =>
+{
+    c.Response.ContentType = "text/html";
+    c.Response.Headers.Vary = "X-Accept-Encoding-Hint";
+    await c.Response.WriteAsync(bigHtml);
+}));
+app.Map("/varied/web/config.json", b => b.Run(async c =>
+{
+    c.Response.ContentType = "application/json";
+    c.Response.Headers.Vary = "X-Accept-Encoding-Hint";
+    await c.Response.WriteAsync(File.ReadAllText(Path.Combine(webRoot, "config.json")));
+}));
 await app.StartAsync();
 using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.None }))
 {
-    async Task<(HttpResponseMessage Resp, string Body, byte[] Raw)> Load(string path, string? acceptEncoding, string? ifNoneMatch = null)
+    async Task<(HttpResponseMessage Resp, string Body, byte[] Raw)> Load(string path, string? acceptEncoding, string? ifNoneMatch = null, (string Name, string Value)? extra = null)
     {
         var req = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18096" + path);
+        if (extra is { } header)
+        {
+            req.Headers.TryAddWithoutValidation(header.Name, header.Value);
+        }
+
         if (acceptEncoding is not null)
         {
             req.Headers.TryAddWithoutValidation("Accept-Encoding", acceptEncoding);
@@ -382,6 +400,32 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     var cfgTag = TagOf(cfgFile.Resp);
     var cfgReload = await Load("/jf/web/config.json", "gzip, br", cfgTag);
     Check("config.json: compressed, its own ETag, and a 304 on a reload", CodingOf(cfgFile.Resp) == "br" && cfgTag.StartsWith("W/\"dogear-", StringComparison.Ordinal) && cfgTag != etag && cfgReload.Resp.StatusCode == HttpStatusCode.NotModified, $"{CodingOf(cfgFile.Resp)} {cfgTag} {cfgReload.Resp.StatusCode}");
+
+    // all-index-range-head, as Home Load Probe, Web Client Fixes and Server Control Interface fixed theirs: a Range
+    // request, or a precondition judged against the unedited file, must not get Jellyfin's file without DogEar.
+    foreach (var (path, marker) in new[] { ("/jf/web/index.html", "../Audiobooks/Client/audiobooks.js"), ("/jf/web/config.json", "\"DogEarPlayer\"") })
+    {
+        var whole = await Load(path, null);
+        var ranged = await Load(path, null, extra: ("Range", "bytes=0-99"));
+        var rangedBr = await Load(path, "br", extra: ("Range", "bytes=0-99"));
+        var ifRange = await Load(path, null, extra: ("If-Range", "Mon, 01 Jan 1990 00:00:00 GMT"));
+        Check("a Range request gets the whole edited file (200), not part of the unedited one, and no Accept-Ranges " + path,
+            new[] { ranged, rangedBr, ifRange }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && p.Body == whole.Body && p.Body.Contains(marker) && TagOf(p.Resp) == TagOf(whole.Resp) && !p.Resp.Headers.AcceptRanges.Any())
+            && !whole.Resp.Headers.AcceptRanges.Any(),
+            $"{ranged.Resp.StatusCode} {ranged.Raw.Length} B [{string.Join(",", ranged.Resp.Headers.AcceptRanges)}], br {rangedBr.Resp.StatusCode} {CodingOf(rangedBr.Resp)}, plain [{string.Join(",", whole.Resp.Headers.AcceptRanges)}]");
+        var unmodified = await Load(path, null, extra: ("If-Unmodified-Since", "Mon, 01 Jan 1990 00:00:00 GMT"));
+        var anyTag = await Load(path, null, extra: ("If-Match", "*"));
+        Check("If-Unmodified-Since isn't judged against the unedited file's date (the edited one has none), and If-Match * passes: the edited file " + path,
+            new[] { unmodified, anyTag }.All(p => p.Resp.StatusCode == HttpStatusCode.OK && p.Body == whole.Body && TagOf(p.Resp) == TagOf(whole.Resp)),
+            $"{unmodified.Resp.StatusCode} {anyTag.Resp.StatusCode}");
+        var ownTag = await Load(path, null, extra: ("If-Match", TagOf(whole.Resp)));
+        Check("If-Match with the edited file's weak tag: 412, as no tag compared strongly matches a weak one (RFC 9110 13.1.1) " + path,
+            ownTag.Resp.StatusCode == HttpStatusCode.PreconditionFailed, ownTag.Resp.StatusCode.ToString());
+        var varied = await Load("/varied/web/" + Path.GetFileName(path), null);
+        Check("Vary gets Accept-Encoding as a token of its own, beside another header's name that holds it " + path,
+            varied.Resp.StatusCode == HttpStatusCode.OK && varied.Body.Contains(marker) && Varies(varied.Resp) && varied.Resp.Headers.Vary.Contains("X-Accept-Encoding-Hint"),
+            string.Join(",", varied.Resp.Headers.Vary));
+    }
 
     var js = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:18096/jf/web/main.js");
     js.Headers.TryAddWithoutValidation("Accept-Encoding", "gzip");
