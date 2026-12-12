@@ -55,4 +55,10 @@ in the commit.
 ## Reviews and agents
 
 - The player (`player.js` and the playback C#) gets a higher review level than the pages.
-- Agent lanes split by file: one each for the C#, `player.js` and `audiobooks.js` has worked. Two lanes in one file: no.
+- Agent lanes split by file: one each for the C#, `player.js` and `audiobooks.js` has worked. Two lanes in one file: no,
+  except `audiobooks.js`, split by part (owner's decision, 2026-12-12): one lane in its playback part and one in its UI
+  part may run at once (the two share little, and a rewrite of one, like the start object, would otherwise hold up the
+  other for weeks). Neither lane changes the shared state at the top of the closure, the file's map, the start-up part
+  or a budget; each adds its tests in its own section of `audiobooks.test.js`. The conversation cherry-picks both,
+  brings the map up to date, then runs the whole suite, the size budgets and the start-up check on the result: two
+  lanes can each fit a budget and miss it together. `player.js` and each C# file stay one lane.
