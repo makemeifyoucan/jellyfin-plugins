@@ -139,7 +139,7 @@ public sealed class ServerLoad
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            load.MemoryTotalBytes = null;
+            // Not readable here: no memory is given (nothing was set before the reads), and the page shows no memory tile.
         }
     }
 
