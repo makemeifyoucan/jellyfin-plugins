@@ -54,7 +54,6 @@ as its last line, and exits non-zero on a failure.
 - The build has 0 warnings. `Directory.Build.targets` makes every warning in a plugin's project an error, unused usings
   (IDE0005) included.
 - A type per file, except small types only one other type uses.
-- Comments say why (often a Jellyfin bug, with its file and line). Names say what.
 
 ## One plugin per conversation
 
@@ -106,7 +105,7 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 - **Feature:** a plan in an item (problem, Jellyfin code it relies on, commits, tests, live checks, review level,
   effort range), agreed by the user before the first commit. Stop and report when the effort passes twice its top.
 - **Review fixes:** one commit per review. Each behaviour change has a test that fails on the reviewed code, or the
-  probe that showed it, named in the message.
+  probe that showed it, named in the message. A new behaviour the review leads to gets a commit of its own.
 - **Release:** version and changelog, then the manifest (README *Releasing*).
 - A test that passes on the old code (pinning a path) goes first, in its own commit. A fix's test goes in the fix.
 - The message says why, what was checked live, and what still needs a device.
@@ -119,6 +118,9 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 2. **See the bug** first: in Jellyfin's code (file and line, in the fix's comment) and live on the current stable
    Jellyfin, with your plugin alone and with no plugin installed (`JELLYFIN_LIVE_PLUGINS=none`). When a release
    candidate is out, compare the cited file at its tag. A bug only on a release candidate waits until it is stable.
+   A bug the release candidate fixes still gets its fix for the stable release. A plugin it breaks is a `todo`, fixed
+   before that version ships, and holds up no plugin release. A bug only your own player or pages meet is shown by
+   Jellyfin's code instead of the no-plugin run; a bug in your own code skips both.
 3. **Write a test that fails on the old code.**
 4. **Touch only your own players and elements.**
 5. **Run the live check alone.**
@@ -141,6 +143,7 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - `tools/check-organization.js <Folder>` checks this in every build. The plugin's `tests/organization.json` lists what
   it still carries, with ceilings; the list only shrinks. A plugin without the file fails.
 - A helper two sections use goes in the shared helpers.
+- Comments say why (often a Jellyfin bug, with its file and line). Names say what.
 
 **Scripts every device loads:**
 - Every phone, TV, browser and app loads and runs a plugin's device scripts on every page load.
@@ -153,7 +156,7 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Server code on every request returns after one check when its feature is off.
 
 **When to do what:**
-- Every change: `./build.sh --plugin <Folder>`.
+- Every change: `./build.sh --plugin <Folder>` (a change to shared files: `./build.sh`).
 - A page or device script changed: the live check alone, per fix or once per batch.
 - Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then `/code-review` on the result.
   No release without a review of all it ships.
@@ -162,7 +165,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   tests, tools or docs alone. `max` only when the user asks.
 - Confirm each finding (a failing test or a probe) and fix it yourself. Name any you skip.
 - Another round while the last one found a bug. After a third round, fix and stop: the user decides.
-- The whole plugin (`/code-review <level> <Folder>/`) before its first release and after a batch over 1,000 lines.
+- The whole plugin (`/code-review <level> <Folder>/`, one run per lane over 2,000 lines) before its first release,
+  after a batch over 1,000 lines, and when the user asks.
 - Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file.
   A first release and a batch over 1,000 lines reorganize before the next version commit. Reorganize only when no other
   open branch changes the same files, and never between a version commit and its manifest.
@@ -189,15 +193,16 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Merge only after the release exists and checks out: its tag on the head commit, the zip's MD5 equal to
   `manifest.json`'s. Merge through the API with `merge_method=merge` and `sha=$(git rev-parse HEAD)`.
 - `./build.sh --manifest --release <Folder>` once per version. Never `--replace` a published version.
-- After merging: close the shipped items, mark their ledger entries `fixed`, fast-forward the branch.
+- After merging: close the shipped items, mark their ledger entries `fixed` with `fix` and `since`, fast-forward the
+  branch.
 - Put Jellyfin issue numbers in code spans in pull request text (`` `jellyfin-web #1234` ``).
 
 ## Settings pages
 
 Every settings page follows README *Settings pages* and the user's design system
 (https://claude.ai/artifact/9LLEitRcwWuhbUuxMfvJcE; read its `project/README.md`). Read both before you build or change
-a page. Give each page a jsdom test in `tests/js/page.test.js`. When the
-design lacks something, tell the user and add it to both.
+a page. Give each page a jsdom test in `tests/js/page.test.js`. When the design lacks something, tell the user and add
+it to both.
 
 ## The bug ledger
 
