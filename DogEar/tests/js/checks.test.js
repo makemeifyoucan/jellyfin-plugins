@@ -25,17 +25,28 @@ const last = list => list[list.length - 1];
 {
     const r = suite("check('a', true); check('b', false, 'as text\\nsecond line'); check('c', false, { at: 3, list: [1, 2] }); check('d', false);");
     check('a check fails: exit 1, the failures counted last', r.status === 1 && last(r.lines) === '1 passed, 3 failed', r);
-    check('a check fails: a string detail as it is', r.lines.includes('FAIL b as text') && r.lines.includes('second line'), r.lines);
+    check('a check fails: a string detail on one line, so build.sh shows it whole', r.lines.includes('FAIL b as text | second line'), r.lines);
     check('a check fails: any other detail on one line', r.lines.includes('FAIL c { at: 3, list: [ 1, 2 ] }'), r.lines);
     check('a check fails: no detail, the name alone', r.lines.includes('FAIL d'), r.lines);
     check('a check fails: onPass is for passing checks only', r.lines.filter(l => l === 'progress').length === 1, r.lines);
 }
 {
+    const r = suite("check('deep', false, { a: { b: { c: { d: 'deepest' } } }, list: Array.from({ length: 150 }, (_, i) => i) });");
+    const line = r.lines.find(l => l.startsWith('FAIL deep')) || '';
+    check('a check fails: a detail nested deep or long shown whole', line.includes('deepest') && line.includes('149'), line);
+}
+{
     const r = suite("check('a', true); Promise.reject(new Error('nobody catches this'));\n" +
         "await new Promise(r => setTimeout(r, 10)); check('b', true);");
-    check('a rejection nothing catches: a FAIL naming the last check and the error',
-        r.lines.includes('FAIL a promise rejected with nothing to catch it, after "a" Error: nobody catches this'), r.lines);
+    check('a rejection nothing catches: a FAIL naming the last check and the error, its stack on the line',
+        r.lines.some(l => l.startsWith('FAIL a promise rejected with nothing to catch it, after "a" Error: nobody catches this | at ')), r.lines);
     check('a rejection nothing catches: the run goes on to its end', r.status === 1 && last(r.lines) === '2 passed, 1 failed', r);
+}
+{
+    const r = suite("check('a', true); Promise.reject(new Error('as main ends'));");
+    check('a rejection nothing catches, in main\'s last turn: counted before the summary',
+        r.lines.some(l => l.startsWith('FAIL a promise rejected with nothing to catch it, after "a" Error: as main ends')) &&
+        r.status === 1 && last(r.lines) === '1 passed, 1 failed', r);
 }
 {
     const r = suite("check('a', true); await new Promise(() => {}); check('b', true);");
@@ -49,9 +60,10 @@ const last = list => list[list.length - 1];
 }
 {
     const r = suite("check('a', true); try { require(" + JSON.stringify(path.join(__dirname, 'checks')) + ").checks(); } " +
-        "catch (e) { check('second: ' + e.message, false); }");
+        "catch (e) { check('second: ' + e.message, false); }\n" +
+        "check('listeners', process.listenerCount('unhandledRejection') === 1 && process.listenerCount('beforeExit') === 1);");
     check('checks() a second time in a run: it throws, adding no listeners', r.lines.includes('FAIL second: checks() is called once per run') &&
-        last(r.lines) === '1 passed, 1 failed', r.lines);
+        last(r.lines) === '2 passed, 1 failed', r.lines);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

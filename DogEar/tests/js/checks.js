@@ -16,13 +16,15 @@ function checks({ onPass = () => {} } = {}) {
     made = true;
     let pass = 0, fail = 0, lastCheck = 'none yet';
     const summary = () => console.log(`\n${pass} passed, ${fail} failed`);
-    // detail: a string as it is (a stack keeps its lines), anything else on one line.
+    // detail on the FAIL line itself, whole, since build.sh shows only the FAIL lines: a string's lines joined with
+    // ' | ' (a stack), anything else through util.inspect on one line, to a depth of 8 (a jsdom node's insides stay out).
+    const ONE_LINE = { breakLength: Infinity, compact: true, depth: 8, maxArrayLength: Infinity, maxStringLength: Infinity };
     function check(name, ok, detail) {
         lastCheck = name;
         if (ok) { pass++; onPass(); return; }
         fail++;
-        const shown = detail === undefined ? '' : ' ' + (typeof detail === 'string' ? detail : util.inspect(detail, { breakLength: Infinity }));
-        console.log('FAIL ' + name + shown);
+        const shown = typeof detail === 'string' ? detail.replace(/\s*\n\s*/g, ' | ') : util.inspect(detail, ONE_LINE);
+        console.log('FAIL ' + name + (detail === undefined ? '' : ' ' + shown));
     }
     // A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a
     // failed check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
@@ -34,8 +36,10 @@ function checks({ onPass = () => {} } = {}) {
         summary();
         process.exit(1);
     });
+    // The summary waits one turn after main: Node reports a rejection left by main's last steps only once the microtasks
+    // have run, and an exit at once would leave it uncounted.
     function run(main) {
-        main().then(() => { summary(); process.exit(fail ? 1 : 0); }, e => { console.error(e); process.exit(2); });
+        main().then(() => setImmediate(() => { summary(); process.exit(fail ? 1 : 0); }), e => { console.error(e); process.exit(2); });
     }
     return { check, run };
 }
