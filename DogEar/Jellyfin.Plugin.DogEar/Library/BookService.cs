@@ -68,6 +68,9 @@ public sealed partial class BookService
 
     public BookIndex Index => _index;
 
+    /// <summary>Gets a value indicating whether books' edits made are not all on disk (<see cref="BookOverrides.Unsaved"/>).</summary>
+    public bool EditsUnsaved => _overrides.Unsaved;
+
     public ProgressStore Store => _store;
 
     /// <summary>Gets the time listened and the books finished, per user.</summary>

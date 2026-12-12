@@ -48,7 +48,7 @@ public static class WatchSync
         }
         catch (Exception ex)
         {
-            logger.LogDebug(ex, "Could not copy watched state to {Item}", file.Id);
+            logger.LogWarning(ex, "DogEar couldn't copy the place and played mark to {Item}", file.Id); // once only: not tried again
         }
     }
 
@@ -74,7 +74,7 @@ public static class WatchSync
         }
         catch (Exception ex)
         {
-            logger.LogDebug(ex, "Could not copy the played mark to {Item}", file.Id);
+            logger.LogWarning(ex, "DogEar couldn't copy the played mark to {Item}", file.Id); // once only: not tried again
         }
     }
 }

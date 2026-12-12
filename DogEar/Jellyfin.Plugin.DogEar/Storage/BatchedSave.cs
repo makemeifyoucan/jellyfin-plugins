@@ -33,6 +33,12 @@ public sealed class BatchedSave : IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets a value indicating whether the store has changes not yet on disk, a failed write's included. Read under the
+    /// store's lock.
+    /// </summary>
+    public bool Dirty => _dirty;
+
     /// <summary>Notes a change to the store's data. Called under the store's lock.</summary>
     public void MarkDirty()
     {

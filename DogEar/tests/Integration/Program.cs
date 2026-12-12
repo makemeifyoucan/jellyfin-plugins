@@ -416,6 +416,36 @@ Check("remove series + revert title", edited.Series is null && edited.Title == "
 Check("an emptied year stays empty", edited.Year is null && mistFolder.ProductionYear is null && svc.GetEditInfo(edited).Year is null, $"{edited.Year} {mistFolder.ProductionYear}");
 var overrides2 = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
 Check("overrides persisted", overrides2.Get(mist.Key)?.Series == "");
+// An edit whose write fails (dogear-edit-save-ignored; here the write's temporary file has a folder at its name, as a full
+// disk or a read-only folder would fail it): it stays in effect, the store says it isn't saved, and the next write that
+// works saves it, the next change's or the last try at shutdown. It used to be answered as saved and lost at a restart.
+var unsavedDir = Directory.CreateTempSubdirectory("abp-unsaved").FullName;
+var unsavedPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? unsavedDir : Common(m, a));
+var unsavedBlock = Path.Combine(unsavedDir, "Audiobooks", "overrides.json.tmp");
+BookOverride? OnDisk(string key)
+{
+    using var read = new BookOverrides(unsavedPaths, NullLogger<BookOverrides>.Instance);
+    return read.Get(key);
+}
+
+using (var failing = new BookOverrides(unsavedPaths, NullLogger<BookOverrides>.Instance))
+{
+    failing.Set("/x/first", new BookOverride { Title = "First" });
+    Directory.CreateDirectory(unsavedBlock);
+    failing.Set("/x/second", new BookOverride { Title = "Second" });
+    var (unsavedThen, inEffect, onDiskThen) = (failing.Unsaved, failing.Get("/x/second")?.Title, OnDisk("/x/second"));
+    Directory.Delete(unsavedBlock);
+    failing.Set("/x/third", new BookOverride { Title = "Third" });
+    Check("overrides: an edit whose write fails stays in effect and shows as unsaved; the next change's write saves it too",
+        unsavedThen && inEffect == "Second" && onDiskThen is null && !failing.Unsaved && OnDisk("/x/second")?.Title == "Second" && OnDisk("/x/first")?.Title == "First",
+        $"{unsavedThen} {inEffect} {onDiskThen?.Title} {failing.Unsaved}");
+    Directory.CreateDirectory(unsavedBlock);
+    failing.Update("/x/third", o => { o!.Title = "Third, changed"; return o; });
+    Directory.Delete(unsavedBlock);
+}
+
+Check("overrides: a change whose write failed is saved by the last try as the server stops", OnDisk("/x/third")?.Title == "Third, changed", OnDisk("/x/third")?.Title);
+Directory.Delete(unsavedDir, true);
 overrides.Set("/x/rekey-from", new BookOverride { Title = "Moved" });
 overrides.Set("/x/rekey-to", new BookOverride { Title = "Own" });
 overrides.Rekey("/x/rekey-from", "/x/rekey-to");
@@ -1061,6 +1091,34 @@ using (var lateCombiner = new M4bCombiner(index, svc, store, overrides, lateUser
 
 sessionList.Remove(lateListener);
 Directory.Delete(work + "-late", true);
+
+// ---------- combining: a migration record that can't be saved stops the change before any file moves
+// (dogear-edit-save-ignored, part 2): only in memory, a restart before it is applied would lose everyone's places.
+var unsavedWork = work + "-unsaved";
+var unsavedBookDir = Path.Combine(unsavedWork, "Author", "Unsaved Record");
+Directory.CreateDirectory(unsavedBookDir);
+var unsavedFiles = new[] { Path.Combine(unsavedBookDir, "01 One.mp3"), Path.Combine(unsavedBookDir, "02 Two.mp3") };
+foreach (var f in unsavedFiles)
+{
+    await Make(f, "sine=frequency=440:duration=2", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k");
+}
+
+var unsavedItems = unsavedFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(2).Ticks, IsInMixedFolder = true }).ToList();
+var unsavedRep = new Folder { Id = Guid.NewGuid(), Path = unsavedBookDir, Name = "Unsaved Record" };
+var unsavedBook = new Book { Key = unsavedBookDir, Id = unsavedRep.Id, LibraryId = libId, Representative = unsavedRep, Files = unsavedItems, Title = "Unsaved Record", FolderTitle = "Unsaved Record", Author = "Author", FolderPath = unsavedBookDir, DateAdded = DateTime.UtcNow, Keys = unsavedItems.Select(_ => (FileKey?)null).ToList() };
+var unsavedCombinePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? unsavedWork : Common(m, a));
+Directory.CreateDirectory(Path.Combine(unsavedWork, "Audiobooks", "combine-pending.json.tmp"));
+using (var unsavedCombiner = new M4bCombiner(index, svc, store, overrides, Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a)), userDataMgr, encoder, libMonitor, sessions, unsavedCombinePaths, NullLogger<M4bCombiner>.Instance))
+{
+    Check("combine, its record not saved: starts", await unsavedCombiner.StartAsync(unsavedBook, false, AudioFormat.Aac, default) is null);
+    var unsavedStatus = await Done(unsavedBook.Id, unsavedCombiner);
+    Check("combine, its record not saved: failed saying so, every original in place, no new file or originals folder",
+        unsavedStatus.State == "failed" && unsavedStatus.Message.StartsWith("DogEar couldn't save everyone's places", StringComparison.Ordinal) && unsavedFiles.All(File.Exists)
+        && !Directory.EnumerateFiles(unsavedBookDir, "*.m4b").Any() && !Directory.EnumerateFiles(unsavedBookDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(unsavedBookDir, M4bCombiner.OriginalsFolder)),
+        $"{unsavedStatus.State} {unsavedStatus.Message} | {string.Join(",", Directory.EnumerateFiles(unsavedBookDir, "*", SearchOption.AllDirectories).Select(Path.GetFileName))}");
+}
+
+Directory.Delete(unsavedWork, true);
 
 // ================================================================ combine or convert: AAC, Opus or MP3, with real ffmpeg
 
@@ -2733,6 +2791,16 @@ Check("sleep timer: the settings endpoint refuses a timer that isn't minutes or 
 Check("chapter editor: the endpoint saves a good one (a chapter deleted, one renamed)",
     edits.SaveChapters(edBook.Id, new ChaptersEditRequest { Chapters = { Ce(0, 0, "Part One"), Ce(0, 150, "Finale") } }) is Microsoft.AspNetCore.Mvc.NoContentResult
     && Chs(edBook) == "0:0:Part One|0:150:Finale", Chs(edBook));
+// A save DogEar couldn't write to disk: the endpoint says so (500), so the page doesn't say Saved; once writes work again,
+// the next save answers as before (dogear-edit-save-ignored).
+var edBlock = Path.Combine(tmp, "Audiobooks", "overrides.json.tmp");
+Directory.CreateDirectory(edBlock);
+var edUnsaved = edits.SaveChapters(edBook.Id, new ChaptersEditRequest { Chapters = { Ce(0, 0, "Part One"), Ce(0, 150, "Finale") } });
+Directory.Delete(edBlock);
+var edSavedAgain = edits.SaveChapters(edBook.Id, new ChaptersEditRequest { Chapters = { Ce(0, 0, "Part One"), Ce(0, 150, "Finale") } });
+Check("chapter editor: a save that can't be written to disk answers 500, and the next one that can answers as before",
+    edUnsaved is Microsoft.AspNetCore.Mvc.ObjectResult { StatusCode: 500 } && edSavedAgain is Microsoft.AspNetCore.Mvc.NoContentResult && !svc.EditsUnsaved,
+    $"{edUnsaved} {edSavedAgain}");
 var edFileRenamed = Ab($"{Root}/Octavia E. Butler/Kindred/01 - Kindred.m4b", 200, mixed: false, name: "Kindred"); edFileRenamed.Size = edFile.Size;
 allItems.Remove(edFile); allItems.Add(edFileRenamed); // the file renamed: Jellyfin makes a new item, reading the file's own chapters
 chapters[edFileRenamed.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Track 1" } };

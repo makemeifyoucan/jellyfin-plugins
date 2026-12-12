@@ -21,6 +21,9 @@ public sealed partial class M4bCombiner
 {
     private readonly object _pendingLock = new();
 
+    // A change to _pending not on disk: see SavePending.
+    private bool _pendingUnsaved;
+
     private void RecordMigration(Book book, IReadOnlyList<string> newPaths)
     {
         var m = new PendingMigration
@@ -63,7 +66,12 @@ public sealed partial class M4bCombiner
         {
             _pending.RemoveAll(p => p.Paths.Any(newPaths.Contains));
             _pending.Add(m);
-            SavePending();
+            if (!SavePending())
+            {
+                // Before any file moves: a migration only in memory is lost at a restart, and everyone's places with it.
+                _pending.Remove(m);
+                throw new InvalidOperationException("DogEar couldn't save everyone's places for the new files (see the server log), so nothing was changed.");
+            }
         }
     }
 
@@ -87,7 +95,11 @@ public sealed partial class M4bCombiner
         List<PendingMigration> todo;
         lock (_pendingLock)
         {
-            _pending.RemoveAll(p => DateTime.UtcNow - p.CreatedUtc > TimeSpan.FromDays(30));
+            if (_pending.RemoveAll(p => DateTime.UtcNow - p.CreatedUtc > TimeSpan.FromDays(30)) > 0 || _pendingUnsaved)
+            {
+                SavePending();
+            }
+
             todo = _pending.ToList();
         }
 
@@ -203,7 +215,7 @@ public sealed partial class M4bCombiner
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Could not re-apply edits to {Title}", book.Title);
+                _logger.LogWarning(ex, "DogEar couldn't put the edits of '{Title}' back on its new files", book.Title);
             }
         }
 
@@ -243,17 +255,20 @@ public sealed partial class M4bCombiner
         };
     }
 
-    // Called under _pendingLock.
-    private void SavePending()
+    // Called under _pendingLock. A write that fails is tried again at the next index rebuild (ApplyPendingAsync) and at
+    // shutdown: a migration applied but still on file would be applied again after a restart.
+    private bool SavePending()
     {
         if (_pending.Count == 0)
         {
-            _pendingFile.Delete();
+            _pendingUnsaved = !_pendingFile.Delete();
         }
         else
         {
-            _pendingFile.Write(JsonSerializer.Serialize(_pending));
+            _pendingUnsaved = !_pendingFile.Write(JsonSerializer.Serialize(_pending));
         }
+
+        return !_pendingUnsaved;
     }
 
     public sealed class PendingMigration

@@ -97,6 +97,14 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     {
         _index.Rebuilt -= OnRebuilt;
         _stopping.Cancel();
+        lock (_pendingLock)
+        {
+            if (_pendingUnsaved)
+            {
+                SavePending(); // a last try (see SavePending)
+            }
+        }
+
         return Task.CompletedTask;
     }
 
