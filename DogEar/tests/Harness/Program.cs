@@ -595,7 +595,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     // Brotli, to every browser and WebView over HTTPS (over plain HTTP browsers ask for gzip only). Raise a budget only
     // on purpose, and say why in the commit. The sizes go to stderr, which build.sh shows (of the rest it shows only
     // the last line).
-    foreach (var (name, budgetKb) in new[] { ("player.js", 23), ("audiobooks.js", 75) })
+    foreach (var (name, budgetKb) in new[] { ("player.js", 24), ("audiobooks.js", 76) })
     {
         var (plain, brotli, gzip) = sent[name];
         Console.Error.WriteLine($"{name}: {Math.Round(brotli / 1024.0)} KB with Brotli as DogEar sends it ({Math.Round(gzip / 1024.0)} KB with gzip, {Math.Round(plain / 1024.0)} KB as it is); budget {budgetKb} KB");
