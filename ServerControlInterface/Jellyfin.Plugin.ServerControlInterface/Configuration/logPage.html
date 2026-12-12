@@ -86,6 +86,10 @@
         (function () {
             var page = document.querySelector('#SciLogPage');
             var EVERY = window.SCI_TEST_LOG_EVERY || 2000;
+            // Following lists the files, to notice a new day's, at most this often rather than after every answer: a new
+            // day's file is noticed within 30 seconds instead of 2, and a page left following all day doesn't list them
+            // every 2 seconds.
+            var LIST_EVERY = window.SCI_TEST_LOG_LIST_EVERY || 30000;
             var KEEP = 2000; // entries kept while following, or as many as Show older brought
             var files = [];
             var entries = [];
@@ -103,6 +107,9 @@
             var asking = 0; // the latest request: answers to older ones are dropped
             var followAsked = 0, followTaken = 0; // follows numbered: an answer older than one taken is dropped
             var listing = 0, listed = 0; // the files listed, numbered: an answer older than a list already read is dropped
+            // When the files last listed were asked for (Date.now()), set once their answer is taken: following lists them
+            // again LIST_EVERY after, and a listing that failed (a brief 5xx, the server restarting) at the next follow.
+            var listedAt = 0;
             var visible = false; // between pageshow and pagehide: jellyfin-web keeps hidden pages in the document
             var HEADS = ['Time', 'Level', 'Where', 'Message'];
             var LEVELS = {
@@ -220,7 +227,13 @@
                 q('sciFollow').disabled = !can;
             }
 
-            // kept: only the rows that changed were drawn (followRows); without it, the whole list is drawn.
+            // The table's body when it shows the list's n rows; else null (no table, or the words shown instead of one).
+            function shownBody(n) {
+                var body = q('sciEntries').querySelector('tbody');
+                return body && body.rows.length === n ? body : null;
+            }
+
+            // kept: the rows shown were put right already (followRows, addRows, unmark); without it, the whole list is drawn.
             function draw(kept) {
                 drawFollow();
                 if (!kept) {
@@ -233,20 +246,16 @@
             }
 
             // Following, only the rows that changed: a busy log isn't drawn whole (up to 2,000 rows) every 2 seconds, and
-            // the rows that stay are the same (an open Details stays open, the place read too). old's rows at from and past
-            // it were read again: each stays if it is drawn the same, else (it grew) the fresh one takes its place. Rows past
-            // the list's end go. False when the rows shown aren't old's (no table, or the words shown instead).
-            function followRows(old, fresh, from) {
-                var body = q('sciEntries').querySelector('tbody');
-                if (!body || body.rows.length !== old.length) { return false; }
-                var again = 0; // the newest first: old's read again are its first
-                while (again < old.length && old[again].Offset >= from) { again++; }
+            // the rows that stay are the same (an open Details stays open, the place read too). old's first again rows were
+            // read again: each stays if it is drawn the same, else (it grew) the fresh one takes its place. Rows past the
+            // list's end go. False when the rows shown aren't old's (no table, or the words shown instead).
+            function followRows(old, fresh, again) {
+                var body = shownBody(old.length);
+                if (!body) { return false; }
                 var below = body.rows[again] || null; // the first row that stays where it is
                 var shown = [].slice.call(body.rows, 0, again);
                 var cells = fresh.map(row);
-                var made = document.createElement('div');
-                made.innerHTML = table(HEADS, cells);
-                var drawn = [].slice.call(made.querySelector('tbody').rows);
+                var drawn = drawnRows(cells);
                 var rows = fresh.map(function (e, i) {
                     for (var j = 0; j < again; j++) {
                         if (old[j].Offset === e.Offset && JSON.stringify(row(old[j])) === JSON.stringify(cells[i])) { return shown[j]; }
@@ -261,6 +270,32 @@
                 }
                 // Counted once: each row taken off would have the table's rows counted again.
                 for (var n = body.rows.length - entries.length; n > 0; n--) { body.removeChild(body.lastChild); }
+                return true;
+            }
+
+            // Show older: the older rows put below the ones shown, which stay as they are (an open Details stays open, the
+            // place read too). False when the rows shown aren't the list's n (no table, or the words shown instead).
+            function addRows(n, added) {
+                var body = shownBody(n);
+                if (!body) { return false; }
+                drawnRows(added.map(row)).forEach(function (tr) { body.appendChild(tr); });
+                return true;
+            }
+
+            // The rows a full draw makes of these cells, off the page: the rows put in place match a full draw's.
+            function drawnRows(cells) {
+                var made = document.createElement('div');
+                made.innerHTML = table(HEADS, cells);
+                return [].slice.call(made.querySelector('tbody').rows);
+            }
+
+            // Follow turned off: the marks taken off the rows shown, which stay as they are (an open Details stays open).
+            // False when the rows shown aren't the list's.
+            function unmark() {
+                var body = shownBody(entries.length);
+                if (!body) { return false; }
+                // A row's only class is sciNew (row()): the attribute goes, as a row drawn unmarked has none.
+                for (var i = 0; i < body.rows.length; i++) { body.rows[i].removeAttribute('class'); }
                 return true;
             }
 
@@ -313,9 +348,10 @@
                 return ApiClient.getJSON(readWith + '&before=' + last.Offset).then(function (r) {
                     // Only onto the list it was asked for: a filter changed meanwhile loads another (asked before or since).
                     if (mine !== asking || entries[entries.length - 1] !== last) { return; }
-                    entries = entries.concat(mark(list(r && r.Entries)));
+                    var added = mark(list(r && r.Entries)), shown = entries.length;
+                    entries = entries.concat(added);
                     more = !!(r && r.More);
-                    draw();
+                    draw(addRows(shown, added));
                 }, function () { /* the button stays for another try */ }).then(function () { q('sciOlder').disabled = false; });
             }
 
@@ -351,12 +387,16 @@
                         // reaches the rest.
                         if (r.More) { return load(); }
                         var fresh = list(r.Entries);
+                        // Only the entries at from and past it were read again: the newest first, so they lead the list,
+                        // and the walk stops at the first older one rather than going through all of them (up to 2,000).
+                        var again = 0;
+                        while (again < entries.length && entries[again].Offset >= from) { again++; }
                         var knew = {};
-                        entries.forEach(function (e) { knew[e.Offset] = e; });
+                        for (var i = 0; i < again; i++) { knew[entries[i].Offset] = entries[i]; }
                         // New since following began stays marked, also when it is read again (it may have grown).
                         fresh.forEach(function (e) { e.fresh = !knew[e.Offset] || !!knew[e.Offset].fresh; });
                         var old = entries;
-                        var kept = fresh.concat(entries.filter(function (e) { return e.Offset < from; }));
+                        var kept = fresh.concat(entries.slice(again));
                         // The newest KEEP, or as many as Show older brought past them.
                         var room = Math.max(KEEP, entries.length);
                         var dropped = kept.length > room; // the oldest: Show older reaches them again
@@ -364,19 +404,26 @@
                         entries = kept.slice(0, room);
                         followFrom = r.Last;
                         fileSize = r.Size;
-                        if (fresh.length || dropped) { draw(followRows(old, fresh, from)); }
+                        if (fresh.length || dropped) { draw(followRows(old, fresh, again)); }
                         return newDay(mine);
                     }, function () { /* the server may be restarting: try again */ }).then(follow, follow);
                 }, EVERY);
             }
 
+            // Only once LIST_EVERY has passed since the files last listed were asked for: the follows just after the page was
+            // shown, or after Follow was turned on soon after, need none (start() has just listed them). A listing that failed
+            // or was dropped leaves listedAt as it was, so the next follow lists them again: else a new day's file would go
+            // unnoticed for twice LIST_EVERY while the page says it is following. A clock set back lists them at once.
             // Dropped once a list was read since it was asked (back on the page, the files listed afresh): it may be older.
             // Dropped too once Follow is off: the file shown stays.
             function newDay(mine) {
+                var now = Date.now();
+                if (now >= listedAt && now - listedAt < LIST_EVERY) { return; }
                 var n = ++listing;
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Log/Files')).then(function (f) {
                     if (!q('sciFollow').checked || mine !== asking || n < listed) { return; }
                     listed = n;
+                    listedAt = now;
                     var was = newestServerLog();
                     files = list(f);
                     if (newestServerLog() && newestServerLog() !== was && q('sciFile').value === was) {
@@ -390,10 +437,11 @@
             // Shown, left and shown again while it is out: an answer older than a list read since is dropped (a new day's
             // file may have begun between them), and so is its failure.
             function start(keep) {
-                var n = ++listing;
+                var n = ++listing, now = Date.now();
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Log/Files')).then(function (f) {
                     if (n < listed) { return; }
                     listed = n;
+                    listedAt = now;
                     files = list(f);
                     drawFiles(keep);
                     return load();
@@ -438,8 +486,8 @@
                 } else {
                     clearTimeout(timer);
                     entries.forEach(function (e) { e.fresh = false; });
-                    // The list again without the marks, when there is one: the words shown instead of one stay.
-                    if (followFrom != null) { draw(); }
+                    // The list without the marks, when there is one: the words shown instead of one stay.
+                    if (followFrom != null) { draw(unmark()); }
                 }
             });
             q('sciOlder').addEventListener('click', older);

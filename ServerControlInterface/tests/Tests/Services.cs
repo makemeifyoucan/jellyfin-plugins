@@ -4,6 +4,7 @@
 // restart card count them, the restart plan's and maintenance mode's checks against what changes them meanwhile, a
 // restart asked for twice, and Jellyfin stopping another way.
 using System.Collections;
+using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Security.Claims;
@@ -59,6 +60,9 @@ static class Services
         var root = Directory.CreateTempSubdirectory("sci-services-").FullName;
         try
         {
+            // Started first and checked last: its wait (StorageWait, 10 s) runs while the other checks do, which hold
+            // pool threads at times, so its upper bound is loose.
+            var storageTimeout = StorageTimeout(Path.Combine(root, "storage-timeout"));
             await StateChecks(check, Path.Combine(root, "state"));
             await PluginListChecks(check, Path.Combine(root, "plugins"));
             await HealthChecks(check, Path.Combine(root, "health"));
@@ -69,6 +73,11 @@ static class Services
             await MaintenanceTickChecks(check, Path.Combine(root, "maintenance-ticks"));
             await RestartOnceChecks(check, Path.Combine(root, "restart-once"));
             await StoppingChecks(check, Path.Combine(root, "stopping"));
+            var (timedOut, waited) = await storageTimeout;
+            check("health: a storage check that doesn't answer within StorageWait: the look says so, without disks, and waits no longer",
+                timedOut.StorageTimedOut && timedOut.Disks.Count == 0 && timedOut.StorageError is null
+                && waited >= HealthService.StorageWait - TimeSpan.FromMilliseconds(500) && waited < HealthService.StorageWait + TimeSpan.FromSeconds(10),
+                $"timed out={timedOut.StorageTimedOut} disks={timedOut.Disks.Count} error={timedOut.StorageError} waited={waited.TotalSeconds:0.0} s");
         }
         finally
         {
@@ -181,6 +190,34 @@ static class Services
         check("plugins: a start isn't noted while Jellyfin's plugin list changes as it is read (\"none failed\" would stay in the history), and is noted with the plugin that failed, and the ready time from before, once the list reads",
             notedWhileChanging == 0 && noted is { Kind: "unexpected" } && string.Join(",", noted.FailedPlugins) == "Broken 1.0.0.0" && noted.ReadyUtc == readyWhileChanging,
             $"while changing: noted={notedWhileChanging} ready={readyWhileChanging}; then {string.Join(" | ", restart.History.Entries.Select(e => $"{e.Kind} {string.Join(",", e.FailedPlugins)} ready={e.ReadyUtc:O}"))}");
+    }
+
+    // A drive or share that doesn't answer for longer than StorageWait: the look gives up on it then, and the storage
+    // check's thread is let go once the test is done.
+    private static async Task<(HealthReport Report, TimeSpan Waited)> StorageTimeout(string root)
+    {
+        // Not disposed: the storage check's thread may still be inside Wait when it is set.
+        var answer = new ManualResetEventSlim();
+        var hung = Fake<ISystemManager>.Of((m, _) =>
+        {
+            if (m.Name != nameof(ISystemManager.GetSystemStorageInfo))
+            {
+                return null;
+            }
+
+            answer.Wait(TimeSpan.FromSeconds(60));
+            return Storage();
+        });
+        var started = Stopwatch.StartNew();
+        try
+        {
+            var report = await Health(TwoCopies.PathsIn(root), NoPlugins, hung).CheckAsync(readLog: false);
+            return (report, started.Elapsed);
+        }
+        finally
+        {
+            answer.Set();
+        }
     }
 
     private static async Task HealthChecks(Action<string, bool, string?> check, string root)

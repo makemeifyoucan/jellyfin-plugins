@@ -44,7 +44,10 @@ async function open(status, opts = {}) {
     const shown = { loading: 0, alerts: [], saved: 0, ajax: [], updated: null, opened: 0, cornered: 0, gets: 0 };
     // state.hold: each /Status request waits for the test to answer it (state.held[i](status or Error)); state.holdConfig the
     // same for each settings read (state.heldConfig[i](settings or Error)). state.known: the state the page script knows.
-    const state = { status, loadFails: opts.loadFails || 0, hold: false, held: [], holdConfig: false, heldConfig: [], known: null };
+    // state.holdScript: each refresh() of the page script waits for the test (state.scriptHeld[i](answer)), then answers
+    // with that answer without keeping it, as sci.js's loadStatus does when a newer look of its own is out or the sign-in
+    // changed since it asked: its state stays as it was, and it sends no sci-status.
+    const state = { status, loadFails: opts.loadFails || 0, hold: false, held: [], holdConfig: false, heldConfig: [], known: null, holdScript: false, scriptHeld: [] };
     w.Dashboard = {
         showLoadingMsg: () => { shown.loading++; },
         hideLoadingMsg: () => { shown.loading--; },
@@ -75,15 +78,26 @@ async function open(status, opts = {}) {
         }
     };
     // opts.knows: the page script says what it knows (state(), as sci.js does), and its refresh() reads the server's state
-    // that many ms later and sends sci-status, as sci.js does on a change.
+    // that many ms later (a get, counted with the page's), sends sci-status, as sci.js does on a change, and answers with the object it keeps (the one its
+    // corner card edits in place). opts.scriptFails: its refresh() fails (its request did).
     if (opts.withScript) {
         w.ServerControlInterface = {
             openRestartDialog: () => { shown.opened++; return opts.dialogFails ? false : true; },
             refresh: () => {
                 shown.cornered++;
+                if (opts.scriptThrows) { throw new Error('refresh threw'); }
+                if (opts.scriptFails) { return Promise.reject(new Error('500')); }
+                if (state.holdScript) {
+                    return new Promise(resolve => state.scriptHeld.push(answer => {
+                        shown.gets++;
+                        resolve(JSON.parse(JSON.stringify(answer)));
+                    }));
+                }
                 return !opts.knows ? Promise.resolve() : wait(opts.knows).then(() => {
+                    shown.gets++; // its own /Status request, to the same server
                     state.known = JSON.parse(JSON.stringify(state.status));
                     w.dispatchEvent(new w.Event('sci-status'));
+                    return state.known;
                 });
             }
         };
@@ -235,7 +249,7 @@ async function open(status, opts = {}) {
         state.status = state.known = { History: [], Plan: null, Streams: [], Tasks: [] };
         w.dispatchEvent(new w.Event('sci-status'));
         await wait(60);
-        check('sci-status, the page script knowing a state the page doesn\'t show: asked, drawn', shown.gets === gets + 3 &&
+        check('sci-status, the page script knowing a state the page doesn\'t show: drawn, nothing asked', shown.gets === gets + 2 &&
             !/When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) && doc.querySelector('#sciCancel').classList.contains('hide'), (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent);
     }
     {
@@ -257,6 +271,209 @@ async function open(status, opts = {}) {
         await wait(80);
         check('Cancel restart, the page script telling of it after the page\'s refresh: asked once', second.shown.gets === gets + 1 && second.shown.cornered === 1 &&
             second.doc.querySelector('#sciCancel').classList.contains('hide') && second.errors.length === 0, (second.shown.gets - gets) + ' / ' + second.doc.querySelector('#sciPlan').textContent);
+    }
+    {
+        // Turn off with a page script that says what it knows: its refresh reads the server's state, and the page draws
+        // that answer rather than asking again.
+        const { doc, shown, state, errors } = await open({ History: [], Maintenance: { On: true, Message: 'Moving' } }, { withScript: true, knows: 5 });
+        const gets = shown.gets;
+        state.status = { History: [], Maintenance: { On: false, Message: 'Moving' } };
+        doc.querySelector('#sciMaintOff').click();
+        await wait(40);
+        check('Turn off, the page script reading the server\'s state: asked once, Off drawn', shown.gets === gets + 1 && shown.cornered === 1 &&
+            /Off\./.test(doc.querySelector('#sciMaint').textContent) && shown.loading === 0 && errors.length === 0,
+            (shown.gets - gets) + ' / ' + doc.querySelector('#sciMaint').textContent);
+    }
+    {
+        // While maintenance mode refuses requests, the page script's look sees the count move and sends sci-status: the
+        // page draws what the page script read rather than asking for it again.
+        const m = { On: true, Message: 'Moving', Refused: 12 };
+        const { w, doc, shown, state, errors } = await open({ History: [], Maintenance: m }, { withScript: true, knows: 5 });
+        const gets = shown.gets;
+        state.status = state.known = { History: [], Maintenance: Object.assign({}, m, { Refused: 13 }) };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('sci-status, the page script knowing a new refused count: drawn, nothing asked', shown.gets === gets &&
+            /Kept out 13 requests so far/.test(doc.querySelector('#sciMaint').textContent) && errors.length === 0,
+            (shown.gets - gets) + ' / ' + doc.querySelector('#sciMaint').textContent);
+    }
+    {
+        // The page script's corner card acting after the page drew its state: it edits the object it keeps in place, then
+        // sends sci-status. The page follows, whether it drew that state after an action of its own or on a sci-status.
+        const plan = { Mode: 'idle', By: 'admin' };
+        const { w, doc, state, errors } = await open({ History: [], Plan: plan, Streams: [], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
+        state.status = { History: [], Plan: plan, Streams: [], Tasks: [], Maintenance: { On: true, Message: 'Moving' } };
+        doc.querySelector('#sciMaintMessage').value = 'Moving';
+        doc.querySelector('#sciMaintForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(40);
+        const on = /Viewers see: Moving/.test(doc.querySelector('#sciMaint').textContent);
+        state.known.Plan = state.status.Plan = null; // the card's Cancel
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('the corner card cancelling in place after the page\'s action: the page follows', on && /None\./.test(doc.querySelector('#sciPlan').textContent) &&
+            doc.querySelector('#sciCancel').classList.contains('hide') && errors.length === 0, on + ' / ' + doc.querySelector('#sciPlan').textContent);
+        state.known.Maintenance = state.status.Maintenance = { On: false, Message: 'Moving' }; // the card's Turn off
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('the corner card turning maintenance mode off in place after a sci-status: the page follows', /Off\./.test(doc.querySelector('#sciMaint').textContent) &&
+            doc.querySelector('#sciMaintOff').classList.contains('hide') && errors.length === 0, doc.querySelector('#sciMaint').textContent);
+    }
+    {
+        // The page's Refresh drawing what changed since the page script's last look (a plugin waiting for a restart, a
+        // restart listed), then the corner card cancelling in place: the page takes the plan from the page script, and
+        // keeps the rest of its own newer answer.
+        const plan = { Mode: 'idle', By: 'admin' };
+        const { w, doc, shown, state, errors } = await open({ History: [], Plan: plan, Streams: [], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
+        state.known = JSON.parse(JSON.stringify(state.status)); // the page script's look, which it tells of
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(10);
+        state.status = Object.assign({}, state.status, {
+            WaitingPlugins: [{ Name: 'DogEar', Version: '1.0', Status: 'Restart' }],
+            History: [{ StoppedUtc: iso(now - 60000), ReadyUtc: iso(now - 35000), Seconds: 25, Kind: 'restart', FailedPlugins: [] }]
+        });
+        doc.querySelector('#sciRefresh').click();
+        await wait(10);
+        const gets = shown.gets;
+        state.known.Plan = state.status.Plan = null; // the card's Cancel
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        const planText = doc.querySelector('#sciPlan').textContent;
+        check('the corner card cancelling in place after the page\'s Refresh drew a newer state: the plan followed, the newer plugins and restarts kept', /None\./.test(planText) &&
+            /Waiting for a restart: DogEar 1\.0/.test(planText) && doc.querySelector('#sciCancel').classList.contains('hide') &&
+            doc.querySelectorAll('#sciHistory tbody tr').length === 1 && shown.gets === gets && errors.length === 0,
+            planText + ' / ' + doc.querySelectorAll('#sciHistory tbody tr').length + ' / ' + (shown.gets - gets));
+    }
+    {
+        // A restart scheduled for when nobody is watching through the page script's dialog, which sets the plan in place
+        // on its last look (two streams then) and tells of it so when its own look fails; one viewer has stopped since.
+        // The plan's words count the streams the server has now: the page asks the page script once, rather than taking
+        // the counts of that older look.
+        const { w, doc, shown, state, errors } = await open({ History: [], Plan: null, Streams: [{ User: 'Sam' }, { User: 'Ann' }], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
+        state.known = JSON.parse(JSON.stringify(state.status)); // the page script's last look
+        state.status = { History: [], Plan: null, Streams: [{ User: 'Sam' }], Tasks: [], Maintenance: { On: false } };
+        const gets = shown.gets;
+        state.known.Plan = state.status.Plan = { Mode: 'idle', By: 'admin' }; // the dialog's plan, in place
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(30);
+        const planText = doc.querySelector('#sciPlan').textContent;
+        check('an idle plan set in place on an older look: its words count the streams the server has now, asked once', /waiting for 1 stream(?!s)/.test(planText) &&
+            shown.gets === gets + 1 && errors.length === 0, planText + ' / ' + (shown.gets - gets));
+    }
+    {
+        // The same idle plan, its IdleSinceUtc moved (the last viewer stopped), seen by the page script's poll: only a look
+        // changes it (the dialog and the card replace the whole plan), so that look's streams and tasks are as fresh as
+        // the plan. Drawn with them, nothing asked.
+        const plan = { Mode: 'idle', CreatedUtc: '2026-12-09T08:00:00Z', IdleSinceUtc: null, By: 'admin' };
+        const { w, doc, shown, state, errors } = await open({ History: [], Plan: plan, Streams: [{ User: 'Sam' }], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
+        state.known = JSON.parse(JSON.stringify(state.status)); // the page script's look, which it tells of
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(10);
+        const waiting = /waiting for 1 stream/.test(doc.querySelector('#sciPlan').textContent);
+        const gets = shown.gets, cornered = shown.cornered;
+        state.status = state.known = { History: [], Plan: Object.assign({}, plan, { IdleSinceUtc: '2026-12-09T09:00:00Z' }), Streams: [], Tasks: [], Maintenance: { On: false } };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        const planText = doc.querySelector('#sciPlan').textContent;
+        check('the same idle plan, its IdleSinceUtc moved: drawn with the look\'s streams and tasks, nothing asked', waiting && /about to restart/.test(planText) &&
+            shown.gets === gets && shown.cornered === cornered && errors.length === 0, waiting + ' / ' + planText + ' / ' + (shown.gets - gets));
+    }
+    {
+        // Maintenance mode turned on elsewhere and shown by the page's Refresh, which the page script's older look hasn't
+        // seen; then a plan set in place (its dialog's, its own look failing; the card's Cancel and Turn off act the same
+        // way on theirs). The page takes the plan it tells of, and keeps maintenance mode on: the page script's word was
+        // about the plan alone.
+        const { w, doc, shown, state, errors } = await open({ History: [], Plan: null, Streams: [], Tasks: [], Maintenance: { On: false } }, { withScript: true, knows: 5 });
+        state.known = JSON.parse(JSON.stringify(state.status)); // the page script's look, which it tells of
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(10);
+        state.status = { History: [], Plan: null, Streams: [], Tasks: [], Maintenance: { On: true, Message: 'Moving' } };
+        doc.querySelector('#sciRefresh').click();
+        await wait(10);
+        const on = /Viewers see: Moving/.test(doc.querySelector('#sciMaint').textContent);
+        const gets = shown.gets;
+        state.known.Plan = state.status.Plan = { Mode: 'at', AtUtc: iso(now + 3600000), By: 'admin' }; // the dialog's plan, in place
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(1);
+        check('a plan set in place after the page\'s Refresh drew a newer maintenance mode: the plan taken, maintenance mode kept, nothing asked', on &&
+            /^At /.test(doc.querySelector('#sciPlan').textContent) && /Viewers see: Moving/.test(doc.querySelector('#sciMaint').textContent) &&
+            shown.gets === gets && errors.length === 0, on + ' / ' + doc.querySelector('#sciPlan').textContent + ' / ' + doc.querySelector('#sciMaint').textContent);
+    }
+    {
+        // The page script's refresh throwing on the spot (an older or broken copy): the page asks itself, the spinner goes,
+        // and a later sci-status is still drawn (no refresh left counted as out; its idle plan read again, asked itself).
+        const { w, doc, shown, state, errors } = await open({ History: [], Plan: null, Maintenance: { On: true, Message: 'Moving' } }, { withScript: true, knows: 5, scriptThrows: true });
+        state.status = { History: [], Plan: null, Maintenance: { On: false, Message: 'Moving' } };
+        doc.querySelector('#sciMaintOff').click();
+        await wait(40);
+        const off = /Off\./.test(doc.querySelector('#sciMaint').textContent) && shown.loading === 0;
+        state.status = state.known = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [], Maintenance: { On: false, Message: 'Moving' } };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('the page script\'s refresh throwing: the page asks itself, the spinner goes, a later sci-status drawn', off &&
+            /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent) && errors.length === 0,
+            off + ' / ' + doc.querySelector('#sciPlan').textContent + ' / ' + errors.join('; '));
+    }
+    {
+        // sci-status while the page has no state to draw the plan over (its first answer failed): the page asks.
+        const { w, doc, shown, state, errors } = await open(new Error('500'), { withScript: true, knows: 5 });
+        const failed = /Couldn't load/.test(doc.querySelector('#sciPlan').textContent);
+        const gets = shown.gets;
+        state.status = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [], WaitingPlugins: [{ Name: 'DogEar', Version: '1.0', Status: 'Restart' }] };
+        state.known = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        const planText = doc.querySelector('#sciPlan').textContent;
+        check('sci-status while the page has no state: asked, the server\'s state drawn', failed && shown.gets === gets + 1 &&
+            /When nobody is watching/.test(planText) && /Waiting for a restart: DogEar 1\.0/.test(planText) && errors.length === 0,
+            failed + ' / ' + (shown.gets - gets) + ' / ' + planText);
+    }
+    {
+        // After the page's action, the page script's refresh answering with an answer it didn't keep: a look of its own,
+        // sent after the page's, was kept (and told of) first, and has a plugin waiting that the page's older answer
+        // lacks. The page asks rather than drawing the dropped answer.
+        const { w, doc, shown, state, errors } = await open({ History: [], Maintenance: { On: true, Message: 'Moving' } }, { withScript: true, knows: 5 });
+        state.holdScript = true;
+        const older = { History: [], Maintenance: { On: false, Message: 'Moving' } };
+        state.status = older;
+        doc.querySelector('#sciMaintOff').click();
+        await wait(10);
+        const gets = shown.gets;
+        state.status = Object.assign({}, older, { WaitingPlugins: [{ Name: 'DogEar', Version: '1.0', Status: 'Restart' }] });
+        state.known = JSON.parse(JSON.stringify(state.status)); // the page script's newer look, kept
+        w.dispatchEvent(new w.Event('sci-status'));
+        state.scriptHeld[0](older); // the page's, answered after it and not kept
+        await wait(20);
+        check('after an action, the page script answering with a state it didn\'t keep: the page asks, the newer state drawn', state.scriptHeld.length === 1 &&
+            shown.gets === gets + 2 && /Waiting for a restart: DogEar 1\.0/.test(doc.querySelector('#sciPlan').textContent) &&
+            /Off\./.test(doc.querySelector('#sciMaint').textContent) && shown.loading === 0 && errors.length === 0,
+            (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent + ' / ' + doc.querySelector('#sciMaint').textContent);
+    }
+    {
+        // The page script's refresh failing, or answering nothing (an older page script): the page asks the server itself.
+        const failing = await open({ History: [], Maintenance: { On: true, Message: 'Moving' } }, { withScript: true, knows: 5, scriptFails: true });
+        failing.state.status = { History: [], Maintenance: { On: false, Message: 'Moving' } };
+        failing.doc.querySelector('#sciMaintOff').click();
+        await wait(40);
+        check('Turn off, the page script\'s refresh failing: the page asks itself, Off drawn', failing.shown.cornered === 1 &&
+            /Off\./.test(failing.doc.querySelector('#sciMaint').textContent) && failing.shown.loading === 0 && failing.errors.length === 0,
+            failing.doc.querySelector('#sciMaint').textContent);
+        const older = await open({ History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] }, { withScript: true });
+        older.state.status = { History: [], Plan: null, Streams: [], Tasks: [] };
+        older.doc.querySelector('#sciCancel').click();
+        await wait(40);
+        check('Cancel restart, the page script\'s refresh answering nothing: the page asks itself, None drawn', older.shown.cornered === 1 &&
+            /None\./.test(older.doc.querySelector('#sciPlan').textContent) && older.doc.querySelector('#sciCancel').classList.contains('hide') && older.errors.length === 0,
+            older.doc.querySelector('#sciPlan').textContent);
+    }
+    {
+        // sci-status from a page script that has no state yet (none read, or cleared on a sign-out): the page asks.
+        const { w, doc, shown, state } = await open({ History: [], Plan: null }, { withScript: true, knows: 5 });
+        const gets = shown.gets;
+        state.status = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] };
+        w.dispatchEvent(new w.Event('sci-status'));
+        await wait(20);
+        check('sci-status, the page script with no state yet: asked, drawn', state.known === null && shown.gets === gets + 1 &&
+            /When nobody is watching/.test(doc.querySelector('#sciPlan').textContent), (shown.gets - gets) + ' / ' + doc.querySelector('#sciPlan').textContent);
     }
     {
         // Two refreshes out (an action's and a sci-status one, or Refresh pressed twice), the second answering first: the
