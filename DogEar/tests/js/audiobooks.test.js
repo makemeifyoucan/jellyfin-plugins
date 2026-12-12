@@ -7688,12 +7688,13 @@ function jellyfinBar(w, pm, player) {
     // [name, text]. player.js first: a function is the first script's whose text holds its source.
     const SCRIPTS = [['player.js', playerScript], ['audiobooks.js', script]];
 
-    // ---------------- player.js under 2,000 lines, so with no start-up budget of its own
+    // ---------------- player.js under 2,500 lines, so with no start-up budget of its own
     {
-        // Past 2,000 lines a device script also needs a start-up budget, checked live (audiobooks.js has one: DogEar's
-        // CLAUDE.md): give player.js one there, then take this check out.
+        // Past 2,500 lines player.js also needs a start-up budget, checked live (audiobooks.js has one: DogEar's
+        // CLAUDE.md): give it one there, then take this check out. The root CLAUDE.md draws that line at 2,000;
+        // DogEar's owner moved it to 2,500 for player.js.
         const playerLines = playerScript.replace(/\n$/, '').split('\n').length;
-        check('player.js at most 2,000 lines, so with no start-up budget of its own', playerLines <= 2000, playerLines + ' lines');
+        check('player.js at most 2,500 lines, so with no start-up budget of its own', playerLines <= 2500, playerLines + ' lines');
     }
 
     // ---------------- the shared functions each script wraps: each once, the list as recorded
