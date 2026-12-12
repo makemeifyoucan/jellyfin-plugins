@@ -19,8 +19,7 @@ const WEB = path.join(process.env.DOGEAR_WEB || path.join(__dirname, '../../Jell
 const script = fs.readFileSync(WEB + 'audiobooks.js', 'utf8');
 const playerScript = fs.readFileSync(WEB + 'player.js', 'utf8');
 
-// A passing check is progress: the clock stops a run after 60 minutes of page time with none (a failure is not one,
-// so a rejection that comes back every tick can't keep a stuck run going).
+// A passing check is progress for the clock (checks.js says why).
 const { check, run } = checks({ onPass: () => virtualClock.progress() });
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // Waits until cond() holds, at most ms of page time (checked every 50 ms): for what DogEar does on a timer of its own,

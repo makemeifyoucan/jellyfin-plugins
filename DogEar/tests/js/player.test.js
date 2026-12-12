@@ -18,8 +18,7 @@ const TICKS = 10000000;
 const MIN = 60 * TICKS;
 const S = TICKS;
 
-// A passing check is progress: the clock stops a run after 60 minutes of page time with none (a failure is not one,
-// so a rejection that comes back every tick can't keep a stuck run going).
+// A passing check is progress for the clock (checks.js says why).
 const { check, run } = checks({ onPass: () => virtualClock.progress() });
 // Lets queued media events and the fake server's round trips run: each turn is one setTimeout(0).
 const turns = async (n = 40) => { for (let i = 0; i < n; i++) { await new Promise(r => setTimeout(r, 0)); } };

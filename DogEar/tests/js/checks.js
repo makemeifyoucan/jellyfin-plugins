@@ -2,17 +2,20 @@
 // The checks a DogEar JS suite counts, and how its run ends, the same for every suite: a failed check prints a line
 // starting with FAIL, the last line is "N passed, M failed", and the exit code is 1 when a check failed (2 when the
 // suite's main throws). build.sh reads that last line and fails a suite that exits 0 without it.
-//   const { check, run } = checks({ onPass });  // onPass: run on each passing check (the virtual clock's progress())
+//   const { check, run } = checks({ onPass });
 //   run(async () => { ...; check(name, ok, detail); ... });
+// onPass runs on each passing check: a suite on the virtual clock passes its progress(), since the clock stops a run
+// after 60 minutes of page time with none. A failure is not progress, so a rejection that comes back every tick can't
+// keep a stuck run going.
 const util = require('util');
 
-function checks({ onPass } = {}) {
+function checks({ onPass = () => {} } = {}) {
     let pass = 0, fail = 0, lastCheck = 'none yet';
     const summary = () => console.log(`\n${pass} passed, ${fail} failed`);
     // detail: a string as it is (a stack keeps its lines), anything else on one line.
     function check(name, ok, detail) {
         lastCheck = name;
-        if (ok) { pass++; if (onPass) { onPass(); } return; }
+        if (ok) { pass++; onPass(); return; }
         fail++;
         const shown = detail === undefined ? '' : ' ' + (typeof detail === 'string' ? detail : util.inspect(detail, { breakLength: Infinity }));
         console.log('FAIL ' + name + shown);

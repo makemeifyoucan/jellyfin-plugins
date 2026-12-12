@@ -9,9 +9,9 @@ function check(name, ok, detail) {
     if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail === undefined ? '' : ' ' + JSON.stringify(detail))); }
 }
 // A suite of a few lines, its main's body `body`: its exit code, its stdout's lines with something on them, its stderr.
-const suite = (body, before = '') => {
+const suite = body => {
     const code = `const { check, run } = require(${JSON.stringify(path.join(__dirname, 'checks'))}).checks({ onPass: () => console.log('progress') });\n` +
-        `${before}\nrun(async () => {\n${body}\n});\n`;
+        `run(async () => {\n${body}\n});\n`;
     const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 30000 });
     return { status: r.status, lines: r.stdout.split('\n').filter(l => l.trim()), stderr: r.stderr };
 };
@@ -34,7 +34,7 @@ const last = list => list[list.length - 1];
     const r = suite("check('a', true); Promise.reject(new Error('nobody catches this'));\n" +
         "await new Promise(r => setTimeout(r, 10)); check('b', true);");
     check('a rejection nothing catches: a FAIL naming the last check and the error',
-        r.lines.some(l => l === 'FAIL a promise rejected with nothing to catch it, after "a" Error: nobody catches this'), r.lines);
+        r.lines.includes('FAIL a promise rejected with nothing to catch it, after "a" Error: nobody catches this'), r.lines);
     check('a rejection nothing catches: the run goes on to its end', r.status === 1 && last(r.lines) === '2 passed, 1 failed', r);
 }
 {
