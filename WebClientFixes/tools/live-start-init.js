@@ -1,7 +1,8 @@
 // Web Client Fixes' set-up for the shared start-up check (tools/live-start.js, README at the repository root):
-//   JELLYFIN_LIVE_PLUGINS=WebClientFixes ./tools/live-server.sh
-//   node tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android \
-//       --init-module WebClientFixes/tools/live-start-init.js
+//   flock -o <repository>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
+//     export JELLYFIN_LIVE_PLUGINS=WebClientFixes; ./tools/live-server.sh &&
+//     node tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android \
+//       --init-module WebClientFixes/tools/live-start-init.js'
 // page runs in each page before it is parsed, with arg, every fix in fixes.js: every fix on, whatever the server saved,
 // and a throw at load (failing the run) when one didn't come on, something failed at the start (W.failed) or the script
 // didn't time its start. README *Build and test* says why.

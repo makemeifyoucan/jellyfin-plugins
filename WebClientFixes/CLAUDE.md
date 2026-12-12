@@ -17,18 +17,18 @@ Web Client Fixes' own parts.
   so a method is wrapped once however many fixes step into it; a few older wrappers of a method only one fix steps into
   go straight through `keepMarks`, and move onto `chainMethod` when a second fix steps in. A few shared functions
   (`Events.trigger`, `fetch`, the query client's `invalidateQueries`) have one wrapper with a table of the fixes that
-  want each call instead (`onTrigger`, `wrapFetch`, `onInvalidate`), which stay as they are. Every wrapper
-  goes through `keepMarks`, which keeps another plugin's marks on the function it wraps and counts Web Client Fixes' own
-  wraps for the wrapper guard (below).
+  want each call instead (`onTrigger`, `wrapFetch`, `onInvalidate`), which stay as they are; `onXhrOpen` keeps such a
+  table on one `beforeMethod` wrap of `XMLHttpRequest`'s `open()`. Every wrapper goes through `keepMarks`, which keeps
+  another plugin's marks on the function it wraps and counts Web Client Fixes' own wraps for the wrapper guard (below).
 - **Tests on the old code:** save the old script with `git show
   HEAD:WebClientFixes/Jellyfin.Plugin.WebClientFixes/Web/fixes.js > <scratch>/old.js`, then run
   `WCF_SCRIPT=<scratch>/old.js node WebClientFixes/tests/js/fixes.test.js`. Each new test should fail there; the same
   for a review's fixes. For the server tests, run the new test in a worktree at the parent commit, with only the test
   file brought over.
-- **Live,** with Web Client Fixes alone: the fix on, checking, watching, and off (where the bug shows). Keep the script
-  in the scratchpad.
-- **Its ledger entry:** `chosen`, then `fixed` with `fix` and `since` at the release; a `web-<slug>` entry is folded into
-  `fix-<id>`. A `dogear-` copy only when the bug also hits books in DogEar's player or pages.
+- **Live** (root fix step 5): each of the fix's modes, on, checking, watching and off (where the bug shows). Keep the
+  script in the scratchpad.
+- **Its ledger entry** (root *The bug ledger*): `chosen` while the fix is under way; a `web-<slug>` entry is folded
+  into `fix-<id>`.
 
 The changelog line gives the script's size as devices get it (stripped by `StripComments` in `Api/FixesController.cs`,
 then Brotli), to the nearest KB: the server tests print it on every build.
@@ -46,24 +46,25 @@ then Brotli), to the nearest KB: the server tests print it on every build.
 
 ## The guards
 
-The script's size (the server tests: 60 KB with Brotli), its start-up time (the shared `tools/live-start.js` with
-`tools/live-start-init.js`, in a real Jellyfin) and its wraps, each function once and the fixes in each chain counted
-(the browser tests); README *Build and test* has the details. When one fails, make the change cheaper first. Raise a
-budget, or add a wrap (or a fix in one) to the recorded list, only on purpose, and say why in the commit. These are the
-root `CLAUDE.md`'s *Scripts every device loads* budgets for `fixes.js`.
+These are the root `CLAUDE.md`'s *Scripts every device loads* budgets for `fixes.js`: its size (the server tests: 60 KB
+with Brotli), its start-up time (the shared `tools/live-start.js` with `WebClientFixes/tools/live-start-init.js`, in a
+real Jellyfin) and its wraps, each function once and the fixes in each chain counted (the browser tests); its README's
+*Build and test* has the details. When one fails, make the change cheaper first. A new wrap, or a fix joining a chain,
+in the recorded list raises that budget: only on purpose, and say why in the commit.
 
 ## Review levels
 
 On top of the root `CLAUDE.md`'s list, these take an `xhigh` review: `keepMarks` and the shared hooks (`chainMethod`,
-`beforeMethod`, `afterMethod`, `onPlay`, `onTrigger`, `wrapFetch`, `onXhrOpen`, `wrapGetter`), the fixes on the playback
-path (`stale-player`, `stream-*`, `next-stop`, `early-tracks`, `wake-audio`, `audio-*`), the reports and their counts
-(`report`, `FixLog`, `applied.json`), and the server's index injection and request filters (`Web/`).
+`beforeMethod`, `afterMethod`, `onPlay`, `onTrigger`, `wrapFetch`, `onInvalidate`, `onXhrOpen`, `wrapGetter`), the fixes
+on the playback path (`stale-player`, `stream-*`, `next-stop`, `early-tracks`, `wake-audio`, `audio-*`), the reports and
+their counts (`report`, `FixLog`, `applied.json`), and the server's index injection and request filters (`Web/`).
 
 ## When to do what
 
-- **Every change:** the live check alone is `tools/live-pages.js`, and when `fixes.js` changed the start-up check:
-  `node tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android
-  --init-module WebClientFixes/tools/live-start-init.js`.
+- **When a live check is due** (root *When to do what*), inside the lock with Web Client Fixes alone (root *The lock*):
+  `tools/live-pages.js`, and when `fixes.js` changed the start-up check, `node tools/live-start.js --plugin
+  WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android --init-module
+  WebClientFixes/tools/live-start-init.js`.
 - **Before a release:** README *Releasing*, every step. The final check runs the new fixes' live scripts,
   `tools/live-pages.js`, the start-up check (with `--together`) and DogEar's `live-player.js` with every plugin
   installed.
@@ -83,12 +84,12 @@ path (`stale-player`, `stream-*`, `next-stop`, `early-tracks`, `wake-audio`, `au
   page's clock and timers: a test that sets the page's `Date.now` sets the cache's too, and a failed fetch is retried
   twice, a second and then two apart, as jellyfin-web's client does. Where the retries aren't the point, give the
   query `retry: false`.
-- DogEar's live check (`DogEar/tools/live-player.js`) needs Long Book (two 165 s files), Live Book (one file with
-  chapters) and Multi Book (three files) in the live server's library; a new container may lack the last two. Make them
-  with `ffmpeg` (Live Book's chapters from an ffmetadata file, a plain chapter title for the last one) and scan the
-  library (`POST /Library/Refresh`).
+- DogEar's live check (`DogEar/tools/live-player.js`) needs Long Book, Live Book and Multi Book in the live server's
+  library: `./tools/live-media.py --sets books` makes them (README at the repository root).
 
 ## Agents
 
-Most of Web Client Fixes is one file, so parallel fix agents each take one fix's section of `fixes.js`, and the
-conversation merges them. Two agents changing the shared helpers at once: no.
+Most of Web Client Fixes is one file, so its lanes are an exception to the root's *Lanes only where files don't
+overlap*: parallel fix agents each take one fix's section of `fixes.js` and of `tests/js/fixes.test.js`, nothing else.
+The conversation writes the parts every fix touches (`Fixes.cs`, `PluginConfiguration`, README's table and *Checking*,
+the shared helpers) itself, before or after the agents, and cherry-picks their commits.
