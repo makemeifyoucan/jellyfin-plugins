@@ -10584,6 +10584,13 @@ async function speedChanges(fixes, opts = {}) {
         console.log(`\n${pass} passed, ${fail} failed`);
         process.exit(1);
     });
+    // A promise rejected with nothing to catch it (a throw in a callback of the script's, a fake's or a test's) is a
+    // failed check, and the run goes on: Node would end the run there, with the checks after it never run. A test of an
+    // older script (WCF_SCRIPT) meets these most.
+    process.on('unhandledRejection', e => {
+        fail++;
+        console.log('FAIL a promise rejected with nothing to catch it: ' + String((e && e.stack) || e).replace(/\n/g, '\\n'));
+    });
     // Started one at a time, with the timers due let run between them: building every block's first window takes
     // seconds, and no timer of a block started early would fire until the last one had begun.
     const running = [];
