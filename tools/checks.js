@@ -1,5 +1,5 @@
 'use strict';
-// The checks a DogEar JS suite counts, and how its run ends, the same for every suite: a failed check prints a line
+// The checks a plugin's JS suite counts, and how its run ends, the same for every suite: a failed check prints a line
 // starting with FAIL, the last line is "N passed, M failed", and the exit code is 1 when a check failed (2 when the
 // suite's main throws). build.sh reads that last line and fails a suite that exits 0 without it.
 //   const { check, run } = checks({ onPass });  // once per run: it listens on process

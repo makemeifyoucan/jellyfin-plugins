@@ -1,6 +1,6 @@
 'use strict';
-// checks.js, the end of a run every DogEar JS suite shares: each way a run ends, in a child process of a few lines.
-// node tests/js/checks.test.js
+// tools/checks.js, the end of a run a plugin's JS suites share: each way a run ends, in a child process of a few lines.
+// node tools/tests/checks.test.js
 const path = require('path');
 const { spawnSync } = require('child_process');
 
@@ -10,7 +10,7 @@ function check(name, ok, detail) {
 }
 // A suite of a few lines, its main's body `body`: its exit code, its stdout's lines with something on them, its stderr.
 const suite = body => {
-    const code = `const { check, run } = require(${JSON.stringify(path.join(__dirname, 'checks'))}).checks({ onPass: () => console.log('progress') });\n` +
+    const code = `const { check, run } = require(${JSON.stringify(path.join(__dirname, '..', 'checks'))}).checks({ onPass: () => console.log('progress') });\n` +
         `run(async () => {\n${body}\n});\n`;
     const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 30000 });
     return { status: r.status, lines: r.stdout.split('\n').filter(l => l.trim()), stderr: r.stderr };
@@ -67,7 +67,7 @@ const last = list => list[list.length - 1];
     check('a main that throws: no summary, so build.sh shows its output', !r.lines.some(l => / passed, /.test(l)), r.lines);
 }
 {
-    const r = suite("check('a', true); try { require(" + JSON.stringify(path.join(__dirname, 'checks')) + ").checks(); } " +
+    const r = suite("check('a', true); try { require(" + JSON.stringify(path.join(__dirname, '..', 'checks')) + ").checks(); } " +
         "catch (e) { check('second: ' + e.message, false); }\n" +
         "check('listeners', process.listenerCount('unhandledRejection') === 1 && process.listenerCount('beforeExit') === 1);");
     check('checks() a second time in a run: it throws, adding no listeners', r.lines.includes('FAIL second: checks() is called once per run') &&

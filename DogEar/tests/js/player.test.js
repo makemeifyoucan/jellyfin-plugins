@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { JSDOM, VirtualConsole } = require('jsdom');
 const { installFakeMedia, makePlaybackManager, makeDeps, makeEvents, eventsOf } = require('./fake-jellyfin');
-const { checks } = require('./checks');
+const { checks } = require('../../../tools/checks');
 
 // DOGEAR_WEB=<folder>: the scripts of another version, to see a new test fail on the code before its fix.
 const SRC = fs.readFileSync(path.join(process.env.DOGEAR_WEB || path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Web'), 'player.js'), 'utf8');
@@ -18,7 +18,7 @@ const TICKS = 10000000;
 const MIN = 60 * TICKS;
 const S = TICKS;
 
-// A passing check is progress for the clock (checks.js says why).
+// A passing check is progress for the clock (tools/checks.js says why).
 const { check, run } = checks({ onPass: () => virtualClock.progress() });
 // Lets queued media events and the fake server's round trips run: each turn is one setTimeout(0).
 const turns = async (n = 40) => { for (let i = 0; i < n; i++) { await new Promise(r => setTimeout(r, 0)); } };
