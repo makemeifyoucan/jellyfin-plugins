@@ -22,7 +22,7 @@
  *
  * window.__dogearPlayer is how audiobooks.js reaches it (see "for DogEar", at the end of the player), and how the
  * player reaches DogEar: through the hooks audiobooks.js sets on it (hub.log, hub.rewindSeconds, hub.ended,
- * hub.started, hub.seeked, hub.rateChosen and hub.ready), each called where it applies.
+ * hub.started, hub.seeked, hub.rateChosen and hub.ready).
  *
  * One script, one closure: constants, what the device has, DogEar's answers until the player is made and the one
  * wrapper of Events.trigger (onTrigger), then five parts (marked "// ===="), some in sections (marked "// ----"). The
@@ -897,8 +897,7 @@
         // into Web Audio only once and stays routed, so the path is built once, from a tap (a context created without
         // one would start silent), and the boost is switched in and out of it. Never on iOS: Web Audio breaks speed
         // and pitch there. In the Android app it is built (boost off) as soon as the element plays, in a context that
-        // already runs (see "the Android app's audio output"). Android puts its context to sleep: see "the sound path's
-        // sleep".
+        // already runs (see "the Android app's audio output").
         function buildGraph(running) {
             var AC = audioContextClass();
             var ctx = running || new AC();
@@ -939,9 +938,9 @@
 
         // ================================================================ Jellyfin's bugs
         //
-        // Bugs of jellyfin-web's and the apps' that reach books in this player, worked around for it and its element
-        // alone. Elsewhere in this file: a remote source keeps CORS once the element is routed (play), and the speed and
-        // the position survive every new stream (applyRate, fileMs and addedMs), where jellyfin-web would lose them.
+        // Bugs of jellyfin-web's and the apps' that reach books in this player. Elsewhere in this file: a remote source
+        // keeps CORS once the element is routed (play), and the speed and the position survive every new stream
+        // (applyRate, fileMs and addedMs), where jellyfin-web would lose them.
 
         function elementPlays() {
             return !!el && !!opts && !el.paused && !el.ended;
@@ -969,8 +968,7 @@
         var lastWake = 0, sleepTimer = null, sleepWakes = 0, wakeOnTap = null;
         var startAsleep = null; // a stream starting, until its sound path is seen awake or it stops (see fellAsleep)
 
-        // The element's 'play' (see "the element"): the sound path woken should it be asleep, and watched while the
-        // element plays into it asleep (fellAsleep).
+        // The element's 'play' (see "the element"): the sound path woken, and watched while asleep (fellAsleep).
         function elementPlayed() {
             wake('play');
             sleepWakes = 0; // played again: a fresh round of wakes, should its sound path stay asleep
@@ -1018,8 +1016,7 @@
         // The element plays into a sleeping context: its context fell asleep (it says so), or the element started or went
         // on in one ('play': the element's clock may not move then, nor its play() settle). Woken, then again 3 s on while
         // it stays asleep (Android can say yes and leave it asleep), twice in all, and never sooner than 3 s after the last
-        // wake, so a context the system keeps taking can't make a loop of it. Then it waits for the next play, tap, or the
-        // page back in front.
+        // wake, so a context the system keeps taking can't make a loop of it.
         function fellAsleep() {
             clearTimeout(sleepTimer);
             sleepTimer = null;
@@ -1197,9 +1194,9 @@
         // setActivePlayer('localplayer') with no player current clears the target and announces nothing (line 796).
         //
         // Let go at that stop, no player is current until the new item starts. A Stop in that time still reaches this
-        // player (see "a stop between two items"). Should playbackManager give up on the new item
-        // instead (cancelPlayback: the server refused it, say, or had no stream for it), cancelPlayback finds no player
-        // current, so it neither removes this one nor announces the player change (`playbackmanager.js` cancelPlayback,
+        // player (see "a stop between two items"). Should playbackManager give up on the new item instead
+        // (cancelPlayback: the server refused it, say, or had no stream for it), it finds no player current, so it
+        // neither removes this one nor announces the player change (`playbackmanager.js` cancelPlayback,
         // removeCurrentPlayer: 12.4 lines 2437 and 936), and the now-playing bar and the media session (Android's
         // notification), which follow playerchange, stay on the book. The change it would have announced, had this player
         // not been let go, is announced here.
@@ -1351,10 +1348,10 @@
         // playAfterBitrateDetect: 12.4 lines 2403 and 2653, its stop at 2664, its play() at 2788). When a file ends with
         // another queued, jellyfin-web names the next item in its stop, keeps this player current and goes on a moment
         // later (onPlaybackStopped: the user's settings, then nextTrack, line 3620). A Stop (DogEar's, Jellyfin's, the
-        // Android notification's, a remote's) that comes before the item playing is stopped stops it, and the new one
-        // plays after. Once it is stopped, the Stop finds this player holding nothing: playbackManager.stop clears its
-        // _playNextAfterEnded and calls this player's stop (line 4087), which has nothing to stop, so no 'stopped' goes
-        // out and nothing more happens (the queue kept, this player current), and the new item plays all the same.
+        // Android notification's, a remote's) before the item playing is stopped stops it, and the new one plays after.
+        // Once it is stopped, playbackManager.stop clears its _playNextAfterEnded and calls this player's stop (line
+        // 4087), which has nothing to stop: no 'stopped' goes out, the queue is kept, this player stays current, and
+        // the new item plays all the same.
         // Where another player is current (a song before a book's file), the Stop goes to it, and the book's file plays
         // after it too.
         //
@@ -1582,8 +1579,7 @@
         // (`remotecontrol.js` line 567) is skipped too. Here the 'playbackstop' events of this player (its own, and
         // playbackManager's naming it) call each listener on its own (a failure is still thrown, on its own, for the
         // console), and when one failed and none went back, with nothing to play next and Now Playing open, the step
-        // back is taken. Events.trigger is shared by everything: this is a job of the script's one wrapper of it
-        // (onTrigger), and every other event goes on to the trigger it found.
+        // back is taken: a job of the script's one wrapper of Events.trigger (onTrigger).
         function guardStopEvents() {
             onTrigger(events, 'playbackstop', function (obj, args) {
                 var info = args && args[0];
@@ -1706,9 +1702,8 @@
 
         // ---- set up as the player is made
 
-        // Once, as the player is made, for the sections above: the guard on 'playbackstop' events (see "a failing
-        // 'playbackstop' listener"), the TV remote's Pause key, a change of page's 'pagehide' (see "KDE Plasma's media
-        // controls"), and the sound path woken when the page is back in front (see "the sound path's sleep").
+        // Once, as the player is made, for the sections above: the guard on 'playbackstop' events, the TV remote's
+        // Pause key, a change of page's 'pagehide' (KDE Plasma), and the sound path woken when the page is back in front.
         guardStopEvents();
         window.addEventListener('keydown', onPauseKey, true);
         document.addEventListener('pagehide', function (e) {
@@ -1822,8 +1817,7 @@
             return wake(reason || 'asked');
         };
 
-        // Until when jellyfin-web may still be changing items (see "changes of item"), 0 when it isn't: this player holds
-        // nothing, or the old item, until the new one starts.
+        // Until when jellyfin-web may still be changing items (see "changes of item"), 0 when it isn't.
         hub.changing = changeUnderWay;
 
         // When playbackManager was last asked to stop what plays (Date.now's ms), 0 if not since this player's first
