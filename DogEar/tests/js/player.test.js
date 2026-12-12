@@ -1566,6 +1566,21 @@ function done(t, name) {
         done(t, 'changing');
     }
     {
+        // ... a play that fails before it stops anything (its items not fetched: playbackManager.play rejects,
+        // `playbackmanager.js` 12.4 lines 2152-2155) is under way until it fails, and no longer then.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const p = t.pm.play({ ids: ['gone'], serverId: 'srv1' });
+        const during = t.hub.changing();
+        let failed = false;
+        await p.catch(() => { failed = true; });
+        check('changing: a play that fails before its stop, until it fails', during > t.w.Date.now() && failed && t.hub.changing() === 0
+            && t.hub.item() === A && t.el().paused === false, { during: during - t.w.Date.now(), failed, changing: t.hub.changing() });
+        done(t, 'changing, a play that fails');
+    }
+    {
         // hub.started: how each stream's start went, once its play() has settled (DogEar times its starts from Play by it,
         // and sends a book again only when it never reached the player).
         const A = book('a1', 30), R = book('r1', 30), F = book('f1', 30), P = book('p1', 30), Q = book('q1', 30);
@@ -2004,6 +2019,25 @@ function done(t, name) {
         check('leftover: ...its player announced as current again: let go with its target, as jellyfin-web lets a player go',
             JSON.stringify(changes) === JSON.stringify([['dogear', null]]), changes);
         done(t, 'leftover video');
+    }
+    {
+        // ... that video's play settles with no event of jellyfin-web's (the app's player keeps its own playlist): the
+        // change of item its stop announced is over as it settles, not 15 s on.
+        const A = book('a1', 30), V = video('v1');
+        const t = await setup({ items: { a1: A }, pm: { videoPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.media.advance(t.el(), 5);
+        let atStop = 0, events = 0;
+        t.deps.events.on(t.pm, 'playbackstop', (e, info) => {
+            atStop = info.nextItem === V ? t.hub.changing() : atStop;
+        });
+        ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(type => t.deps.events.on(t.pm, type, () => { events++; }));
+        await t.pm.play({ items: [V] });
+        check('leftover: the video\'s play settles with no event of its own: the change of item its stop announced is over then',
+            atStop > t.w.Date.now() && events === 0 && t.pm.videoPlays.length === 1 && t.hub.item() === null && t.hub.changing() === 0,
+        { atStop: atStop - t.w.Date.now(), events, videos: t.pm.videoPlays.length, changing: t.hub.changing() });
+        done(t, 'leftover video, its play settled');
     }
     {
         // A video queued after the book's file (the Android app, with the user's autoplay on): jellyfin-web stops the file
