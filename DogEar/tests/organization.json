@@ -1,6 +1,6 @@
 {
     "Jellyfin.Plugin.DogEar/Web/audiobooks.js": {
-        "functions": { "look": 94, "playBook": 103, "buildPlayer": 96, "openEdit": 82, "openCombine": 150 }
+        "functions": { "look": 94, "playBook": 102, "buildPlayer": 96, "openEdit": 82, "openCombine": 150 }
     },
     "Jellyfin.Plugin.DogEar/Web/player.js": { "functions": { "self.play": 94 } }
 }

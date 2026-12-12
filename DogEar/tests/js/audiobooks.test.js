@@ -969,6 +969,18 @@ run(async () => {
         check('start-up: Jellyfin\'s viewshow right after does not ask again', gets('Audiobooks/Home').length === 1);
         w.close();
     }
+    for (const late of [10000, 20000]) {
+        // the settings answered late (dogear-tests-timer-gaps): the early rows used up to 15 s after they were asked for,
+        // asked for again after that
+        const { w, doc, calls } = await setup('#/home', { __before: d => {
+            const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+            api.getJSON = url => (/Client\/Config/.test(url) ? new Promise(r => setTimeout(r, late)).then(() => getJSON(url)) : getJSON(url));
+        } });
+        await wait(late + 1500);
+        const home = calls.filter(c => c.path === 'Audiobooks/Home').length, cards = doc.querySelectorAll('.abp-shelf-cl .abp-card').length;
+        check(`start-up, the settings ${late / 1000} s late: the early rows ${late < 15000 ? 'used' : 'asked for again'}, and shown`, home === (late < 15000 ? 1 : 2) && cards > 0, { home, cards });
+        w.close();
+    }
     {
         // the last settings seen on this device had both rows off: no early request
         const { w, calls } = await setup('#/home', { __cfg: { ShowHomeShelf: false, ShowRecentlyAddedShelf: false }, __storage: { 'abp.homeRows': '0' } });
@@ -1897,6 +1909,42 @@ run(async () => {
         check('... the home rows\' request throwing before it goes out: asked for again on a later way home', thrown > 1 && homeAsks() > asked, thrown + ' ' + asked + ' ' + homeAsks());
         w.close();
     }
+    // ---------------- the home rows refused (a server restarting): asked for again in 10 s, then 20, 40... up to the poll's
+    // 5 minutes, not first at the poll (dogear-rows-failed-wait)
+    const refuseHome = state => d => {
+        const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+        api.getJSON = url => (/Audiobooks\/Home/.test(url) && ++state.asks && state.down ? REFUSED() : getJSON(url));
+    };
+    {
+        const state = { down: true, asks: 0 };
+        const { w, doc } = await setup('#/home', { __before: refuseHome(state) });
+        await wait(3200);
+        const homeAsks = () => state.asks, refused = homeAsks();
+        const noRows = doc.querySelectorAll('.abp-shelf').length === 0;
+        state.down = false;
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() + 11000;
+        await waitFor(() => doc.querySelectorAll('.abp-shelf').length > 0, 1500);
+        check('home rows refused on load, then answered: asked again within 10 s, and the rows show', refused >= 1 && noRows && homeAsks() === refused + 1
+            && doc.querySelectorAll('.abp-shelf').length > 0, { refused, asks: homeAsks(), noRows });
+        w.Date.now = realNow;
+        w.close();
+    }
+    {
+        const state = { down: true, asks: 0 };
+        const { w } = await setup('#/home', { __before: refuseHome(state) });
+        await wait(3200);
+        const homeAsks = () => state.asks, first = homeAsks();
+        const realNow = w.Date.now.bind(w.Date), counts = [];
+        for (const ahead of [11000, 25000, 32000, 60000, 73000]) {
+            w.Date.now = () => realNow() + ahead;
+            await wait(1200);
+            counts.push(homeAsks() - first);
+        }
+        check('home rows refused each time: asked again after 10 s, then 20 s, then 40 s, not more often', counts.join(',') === '1,1,2,2,3', counts.join(','));
+        w.Date.now = realNow;
+        w.close();
+    }
     {
         // ... the settings' request giving no promise (another script's wrapper of getJSON that doesn't hand its answer
         // on): failed as one that threw, so asked for again, and the home rows come
@@ -2613,6 +2661,11 @@ run(async () => {
         userDataChanged();
         await wait(2800);
         check('live refreshes held back while progress streams in (30 s apart)', calls.filter(c => c.path === 'Audiobooks/Home').length === afterFirst);
+        await wait(26000);
+        const at29 = calls.filter(c => c.path === 'Audiobooks/Home').length - afterFirst;
+        await wait(2000);
+        const at31 = calls.filter(c => c.path === 'Audiobooks/Home').length - afterFirst;
+        check('... and the held one refreshes once 30 s after the last, not before', at29 === 0 && at31 === 1, { at29, at31 });
         w.close();
     }
 
@@ -3818,6 +3871,16 @@ run(async () => {
         await wait(8200);
         check('no player: not sent again (it plays in Jellyfin\'s own player, which DogEar can\'t follow)', calls.filter(c => c.path === 'Audiobooks/Books/book2/Play').length === 1);
         check('no player: the lock screen is jellyfin-web\'s', meta.length === 1 && positions.length === 0, meta.length + ' ' + positions.length);
+        // Reported at most once every two minutes (dogear-tests-timer-gaps).
+        const reports = () => calls.filter(c => c.path === 'Audiobooks/Diagnostics').length;
+        await wait(100000);
+        await playFromLibrary(doc, 'book2');
+        await wait(600);
+        const at110 = reports();
+        await wait(14000);
+        await playFromLibrary(doc, 'book2');
+        await wait(600);
+        check('no player: reported again only two minutes after the last report', at110 === 1 && reports() === 2, { at110, after: reports() });
         w.close();
     }
 
@@ -4012,7 +4075,7 @@ run(async () => {
     // the server refuses commands, with that status.
     const castApi = (subs, device, session, net = {}) => calls => ({
         deviceId: () => device,
-        getSessions: q => Promise.resolve(q && q.DeviceId === device ? [{ Id: session }] : []),
+        getSessions: q => Promise.resolve(q && q.DeviceId === device ? [{ Id: session, UserId: 'user1' }] : []),
         sendCommand: (id, cmd) => {
             calls.push({ type: 'POST', path: 'Sessions/' + id + '/Command', body: cmd, failed: !!net.fail });
             return net.fail ? Promise.reject(Object.assign(new Error('refused'), { status: net.fail })) : Promise.resolve();
@@ -4754,6 +4817,41 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... the user signs out and another signs in between two runs of watchRemote, Jellyfin keeping its
+    // choice of device (dogear-remote-after-signout): the last user's control ends, their book there no longer shown,
+    // with no bye sent under the new user's token; the new user's page follows Jellyfin's choice again, from nothing
+    {
+        const subs = [];
+        let user = 'user1';
+        const { w, doc, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        w.ApiClient.getCurrentUserId = () => user;
+        // Jellyfin 12's session key holds the user (SessionManager.cs:481-482): another user, another session here. An
+        // admin is given every user's session on the device, the last user's first.
+        const sessions = [{ Id: 'sessA', UserId: 'user1' }];
+        w.ApiClient.getSessions = q => Promise.resolve(q && q.DeviceId === 'devA' ? sessions.slice() : []);
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book2', pos: 7 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        await openQueue(w);
+        const title = () => { const e = doc.querySelector('.abp-player .abp-title'); return e ? e.textContent : null; };
+        const before = title();
+        user = 'user2';
+        sessions.push({ Id: 'sessA2', UserId: 'user2' });
+        const hellosBefore = castSent(calls, 'sessB').filter(m => m.op === 'hello').length;
+        await wait(1100);
+        const after = title();
+        await wait(2200);
+        check('cast: the device that controls, another user signed in between two looks: the last user\'s book there no longer shown',
+            !!before && /Well|Hero|Ascension|Empire/.test(before) && after !== before && title() !== before, { before, after, later: title() });
+        check('... and no bye sent under the new user\'s token', !castSent(calls, 'sessB').some(m => m.op === 'bye'), JSON.stringify(castSent(calls, 'sessB').map(m => m.op)));
+        await waitFor(() => castSent(calls, 'sessB').filter(m => m.op === 'hello').length > 1, 3000);
+        const hellos = castSent(calls, 'sessB').filter(m => m.op === 'hello').map(m => m.from);
+        check('... and the new user\'s hellos are signed with their own session', hellosBefore > 0 && hellos.length > hellosBefore
+            && hellos.slice(0, hellosBefore).every(f => f === 'sessA') && hellos.slice(hellosBefore).every(f => f === 'sessA2'), JSON.stringify(hellos));
+        w.close();
+    }
+
     // ---------------- ... on the device controlled, the user signs out there while a book plays on (Jellyfin doesn't stop
     // it): no more reports to the device that controls it, with no token to send them with
     {
@@ -4771,6 +4869,192 @@ run(async () => {
         await wait(300);
         check('cast there: signed out, a book playing on: no report to the device that controls it', n > 0 && castSent(calls, 'sessA').length === n,
             JSON.stringify(castSent(calls, 'sessA').slice(n)));
+        w.close();
+    }
+
+    // ---------------- ... this session's id asked for the last user, answered once another has signed in: not kept, so
+    // the new user's hellos are signed with their own session
+    {
+        const subs = [];
+        let user = 'user1', answer = null;
+        const { w, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        w.ApiClient.getCurrentUserId = () => user;
+        const sessions = [{ Id: 'sessA', UserId: 'user1' }];
+        w.ApiClient.getSessions = q => (answer ? Promise.resolve(q && q.DeviceId === 'devA' ? sessions.slice() : [])
+            : new Promise(resolve => { answer = () => resolve(sessions.slice(0, 1)); }));
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!answer, 2500);
+        user = 'user2';
+        sessions.push({ Id: 'sessA2', UserId: 'user2' });
+        await wait(1100);
+        answer();
+        await waitFor(() => castSent(calls, 'sessB').some(m => m.op === 'hello'), 12000);
+        const hellos = castSent(calls, 'sessB').filter(m => m.op === 'hello').map(m => m.from);
+        check('cast: this session\'s id answered for the last user after another signed in: not used', hellos.length > 0
+            && hellos.every(f => f === 'sessA2'), JSON.stringify(hellos));
+        w.close();
+    }
+
+    // ---------------- ... on the device controlled, another user signs in there (no reload) and plays a book: the last
+    // user's remotes aren't sent it, under the new user's token
+    {
+        const subs = [];
+        let user = 'user1';
+        const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
+        w.ApiClient.getCurrentUserId = () => user;
+        const a = await addAudio(w, A1, 12 * 60);
+        await wait(300);
+        castSend(subs, 'sessA', 'sessB', 'hello', { book: 'book1' });
+        await wait(100);
+        const n = castSent(calls, 'sessA').length;
+        user = 'user2';
+        await wait(1100);
+        a.pause();
+        await wait(300);
+        a.play();
+        await wait(300);
+        check('cast there: another user signed in, a book playing: no report to the last user\'s remote', n > 0 && castSent(calls, 'sessA').length === n,
+            JSON.stringify(castSent(calls, 'sessA').slice(n).map(m => m.op)));
+        w.close();
+    }
+
+    // ---------------- ... on the device controlled, another user signs in there and, before DogEar's next look, pauses, and
+    // the last user's remote sends Play (dogear-remote-user-window): no report goes to that remote, the Play isn't done
+    {
+        const subs = [];
+        let user = 'user1';
+        const { w, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
+        w.ApiClient.getCurrentUserId = () => user;
+        const plays = recordPlays(pm);
+        const a = await addAudio(w, A1, 12 * 60);
+        await wait(300);
+        castSend(subs, 'sessA', 'sessB', 'hello', { book: 'book1' });
+        await wait(100);
+        const n = castSent(calls, 'sessA').length, p = plays.length;
+        user = 'user2';
+        a.pause();
+        castSend(subs, 'sessA', 'sessB', 'play', { book: 'book2' });
+        await wait(150);
+        check('cast there: another user signed in, before DogEar\'s next look: no report to the last user\'s remote, its Play not done',
+            n > 0 && castSent(calls, 'sessA').length === n && plays.length === p, { reports: castSent(calls, 'sessA').slice(n).map(m => m.op), plays: plays.length - p });
+        w.close();
+    }
+
+    // ---------------- ... a book's details kept for 15 s (dogear-tests-timer-gaps): the book's page loaded them, then the
+    // device controlled reports that book: within 15 s shown from the copy kept, after them asked for again
+    for (const after of [11000, 16500]) {
+        const subs = [];
+        const { w, doc, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        const gets = () => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book1').length;
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        const page = gets();
+        await wait(after - 800);
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(300);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 7 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(500);
+        await openQueue(w);
+        const title = doc.querySelector('.abp-player .abp-title'), shown = !!doc.querySelector('.abp-player .abp-remote') && !!title && title.textContent === single.Book.Title;
+        check(`a book's details kept 15 s: the device controlled reporting the book ${after / 1000} s after its page loaded them: ${after < 15000 ? 'not' : 'once'} asked for again, and shown`,
+            page === 1 && gets() - page === (after < 15000 ? 0 : 1) && shown, { page, again: gets() - page, shown });
+        w.close();
+    }
+
+    // ---------------- ... Play sent there, and the device doesn't report the book (dogear-tests-timer-gaps): "didn't
+    // start" said 15 s on, not before; the word shown 3.3 s, then going
+    {
+        const subs = [];
+        const { w, doc, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(1300);
+        await openQueue(w);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 7 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: null });
+        await wait(300);
+        doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(100);
+        const sentPlay = castSent(calls, 'sessB').some(m => m.op === 'play');
+        const said = () => [...doc.querySelectorAll('.abp-toast')].filter(t => /didn't start on Chrome/.test(t.textContent));
+        await wait(14700);
+        const at14 = said().length;
+        await wait(500);
+        const at15 = said().length;
+        await wait(2900);
+        const shown3 = said().length === 1 && !said()[0].classList.contains('toastHide');
+        await wait(300);
+        const hiding = said().length === 0 || said()[0].classList.contains('toastHide');
+        check('cast: Play sent there, the book not reported: "didn\'t start" 15 s on, not before, shown 3.3 s', sentPlay && at14 === 0 && at15 === 1 && shown3 && hiding,
+            { sentPlay, at14, at15, shown3, hiding });
+        w.close();
+    }
+
+    // ---------------- ... the book reported there fails to load here (dogear-tests-timer-gaps): asked for again 5 s after
+    // the failure, not sooner
+    {
+        const subs = [];
+        const { w, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        const getJSON = w.ApiClient.getJSON;
+        let refuse = true, asks = 0;
+        w.ApiClient.getJSON = url => (/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) && ++asks && refuse ? REFUSED() : getJSON(url));
+        const gets = () => asks;
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(1300);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 7 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(200);
+        const first = gets();
+        await wait(4000);
+        const at4 = gets() - first;
+        refuse = false;
+        await wait(2200);
+        const at6 = gets() - first;
+        check('cast: the book there not loaded here: asked for again 5 s on, not before', first >= 1 && at4 === 0 && at6 === 1, { first, at4, at6 });
+        w.close();
+    }
+
+    // ---------------- ... the control stored for other pages here every 2 s, not each second (dogear-tests-timer-gaps):
+    // well under bye's 5 s, with half the writes
+    {
+        const subs = [];
+        const { w, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await wait(1500);
+        const seen = new Set();
+        for (let i = 0; i < 48; i++) {
+            seen.add(w.localStorage.getItem('abp.remote.sessB'));
+            await wait(250);
+        }
+        check('cast: the control stored for other pages every 2 s (6 times in 12 s)', seen.size >= 6 && seen.size <= 7, seen.size);
+        w.close();
+    }
+
+    // ---------------- ... a report from a device this page doesn't control (dogear-tests-timer-gaps): no bye while another
+    // page here stored its control under 5 s ago; then bye, at most once a minute
+    {
+        const subs = [];
+        const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        await wait(500);
+        const byes = () => castSent(calls, 'sessX').filter(m => m.op === 'bye').length;
+        const report = () => castSend(subs, 'sessX', 'sessA', 'state', { tab: 't9', book: 'book1', pos: 0, paused: false, rate: 1 });
+        w.localStorage.setItem('abp.remote.sessX', String(w.Date.now() - 4000));
+        report();
+        await wait(200);
+        const stored4 = byes();
+        w.localStorage.setItem('abp.remote.sessX', String(w.Date.now() - 6000));
+        report();
+        await wait(200);
+        const stored6 = byes();
+        await wait(58000);
+        report();
+        await wait(200);
+        const at58 = byes();
+        await wait(2500);
+        report();
+        await wait(200);
+        const at61 = byes();
+        check('cast: a report from a device controlled by another page here 4 s ago: no bye; 6 s ago: bye; again only a minute on',
+            stored4 === 0 && stored6 === 1 && at58 === 1 && at61 === 2, { stored4, stored6, at58, at61 });
         w.close();
     }
 
@@ -4993,6 +5277,118 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- jellyfin-web 12.4's live connection is the SDK's socket (ServerConnections.js 51-57: apiClient.subscribe
+    // is apiClient._sdk's), and it never opens jellyfin-apiclient's own, whose isWebSocketOpen stays false
+    // (dogear-connection-open): DogEar asks the SDK's
+    const sdkConnection = status => d => {
+        const api = d.defaultView.ApiClient, legacy = [];
+        api.isWebSocketOpen = () => false;
+        api.ensureWebSocket = () => legacy.push('ensureWebSocket');
+        api.openWebSocket = () => legacy.push('openWebSocket');
+        api._sdk = { webSocket: { socketStatus: status } };
+        api.__legacy = legacy;
+    };
+    {
+        const { w, calls } = await setup('#/home', { __before: sdkConnection(1) });
+        await wait(3200);
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() + 61000;
+        await wait(1200);
+        const after61 = homeAsks();
+        w.Date.now = () => realNow() + 301000;
+        await wait(1200);
+        const after301 = homeAsks();
+        check('12.4\'s connection, the SDK\'s socket open: the home rows\' fallback poll waits its 5 minutes, not the 60 s of a connection down',
+            after61 === asked && after301 === asked + 1, { asked, after61, after301 });
+        w.ApiClient._sdk.webSocket.socketStatus = 'disconnected';
+        w.Date.now = () => realNow() + 301000 + 61000;
+        await wait(1200);
+        check('... and with the SDK\'s socket down, every 60 s', homeAsks() === after301 + 1 && w.ApiClient.__legacy.length === 0, { asks: homeAsks(), legacy: w.ApiClient.__legacy });
+        w.Date.now = realNow;
+        w.close();
+    }
+    {
+        // ... a command sent through the server (no player here) waits for the SDK's socket to reconnect (it does so on its
+        // own), and opens no socket of jellyfin-apiclient's beside it: one the server could send this device's commands to,
+        // which jellyfin-web doesn't listen to
+        const order = [];
+        const { w, doc } = await setup('#/home', { __noPlayer: true, __before: sdkConnection('disconnected') });
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => { if (/\/Play/.test(req.url)) { order.push(w.ApiClient._sdk.webSocket.socketStatus === 1 ? 'play' : 'play, closed'); } return ajax(req); };
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(300);
+        order.push('reconnected');
+        w.ApiClient._sdk.webSocket.socketStatus = 1;
+        await wait(900);
+        check('12.4\'s connection, the SDK\'s socket down: Play through the server waits for it, and no socket of jellyfin-apiclient\'s is opened',
+            order.join(',') === 'reconnected,play' && w.ApiClient.__legacy.length === 0, { order, legacy: w.ApiClient.__legacy });
+        w.close();
+    }
+
+    {
+        // ... the SDK waiting out its reconnect delay after a long outage, its socket closed (dogear-sdk-reconnect-now): it
+        // is asked to try now (Api.update with the same token), and Play goes once it opens, not 4 s on
+        const order = [];
+        const { w, doc } = await setup('#/home', { __noPlayer: true, __before: sdkConnection('disconnected') });
+        const ws = w.ApiClient._sdk.webSocket;
+        ws.socket = { readyState: 3 };
+        w.ApiClient._sdk.update = o => { order.push('update ' + o.accessToken); setTimeout(() => { ws.socketStatus = 1; }, 300); };
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => { if (/\/Play/.test(req.url)) { order.push(ws.socketStatus === 1 ? 'play' : 'play, closed'); } return ajax(req); };
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(1000);
+        check('12.4\'s connection, the SDK waiting out its reconnect delay: asked to try now, and Play goes once it opens',
+            order.join(',') === 'update ' + w.ApiClient.accessToken() + ',play' && w.ApiClient.__legacy.length === 0, { order, legacy: w.ApiClient.__legacy });
+        w.close();
+    }
+
+    // ---------------- 12.4's connection, the SDK's socket still down 4 s after a command through the server
+    // (dogear-tests-timer-gaps): sent then anyway (the server says whether it reaches the device), not before. Timer
+    // values in audiobooks.js no test pins, on purpose: ensureConnection's 200 ms poll (how soon an open socket is seen,
+    // within those 4 s), the popstate's 50 ms before onRoute and the rows' 50 ms since they were placed (a short wait for
+    // jellyfin-web's own DOM work: any small value does), and the sleep timer's wake 10 s before its end made earlier (a
+    // hidden page only wakes more often; a later one is pinned by 'sleep timer, page hidden').
+    {
+        const order = [];
+        const { w, doc } = await setup('#/home', { __noPlayer: true, __before: sdkConnection('disconnected') });
+        w.ApiClient._sdk.webSocket.socket = { readyState: 0 }; // still connecting: not asked to try again
+        w.ApiClient._sdk.update = () => order.push('update');
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => { if (/\/Play/.test(req.url)) { order.push('play'); } return ajax(req); };
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(3700);
+        const at37 = order.length;
+        await wait(800);
+        check('12.4\'s connection, the SDK\'s socket down for good: Play through the server sent 4 s on, not before', at37 === 0 && order.length >= 1, { at37, after: order.length });
+        check('... and a socket still connecting isn\'t asked to try again', !order.includes('update'), order);
+        w.close();
+    }
+
+    // ---------------- the home rows after a stop (dogear-tests-timer-gaps): asked for 1.5 s on, once the server has the
+    // last position, not at once
+    {
+        const { w, calls, pm } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(3500);
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, before = homeAsks();
+        pm.stop();
+        await wait(1300);
+        const at13 = homeAsks() - before;
+        await wait(500);
+        check('stopped on home: the rows asked for 1.5 s on, not before', at13 === 0 && homeAsks() - before === 1, { at13, after: homeAsks() - before });
+        w.close();
+    }
+
     // ---------------- the server says the device isn't connected: reconnect and send again
     {
         let attempts = 0;
@@ -5091,6 +5487,22 @@ run(async () => {
         await wait(50);
         check('start watch: another file\'s stream isn\'t the start\'s, the start file\'s outcome is', /stuck/.test(doc.body.textContent));
         await wait(800);
+        w.close();
+    }
+
+    // A start watched a minute at most (dogear-tests-timer-gaps): its file's outcome told 58 s after Play still counts,
+    // 62 s after it doesn't.
+    for (const after of [58000, 62000]) {
+        const { w, doc, hub } = await setup('#/home');
+        await addAudio(w, multiFiles[1].ItemId, 10);
+        await wait(1300);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="back"]').click(); // a start in part 1
+        await wait(after);
+        hub.started({ itemId: multiFiles[0].ItemId, outcome: 'asleep', asked: Date.now() });
+        await wait(50);
+        const told = /stuck/.test(doc.body.textContent);
+        check(`start watch: the start file's outcome ${after / 1000} s after Play ${after < 60000 ? 'counts' : 'no longer counts'}`, told === after < 60000, told);
         w.close();
     }
 
@@ -5452,6 +5864,22 @@ run(async () => {
         elem.classList.add('homeSectionsContainer');
         await wait(150);
         check('not on home: the rows stay off the page', !elem.querySelector('.abp-shelf'));
+        w.close();
+    }
+
+    // ---------------- sleep timer on a hidden page (dogear-tests-timer-gaps): its wake for the fade comes 10 s before the
+    // end, so 8 s before it the volume is already going down (the 1 s timer rests while hidden)
+    {
+        const { w, doc } = await setup('#/home');
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        await openQueue(w);
+        await setSleep(doc, '5');
+        setHidden(doc, true);
+        await wait(5 * 60000 - 8000);
+        const at8 = a.volume;
+        check('sleep timer, page hidden: 8 s before the end the fade has begun', at8 < 0.95 && at8 > 0, String(at8));
+        setHidden(doc, false);
         w.close();
     }
 

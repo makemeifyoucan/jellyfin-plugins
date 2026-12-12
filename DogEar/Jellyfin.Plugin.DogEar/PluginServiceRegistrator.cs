@@ -19,24 +19,6 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
 {
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
-        // The sources' client: the plugin's own name and version (not Jellyfin's), and a timeout and a cap on answers
-        // (SourceBase). With two copies loaded (see the remarks on Plugin) both configure this one named client, and
-        // each client made runs both copies' set-ups: only the copy that runs sets it up, or every lookup would send two
-        // User-Agents and Accepts. Covers are downloaded with Jellyfin's own client (CoverDownloader).
-        var version = typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
-        serviceCollection.AddHttpClient(SourceBase.HttpClientName, c =>
-        {
-            if (Plugin.StandsAside)
-            {
-                return;
-            }
-
-            c.Timeout = SourceBase.RequestTimeout;
-            c.MaxResponseContentBufferSize = SourceBase.MaxAnswerBytes;
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("Jellyfin-DogEar-Plugin/" + version);
-            c.DefaultRequestHeaders.Accept.ParseAdd("application/json");
-        });
-
         serviceCollection.AddSingleton<BookOverrides>();
         serviceCollection.AddSingleton<BookIndex>();
         serviceCollection.AddSingleton<ProgressStore>();

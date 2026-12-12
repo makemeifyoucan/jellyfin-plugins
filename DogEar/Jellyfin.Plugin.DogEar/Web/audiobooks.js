@@ -13,7 +13,8 @@
  *              reaching the player reliably [how long the player takes to respond] ·
  *              starting a book [what is queued with the book · watching the start until it plays] · commands ·
  *              smart rewind · voice boost · speed · sleep timer · next, previous and seeks by chapter ·
- *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote]
+ *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
+ *              the controlled device's reports and commands]
  *   UI         Jellyfin's parts · history: pages and dialogs · pages · dialogs [Escape and the Android back button] ·
  *              cards, rows and lists [cards · rows of cards · lists] · book actions · home rows · the Favorites tab ·
  *              the book page · a chapter's menu and the chapter editor · the series page · the library page ·
@@ -83,6 +84,7 @@
     var shelfLoading = false;  // or 'again': asked for meanwhile (refreshShelf)
     var earlyHome = null;      // {at, promise}: the home rows, asked for together with the settings when a load starts on home
     var shelfAt = 0; // last shelf refresh, so the periodic refresh doesn't repeat a fresh one
+    var shelfFailed = null;    // {at, wait}: the rows' last request failed: asked again after wait ms (refreshShelf)
     var homeSections = null;   // the user's Jellyfin home sections in slot order, from the Home request (see homeSlot)
 
     // ================================================================== playback
@@ -1448,21 +1450,40 @@
     // connected, reopened again and the command retried.
     var LOCAL_COMMANDS = { Seek: 'seek', Stop: 'stop' };
 
+    // jellyfin-web's live connection (12.0 to 12.4) is the SDK's socket (ServerConnections.js 51-57: apiClient.subscribe
+    // is apiClient._sdk's; WebSocketService.socketStatus is WebSocket.OPEN while open), and it never opens
+    // jellyfin-apiclient's own (isWebSocketOpen false for good). Without an SDK, jellyfin-apiclient's.
+    function sdkSocket(c) {
+        return c && c._sdk ? c._sdk.webSocket || {} : null;
+    }
+
     function connectionOpen() {
-        var c = client();
-        return !c || typeof c.isWebSocketOpen !== 'function' || c.isWebSocketOpen();
+        var c = client(), ws = sdkSocket(c);
+        return ws ? ws.socketStatus === 1 : !c || typeof c.isWebSocketOpen !== 'function' || c.isWebSocketOpen();
     }
 
     function ensureConnection() {
         if (connectionOpen()) {
             return Promise.resolve(true);
         }
-        diag('connection closed, reopening');
         var c = client();
-        try {
-            (c.ensureWebSocket || c.openWebSocket).call(c);
-        } catch (e) {
-            diag('reopen failed', String(e));
+        // The SDK reconnects on its own: a socket of jellyfin-apiclient's beside it could take this device's commands
+        // from the server, which sends them to one socket (WebSocketController.cs 98-128), unheard.
+        var ws = sdkSocket(c), s = ws && ws.socket;
+        if (ws) {
+            // After a long outage the SDK waits up to 5 min between tries (websocket-service.js calculateBackoffDelay):
+            // its socket closed, not still connecting, it tries now (Api.update, then updateUrl).
+            if (s && s.readyState === 3 && c.accessToken()) {
+                safely('reconnect', function () { c._sdk.update({ accessToken: c.accessToken() }); });
+            }
+            diag('connection closed, waiting');
+        } else {
+            diag('connection closed, reopening');
+            try {
+                (c.ensureWebSocket || c.openWebSocket).call(c);
+            } catch (e) {
+                diag('reopen failed', String(e));
+            }
         }
         return new Promise(function (resolve) {
             var since = { at: Date.now() };
@@ -1563,8 +1584,7 @@
             var to = remote, name = to.name || 'the other device', asked = to.asked = normId(bookId);
             sendRemote(to.id, 'play', { tab: to.tab, book: bookId, opts: opts }).then(function (s) {
                 if (s !== 'sent') {
-                    toast('Could not start playback on ' + name);
-                    return;
+                    return remote === to && toast('Could not start playback on ' + name); // none once userChanged
                 }
                 setTimeout(function () {
                     if (remote === to && to.asked === asked && !(to.last && normId(to.last.book) === asked)) {
@@ -2882,9 +2902,19 @@
         }
     }
 
+    // Another user signed in since start() last looked (each second, or at jellyfin-web's localusersignedin, which comes
+    // after its own work): forgotten now, so no Cast message goes or is taken for the last one meanwhile.
+    function userChanged() {
+        var c = client(), uid = knownUser && c && typeof c.getCurrentUserId === 'function' && safely('start', function () { return normId(c.getCurrentUserId()); });
+        if (uid && uid !== knownUser) {
+            safely('start', start);
+            return true;
+        }
+    }
+
     function onRemoteMessage(msg) {
         var cmd = msg && msg.Data, args = cmd && cmd.Arguments, op = args && args.Abp;
-        if (!op || cmd.Name !== 'SendKey' || !args.From || normId(cmd.ControllingUserId) !== knownUser) {
+        if (userChanged() || !op || cmd.Name !== 'SendKey' || !args.From || normId(cmd.ControllingUserId) !== knownUser) {
             return;
         }
         var data = null;
@@ -2905,7 +2935,7 @@
     // remote knows it by (from). Resolves to 'sent', 'failed', or 'gone' (the server has no such session).
     function sendRemote(to, op, data, from) {
         var c = client();
-        if (!c || !to || !signedIn()) {
+        if (!c || !to || !signedIn() || userChanged()) {
             return Promise.resolve('failed'); // signed out: no token to send it with (and Jellyfin ends the session)
         }
         return (from ? Promise.resolve(from) : ownSessionId()).then(function (me) {
@@ -2922,13 +2952,18 @@
     }
 
     function ownSessionId() {
-        var c = client();
+        var c = client(), forUser = knownUser;
         if (mySession || !c || typeof c.getSessions !== 'function' || typeof c.deviceId !== 'function') {
             return Promise.resolve(mySession);
         }
         return request(function () { return c.getSessions({ DeviceId: c.deviceId() }); }).then(function (list) {
-            mySession = (list && list[0] && list[0].Id) || null;
-            return mySession;
+            // This user's: an admin is given every user's session on this device (SessionManager.cs:2154-2158), and
+            // an answer for the last user (signed out since) isn't kept.
+            var mine = (Array.isArray(list) ? list : []).filter(function (s) { return normId(s.UserId) === forUser; })[0];
+            if (knownUser !== forUser) {
+                return null;
+            }
+            return (mySession = mine ? mine.Id : null);
         }, function () {
             return null;
         });
@@ -3001,7 +3036,7 @@
     // still loaded: the report waits until it has.
     function reportToWatchers(force) {
         var ids = Object.keys(watchers);
-        if (!ids.length) {
+        if (!ids.length || userChanged()) {
             return;
         }
         if (switching()) {
@@ -3181,14 +3216,17 @@
         }
     }
 
-    function leaveRemote() {
+    // quiet: no bye (another user signed in: forgetUser).
+    function leaveRemote(quiet) {
         var id = remote.id;
         remote = null;
         clearTimeout(remoteTimer);
         remoteTimer = null;
         remoteStopped();
         store('remote.' + id, null);
-        sendRemote(id, 'bye');
+        if (!quiet) {
+            sendRemote(id, 'bye');
+        }
     }
 
     // No longer showing the controlled device's book: nothing plays there, another book does, or it's no longer
@@ -3201,6 +3239,8 @@
             render();
         }
     }
+
+    // ---- the controlled device's reports and commands
 
     // A report. From the device controlled here: shown, if it is from the page followed there, or another page there
     // playing a book while that one doesn't. From a device no longer controlled from here (a page here that did closed
@@ -3289,7 +3329,9 @@
             if (s === 'sent') {
                 return;
             }
-            toast('Couldn\'t reach ' + name);
+            if (remote === to) {
+                toast('Couldn\'t reach ' + name);
+            }
             if (shown && remote === to && to.last === shown) {
                 to.last = before;
                 to.got = got;
@@ -4651,6 +4693,7 @@
         var early = earlyHome && elapsed(earlyHome.at) < 15000 ? earlyHome.promise : null;
         earlyHome = null; // used once; later refreshes ask again
         (early || api.get('Home', { limit: cfg.HomeShelfLimit })).then(function (home) {
+            shelfFailed = null;
             shelfLoaded();
             if (knownUser !== forUser) {
                 return; // asked for the user who has since signed out
@@ -4666,7 +4709,11 @@
                 fillShelf('la', 'Listen Again', cfg.ShowListenAgainShelf ? home.ListenAgain || [] : [], 'finished');
             }
             placeShelf();
-        }, shelfLoaded);
+        }, function () {
+            // Refused (a server restarting) or not sent: asked again in 10 s, 20, 40... up to the poll's 5 minutes.
+            shelfFailed = { at: Date.now(), wait: shelfFailed ? Math.min(shelfFailed.wait * 2, 300000) : 10000 };
+            shelfLoaded();
+        });
     }
 
     function shelfLoaded() {
@@ -6906,8 +6953,23 @@
             cfg.LibraryIds = [];
             cfg.LibraryName = null;
         }
+        // The last user's remotes here are told nothing more: the new user's book isn't theirs, nor the token to send it.
+        watchers = {};
+        reported = { key: null, at: 0, owed: false };
+        observed = null;
+        mySession = null; // Jellyfin 12's session key holds the user (SessionManager.cs:481-482): theirs is another
+        if (remote) {
+            // Signed out and in between two of watchRemote's looks, which see Jellyfin's same choice of device: the last
+            // user's control of it and its book go. No bye: the new user's token would send it for the last user's watch.
+            leaveRemote(true);
+            if (!state.itemId) {
+                state.detail = null;
+                render();
+            }
+        }
         earlyHome = null;
         shelfAt = 0;
+        shelfFailed = null;
         homeSections = null;
         Object.keys(shelves).forEach(function (key) {
             var sh = shelves[key];
@@ -7226,8 +7288,10 @@
             }
             safely('favorites', watchFavorites); // tab switches only change classes, which the DOM observer doesn't see
             safely('book buttons', detailButtons);
-            // Live updates keep the rows current; polling is the fallback for when the connection is down.
-            if (isHome() && elapsed(shelfAt) > (connectionOpen() ? 300000 : 60000)) {
+            // Live updates keep the rows current; polling is the fallback for when the connection is down, and a failed
+            // request is asked again sooner (refreshShelf).
+            if (isHome() && (elapsed(shelfAt) > (connectionOpen() ? 300000 : 60000)
+                || (shelfFailed && elapsed(shelfFailed.at) > shelfFailed.wait))) {
                 refreshShelf();
             }
         }

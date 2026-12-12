@@ -240,7 +240,7 @@ function wrapTrigger(Events, keepMarks) {
 // registered ('registered' triggered on pluginManager). OtherPlugin stands for the rest (the Android app's are on window
 // too). o: config (the server's answer to a request, see answerRequests: config.json without the player by default),
 // eventsFirst (window.Events there before player.js runs), wrapFirst (another plugin's wrapper on Events.trigger from the
-// moment window.Events is set, as Web Client Fixes puts its own), wrapAfter ('keepMarks' or 'plain': another plugin's
+// moment window.Events is set, as Web Client Fixes puts its own), eventsLate (ms before window.Events is set), wrapAfter ('keepMarks' or 'plain': another plugin's
 // wrapper on it once player.js has found window.Events, before the plugins load), depsEvents (the Events object the
 // player is made with, window.Events by default), fail (a name whose loading fails). chain: Events.trigger's, followed.
 async function startLikeJellyfin(list, o = {}) {
@@ -254,6 +254,9 @@ async function startLikeJellyfin(list, o = {}) {
     let chain = Events && followTrigger(Events);
     w.eval(SRC);
     await turns(3);
+    if (o.eventsLate) {
+        await new Promise(r => setTimeout(r, o.eventsLate)); // jellyfin-web's script added this long after (the Android app)
+    }
     if (!Events) {
         Events = eventsOf(w); // as jellyfin-web's script runs (index.ts init)
         chain = followTrigger(Events);
@@ -361,6 +364,15 @@ run(async () => {
         const t = await startLikeJellyfin(['DogEarPlayer', 'OtherPlugin'], { wrapFirst: true });
         check('on the list, another plugin\'s wrapper on Events.trigger first: DogEar\'s one wrapper on top of it, kept once the player is asked for',
             playerJs(t.afterAsked[0]) && t.Events.trigger === t.afterAsked[0] && t.chain.most === 1 && !t.hub.added && t.errors.length === 0, t.errors);
+        t.close();
+    }
+    for (const late of [55000, 65000]) {
+        // window.Events looked for a minute (LOOK_FOR_MS; dogear-tests-timer-gaps): jellyfin-web's script 55 s late is
+        // still seen, 65 s late isn't.
+        const t = await startLikeJellyfin(['OtherPlugin'], { eventsLate: late });
+        const added = t.pluginManager.plugins.some(p => p.id === 'dogearplayer');
+        check(`left out, jellyfin-web's script ${late / 1000} s late: the player ${late < 60000 ? 'adds' : 'no longer adds'} itself`, added === late < 60000 && t.errors.length === 0,
+            { loads: t.loads, errors: t.errors });
         t.close();
     }
     for (const how of ['', 'eventsFirst', 'wrapFirst']) {
@@ -881,6 +893,50 @@ run(async () => {
         check(`seek (transcode), the old stream ${how} before the new one: on from there in the same file`, near(t.hub.position(), 1210 * S)
             && t.hub.item() === A && t.rec.ended.length === 0 && reportsOf(t, 'stopped').length === 0, { pos: t.hub.position(), ended: t.rec.ended });
         done(t, `seek: old stream ${how}`);
+    }
+    for (const how of ['play', 'playPause']) {
+        // Play while the old stream, run out, waits for a seek's new stream (it shows paused, as the 'pause' before
+        // 'ended' always leaves it): the old stream isn't replayed from its start; the new stream's play lands the seek.
+        const { t, el, A, g } = await seekWithStreamHeld(25, 270, 20);
+        t.media.finish(el);
+        await turns();
+        const before = el.currentTime;
+        if (how === 'play') {
+            t.pm.unpause();
+        } else {
+            t.pm.playPause();
+        }
+        await turns();
+        check(`${how} while a run-out stream waits for a seek's new one: the old stream isn't replayed`, before > 0 && el.currentTime === before && el.paused === true
+            && t.hub.position() === 20 * MIN && t.hub.seeking() === true && t.rec.ended.length === 0 && logged(t, 'play before a seek\'s stream').length === 1,
+        { before, now: el.currentTime, paused: el.paused, pos: t.hub.position() });
+        g.release();
+        await turns();
+        const si = t.pm.streamInfos[1];
+        check(`${how} while a run-out stream waits for a seek's new one: the seek lands with the new stream, which plays`, t.pm.streamInfos.length === 2
+            && si.item === A && si.playerStartPositionTicks === 20 * MIN && t.player.currentSrc() === si.url && t.player.paused() === false
+            && t.rec.seeked.length === 1 && t.rec.seeked[0].to === 20 * MIN, { streams: t.pm.streamInfos.length, seeked: t.rec.seeked });
+        done(t, `seek: ${how} while the end waits`);
+    }
+    {
+        // Play once the seek is late but before waitsForSeek's timer runs (a hidden page's timers come late): the old
+        // stream isn't replayed either; the timer then ends the file.
+        const { t, el, B } = await seekWithStreamHeld(25, 270, 20);
+        t.media.finish(el);
+        await turns();
+        const before = el.currentTime, now = t.w.Date.now;
+        t.w.Date.now = () => now() + 15300;
+        t.pm.unpause();
+        await turns();
+        t.w.Date.now = now;
+        check('play once the seek is late, its timer not run yet: the old stream isn\'t replayed', before > 0 && el.currentTime === before
+            && el.ended === true && t.rec.ended.length === 0 && logged(t, 'play before a seek\'s stream').length === 1,
+        { before, now: el.currentTime, ended: t.rec.ended });
+        t.clock(15300);
+        await turns();
+        check('play once the seek is late, its timer not run yet: then the timer ends the file, and the next plays', t.rec.ended.length === 1
+            && t.pm.streamInfos.length === 2 && t.pm.streamInfos[1].item === B, { ended: t.rec.ended, streams: t.pm.streamInfos.length });
+        done(t, 'seek: play late, before the timer');
     }
     {
         // No new stream comes (the server never answers): once the seek is late, the end is the old stream's after all.
@@ -1516,6 +1572,37 @@ run(async () => {
         check('hub: fileLength() 0 for a transcode', t.hub.fileLength() === 0);
         check('hub: log() hook gets the player\'s events', t.rec.logs.some(l => l.event === 'player play'));
         done(t, 'hub');
+    }
+    {
+        // hub.clock(): the page's clock for every time the two scripts take and compare (dogear-clock-deadlines): Date.now()
+        // plus how far the device's clock has gone back so far. It never goes back, moves on at the real rate after a set
+        // back, and passes a jump forward through. No callers yet.
+        let back = 0;
+        const t = await setup({ beforeLoad: w => { const real = w.Date.now; w.Date.now = () => real() - back; } });
+        const start = t.w.Date.now();
+        const clock = () => (typeof t.hub.clock === 'function' ? t.hub.clock() : NaN); // a FAIL, not a crash, without it
+        const c0 = clock();
+        t.clock(5000);
+        const c1 = clock();
+        back = 10 * 60000; // set back 10 min
+        const c2 = clock();
+        t.clock(3000);
+        const c3 = clock();
+        back += 60000; // and another minute
+        const c4 = clock();
+        t.clock(2000);
+        const c5 = clock();
+        back -= 20 * 60000; // forward 20 min
+        const c6 = clock();
+        t.clock(1000);
+        const c7 = clock();
+        check('hub.clock: Date.now() until the device\'s clock goes back', c0 === start && c1 === start + 5000, { c0, c1, start });
+        check('hub.clock: a set back doesn\'t take it back, and it moves on at the real rate from there', c2 === c1 && c3 === c1 + 3000, { c1, c2, c3 });
+        check('hub.clock: set backs add up', c4 === c3 && c5 === c3 + 2000, { c3, c4, c5 });
+        check('hub.clock: a jump forward passes through', c6 === c5 + 20 * 60000 && c7 === c6 + 1000, { c5, c6, c7 });
+        check('hub.clock: the same function before the player is made and after, as the player\'s answers change', typeof t.hub.clock === 'function'
+            && (t.w.eval(SRC), true) && clock() === c7);
+        done(t, 'hub.clock');
     }
     {
         // hub.changing: until when jellyfin-web may still be changing items (0: it isn't), which DogEar asks when its book's

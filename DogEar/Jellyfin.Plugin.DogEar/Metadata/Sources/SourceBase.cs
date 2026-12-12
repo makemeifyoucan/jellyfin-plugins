@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using MediaBrowser.Common.Net;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.DogEar.Metadata;
@@ -13,8 +14,6 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// </summary>
 public abstract class SourceBase : IBookMetadataSource
 {
-    public const string HttpClientName = "Audiobooks";
-
     /// <summary>
     /// The longest a source's answer, or a cover (<see cref="CoverDownloader"/>), may take: past it, the request ends as
     /// HttpClient ends one past its timeout.
@@ -27,7 +26,29 @@ public abstract class SourceBase : IBookMetadataSource
     /// </summary>
     public const int MaxAnswerBytes = 16 * 1024 * 1024;
 
+    // The plugin's own name and version, not Jellyfin's: the services see who asks.
+    private static readonly string UserAgent = "Jellyfin-DogEar-Plugin/" + (typeof(SourceBase).Assembly.GetName().Version?.ToString(3) ?? "1.0.0");
+
     private readonly IHttpClientFactory _http;
+
+    /// <summary>
+    /// The client for one lookup or cover: Jellyfin's own, with the sources' timeout and cap.
+    /// </summary>
+    /// <remarks>
+    /// Jellyfin's own, so requests connect as Jellyfin's network settings say: IPv4 alone while IPv6 is off, its
+    /// default, and with it on IPv4 too once IPv6 hasn't answered in 200 ms (its handler's ConnectCallback:
+    /// jellyfin-server Jellyfin.Server/Startup.cs:88-108, src/Jellyfin.Networking/HappyEyeballs/
+    /// HttpClientExtension.cs:53-75). A client of the plugin's own would wait on a broken IPv6 route until the timeout.
+    /// Made for each request, so the timeout and cap set on it are its own (`IHttpClientFactory` makes a new one each
+    /// time; Jellyfin sets its own on one the same way: `src/Jellyfin.LiveTv/Listings/XmlTvListingsProvider.cs:104-105`).
+    /// </remarks>
+    internal static HttpClient Client(IHttpClientFactory http)
+    {
+        var client = http.CreateClient(NamedClient.Default);
+        client.Timeout = RequestTimeout;
+        client.MaxResponseContentBufferSize = MaxAnswerBytes;
+        return client;
+    }
 
     protected SourceBase(IHttpClientFactory http, ILogger logger)
     {
@@ -63,8 +84,12 @@ public abstract class SourceBase : IBookMetadataSource
 
         try
         {
-            var client = _http.CreateClient(HttpClientName);
-            using var resp = await client.GetAsync(new Uri(url), ct).ConfigureAwait(false);
+            // The User-Agent and Accept are the request's, in place of the client's.
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
+            request.Headers.UserAgent.ParseAdd(UserAgent);
+            request.Headers.Accept.ParseAdd("application/json");
+            using var client = Client(_http);
+            using var resp = await client.SendAsync(request, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 Logger.LogDebug("{Source} returned {Status} for {Url}", Name, (int)resp.StatusCode, url);

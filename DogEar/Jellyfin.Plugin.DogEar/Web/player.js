@@ -24,9 +24,10 @@
  * player reaches DogEar: through the hooks audiobooks.js sets on it (hub.log, hub.rewindSeconds, hub.ended,
  * hub.started, hub.seeked, hub.rateChosen and hub.ready).
  *
- * One script, one closure: constants, what the device has, DogEar's answers until the player is made and the one
- * wrapper of Events.trigger (onTrigger), then five parts (marked "// ===="), some in sections (marked "// ----"). The
- * first three are the player's constructor (DogEarPlayer) and share its state; the other two are outside it.
+ * One script, one closure: constants, what the device has, the page's clock (hub.clock), DogEar's answers until the
+ * player is made and the one wrapper of Events.trigger (onTrigger), then five parts (marked "// ===="), some in sections
+ * (marked "// ----"). The first three are the player's constructor (DogEarPlayer) and share its state; the other two are
+ * outside it.
  *   the player          (its state first) where it is in the file · the element · smart rewind ·
  *                       a file's end, a stop, an error · how a start went · speed and volume · where a seek lands ·
  *                       what jellyfin-web asks of a player · the voice boost's sound path
@@ -76,6 +77,19 @@
 
     var hub = window.__dogearPlayer = window.__dogearPlayer || {};
     hub.speeds = SPEEDS;
+
+    // The page's clock for the times both scripts compare (dogear-clock-deadlines): Date.now() plus how far the device's
+    // clock went back so far, so a set back stretches no wait. Never back (the time from the last reading to a set back
+    // is lost); a jump forward passes. Not performance.now(), which stops while a phone suspends the page.
+    var clockBack = 0, clockLast = 0;
+    hub.clock = function () {
+        var now = Date.now() + clockBack;
+        if (now < clockLast) {
+            clockBack += clockLast - now;
+            now = clockLast;
+        }
+        return (clockLast = now);
+    };
     // What DogEar (audiobooks.js) asks of the player, answered as for a player with nothing loaded until jellyfin-web
     // has made it: no item, no element, plain speed, no sound path. The player puts its own in when it is made (and
     // sets hub.player).
@@ -164,7 +178,7 @@
         var absolute = null;      // whether a transcode's clock starts at the file's (true) or at 0; null: not known yet
         var pendingStartS = null; // direct play: the start position, until the element has gone there
         var startSeek = false;    // the element is seeking to that start (its 'seeking' is queued): no seek of the listener's
-        var seekTo = null;        // {ms, from, at, element, n, late}: a seek on its way (see "where a seek lands")
+        var seekTo = null;        // {ms, from, at, element, n, late, held}: a seek on its way (see "where a seek lands")
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
         var pausedAt = 0;         // when the listener paused (smart rewind)
@@ -557,7 +571,9 @@
                 return false;
             }
             log(what + ' before a seek\'s stream', { toS: Math.round(s.ms / 1000) });
+            s.held = held; // until the timer below: unpause plays nothing before it, late or not
             setTimeout(function () {
+                s.held = null;
                 if (opts === held) {
                     again();
                 }
@@ -805,11 +821,19 @@
         self.unpause = function () {
             betweenFiles(false);
             pauseNext = startPaused = false;
-            if (el && opts) {
-                var p = el.play();
-                if (p && p.catch) {
-                    p.catch(function (e) { log('unpause refused', String(e && e.name)); });
-                }
+            if (!el || !opts) {
+                return;
+            }
+            var s = seekTo;
+            if (el.ended && s && !s.element && (seekOnItsWay() || s.held === opts)) {
+                // Ran out while a seek's new stream comes (waitsForSeek), or late with waitsForSeek's timer not run yet (a
+                // hidden page's timers come late): play would replay it from its start.
+                log('play before a seek\'s stream', { toS: Math.round(s.ms / 1000) });
+                return;
+            }
+            var p = el.play();
+            if (p && p.catch) {
+                p.catch(function (e) { log('unpause refused', String(e && e.name)); });
             }
         };
 
