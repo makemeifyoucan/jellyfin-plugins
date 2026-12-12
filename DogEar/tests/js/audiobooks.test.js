@@ -766,6 +766,97 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- ... and a load failing while a later one is on its way: the page keeps what it shows, then shows
+    // the later one (it showed "Could not load" until then)
+    {
+        // The book page: Favorite's refresh fails in 1 s; Mark played's, sent 100 ms later, answers in 1.5 s
+        const { w, doc, routes } = await setup('#/home');
+        const book = routes['Audiobooks/Books/book1'] = JSON.parse(JSON.stringify(single));
+        w.ApiClient.updateFavoriteStatus = (uid, id, fav) => { book.Book.IsFavorite = fav; return Promise.resolve({ IsFavorite: fav }); };
+        const ajax = w.ApiClient.ajax, getJSON = w.ApiClient.getJSON;
+        w.ApiClient.ajax = req => {
+            if (/book1\/Finished/.test(req.url)) {
+                book.Book.Progress = Object.assign({}, book.Book.Progress, { IsFinished: true });
+            }
+            return ajax(req);
+        };
+        await wait(500);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        const answers = ['fail', 'slow'];
+        w.ApiClient.getJSON = url => {
+            const r = getJSON(url);
+            if (!/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) || !answers.length) {
+                return r;
+            }
+            return answers.shift() === 'slow' ? r.then(x => wait(1500).then(() => x)) : wait(1000).then(REFUSED);
+        };
+        const shown = () => doc.querySelector('.abp-book').textContent.replace(/\s+/g, ' ').trim().slice(0, 40);
+        doc.querySelector('.abp-book [data-act="favorite"]').click();
+        await wait(100);
+        doc.querySelector('.abp-book [data-act="played"]').click();
+        await wait(1000);
+        const mid = shown();
+        await wait(1500);
+        const played = doc.querySelector('.abp-book [data-act="played"]');
+        check('the book page\'s refresh failing while a later one is on its way: the book stays, then shows the later one', !answers.length && /Project Hail Mary/.test(mid)
+            && !!played && /unplayed/i.test(played.title), { mid, end: shown(), played: played && played.title });
+        w.close();
+    }
+    {
+        // The library page: its first load fails in 300 ms while the narrators' (a search typed at once) is on its way
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => {
+            const r = getJSON(url), u = new URL(url);
+            if (u.pathname !== '/Audiobooks/Books') {
+                return r;
+            }
+            return u.searchParams.get('people') === 'true' ? r.then(x => wait(1500).then(() => x)) : wait(300).then(REFUSED);
+        };
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(100);
+        const browser = doc.querySelector('.abp-browser');
+        browser.querySelector('.abp-filter').value = 'mistborn';
+        browser.querySelector('.abp-filter').dispatchEvent(new w.Event('input'));
+        await wait(600);
+        const mid = browser.querySelector('.abp-groups').textContent.slice(0, 40);
+        await wait(1500);
+        check('the library page\'s load failing while the narrators\' is on its way: no error, then the match', !/Could not/.test(mid)
+            && browser.querySelectorAll('.abp-card').length === 1, { mid, cards: browser.querySelectorAll('.abp-card').length });
+        w.close();
+    }
+
+    // ---------------- a narrator search whose narrators load failed (the plain load answering later): asked for again, the
+    // match shows (the page ended at "Nothing matches.", narrators never asked for again)
+    {
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books': [single.Book, multi.Book].map((b, i) => Object.assign({}, b, { Narrators: [['Ray Porter'], ['Michael Kramer']][i] })) });
+        await wait(900);
+        const getJSON = w.ApiClient.getJSON;
+        let peopleAsks = 0;
+        w.ApiClient.getJSON = url => {
+            const r = getJSON(url), u = new URL(url);
+            if (u.pathname !== '/Audiobooks/Books') {
+                return r;
+            }
+            if (u.searchParams.get('people') === 'true') {
+                return ++peopleAsks === 1 ? wait(100).then(REFUSED) : r;
+            }
+            return r.then(x => wait(1500).then(() => x.map(b => Object.assign({}, b, { Narrators: [] }))));
+        };
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(100);
+        const browser = doc.querySelector('.abp-browser');
+        browser.querySelector('.abp-filter').value = 'kramer';
+        browser.querySelector('.abp-filter').dispatchEvent(new w.Event('input'));
+        await wait(3000);
+        const cards = [...browser.querySelectorAll('.abp-card')].map(c => c.getAttribute('data-book')).join();
+        check('a narrator search whose narrators load failed: asked for again, the match shows', peopleAsks === 2 && cards === 'book2',
+            { peopleAsks, cards, text: browser.querySelector('.abp-groups').textContent.slice(0, 40) });
+        w.close();
+    }
+
     // ---------------- 1.7.3: a load on home asks for the rows together with the settings, once
     {
         const { w, calls, doc } = await setup('#/home');
@@ -2721,6 +2812,28 @@ function jellyfinBar(w, pm, player) {
         await wait(400);
         const saved = calls.filter(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Edit').length;
         check('Edit metadata\'s Back, then Save before its Back has come: not saved, the dialog closed', saved === 0 && !doc.querySelector('.abp-edit'), { saved, open: !!doc.querySelector('.abp-edit') });
+        w.close();
+    }
+    {
+        // ... the browser's Back (a mouse's back button, a TV remote's Back: jellyfin-web's history.back()), then Save
+        // while the dialog closes: not saved (the popstate drops the dialog, which took Save during its animation)
+        const { w, doc, calls } = await setup('#/home');
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'edit');
+        await wait(100);
+        const dlg = doc.querySelector('.abp-edit.formDialog');
+        dlg.querySelector('[name="Title"]').value = 'Oops';
+        w.history.back();
+        await waitFor(() => /scaledown/.test(dlg.style.animation), 100);
+        const closing = /scaledown/.test(dlg.style.animation) && !!dlg.closest('body');
+        dlg.querySelector('form').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(400);
+        const saved = calls.filter(c => c.type === 'POST' && c.path === 'Audiobooks/Books/book1/Edit').length;
+        check('Edit metadata\'s browser Back, then Save as it closes: not saved', closing && saved === 0, { closing, saved });
         w.close();
     }
 
@@ -5526,9 +5639,10 @@ function jellyfinBar(w, pm, player) {
             { next, nextPaused, shown, item: hub.item() && hub.item().Id, paused: hub.element().paused, title: button().title });
         w.close();
     }
-    for (const [where, chapter] of [['another file', 1]]) {
+    for (const [where, chapter] of [['the file playing', 0], ['another file', 1]]) {
         // DogEar's Pause while the start is on its way, then a newer start before it has played (a chapter): the newer
-        // one plays, as a start asked for since does
+        // one plays, as a start asked for since does (in the file playing, the Pause kept for the first one paused the
+        // newer one's stream)
         const { w, doc, calls, hub } = await setup('#/home', { __play: slowPlay });
         await addAudio(w, multiFiles[0].ItemId, 60);
         await wait(1300);

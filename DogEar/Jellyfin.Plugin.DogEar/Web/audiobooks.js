@@ -2032,10 +2032,11 @@
 
     // While a start of DogEar's is on its way (look), the listener's last Pause or Play of the file playing meanwhile
     // stands, from DogEar's button or Jellyfin's controls (the element's own, unless it ended), and a Pause holds on
-    // the streams that come meanwhile (the book's next file, the start's): each is paused as it plays.
+    // the streams that come meanwhile (the book's next file, the start's): each is paused as it plays. One kept for an
+    // older start doesn't: a start asked for since plays (pauseAsTapped), its stream read as it plays.
     function holdPause(a) {
         var kept = state.pauseNext;
-        if (kept && !kept.held) {
+        if (kept && kept.plan === state.planned && !kept.held) {
             kept.held = true;
             hub.player.pause();
         } else if (a.paused !== state.paused && !a.ended) {
@@ -3699,8 +3700,9 @@
         });
     }
 
-    // A page's load, settled unless a later one has drawn (an older one can answer last): each answer shows as it
-    // comes, never one older than what the page shows.
+    // A page's load, its answer settled unless a later one has drawn (an older one can answer last): each answer shows
+    // as it comes, never one older than what the page shows. A failure settles only for the newest load: while a later
+    // one is on its way, the page keeps what it shows.
     function newestLoad(s, request) {
         var n = s.loads = (s.loads || 0) + 1, never = new Promise(function () {});
         return request.then(function (data) {
@@ -3710,7 +3712,7 @@
             s.drawn = n;
             return data;
         }, function (err) {
-            return n < s.drawn ? never : Promise.reject(err);
+            return n === s.loads ? Promise.reject(err) : never;
         });
     }
 
@@ -3746,10 +3748,11 @@
         });
         d.el.addEventListener('focusin', inputFocus);
         d.el.addEventListener('focusout', inputFocus);
-        // Closing (Back, before its popstate: closeItem), it takes no more taps or submits: the first answer stands.
+        // Closing (Back, before its popstate: closeItem) or closed (during its closing animation: the browser's or a
+        // TV's Back drops it at once, syncHistory), it takes no more taps or submits: the first answer stands.
         ['click', 'submit'].forEach(function (type) {
             d.el.addEventListener(type, function (e) {
-                if (d.closing) {
+                if (d.closing || d.closed) {
                     e.preventDefault();
                     e.stopPropagation();
                 }
@@ -5398,6 +5401,7 @@
                 st.withPeople = st.withPeople || !!people;
                 draw();
             }, function () {
+                st.withPeople = st.withPeople && !people; // the narrators, asked for again at the next draw
                 wrap.innerHTML = emptyHtml('Could not load audiobooks.');
             });
         };
