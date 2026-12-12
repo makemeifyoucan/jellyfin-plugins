@@ -139,11 +139,14 @@ Task SaveItem(BaseItem item, CancellationToken ct)
 
     return Task.CompletedTask;
 }
+Guid? failRead = null; // an item whose read from Jellyfin fails (GetItemById throws)
+var itemReads = 0;     // GetItemById calls, counted where a test resets it
 var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
     "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
     "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => ItemList(q),
     "FindByPath" => FindByPath((string)a![0]!),
+    "GetItemById" when a!.Length == 1 && a[0] is Guid g && ++itemReads > 0 && g == failRead => throw new InvalidOperationException("database is locked"),
     "GetItemById" when a!.Length == 1 && a[0] is Guid g => allItems.Concat(folders).Concat(new BaseItem[] { collection }).FirstOrDefault(i => i.Id == g),
     "RetrieveItem" when a!.Length == 1 && a[0] is Guid g => RowOf(g) is { } row ? Stored.Read(row) : null,
     "GetUserRootFolder" => userRoot,
@@ -1113,6 +1116,9 @@ var mxBook = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Represent
 store.Set(user.Id, mxItems[1].Id, TimeSpan.FromSeconds(2).Ticks, false);
 store.AddBookmark(user.Id, mxBook.Id, 0, TimeSpan.FromSeconds(1).Ticks, "first file");
 store.SaveSettings(user.Id, mxBook.Id, null, null, true, mxBook.KeyAt(0));
+// Jellyfin marks the first file played (heard twice, in an app of its own): its converted file gets the same mark
+var mxPlayedAt = new DateTime(2026, 11, 3, 20, 15, 0, DateTimeKind.Utc);
+userData[(user.Id, mxItems[0].Id)] = new UserItemData { Key = mxItems[0].Id.ToString(), Played = true, PlayCount = 2, LastPlayedDate = mxPlayedAt };
 // Its chapters are its files: the first one converted and the one left as it is renamed
 Check("convert each: chapters renamed", svc.EditChapters(mxBook, new[] { Ce(0, 0, "Opening"), Ce(1, 0, "02 Two"), Ce(2, 0, "Epilogue") }) is null
     && overrides.Get(mxDir)?.Chapters?.Titles is { Count: 2 });
@@ -1139,6 +1145,37 @@ Check("convert each: position moved to the same place in the new file", store.Ge
 Check("convert each: Jellyfin gets the time the place is kept at (past the file heard meanwhile), so its own resume row agrees",
     store.Get(user.Id, mxNewItems[1].Id) is { } mxPlace && mxPlace.T > store.Get(user.Id, mxItems[2].Id)!.T && userData[(user.Id, mxNewItems[1].Id)].LastPlayedDate == mxPlace.T,
     $"{store.Get(user.Id, mxNewItems[1].Id)?.T:o} {store.Get(user.Id, mxItems[2].Id)?.T:o} {userData[(user.Id, mxNewItems[1].Id)].LastPlayedDate:o}");
+Check("convert each: a file Jellyfin marked played keeps its mark, its play count and when, on its converted file",
+    userData.TryGetValue((user.Id, mxNewItems[0].Id), out var mxOne) && mxOne is { Played: true, PlayCount: 2, PlaybackPositionTicks: 0 } && mxOne.LastPlayedDate == mxPlayedAt,
+    $"{mxOne?.Played} {mxOne?.PlayCount} {mxOne?.PlaybackPositionTicks} {mxOne?.LastPlayedDate:o}");
+Check("convert each: a file Jellyfin didn't mark played isn't marked (the place's file keeps only its place)",
+    userData[(user.Id, mxNewItems[1].Id)] is { Played: false } mxTwo && mxTwo.PlaybackPositionTicks == TimeSpan.FromSeconds(2).Ticks);
+// The marks a convert records: Jellyfin's, read fresh, only where the book's progress counts the file finished. A file
+// reopened for a new listen (tracked, not finished) keeps Jellyfin's old mark, which mustn't come back on its new file.
+var pmItems = new List<AudioBook> { FileItem("/nowhere/Marks/01.mp3", 60), FileItem("/nowhere/Marks/02.mp3", 60), FileItem("/nowhere/Marks/03.mp3", 60) };
+var pmRep = new Folder { Id = Guid.NewGuid(), Path = "/nowhere/Marks", Name = "Marks" };
+var pmBook = new Book { Key = "/nowhere/Marks", Id = pmRep.Id, LibraryId = libId, Representative = pmRep, Files = pmItems, Title = "Marks", FolderTitle = "Marks", FolderPath = "/nowhere/Marks", DateAdded = DateTime.UtcNow, Keys = pmItems.Select(_ => (FileKey?)null).ToList() };
+var pmAt = new DateTime(2026, 10, 1, 8, 0, 0, DateTimeKind.Utc);
+foreach (var (pmItem, pmCount) in pmItems.Zip(new[] { 1, 3, 2 }))
+{
+    userData[(user.Id, pmItem.Id)] = new UserItemData { Key = pmItem.Id.ToString(), Played = true, PlayCount = pmCount, LastPlayedDate = pmAt };
+}
+
+store.Set(user.Id, pmItems[0].Id, TimeSpan.FromSeconds(60).Ticks, true);
+store.Reopen(user.Id, pmItems[2].Id, pmAt.AddDays(1));
+var pmIndexOnly = false;
+var pmMarks = svc.PlayedMarks(pmBook, user, ref pmIndexOnly);
+Check("convert marks: Jellyfin's played marks where the book counts the file finished, not on a file reopened for a new listen",
+    string.Join(",", pmMarks.Select(x => $"{x.Index}:{x.PlayCount}")) == "0:1,1:3" && pmMarks.All(x => x.LastPlayedUtc == pmAt),
+    string.Join(",", pmMarks.Select(x => $"{x.Index}:{x.PlayCount}:{x.LastPlayedUtc:o}")));
+failRead = pmItems[0].Id;
+itemReads = 0;
+string pmFailed;
+try { pmFailed = string.Join(",", svc.PlayedMarks(pmBook, user, ref pmIndexOnly).Select(x => $"{x.Index}:{x.PlayCount}")); }
+catch (Exception ex) { pmFailed = "threw " + ex.Message; }
+failRead = null;
+Check("convert marks: a read from Jellyfin that fails takes the index's copy, doesn't fail the convert after its encode, and isn't tried again",
+    pmFailed == "0:1,1:3" && pmIndexOnly && itemReads == 1, $"{pmFailed} {pmIndexOnly} reads {itemReads}");
 var mxMarks = store.GetBookmarks(user.Id, mxRep.Id);
 Check("convert each: bookmark follows its new file, the book keeps its voice boost", mxMarks.Count == 1 && mxMarks[0].FileIndex == 0 && mxMarks[0].PositionTicks == TimeSpan.FromSeconds(1).Ticks
     && mxMarks[0].Key?.Name == "01 one.mp3" && svc.ToDetail(mxNew, user).Settings is { Boost: true });

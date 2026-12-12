@@ -12,9 +12,10 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 
 /// <summary>
 /// Carrying everyone's position, finished state and bookmarks from a book's old files to its new ones (one combined
-/// file, or each file converted). They are recorded as places in the book before the files move (combine-pending.json,
-/// so a restart in between loses nothing) and applied when the index first holds a book of exactly the new files, each
-/// with its length known: a place goes to the new file it falls in, as a book is as long in any format.
+/// file, or each file converted), and, for files converted each on their own, the played marks Jellyfin had on them.
+/// They are recorded as places in the book before the files move (combine-pending.json, so a restart in between loses
+/// nothing) and applied when the index first holds a book of exactly the new files, each with its length known: a place
+/// goes to the new file it falls in, as a book is as long in any format.
 /// </summary>
 public sealed partial class M4bCombiner
 {
@@ -30,6 +31,7 @@ public sealed partial class M4bCombiner
             OldFileIds = book.Files.Select(f => f.Id).ToList(),
             OldKeys = book.FileKeys()
         };
+        var indexOnly = false;
         foreach (var user in _users.GetUsers())
         {
             // When it was heard isn't known for a book Jellyfin marks played without a date: recorded as not known, not
@@ -43,6 +45,17 @@ public sealed partial class M4bCombiner
             foreach (var b in _store.GetBookmarks(user.Id, book.Id))
             {
                 m.Bookmarks.Add(new PendingBookmark { UserId = user.Id, BookPositionTicks = book.StartOf(b.FileIndex) + b.PositionTicks, Note = b.Note, CreatedUtc = b.CreatedUtc, Id = b.Id });
+            }
+
+            // Jellyfin's played marks, for files converted each on their own: each is a new item with none, so
+            // Jellyfin's clients and filters would show it unplayed. Only what was there is recorded: nothing is marked
+            // that the listener hadn't marked. A combined file's finished state follows its place.
+            if (newPaths.Count == book.Files.Count)
+            {
+                foreach (var (index, count, when) in _books.PlayedMarks(book, user, ref indexOnly))
+                {
+                    m.Played.Add(new PendingPlayed { UserId = user.Id, FileIndex = index, PlayCount = count, LastPlayedUtc = when });
+                }
             }
         }
 
@@ -120,14 +133,31 @@ public sealed partial class M4bCombiner
             SavePending();
         }
 
+        var kept = book.Files.Select(f => f.Id).ToHashSet();
+        var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
+
+        // Played marks first (files converted each on their own: the old file i is m.Paths[i] now), so a place that the
+        // new lengths put a moment before the end of a played file doesn't keep the mark off it, and a finished book's
+        // last file keeps its play count. A file kept as it was is the same item, with its marks.
+        if (m.Paths.Count == m.OldFileIds.Count)
+        {
+            var paths = book.Files.Select(f => f.Path).ToList();
+            foreach (var p in m.Played.Where(p => p.FileIndex >= 0 && p.FileIndex < m.Paths.Count))
+            {
+                var at = paths.IndexOf(m.Paths[p.FileIndex]);
+                if (at >= 0 && !m.OldFileIds.Contains(book.Files[at].Id))
+                {
+                    WatchSync.PushPlayed(_users, _userData, _logger, p.UserId, book.Files[at], p.PlayCount, p.LastPlayedUtc);
+                }
+            }
+        }
+
         // A file kept as it was (already in the format) is in both lists: its entries stay, and the place set here is
         // the latest, so the book resumes there: dated when it was last heard, or just past a later entry of another
         // file, here and in Jellyfin alike. Not now: the book would become the latest activity of everyone who ever
         // started it (Continue Listening and Listen again go by it). A time that isn't known (a book Jellyfin marks
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
-        var kept = book.Files.Select(f => f.Id).ToHashSet();
-        var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
         foreach (var p in m.Positions)
         {
             var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
@@ -242,6 +272,9 @@ public sealed partial class M4bCombiner
         public List<PendingPosition> Positions { get; set; } = new();
 
         public List<PendingBookmark> Bookmarks { get; set; } = new();
+
+        /// <summary>Gets or sets the old files Jellyfin marked played, per user (empty in entries written before they were kept).</summary>
+        public List<PendingPlayed> Played { get; set; } = new();
     }
 
     public sealed class PendingPosition
@@ -266,5 +299,17 @@ public sealed partial class M4bCombiner
         public string Note { get; set; } = string.Empty;
 
         public DateTime CreatedUtc { get; set; }
+    }
+
+    public sealed class PendingPlayed
+    {
+        public Guid UserId { get; set; }
+
+        /// <summary>Gets or sets the old file's place in the book.</summary>
+        public int FileIndex { get; set; }
+
+        public int PlayCount { get; set; }
+
+        public DateTime? LastPlayedUtc { get; set; }
     }
 }
