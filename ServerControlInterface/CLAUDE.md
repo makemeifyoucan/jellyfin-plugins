@@ -16,7 +16,7 @@ Server Control Interface's own parts.
   - sci.js's start-up, when sci.js changed (*Budgets*): `node tools/live-start.js --plugin ServerControlInterface
     --script ServerControlInterface/sci.js --budget 25,10 --android`, then again between
     `node ServerControlInterface/tools/maintenance.js on` and `... off`;
-  - and `node tools/live-pages.js <dir>`, with `JELLYFIN_LIVE_PLUGINS` exported.
+  - and `node tools/live-pages.js <dir>`.
 - `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed.
 
 ## A test on the old code

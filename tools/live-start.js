@@ -290,6 +290,21 @@ function splitPlugins(plugins, name, ours) {
     return { own, others, missing };
 }
 
+// This repository's plugins by the server's list (the others, Jellyfin's own TMDb and the like, don't count): the names
+// of those active, of those listed but not, with their statuses (Disabled, Malfunctioned, NotSupported, Restart; one
+// listed in several versions is active when one of them is, as in splitPlugins), and of those not listed. For
+// tools/live-pages.js and the plugins' own live checks.
+function pluginsToCheck(plugins, ours) {
+    const active = [], inactive = [], absent = [];
+    for (const name of ours) {
+        const entries = plugins.filter(p => p.Name === name);
+        if (entries.some(p => p.Status === 'Active')) active.push(name);
+        else if (entries.length) inactive.push(`${name} (${entries.map(p => p.Status).join(', ')})`);
+        else absent.push(name);
+    }
+    return { active, inactive, absent };
+}
+
 // ---- The live server ----
 
 // The plugin's name as Jellyfin lists it: the name in its build.yaml.
@@ -297,6 +312,12 @@ function pluginName(folder) {
     const file = path.join(ROOT, folder, 'build.yaml');
     if (!fs.existsSync(file)) throw new Error('no plugin folder ' + folder + ' (with a build.yaml) in ' + ROOT);
     return nameFromBuildYaml(fs.readFileSync(file, 'utf8'), file);
+}
+
+// Every plugin's name, from the plugin folders as live-server.sh's "$ROOT"/*/build.yaml finds them: no hidden folder.
+function ourPlugins() {
+    return fs.readdirSync(ROOT).filter(d => !d.startsWith('.') && fs.existsSync(path.join(ROOT, d, 'build.yaml')))
+        .map(pluginName);
 }
 
 // Every plugin the live server has, as { Name, Status }; throws when the server can't be reached or signed in to.
@@ -413,7 +434,7 @@ async function main() {
     }
     const name = pluginName(options.plugin);
     const plugins = await installedPlugins();
-    const ours = fs.readdirSync(ROOT).filter(d => fs.existsSync(path.join(ROOT, d, 'build.yaml'))).map(pluginName);
+    const ours = ourPlugins();
     const { own, others, missing } = splitPlugins(plugins, name, ours);
     if (!own || own.Status !== 'Active') {
         console.error(`${name} isn't active on the live server (${own ? own.Status : 'not installed'}): ./build.sh --plugin ${options.plugin}, then JELLYFIN_LIVE_PLUGINS=${options.plugin} ./tools/live-server.sh`);
@@ -451,4 +472,5 @@ async function main() {
 if (require.main === module) {
     main().catch(e => { console.error(e.message || e); process.exit(2); });
 }
-module.exports = { parseArgs, moduleScript, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS, nameFromBuildYaml, splitPlugins, DEVICES };
+module.exports = { parseArgs, moduleScript, evaluationMs, scriptTimes, median, verdict, pageError, appAsset, APP_ASSETS,
+    nameFromBuildYaml, splitPlugins, pluginsToCheck, ourPlugins, installedPlugins, DEVICES };
