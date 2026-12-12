@@ -24,7 +24,7 @@ build, the live checks and the release steps in full. This file says what a Clau
 ./build.sh --plugin <Folder>                          # build, test and package one plugin
 ./build.sh                                            # every plugin
 JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh # a real Jellyfin with that plugin alone
-node tools/live-pages.js <out-dir>                    # its settings page, screenshotted
+node tools/live-pages.js <out-dir>                    # the installed plugins' settings pages, screenshotted
 JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin: is the bug Jellyfin's own?
 ./tools/live-server.sh stop
 ```
@@ -53,7 +53,7 @@ as its last line, and exits non-zero on a failure.
 - Dispose with `using`.
 - The build has 0 warnings. `Directory.Build.targets` makes every warning in a plugin's project an error, unused usings
   (IDE0005) included.
-- A type per file, except small types only one other type uses.
+- A type per file, except small types only one other type uses (a plugin's `CLAUDE.md` names any other exception).
 
 ## One plugin per conversation
 
@@ -120,7 +120,7 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
    candidate is out, compare the cited file at its tag. A bug only on a release candidate waits until it is stable.
    A bug the release candidate fixes still gets its fix for the stable release. A plugin it breaks is a `todo`, fixed
    before that version ships, and holds up no plugin release. A bug only your own player or pages meet is shown by
-   Jellyfin's code instead of the no-plugin run; a bug in your own code skips both.
+   Jellyfin's code instead of the no-plugin run. A bug in your own code needs only the live run with your plugin alone.
 3. **Write a test that fails on the old code.**
 4. **Touch only your own players and elements.**
 5. **Run the live check alone.**
