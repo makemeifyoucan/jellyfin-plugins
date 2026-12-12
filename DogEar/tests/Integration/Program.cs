@@ -140,12 +140,13 @@ Task SaveItem(BaseItem item, CancellationToken ct)
     return Task.CompletedTask;
 }
 Guid? failRead = null; // an item whose read from Jellyfin fails (GetItemById throws)
+var itemReads = 0;     // GetItemById calls, counted where a test resets it
 var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
     "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
     "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => ItemList(q),
     "FindByPath" => FindByPath((string)a![0]!),
-    "GetItemById" when a!.Length == 1 && a[0] is Guid g && g == failRead => throw new InvalidOperationException("database is locked"),
+    "GetItemById" when a!.Length == 1 && a[0] is Guid g && ++itemReads > 0 && g == failRead => throw new InvalidOperationException("database is locked"),
     "GetItemById" when a!.Length == 1 && a[0] is Guid g => allItems.Concat(folders).Concat(new BaseItem[] { collection }).FirstOrDefault(i => i.Id == g),
     "RetrieveItem" when a!.Length == 1 && a[0] is Guid g => RowOf(g) is { } row ? Stored.Read(row) : null,
     "GetUserRootFolder" => userRoot,
@@ -1162,17 +1163,19 @@ foreach (var (pmItem, pmCount) in pmItems.Zip(new[] { 1, 3, 2 }))
 
 store.Set(user.Id, pmItems[0].Id, TimeSpan.FromSeconds(60).Ticks, true);
 store.Reopen(user.Id, pmItems[2].Id, pmAt.AddDays(1));
-var pmMarks = svc.PlayedMarks(pmBook, user);
+var pmIndexOnly = false;
+var pmMarks = svc.PlayedMarks(pmBook, user, ref pmIndexOnly);
 Check("convert marks: Jellyfin's played marks where the book counts the file finished, not on a file reopened for a new listen",
     string.Join(",", pmMarks.Select(x => $"{x.Index}:{x.PlayCount}")) == "0:1,1:3" && pmMarks.All(x => x.LastPlayedUtc == pmAt),
     string.Join(",", pmMarks.Select(x => $"{x.Index}:{x.PlayCount}:{x.LastPlayedUtc:o}")));
 failRead = pmItems[0].Id;
+itemReads = 0;
 string pmFailed;
-try { pmFailed = string.Join(",", svc.PlayedMarks(pmBook, user).Select(x => $"{x.Index}:{x.PlayCount}")); }
+try { pmFailed = string.Join(",", svc.PlayedMarks(pmBook, user, ref pmIndexOnly).Select(x => $"{x.Index}:{x.PlayCount}")); }
 catch (Exception ex) { pmFailed = "threw " + ex.Message; }
 failRead = null;
-Check("convert marks: a file whose mark can't be read is left out, the others still come (the convert doesn't fail after its encode)",
-    pmFailed == "1:3", pmFailed);
+Check("convert marks: a read from Jellyfin that fails takes the index's copy, doesn't fail the convert after its encode, and isn't tried again",
+    pmFailed == "0:1,1:3" && pmIndexOnly && itemReads == 1, $"{pmFailed} {pmIndexOnly} reads {itemReads}");
 var mxMarks = store.GetBookmarks(user.Id, mxRep.Id);
 Check("convert each: bookmark follows its new file, the book keeps its voice boost", mxMarks.Count == 1 && mxMarks[0].FileIndex == 0 && mxMarks[0].PositionTicks == TimeSpan.FromSeconds(1).Ticks
     && mxMarks[0].Key?.Name == "01 one.mp3" && svc.ToDetail(mxNew, user).Settings is { Boost: true });

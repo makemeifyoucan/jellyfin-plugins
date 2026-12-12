@@ -31,6 +31,7 @@ public sealed partial class M4bCombiner
             OldFileIds = book.Files.Select(f => f.Id).ToList(),
             OldKeys = book.FileKeys()
         };
+        var indexOnly = false;
         foreach (var user in _users.GetUsers())
         {
             // When it was heard isn't known for a book Jellyfin marks played without a date: recorded as not known, not
@@ -51,7 +52,7 @@ public sealed partial class M4bCombiner
             // that the listener hadn't marked. A combined file's finished state follows its place.
             if (newPaths.Count == book.Files.Count)
             {
-                foreach (var (index, count, when) in _books.PlayedMarks(book, user))
+                foreach (var (index, count, when) in _books.PlayedMarks(book, user, ref indexOnly))
                 {
                     m.Played.Add(new PendingPlayed { UserId = user.Id, FileIndex = index, PlayCount = count, LastPlayedUtc = when });
                 }

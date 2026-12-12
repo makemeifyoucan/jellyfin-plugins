@@ -246,7 +246,11 @@ public sealed partial class BookService
     /// copies go stale). Only files the book's progress counts as finished: a file reopened for a new listen
     /// (<see cref="ListeningAgain"/>) keeps Jellyfin's old mark, which its progress no longer counts.
     /// </summary>
-    public List<(int Index, int PlayCount, DateTime? LastPlayedUtc)> PlayedMarks(Book book, User user)
+    /// <param name="book">The book.</param>
+    /// <param name="user">Whose marks.</param>
+    /// <param name="indexOnly">Set once a read from Jellyfin fails; from then on (pass it to the next user's call too)
+    /// only the index's copies are read.</param>
+    public List<(int Index, int PlayCount, DateTime? LastPlayedUtc)> PlayedMarks(Book book, User user, ref bool indexOnly)
     {
         var inputs = FileInputs(book, user);
         var marks = new List<(int Index, int PlayCount, DateTime? LastPlayedUtc)>();
@@ -258,18 +262,26 @@ public sealed partial class BookService
                 continue;
             }
 
-            // A mark that can't be read is left behind rather than failing the convert, which calls this after its
-            // whole encode: the marks are a courtesy to Jellyfin's clients, the book's own progress moves without them.
-            try
+            // A read that fails (Jellyfin's database locked: each try waits out its timeout) doesn't fail the convert,
+            // which calls this after its whole encode, nor is it tried again for every file and user: the index's copy
+            // stands in, as it does for an item gone from the library.
+            UserItemData? ud = null;
+            if (!indexOnly)
             {
-                if (LiveUserData(user, book.Files[i], out _) is { Played: true } ud)
+                try
                 {
-                    marks.Add((i, ud.PlayCount, ud.LastPlayedDate));
+                    ud = LiveUserData(user, book.Files[i], out _);
+                }
+                catch (Exception ex)
+                {
+                    indexOnly = true;
+                    _logger.LogWarning(ex, "Could not read played marks from Jellyfin for {Book}; the library index's copies are used", book.Title);
                 }
             }
-            catch (Exception ex)
+
+            if ((ud ?? _userData.GetUserData(user, book.Files[i])) is { Played: true } mark)
             {
-                _logger.LogDebug(ex, "Could not read the played mark of {Item}", book.Files[i].Id);
+                marks.Add((i, mark.PlayCount, mark.LastPlayedDate));
             }
         }
 
