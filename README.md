@@ -136,6 +136,26 @@ between from starting another folder. A weekly scheduled check in the All plugin
 candidates (Plugin TODOs, `all-jellyfin-next-watch`) and, at each one, runs `dev-check.sh` and hands each plugin its
 own checks on it, with that plugin alone.
 
+### jellyfin-web's own tests and build
+
+To run jellyfin-web's own tests or build (to see a bug in Jellyfin's code run, say): its `npm ci` stops on
+`classlist.js`, a GitHub archive download (for old browsers) that the session's GitHub access refuses, and it expects
+Node 24 and npm 11 (the environment has Node 22). Work in a copy, so `../jellyfin/jellyfin-web` stays as cloned:
+```bash
+cp -r ../jellyfin/jellyfin-web <scratchpad>/jellyfin-web && cd <scratchpad>/jellyfin-web
+node -e 'const fs = require("fs"), rd = f => JSON.parse(fs.readFileSync(f));
+  const wr = (f, j) => fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
+  const p = rd("package.json"), l = rd("package-lock.json"); delete p.dependencies["classlist.js"];
+  delete l.packages[""].dependencies["classlist.js"]; delete l.packages["node_modules/classlist.js"];
+  wr("package.json", p); wr("package-lock.json", l)'
+sed -i '/classlist.js/d' src/lib/legacy/index.ts
+npx -y npm@11 ci --ignore-scripts --engine-strict=false --no-audit --no-fund
+npm test
+```
+Checked on jellyfin-web's main (13.0.0, December 2026) with Node 22: `npm ci` takes about 30 seconds, `npm test`
+passes (236 tests), and `npm run build:development` builds in about a minute. The `sed` line matters only to a build:
+the tests don't load `src/lib/legacy/index.ts`.
+
 ## Releasing
 
 Each plugin version is its own GitHub release, tagged `<plugin>-<version>` (for example `dogear-0.5.0.0`), with the
