@@ -5329,6 +5329,26 @@ run(async () => {
         w.close();
     }
 
+    {
+        // ... the SDK waiting out its reconnect delay after a long outage, its socket closed (dogear-sdk-reconnect-now): it
+        // is asked to try now (Api.update with the same token), and Play goes once it opens, not 4 s on
+        const order = [];
+        const { w, doc } = await setup('#/home', { __noPlayer: true, __before: sdkConnection('disconnected') });
+        const ws = w.ApiClient._sdk.webSocket;
+        ws.socket = { readyState: 3 };
+        w.ApiClient._sdk.update = o => { order.push('update ' + o.accessToken); setTimeout(() => { ws.socketStatus = 1; }, 300); };
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => { if (/\/Play/.test(req.url)) { order.push(ws.socketStatus === 1 ? 'play' : 'play, closed'); } return ajax(req); };
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(1000);
+        check('12.4\'s connection, the SDK waiting out its reconnect delay: asked to try now, and Play goes once it opens',
+            order.join(',') === 'update ' + w.ApiClient.accessToken() + ',play' && w.ApiClient.__legacy.length === 0, { order, legacy: w.ApiClient.__legacy });
+        w.close();
+    }
+
     // ---------------- 12.4's connection, the SDK's socket still down 4 s after a command through the server
     // (dogear-tests-timer-gaps): sent then anyway (the server says whether it reaches the device), not before. Timer
     // values in audiobooks.js no test pins, on purpose: ensureConnection's 200 ms poll (how soon an open socket is seen,
@@ -5338,6 +5358,8 @@ run(async () => {
     {
         const order = [];
         const { w, doc } = await setup('#/home', { __noPlayer: true, __before: sdkConnection('disconnected') });
+        w.ApiClient._sdk.webSocket.socket = { readyState: 0 }; // still connecting: not asked to try again
+        w.ApiClient._sdk.update = () => order.push('update');
         const ajax = w.ApiClient.ajax;
         w.ApiClient.ajax = req => { if (/\/Play/.test(req.url)) { order.push('play'); } return ajax(req); };
         await wait(900);
@@ -5348,6 +5370,7 @@ run(async () => {
         const at37 = order.length;
         await wait(800);
         check('12.4\'s connection, the SDK\'s socket down for good: Play through the server sent 4 s on, not before', at37 === 0 && order.length >= 1, { at37, after: order.length });
+        check('... and a socket still connecting isn\'t asked to try again', !order.includes('update'), order);
         w.close();
     }
 

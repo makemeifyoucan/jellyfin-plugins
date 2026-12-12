@@ -1469,7 +1469,13 @@
         var c = client();
         // The SDK reconnects on its own: a socket of jellyfin-apiclient's beside it could take this device's commands
         // from the server, which sends them to one socket (WebSocketController.cs 98-128), unheard.
-        if (sdkSocket(c)) {
+        var ws = sdkSocket(c), s = ws && ws.socket;
+        if (ws) {
+            // After a long outage the SDK waits up to 5 min between tries (websocket-service.js calculateBackoffDelay):
+            // its socket closed, not still connecting, it tries now (Api.update, then updateUrl).
+            if (s && s.readyState === 3 && c.accessToken()) {
+                safely('reconnect', function () { c._sdk.update({ accessToken: c.accessToken() }); });
+            }
             diag('connection closed, waiting');
         } else {
             diag('connection closed, reopening');
