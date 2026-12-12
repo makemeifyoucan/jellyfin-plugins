@@ -467,9 +467,10 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         await wait(20);
         const lists = () => server.asked.filter(u => u.pathname.endsWith('/Log/Files')).length;
         const before = lists(), n = follows(server).length;
+        let followed = null; // the follows asked from the new file's coming to the first listing
+        server.onAsk = u => { if (followed === null && u.pathname.endsWith('/Log/Files')) { followed = follows(server).length - n; } };
         server.files.unshift({ Name: tomorrow, Size: 1024, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' });
         await until(() => doc.querySelector('#sciFile').value === tomorrow);
-        const followed = follows(server).length - n;
         check('follow: a new day\'s file taken over at the first follow that names it, with one listing', followed === 1 && lists() - before === 1 &&
             doc.querySelector('#sciFile').value === tomorrow && doc.querySelector('#sciFollow').checked && errors.length === 0,
             followed + ' follows / ' + (lists() - before) + ' lists / ' + doc.querySelector('#sciFile').value);

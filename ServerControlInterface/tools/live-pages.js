@@ -56,6 +56,11 @@ function liveMovies() {
 }
 
 async function setUp() {
+    // A next part of the log left by a run cut short (its write time ahead keeps it the newest): it would be today's.
+    const logs = path.join(LIVE_DIR, 'log');
+    for (const name of fs.existsSync(logs) ? fs.readdirSync(logs) : []) {
+        if (/^log_\d{8}_001\.log$/.test(name) && fs.statSync(path.join(logs, name)).mtimeMs > Date.now() + 3600000) { fs.rmSync(path.join(logs, name)); }
+    }
     const item = liveMovies()['movies/Delta (2023)/Delta (2023).mkv'];
     if (!item) { throw new Error('tools/live-media.py lists no Delta (2023)'); }
     // SCI's own: a library whose folder is gone, for Server health.
@@ -285,7 +290,7 @@ function getPage(headers, where = '/web/') {
                     check('desktop: following moves on to the next part of the log within a follow or two (4 s)', moved && took <= 4000 &&
                         await page.locator('#SciLogPage #sciFollow').isChecked(), `${moved} after ${took} ms, shown ${await page.locator('#SciLogPage #sciFile').inputValue()}`);
                 } finally {
-                    await page.locator('#SciLogPage label:has(#sciFollow)').click();
+                    if (await page.locator('#SciLogPage #sciFollow').isChecked()) { await page.locator('#SciLogPage label:has(#sciFollow)').click(); }
                     fs.rmSync(partPath, { force: true });
                 }
             }

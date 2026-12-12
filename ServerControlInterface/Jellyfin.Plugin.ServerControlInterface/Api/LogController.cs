@@ -92,12 +92,17 @@ public sealed class LogController : ControllerBase
     /// </summary>
     private string? NewestServerLog() => LogReader.Newest(LogFiles(name => LogReader.KindOf(name) == "server"));
 
-    /// <summary>The log files whose names pass <paramref name="keep"/>; each one's size and write time read only then.</summary>
+    /// <summary>
+    /// The log files whose names pass <paramref name="keep"/>, each one's size and write time read only then: from
+    /// names, as DirectoryInfo.EnumerateFiles reads every file's as it lists it. A file gone since it was listed (Jellyfin's
+    /// cleanup of old logs) is left out, rather than failing the listing.
+    /// </summary>
     private IEnumerable<LogFileLine> LogFiles(Func<string, bool> keep)
     {
-        var dir = new DirectoryInfo(_paths.LogDirectoryPath);
-        return dir.Exists
-            ? dir.EnumerateFiles().Where(f => LogReader.SafeName(f.Name) && keep(f.Name))
+        var dir = _paths.LogDirectoryPath;
+        return Directory.Exists(dir)
+            ? Directory.EnumerateFiles(dir).Select(f => Path.GetFileName(f)).Where(n => LogReader.SafeName(n) && keep(n))
+                .Select(n => new FileInfo(Path.Combine(dir, n))).Where(f => f.Exists) // one read: Exists, Length and the time
                 .Select(f => new LogFileLine { Name = f.Name, Size = f.Length, ModifiedUtc = f.LastWriteTimeUtc, Kind = LogReader.KindOf(f.Name) })
             : Array.Empty<LogFileLine>();
     }
