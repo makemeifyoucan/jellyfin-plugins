@@ -3,8 +3,9 @@
 # settings pages, APIs and device scripts live instead of only in jsdom and stylesheet renders.
 #
 #   ./build.sh                    (the zips the server installs)
-#   flock -o <repository>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
-#       export JELLYFIN_LIVE_PLUGINS=<Folder>; ./tools/live-server.sh && node tools/live-pages.js out'
+#   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c
+#       'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=<Folder>;
+#       ./tools/live-server.sh && node tools/live-pages.js out'
 #
 # The check runs inside the build lock, which the server needs for its whole life (a start outside it is refused,
 # naming this command); the trap stops it however the check ends. ./tools/live-server.sh starts (or restarts) it at
