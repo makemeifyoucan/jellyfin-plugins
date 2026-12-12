@@ -882,6 +882,30 @@ run(async () => {
             && t.hub.item() === A && t.rec.ended.length === 0 && reportsOf(t, 'stopped').length === 0, { pos: t.hub.position(), ended: t.rec.ended });
         done(t, `seek: old stream ${how}`);
     }
+    for (const how of ['play', 'playPause']) {
+        // Play while the old stream, run out, waits for a seek's new stream (it shows paused, as the 'pause' before
+        // 'ended' always leaves it): the old stream isn't replayed from its start; the new stream's play lands the seek.
+        const { t, el, A, g } = await seekWithStreamHeld(25, 270, 20);
+        t.media.finish(el);
+        await turns();
+        const before = el.currentTime;
+        if (how === 'play') {
+            t.pm.unpause();
+        } else {
+            t.pm.playPause();
+        }
+        await turns();
+        check(`${how} while a run-out stream waits for a seek's new one: the old stream isn't replayed`, before > 0 && el.currentTime === before && el.paused === true
+            && t.hub.position() === 20 * MIN && t.hub.seeking() === true && t.rec.ended.length === 0 && logged(t, 'play before a seek\'s stream').length === 1,
+        { before, now: el.currentTime, paused: el.paused, pos: t.hub.position() });
+        g.release();
+        await turns();
+        const si = t.pm.streamInfos[1];
+        check(`${how} while a run-out stream waits for a seek's new one: the seek lands with the new stream, which plays`, t.pm.streamInfos.length === 2
+            && si.item === A && si.playerStartPositionTicks === 20 * MIN && t.player.currentSrc() === si.url && t.player.paused() === false
+            && t.rec.seeked.length === 1 && t.rec.seeked[0].to === 20 * MIN, { streams: t.pm.streamInfos.length, seeked: t.rec.seeked });
+        done(t, `seek: ${how} while the end waits`);
+    }
     {
         // No new stream comes (the server never answers): once the seek is late, the end is the old stream's after all.
         const { t, el, B, g } = await seekWithStreamHeld(25, 270, 20);

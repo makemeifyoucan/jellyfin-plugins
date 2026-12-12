@@ -805,7 +805,11 @@
         self.unpause = function () {
             betweenFiles(false);
             pauseNext = startPaused = false;
-            if (el && opts) {
+            var s = seekOnItsWay();
+            if (el && opts && el.ended && s && !s.element) {
+                // Ran out while a seek's new stream comes (waitsForSeek): play would replay it from its start.
+                log('play before a seek\'s stream', { toS: Math.round(s.ms / 1000) });
+            } else if (el && opts) {
                 var p = el.play();
                 if (p && p.catch) {
                     p.catch(function (e) { log('unpause refused', String(e && e.name)); });
