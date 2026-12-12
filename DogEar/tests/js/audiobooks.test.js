@@ -5476,7 +5476,8 @@ function jellyfinBar(w, pm, player) {
     }
     {
         // Pause between two files of the old book while the start is on its way (a chapter tapped near the end of a file):
-        // the book's next file paused as it plays, then the new one (the next file played, shown as paused)
+        // the book's next file paused as it plays, then the new one (the next file played, shown as paused). The player
+        // keeps a Pause between two files itself; Jellyfin's Next, below, brings a file only DogEar's kept Pause holds.
         const slower = (plan, query) => new Promise(r => setTimeout(() => r(Object.assign(plan, { StartIndex: query.chapterIndex ? Number(query.chapterIndex) : 0 })), 2500));
         const { w, doc, hub, deps, media } = await setup('#/home', { __play: slower });
         const a = await addAudio(w, multiFiles[0].ItemId, 290);
@@ -5500,6 +5501,51 @@ function jellyfinBar(w, pm, player) {
         check('Pause between two files while a start is on its way: the next file paused as it plays, then the new one', between && next === multiFiles[1].ItemId && nextPaused
             && shown === 'Play' && hub.item().Id === multiFiles[2].ItemId && hub.element().paused && button().title === 'Play',
             { between, next, nextPaused, shown, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
+    {
+        // DogEar's Pause while the start is on its way, then Jellyfin's Next before the server has answered (the lock
+        // screen's): the book's next file, which the player doesn't hold paused, paused as it plays, then the new one
+        const { w, doc, hub, pm } = await setup('#/home', { __play: slowPlay });
+        await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await wait(200);
+        button().click();
+        await wait(100);
+        pm.nextTrack();
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[1].ItemId, 1000);
+        await wait(100);
+        const next = hub.item() && hub.item().Id, nextPaused = hub.element().paused, shown = button().title;
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[2].ItemId, 3000);
+        await wait(1000);
+        check('Pause while a start is on its way, then Jellyfin\'s Next: the next file paused as it plays, then the new one', next === multiFiles[1].ItemId && nextPaused
+            && shown === 'Play' && hub.item().Id === multiFiles[2].ItemId && hub.element().paused && button().title === 'Play',
+            { next, nextPaused, shown, item: hub.item() && hub.item().Id, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
+    for (const [where, chapter] of [['another file', 1]]) {
+        // DogEar's Pause while the start is on its way, then a newer start before it has played (a chapter): the newer
+        // one plays, as a start asked for since does
+        const { w, doc, calls, hub } = await setup('#/home', { __play: slowPlay });
+        await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await wait(200);
+        button().click();
+        await wait(100);
+        const shown = button().title;
+        doc.querySelector('.abp-player [data-chapter="' + chapter + '"]').click();
+        const starts = () => posted(calls, 'Audiobooks/Books/book2/Play').length;
+        await waitFor(() => starts() === 2 && !!hub.item() && hub.item().Id === multiFiles[chapter].ItemId && hub.element().currentTime < 1, 4000);
+        await wait(1000);
+        const item = hub.item() && hub.item().Id;
+        check(`Pause while a start is on its way, then a chapter in ${where}: that start plays`, shown === 'Play' && starts() === 2 && item === multiFiles[chapter].ItemId
+            && !hub.element().paused && button().title === 'Pause', { shown, starts: starts(), item, paused: hub.element().paused, title: button().title });
         w.close();
     }
 
