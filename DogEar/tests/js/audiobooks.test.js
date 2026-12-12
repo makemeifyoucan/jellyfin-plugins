@@ -804,7 +804,9 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
     {
-        // The library page: its first load fails in 300 ms while the narrators' (a search typed at once) is on its way
+        // The library page: its first load fails in 300 ms while the narrators' (a search typed at once) is on its way:
+        // nothing shown meanwhile (it said "No audiobooks found", the advice for a library with no books, from the search's
+        // draw before any answer, until the narrators came)
         const { w, doc } = await setup('#/home');
         await wait(900);
         const getJSON = w.ApiClient.getJSON;
@@ -823,7 +825,7 @@ function jellyfinBar(w, pm, player) {
         await wait(600);
         const mid = browser.querySelector('.abp-groups').textContent.slice(0, 40);
         await wait(1500);
-        check('the library page\'s load failing while the narrators\' is on its way: no error, then the match', !/Could not/.test(mid)
+        check('the library page\'s load failing while the narrators\' is on its way: nothing shown, then the match', mid === ''
             && browser.querySelectorAll('.abp-card').length === 1, { mid, cards: browser.querySelectorAll('.abp-card').length });
         w.close();
     }
@@ -854,6 +856,116 @@ function jellyfinBar(w, pm, player) {
         const cards = [...browser.querySelectorAll('.abp-card')].map(c => c.getAttribute('data-book')).join();
         check('a narrator search whose narrators load failed: asked for again, the match shows', peopleAsks === 2 && cards === 'book2',
             { peopleAsks, cards, text: browser.querySelector('.abp-groups').textContent.slice(0, 40) });
+        w.close();
+    }
+
+    // ---------------- the library page with Narrator grouping kept: its first load asks for the narrators. A search typed
+    // while it is on its way shows nothing until it answers, and asks for them no second time (it said "No audiobooks
+    // found" meanwhile, and asked again); a refresh meanwhile asks for them too (it asked for the plain list, whose answer,
+    // coming last, put every book under "Unknown narrator" for good)
+    const narrated = () => [single.Book, multi.Book].map((b, i) => Object.assign({}, b, { Narrators: [['Ray Porter'], ['Michael Kramer']][i] }));
+    // The library's loads: the narrators' in 2 s, the plain list's (no narrators in it) in 2.5 s.
+    const slowLibrary = (w, asked) => {
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => {
+            const r = getJSON(url), u = new URL(url);
+            if (u.pathname !== '/Audiobooks/Books') {
+                return r;
+            }
+            if (u.searchParams.get('people') === 'true') {
+                asked.people++;
+                return r.then(x => wait(2000).then(() => x));
+            }
+            asked.plain++;
+            return r.then(x => wait(2500).then(() => x.map(b => Object.assign({}, b, { Narrators: undefined }))));
+        };
+    };
+    {
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books': narrated(), __storage: { 'abp.browser.group': 'narrator' } });
+        await wait(900);
+        const asked = { people: 0, plain: 0 };
+        slowLibrary(w, asked);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(100);
+        const browser = doc.querySelector('.abp-browser');
+        browser.querySelector('.abp-filter').value = 'kramer';
+        browser.querySelector('.abp-filter').dispatchEvent(new w.Event('input'));
+        await wait(400);
+        const mid = browser.querySelector('.abp-groups').textContent;
+        await wait(2500);
+        const cards = [...browser.querySelectorAll('.abp-card')].map(c => c.getAttribute('data-book')).join();
+        check('Narrator grouping, a search typed while the first load is on its way: nothing shown, the narrators asked for once, then the match',
+            mid === '' && asked.people === 1 && asked.plain === 0 && cards === 'book2', { mid: mid.slice(0, 40), asked, cards });
+        w.close();
+    }
+    {
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books': narrated(), __storage: { 'abp.browser.group': 'narrator' } });
+        await wait(900);
+        const asked = { people: 0, plain: 0 };
+        slowLibrary(w, asked);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(500);
+        doc.querySelector('.abp-shelf .abp-card [data-card-act="favorite"]').click(); // a refresh of the pages showing books
+        await wait(4000);
+        const browser = doc.querySelector('.abp-browser');
+        const groups = [...browser.querySelectorAll('.abp-group-title')].map(g => g.getAttribute('data-group')).join();
+        browser.querySelector('.abp-filter').value = 'kramer';
+        browser.querySelector('.abp-filter').dispatchEvent(new w.Event('input'));
+        await wait(300);
+        const cards = [...browser.querySelectorAll('.abp-card')].map(c => c.getAttribute('data-book')).join();
+        check('Narrator grouping, a refresh while the first load is on its way: the narrators asked for again, the books under theirs, a narrator search matches',
+            asked.people === 2 && asked.plain === 0 && groups === 'Michael Kramer,Ray Porter' && cards === 'book2', { asked, groups, cards });
+        w.close();
+    }
+
+    // ---------------- the library page's only load failing, then another grouping (or filter, or Expand all): it still
+    // says so (it said "No audiobooks found", the advice for a library with no books)
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => (new URL(url).pathname === '/Audiobooks/Books' ? wait(300).then(REFUSED) : getJSON(url));
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(600);
+        const b = doc.querySelector('.abp-browser');
+        b.querySelector('[data-act="group"]').click();
+        await wait(30);
+        await pick(doc, 'title');
+        check('the library page\'s load failing, then another grouping: it still says so', /Could not load audiobooks\./.test(b.querySelector('.abp-groups').textContent)
+            && b.querySelector('.abp-view-title').textContent === 'Books', b.querySelector('.abp-groups').textContent);
+        w.close();
+    }
+
+    // ---------------- the library page closed (Back) with an answer or a search still to come: nothing more asked for it
+    // (the answer, or the search's draw, asked for the narrators for the closed page)
+    // typed: when the search is typed; back: how long after it Back comes; fails: the first narrators load fails.
+    for (const [what, typed, back, fails] of [['the plain load still to answer, after the narrators\' failed', 100, 500, true], ['a search still to draw', 1700, 0, false]]) {
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books': narrated() });
+        await wait(900);
+        const getJSON = w.ApiClient.getJSON;
+        let peopleAsks = 0, closed = false, afterClose = 0;
+        w.ApiClient.getJSON = url => {
+            const r = getJSON(url), u = new URL(url);
+            if (u.pathname !== '/Audiobooks/Books') {
+                return r;
+            }
+            if (u.searchParams.get('people') === 'true') {
+                afterClose += closed ? 1 : 0;
+                return ++peopleAsks === 1 && fails ? wait(100).then(REFUSED) : r;
+            }
+            return r.then(x => wait(1500).then(() => x));
+        };
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(typed);
+        const browser = doc.querySelector('.abp-browser');
+        browser.querySelector('.abp-filter').value = 'kramer';
+        browser.querySelector('.abp-filter').dispatchEvent(new w.Event('input'));
+        await wait(back);
+        w.history.back();
+        await waitFor(() => !doc.querySelector('.abp-browser'), 100);
+        closed = !doc.querySelector('.abp-browser');
+        await wait(3000);
+        check(`the library page closed with ${what}: nothing more asked for it`, closed && afterClose === 0, { closed, peopleAsks, afterClose });
         w.close();
     }
 
@@ -5757,9 +5869,10 @@ function jellyfinBar(w, pm, player) {
         const pos = q.chapterIndex ? multiFiles[Number(q.chapterIndex)].BookStartTicks : Number(q.bookPositionTicks || 0), i = Math.min(2, Math.floor(pos / (5 * MIN)));
         r(Object.assign(plan, { StartIndex: i, StartPositionTicks: pos - i * 5 * MIN }));
     }, 1500));
-    for (const [where, act, file, plays] of [['a skip back out of the file it starts in', 'back', 1, true]]) {
+    for (const [where, act, file, plays] of [['a skip back out of the file it starts in', 'back', 1, true], ['a skip forward in the file it starts in', 'fwd', 2, false]]) {
         // DogEar's Pause while a start is on its way (chapter 3, the start of Part 3), then a skip: out of the file it
-        // starts in, a start of its own, which plays, as a chapter in another file does
+        // starts in, a start of its own, which plays, as a chapter in another file does; in it, a start only because the
+        // old file still plays, which the Pause holds, as a skip while paused (the skip's start played)
         const { w, doc, calls, hub } = await setup('#/home', { __play: placedPlay });
         await addAudio(w, multiFiles[0].ItemId, 60);
         await wait(1300);
@@ -5778,6 +5891,44 @@ function jellyfinBar(w, pm, player) {
         check(`Pause while a start is on its way, then ${where}: ${plays ? 'that start plays' : 'the Pause holds'}`, shown === 'Play' && starts() === 2
             && item === multiFiles[file].ItemId && hub.element().paused === !plays && button().title === (plays ? 'Pause' : 'Play'),
             { shown, starts: starts(), item, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
+    for (const [where, move] of [
+        ['DogEar\'s skip back', t => t.doc.querySelector('.abp-player [data-act="back"]').click()],
+        ['DogEar\'s Previous', t => t.doc.querySelector('.abp-player [data-act="prev"]').click()],
+        ['Jellyfin\'s Previous (a headset\'s)', t => t.pm.previousTrack()],
+        ['Jellyfin\'s Next (a headset\'s)', t => t.pm.nextTrack()],
+        ['the lock screen\'s seek', t => t.pm.seekMs(60 * 1000, t.player)]
+    ]) {
+        // DogEar's Pause while a start in the file playing is on its way (a bookmark at 15:00 in a book of one file), then
+        // a move in that file: a start only because the old stream still plays, which the Pause holds, as a move while
+        // paused (it played: the Pause was kept for the bookmark's start, which the move's replaced)
+        const slow = plan => new Promise(r => setTimeout(() => r(plan), 1500));
+        const meta = [], positions = [];
+        const t = await setup('#/home', { __play: slow, __before: d => fakeMediaSession(d.defaultView, meta, positions) });
+        const { w, doc, calls, hub, routes } = t;
+        routes['Audiobooks/Books/book1'] = Object.assign(JSON.parse(JSON.stringify(single)),
+            { Bookmarks: [{ Id: 'bm1', FileIndex: 0, PositionTicks: 15 * MIN, BookPositionTicks: 15 * MIN, Note: 'here' }] });
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 0);
+        playTo(w, a, 120);
+        await wait(1300);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        doc.querySelector('.abp-book [data-bm="bm1"]').click();
+        await wait(50);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        button().click();
+        await wait(100);
+        const shown = button().title;
+        move(t);
+        const starts = () => posted(calls, 'Audiobooks/Books/book1/Play').length;
+        await waitFor(() => starts() === 2, 4000);
+        await wait(17000);
+        const reports = calls.filter(c => c.path === 'Audiobooks/Diagnostics').map(c => c.body.Reason);
+        check(`Pause while a start in the file playing is on its way, then ${where}: the Pause holds, not reported as a start that never played`, shown === 'Play'
+            && starts() === 2 && hub.element().paused && button().title === 'Play' && !reports.length,
+            { shown, starts: starts(), paused: hub.element().paused, title: button().title, reports });
         w.close();
     }
 

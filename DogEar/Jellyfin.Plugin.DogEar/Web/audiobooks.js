@@ -1950,13 +1950,25 @@
         // still playing: a seek then is a new start, as one into another file is.
         var at = place(), start = fileStart(at.file);
         var f = state.detail.Files[at.file], credits = skippedCreditsStart(state.detail);
-        if (f && !planPlaced() && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks) {
+        var inFile = !!f && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks;
+        if (inFile && !planPlaced()) {
             seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
         } else if (credits >= 0 && targetBookTicks >= credits) {
             // Skipped end credits in another file: a start there would play them until the first look.
             creditsEnd(state.detail);
         } else {
-            playBook(state.detail.Book.Id, { bookPositionTicks: targetBookTicks });
+            startMove({ bookPositionTicks: targetBookTicks }, inFile);
+        }
+    }
+
+    // A seek or a chapter that starts the book again (seekBook, goChapter). inFile: in the file a start on its way goes
+    // to, a start only because the old stream still plays, so a Pause kept for that start holds for this one, as a seek
+    // keeps a Pause (seekInFile). Into another file it is a start of its own, which plays (pauseAsTapped).
+    function startMove(opts, inFile) {
+        var kept = state.pauseNext, was = state.planned;
+        playBook(state.detail.Book.Id, opts);
+        if (inFile && kept && kept.plan === was) {
+            kept.plan = state.planned;
         }
     }
 
@@ -2079,11 +2091,12 @@
             remoteDo('chapter', { n: index }, { pos: c.BookStartTicks }); // credits picked there are allowed there too
             return;
         }
-        if (c.FileIndex === place().file && audioEl() && !planPlaced()) { // see seekBook
+        var inFile = c.FileIndex === place().file && !!audioEl();
+        if (inFile && !planPlaced()) { // see seekBook
             seekInFile(c.StartTicks);
             retargetSleep();
         } else {
-            playBook(state.detail.Book.Id, { chapterIndex: index });
+            startMove({ chapterIndex: index }, inFile);
         }
     }
 
@@ -5391,7 +5404,8 @@
         s.refresh = function () {
             return loadBrowser(s, st.withPeople);
         };
-        loadBrowser(s, st.group === 'narrator' || !!st.search);
+        st.withPeople = st.group === 'narrator' || !!st.search;
+        loadBrowser(s, st.withPeople);
     };
 
     function browserToolbarHtml(st) {
@@ -5420,6 +5434,9 @@
             q.people = true;
         }
         return newestLoad(s, api.get('Books', q)).then(function (books) {
+            if (s.closed) {
+                return;
+            }
             books.forEach(function (b) {
                 // What a search looks in, lower-cased once per load rather than on every key typed.
                 b.searchText = [b.Title, b.Author, b.Series].concat(b.Narrators || [], b.Genres || []).filter(Boolean).join('\n').toLowerCase();
@@ -5428,12 +5445,18 @@
             st.withPeople = st.withPeople || !!people;
             drawBrowser(s);
         }, function () {
+            if (s.closed) {
+                return;
+            }
             st.withPeople = st.withPeople && !people; // the narrators, asked for again at the next draw
             s.el.querySelector('.abp-groups').innerHTML = emptyHtml('Could not load audiobooks.');
         });
     }
 
     function drawBrowser(s) {
+        if (s.closed) {
+            return; // typing or a menu's answer as the page closed
+        }
         var st = s.view, wrap = s.el.querySelector('.abp-groups');
         var qtext = st.search.trim().toLowerCase();
         if (store('browser.group') !== st.group) {
@@ -5445,6 +5468,9 @@
         }
         s.el.querySelector('.abp-view-title').textContent = nameOf(GROUPS, st.group);
         s.el.querySelector('.abp-badge').classList.toggle('hide', st.mode === 'all');
+        if (!s.drawn) {
+            return; // no answer yet (newestLoad): the library isn't known to be empty
+        }
         var list = st.all.filter(function (b) {
             if (st.mode === 'inprogress' && !isStarted(b)) { return false; }
             if (st.mode === 'unplayed' && b.Progress && b.Progress.IsStarted) { return false; }
