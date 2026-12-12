@@ -171,7 +171,8 @@ function getPage(headers, where = '/web/') {
                 check('phone: after it stopped, the test device is signed in, not playing', /Test TV/.test(idleNow) && /Nobody is playing/.test(await page.locator('#sciPlaying').textContent()), idleNow);
                 await page.screenshot({ path: path.join(out, `${device}-sessions.png`), fullPage: true });
             } else {
-                check(`${device}: Sessions shows the load tiles`, /Playing\s*1/.test(tiles) && /Jellyfin CPU\s*\d+%/.test(tiles) && /Memory free\s*[\d.]+ (GB|MB)/.test(tiles), tiles);
+                // An idle server's CPU reads "Under 1%" (sessionsPage.html's percent(), between 0 and 1).
+                check(`${device}: Sessions shows the load tiles`, /Playing\s*1/.test(tiles) && /Jellyfin CPU\s*(Under 1|\d+)%/.test(tiles) && /Memory free\s*[\d.]+ (GB|MB)/.test(tiles), tiles);
                 const playing = await page.locator('#SciSessionsPage #sciPlaying').textContent();
                 check(`${device}: the test device plays the film, directly, and takes commands`, !/Takes no commands/.test(playing) && /Test TV/.test(playing) && /Delta/.test(playing) && /0:\d\d of \d+:\d\d/.test(playing) && /Direct play/.test(playing), playing);
                 const idle = await page.locator('#SciSessionsPage #sciIdle').textContent();
