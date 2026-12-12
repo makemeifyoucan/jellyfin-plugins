@@ -176,6 +176,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Tests and live checks run on the current stable Jellyfin. When a new one ships, the All plugins conversation moves
   everything to it.
 - Refused requests to `www.gstatic.com` and metadata providers in live checks are expected.
+- To run jellyfin-web's own tests or build, follow README *jellyfin-web's own tests and build*: its `npm ci` needs
+  a workaround here.
 
 ## Releasing
 
