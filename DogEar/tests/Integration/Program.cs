@@ -985,6 +985,50 @@ Check("combine failure: no new file, no partial, no originals folder", !Director
 Check("combine failure: nothing left to carry over", await combiner.ApplyPendingAsync(new[] { new Book { Key = failDir, Id = Guid.NewGuid(), LibraryId = libId, Representative = failRep, Files = new[] { new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(failDir, "Fail Me.m4b"), RunTimeTicks = TimeSpan.FromSeconds(4).Ticks } }, Title = "Fail Me", FolderTitle = "Fail Me", DateAdded = DateTime.UtcNow } }) == 0);
 Directory.Delete(work + "-fail", true);
 
+// ---------- combining: a listener who starts during the migration's record stops the change before any file moves
+// (dogear-convert-playing-check). Recording the migration reads every user's place, bookmarks and, for a convert, played
+// marks: Play pressed meanwhile would have the originals moved out from under the player.
+var lateDir = Path.Combine(work + "-late", "Author", "Late Listener");
+Directory.CreateDirectory(lateDir);
+var lateFiles = new[] { Path.Combine(lateDir, "01 One.mp3"), Path.Combine(lateDir, "02 Two.mp3") };
+foreach (var f in lateFiles)
+{
+    await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k", f }, null, default);
+}
+
+var lateItems = lateFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(2).Ticks, IsInMixedFolder = true }).ToList();
+var lateRep = new Folder { Id = Guid.NewGuid(), Path = lateDir, Name = "Late Listener" };
+var lateBook = new Book { Key = lateDir, Id = lateRep.Id, LibraryId = libId, Representative = lateRep, Files = lateItems, Title = "Late Listener", FolderTitle = "Late Listener", Author = "Author", FolderPath = lateDir, DateAdded = DateTime.UtcNow, Keys = lateItems.Select(_ => (FileKey?)null).ToList() };
+var lateListener = new SessionInfo(sessions, NullLogger.Instance) { Id = "s-late", UserId = user.Id, DeviceId = "dev-late", DeviceName = "Phone", NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = lateItems[1].Id } };
+var lateRecorded = false;
+// The users are asked for first thing in the record, after the check before it: the listener presses Play then.
+var lateUsers = Fake<IUserManager>.Create((m, a) =>
+{
+    if (m.Name == "GetUsers" && !lateRecorded)
+    {
+        lateRecorded = true;
+        sessionList.Add(lateListener);
+    }
+
+    return m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a);
+});
+var latePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? Path.Combine(work + "-late") : Common(m, a));
+using (var lateCombiner = new M4bCombiner(index, svc, store, overrides, lateUsers, userDataMgr, encoder, libMonitor, sessions, latePaths, NullLogger<M4bCombiner>.Instance))
+{
+    Check("combine, a listener during the record: starts", await lateCombiner.StartAsync(lateBook, false, AudioFormat.Aac, default) is null);
+    for (var w = 0; w < 120 && lateCombiner.Status(lateBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
+    var lateStatus = lateCombiner.Status(lateBook.Id);
+    var latePending = Path.Combine(work + "-late", "Audiobooks", "combine-pending.json");
+    Check("combine, a listener during the record: failed with the listening message, every original in place, no new file or originals folder, nothing left to carry over",
+        lateRecorded && lateStatus.State == "failed" && lateStatus.Message.StartsWith("Someone started listening", StringComparison.Ordinal) && lateFiles.All(File.Exists)
+        && !Directory.EnumerateFiles(lateDir, "*.m4b").Any() && !Directory.EnumerateFiles(lateDir, "*.abp-partial").Any() && !Directory.Exists(Path.Combine(lateDir, M4bCombiner.OriginalsFolder))
+        && (!File.Exists(latePending) || !File.ReadAllText(latePending).Contains(lateDir, StringComparison.Ordinal)),
+        $"{lateRecorded} {lateStatus.State} {lateStatus.Message} | {string.Join(",", Directory.EnumerateFiles(lateDir, "*", SearchOption.AllDirectories).Select(Path.GetFileName))} | {(File.Exists(latePending) ? File.ReadAllText(latePending) : "no pending file")}");
+}
+
+sessionList.Remove(lateListener);
+Directory.Delete(work + "-late", true);
+
 // ================================================================ combine or convert: AAC, Opus or MP3, with real ffmpeg
 
 var cvWork = Directory.CreateTempSubdirectory("abp-convert-test").FullName;

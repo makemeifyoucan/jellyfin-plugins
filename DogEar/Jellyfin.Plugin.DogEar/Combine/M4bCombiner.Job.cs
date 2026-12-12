@@ -92,16 +92,19 @@ public sealed partial class M4bCombiner
                 }
             }
 
-            if (IsPlaying(book))
-            {
-                throw new InvalidOperationException("Someone started listening while it was being converted; nothing was changed. Try again later.");
-            }
-
             // The commit: originals aside, the new files in place. If any of it fails, everything moved goes back, so
-            // the book is left as it was (the new files are then deleted with the other leftovers below).
+            // the book is left as it was (the new files are then deleted with the other leftovers below). A listener is
+            // looked for once the migration is recorded, just before the files move: recording it reads every user's
+            // place, bookmarks and played marks, and Play pressed meanwhile would have the files moved from under it.
             var converted = outputs.SelectMany(o => o.Inputs).ToHashSet();
             var newPaths = NewFileList(book, oneFile, outputs);
             RecordMigration(book, newPaths);
+            if (IsPlaying(book))
+            {
+                ForgetMigration(newPaths);
+                throw new InvalidOperationException("Someone started listening while it was being converted; nothing was changed. Try again later.");
+            }
+
             var moved = new List<(string From, string To)>();
             var placed = new List<string>();
             try
