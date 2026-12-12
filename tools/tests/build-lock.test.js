@@ -71,7 +71,7 @@ function holdFor(ms) {
     for (let i = 0; i < 200 && spawnSync('flock', ['-n', LOCK, 'true']).status === 0; i++) sleepMs(10);
     return h;
 }
-const waited = (r) => /waiting for the build lock \(.*build\.lock\), held by pid (\d+) in .* \(kill \1 frees it\): flock -o .*sleep/.test(r.err);
+const waited = (r) => /waiting for the build lock \(.*build\.lock\), held by pid \d+ in .*: flock -o .*sleep/.test(r.err);
 
 // ---- where the lock is ----
 
@@ -101,6 +101,13 @@ h.kill('SIGKILL');
 // A shell that took it through a descriptor: /proc/locks names the flock(1) that took it, long gone.
 r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock 9; bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'`]);
 check('held: by a parent shell that took it through a descriptor', r.out.trim() === 'held', r);
+// A parent with the file open that doesn't hold it: unlocked, or refused by flock -n while another holds it.
+r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock 9; flock -u 9; flock -o "${LOCK}" sleep 1 & sleep 0.3; bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'; wait`]);
+check('held: not by a parent that has the file open but unlocked it', r.out.trim() === 'free', r);
+h = holdFor(1500);
+r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock -n 9; bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'`]);
+check('held: not by a parent whose flock -n was refused', r.out.trim() === 'free', r);
+h.kill('SIGKILL');
 // Where /proc/locks names another device than stat gives (btrfs subvolumes, overlayfs), no holder is found by its key:
 // the waiting message says so without one.
 const noKey = 'build_lock_key() { echo 00:00:0; }; ';

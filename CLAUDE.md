@@ -31,7 +31,7 @@ JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin: is the bug Je
 
 A live check runs inside the lock (*The lock*), the server started and stopped there:
 `flock -o /home/user/jellyfin-plugins/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
-JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh && node tools/live-pages.js <out-dir>'`.
+export JELLYFIN_LIVE_PLUGINS=<Folder>; ./tools/live-server.sh && node tools/live-pages.js <out-dir>'`.
 
 Not `dotnet test`: each plugin's tests are .NET programs (`tests/<Suite>/`) and Node scripts (`tests/js/*.test.js`),
 and `build.sh` runs them. A test prints each failed check on a line starting with `FAIL`, prints `N passed, M failed`
