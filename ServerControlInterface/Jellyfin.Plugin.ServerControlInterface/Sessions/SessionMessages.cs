@@ -1,0 +1,32 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Session;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Sessions;
+
+/// <summary>A message on a session's screen, as every part of the plugin sends one.</summary>
+public static class SessionMessages
+{
+    /// <summary>
+    /// Shows a message on a session's screen, from no controlling session (Jellyfin's ISessionManager is
+    /// <c>#nullable disable</c>, so null needs no <c>!</c>). False when it couldn't: a client that can't show messages,
+    /// or has just gone, misses it, and the caller goes on with the others. Never with a request's token: closing the
+    /// page that asked would cancel it, and every session after it would be skipped.
+    /// </summary>
+    public static async Task<bool> SendAsync(ISessionManager sessions, SessionInfo session, string header, string text, int timeoutMs, ILogger logger)
+    {
+        try
+        {
+            await sessions.SendMessageCommand(null, session.Id, new MessageCommand { Header = header, Text = text, TimeoutMs = timeoutMs }, CancellationToken.None).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Server Control Interface: couldn't show the {Header} message on {Device}", header, session.DeviceName);
+            return false;
+        }
+    }
+}

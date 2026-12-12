@@ -76,6 +76,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <summary>Gets a value indicating whether this copy of the plugin stands aside for another that Jellyfin runs (see the remarks).</summary>
     public static bool StandsAside => Instance is { } plugin && !plugin.IsCurrent;
 
+    /// <summary>The folder of the plugin's own state files (maintenance.json, the restart history), beside its settings file.</summary>
+    public static string StateFolder(IApplicationPaths paths) => Path.Combine(paths.PluginConfigurationsPath, "ServerControlInterface");
+
     public override string Name => PluginName;
 
     public override Guid Id => PluginGuid;

@@ -34,7 +34,8 @@ function entry(offset, level, message, more) {
 // A fake server: a log of entries at offsets, answering like LogReader.Read. A follow (after=) answers the newest `limit`
 // entries from the offset on, with More when it left some out. delay(url) holds an answer back (ms), hold(url) too but
 // reads it as the request comes in (an answer older than what was asked after it), onAsk(url) runs as a request comes
-// in, failLoads fails every read of the log but a follow.
+// in, failLoads fails every read of the log but a follow. A follow names the newest server log, as LogController does
+// (the first of files, which are kept newest first).
 function makeServer() {
     const log = [entry(0, 'Information', 'Jellyfin version: 12.4.0'), entry(100, 'Debug', 'quiet'), entry(200, 'Error', 'Error downloading image', { Detail: 'System.Net.Http.HttpRequestException: refused\n   at X()' }),
         entry(300, 'Warning', 'Slow start'), entry(400, 'Fatal', 'Database is locked')];
@@ -64,20 +65,18 @@ function makeServer() {
             if (before !== null) { found = found.filter(e => e.Offset < +before); }
             const page = found.slice(-limit).reverse();
             const last = this.log.length ? this.log[this.log.length - 1].Offset : 0;
+            const newest = after === null ? null : (this.files.find(f => f.Kind === 'server') || {}).Name || null;
             return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: last,
-                Size: this.log.length ? last + 50 + (this.log[this.log.length - 1].Detail || '').length : 0, Cut: after === null && !!this.cut });
+                Size: this.log.length ? last + 50 + (this.log[this.log.length - 1].Detail || '').length : 0, Cut: after === null && !!this.cut, Newest: newest });
         }
     };
 }
 
-// listEvery: how often following lists the files, for a new day's (ms). 1 by default, after every follow answer, as most
-// cases wait only a follow or two for a new day's file; null leaves the page's own (30 s).
-async function open(server, { listEvery = 1 } = {}) {
+async function open(server) {
     const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=ServerControlLog', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window;
     const shown = { loading: 0 };
     w.SCI_TEST_LOG_EVERY = 40;
-    w.SCI_TEST_LOG_LIST_EVERY = listEvery; // null: the page's own
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
     w.ApiClient = { getUrl: p => 'http://srv/' + p, getJSON: url => server.answer(url).then(x => JSON.parse(JSON.stringify(x))) };
     const errors = [];
@@ -89,14 +88,6 @@ async function open(server, { listEvery = 1 } = {}) {
     await wait(50);
     const doc = w.document;
     return { w, doc, shown, errors, rows: () => [...doc.querySelectorAll('#sciEntries tbody tr')], close: () => { pageEl.dispatchEvent(new w.Event('pagehide')); setTimeout(() => w.close(), 80); } };
-}
-// Moves the page's clock (its Date.now) on by ms: a case reaches LIST_EVERY without waiting for it, so how long a busy
-// machine takes between two follows doesn't decide when the files are due to be listed.
-function clock(w) {
-    const now = w.Date.now.bind(w.Date);
-    let ahead = 0;
-    w.Date.now = () => now() + ahead;
-    return ms => { ahead += ms; };
 }
 const asked = (server, name) => server.asked.filter(u => u.pathname.endsWith('/Log')).map(u => u.searchParams.get(name));
 const follows = server => asked(server, 'after').filter(a => a !== null);
@@ -349,11 +340,18 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         await wait(20);
         const before = rows();
         before[0].querySelector('details').open = true;
+        const touched = [];
+        const watch = new w.MutationObserver(records => records.forEach(r => touched.push(r.type + ':' + (r.target.id || r.target.nodeName))));
+        watch.observe(doc.querySelector('#SciLogPage'), { subtree: true, childList: true, attributes: true, characterData: true });
         const n = follows(server).length;
         await until(() => follows(server).length >= n + 3);
         await wait(10);
         check('follow, nothing new: the rows shown stay (an open Details stays open)', follows(server).length >= n + 3 && rows().length === 2 &&
             rows().every((r, i) => r === before[i]) && rows()[0].querySelector('details').open, follows(server).length - n + ' / ' + rows().map((r, i) => r === before[i]).join(','));
+        watch.takeRecords().forEach(r => touched.push(r.type + ':' + (r.target.id || r.target.nodeName)));
+        watch.disconnect();
+        // The answer is the same as the last (its size and last entry): nothing is drawn, not even the summary again.
+        check('follow, nothing new: nothing on the page is drawn again', touched.length === 0, touched.slice(0, 6).join(', '));
         server.log.push(entry(500, 'Error', 'New error'));
         await until(() => rows().length === 3);
         check('follow, a new entry: on top, marked, the rows below the same (an open Details stays open)', rows().length === 3 && /New error/.test(rows()[0].textContent) &&
@@ -437,11 +435,10 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         close();
     }
     {
-        // Following lists the files (to notice a new day's) at most every 30 seconds, not after every follow answer: none
-        // in the follows after Follow is turned on just after the page listed them, and only the page's own listing when
-        // it is shown again.
+        // Following lists the files only when a follow answer names a newer log than the one followed: none while it is the
+        // newest, and only the page's own listing when it is shown again.
         const server = makeServer();
-        const { w, doc, errors, close } = await open(server, { listEvery: null });
+        const { w, doc, errors, close } = await open(server);
         const lists = () => server.asked.filter(u => u.pathname.endsWith('/Log/Files')).length;
         const before = lists();
         doc.querySelector('#sciFollow').checked = true;
@@ -455,36 +452,39 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         pageEl.dispatchEvent(new w.Event('pageshow'));
         n = follows(server).length;
         await until(() => follows(server).length >= n + 6);
-        check('follow: the files listed at most every 30 s, not after every follow answer (none after Follow is turned on, the page\'s own when shown)',
+        check('follow: the files not listed while the log followed is the newest (none after Follow is turned on, the page\'s own when shown)',
             followed >= 6 && turnedOn === 0 && follows(server).length >= n + 6 && lists() - atShow === 1 && errors.length === 0,
             followed + ' follows: ' + turnedOn + ' lists / shown again: ' + (lists() - atShow) + ' lists');
         close();
     }
     {
-        // A new day's file while following, the page's own LIST_EVERY (30 s), its clock moved on to reach it: not noticed
-        // at the follows before the files are due to be listed again, then it takes over.
+        // A new day's file while following: taken over at the first follow that names it (no wait for a listing due later),
+        // with one listing of the files, for the list to show it.
         const server = makeServer();
-        const { w, doc, errors, rows, close } = await open(server, { listEvery: null });
-        const later = clock(w);
+        const { w, doc, errors, rows, close } = await open(server);
         doc.querySelector('#sciFollow').checked = true;
         doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
+        await wait(20);
+        const lists = () => server.asked.filter(u => u.pathname.endsWith('/Log/Files')).length;
+        const before = lists(), n = follows(server).length;
+        // The follows asked from the new file's coming to the first listing, and to the first read of the new file.
+        let followed = null, readAt = null;
+        server.onAsk = u => {
+            if (followed === null && u.pathname.endsWith('/Log/Files')) { followed = follows(server).length - n; }
+            if (readAt === null && u.searchParams.get('file') === tomorrow) { readAt = follows(server).length - n; }
+        };
         server.files.unshift({ Name: tomorrow, Size: 1024, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' });
-        server.log = [entry(0, 'Information', 'A new day')];
-        const n = follows(server).length;
-        await until(() => follows(server).length >= n + 3);
-        const early = doc.querySelector('#sciFile').value, followed = follows(server).length - n;
-        later(30000);
         await until(() => doc.querySelector('#sciFile').value === tomorrow);
-        check('follow: a new day\'s file noticed once the files are due to be listed again, not at the follows before', followed >= 1 && early === today &&
-            doc.querySelector('#sciFile').value === tomorrow && /A new day/.test(rows()[0].textContent) && errors.length === 0, followed + ' / ' + early + ' / ' + doc.querySelector('#sciFile').value);
+        check('follow: a new day\'s file taken over at the first follow that names it, with one listing', followed === 1 && readAt === 1 && lists() - before === 1 &&
+            doc.querySelector('#sciFile').value === tomorrow && doc.querySelector('#sciFollow').checked && errors.length === 0,
+            followed + ' / ' + readAt + ' follows / ' + (lists() - before) + ' lists / ' + doc.querySelector('#sciFile').value);
         close();
     }
     {
-        // The files due to be listed while following, and that listing failing (a brief 5xx, the server restarting): they
-        // are listed again at the very next follow, not LIST_EVERY later, so a new day's file begun meanwhile takes over.
+        // The files listed for a new day's file, and that listing failing (a brief 5xx, the server restarting): they are
+        // listed again at the very next follow, which names the new file again, and it takes over.
         const server = makeServer();
-        const { w, doc, errors, rows, close } = await open(server, { listEvery: null });
-        const later = clock(w);
+        const { w, doc, errors, rows, close } = await open(server);
         const read = server.read;
         let failedAt = -1; // the failed listing's place in server.asked
         server.read = function (u) {
@@ -498,13 +498,10 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         doc.querySelector('#sciFollow').dispatchEvent(new w.Event('change'));
         server.files.unshift({ Name: tomorrow, Size: 1024, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' });
         server.log = [entry(0, 'Information', 'A new day')];
-        const n = follows(server).length;
-        await until(() => follows(server).length >= n + 3); // past the follow that reads the smaller log again
-        later(30000);
         await until(() => failedAt >= 0);
         await until(() => doc.querySelector('#sciFile').value === tomorrow, 500);
         const since = server.asked.slice(failedAt + 1).map(u => u.pathname.endsWith('/Log/Files') ? 'files' : u.searchParams.has('after') ? 'follow' : 'read');
-        check('follow: a listing of the files that failed is tried again at the next follow, not LIST_EVERY later', failedAt >= 0 &&
+        check('follow: a listing of the files that failed is tried again at the next follow', failedAt >= 0 &&
             since.slice(0, 2).join(',') === 'follow,files' && doc.querySelector('#sciFile').value === tomorrow && /A new day/.test(rows()[0].textContent) &&
             doc.querySelector('#sciFollow').checked && errors.length === 0, since.slice(0, 4).join(',') + ' / ' + doc.querySelector('#sciFile').value);
         close();
