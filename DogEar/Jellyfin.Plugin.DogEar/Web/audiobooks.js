@@ -3194,14 +3194,17 @@
         }
     }
 
-    function leaveRemote() {
+    // quiet: no bye (another user signed in: forgetUser).
+    function leaveRemote(quiet) {
         var id = remote.id;
         remote = null;
         clearTimeout(remoteTimer);
         remoteTimer = null;
         remoteStopped();
         store('remote.' + id, null);
-        sendRemote(id, 'bye');
+        if (!quiet) {
+            sendRemote(id, 'bye');
+        }
     }
 
     // No longer showing the controlled device's book: nothing plays there, another book does, or it's no longer
@@ -6925,6 +6928,15 @@
             cfg.IsAdmin = false;
             cfg.LibraryIds = [];
             cfg.LibraryName = null;
+        }
+        if (remote) {
+            // Signed out and in between two of watchRemote's looks, which see Jellyfin's same choice of device: the last
+            // user's control of it and its book go. No bye: the new user's token would send it for the last user's watch.
+            leaveRemote(true);
+            if (!state.itemId) {
+                state.detail = null;
+                render();
+            }
         }
         earlyHome = null;
         shelfAt = 0;

@@ -4790,6 +4790,31 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... the user signs out and another signs in between two runs of watchRemote, Jellyfin keeping its
+    // choice of device (dogear-remote-after-signout): the last user's control ends, their book there no longer shown,
+    // with no bye sent under the new user's token; the new user's page follows Jellyfin's choice again, from nothing
+    {
+        const subs = [];
+        let user = 'user1';
+        const { w, doc, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        w.ApiClient.getCurrentUserId = () => user;
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book2', pos: 7 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        await openQueue(w);
+        const title = () => { const e = doc.querySelector('.abp-player .abp-title'); return e ? e.textContent : null; };
+        const before = title();
+        user = 'user2';
+        await wait(1100);
+        const after = title();
+        await wait(2200);
+        check('cast: the device that controls, another user signed in between two looks: the last user\'s book there no longer shown',
+            !!before && /Well|Hero|Ascension|Empire/.test(before) && after !== before && title() !== before, { before, after, later: title() });
+        check('... and no bye sent under the new user\'s token', !castSent(calls, 'sessB').some(m => m.op === 'bye'), JSON.stringify(castSent(calls, 'sessB').map(m => m.op)));
+        w.close();
+    }
+
     // ---------------- ... on the device controlled, the user signs out there while a book plays on (Jellyfin doesn't stop
     // it): no more reports to the device that controls it, with no token to send them with
     {
