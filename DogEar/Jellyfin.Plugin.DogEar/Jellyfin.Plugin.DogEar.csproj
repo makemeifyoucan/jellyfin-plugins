@@ -8,13 +8,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
-    <!-- Unused usings are build warnings (IDE0005, set in .editorconfig). The compiler can only tell a using is unused
-         when it reads the doc comments too (a cref may need it), so the documentation file is generated; only the DLL
-         ships, and an undocumented member is no warning. -->
-    <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
-    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- The warning settings (unused usings reported, every warning an error) are the repository's, for every plugin:
+         the root Directory.Build.targets and .editorconfig. -->
     <!-- Only the plugin DLL ships; Jellyfin provides everything else at runtime. -->
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <GenerateDependencyFile>false</GenerateDependencyFile>

@@ -1,0 +1,49 @@
+'use strict';
+// The checks a DogEar JS suite counts, and how its run ends, the same for every suite: a failed check prints a line
+// starting with FAIL, the last line is "N passed, M failed", and the exit code is 1 when a check failed (2 when the
+// suite's main throws). build.sh reads that last line and fails a suite that exits 0 without it.
+//   const { check, run } = checks({ onPass });  // once per run: it listens on process
+//   run(async () => { ...; check(name, ok, detail); ... });
+// onPass runs on each passing check: a suite on the virtual clock passes its progress(), since the clock stops a run
+// after 60 minutes of page time with none. A failure is not progress, so a rejection that comes back every tick can't
+// keep a stuck run going.
+const util = require('util');
+
+let made = false;
+function checks({ onPass = () => {} } = {}) {
+    // A second call would add its own listeners: each rejection counted twice, and two summaries at a stop.
+    if (made) { throw new Error('checks() is called once per run'); }
+    made = true;
+    let pass = 0, fail = 0, lastCheck = 'none yet';
+    const summary = () => console.log(`\n${pass} passed, ${fail} failed`);
+    // detail on the FAIL line itself, whole, since build.sh shows only the FAIL lines: a string quoted (JSON), its line
+    // breaks and spaces written out; anything else through util.inspect on one line, the line breaks of an Error's stack
+    // in it written \n. Every item and character, to a depth of 8: deeper than any test's detail. A detail that holds a
+    // jsdom window comes to hundreds of KB (about 280 KB for a page that runs scripts): pass the part that matters.
+    const ONE_LINE = { breakLength: Infinity, compact: true, depth: 8, maxArrayLength: Infinity, maxStringLength: Infinity };
+    function check(name, ok, detail) {
+        lastCheck = name;
+        if (ok) { pass++; onPass(); return; }
+        fail++;
+        const shown = typeof detail === 'string' ? JSON.stringify(detail) : util.inspect(detail, ONE_LINE).replace(/\n/g, '\\n');
+        console.log('FAIL ' + name + (detail === undefined ? '' : ' ' + shown));
+    }
+    // A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a
+    // failed check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
+    process.on('unhandledRejection', e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, (e && e.stack) || e));
+    // A run that stops before its end (a test awaiting a promise nothing settles, with no timer left) would exit 0 with no
+    // summary. build.sh fails that too, but this FAIL line says where it stopped, and a run started by hand exits 1.
+    process.on('beforeExit', () => {
+        check(`the run reaches its end (it stopped after "${lastCheck}")`, false);
+        summary();
+        process.exit(1);
+    });
+    // The summary waits one turn after main: Node reports a rejection left by main's last steps only once the microtasks
+    // have run, and an exit at once would leave it uncounted. (Not one on a timer: the virtual clock runs none first.)
+    function run(main) {
+        main().then(() => setImmediate(() => { summary(); process.exit(fail ? 1 : 0); }), e => { console.error(e); process.exit(2); });
+    }
+    return { check, run };
+}
+
+module.exports = { checks };

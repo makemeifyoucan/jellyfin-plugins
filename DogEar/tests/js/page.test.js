@@ -4,24 +4,11 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
+const { checks } = require('./checks');
 
 const HTML = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Configuration/configPage.html'), 'utf8');
 const wait = ms => new Promise(r => setTimeout(r, ms));
-let pass = 0, fail = 0, lastCheck = 'none yet';
-function check(name, ok, detail) {
-    lastCheck = name;
-    if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + detail : '')); }
-}
-// A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a failed
-// check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
-process.on('unhandledRejection', e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, (e && e.stack) || e));
-// A run that stops before its end (a test awaiting a promise nothing settles, with no timer left) would end with exit
-// code 0 and no summary line, which build.sh (it reads the last line) passes.
-process.on('beforeExit', () => {
-    check(`the run reaches its end (it stopped after "${lastCheck}")`, false);
-    console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(1);
-});
+const { check, run } = checks();
 
 const BOOLS = ['AutoResumeSingleFile', 'AutoResumeMultiFile', 'InjectWebClient', 'ShowHomeShelf', 'ShowRecentlyAddedShelf', 'ShowNextInSeries',
     'ShowNewInSeriesShelf', 'ShowListenAgainShelf', 'HideNativeContinueListening', 'HideNativeRecentlyAdded', 'OpenLibrariesInBrowser', 'ShowDetailButtons', 'AlwaysShowNativeStopButton',
@@ -86,7 +73,7 @@ async function open(opts = {}) {
     return s;
 }
 
-(async () => {
+run(async () => {
     {
         const s = await open();
         check('page: every switch shows the stored setting', BOOLS.every(k => s.q(k).checked === CONFIG[k]), BOOLS.filter(k => s.q(k).checked !== CONFIG[k]).join());
@@ -192,7 +179,4 @@ async function open(opts = {}) {
         check('health: a failed check says so', /Could not check the library/.test(box.textContent), box.textContent);
         s.w.close();
     }
-
-    console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(fail ? 1 : 0);
-})().catch(e => { console.error(e); process.exit(2); });
+});
