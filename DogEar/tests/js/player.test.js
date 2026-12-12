@@ -2746,6 +2746,35 @@ function done(t, name) {
         done(t, 'change of an earlier start, same item, newer seek');
     }
     {
+        // Twenty-five seeks, the server slow for all of them (a seek key held in a transcode): the player keeps only 20
+        // superseded notes, but every live one. The tenth one's stream plays; the third one's, coming after it, isn't
+        // played (its note kept, superseded by the tenth's).
+        const A = book('a1', 60), gates = [];
+        const profile = (item, options) => (options ? new Promise(r => gates.push(r)).then(() => browserProfile()) : browserProfile());
+        const t = await setup({ items: { a1: A }, profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 1 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 4.5);
+        for (let i = 1; i <= 25; i++) {
+            t.pm.seek((1 + i) * MIN);
+        }
+        await turns();
+        gates[9]();
+        await turns();
+        const tenth = last(t.pm.streamInfos);
+        const played = gates.length === 25 && tenth.playerStartPositionTicks === 11 * MIN && t.player.currentSrc() === tenth.url;
+        gates[2]();
+        await turns();
+        check('twenty-five seeks, the third one\'s stream coming after the tenth one\'s: not played', played && t.pm.streamInfos.length === 3
+            && t.player.currentSrc() === tenth.url && t.player.streamInfo === tenth && t.hub.position() === 26 * MIN
+            && logged(t, 'stream change of an earlier start or seek: not played').length === 1,
+        { played, src: t.pm.streamInfos.indexOf(t.player.streamInfo), pos: t.hub.position() / S,
+            logs: t.rec.logs.filter(l => /not played/.test(l.event)).map(l => l.event) });
+        done(t, 'twenty-five seeks');
+    }
+    {
         // A retry after an error (jellyfin-web's onPlaybackError: a transcode from where the player is, `playbackmanager.js`
         // 12.4 lines 3534-3539) near the place of an older seek that landed, a newer one having landed since: it plays.
         const A = book('a1', 60);
@@ -3125,7 +3154,8 @@ function done(t, name) {
     {
         // A Pause between two files, and the change of item over unseen: jellyfin-web never goes on (onPlaybackStopped's
         // nextTrack waits for getCurrentUser, `playbackmanager.js` 12.4 lines 3618-3631). The Pause goes with the change,
-        // and Next, later, plays the next file.
+        // and Next, later, plays the next file, with nothing reading paused() meanwhile (jellyfin-web's progress timer
+        // stopped at the stop, line 3562, and its bar reads it at its events).
         const A1 = book('a1', 30), A2 = book('a2', 30);
         const t = await setup({ items: { a1: A1, a2: A2 } });
         await t.pm.play({ items: [A1, A2] });
@@ -3138,7 +3168,7 @@ function done(t, name) {
         t.pm.playPause();
         const kept = t.player.paused() === true && t.hub.changing() > 0;
         t.clock(16000);
-        const over = t.hub.changing() === 0 && t.player.paused() === false;
+        const over = t.hub.changing() === 0;
         t.pm.nextTrack = next;
         t.pm.nextTrack();
         await turns();
@@ -3191,6 +3221,215 @@ function done(t, name) {
             && songOn && forgotten && t.hub.item() === A2 && el.paused === false && t.player.paused() === false,
         { pausedOld, songOn, forgotten, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused });
         done(t, 'pause after next to a song');
+    }
+    {
+        // A Pause after Next is the move's: a newer move, or its end, forgets it. Next on a book's last chapter, its end
+        // credits skipped, with another book queued after it: DogEar's hook of nextTrack (audiobooks.js nextChapter,
+        // creditsEnd, handOver; under this player's wrapper, which goes on top at its first play) pauses the book
+        // through the player, then goes on to the queue's entry (setCurrentPlaylistItem). The queued book plays.
+        const A = book('a1', 30), B = book('b1', 30);
+        const t = await setup({ items: { a1: A, b1: B } });
+        const nextTrack = t.pm.nextTrack;
+        let pausedOld = false;
+        t.pm.nextTrack = function () {
+            if (t.hub.item() !== A) {
+                return nextTrack.apply(this, arguments);
+            }
+            return t.pm.getPlaylist().then(list => {
+                t.player.pause();
+                pausedOld = t.el().paused === true;
+                t.pm.setCurrentPlaylistItem(list[1].PlaylistItemId);
+            });
+        };
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 1700);
+        t.pm.nextTrack();
+        await turns();
+        const start = reportsOf(t, 'start', 'b1');
+        check('Next into a book\'s skipped end credits, a book queued after it: DogEar pauses the book and hands over, the queued book plays', pausedOld
+            && t.hub.item() === B && el.paused === false && t.player.paused() === false && start.length === 1 && start[0].IsPaused === false,
+        { pausedOld, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused, start: start.map(r => r.IsPaused) });
+        done(t, 'pause in a move, a newer move');
+    }
+    {
+        // Next that DogEar's hook makes a chapter's start (a seek, a transcode here), then Pause: no file comes. Paused
+        // there, a seek 20 s on plays the file again (a transcode's new stream plays, as in Jellyfin's own player), and
+        // at its end the next file plays.
+        const A1 = book('a1', 30), A2 = book('a2', 30);
+        const t = await setup({ items: { a1: A1, a2: A2 }, pm: { answer: () => 'Transcode' } });
+        const nextTrack = t.pm.nextTrack;
+        t.pm.nextTrack = function () {
+            return t.hub.item() ? t.pm.seek(t.pm.getCurrentTicks() + 5 * MIN) : nextTrack.apply(this, arguments);
+        };
+        await t.pm.play({ items: [A1, A2] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 59.5);
+        t.pm.nextTrack();
+        await turns();
+        t.pm.playPause();
+        await turns();
+        const paused = el.paused === true && t.hub.position() === 6 * MIN;
+        t.clock(20000);
+        t.pm.seek(29 * MIN);
+        await turns();
+        if (el.paused) {
+            t.pm.playPause();
+            await turns();
+        }
+        t.media.advance(el, 0.5);
+        t.media.finish(el, 60);
+        await turns();
+        const start = reportsOf(t, 'start', 'a2');
+        check('Next that DogEar makes a chapter\'s start, then Pause, and a seek 20 s later: at this file\'s end the next file plays', paused && t.hub.item() === A2
+            && el.paused === false && t.player.paused() === false && start.length === 1 && start[0].IsPaused === false,
+        { paused, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused, start: start.map(r => r.IsPaused) });
+        done(t, 'pause in a move that brings no file, its end');
+    }
+    for (const after of [5000, 60000]) {
+        // Next on the queue's last file (nothing next: jellyfin-web does nothing), then Pause, then Previous: it plays.
+        const A1 = book('a1', 30), A2 = book('a2', 30);
+        const t = await setup({ items: { a1: A1, a2: A2 } });
+        await t.pm.play({ items: [A1, A2], startIndex: 1 });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 5);
+        t.pm.nextTrack();
+        t.pm.playPause();
+        await turns();
+        const paused = t.hub.item() === A2 && el.paused === true;
+        t.clock(after);
+        t.pm.previousTrack();
+        await turns();
+        const start = reportsOf(t, 'start', 'a1');
+        check(`Next on the queue's last file, Pause, then Previous ${after / 1000} s later: the file before plays`, paused && t.hub.item() === A1
+            && el.paused === false && t.player.paused() === false && start.length === 1 && start[0].IsPaused === false,
+        { paused, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused, start: start.map(r => r.IsPaused) });
+        done(t, `pause after next on the last file, previous ${after / 1000} s later`);
+    }
+    // Next pressed again while the next file loads (its play() pending: jellyfin-web's queue moves only as it starts, so
+    // that Next brings the same file), then Pause: the start that loads, interrupted, settles, and jellyfin-web reports it
+    // (onPlaybackStarted, `playbackmanager.js` 12.4 lines 2788-2796). That older start leaves the newer move be, and its
+    // Pause.
+    async function pauseAfterNextWhileLoading() {
+        const A1 = book('a1', 30), A2 = book('a2', 30);
+        const t = await setup({ items: { a1: A1, a2: A2 }, durationOf: (url, id) => (id === 'a2' ? null : undefined), pm: { delay: 50 } });
+        await t.pm.play({ items: [A1, A2] });
+        await turns(80);
+        const el = t.el();
+        t.media.advance(el, 5);
+        t.pm.nextTrack();
+        for (let i = 0; i < 100 && t.hub.item() !== A2; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        t.clock(500);
+        const loading = t.hub.item() === A2 && reportsOf(t, 'start', 'a2').length === 0;
+        t.pm.nextTrack();
+        t.pm.playPause();
+        for (let i = 0; i < 20; i++) {
+            await null; // the start's report, with no timer run (Next's own stop is one away)
+        }
+        return { t, el, A2, loading };
+    }
+    {
+        const { t, el, A2, loading } = await pauseAfterNextWhileLoading();
+        await turns();
+        await new Promise(r => setTimeout(r, 400));
+        t.media.metadata(el, 1800);
+        await turns();
+        const start = reportsOf(t, 'start', 'a2');
+        check('Jellyfin\'s Pause after Next pressed while the next file loads: that start, reported, is older; the file Next brings starts paused', loading
+            && t.hub.item() === A2 && el.paused === true && t.player.paused() === true && start.length === 2 && start[1].IsPaused === true,
+        { loading, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused, start: start.map(r => r.IsPaused) });
+        done(t, 'pause after next while the next file loads');
+    }
+    {
+        // ... then Stop: it ends that move (see "a stop between two items"), and the file Next brings isn't played.
+        const { t, el, loading } = await pauseAfterNextWhileLoading();
+        const reported = reportsOf(t, 'start', 'a2').length === 1;
+        await t.pm.stop();
+        await new Promise(r => setTimeout(r, 400));
+        t.media.metadata(el, 1800);
+        await turns();
+        check('Jellyfin\'s Pause after Next pressed while the next file loads, then Stop: the file Next brings isn\'t played', loading && reported
+            && t.pm.streamInfos.length === 3 && t.hub.item() === null && el.getAttribute('src') === null && notPlayed(t) === 1
+            && reportsOf(t, 'start', 'a2').length === 1, { loading, reported, streams: t.pm.streamInfos.length, item: t.hub.item() && t.hub.item().Id,
+            notPlayed: notPlayed(t), starts: reportsOf(t, 'start', 'a2').length });
+        done(t, 'pause after next while the next file loads, then stop');
+    }
+    for (const loading of ['the next file', 'a start of DogEar\'s']) {
+        // Next while a file loads, without a Pause: Next stops it (onPlaybackChanging) before it has started, and that
+        // older start, reported after, leaves the change Next began under way (as does the settling of DogEar's
+        // playbackManager.play), so a Pause while its PlaybackInfo is on its way is one between two files, kept and told.
+        const A1 = book('a1', 30), A2 = book('a2', 30), A3 = book('a3', 30), B = book('b1', 30);
+        let hold = false;
+        const g = gatedProfile((item, options) => hold && !options);
+        const t = await setup({ items: { a1: A1, a2: A2, a3: A3, b1: B }, profile: g.profile, durationOf: (url, id) => (id === 'a2' || id === 'b1' ? null : undefined), pm: { delay: 50 } });
+        await t.pm.play({ items: [A1, A2, A3] });
+        await turns(80);
+        const el = t.el(), told = [];
+        t.media.advance(el, 5);
+        const first = loading === 'the next file' ? A2 : B;
+        if (first === A2) {
+            t.pm.nextTrack();
+        } else {
+            t.pm.play({ items: [B] });
+        }
+        for (let i = 0; i < 100 && t.hub.item() !== first; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        t.clock(500);
+        hold = true;
+        t.pm.nextTrack();
+        await new Promise(r => setTimeout(r, 400));
+        await turns();
+        const between = t.hub.item() === null && reportsOf(t, 'start', first.Id).length === 1 && t.hub.changing() > 0;
+        t.deps.events.on(t.player, 'pause', () => told.push('pause'));
+        t.pm.playPause();
+        await turns();
+        g.release();
+        await turns(80);
+        const start = reportsOf(t, 'start', 'a2');
+        check(`Next while ${loading} loads, then Jellyfin's Pause before the file Next brings: between two files, kept and told`, between && told.join() === 'pause'
+            && t.hub.item() === A2 && el.paused === true && t.player.paused() === true && start[start.length - 1].IsPaused === true,
+        { between, changing: t.hub.changing(), told, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused, start: start.map(r => r.IsPaused) });
+        done(t, `next while ${loading} loads, then pause`);
+    }
+    {
+        // A Pause after Next, and the file playing's seek (a transcode): its stream comes while jellyfin-web still checks
+        // the network for Next (held here), before it stops that file. It plays paused too, and the next file starts paused.
+        const A1 = book('a1', 30), A2 = book('a2', 30), g = gatedProfile();
+        const t = await setup({ items: { a1: A1, a2: A2 }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        const nextTrack = t.pm.nextTrack;
+        let goOn = null;
+        t.pm.nextTrack = (...args) => { goOn = () => nextTrack.apply(t.pm, args); };
+        await t.pm.play({ items: [A1, A2], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el(), plays = () => t.media.log.filter(e => e.el === el && e.type === 'play').length;
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 4.5);
+        t.pm.seek(20 * MIN);
+        await turns();
+        t.pm.nextTrack();
+        t.pm.playPause();
+        await turns();
+        const pausedOld = el.paused === true && t.hub.item() === A1 && goOn !== null, before = plays();
+        g.release();
+        await turns();
+        const change = last(t.pm.streamInfos);
+        const changed = change.item === A1 && change.playerStartPositionTicks === 20 * MIN && el.getAttribute('src') === change.url && t.rec.seeked.length === 1;
+        const silent = el.paused === true && plays() === before;
+        goOn();
+        await turns();
+        const start = reportsOf(t, 'start', 'a2');
+        check('Jellyfin\'s Pause after Next, then a seek\'s stream of the file playing before it is stopped: it plays paused, and so does the next file', pausedOld
+            && changed && silent && t.hub.item() === A2 && el.paused === true && t.player.paused() === true && plays() === before
+            && start.length === 1 && start[0].IsPaused === true,
+        { pausedOld, changed, silent, item: t.hub.item() && t.hub.item().Id, plays: plays() - before, start: start.map(r => r.IsPaused) });
+        done(t, 'pause after next, then a seek\'s stream');
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a failing playbackstop listener

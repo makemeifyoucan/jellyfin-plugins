@@ -490,7 +490,7 @@
         // isn't played (staleChange).
         var SEEK_LANDS_MS = 15000;
         var seeksWatched = null;
-        var changesAsked = [], seeksMade = 0; // the last 20 stream changes asked: {item, ms, n, retry, old} (staleChange)
+        var changesAsked = [], seeksMade = 0; // stream changes asked, the old of the last 20: {item, ms, n, retry, old}
 
         // A place in the file, in ticks: the element's time in direct play, otherwise a new stream from there.
         function seekFile(ticks) {
@@ -595,7 +595,9 @@
 
         self.getDeviceProfile = function (item, options) {
             if (options && opts) {
-                changesAsked = changesAsked.slice(-19).concat({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry });
+                changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry });
+                // a live note stays until superseded: its stream can come after 20 newer notes (a slow server)
+                changesAsked = changesAsked.filter(function (c, i) { return !c.old || i >= changesAsked.length - 20; });
             }
             var base = appHost && typeof appHost.getDeviceProfile === 'function' ? appHost.getDeviceProfile(item, options) : null;
             return Promise.resolve(base).then(deviceProfile);
@@ -794,7 +796,7 @@
 
         self.pause = function () {
             if (!betweenFiles(true) && el) {
-                pauseNext = !!moveUnderWay(); // see "a pause between two files"
+                pauseNext = moveUnderWay(); // see "a pause between two files"
                 el.pause();
             }
         };
@@ -1290,8 +1292,8 @@
                     if (i >= 0) {
                         playsUnderWay.splice(i, 1);
                     }
-                    if (changeAt >= at) {
-                        changeAt = 0; // the change of item this play announced has landed with it
+                    if (changeAt >= at && !(move && move !== m)) {
+                        changeAt = 0; // the change of item this play announced (not a newer move's) has landed with it
                     }
                     if (move === m) {
                         move = null; // its new item started, or went elsewhere, or it failed
@@ -1317,9 +1319,12 @@
                 }
             });
             ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
-                events.on(pm, type, function () {
+                events.on(pm, type, function (e, player) {
                     if (type === 'playbackcancelled') {
                         cancelledAfterLetGo(pm);
+                    }
+                    if (player === self && move && playAskedAt < move.at) {
+                        return; // an older start (Next pressed as the file loads): the move, its change and Pause stay
                     }
                     changeAt = 0;
                     pauseNext = false;
@@ -1377,6 +1382,7 @@
         // A move begins (playbackManager.play is watched in "changes of item"): a Stop before it no longer holds a play
         // back, save that of the item it named.
         function beginMove() {
+            kept(); // a Pause whose change or move is over goes now (see "a pause between two files")
             move = { at: Date.now(), stopped: false };
             return move;
         }
@@ -1531,9 +1537,11 @@
 
         // Jellyfin's Pause while the book changes files would pause the empty element (`playbackmanager.js` playPause,
         // 12.4 lines 4109-4133): the next file starts paused instead, and its stream changes (a retry) until it plays;
-        // so does one after Next before the old file stops (a move under way: playInternal, 2403-2428), pausing it too.
-        // A play takes it back; the change's end, a Stop, a new play, or the change over unseen (kept) forgets it.
-        var pauseNext = false, startPaused = false;
+        // so does one after Next before the old file stops (a move under way: playInternal, 2403-2428), pausing it and
+        // its stream changes too, until that move ends or a newer one begins (DogEar's hand-over at a book's skipped
+        // end credits pauses it, then plays the queue's entry). A play takes it back; the change's end, a Stop, a new
+        // play, or the change over unseen (at the next move) forgets it.
+        var pauseNext = false, startPaused = false; // the kept Pause: true between two files, or the move it's taken in
 
         // A pause (paused) or play between two files, kept and told; false when not between two files.
         function betweenFiles(paused) {
@@ -1545,15 +1553,18 @@
             return true;
         }
 
-        // The kept Pause, dropped once no change or move is under way (see "changes of item").
+        // Whether a Pause is kept: one taken in a move while that move is under way, one taken between two files while
+        // a change or move is (see "changes of item").
         function kept() {
-            return (pauseNext = pauseNext && (changeUnderWay() > 0 || !!moveUnderWay()));
+            var m = moveUnderWay();
+            return !!(pauseNext = pauseNext === true ? changeUnderWay() > 0 || !!m : pauseNext === m && m);
         }
 
-        // Whether a stream starts paused (play): a file's start takes the kept Pause, its stream changes keep it.
+        // Whether a stream starts paused (play): a file's start takes the kept Pause; a stream change keeps the
+        // start's, or takes a kept one (Pause after Next).
         function startsPaused(change) {
-            startPaused = change ? startPaused : kept();
-            pauseNext = pauseNext && change;
+            startPaused = change ? startPaused || kept() : kept();
+            pauseNext = change && pauseNext;
             return startPaused;
         }
 
