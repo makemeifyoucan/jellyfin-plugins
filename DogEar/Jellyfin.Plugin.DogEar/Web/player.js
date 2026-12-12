@@ -435,7 +435,7 @@
         // settled, when it started into a sound path Android kept asleep through every wake (see "the sound path's
         // sleep"): silent, stuck. With when its play() was called (asked), so DogEar can tell an older stream's from its
         // own start's (jellyfin-web stops the old stream as it changes items, which interrupts a start still pending).
-        var playAskedAt = 0; // the latest play()'s
+        var playAskedAt = 0, startAskedAt = 0; // the latest play()'s, and start's (not a stream change)
 
         function tellStart(streamInfo, outcome, asked) {
             tellDogEar('started', { itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome, asked: asked });
@@ -490,7 +490,7 @@
         // isn't played (staleChange).
         var SEEK_LANDS_MS = 15000;
         var seeksWatched = null;
-        var changesAsked = [], seeksMade = 0; // stream changes asked, the old of the last 20: {item, ms, n, retry, old}
+        var changesAsked = [], seeksMade = 0; // changes asked, all live and the last 20 old: {item, ms, n, retry, old}
 
         // A place in the file, in ticks: the element's time in direct play, otherwise a new stream from there.
         function seekFile(ticks) {
@@ -597,7 +597,8 @@
             if (options && opts) {
                 changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry });
                 // a live note stays until superseded: its stream can come after 20 newer notes (a slow server)
-                changesAsked = changesAsked.filter(function (c, i) { return !c.old || i >= changesAsked.length - 20; });
+                var olds = 0;
+                changesAsked = changesAsked.reverse().filter(function (c) { return !c.old || ++olds <= 20; }).reverse();
             }
             var base = appHost && typeof appHost.getDeviceProfile === 'function' ? appHost.getDeviceProfile(item, options) : null;
             return Promise.resolve(base).then(deviceProfile);
@@ -617,6 +618,7 @@
             if (!streamChange(streamInfo)) {
                 seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands (below)
                 supersede(seeksMade, true);
+                startAskedAt = Date.now();
             }
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
@@ -1290,7 +1292,7 @@
                     if (i >= 0) {
                         playsUnderWay.splice(i, 1);
                     }
-                    if (changeAt >= at && !(move && move !== m)) {
+                    if (changeAt >= at && !(move && move !== m && changeAt >= move.at)) {
                         changeAt = 0; // the change of item this play announced (not a newer move's) has landed with it
                     }
                     if (move === m) {
@@ -1321,7 +1323,10 @@
                     if (type === 'playbackcancelled') {
                         cancelledAfterLetGo(pm);
                     }
-                    if (player === self && move && playAskedAt < move.at) {
+                    if (player === self && move && startAskedAt < move.at) {
+                        if (changeAt < move.at) {
+                            changeAt = 0;
+                        }
                         return; // an older start (Next pressed as the file loads): the move, its change and Pause stay
                     }
                     changeAt = 0;
