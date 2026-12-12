@@ -10235,22 +10235,6 @@ async function speedChanges(fixes, opts = {}) {
         const s = await setup(fixes, {
             hash: opts.hash || '#/movies',
             before: win => {
-                // The page's timers of 100 ms or more (the router's message, the fix's look for it) run in the order they
-                // fall due, as a browser runs them: Node runs its timers by delay, so after a stall a 250 ms timer of
-                // another block's could take the fix's ahead of the router's 100 ms one.
-                const later = win.setTimeout.bind(win), clear = win.clearTimeout.bind(win), due = [];
-                let ids = 1e6;
-                win.setTimeout = (fn, ms, ...args) => {
-                    if (!(ms >= 100)) { return later(fn, ms, ...args); }
-                    due.push({ id: ++ids, at: Date.now() + ms, fn, args });
-                    return ids;
-                };
-                win.clearTimeout = id => { const i = due.findIndex(d => d.id === id); if (i >= 0) { due.splice(i, 1); } else { clear(id); } };
-                later(function tick() {
-                    due.sort((x, y) => x.at - y.at || x.id - y.id);
-                    while (due.length && due[0].at <= Date.now()) { const d = due.shift(); d.fn(...d.args); }
-                    later(tick, 5);
-                }, 5);
                 stubs = fakeRequests(win, (method, url) => {
                     if (/\/WebClientFixes\//.test(url) || opts.allowed) { return { ok: true, status: 204 }; }
                     return { ok: false, status: 403, headers: opts.code === null ? {} : coded };
