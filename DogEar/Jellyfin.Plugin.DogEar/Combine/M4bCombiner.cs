@@ -49,6 +49,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     private readonly ISessionManager _sessions;
     private readonly ILogger<M4bCombiner> _logger;
     private readonly Storage.JsonFile _pendingFile;
+    private readonly Storage.JsonFile _runningFile;
     private readonly SemaphoreSlim _one = new(1, 1);
     private readonly ConcurrentDictionary<Guid, CombineStatusDto> _jobs = new();
     private readonly object _startLock = new();
@@ -80,6 +81,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         _logger = logger;
         _pendingFile = new Storage.JsonFile(paths, "combine-pending.json", logger);
         _pending = _pendingFile.Read<List<PendingMigration>>() ?? new();
+        _runningFile = new Storage.JsonFile(paths, "combine-running.json", logger);
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -89,6 +91,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it carries the progress
         }
 
+        CleanUpKilledJob();
         _index.Rebuilt += OnRebuilt;
         return Task.CompletedTask;
     }

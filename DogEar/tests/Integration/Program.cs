@@ -1120,6 +1120,100 @@ using (var unsavedCombiner = new M4bCombiner(index, svc, store, overrides, Fake<
 
 Directory.Delete(unsavedWork, true);
 
+// ---------- a server killed during a change (dogear-convert-killed-leftovers): the next start cleans up after the job on
+// record. Cut off in its commit (one original moved aside, its new file placed, the other still a partial file that an
+// orphaned ffmpeg still writes): the book is put back as it was, the migration forgotten. A commit that finished is kept.
+// Cut off while encoding: its partial files and work folder go.
+var killedWork = work + "-killed";
+var killedPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? killedWork : Common(m, a));
+var killedData = new Jellyfin.Plugin.DogEar.Storage.JsonFile(killedPaths, "combine-running.json", NullLogger.Instance);
+var killedPending = new Jellyfin.Plugin.DogEar.Storage.JsonFile(killedPaths, "combine-pending.json", NullLogger.Instance);
+(string Dir, string[] Originals, string[] Finals, string[] Partials, string Work) KilledBook(string name)
+{
+    var dir = Path.Combine(killedWork, "Author", name);
+    Directory.CreateDirectory(dir);
+    var originals = new[] { Path.Combine(dir, "01 One.mp3"), Path.Combine(dir, "02 Two.mp3") };
+    originals.ToList().ForEach(f => File.WriteAllText(f, "audio " + f));
+    var finals = originals.Select(f => Path.ChangeExtension(f, ".m4b")).ToArray();
+    var w = Path.Combine(killedWork, "work-" + name);
+    Directory.CreateDirectory(w);
+    File.WriteAllText(Path.Combine(w, "chapters.txt"), "x");
+    return (dir, originals, finals, finals.Select(f => f + ".abp-partial").ToArray(), w);
+}
+
+M4bCombiner.RunningJob KilledJob((string Dir, string[] Originals, string[] Finals, string[] Partials, string Work) b, bool committing) => new()
+{
+    Folder = b.Dir,
+    Work = b.Work,
+    Partials = b.Partials.ToList(),
+    Finals = b.Finals.ToList(),
+    Committing = committing,
+    NewPaths = committing ? b.Finals.ToList() : new(),
+    Originals = committing ? b.Originals.Select(f => new M4bCombiner.RunningMove { From = f, To = Path.Combine(b.Dir, M4bCombiner.OriginalsFolder, Path.GetFileName(f)) }).ToList() : new()
+};
+
+async Task StartKilled()
+{
+    using var c = new M4bCombiner(index, svc, store, overrides, users, userDataMgr, encoder, libMonitor, sessions, killedPaths, NullLogger<M4bCombiner>.Instance);
+    await c.StartAsync(default);
+    await c.StopAsync(default);
+}
+
+var cut = KilledBook("Cut In Commit");
+Directory.CreateDirectory(Path.Combine(cut.Dir, M4bCombiner.OriginalsFolder));
+File.WriteAllText(Path.Combine(cut.Dir, M4bCombiner.OriginalsFolder, ".ignore"), string.Empty);
+File.Move(cut.Originals[0], Path.Combine(cut.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
+File.WriteAllText(cut.Finals[0], "new one");
+File.WriteAllText(cut.Partials[1], "half of new two");
+killedData.Write(JsonSerializer.Serialize(KilledJob(cut, true)));
+killedPending.Write(JsonSerializer.Serialize(new[] { new M4bCombiner.PendingMigration { NewPaths = cut.Finals.ToList(), OldBookId = Guid.NewGuid() } }));
+// An orphaned ffmpeg still writing the partial file: here tail, by the name ffmpeg, following it (Linux only, as the cleanup).
+System.Diagnostics.Process? orphan = null;
+if (OperatingSystem.IsLinux())
+{
+    var fakeFfmpeg = Path.Combine(killedWork, "ffmpeg");
+    File.CreateSymbolicLink(fakeFfmpeg, "/usr/bin/tail");
+    orphan = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(fakeFfmpeg) { ArgumentList = { "-f", cut.Partials[1] }, RedirectStandardOutput = true });
+}
+
+await StartKilled();
+var orphanGone = orphan is null || orphan.WaitForExit(5000);
+Check("killed in its commit: at the next start the originals are back, the new files and partial files gone, the work folder, the record and the migration too, and its ffmpeg stopped",
+    cut.Originals.All(File.Exists) && !cut.Finals.Any(File.Exists) && !cut.Partials.Any(File.Exists) && !Directory.Exists(Path.Combine(cut.Dir, M4bCombiner.OriginalsFolder))
+    && !Directory.Exists(cut.Work) && killedData.Read<M4bCombiner.RunningJob>() is null
+    && (killedPending.Read<List<M4bCombiner.PendingMigration>>() ?? new()).Count == 0 && orphanGone,
+    $"{string.Join(",", Directory.EnumerateFileSystemEntries(cut.Dir, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(cut.Dir, f)))} {Directory.Exists(cut.Work)} {orphanGone}");
+if (orphan is { HasExited: false })
+{
+    orphan.Kill();
+}
+
+orphan?.Dispose();
+
+var whole = KilledBook("Commit Finished");
+Directory.CreateDirectory(Path.Combine(whole.Dir, M4bCombiner.OriginalsFolder));
+foreach (var (f, n) in whole.Originals.Zip(whole.Finals))
+{
+    File.Move(f, Path.Combine(whole.Dir, M4bCombiner.OriginalsFolder, Path.GetFileName(f)));
+    File.WriteAllText(n, "new");
+}
+
+killedData.Write(JsonSerializer.Serialize(KilledJob(whole, true)));
+killedPending.Write(JsonSerializer.Serialize(new[] { new M4bCombiner.PendingMigration { NewPaths = whole.Finals.ToList(), OldBookId = Guid.NewGuid() } }));
+await StartKilled();
+Check("killed after its commit finished: the change is kept, its migration still to apply; the work folder and the record go",
+    whole.Finals.All(File.Exists) && !whole.Originals.Any(File.Exists) && !Directory.Exists(whole.Work) && killedData.Read<M4bCombiner.RunningJob>() is null
+    && killedPending.Read<List<M4bCombiner.PendingMigration>>() is [{ } keptMove] && keptMove.NewPaths.SequenceEqual(whole.Finals));
+
+var encoding = KilledBook("Cut While Encoding");
+File.WriteAllText(encoding.Partials[0], "half");
+killedData.Write(JsonSerializer.Serialize(KilledJob(encoding, false)));
+await StartKilled();
+Check("killed while encoding: at the next start its partial files and work folder go, the originals untouched",
+    encoding.Originals.All(File.Exists) && !encoding.Partials.Any(File.Exists) && !encoding.Finals.Any(File.Exists) && !Directory.Exists(encoding.Work)
+    && killedData.Read<M4bCombiner.RunningJob>() is null);
+Directory.Delete(killedWork, true);
+
 // ================================================================ combine or convert: AAC, Opus or MP3, with real ffmpeg
 
 var cvWork = Directory.CreateTempSubdirectory("abp-convert-test").FullName;

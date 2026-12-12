@@ -57,6 +57,9 @@ public sealed partial class M4bCombiner
                 throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
             }
 
+            // On record before the first file is written, so a start after the server was killed finds what to clean up.
+            var job = new RunningJob { Folder = folder, Work = work, Partials = outputs.Select(o => o.Partial).ToList(), Finals = outputs.Select(o => o.Final).ToList() };
+            NoteJob(job);
             var cover = CoverPath(book);
             var total = outputs.Sum(o => o.Seconds);
             var before = 0.0;
@@ -98,6 +101,11 @@ public sealed partial class M4bCombiner
             // place, bookmarks and played marks, and Play pressed meanwhile would have the files moved from under it.
             var converted = outputs.SelectMany(o => o.Inputs).ToHashSet();
             var newPaths = NewFileList(book, oneFile, outputs);
+            var originals = book.Files.Where((_, i) => converted.Contains(i)).Select(f => f.Path).ToList();
+            job.Committing = true;
+            job.NewPaths = newPaths.ToList();
+            job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
+            NoteJob(job);
             RecordMigration(book, newPaths);
             var moved = new List<(string From, string To)>();
             var placed = new List<string>();
@@ -108,7 +116,7 @@ public sealed partial class M4bCombiner
                     throw new InvalidOperationException("Someone started listening while it was being converted; nothing was changed. Try again later.");
                 }
 
-                MoveOriginals(folder, book.Files.Where((_, i) => converted.Contains(i)).Select(f => f.Path), moved);
+                MoveOriginals(folder, originals, moved);
                 foreach (var o in outputs)
                 {
                     File.Move(o.Partial, o.Final);
@@ -151,6 +159,7 @@ public sealed partial class M4bCombiner
             {
             }
 
+            _runningFile.Delete(); // done, or undone: nothing left for a start to clean up
             _one.Release();
         }
     }
@@ -377,8 +386,7 @@ public sealed partial class M4bCombiner
         var dirs = new HashSet<string>(StringComparer.Ordinal);
         foreach (var f in files)
         {
-            var rel = Path.GetRelativePath(folder, f);
-            var dest = Path.Combine(target, rel);
+            var dest = OriginalsTarget(folder, f);
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             File.Move(f, dest, false);
             moved.Add((f, dest));
@@ -403,6 +411,9 @@ public sealed partial class M4bCombiner
             }
         }
     }
+
+    // Where MoveOriginals puts an original: the same place under the originals folder.
+    private static string OriginalsTarget(string folder, string file) => Path.Combine(folder, OriginalsFolder, Path.GetRelativePath(folder, file));
 
     // Undoes MoveOriginals after a failed commit: files go back in reverse order (re-creating "Disc N" folders), and
     // the originals folder goes if the attempt left nothing in it but its .ignore.
