@@ -162,6 +162,16 @@ Check("at end w/o flag -> next", rp.FileIndex == 1);
 rp = ResumeCalculator.Calculate(Array.Empty<FileProgressInput>());
 Check("empty", !rp.IsStarted);
 
+// A file Jellyfin marks played without a date counts as heard as long ago as can be, for the order only: that time never
+// comes out as when the book was heard (a finish dated year 1, a date sent to Jellyfin), so callers' own fallbacks apply.
+rp = ResumeCalculator.Calculate(new[] { F(10, jfPlayed: true), F(10) });
+Check("played in Jellyfin without a date: on to the next file, heard when isn't known", rp is { IsStarted: true, FileIndex: 1, LastActivityUtc: null }, $"{rp.FileIndex} {rp.LastActivityUtc:o}");
+rp = ResumeCalculator.Calculate(new[] { F(10, jfPlayed: true), F(10, jfPlayed: true) });
+Check("...a whole book played so: finished, heard when isn't known", rp is { IsFinished: true, LastActivityUtc: null }, $"{rp.IsFinished} {rp.LastActivityUtc:o}");
+rp = ResumeCalculator.Calculate(new[] { F(10, jfPlayed: true), F(10, jfPos: 3, jfAgo: 5), F(10, jfPlayed: true) });
+Check("...a file heard at a known time is later than any of those", rp.FileIndex == 1 && rp.PositionTicks == 3 * T && rp.LastActivityUtc == now.AddMinutes(-5), $"{rp.FileIndex} {rp.LastActivityUtc:o}");
+Check("...nor is a date from before them known", ResumeCalculator.Known(DateTime.MinValue) is null && ResumeCalculator.Known(ResumeCalculator.PlayedWithoutDate) is null && ResumeCalculator.Known(now) == now);
+
 // ---------------- Chapter files
 var cue = "REM GENRE Audiobook\nFILE \"book.m4b\" MP4\n  TRACK 01 AUDIO\n    TITLE \"Opening Credits\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Chapter 1\"\n    INDEX 01 00:35:37\n  TRACK 03 AUDIO\n    TITLE \"Chapter 2\"\n    INDEX 01 75:10:00\n";
 var cc = ChapterFileParser.ParseCue(cue);
@@ -541,7 +551,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     // Brotli, to every browser and WebView over HTTPS (over plain HTTP browsers ask for gzip only). Raise a budget only
     // on purpose, and say why in the commit. The sizes go to stderr, which build.sh shows (of the rest it shows only
     // the last line).
-    foreach (var (name, budgetKb) in new[] { ("player.js", 22), ("audiobooks.js", 74) })
+    foreach (var (name, budgetKb) in new[] { ("player.js", 23), ("audiobooks.js", 75) })
     {
         var (plain, brotli, gzip) = sent[name];
         Console.Error.WriteLine($"{name}: {Math.Round(brotli / 1024.0)} KB with Brotli as DogEar sends it ({Math.Round(gzip / 1024.0)} KB with gzip, {Math.Round(plain / 1024.0)} KB as it is); budget {budgetKb} KB");

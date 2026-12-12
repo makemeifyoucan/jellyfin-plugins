@@ -129,7 +129,7 @@ public sealed class RenameTracker : IHostedService
             moved += MovePositions(files, keyed);
             moved += MoveBookmarks(bookIds, files, keyed);
             moved += MoveByFirstFile(bookIds, files, keyed);
-            moved += await MoveOverridesAsync(books, keyed, files, ct).ConfigureAwait(false);
+            moved += await MoveOverridesAsync(books, keyed, files).ConfigureAwait(false);
 
             if (moved > 0)
             {
@@ -261,7 +261,7 @@ public sealed class RenameTracker : IHostedService
         return moved;
     }
 
-    private async Task<int> MoveOverridesAsync(IReadOnlyList<Book> books, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed, Dictionary<Guid, (Book Book, int Index)> files, CancellationToken ct)
+    private async Task<int> MoveOverridesAsync(IReadOnlyList<Book> books, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed, Dictionary<Guid, (Book Book, int Index)> files)
     {
         var moved = 0;
         var bookKeys = books.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
@@ -283,10 +283,12 @@ public sealed class RenameTracker : IHostedService
             moved++;
             try
             {
-                await _books.ReapplyAsync(target, o, ct).ConfigureAwait(false);
+                await _books.ReapplyAsync(target, o).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
+                // It takes no token, so nothing it throws is this pass being cancelled: a cover address that hits
+                // HttpClient's timeout (a TaskCanceledException) is a failure like any other, and the pass goes on.
                 _logger.LogWarning(ex, "DogEar: could not re-apply edits to '{Title}' after it moved", target.Title);
             }
         }

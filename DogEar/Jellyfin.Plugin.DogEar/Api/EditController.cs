@@ -152,8 +152,15 @@ public sealed class EditController : DogEarControllerBase
             return NotFound("That result could not be loaded");
         }
 
-        var coverSaved = await _metadata.ApplyAsync(book!.Representative, c, ApplyMode.Replace, ct).ConfigureAwait(false);
-        Books.ForgetItemEdits(book, coverReplaced: coverSaved);
+        // Once it starts writing, the match goes on whole, as Jellyfin's own Identify does
+        // (`Jellyfin.Api/Controllers/ItemLookupController.cs:279`): cut off after the people, the item would be changed
+        // in memory only, and the book's stored edits would stay to be put back over the match. Only the cover's
+        // download stops with the request, as the edit dialog's does (BookService.SaveCoverFromUrlAsync): left to run, it
+        // could land over a cover uploaded since, and the upload's kept copy be forgotten below. The match is then saved
+        // without its cover. The stored edits are forgotten in the same write, so a cover uploaded right after it keeps
+        // its record and copy.
+        await _metadata.ApplyAsync(book!.Representative, c, ApplyMode.Replace, CancellationToken.None, coverCt: ct,
+            saved: (_, coverSaved) => Books.ForgetItemEdits(book, coverReplaced: coverSaved)).ConfigureAwait(false);
         Books.Index.Invalidate();
         return NoContent();
     }

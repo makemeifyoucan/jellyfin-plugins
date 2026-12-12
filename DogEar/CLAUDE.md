@@ -14,12 +14,11 @@ worktree at the parent commit, with only the test file brought over.
 ## Tests on a virtual clock
 
 `tests/js/audiobooks.test.js` and `player.test.js` require the virtual clock before jsdom: the repository's
-`tools/virtual-clock.js`, shared by every plugin's suites (`tests/js/virtual-clock.js` passes it on, for now). Every timer
-of the run (the scripts', the fakes', jsdom's and the tests' own), `Date.now` and `performance.now`, in every window (an
-iframe's keeps a real `Date.now`), then run on a clock that moves to the next timer whenever the process is idle:
-minutes of page time take seconds, the same way each time. Its header says how; `tools/tests/virtual-clock.test.js`
-tests it, in every build. `player.test.js`'s `setup()` keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a second
-or more.
+`tools/virtual-clock.js`, shared by every plugin's suites. Every timer of the run (the scripts', the fakes', jsdom's and
+the tests' own), `Date.now` and `performance.now`, in every window (an iframe's keeps a real `Date.now`), then run on a
+clock that moves to the next timer whenever the process is idle: minutes of page time take seconds, the same way each
+time. Its header says how; `tools/tests/virtual-clock.test.js` tests it, in every build. `player.test.js`'s `setup()`
+keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a second or more.
 - Wait as before, with `wait(ms)`, `turns()` and `waitFor(cond, ms)`. Give a wait the page time the code needs: a margin
   for a busy machine no longer buys anything. A check that something did *not* happen still waits past the timer that
   would do it.
@@ -45,10 +44,11 @@ or more.
 `audiobooks.js` and `player.js` run on every page load of every device (the root `CLAUDE.md`'s *Scripts every device
 loads*). `tests/Harness` holds their size as DogEar sends them (`ClientController` compresses them itself, with Brotli
 at its smallest; every build prints both); `tests/js/audiobooks.test.js` (*budgets*) holds the shared functions they
-wrap, and `player.js` under 2,000 lines (past them it needs a start-up budget of its own); the shared
-`tools/live-start.js` holds `audiobooks.js`'s start-up. README *Build from source* gives the budgets. Run the start-up
-check live with DogEar alone whenever `audiobooks.js` changes, and with `--together` in the final check before a
-release: `node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget 100,20 --android`.
+wrap, and `player.js` under 2,500 lines (past them it needs a start-up budget of its own; the root `CLAUDE.md` says
+2,000, and DogEar's owner moved it to 2,500 for `player.js`); the shared `tools/live-start.js` holds `audiobooks.js`'s
+start-up. README *Build from source* gives the budgets. Run the start-up check live with DogEar alone whenever
+`audiobooks.js` changes, and with `--together` in the final check before a release:
+`node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget 100,20 --android`.
 When one fails, make the change cheaper first. Raise a budget, or add a wrap to the list, only on purpose, and say why
 in the commit.
 

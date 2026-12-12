@@ -80,7 +80,9 @@
  * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
  * 'Transcode', or {method, copyTimestamps}), and play({method}) decides for one call. A retry (EnableDirectPlay false)
  * always transcodes, unless the item says SupportsTranscoding: false. Items: {Id, Name, Type, MediaType, ServerId,
- * RunTimeTicks, Container, AudioCodec, IsRemote, SupportsTranscoding}.
+ * RunTimeTicks, Container, AudioCodec, IsRemote, Path, SupportsTranscoding}: a remote source (IsRemote) with an http
+ * Path that direct-plays starts from that address, another origin (createStreamInfo's enableDirectPlay); without one,
+ * or in a change of stream, from the server's.
  * Options: delay (ms of each server round trip, default 0), errorDelay (the real one waits 100 ms before handling a
  * rejected play(); default 100), library (id → item, for play({ids}) and what queue translates), episodes and folders
  * (above), remotePlayers (other devices' players, by name, for trySetActivePlayer and setActivePlayer).
@@ -688,7 +690,7 @@ function makePlaybackManager(window, player, options) {
             method = 'Transcode';
         }
         const source = {
-            Id: id, Path: '/books/' + id + '.' + container, Container: container, RunTimeTicks: item.RunTimeTicks,
+            Id: id, Path: item.Path || '/books/' + id + '.' + container, Container: container, RunTimeTicks: item.RunTimeTicks,
             IsRemote: !!item.IsRemote, Protocol: item.IsRemote ? 'Http' : 'File', ETag: 'etag' + id,
             MediaStreams: [{ Type: 'Audio', Codec: codec, Index: 0 }], DefaultAudioStreamIndex: 0,
             SupportsDirectPlay: method === 'DirectPlay', SupportsDirectStream: false, SupportsTranscoding: canTranscode
@@ -708,7 +710,10 @@ function makePlaybackManager(window, player, options) {
     }
     function createStreamInfo(item, source, startPosition) {
         let url, playMethod = 'Transcode', offset = 0, mimeType = 'audio/' + source.Container;
-        if (source.SupportsDirectPlay || source.SupportsDirectStream) {
+        if (source.enableDirectPlay) {
+            url = source.Path;
+            playMethod = 'DirectPlay';
+        } else if (source.SupportsDirectPlay || source.SupportsDirectStream) {
             url = base + 'Audio/' + item.Id + '/stream.' + source.Container + '?Static=true&mediaSourceId=' + source.Id
                 + '&deviceId=dev1&ApiKey=token' + (source.ETag ? '&Tag=' + source.ETag : '');
             playMethod = source.SupportsDirectPlay ? 'DirectPlay' : 'DirectStream';
@@ -846,6 +851,10 @@ function makePlaybackManager(window, player, options) {
             const profile = r[1];
             pm.profiles.push(profile);
             const source = playbackInfo(item, profile, { startTicks: startPosition, method: playOptions.method });
+            // getOptimalMediaSource's supportsDirectPlay (12.4 lines 507-518 and 599-620; only for a start, not a change
+            // of stream): a remote source at an http address, direct-playable, plays from that address (a browser's
+            // appHost has RemoteVideo, and its host answers here).
+            source.enableDirectPlay = source.SupportsDirectPlay && source.Protocol === 'Http' && /^https?:/.test(source.Path);
             const streamInfo = createStreamInfo(item, source, startPosition);
             streamInfo.fullscreen = playOptions.fullscreen;
             player.isChangingStream = false;
@@ -1199,7 +1208,13 @@ function makePlaybackManager(window, player, options) {
         }
         return Promise.resolve();
     };
-    pm.seek = function (ticks) { changeStream(Math.max(0, ticks)); };
+    // jellyfin-web's seek with no player named and none current throws (changeStream, canPlayerSeek: 12.4 line 1679).
+    pm.seek = function (ticks, p) {
+        if (!(p || current)) {
+            throw new Error('player cannot be null');
+        }
+        changeStream(Math.max(0, ticks));
+    };
     pm.seekRelative = function (offsetTicks) { pm.seek(getCurrentTicks() + offsetTicks); };
     // jellyfin-web's seekPercent and seekMs, on to seek. One for another player (a device this page controls, whose seek
     // isn't modelled) or with nothing playing goes no further here (jellyfin-web would throw, with no player).

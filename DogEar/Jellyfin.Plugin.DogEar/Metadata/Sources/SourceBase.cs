@@ -15,6 +15,18 @@ public abstract class SourceBase : IBookMetadataSource
 {
     public const string HttpClientName = "Audiobooks";
 
+    /// <summary>
+    /// The longest a source's answer, or a cover (<see cref="CoverDownloader"/>), may take: past it, the request ends as
+    /// HttpClient ends one past its timeout.
+    /// </summary>
+    public static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// The largest answer read: metadata replies are tens of kilobytes and covers a few megabytes, so anything far larger
+    /// is a broken or hostile reply.
+    /// </summary>
+    public const int MaxAnswerBytes = 16 * 1024 * 1024;
+
     private readonly IHttpClientFactory _http;
 
     protected SourceBase(IHttpClientFactory http, ILogger logger)

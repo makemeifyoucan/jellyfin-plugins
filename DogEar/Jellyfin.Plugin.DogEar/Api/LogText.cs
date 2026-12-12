@@ -1,7 +1,8 @@
 namespace Jellyfin.Plugin.DogEar.Api;
 
 /// <summary>
-/// Text a device sent, made fit for one entry of Jellyfin's log: control characters (line breaks included) become
+/// Text a device sent, made fit for one entry of Jellyfin's log: control characters (line breaks included, and NEL,
+/// U+0085) and Unicode's line and paragraph separators (U+2028, U+2029, which some viewers break lines at) become
 /// spaces, so it can't start lines that look like the server's own, and the length is capped.
 /// </summary>
 public static class LogText
@@ -18,7 +19,7 @@ public static class LogText
         {
             for (var i = 0; i < source.Length; i++)
             {
-                span[i] = char.IsControl(source[i]) ? ' ' : source[i];
+                span[i] = char.IsControl(source[i]) || source[i] is '\u2028' or '\u2029' ? ' ' : source[i];
             }
         });
     }

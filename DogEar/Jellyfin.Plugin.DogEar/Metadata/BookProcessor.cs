@@ -70,7 +70,10 @@ public sealed class BookProcessor
             return false;
         }
 
-        static bool Complete(Folder f) => f.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(f.Overview) && f.HasImage(ImageType.Primary, 0);
+        // Decided on the index's item, which most books pass without a read of Jellyfin's; the match is written on the
+        // item as Jellyfin has it then (ApplyAsync), where this is asked again, and that item tells whether it is
+        // complete now.
+        static bool Complete(BaseItem f) => f.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(f.Overview) && f.HasImage(ImageType.Primary, 0);
         if (!overwrite && Complete(folder))
         {
             return false;
@@ -84,15 +87,26 @@ public sealed class BookProcessor
         }
 
         var c = await _metadata.FindBestAsync(book.Title, book.Author, folder.ProviderIds, ct).ConfigureAwait(false);
+        var complete = Complete(folder);
         if (c is not null)
         {
-            // A cover an admin uploaded or set from a URL stays, even with "overwrite" on.
-            var o = _overrides.Get(book.Key);
-            var ownCover = o is { HasOwnCover: true };
-            await _metadata.ApplyAsync(folder, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct, keepCover: ownCover, keepAsin: o is { HasItemEdits: true }).ConfigureAwait(false);
+            // A cover an admin uploaded or set from a URL stays, even with "overwrite" on, and so does an ASIN an admin
+            // edited: both are asked again when the match is written, so one set during the lookup or the cover's
+            // download counts (the edit endpoints don't wait for the gate). So is whether the match is still wanted: it
+            // was chosen from the book's match as the lookup began, so not when an Identify has chosen another since,
+            // nor, in Fill mode, once the book is complete.
+            var lookedUp = folder.GetProviderId(ProviderKeys.Match);
+            await _metadata.ApplyAsync(folder, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct,
+                keepCover: () => _overrides.Get(book.Key) is { HasOwnCover: true }, keepAsin: () => _overrides.Get(book.Key) is { HasItemEdits: true },
+                stillWanted: current =>
+                {
+                    complete = Complete(current);
+                    return current.GetProviderId(ProviderKeys.Match) == lookedUp && (overwrite || !complete);
+                },
+                saved: (item, _) => complete = Complete(item)).ConfigureAwait(false);
         }
 
-        _state.MarkTried(attempt, complete: Complete(folder));
+        _state.MarkTried(attempt, complete);
         return c is not null;
     }
 

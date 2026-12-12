@@ -52,6 +52,15 @@ public sealed class PlaybackMonitor : IHostedService
         _logger = logger;
     }
 
+    /// <summary>Gets or sets how long an auto-resume waits for the player to load before it seeks.</summary>
+    public static TimeSpan SeekDelay { get; set; } = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>Gets or sets how long a folder play from file 1 waits before it jumps to the listener's file.</summary>
+    public static TimeSpan ReplanDelay { get; set; } = TimeSpan.FromMilliseconds(800);
+
+    /// <summary>Gets or sets the clock (UTC) the time between a session's reports is counted by.</summary>
+    public static Func<DateTime> ListeningClock { get; set; } = () => DateTime.UtcNow;
+
     public Task StartAsync(CancellationToken cancellationToken)
     {
         if (Plugin.StandsAside)
@@ -98,7 +107,7 @@ public sealed class PlaybackMonitor : IHostedService
         {
             _books.StartedPlaying(book, u, e.Session.DeviceId);
             FinishPrevious(book, u, item.Id);
-            _reports.Set((u.Id, SessionOf(e), item.Id), new Report(DateTime.UtcNow, e.PlaybackPositionTicks ?? 0, false));
+            _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
         }
 
         var user = e.Users[0];
@@ -163,13 +172,13 @@ public sealed class PlaybackMonitor : IHostedService
         try
         {
             // Give the player a moment to load before seeking.
-            await Task.Delay(TimeSpan.FromMilliseconds(1500)).ConfigureAwait(false);
+            await Task.Delay(SeekDelay).ConfigureAwait(false);
             await _books.SendPlaystateAsync(session, PlaystateCommand.Seek, ticks, CancellationToken.None).ConfigureAwait(false);
-            _logger.LogInformation("DogEar: resumed '{Name}' at {Position} on {Device}", name, TimeSpan.FromTicks(ticks), session.DeviceName);
+            _logger.LogInformation("DogEar: resumed '{Name}' at {Position} on {Device}", name, TimeSpan.FromTicks(ticks), DeviceOf(session));
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "DogEar: could not auto-resume on {Device} (client may not accept remote control)", session.DeviceName);
+            _logger.LogDebug(ex, "DogEar: could not auto-resume on {Device} (client may not accept remote control)", DeviceOf(session));
         }
     }
 
@@ -177,15 +186,18 @@ public sealed class PlaybackMonitor : IHostedService
     {
         try
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(800)).ConfigureAwait(false);
+            await Task.Delay(ReplanDelay).ConfigureAwait(false);
             await _books.SendPlanAsync(session, userId, plan, CancellationToken.None).ConfigureAwait(false);
-            _logger.LogInformation("DogEar: resumed '{Title}' at file {Index} on {Device}", title, plan.StartIndex + 1, session.DeviceName);
+            _logger.LogInformation("DogEar: resumed '{Title}' at file {Index} on {Device}", title, plan.StartIndex + 1, DeviceOf(session));
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "DogEar: could not jump to resume point on {Device}", session.DeviceName);
+            _logger.LogDebug(ex, "DogEar: could not jump to resume point on {Device}", DeviceOf(session));
         }
     }
+
+    // The device's name as its client sent it (Jellyfin URL-decodes it), made fit for the log (Api.LogText).
+    private static string? DeviceOf(SessionInfo session) => Api.LogText.Clean(session.DeviceName, 100);
 
     private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e)
     {
@@ -224,7 +236,7 @@ public sealed class PlaybackMonitor : IHostedService
     private void CountListening(PlaybackProgressEventArgs e, User user, ref Book? book, long ticks, bool paused, bool stopped)
     {
         var key = (user.Id, SessionOf(e), e.Item.Id);
-        var now = DateTime.UtcNow;
+        var now = ListeningClock();
         if (_reports.TryGet(key, out var last))
         {
             var listened = ListeningCounter.Listened(last.At, last.Ticks, last.Paused, now, ticks);

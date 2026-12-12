@@ -79,8 +79,11 @@ public static class ListeningStats
             last = d;
         }
 
+        // A finish 0.9.5.0 dated year 1 (a book Jellyfin marked played without a date, listened to again) has no year to
+        // list it under: it still counts towards the book's times finished, as stored.
         s.FinishedPerYear.AddRange(log.Finished.Values
             .SelectMany(list => list)
+            .Where(at => ResumeCalculator.Known(at) is not null)
             .GroupBy(at => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(at, DateTimeKind.Utc), zone).Year)
             .OrderByDescending(g => g.Key)
             .Select(g => new FinishedYearDto { Year = g.Key, Count = g.Count() }));

@@ -4,9 +4,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
+using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
 using MetadataField = MediaBrowser.Model.Entities.MetadataField;
 using Microsoft.Extensions.Logging;
@@ -20,7 +20,7 @@ public sealed class BookMetadataService
 {
     private readonly IReadOnlyDictionary<string, IBookMetadataSource> _sources;
     private readonly ILibraryManager _library;
-    private readonly IProviderManager _providers;
+    private readonly CoverDownloader _covers;
     private readonly ILogger<BookMetadataService> _logger;
 
     public BookMetadataService(
@@ -29,14 +29,14 @@ public sealed class BookMetadataService
         OpenLibrarySource openLibrary,
         GoogleBooksSource googleBooks,
         ILibraryManager library,
-        IProviderManager providers,
+        CoverDownloader covers,
         ILogger<BookMetadataService> logger)
     {
         _sources = new IBookMetadataSource[] { audible, itunes, openLibrary, googleBooks }
             .ToDictionary(s => s.Name, StringComparer.OrdinalIgnoreCase);
         Audible = audible;
         _library = library;
-        _providers = providers;
+        _covers = covers;
         _logger = logger;
     }
 
@@ -163,12 +163,52 @@ public sealed class BookMetadataService
     /// <summary>
     /// Copies a match onto a library item (used for multi-file book folders, which Jellyfin's provider pipeline skips).
     /// <see cref="ApplyMode.Replace"/> (Identify) replaces what the previous match brought, clearing what the new one
-    /// lacks, so a wrong book's year, people, publisher, ids or description don't stay behind. <paramref name="keepCover"/>:
-    /// the book has a cover an admin chose (uploaded or from a URL), which automatic runs leave alone.
-    /// <paramref name="keepAsin"/>: an admin edited the book, so automatic runs leave its ASIN as the edit set it.
+    /// lacks, so a wrong book's year, people, publisher, ids or description don't stay behind. The match's cover is
+    /// downloaded first, then the match is written on the item as Jellyfin has it then (<see cref="ItemWrites"/>), so
+    /// an edit (its locked fields, and its ASIN: <paramref name="keepAsin"/>) or a cover saved during the lookup or the
+    /// download stays; whether a match saved since stays is the caller's to say (<paramref name="stillWanted"/>).
+    /// <paramref name="ct"/> stops the download and the wait for the plugin's other writes; once its write starts, the
+    /// match is written whole, as Identify's always is: Jellyfin saves the people before it looks at the token
+    /// (`Emby.Server.Implementations/Library/LibraryManager.cs:3746-3747`), so cut off between them, the book would
+    /// keep the match's people without the rest of it. <paramref name="keepCover"/>: whether the book has a cover an
+    /// admin chose (uploaded or from a URL), which automatic runs leave alone; asked before the download and again when
+    /// the match is written. <paramref name="keepAsin"/>: whether an admin edited the book, so automatic runs leave its
+    /// ASIN as the edit set it; asked when the match is written. <paramref name="coverCt"/>: the cover download's
+    /// token, when it isn't <paramref name="ct"/> (Identify, whose writes go on whole): cut off by it, the download
+    /// stops and the match is saved without the cover. <paramref name="stillWanted"/>: whether the match is still to be
+    /// written, asked first in the write on the item as Jellyfin has it then; when it isn't, nothing is written.
+    /// <paramref name="saved"/>: run once the item is saved, in the same write, with the item saved and whether the
+    /// cover was.
     /// </summary>
     /// <returns>Whether the match's cover was saved.</returns>
-    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, bool keepCover = false, bool keepAsin = false)
+    public async Task<bool> ApplyAsync(BaseItem item, BookCandidate c, ApplyMode mode, CancellationToken ct, Func<bool>? keepCover = null, Func<bool>? keepAsin = null, CancellationToken? coverCt = null, Func<BaseItem, bool>? stillWanted = null, Action<BaseItem, bool>? saved = null)
+    {
+        bool CoverWanted(BaseItem i) => (mode != ApplyMode.Fill || !i.HasImage(ImageType.Primary, 0)) && keepCover?.Invoke() != true;
+        var cover = !string.IsNullOrEmpty(c.CoverUrl) && CoverWanted(item) ? await DownloadCoverAsync(item.Name, c.CoverUrl, ct, coverCt).ConfigureAwait(false) : null;
+        return await ItemWrites.RunAsync(_library, item, async current =>
+        {
+            if (stillWanted?.Invoke(current) == false)
+            {
+                return false;
+            }
+
+            var locked = ApplyFields(current, c, mode, keepAsin?.Invoke() == true);
+            var people = BuildPeople(c);
+            if ((people.Count > 0 || mode == ApplyMode.Replace) && !locked.Contains(MetadataField.Cast))
+            {
+                await _library.UpdatePeopleAsync(current, people, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            // Asked again on the item as it is now: a cover an admin set during the download stays.
+            var coverSaved = cover is { } image && CoverWanted(current) && await SaveCoverAsync(current, image).ConfigureAwait(false);
+            await current.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).ConfigureAwait(false);
+            saved?.Invoke(current, coverSaved);
+            return coverSaved;
+        }, ct).ConfigureAwait(false);
+    }
+
+    // The match's fields and ids, onto the item in memory. Returns the fields that stay locked.
+    private static HashSet<MetadataField> ApplyFields(BaseItem item, BookCandidate c, ApplyMode mode, bool keepAsin)
     {
         var replace = mode == ApplyMode.Replace;
         var overwrite = mode != ApplyMode.Fill;
@@ -224,28 +264,48 @@ public sealed class BookMetadataService
             SetOrRemove(item, ProviderKeys.Audible, asin, remove: true);
         }
 
-        var people = BuildPeople(c);
-        if ((people.Count > 0 || replace) && !locked.Contains(MetadataField.Cast))
+        return locked;
+    }
+
+    // The match's cover, downloaded before the match is written; null when there is none to write. A download that
+    // fails is no cover: the match is saved without it.
+    private async Task<(byte[] Image, string MimeType)?> DownloadCoverAsync(string name, string url, CancellationToken ct, CancellationToken? coverCt)
+    {
+        var downloadCt = coverCt ?? ct;
+        try
         {
-            await _library.UpdatePeopleAsync(item, people, ct).ConfigureAwait(false);
+            return await _covers.DownloadAsync(url, downloadCt).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (downloadCt.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            // Identify's request was cut off during the download: the match is saved without the cover, whose image
+            // can't land later over a cover set since.
+            _logger.LogDebug("The cover download for {Name} stopped with its request", name);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // The download's own timeout (CoverDownloader's) is a TaskCanceledException too, with the caller's token
+            // not cancelled: the match is saved without the cover rather than not at all, or ending the scheduled scan
+            // there.
+            _logger.LogWarning(ex, "Could not download cover for {Name}", name);
         }
 
-        var coverSaved = false;
-        if (!string.IsNullOrEmpty(c.CoverUrl) && (overwrite || !item.HasImage(ImageType.Primary, 0)) && !keepCover)
-        {
-            try
-            {
-                await _providers.SaveImage(item, c.CoverUrl, ImageType.Primary, null, ct).ConfigureAwait(false);
-                coverSaved = true;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogWarning(ex, "Could not download cover for {Name}", item.Name);
-            }
-        }
+        return null;
+    }
 
-        await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, ct).ConfigureAwait(false);
-        return coverSaved;
+    // Jellyfin's write of the match's cover; one that fails leaves the cover as it was, and the match is saved.
+    private async Task<bool> SaveCoverAsync(BaseItem item, (byte[] Image, string MimeType) cover)
+    {
+        try
+        {
+            await _covers.SaveAsync(item, cover).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not save cover for {Name}", item.Name);
+            return false;
+        }
     }
 
     /// <summary>Stores the match's ids; <paramref name="replace"/> (an explicit match) also removes ids it doesn't have.</summary>

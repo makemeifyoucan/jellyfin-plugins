@@ -64,6 +64,7 @@
         fileIndex: 0,          // the place last known in the book (see place): a file of it,
         pos: 0,                // and the ticks into that file
         paused: true,
+        pauseNext: null,       // {plan, held}: a Pause kept for the file a start of DogEar's brings (keepPause)
         playing: false,        // something from a book is loaded in the player
         planned: null,         // {at, file, same, placed, over}: the last start playBook asked for (see planPending)
         resolving: false,      // the playing file's book is being loaded
@@ -79,7 +80,7 @@
     // Continue Listening (top of home), Recently Added (above Jellyfin's "Latest" rows), New in Your Series and Listen
     // Again (after them), Audiobooks (Favorites tab)
     var shelves = { cl: null, ra: null, ns: null, la: null, fav: null };
-    var shelfLoading = false;
+    var shelfLoading = false;  // or 'again': asked for meanwhile (refreshShelf)
     var earlyHome = null;      // {at, promise}: the home rows, asked for together with the settings when a load starts on home
     var shelfAt = 0; // last shelf refresh, so the periodic refresh doesn't repeat a fresh one
     var homeSections = null;   // the user's Jellyfin home sections in slot order, from the Home request (see homeSlot)
@@ -304,36 +305,63 @@
 
     // ------------------------------------------------------------------ book data
 
-    // Starting a book asks for its detail from two places at once (the play request and the player noticing the new
-    // file); a request already on its way is shared instead of sent twice.
+    // A book's requests on their way: {p: the newest, n: how many, k: how many sent, done: the newest answered,
+    // fresh: sent in this turn, got: {k, d}: the answer of the latest one sent that answered}. A forced call shares
+    // the newest only while fresh (bookChanged's, for the player and the page): an older one may have left before the
+    // change.
     var detailPending = {};
 
     // A book's details, kept for 15 s. Forced: asked for again, and the copy kept is dropped at once, so nothing reads it
-    // while the new one loads. A copy older than that is never read again: each call drops those of every book, or each
-    // book opened would stay in memory until sign-out (TV and desktop pages stay open for days).
+    // while the new one loads; only the newest answer is kept. A request gives a later one's answer if it came first
+    // (whatever emptied the cache meanwhile), else its own: it never waits for a later one, nor fails with it. A copy
+    // older than 15 s is never read again: each call drops those of every book, or each book opened would stay in
+    // memory until sign-out (TV and desktop pages stay open for days).
     function loadDetail(bookId, force) {
         Object.keys(detailCache).forEach(function (id) {
             if (elapsed(detailCache[id].t) >= 15000) {
                 delete detailCache[id];
             }
         });
-        var c = detailCache[bookId];
+        var c = detailCache[bookId], out = detailPending[bookId];
         if (force) {
             delete detailCache[bookId];
         } else if (c) {
             return Promise.resolve(c.detail);
         }
-        if (detailPending[bookId]) {
-            return detailPending[bookId];
+        if (out && !out.done && (!force || out.fresh)) {
+            return out.p;
         }
         // The maps of the user who asked: an answer that arrives after someone else signed in goes nowhere (forgetUser).
         var cache = detailCache, pending = detailPending;
-        var p = pending[bookId] = api.get('Books/' + bookId).then(function (d) {
-            delete pending[bookId];
-            cache[bookId] = { t: Date.now(), detail: d };
-            return d;
+        out = pending[bookId] = out || { n: 0, k: 0 };
+        var k = ++out.k;
+        out.n++;
+        out.done = false;
+        out.fresh = true;
+        Promise.resolve().then(function () { out.fresh = false; });
+        var newest = function () {
+            if (!--out.n) {
+                delete pending[bookId];
+            }
+            out.done = out.done || out.p === p;
+            return out.p === p;
+        };
+        var later = function () {
+            return out.got && out.got.k > k;
+        };
+        var p = out.p = api.get('Books/' + bookId).then(function (d) {
+            if (newest()) {
+                cache[bookId] = { t: Date.now(), detail: d };
+            }
+            if (!later()) {
+                out.got = { k: k, d: d };
+            }
+            return out.got.d;
         }, function (err) {
-            delete pending[bookId];
+            newest();
+            if (later()) {
+                return out.got.d;
+            }
             throw err;
         });
         return p;
@@ -577,6 +605,7 @@
             }
             return;
         }
+        pauseAsTapped();
 
         var id = playingId();
         if (state.resolving) {
@@ -639,9 +668,9 @@
 
         state.playing = true;
         // Until the player has switched to the file playBook planned, the old one is still loaded: the place is the one
-        // planned once known (place), and acting on the old one (credits, the end, the sleep timer) would act on the
-        // wrong place.
+        // planned once known (place), and the credits, the end and the sleep timer would act on the wrong place.
         if (planPending()) {
+            holdPause(a);
             render();
             return;
         }
@@ -649,18 +678,22 @@
             seekLandedInPlan = false;
             sleepJumped(); // where the start has brought the player, a seek that landed on its way included (onSeeked)
         }
-        var wasPaused = state.paused, resumed = wasPaused && !a.paused;
-        state.paused = a.paused;
-        if (!wasPaused && a.paused) {
-            pauseSleep();
-        } else if (resumed) {
-            resumeSleep();
-            bedtimeSleep();
-        }
-
+        setPaused(a.paused);
         checkSleep();
         checkCreditsAndUpNext();
         render();
+    }
+
+    // Paused or playing (look, keepPause): the sleep timer stands still while paused, and bedtime's starts on play.
+    function setPaused(paused) {
+        var was = state.paused;
+        state.paused = paused;
+        if (!was && paused) {
+            pauseSleep();
+        } else if (was && !paused) {
+            resumeSleep();
+            bedtimeSleep();
+        }
     }
 
     // ---- a change on its way: a start playBook planned, or Jellyfin changing items
@@ -1082,6 +1115,8 @@
         }
         state.playing = false;
         state.paused = true;
+        state.pauseNext = null;
+        skipTried = null; // its start overtaken: not failed
         hideUpNext();
         if (bookOver()) {
             bookEnded(queued); // played to the very end
@@ -1154,17 +1189,17 @@
     // credits start: it is marked finished there, then what Jellyfin's queue has after it plays, or the next book
     // starts, or playback stops (creditsEnd). Otherwise it ends with its last file, end credits included (the stop
     // there, onStopped). Up next counts down to the next book only while nothing else is queued after the book
-    // (upNextFree).
+    // (upNextFree). Paused, a seek back still hides and resets it; only a countdown waits for play.
     function checkCreditsAndUpNext() {
         var d = state.detail;
         if (!d) {
             return;
         }
         var allowed = creditsPick(d); // paused too: a seek can take the position out of the pick
-        if (state.paused) {
-            return;
-        }
         var c = currentChapter(), pos = bookPos();
+        if (skipTried && !(c && skipTried.book === d.Book.Id && skipTried.index === c.Index)) {
+            skipTried = null; // out of the chapter skipped from
+        }
         var credits = skippedCreditsStart(d) >= 0, m = endMoments(d);
         if (pos < m.reset) {
             state.endHandledFor = state.endHandledFor === d.Book.Id ? null : state.endHandledFor; // seeked back
@@ -1175,26 +1210,50 @@
         }
 
         var next = autoNext(d);
-        if (next && state.endHandledFor !== d.Book.Id && pos < m.end && pos >= m.upNext && upNextFree(d)) {
+        if (next && !state.paused && state.endHandledFor !== d.Book.Id && pos < m.end && pos >= m.upNext && upNextFree(d)) {
             showUpNext(next, Math.max(1, Math.ceil((m.end - pos) / rate() / TICKS)));
-        } else {
+        } else if (!state.paused || pos < m.upNext) {
             hideUpNext();
+        }
+        if (state.paused) {
+            return;
         }
 
         var to = skipCreditsTo(chapters());
         if (c && c.Index < to && !(allowed && allowed.index === c.Index)) {
-            goChapter(to, true); // opening credits: on to the first real chapter
+            if (skipNow(d, c)) {
+                goChapter(to, true); // opening credits: on to the first real chapter
+                skipTried.plan = state.planned;
+            }
         } else if (credits && pos >= m.finish) {
             creditsEnd(d); // the end credits: the book is over
         }
     }
 
+    var skipTried = null; // {book, index: the chapter skipped from, plan: its start, failed: when found still there, or 0}
+
+    // Whether to skip the opening credits from chapter c now. A skip that left the player there failed (its start
+    // refused, offline; looks come once it is over): tried again 10 s on, not at the look its failure brings at once (a
+    // Play and a toast each look); after a newer start, or a stop, at once.
+    function skipNow(d, c) {
+        var t = skipTried;
+        if (t && t.book === d.Book.Id && t.index === c.Index && t.plan === state.planned) {
+            t.failed = t.failed || Date.now();
+            if (notYet(t.failed + 10000)) {
+                return false;
+            }
+        }
+        skipTried = { book: d.Book.Id, index: c.Index, failed: 0 };
+        return true;
+    }
+
     // The book's end and the places before it that the loop wakes at (nextMoment) and acts on (checkCreditsAndUpNext):
     // where the book ends while end credits are skipped (just short of their start), where Up next starts counting
-    // down, and before which a seek back resets Up next.
+    // down, and before which a seek back resets Up next: 15 s of listening before it, at any speed (in book time, it
+    // came after the countdown's start past 1 + 15/countdown, and each look between them read Jellyfin's queue again).
     function endMoments(d) {
-        var end = bookEnd(d), cd = countdownSeconds();
-        return { end: end, finish: end - TICKS / 2, upNext: end - cd * rate() * TICKS, reset: end - (cd + 15) * TICKS };
+        var end = bookEnd(d), upNext = end - countdownSeconds() * rate() * TICKS;
+        return { end: end, finish: end - TICKS / 2, upNext: upNext, reset: upNext - 15 * rate() * TICKS };
     }
 
     // Seconds of "Up next" before the next book starts.
@@ -1891,13 +1950,25 @@
         // still playing: a seek then is a new start, as one into another file is.
         var at = place(), start = fileStart(at.file);
         var f = state.detail.Files[at.file], credits = skippedCreditsStart(state.detail);
-        if (f && !planPlaced() && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks) {
+        var inFile = !!f && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks;
+        if (inFile && !planPlaced()) {
             seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
         } else if (credits >= 0 && targetBookTicks >= credits) {
             // Skipped end credits in another file: a start there would play them until the first look.
             creditsEnd(state.detail);
         } else {
-            playBook(state.detail.Book.Id, { bookPositionTicks: targetBookTicks });
+            startMove({ bookPositionTicks: targetBookTicks }, inFile);
+        }
+    }
+
+    // A seek or a chapter that starts the book again (seekBook, goChapter). inFile: in the file a start on its way goes
+    // to, a start only because that start's stream doesn't play yet, so a Pause kept for it holds for this one, as a
+    // seek keeps a Pause (seekInFile). Into another file it is a start of its own, which plays (pauseAsTapped).
+    function startMove(opts, inFile) {
+        var kept = state.pauseNext, was = state.planned;
+        playBook(state.detail.Book.Id, opts);
+        if (inFile && kept && kept.plan === was) {
+            kept.plan = state.planned;
         }
     }
 
@@ -1933,8 +2004,10 @@
             }
             return; // or another book does, still loading here
         }
-        if (!audioEl()) {
-            if (state.detail) {
+        if (!audioEl() || (state.playing && planPending())) {
+            if (state.playing && switching()) {
+                pauseBetween();
+            } else if (state.detail) {
                 playBook(state.detail.Book.Id);
             }
             return;
@@ -1945,6 +2018,61 @@
             hub.player.unpause();
         } else {
             startWatch = null; // paused on purpose: no start-up retry
+            hub.player.pause();
+        }
+    }
+
+    // Play or pause while the book changes files, the player holding none or the old file (a start of DogEar's on its
+    // way): a Pause is kept for the file that comes, a Play takes it back. Not a new start of the book: its start
+    // replaced Jellyfin's, and the book played on. The player keeps it between two files, where Jellyfin's controls
+    // see it and can take it back (see "a pause between two files" in player.js).
+    function pauseBetween() {
+        keepPause(!state.paused);
+        hub.player[state.paused ? 'pause' : 'unpause']();
+        render();
+    }
+
+    // A start of DogEar's on its way has its Pause kept here too, as the start's play makes the player forget its own.
+    // held: the player holds the stream it paused (until it empties, below).
+    function keepPause(paused) {
+        setPaused(paused);
+        state.pauseNext = paused && planPending() ? { plan: state.planned, held: !!audioEl() } : null;
+        if (paused) {
+            startWatch = null; // paused on purpose: no start-up retry
+        }
+    }
+
+    // While a start of DogEar's is on its way (look), the listener's last Pause or Play of the file playing meanwhile
+    // stands, from DogEar's button or Jellyfin's controls (the element's own, unless it ended), and a Pause holds on
+    // the streams that come meanwhile (the book's next file, the start's): each is paused as it plays. One kept for an
+    // older start doesn't: a start asked for since plays (pauseAsTapped), its stream read as it plays.
+    function holdPause(a) {
+        var kept = state.pauseNext;
+        if (kept && kept.plan === state.planned && !kept.held) {
+            kept.held = true;
+            hub.player.pause();
+        } else if (a.paused !== state.paused && !a.ended) {
+            keepPause(a.paused);
+        }
+    }
+
+    // A new stream is told by the element emptying first, not by its URL (a start in the file playing can load the
+    // same one).
+    onPlayer('emptied', function () {
+        if (state.pauseNext) {
+            state.pauseNext.held = false;
+        }
+    });
+
+    // That Pause, as the file that comes starts (look; a start's file, or its end): unless a start was asked for since,
+    // which plays.
+    function pauseAsTapped() {
+        var tapped = state.pauseNext;
+        if (!tapped || planPending()) {
+            return;
+        }
+        state.pauseNext = null;
+        if (tapped.plan === state.planned) {
             hub.player.pause();
         }
     }
@@ -1963,11 +2091,12 @@
             remoteDo('chapter', { n: index }, { pos: c.BookStartTicks }); // credits picked there are allowed there too
             return;
         }
-        if (c.FileIndex === place().file && audioEl() && !planPlaced()) { // see seekBook
+        var inFile = c.FileIndex === place().file;
+        if (inFile && audioEl() && !planPlaced()) { // see seekBook
             seekInFile(c.StartTicks);
             retargetSleep();
         } else {
-            playBook(state.detail.Book.Id, { chapterIndex: index });
+            startMove({ chapterIndex: index }, inFile && planPlaced());
         }
     }
 
@@ -2101,7 +2230,10 @@
         } else {
             ok = applyBoost(on, true);
         }
-        toast(!ok ? 'Voice boost isn\'t available in this browser' : on ? 'Voice boost on' : 'Voice boost off');
+        // Refused with the book loaded: its stream can't be read (another site, no CORS), or the sound path failed.
+        var why = !boostSupported() ? 'Voice boost isn\'t available in this browser'
+            : audioEl() ? 'Voice boost couldn\'t be turned on' : 'Voice boost works once the book plays';
+        toast(!ok ? why : on ? 'Voice boost on' : 'Voice boost off');
         render();
     }
 
@@ -3328,14 +3460,16 @@
         }
     }
 
-    // Closes a page or dialog the way Back would, so the history stays in step; without an entry, directly.
+    // Closes a page or dialog the way Back would, so the history stays in step; without an entry, directly. Once: a
+    // second close before its popstate (a double tap) went back again, closing what is under it too.
     function closeItem(item) {
-        if (!item || item.closed) {
+        if (!item || item.closed || item.closing) {
             return;
         }
         var chain = historyChain();
         for (var i = chain.length - 1; item.entry && i >= 0; i--) {
             if (chain[i].key === item.key) {
+                item.closing = true;
                 window.history.go(i - chain.length);
                 return;
             }
@@ -3529,9 +3663,12 @@
         return /^#\/queue\b/i.test(hash);
     }
 
+    // On Now Playing, the player comes back on top: pages opened from it (Go to book) close as Back would.
     function openPlayer() {
         if (onQueueRoute(location.hash)) {
             syncPlayerRoute();
+            var player = findScreen('player');
+            closeItem(player && screens[screens.indexOf(player) + 1]);
             return;
         }
         var r = jellyfin('appRouter');
@@ -3563,7 +3700,7 @@
     // Loads a page's content with Jellyfin's spinner, and draws it unless the page was closed meanwhile.
     function loadScreen(s, request, draw, what) {
         spinner(true);
-        return request.then(function (data) {
+        return newestLoad(s, request).then(function (data) {
             spinner(false);
             if (!s.closed) {
                 draw(s, data);
@@ -3573,6 +3710,22 @@
             if (!s.closed) {
                 s.el.innerHTML = emptyHtml('Could not load ' + what + '.');
             }
+        });
+    }
+
+    // A page's load, its answer settled unless a later one has drawn (an older one can answer last): each answer shows
+    // as it comes, never one older than what the page shows. A failure settles only for the newest load: while a later
+    // one is on its way, the page keeps what it shows.
+    function newestLoad(s, request) {
+        var n = s.loads = (s.loads || 0) + 1, never = new Promise(function () {});
+        return request.then(function (data) {
+            if (n < s.drawn) {
+                return never;
+            }
+            s.drawn = n;
+            return data;
+        }, function (err) {
+            return n === s.loads ? Promise.reject(err) : never;
         });
     }
 
@@ -3608,6 +3761,16 @@
         });
         d.el.addEventListener('focusin', inputFocus);
         d.el.addEventListener('focusout', inputFocus);
+        // Closing (Back, before its popstate: closeItem) or closed (during its closing animation: the browser's or a
+        // TV's Back drops it at once, syncHistory), it takes no more taps or submits: the first answer stands.
+        ['click', 'submit'].forEach(function (type) {
+            d.el.addEventListener(type, function (e) {
+                if (d.closing || d.closed) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+            }, true);
+        });
         d.el.addEventListener('click', function (e) {
             if (e.target.closest('[data-act="close"], .btnCancel')) {
                 e.preventDefault();
@@ -3652,8 +3815,9 @@
         }
     }
 
+    // The first answer stands (see closeItem).
     function closeDialog(d, result) {
-        if (!d || d.closed) {
+        if (!d || d.closed || d.closing) {
             return;
         }
         d.result = result;
@@ -4467,9 +4631,14 @@
         shelfSoon = setTimeout(refreshShelf, 1500);
     }
 
-    // One request builds the rows. Titles as Jellyfin's own: "Continue Listening", "Recently Added in <library>".
+    // One request builds the rows. Titles as Jellyfin's own: "Continue Listening", "Recently Added in <library>". Asked
+    // for while on their way (which may have left before the change this is for), once more after them.
     function refreshShelf() {
-        if (!cfg || shelfLoading || !homeRowsOn(cfg)) {
+        if (shelfLoading) {
+            shelfLoading = 'again';
+            return;
+        }
+        if (!cfg || !homeRowsOn(cfg)) {
             return;
         }
         if (!isHome()) {
@@ -4482,7 +4651,7 @@
         var early = earlyHome && elapsed(earlyHome.at) < 15000 ? earlyHome.promise : null;
         earlyHome = null; // used once; later refreshes ask again
         (early || api.get('Home', { limit: cfg.HomeShelfLimit })).then(function (home) {
-            shelfLoading = false;
+            shelfLoaded();
             if (knownUser !== forUser) {
                 return; // asked for the user who has since signed out
             }
@@ -4497,9 +4666,15 @@
                 fillShelf('la', 'Listen Again', cfg.ShowListenAgainShelf ? home.ListenAgain || [] : [], 'finished');
             }
             placeShelf();
-        }, function () {
-            shelfLoading = false;
-        });
+        }, shelfLoaded);
+    }
+
+    function shelfLoaded() {
+        var again = shelfLoading === 'again';
+        shelfLoading = false;
+        if (again) {
+            refreshShelf();
+        }
     }
 
     // Jellyfin's home screen is a column of ten slots (.section0 … .section9, one more in the TV layout), filled in the
@@ -4646,20 +4821,24 @@
     // among its types, so the plugin adds an "Audiobooks" row in its markup, directly after Jellyfin's "Books" row.
 
     var FAVORITES_LIMIT = 20; // Jellyfin's favourites rows show 20 items
-    var favLoading = false, favVisible = false;
+    var favLoading = false, favVisible = false; // favLoading: as shelfLoading
 
     function favoritesTab() {
         return shown('.homePage #favoritesTab .sections');
     }
 
     function refreshFavorites() {
-        if (!cfg || favLoading) {
+        if (favLoading) {
+            favLoading = 'again';
+            return;
+        }
+        if (!cfg) {
             return;
         }
         favLoading = true;
         var forUser = knownUser;
         api.get('Books', { filter: 'favorites' }).then(function (books) {
-            favLoading = false;
+            favLoaded();
             if (knownUser !== forUser) {
                 return;
             }
@@ -4669,9 +4848,15 @@
             });
             fillShelf('fav', L('HeaderAudioBooks', 'Audiobooks'), books.slice(0, FAVORITES_LIMIT), 'favorites');
             placeFavorites();
-        }, function () {
-            favLoading = false;
-        });
+        }, favLoaded);
+    }
+
+    function favLoaded() {
+        var again = favLoading === 'again';
+        favLoading = false;
+        if (again) {
+            refreshFavorites();
+        }
     }
 
     function placeFavorites(tab) {
@@ -4869,7 +5054,7 @@
             var row = del.closest('[data-bm]');
             api.del('Books/' + b.Id + '/Bookmarks/' + row.getAttribute('data-bm')).then(function () {
                 row.remove();
-                delete detailCache[b.Id];
+                bookChanged(b.Id); // drawn again: the last one's section goes
             }, function () { toast('Could not delete the bookmark'); });
             return;
         }
@@ -5195,8 +5380,36 @@
         if (!nameOf(GROUPS, st.group)) {
             st.group = 'author';
         }
-        s.el.innerHTML =
-            '<div class="abp-toolbar padded-left padded-right">' +
+        s.el.innerHTML = browserToolbarHtml(st) + '<div class="abp-groups"></div>';
+        var filter = s.el.querySelector('.abp-filter');
+
+        // Redraws once typing pauses: a big library is a lot of cards to rebuild for every letter.
+        var typing = null;
+        filter.addEventListener('input', function () {
+            clearTimeout(typing);
+            typing = setTimeout(function () {
+                st.search = filter.value;
+                drawBrowser(s);
+            }, 150);
+        });
+        wireCards(s.el, function (id) {
+            for (var i = 0; i < st.all.length; i++) {
+                if (st.all[i].Id === id) {
+                    return st.all[i];
+                }
+            }
+            return null;
+        });
+        s.el.addEventListener('click', function (e) { browserClick(s, e); });
+        s.refresh = function () {
+            return loadBrowser(s, st.withPeople);
+        };
+        st.withPeople = st.group === 'narrator' || !!st.search;
+        loadBrowser(s, st.withPeople);
+    };
+
+    function browserToolbarHtml(st) {
+        return '<div class="abp-toolbar padded-left padded-right">' +
                 '<button type="button" class="abp-view-button" data-act="group" title="' + esc(L('ButtonMore', 'More')) + '"><span class="abp-view-title"></span>' + icon('arrow_drop_down') + '</button>' +
                 '<span class="abp-chip abp-count"></span>' +
                 '<span class="abp-toolbar-spacer"></span>' +
@@ -5210,174 +5423,171 @@
                     toolButton('collapse-all', 'unfold_less', 'Collapse all') +
                 '</div>' +
                 '<div class="abp-tool-group">' + toolButton('stats', 'insights', 'Listening stats') + '</div>' +
-            '</div>' +
-            '<div class="abp-groups"></div>';
-        var wrap = s.el.querySelector('.abp-groups');
-        var filter = s.el.querySelector('.abp-filter');
+            '</div>';
+    }
 
-        var load = function (people) {
-            var q = opts.libraryId ? { libraryId: opts.libraryId } : {};
-            if (people) {
-                q.people = true;
-            }
-            return api.get('Books', q).then(function (books) {
-                books.forEach(function (b) {
-                    // What a search looks in, lower-cased once per load rather than on every key typed.
-                    b.searchText = [b.Title, b.Author, b.Series].concat(b.Narrators || [], b.Genres || []).filter(Boolean).join('\n').toLowerCase();
-                });
-                st.all = books;
-                st.withPeople = st.withPeople || !!people;
-                draw();
-            }, function () {
-                wrap.innerHTML = emptyHtml('Could not load audiobooks.');
-            });
-        };
-
-        var draw = function () {
-            var qtext = st.search.trim().toLowerCase();
-            if (store('browser.group') !== st.group) {
-                store('browser.group', st.group); // written when it changes, not on every keystroke
-            }
-            if ((st.group === 'narrator' || qtext) && !st.withPeople) {
-                st.withPeople = true; // narrators come from the server on request (they cost a lookup per book the first time)
-                load(true);
-            }
-            s.el.querySelector('.abp-view-title').textContent = nameOf(GROUPS, st.group);
-            s.el.querySelector('.abp-badge').classList.toggle('hide', st.mode === 'all');
-            var list = st.all.filter(function (b) {
-                if (st.mode === 'inprogress' && !isStarted(b)) { return false; }
-                if (st.mode === 'unplayed' && b.Progress && b.Progress.IsStarted) { return false; }
-                if (st.mode === 'finished' && !isFinished(b)) { return false; }
-                if (st.mode === 'favorites' && !b.IsFavorite) { return false; }
-                return !qtext || b.searchText.indexOf(qtext) >= 0;
-            });
-            if (st.mode === 'recent') {
-                list = list.slice().sort(function (a, b) { return (b.DateAdded || '').localeCompare(a.DateAdded || ''); }).slice(0, 50);
-            }
-            var count = s.el.querySelector('.abp-count');
-            count.textContent = list.length;
-            count.classList.toggle('hide', !st.all.length);
-            if (!list.length) {
-                wrap.innerHTML = emptyHtml(st.all.length
-                    ? 'Nothing matches.'
-                    : 'No audiobooks found. Books need to be in a library with content type “Books”.');
-                st.shownKeys = [];
+    // The library's books, people: with their narrators.
+    function loadBrowser(s, people) {
+        var st = s.view, opts = s.arg || {};
+        var q = opts.libraryId ? { libraryId: opts.libraryId } : {};
+        if (people) {
+            q.people = true;
+        }
+        return newestLoad(s, api.get('Books', q)).then(function (books) {
+            if (s.closed) {
                 return;
             }
-            var groups = {}, order = [];
-            list.forEach(function (b) {
-                groupKeys(b, st.group).forEach(function (key) {
-                    if (!groups[key]) {
-                        groups[key] = [];
-                        order.push(key);
-                    }
-                    groups[key].push(b);
-                });
+            books.forEach(function (b) {
+                // What a search looks in, lower-cased once per load rather than on every key typed.
+                b.searchText = [b.Title, b.Author, b.Series].concat(b.Narrators || [], b.Genres || []).filter(Boolean).join('\n').toLowerCase();
             });
-            if (st.mode !== 'recent' || st.group !== 'title') {
-                order.sort(compareNames);
+            st.all = books;
+            st.withPeople = st.withPeople || !!people;
+            drawBrowser(s);
+        }, function () {
+            if (s.closed) {
+                return;
             }
-            st.shownKeys = order;
-            st.groups = groups;
-            var collapsed = {}; // while searching, every match shows
-            (qtext ? [] : collapsedSet(st.group)).forEach(function (k) { collapsed['g' + k] = true; });
-            wrap.innerHTML = order.map(function (k) {
-                var shut = collapsed['g' + k] === true;
-                return '<div class="verticalSection abp-group' + (shut ? ' abp-collapsed' : '') + '">' +
-                    '<div class="sectionTitleContainer sectionTitleContainer-cards padded-left padded-right">' +
-                        '<button type="button" class="sectionTitleTextButton button-flat abp-group-title" data-group="' + esc(k) + '" aria-expanded="' + !shut + '">' +
-                            '<h2 class="sectionTitle sectionTitle-cards">' + esc(k) + '</h2>' +
-                            '<span class="abp-group-count">' + groups[k].length + '</span>' + icon(shut ? 'chevron_right' : 'expand_more', 'abp-chev') +
-                        '</button></div>' +
-                    '<div class="itemsContainer vertical-wrap padded-left padded-right abp-grid">' + (shut ? '' : gridCards(groups[k])) + '</div></div>';
-            }).join('');
-        };
-
-        var setGroupOpen = function (btn, open) {
-            var key = btn.getAttribute('data-group');
-            var list = collapsedSet(st.group).filter(function (x) { return x !== key; });
-            if (!open) {
-                list.push(key);
-            }
-            saveCollapsed(st.group, list);
-            var box = btn.closest('.abp-group');
-            box.classList.toggle('abp-collapsed', !open);
-            btn.setAttribute('aria-expanded', String(open));
-            var chev = btn.querySelector('.abp-chev');
-            chev.classList.toggle('expand_more', open);
-            chev.classList.toggle('chevron_right', !open);
-            // Collapsed groups hold no cards.
-            box.querySelector('.abp-grid').innerHTML = open ? gridCards(st.groups[key] || []) : '';
-        };
-
-        // Redraws once typing pauses: a big library is a lot of cards to rebuild for every letter.
-        var typing = null;
-        filter.addEventListener('input', function () {
-            clearTimeout(typing);
-            typing = setTimeout(function () {
-                st.search = filter.value;
-                draw();
-            }, 150);
+            st.withPeople = st.withPeople && !people; // the narrators, asked for again at the next draw
+            s.el.querySelector('.abp-count').classList.add('hide');
+            s.el.querySelector('.abp-groups').innerHTML = emptyHtml('Could not load audiobooks.');
         });
-        wireCards(s.el, function (id) {
-            for (var i = 0; i < st.all.length; i++) {
-                if (st.all[i].Id === id) {
-                    return st.all[i];
+    }
+
+    function drawBrowser(s) {
+        if (s.closed) {
+            return; // typing or a menu's answer as the page closed
+        }
+        var st = s.view, wrap = s.el.querySelector('.abp-groups');
+        var qtext = st.search.trim().toLowerCase();
+        if (store('browser.group') !== st.group) {
+            store('browser.group', st.group); // written when it changes, not on every keystroke
+        }
+        if ((st.group === 'narrator' || qtext) && !st.withPeople) {
+            st.withPeople = true; // narrators come from the server on request (they cost a lookup per book the first time)
+            loadBrowser(s, true);
+        }
+        s.el.querySelector('.abp-view-title').textContent = nameOf(GROUPS, st.group);
+        s.el.querySelector('.abp-badge').classList.toggle('hide', st.mode === 'all');
+        if (!s.drawn) {
+            return; // no answer yet (newestLoad): the library isn't known to be empty
+        }
+        var list = st.all.filter(function (b) {
+            if (st.mode === 'inprogress' && !isStarted(b)) { return false; }
+            if (st.mode === 'unplayed' && b.Progress && b.Progress.IsStarted) { return false; }
+            if (st.mode === 'finished' && !isFinished(b)) { return false; }
+            if (st.mode === 'favorites' && !b.IsFavorite) { return false; }
+            return !qtext || b.searchText.indexOf(qtext) >= 0;
+        });
+        if (st.mode === 'recent') {
+            list = list.slice().sort(function (a, b) { return (b.DateAdded || '').localeCompare(a.DateAdded || ''); }).slice(0, 50);
+        }
+        var count = s.el.querySelector('.abp-count');
+        count.textContent = list.length;
+        count.classList.toggle('hide', !st.all.length);
+        if (!list.length) {
+            wrap.innerHTML = emptyHtml(st.all.length
+                ? 'Nothing matches.'
+                : 'No audiobooks found. Books need to be in a library with content type “Books”.');
+            st.shownKeys = [];
+            return;
+        }
+        var groups = {}, order = [];
+        list.forEach(function (b) {
+            groupKeys(b, st.group).forEach(function (key) {
+                if (!groups[key]) {
+                    groups[key] = [];
+                    order.push(key);
                 }
-            }
-            return null;
+                groups[key].push(b);
+            });
         });
-        s.el.addEventListener('click', function (e) {
-            if (e.target.closest('.card')) {
-                return;
-            }
-            var head = e.target.closest('[data-group]');
-            if (head) {
-                setGroupOpen(head, head.getAttribute('aria-expanded') !== 'true');
-                return;
-            }
-            var act = e.target.closest('[data-act]');
-            if (!act) {
-                return;
-            }
-            // The Group by and Filter menus: the choice goes into st[field].
-            function pick(anchor, list, field) {
-                actionSheet({ anchor: anchor, items: list.map(function (o) { return { id: o.id, name: o.name, selected: o.id === st[field] }; }) }).then(function (id) {
-                    if (id) {
-                        st[field] = id;
-                        draw();
-                    }
-                });
-            }
-            switch (act.getAttribute('data-act')) {
-                case 'group':
-                    pick(act, GROUPS, 'group');
-                    break;
-                case 'filter':
-                    pick(act, filterModes(), 'mode');
-                    break;
-                case 'search':
-                    var box = s.el.querySelector('.abp-searchbox');
-                    box.classList.toggle('hide', !box.classList.contains('hide') && !filter.value);
-                    if (!box.classList.contains('hide')) {
-                        filter.focus();
-                    }
-                    break;
-                case 'expand-all':
-                case 'collapse-all':
-                    saveCollapsed(st.group, act.getAttribute('data-act') === 'collapse-all' ? st.shownKeys.slice() : []);
-                    draw();
-                    break;
-                case 'stats':
-                    openStats();
-                    break;
-            }
-        });
-        s.refresh = function () {
-            return load(st.withPeople);
-        };
-        load(st.group === 'narrator' || !!st.search);
-    };
+        if (st.mode !== 'recent' || st.group !== 'title') {
+            order.sort(compareNames);
+        }
+        st.shownKeys = order;
+        st.groups = groups;
+        var collapsed = {}; // while searching, every match shows
+        (qtext ? [] : collapsedSet(st.group)).forEach(function (k) { collapsed['g' + k] = true; });
+        wrap.innerHTML = order.map(function (k) {
+            var shut = collapsed['g' + k] === true;
+            return '<div class="verticalSection abp-group' + (shut ? ' abp-collapsed' : '') + '">' +
+                '<div class="sectionTitleContainer sectionTitleContainer-cards padded-left padded-right">' +
+                    '<button type="button" class="sectionTitleTextButton button-flat abp-group-title" data-group="' + esc(k) + '" aria-expanded="' + !shut + '">' +
+                        '<h2 class="sectionTitle sectionTitle-cards">' + esc(k) + '</h2>' +
+                        '<span class="abp-group-count">' + groups[k].length + '</span>' + icon(shut ? 'chevron_right' : 'expand_more', 'abp-chev') +
+                    '</button></div>' +
+                '<div class="itemsContainer vertical-wrap padded-left padded-right abp-grid">' + (shut ? '' : gridCards(groups[k])) + '</div></div>';
+        }).join('');
+    }
+
+    function setGroupOpen(s, btn, open) {
+        var st = s.view;
+        var key = btn.getAttribute('data-group');
+        var list = collapsedSet(st.group).filter(function (x) { return x !== key; });
+        if (!open) {
+            list.push(key);
+        }
+        saveCollapsed(st.group, list);
+        var box = btn.closest('.abp-group');
+        box.classList.toggle('abp-collapsed', !open);
+        btn.setAttribute('aria-expanded', String(open));
+        var chev = btn.querySelector('.abp-chev');
+        chev.classList.toggle('expand_more', open);
+        chev.classList.toggle('chevron_right', !open);
+        // Collapsed groups hold no cards.
+        box.querySelector('.abp-grid').innerHTML = open ? gridCards(st.groups[key] || []) : '';
+    }
+
+    function browserClick(s, e) {
+        var st = s.view;
+        if (e.target.closest('.card')) {
+            return;
+        }
+        var head = e.target.closest('[data-group]');
+        if (head) {
+            setGroupOpen(s, head, head.getAttribute('aria-expanded') !== 'true');
+            return;
+        }
+        var act = e.target.closest('[data-act]');
+        if (!act) {
+            return;
+        }
+        // The Group by and Filter menus: the choice goes into st[field].
+        function pick(anchor, list, field) {
+            actionSheet({ anchor: anchor, items: list.map(function (o) { return { id: o.id, name: o.name, selected: o.id === st[field] }; }) }).then(function (id) {
+                if (id) {
+                    st[field] = id;
+                    drawBrowser(s);
+                }
+            });
+        }
+        switch (act.getAttribute('data-act')) {
+            case 'group':
+                pick(act, GROUPS, 'group');
+                break;
+            case 'filter':
+                pick(act, filterModes(), 'mode');
+                break;
+            case 'search':
+                var box = s.el.querySelector('.abp-searchbox'), filter = s.el.querySelector('.abp-filter');
+                box.classList.toggle('hide', !box.classList.contains('hide') && !filter.value);
+                if (!box.classList.contains('hide')) {
+                    filter.focus();
+                }
+                break;
+            case 'expand-all':
+            case 'collapse-all':
+                // The groups shown (those a filter or a search hides keep their state).
+                saveCollapsed(st.group, collapsedSet(st.group).filter(function (x) { return st.shownKeys.indexOf(x) < 0; })
+                    .concat(act.getAttribute('data-act') === 'collapse-all' ? st.shownKeys : []));
+                drawBrowser(s);
+                break;
+            case 'stats':
+                openStats();
+                break;
+        }
+    }
 
     // ------------------------------------------------------------------ listening stats (from the library page's toolbar)
 
@@ -6690,6 +6900,12 @@
         detailPending = {};
         locateCache = {};
         shelfBooks = {};
+        if (cfg) {
+            // Their own settings go too (admin entries, libraries); the rest, the same for all, stays for open pages.
+            cfg.IsAdmin = false;
+            cfg.LibraryIds = [];
+            cfg.LibraryName = null;
+        }
         earlyHome = null;
         shelfAt = 0;
         homeSections = null;

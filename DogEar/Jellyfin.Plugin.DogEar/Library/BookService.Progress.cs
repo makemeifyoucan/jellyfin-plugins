@@ -156,7 +156,10 @@ public sealed partial class BookService
     }
 
     /// <summary>
-    /// Sets where the user is in a book without playing it: earlier files become listened, later ones unlistened.
+    /// Sets where the user is in a book without playing it: earlier files become listened, later ones unlistened, and
+    /// Jellyfin's reports for those count at once (see <see cref="JustFinished"/>). Short of the end of a book finished
+    /// by a Mark played moments ago, that finish is taken back as <see cref="MarkUnplayed"/> does: the way to undo the
+    /// slip and keep the place.
     /// </summary>
     public void SetPosition(Book book, User user, long bookPositionTicks)
     {
@@ -181,11 +184,16 @@ public sealed partial class BookService
             }
             else if (bookPositionTicks > acc)
             {
-                _store.Set(user.Id, f.Id, bookPositionTicks - acc, false, book.KeyAt(i));
+                // Heard now, and after the files before it, even when it already holds this position (the same place set
+                // again after part of an earlier file was heard): Set keeps an unchanged entry's old time, and the
+                // book would then resume after the earlier file stamped above, at this file's start.
+                _justFinished.TryTake((user.Id, f.Id));
+                _store.Set(user.Id, f.Id, bookPositionTicks - acc, false, book.KeyAt(i), DateTime.UtcNow);
                 SaveWatched(user, f, false, bookPositionTicks - acc, now, UserDataSaveReason.PlaybackProgress);
             }
             else
             {
+                _justFinished.TryTake((user.Id, f.Id));
                 _store.Remove(user.Id, new[] { f.Id });
                 ClearWatched(user, f);
             }
@@ -193,7 +201,14 @@ public sealed partial class BookService
             acc += rt;
         }
 
-        NoteFinished(book, user, wasFinished, byHand: true);
+        if (!wasFinished)
+        {
+            NoteFinished(book, user, wasFinished: false, byHand: true);
+        }
+        else if (!GetResume(book, user).IsFinished)
+        {
+            _listening.UndoFinish(user.Id, book.Id, MarkUndoWindow);
+        }
     }
 
     // Jellyfin's own played flag and position for a file, so its pages and other apps agree with the book.

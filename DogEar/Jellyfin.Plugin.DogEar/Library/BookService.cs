@@ -29,6 +29,7 @@ public sealed partial class BookService
     private readonly ILibraryManager _library;
     private readonly IImageProcessor _images;
     private readonly IProviderManager _providers;
+    private readonly Metadata.CoverDownloader _covers;
     private readonly BookOverrides _overrides;
     private readonly WatchState _watch;
     private readonly ListeningLog _listening;
@@ -43,6 +44,7 @@ public sealed partial class BookService
         ILibraryManager library,
         IImageProcessor images,
         IProviderManager providers,
+        Metadata.CoverDownloader covers,
         BookOverrides overrides,
         WatchState watch,
         ListeningLog listening,
@@ -56,6 +58,7 @@ public sealed partial class BookService
         _library = library;
         _images = images;
         _providers = providers;
+        _covers = covers;
         _overrides = overrides;
         _watch = watch;
         _listening = listening;

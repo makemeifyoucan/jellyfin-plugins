@@ -1,4 +1,3 @@
-using System;
 using Jellyfin.Data.Events.Users;
 using Jellyfin.Plugin.DogEar.Combine;
 using Jellyfin.Plugin.DogEar.Library;
@@ -20,10 +19,10 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
 {
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
-        // The plugin's own name and version (not Jellyfin's), and a cap on answers: metadata replies are tens of
-        // kilobytes and covers a few megabytes, so anything far larger is a broken or hostile reply. With two copies
-        // loaded (see the remarks on Plugin) both configure this one named client, and each client made runs both
-        // copies' set-ups: only the copy that runs sets it up, or every lookup would send two User-Agents and Accepts.
+        // The sources' client: the plugin's own name and version (not Jellyfin's), and a timeout and a cap on answers
+        // (SourceBase). With two copies loaded (see the remarks on Plugin) both configure this one named client, and
+        // each client made runs both copies' set-ups: only the copy that runs sets it up, or every lookup would send two
+        // User-Agents and Accepts. Covers are downloaded with Jellyfin's own client (CoverDownloader).
         var version = typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
         serviceCollection.AddHttpClient(SourceBase.HttpClientName, c =>
         {
@@ -32,8 +31,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
                 return;
             }
 
-            c.Timeout = TimeSpan.FromSeconds(15);
-            c.MaxResponseContentBufferSize = 16 * 1024 * 1024;
+            c.Timeout = SourceBase.RequestTimeout;
+            c.MaxResponseContentBufferSize = SourceBase.MaxAnswerBytes;
             c.DefaultRequestHeaders.UserAgent.ParseAdd("Jellyfin-DogEar-Plugin/" + version);
             c.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         });
@@ -49,6 +48,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<ITunesSource>();
         serviceCollection.AddSingleton<OpenLibrarySource>();
         serviceCollection.AddSingleton<GoogleBooksSource>();
+        serviceCollection.AddSingleton<CoverDownloader>();
         serviceCollection.AddSingleton<BookMetadataService>();
         serviceCollection.AddSingleton<ScanState>();
         serviceCollection.AddSingleton<BookProcessor>();

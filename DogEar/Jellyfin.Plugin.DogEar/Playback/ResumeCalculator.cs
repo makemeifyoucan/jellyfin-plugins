@@ -12,6 +12,12 @@ public static class ResumeCalculator
     public static readonly long EndToleranceTicks = TimeSpan.FromSeconds(3).Ticks;
 
     /// <summary>
+    /// When a file Jellyfin marks played without a date was heard, for ordering only: as long ago as can be. It never
+    /// leaves as a time (<see cref="Known"/>).
+    /// </summary>
+    public static readonly DateTime PlayedWithoutDate = DateTime.MinValue.AddDays(1);
+
+    /// <summary>
     /// Whether a position is at the end of a file of this length, within <see cref="EndToleranceTicks"/>. A file whose
     /// length isn't known (0) never is.
     /// </summary>
@@ -56,7 +62,7 @@ public static class ResumeCalculator
             }
         }
 
-        result.LastActivityUtc = lastTime;
+        result.LastActivityUtc = Known(lastTime);
 
         if (finishedCount == files.Count)
         {
@@ -120,6 +126,12 @@ public static class ResumeCalculator
         }
     }
 
+    /// <summary>
+    /// A time as one that can be shown or stored: null when it isn't known (<see cref="PlayedWithoutDate"/>, or a date
+    /// from before it), so a caller's own fallback applies rather than a finish dated year 1.
+    /// </summary>
+    public static DateTime? Known(DateTime? time) => time > PlayedWithoutDate ? time : null;
+
     internal static void Effective(FileProgressInput f, out long pos, out bool finished, out DateTime? time)
     {
         // The plugin's own record is exact, so it wins whenever there is one. Jellyfin's played flag and dates follow its
@@ -130,7 +142,7 @@ public static class ResumeCalculator
         {
             pos = f.JellyfinPositionTicks;
             finished = f.JellyfinPlayed;
-            time = f.JellyfinLastPlayedUtc ?? (f.JellyfinPlayed ? DateTime.MinValue.AddDays(1) : null);
+            time = f.JellyfinLastPlayedUtc ?? (f.JellyfinPlayed ? PlayedWithoutDate : null);
         }
         else
         {
