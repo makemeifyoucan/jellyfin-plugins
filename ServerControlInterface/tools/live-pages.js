@@ -24,6 +24,7 @@ const out = path.resolve(process.argv[2] || 'live-pages');
 const SERVER = 'http://127.0.0.1:8096';
 const BASE = SERVER + '/web/';
 const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
+const LIVE_DIR = path.resolve(process.env.JELLYFIN_LIVE_DIR || '/tmp/jellyfin-live');
 const DEVICES = [
     ['desktop', { viewport: { width: 1440, height: 900 } }],
     ['phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]
@@ -51,11 +52,16 @@ async function api(method, url, { device = 'Test TV', token, body } = {}) {
 // scanned to the end, made or added only when missing; then each item's id by its path under media/.
 function liveMovies() {
     execFileSync(path.join(__dirname, '../../tools/live-media.py'), ['--sets', 'movies'], { stdio: ['ignore', 2, 2] });
-    const dir = path.resolve(process.env.JELLYFIN_LIVE_DIR || '/tmp/jellyfin-live');
-    return JSON.parse(fs.readFileSync(path.join(dir, 'media', 'items.json'), 'utf8'));
+    return JSON.parse(fs.readFileSync(path.join(LIVE_DIR, 'media', 'items.json'), 'utf8'));
 }
 
 async function setUp() {
+    // A next part of the log left by a run cut short (its write time ahead keeps it the newest): it would be today's.
+    // Jellyfin never dates its own ahead.
+    const logs = path.join(LIVE_DIR, 'log');
+    for (const name of fs.existsSync(logs) ? fs.readdirSync(logs) : []) {
+        if (/^log_\d{8}_001\.log$/.test(name) && fs.statSync(path.join(logs, name)).mtimeMs > Date.now() + 60000) { fs.rmSync(path.join(logs, name)); }
+    }
     const item = liveMovies()['movies/Delta (2023)/Delta (2023).mkv'];
     if (!item) { throw new Error('tools/live-media.py lists no Delta (2023)'); }
     // SCI's own: a library whose folder is gone, for Server health.
@@ -171,7 +177,8 @@ function getPage(headers, where = '/web/') {
                 check('phone: after it stopped, the test device is signed in, not playing', /Test TV/.test(idleNow) && /Nobody is playing/.test(await page.locator('#sciPlaying').textContent()), idleNow);
                 await page.screenshot({ path: path.join(out, `${device}-sessions.png`), fullPage: true });
             } else {
-                check(`${device}: Sessions shows the load tiles`, /Playing\s*1/.test(tiles) && /Jellyfin CPU\s*\d+%/.test(tiles) && /Memory free\s*[\d.]+ (GB|MB)/.test(tiles), tiles);
+                // An idle server's CPU reads "Under 1%" (sessionsPage.html's percent(), between 0 and 1).
+                check(`${device}: Sessions shows the load tiles`, /Playing\s*1/.test(tiles) && /Jellyfin CPU\s*(Under 1|\d+)%/.test(tiles) && /Memory free\s*[\d.]+ (GB|MB)/.test(tiles), tiles);
                 const playing = await page.locator('#SciSessionsPage #sciPlaying').textContent();
                 check(`${device}: the test device plays the film, directly, and takes commands`, !/Takes no commands/.test(playing) && /Test TV/.test(playing) && /Delta/.test(playing) && /0:\d\d of \d+:\d\d/.test(playing) && /Direct play/.test(playing), playing);
                 const idle = await page.locator('#SciSessionsPage #sciIdle').textContent();
@@ -268,7 +275,25 @@ function getPage(headers, where = '/web/') {
                 const came = await page.waitForFunction(() => [...document.querySelectorAll('#SciLogPage #sciEntries tbody tr.sciNew')].some(r => /sci-nobody/.test(r.textContent)), null, { timeout: 15000 }).then(() => true, () => false);
                 check('desktop: following shows a failed sign-in as it comes in, marked', came, (await page.locator('#SciLogPage #sciEntries tbody tr').first().textContent()).slice(0, 200));
                 await page.screenshot({ path: path.join(out, 'desktop-log-follow.png') });
-                await page.locator('#SciLogPage label:has(#sciFollow)').click();
+                // The next part of today's log begins (as when a day's file reaches its size limit): each follow answer
+                // names the newest log, so following moves on to it at the next follow. Its write time a day ahead keeps
+                // it the newest while Jellyfin goes on writing its own file; it is removed straight after.
+                const part = file.replace(/\.log$/, '_001.log');
+                const partPath = path.join(LIVE_DIR, 'log', part);
+                try {
+                    fs.writeFileSync(partPath, `[${new Date().toISOString().replace('T', ' ').slice(0, 23)} +00:00] [INF] [1] Main: SCI live check: the next part\n`);
+                    const ahead = new Date(Date.now() + 86400000);
+                    fs.utimesSync(partPath, ahead, ahead);
+                    const movedAt = Date.now();
+                    const moved = await page.waitForFunction(p => document.querySelector('#SciLogPage #sciFile').value === p &&
+                        /the next part/.test(document.querySelector('#SciLogPage #sciEntries').textContent), part, { timeout: 10000 }).then(() => true, () => false);
+                    const took = Date.now() - movedAt;
+                    check('desktop: following moves on to the next part of the log within a follow or two (4 s)', moved && took <= 4000 &&
+                        await page.locator('#SciLogPage #sciFollow').isChecked(), `${moved} after ${took} ms, shown ${await page.locator('#SciLogPage #sciFile').inputValue()}`);
+                } finally {
+                    fs.rmSync(partPath, { force: true }); // first: a page that fails below doesn't leave it
+                    if (await page.locator('#SciLogPage #sciFollow').isChecked()) { await page.locator('#SciLogPage label:has(#sciFollow)').click(); }
+                }
             }
             check(`${device}: no page errors`, errors.length === 0, errors.join(' | '));
             await context.close();

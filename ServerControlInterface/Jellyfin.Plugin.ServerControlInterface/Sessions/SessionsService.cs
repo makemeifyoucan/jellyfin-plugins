@@ -82,18 +82,12 @@ public sealed class SessionsService
     /// </remarks>
     public async Task<int> MessageAsync(string text, IReadOnlyCollection<string>? sessionIds)
     {
-        var command = new MessageCommand { Header = "Message from the administrator", Text = text, TimeoutMs = 20000 };
         var sent = 0;
         foreach (var s in _sessions.Sessions.Where(s => s.IsActive && (sessionIds is null || sessionIds.Count == 0 || sessionIds.Contains(s.Id))).ToList())
         {
-            try
+            if (await SessionMessages.SendAsync(_sessions, s, "Message from the administrator", text, 20000, _logger).ConfigureAwait(false))
             {
-                await _sessions.SendMessageCommand(null!, s.Id, command, CancellationToken.None).ConfigureAwait(false);
                 sent++;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Server Control Interface: couldn't message {Device}", s.DeviceName);
             }
         }
 
@@ -111,17 +105,10 @@ public sealed class SessionsService
 
         if (!string.IsNullOrWhiteSpace(message))
         {
-            try
-            {
-                await _sessions.SendMessageCommand(null!, sessionId, new MessageCommand { Header = "Playback stopped", Text = message, TimeoutMs = 20000 }, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Server Control Interface: couldn't message {Device} before stopping", session.DeviceName);
-            }
+            await SessionMessages.SendAsync(_sessions, session, "Playback stopped", message, 20000, _logger).ConfigureAwait(false);
         }
 
-        await _sessions.SendPlaystateCommand(null!, sessionId, new PlaystateRequest { Command = PlaystateCommand.Stop }, CancellationToken.None).ConfigureAwait(false);
+        await _sessions.SendPlaystateCommand(null, sessionId, new PlaystateRequest { Command = PlaystateCommand.Stop }, CancellationToken.None).ConfigureAwait(false);
         _logger.LogInformation("Server Control Interface: stopped playback on {Device} ({User})", session.DeviceName, session.UserName);
         return true;
     }

@@ -27,6 +27,12 @@ public sealed class LogPage
 
     /// <summary>Gets or sets a value indicating whether only the end of a very large file was read.</summary>
     public bool Cut { get; set; }
+
+    /// <summary>
+    /// Gets or sets the newest of Jellyfin's own logs when following (asked with after), else null: a page following
+    /// another file moves on to it (a new day's, or the next part of a full one).
+    /// </summary>
+    public string? Newest { get; set; }
 }
 
 /// <summary>One entry of a log: its first line, and the lines that follow it (an exception and its stack).</summary>
