@@ -164,9 +164,10 @@ var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
 });
 var chapterReads = 0;
 var failChapterSaves = 0;
+Action? onChapterRead = null; // runs as Jellyfin's chapters are read, once
 var chapterMgr = Fake<IChapterManager>.Create((m, a) => m.Name switch
 {
-    "GetChapters" => ++chapterReads > 0 && chapters.TryGetValue((Guid)a![0]!, out var c) ? c : Array.Empty<ChapterInfo>(),
+    "GetChapters" => ++chapterReads > 0 && OnChapterRead() && chapters.TryGetValue((Guid)a![0]!, out var c) ? c : Array.Empty<ChapterInfo>(),
     "SaveChapters" => failChapterSaves > 0 && failChapterSaves-- > 0 ? throw new InvalidOperationException("database busy") : chapters[((BaseItem)a![0]!).Id] = ((IReadOnlyList<ChapterInfo>)a[1]!).ToList(),
     _ => Common(m, a)
 });
@@ -180,6 +181,14 @@ sessions = Fake<ISessionManager>.Create((m, a) => m.Name switch
     "SendPlaystateCommand" => Record(() => sentState.Add((PlaystateRequest)a![2]!)),
     _ => Common(m, a)
 });
+bool OnChapterRead()
+{
+    var run = onChapterRead;
+    onChapterRead = null;
+    run?.Invoke();
+    return true;
+}
+
 Task Record(Action act) { lock (sentLock) { act(); } return Task.CompletedTask; }
 var images = Fake<IImageProcessor>.Create(Common);
 var tmp = Directory.CreateTempSubdirectory().FullName;
@@ -2867,6 +2876,36 @@ Check("chapter editor: Jellyfin failing to save still keeps the edit", svc.EditC
     && Chs(edBook).Contains("Part Two, saved later", StringComparison.Ordinal) && chapters[edFile.Id][1].Name == "Part Two", Chs(edBook));
 await processor.FillChaptersAsync(edBook, default);
 Check("chapter editor: ...and the next scan saves it into Jellyfin", chapters[edFile.Id][1].Name == "Part Two, saved later", chapters[edFile.Id][1].Name);
+// A chapter save landing while another is built on the record as it was (another admin's, or a convert's migration moving
+// the chapters to the new files: dogear-chapter-save-races): the later save is refused and writes nothing, so the one
+// that landed is kept, in the record and in Jellyfin. It used to be replaced by the later list whole.
+// The book's edit taken away first, so this save reads Jellyfin's chapters (an edited file's aren't read): the other save
+// lands as they are read, after this one read the record.
+var raceKept = overrides.Get(edBook.Key)!;
+overrides.Update(edBook.Key, o =>
+{
+    o!.Chapters = null;
+    return o;
+});
+BookService.ChaptersChanged();
+var raceList = svc.GetChapters(edBook, out _).Select(c => Ce(c.FileIndex, c.StartTicks / (double)Min(1), c.Title == "Part One" ? "Mine" : c.Title)).ToList();
+var raceJellyfin = chapters[edFile.Id][0].Name;
+BookService.ChaptersChanged(); // so this save reads Jellyfin's chapters again, after the record
+onChapterRead = () => overrides.Update(edBook.Key, o =>
+{
+    o ??= new BookOverride();
+    o.Chapters = raceKept.Chapters;
+    return o;
+});
+var raceAnswer = svc.EditChapters(edBook, raceList);
+var raceRecord = overrides.Get(edBook.Key)?.Chapters?.Marks?[0][0].Title;
+Check("chapter editor: a save that lands while another is built is kept: the other is refused, and writes nothing to Jellyfin",
+    raceAnswer?.StartsWith("The chapters changed while these were edited", StringComparison.Ordinal) == true && onChapterRead is null
+    && raceRecord == "Part One" && chapters[edFile.Id][0].Name == raceJellyfin,
+    $"{raceAnswer} {raceRecord} {chapters[edFile.Id][0].Name} {raceJellyfin}");
+onChapterRead = null;
+overrides.Set(edBook.Key, raceKept);
+BookService.ChaptersChanged();
 edExpected = Chs(edBook);
 await svc.EditAsync(edBook, new EditRequest { Title = "Kindred", Author = "Octavia E. Butler", Series = "Standalones", SeriesIndex = 1 }, default);
 index.Invalidate();

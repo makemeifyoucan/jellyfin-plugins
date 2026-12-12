@@ -221,8 +221,10 @@ public sealed partial class BookService
             return "Each file keeps at least one chapter.";
         }
 
+        var record = _overrides.Get(book.Key); // first: a change to the record from here on is seen at the save
+        var read = (Chapters: System.Text.Json.JsonSerializer.Serialize(record?.Chapters), record?.FirstFile); // before the edit changes them
         var current = GetChapters(book, out var embedded);
-        var edit = _overrides.Get(book.Key)?.ChaptersFor(book) ?? new ChapterEdit { Files = book.FileKeys() };
+        var edit = record?.ChaptersFor(book) ?? new ChapterEdit { Files = book.FileKeys() };
 
         string Title(ChapterEditDto c, int number) =>
             string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : c.Title.Trim()[..Math.Min(200, c.Title.Trim().Length)];
@@ -284,32 +286,54 @@ public sealed partial class BookService
         }
 
         // Onto the record as it is now: its other fields changed since the read above (an Identify's ForgetItemEdits, a
-        // cover) stay. The chapters are this list's, built on the read above: a chapter save or a migration landing in
-        // between is replaced (dogear-chapter-save-races).
-        _overrides.Update(book.Key, o =>
+        // cover) stay. The chapters are this list's, built on the read above, so they are saved only if the record's
+        // chapters are still the ones read: another admin's chapter save, or a convert's migration moving them to the new
+        // files, landing in between was replaced, keyed to the old files (dogear-chapter-save-races). The record and
+        // Jellyfin's chapters are saved in one hold of _chapterSaves, so two saves reach Jellyfin in the record's order.
+        lock (_chapterSaves)
         {
-            o ??= new BookOverride();
-            o.Chapters = edit;
-            o.TieTo(book.KeyAt(0));
-            return o;
-        });
-        foreach (var (file, marks) in save)
-        {
-            try
+            var changed = false;
+            _overrides.Update(book.Key, o =>
             {
-                _chapters.SaveChapters(file, marks.Select(m => m.ToInfo()).ToList());
+                if (!SameChapters(read, o))
+                {
+                    changed = true;
+                    return null;
+                }
+
+                o ??= new BookOverride();
+                o.Chapters = edit;
+                o.TieTo(book.KeyAt(0));
+                return o;
+            });
+            if (changed)
+            {
+                return "The chapters changed while these were edited (another save, or a convert): reload the book and edit them again.";
             }
-            catch (Exception ex)
+
+            foreach (var (file, marks) in save)
             {
-                // The book's override still has them: the plugin shows them, and the next scan puts them into Jellyfin
-                // (edited files are compared on every scan).
-                _logger.LogWarning(ex, "DogEar: could not save the chapters of '{Name}' in Jellyfin", file.Name);
+                try
+                {
+                    _chapters.SaveChapters(file, marks.Select(m => m.ToInfo()).ToList());
+                }
+                catch (Exception ex)
+                {
+                    // The book's override still has them: the plugin shows them, and the next scan puts them into Jellyfin
+                    // (edited files are compared on every scan).
+                    _logger.LogWarning(ex, "DogEar: could not save the chapters of '{Name}' in Jellyfin", file.Name);
+                }
             }
         }
 
         ChaptersChanged();
         return null;
     }
+
+    // Whether the record still has the chapters an edit was built on, tied to the same first file (a migration moves the
+    // tie with the chapters). A tie made since where there was none (a cover's) is the same book's.
+    private static bool SameChapters((string Chapters, FileKey? FirstFile) read, BookOverride? now) =>
+        read.Chapters == System.Text.Json.JsonSerializer.Serialize(now?.Chapters) && (read.FirstFile is null || read.FirstFile == now?.FirstFile);
 
     // A chapter the edit adds or moves (a start the file didn't have) must leave itself and the chapter before it at least
     // MinChapterTicks long. A file's own short chapters (embedded or side-car) don't stop other edits.
