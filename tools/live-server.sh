@@ -8,8 +8,8 @@
 #
 # The check runs inside the build lock, which the server needs for its whole life (a start outside it is refused,
 # naming this command); the trap stops it however the check ends. ./tools/live-server.sh starts (or restarts) it at
-# http://127.0.0.1:8096, user "admin"; live-pages.js screenshots the settings page of each plugin it runs, desktop and phone;
-# ./tools/live-server.sh stop stops it (and outside the lock, waits for it first).
+# http://127.0.0.1:8096, user "admin"; live-pages.js screenshots the settings page of each plugin it runs, desktop
+# and phone; ./tools/live-server.sh stop stops it (and outside the lock, waits for it first).
 #
 # Needs repo.jellyfin.org and Jellyfin's download mirrors (the jellyfin-plugins cloud environment allows them).
 # JELLYFIN_VERSION (default 12.4), JELLYFIN_LIVE_DIR (default /tmp/jellyfin-live), JELLYFIN_LIVE_PASSWORD (default
