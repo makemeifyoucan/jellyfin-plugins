@@ -233,13 +233,18 @@ server that restarts, the settings page, and the Sessions and Server health page
 In a real Jellyfin, with this plugin alone:
 
 ```
-JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
-JELLYFIN_LIVE_PLUGINS=ServerControlInterface node tools/live-pages.js out
+flock -o "$(cd "$(git rev-parse --git-common-dir)" && pwd)/build.lock" bash -c '
+trap "./tools/live-server.sh stop" EXIT
+export JELLYFIN_LIVE_PLUGINS=ServerControlInterface
+./tools/live-server.sh || exit
+node tools/live-pages.js out
 node ServerControlInterface/tools/live-restart.js out
 node ServerControlInterface/tools/live-pages.js out
-node ServerControlInterface/tools/live-maintenance.js out
-./tools/live-server.sh stop
+node ServerControlInterface/tools/live-maintenance.js out'
 ```
+
+From the repository root. `live-server.sh` starts a server only inside the build lock (the repository's `CLAUDE.md`
+*The lock*), so builds and live checks take turns; the trap stops the server however the checks end.
 
 `live-restart.js` uses the real dashboard on a desktop and a phone. It schedules a restart and cancels it, then
 restarts with the Restart button, Now. It watches the card through each stage, the page's own reload and the report
