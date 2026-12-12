@@ -6369,8 +6369,12 @@
                         return api.post('Books/' + book.Id + '/ImageUrl', null, { Url: f('coverUrl').value.trim() });
                     });
                 }
-                steps.then(function () {
-                    return api.post('Books/' + book.Id + '/Edit', null, body);
+                // The fields are saved even when the cover isn't (a bad URL, or a cover the server keeps but couldn't
+                // write: it answers 500), then the cover's failure is shown, the dialog left open.
+                steps.then(null, function (e) { return e || 1; }).then(function (coverFailed) {
+                    return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
+                        if (coverFailed) throw coverFailed;
+                    });
                 }).then(function () {
                     toast('Saved');
                     detailCache = {}; // its title, series and author show on other books' pages too

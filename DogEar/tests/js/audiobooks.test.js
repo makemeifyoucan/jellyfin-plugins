@@ -2805,6 +2805,26 @@ run(async () => {
         const edit = calls.find(c => c.path === 'Audiobooks/Books/book1/Edit' && c.type === 'POST');
         check('cover url saved first', img && img.body.Url === 'https://example.org/c.jpg' && calls.indexOf(img) < calls.indexOf(edit));
         check('edit posted', edit && edit.body.Series === 'Standalones' && edit.body.SeriesIndex === 2.5 && edit.body.Genres.join() === 'Sci-Fi,Space' && edit.body.Narrators[0] === 'Ray Porter', JSON.stringify(edit && edit.body));
+
+        // A cover the server can't save (here its 500: kept in memory, not on disk) doesn't stop the fields' save; the
+        // failure shows and the dialog stays open (dogear-edit-cover-stops-save).
+        calls.length = 0;
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => /\/ImageUrl$/.test(req.url) ? Promise.reject({ status: 500 }) : ajax(req);
+        sheet.querySelector('[data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'edit');
+        await wait(100);
+        const again = doc.querySelector('.abp-edit.formDialog form');
+        again.querySelector('[name="Title"]').value = 'Hail Mary';
+        again.querySelector('[name="coverUrl"]').value = 'https://example.org/d.jpg';
+        again.dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(150);
+        const edit2 = calls.find(c => c.path === 'Audiobooks/Books/book1/Edit' && c.type === 'POST');
+        const toasts = [...doc.querySelectorAll('.toast')].map(t => t.textContent).join('|');
+        check('edit: a cover that can\'t be saved doesn\'t stop the fields\' save, and the failure shows with the dialog open',
+            edit2 && edit2.body.Title === 'Hail Mary' && /Could not save changes/.test(toasts) && doc.querySelector('.abp-edit.formDialog') && !again.querySelector('[type=submit]').disabled,
+            JSON.stringify(edit2 && edit2.body) + ' ' + toasts);
         w.close();
     }
 
