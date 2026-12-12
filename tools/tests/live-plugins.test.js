@@ -1,9 +1,9 @@
-// JELLYFIN_LIVE_PLUGINS, as tools/live-server.sh and tools/live-pages.js read it: plugin folders, or "none" for
-// Jellyfin with none of this repository's plugins. A name that is neither, or a plugin to install whose zip is missing,
-// stops both tools before they reach a server (a typo would otherwise leave that plugin out unnoticed). What a start
-// installs and removes is checked live: these runs never get that far.
-// Both tools run as copies in a made-up repository (three plugin folders, their zips, a hidden folder that isn't one),
-// with a stand-in curl and a stand-in Playwright, so nothing here can reach a download, a browser or port 8096.
+// JELLYFIN_LIVE_PLUGINS, as tools/live-server.sh reads it: plugin folders, or "none" for Jellyfin with none of this
+// repository's plugins. A name that is neither, or a plugin to install whose zip is missing, stops it before it reaches
+// a server (a typo would otherwise leave that plugin out unnoticed). What a start installs and removes is checked live:
+// these runs never get that far. Then the pages tools/live-pages.js checks: those of the plugins the server lists.
+// The tools run as copies in a made-up repository (three plugin folders, their zips, a hidden folder that isn't one),
+// with a stand-in curl, so nothing here can reach a download or port 8096.
 // Run: node tools/tests/live-plugins.test.js
 'use strict';
 const fs = require('fs');
@@ -28,7 +28,7 @@ const write = (file, text, mode) => {
 
 // The made-up repository.
 const repo = path.join(scratch, 'repo');
-for (const tool of ['live-server.sh', 'live-pages.js', 'build-lock.sh']) {
+for (const tool of ['live-server.sh', 'live-pages.js', 'live-start.js', 'build-lock.sh']) {
     write(path.join(repo, 'tools', tool), fs.readFileSync(path.join(TOOLS, tool), 'utf8'), 0o755);
 }
 for (const d of ['Alpha', 'Beta', 'Gamma']) {
@@ -36,9 +36,6 @@ for (const d of ['Alpha', 'Beta', 'Gamma']) {
     write(path.join(repo, 'artifacts', `${d.toLowerCase()}_1.0.0.0.zip`), '');
 }
 write(path.join(repo, '.hidden', 'build.yaml'), 'name: "Hidden"\nversion: "1.0.0.0"\n');
-// Found before the real one (node looks in node_modules beside the script first): loading it is a failure here.
-write(path.join(repo, 'node_modules', 'playwright', 'index.js'),
-    'console.error("playwright loaded"); process.exit(3);\n');
 
 // A stand-in curl that logs its call and fails. live-server.sh is run for JELLYFIN_VERSION=unstable, whose first step
 // after the plugin checks is one listing lookup: a value that passes gets there (one curl call, then "no unstable build
@@ -56,11 +53,6 @@ function server(plugins) {
         JELLYFIN_LIVE_DIR: path.join(scratch, 'live-' + runs++), JELLYFIN_LIVE_PLUGINS: plugins } });
     const curled = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').length : 0;
     return { status: r.status, out: r.stdout + r.stderr, err: r.stderr, curled };
-}
-function pages(plugins) {
-    const r = spawnSync('node', [path.join(repo, 'tools', 'live-pages.js'), path.join(scratch, 'pages')],
-        { encoding: 'utf8', timeout: 30000, env: { ...process.env, JELLYFIN_LIVE_PLUGINS: plugins } });
-    return { status: r.status, out: r.stdout + r.stderr, browser: (r.stderr || '').includes('playwright loaded') };
 }
 
 // ---- live-server.sh ----
@@ -143,27 +135,38 @@ check('server, a whole start with "none": up, every plugin folder gone (another 
     fs.existsSync(path.join(plugins, 'configurations', 'Jellyfin.Plugin.Other.xml')) &&
     fs.existsSync(path.join(scratch, 'elsewhere', 'meta.json')), r);
 
-// ---- live-pages.js: checked before it loads Playwright ----
+// ---- live-pages.js: the plugins the server lists ----
 
-r = pages('none');
-check('pages, "none": no settings page to check, exit 0', r.status === 0 && /no plugin/.test(r.out) && !r.browser, r);
-r = pages('Bogus');
-check('pages, an unknown name: exit 1, naming it', r.status === 1 && r.out.includes('"Bogus"') && !r.browser, r);
-r = pages('none Alpha');
-check('pages, "none" with a folder beside it: exit 1, on "none"', r.status === 1 &&
-    r.out.includes('"none" isn\'t a plugin folder') && !r.browser, r);
-r = pages('Bogus/');
-check('pages, a name with a trailing slash: read without it', r.status === 1 && r.out.includes('"Bogus"'), r);
-r = pages('Alpha /');
-check('pages, a name that is only a slash: exit 1, as live-server.sh', r.status === 1 && r.out.includes('""'), r);
-r = pages('.hidden');
-check('pages, a hidden folder with a build.yaml: exit 1, as live-server.sh', r.status === 1 &&
-    r.out.includes('".hidden" isn\'t a plugin folder') && !r.browser, r);
-r = pages('Alpha\r');
-check('pages, a carriage return after a name: exit 1, as live-server.sh', r.status === 1 &&
-    r.out.includes('"Alpha\r" isn\'t a plugin folder') && !r.browser, r);
-r = pages('Alpha\nBeta');
-check('pages, known names on two lines: on to the browser', r.status === 3 && r.browser, r);
+// live-start.js's helpers, loaded from the copy: its plugins are the made-up ones. live-pages.js runs nothing when
+// loaded, and loads no Playwright.
+const { pluginsToCheck, ourPlugins } = require(path.join(repo, 'tools', 'live-start.js'));
+require(path.join(repo, 'tools', 'live-pages.js'));
+const ours = ourPlugins();
+check('pages, our plugins: the names in the plugin folders\' build.yaml, no hidden folder',
+    JSON.stringify(ours) === '["Alpha Plugin","Beta Plugin","Gamma Plugin"]', ours);
+const listed = (...entries) => entries.map(([Name, Status]) => ({ Name, Status }));
+const jellyfins = [['TMDb', 'Active'], ['Studio Images', 'Active']];
+let p = pluginsToCheck(listed(...jellyfins), ours);
+check('pages, none of ours listed (a start with "none"): no page, no finding, each one absent', JSON.stringify(p) ===
+    '{"active":[],"inactive":[],"absent":["Alpha Plugin","Beta Plugin","Gamma Plugin"]}', p);
+p = pluginsToCheck(listed(...jellyfins, ['Beta Plugin', 'Active']), ours);
+check('pages, one of ours listed: its page alone, Jellyfin\'s own left out', JSON.stringify(p) ===
+    '{"active":["Beta Plugin"],"inactive":[],"absent":["Alpha Plugin","Gamma Plugin"]}', p);
+p = pluginsToCheck(listed(['Gamma Plugin', 'Active'], ['Alpha Plugin', 'Active'], ['Beta Plugin', 'Active']), ours);
+check('pages, every one listed: every page, in folder order', JSON.stringify(p.active) ===
+    '["Alpha Plugin","Beta Plugin","Gamma Plugin"]' && !p.inactive.length && !p.absent.length, p);
+p = pluginsToCheck(listed(['Alpha Plugin', 'Superseded'], ['Alpha Plugin', 'Active']), ours);
+check('pages, two versions of one, one of them active: its page, no finding', JSON.stringify(p) ===
+    '{"active":["Alpha Plugin"],"inactive":[],"absent":["Beta Plugin","Gamma Plugin"]}', p);
+p = pluginsToCheck(listed(['Alpha Plugin', 'Active'], ['Beta Plugin', 'Malfunctioned'], ['Gamma Plugin', 'Superseded'],
+    ['Gamma Plugin', 'Restart']), ours);
+check('pages, listed but not active: a finding with each status, its page left out', JSON.stringify(p) ===
+    '{"active":["Alpha Plugin"],"inactive":["Beta Plugin (Malfunctioned)","Gamma Plugin (Superseded, Restart)"],' +
+    '"absent":[]}', p);
+p = pluginsToCheck(listed(['Hidden', 'Active'], ['alpha plugin', 'Active']), ours);
+check('pages, names that are no plugin of ours (a hidden folder\'s, another case): left out', JSON.stringify(p) ===
+    '{"active":[],"inactive":[],"absent":["Alpha Plugin","Beta Plugin","Gamma Plugin"]}', p);
+check('pages, loading the tool: no Playwright', !Object.keys(require.cache).some(f => f.includes('playwright')));
 
 console.log(`live-plugins: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

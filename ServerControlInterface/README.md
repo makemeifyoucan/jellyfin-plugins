@@ -234,7 +234,7 @@ In a real Jellyfin, with this plugin alone:
 
 ```
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
-JELLYFIN_LIVE_PLUGINS=ServerControlInterface node tools/live-pages.js out
+node tools/live-pages.js out
 node ServerControlInterface/tools/live-restart.js out
 node ServerControlInterface/tools/live-pages.js out
 node ServerControlInterface/tools/live-maintenance.js out
