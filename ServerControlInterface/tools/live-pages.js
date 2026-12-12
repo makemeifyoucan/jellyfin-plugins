@@ -8,7 +8,7 @@
 //   flock -o <main checkout>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
 //     export JELLYFIN_LIVE_PLUGINS=ServerControlInterface; ./tools/live-server.sh &&
 //     node ServerControlInterface/tools/live-pages.js <out-dir>'
-// (or every plugin installed, for the check before a release: the same without the export)
+// (or every plugin installed, for the check before a release: unset JELLYFIN_LIVE_PLUGINS in place of the export)
 // Uses the Playwright that comes with the cloud container, and tools/live-media.py (ffmpeg from the PATH) with the same
 // JELLYFIN_LIVE_DIR.
 const fs = require('fs');
