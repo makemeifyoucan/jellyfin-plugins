@@ -600,8 +600,8 @@ listing's sign-in.
     npm ci                                      # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests)
     node tests/js/fixes.test.js
     # the start-up check, from the repository root, inside the build lock with a live server (README at the repository root):
-    flock -o <repository>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
-      export JELLYFIN_LIVE_PLUGINS=WebClientFixes; ./tools/live-server.sh &&
+    flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+      'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=WebClientFixes; ./tools/live-server.sh &&
       node tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android \
         --init-module WebClientFixes/tools/live-start-init.js'
 

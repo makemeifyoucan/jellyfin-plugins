@@ -1,6 +1,6 @@
 // Web Client Fixes' set-up for the shared start-up check (tools/live-start.js, README at the repository root):
-//   flock -o <repository>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
-//     export JELLYFIN_LIVE_PLUGINS=WebClientFixes; ./tools/live-server.sh &&
+//   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+//     'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=WebClientFixes; ./tools/live-server.sh &&
 //     node tools/live-start.js --plugin WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android \
 //       --init-module WebClientFixes/tools/live-start-init.js'
 // page runs in each page before it is parsed, with arg, every fix in fixes.js: every fix on, whatever the server saved,
