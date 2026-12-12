@@ -126,7 +126,8 @@ plugin loading, how `index.html` is served). A plugin built for 12 loads on a ne
 ./build.sh --no-tests                                 # the zips, as users install them
 ./tools/dev-check.sh 13.0-rc1                         # or unstable, unstable-<YYYYMMDDHH>
 export JELLYFIN_VERSION=13.0-rc1 JELLYFIN_LIVE_DIR=/tmp/jellyfin-live-13.0-rc1   # a plugin's own checks on it:
-JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # that plugin alone, then its live checks (inside the lock, above)
+flock -o "$(cd "$(git rev-parse --git-common-dir)" && pwd)/build.lock" bash -c 'trap "./tools/live-server.sh stop" EXIT;
+    export JELLYFIN_LIVE_PLUGINS=DogEar; ./tools/live-server.sh && <its live checks>'   # that plugin alone
 unset JELLYFIN_VERSION JELLYFIN_LIVE_DIR              # back to the stable server
 ```
 
