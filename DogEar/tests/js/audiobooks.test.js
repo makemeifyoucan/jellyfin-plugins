@@ -3224,6 +3224,96 @@ function jellyfinBar(w, pm, player) {
         w.close();
     }
 
+    // ---------------- the library page's toolbar: opened searching for an author (the series page's link), the view's name
+    // and count, the grouping remembered, the filters, the search box, and its load failing
+    {
+        const books = [
+            Object.assign({}, single.Book, { Narrators: ['Ray Porter'], DateAdded: '2024-01-01' }), // started
+            Object.assign({}, multi.Book, { Narrators: ['Michael Kramer'], DateAdded: '2025-01-01' }), // not started
+            Object.assign({}, multi.Book, { Id: 'book9', Title: 'The Well of Ascension', SeriesIndex: 2, Narrators: ['Michael Kramer'], DateAdded: '2023-01-01',
+                Progress: { IsStarted: true, IsFinished: true } })
+        ];
+        const { w, doc, calls } = await setup('#/home', { 'Audiobooks/Books': books });
+        await wait(600);
+        w.location.hash = '#/list?parentId=fedc0000000000000000000000000002&serverId=srv1';
+        await wait(800);
+        doc.querySelector('.abp-series [data-act="author"]').click();
+        await wait(300);
+        const b = doc.querySelector('.abp-browser');
+        const box = b.querySelector('.abp-searchbox'), filter = b.querySelector('.abp-filter');
+        const shown = () => [...b.querySelectorAll('.abp-card')].map(c => c.getAttribute('data-book')).join();
+        const groups = () => [...b.querySelectorAll('.abp-group-title')].map(g => g.getAttribute('data-group')).join();
+        const view = () => [b.querySelector('.abp-view-title').textContent, b.querySelector('.abp-count').textContent, b.querySelector('.abp-count').classList.contains('hide')];
+        check('library page opened searching for an author: the search box shows it, the author\'s books, their count, the view\'s name', !box.classList.contains('hide')
+            && filter.value === 'Brandon Sanderson' && shown() === 'book2,book9' && view().join() === 'Authors,2,false'
+            && calls.some(c => c.path === 'Audiobooks/Books' && c.query.people === 'true'), { box: box.className, value: filter.value, shown: shown(), view: view() });
+        b.querySelector('[data-act="search"]').click();
+        check('...the search button keeps the box while it holds a search', !box.classList.contains('hide'));
+        filter.value = '';
+        filter.dispatchEvent(new w.Event('input'));
+        await wait(200);
+        b.querySelector('[data-act="search"]').click();
+        const hid = box.classList.contains('hide');
+        b.querySelector('[data-act="search"]').click();
+        check('...emptied, the search button hides the box, then shows it again', hid && !box.classList.contains('hide') && doc.activeElement === filter);
+        b.querySelector('[data-act="group"]').click();
+        await wait(30);
+        const marked = [...[...doc.querySelectorAll('.abp-menu')].pop().querySelectorAll('.check:not([style])')].map(i => i.closest('[data-id]').getAttribute('data-id')).join();
+        await pick(doc, 'narrator');
+        check('...grouped by narrator: every book, the view\'s name, the grouping remembered', shown() === 'book2,book9,book1' && groups() === 'Michael Kramer,Ray Porter'
+            && view().join() === 'Narrators,3,false' && w.localStorage.getItem('abp.browser.group') === 'narrator', { shown: shown(), groups: groups(), view: view() });
+        check('...the Group by menu marks the grouping shown', marked === 'author', marked);
+        const head = () => b.querySelector('[data-group="Ray Porter"]'), chevron = () => head().querySelector('.abp-chev').classList;
+        head().click();
+        const shut = chevron().contains('chevron_right') && !chevron().contains('expand_more');
+        head().click();
+        check('...a group\'s chevron follows it shut and open', shut && chevron().contains('expand_more') && !chevron().contains('chevron_right'));
+        const filtered = [];
+        for (const mode of ['inprogress', 'unplayed', 'finished']) {
+            b.querySelector('[data-act="filter"]').click();
+            await wait(30);
+            await pick(doc, mode);
+            filtered.push(mode + ':' + shown() + ':' + b.querySelector('.abp-count').textContent);
+        }
+        check('...the filters: in progress, unplayed, played', filtered.join(' ') === 'inprogress:book1:1 unplayed:book2:1 finished:book9:1', filtered.join(' '));
+        b.querySelector('[data-act="filter"]').click();
+        await wait(30);
+        await pick(doc, 'recent');
+        b.querySelector('[data-act="group"]').click();
+        await wait(30);
+        await pick(doc, 'title');
+        check('...recently added, by title: the newest first, the groups in that order', shown() === 'book2,book9,book1' && groups() === 'T,P', { shown: shown(), groups: groups() });
+        filter.value = 'nothing like it';
+        filter.dispatchEvent(new w.Event('input'));
+        await wait(200);
+        check('...a search that matches nothing says so', /Nothing matches\./.test(b.querySelector('.abp-groups').textContent) && view().join() === 'Books,0,false', view());
+        w.close();
+    }
+    {
+        // The library page's load failing, with nothing else on its way: it says so
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => (new URL(url).pathname === '/Audiobooks/Books' ? wait(300).then(REFUSED) : getJSON(url));
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(600);
+        const b = doc.querySelector('.abp-browser');
+        check('the library page\'s load failing: it says so, no count', /Could not load audiobooks\./.test(b.querySelector('.abp-groups').textContent)
+            && b.querySelector('.abp-count').textContent === '', b.querySelector('.abp-groups').textContent);
+        w.close();
+    }
+    {
+        // A library with no books: the advice, no count
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books': [] });
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(300);
+        const b = doc.querySelector('.abp-browser');
+        check('the library page with no books: the advice, no count', /No audiobooks found\. Books need to be in a library/.test(b.querySelector('.abp-groups').textContent)
+            && b.querySelector('.abp-count').classList.contains('hide'), b.querySelector('.abp-groups').textContent);
+        w.close();
+    }
+
     // ---------------- series page lists books missing from the library
     {
         const { w, doc } = await setup('#/home', {
@@ -5660,6 +5750,34 @@ function jellyfinBar(w, pm, player) {
         const item = hub.item() && hub.item().Id;
         check(`Pause while a start is on its way, then a chapter in ${where}: that start plays`, shown === 'Play' && starts() === 2 && item === multiFiles[chapter].ItemId
             && !hub.element().paused && button().title === 'Pause', { shown, starts: starts(), item, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
+    // The server's answer, 1.5 s on, at the place asked for: a chapter's start, or a place in the book.
+    const placedPlay = (plan, q) => new Promise(r => setTimeout(() => {
+        const pos = q.chapterIndex ? multiFiles[Number(q.chapterIndex)].BookStartTicks : Number(q.bookPositionTicks || 0), i = Math.min(2, Math.floor(pos / (5 * MIN)));
+        r(Object.assign(plan, { StartIndex: i, StartPositionTicks: pos - i * 5 * MIN }));
+    }, 1500));
+    for (const [where, act, file, plays] of [['a skip back out of the file it starts in', 'back', 1, true]]) {
+        // DogEar's Pause while a start is on its way (chapter 3, the start of Part 3), then a skip: out of the file it
+        // starts in, a start of its own, which plays, as a chapter in another file does
+        const { w, doc, calls, hub } = await setup('#/home', { __play: placedPlay });
+        await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await wait(200);
+        button().click();
+        await wait(100);
+        const shown = button().title;
+        doc.querySelector('.abp-player [data-act="' + act + '"]').click();
+        const starts = () => posted(calls, 'Audiobooks/Books/book2/Play').length;
+        await waitFor(() => starts() === 2 && !!hub.item() && hub.item().Id === multiFiles[file].ItemId, 4000);
+        await wait(1000);
+        const item = hub.item() && hub.item().Id;
+        check(`Pause while a start is on its way, then ${where}: ${plays ? 'that start plays' : 'the Pause holds'}`, shown === 'Play' && starts() === 2
+            && item === multiFiles[file].ItemId && hub.element().paused === !plays && button().title === (plays ? 'Pause' : 'Play'),
+            { shown, starts: starts(), item, paused: hub.element().paused, title: button().title });
         w.close();
     }
 
