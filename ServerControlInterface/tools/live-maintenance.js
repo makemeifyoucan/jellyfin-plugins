@@ -11,7 +11,7 @@
 // runs first: it makes only what is missing); nothing streams, so the films' length doesn't matter.
 // From the repository root, inside the build lock (CLAUDE.md The lock: live-server.sh starts a server only there):
 //   flock -o <main checkout>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
-//     export JELLYFIN_LIVE_PLUGINS=ServerControlInterface; ./tools/live-server.sh &&
+//     JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh &&
 //     node ServerControlInterface/tools/live-maintenance.js <out-dir>'
 // Uses the Playwright that comes with the cloud container, and tools/live-media.py (ffmpeg from the PATH) with the same
 // JELLYFIN_LIVE_DIR.

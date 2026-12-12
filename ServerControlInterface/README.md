@@ -236,8 +236,7 @@ In a real Jellyfin, with this plugin alone:
 flock -o "$(cd "$(git rev-parse --git-common-dir)" && pwd)/build.lock" bash -c '
 set -e
 trap "./tools/live-server.sh stop" EXIT
-export JELLYFIN_LIVE_PLUGINS=ServerControlInterface
-./tools/live-server.sh
+JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
 node tools/live-pages.js out
 node ServerControlInterface/tools/live-restart.js out
 node ServerControlInterface/tools/live-pages.js out
