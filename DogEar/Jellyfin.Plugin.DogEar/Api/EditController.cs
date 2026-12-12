@@ -44,7 +44,7 @@ public sealed class EditController : DogEarControllerBase
         }
 
         await Books.EditAsync(book!, request, ct).ConfigureAwait(false);
-        return NoContent();
+        return Saved();
     }
 
     /// <summary>Saves the book's chapters as edited on its page: the whole list (renamed, added, moved, deleted).</summary>
@@ -58,7 +58,7 @@ public sealed class EditController : DogEarControllerBase
             return error;
         }
 
-        return Books.EditChapters(book!, request.Chapters ?? new List<ChapterEditDto>()) is { } why ? BadRequest(why) : NoContent();
+        return Books.EditChapters(book!, request.Chapters ?? new List<ChapterEditDto>()) is { } why ? BadRequest(why) : Saved();
     }
 
     /// <summary>Uploads a cover: send the image bytes as the body with an image/* Content-Type.</summary>
@@ -80,7 +80,7 @@ public sealed class EditController : DogEarControllerBase
         }
 
         // Streamed to the cover's kept copy as it arrives (the size limit applies while reading).
-        return await Books.SaveCoverAsync(book!, Request.Body, mime, ct).ConfigureAwait(false) ? NoContent() : BadRequest("Empty image");
+        return await Books.SaveCoverAsync(book!, Request.Body, mime, ct).ConfigureAwait(false) ? Saved() : BadRequest("Empty image");
     }
 
     [HttpPost("Books/{id}/ImageUrl")]
@@ -99,7 +99,7 @@ public sealed class EditController : DogEarControllerBase
         }
 
         await Books.SaveCoverFromUrlAsync(book!, uri.ToString(), ct).ConfigureAwait(false);
-        return NoContent();
+        return Saved();
     }
 
     /// <summary>Searches every enabled source. Defaults to the book's own title and author.</summary>
@@ -162,6 +162,12 @@ public sealed class EditController : DogEarControllerBase
         await _metadata.ApplyAsync(book!.Representative, c, ApplyMode.Replace, CancellationToken.None, coverCt: ct,
             saved: (_, coverSaved) => Books.ForgetItemEdits(book, coverReplaced: coverSaved)).ConfigureAwait(false);
         Books.Index.Invalidate();
-        return NoContent();
+        return Saved();
     }
+
+    // An edit DogEar couldn't write to disk applies until the server restarts, and is then lost: the page says it wasn't
+    // saved rather than Saved (dogear-edit-save-ignored). The store tries the write again meanwhile.
+    private ActionResult Saved() => Books.EditsUnsaved
+        ? StatusCode(500, "DogEar couldn't save the book's edits to disk (see the server log); they apply until the server restarts")
+        : NoContent();
 }

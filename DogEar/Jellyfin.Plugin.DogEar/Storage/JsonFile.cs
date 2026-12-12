@@ -105,16 +105,20 @@ public sealed class JsonFile
         }
     }
 
-    public void Delete()
+    /// <summary>Deletes the file. Returns false when it is still there.</summary>
+    public bool Delete()
     {
         lock (_writeLock)
         {
             try
             {
                 File.Delete(Path);
+                return true;
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                _logger.LogWarning(ex, "DogEar: could not delete {Path}", Path);
+                return false;
             }
         }
     }
