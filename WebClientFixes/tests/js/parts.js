@@ -3,7 +3,8 @@
 // the run takes as long as their CPU work. WCF_PARTS=<n> (4 when not set, fewer on fewer cores): this process starts n
 // runs of the suite, each with WCF_PART=<k> running the blocks whose index modulo n is k, passes their output on, and
 // adds up their counts into the one "N passed, M failed" line build.sh reads. WCF_PARTS=1 runs every block in this
-// process; WCF_PART set by hand runs that part alone.
+// process; WCF_PART set by hand runs that part alone (with the WCF_PARTS of the run it comes from, as the default
+// depends on the cores). Stopping this process (SIGINT, SIGTERM) stops its parts.
 const { spawn } = require('child_process');
 const os = require('os');
 
@@ -26,8 +27,17 @@ const mine = i => part === null || i % count === part;
 function run(file) {
     let pass = 0, fail = 0;
     const SUMMARY = /^(\d+) passed, (\d+) failed$/;
+    const children = [];
+    for (const signal of ['SIGINT', 'SIGTERM']) {
+        process.once(signal, () => {
+            children.forEach(c => c.kill(signal));
+            process.kill(process.pid, signal); // ended as the signal ends it, now that the parts are told
+        });
+    }
     const ends = Array.from({ length: count }, (_, k) => new Promise(resolve => {
-        const child = spawn(process.execPath, [file], { env: Object.assign({}, process.env, { WCF_PARTS: String(count), WCF_PART: String(k) }), stdio: ['ignore', 'pipe', 'inherit'] });
+        const env = Object.assign({}, process.env, { WCF_PARTS: String(count), WCF_PART: String(k), WCF_STARTED: '1' });
+        const child = spawn(process.execPath, [file], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+        children.push(child);
         let out = '';
         child.stdout.setEncoding('utf8');
         child.stdout.on('data', d => { out += d; });
@@ -56,4 +66,5 @@ function run(file) {
     });
 }
 
-module.exports = { count, part, mine, run, parent: part === null && count > 1 };
+// started: a part this module started (its parent emptied the trace); parent: this process starts the parts.
+module.exports = { count, part, mine, run, started: process.env.WCF_STARTED === '1', parent: part === null && count > 1 };

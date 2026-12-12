@@ -5,7 +5,7 @@
 // another copy of the script, such as the one the server sends)
 //
 // Each test(group, fn) block has a window of its own and shares nothing with the others, so they all run at once, on the
-// shared virtual clock (tools/virtual-clock.js), a quarter of them in each of four processes (parts.js).
+// shared virtual clock (tools/virtual-clock.js), shared out among up to four processes (parts.js).
 // A block's checks print their failures under its name: its group (the fix) and its number in that group. The windows a
 // block opens (setup) are closed when it ends.
 // Sections: the shared helpers (the runner; what a page did, and cases; the page (setup), events, media, requests; the
@@ -15,13 +15,14 @@
 // this file to that order.
 
 // ================================================================ shared: the runner (the script, waits, test, check)
-// Four processes, each running a quarter of the blocks, unless WCF_PARTS says otherwise (parts.js says how): this one
-// only starts them and adds up their counts, so it loads nothing else.
+// Up to four processes (one a core), each running its share of the blocks, unless WCF_PARTS says otherwise (parts.js
+// says how): this one only starts them and adds up their counts, so it loads nothing else.
 const parts = require('./parts');
 // WCF_TRACE=<file>: every check's block, name and result, a JSON line each, to compare two runs (sorted: the blocks run
-// at once, so their checks interleave differently from run to run). Emptied once per run, here: its parts add to it.
+// at once, so their checks interleave differently from run to run). Emptied once per run, here: the parts it starts add
+// to it.
 const TRACE = process.env.WCF_TRACE;
-if (TRACE && parts.part === null) { require('fs').writeFileSync(TRACE, ''); }
+if (TRACE && !parts.started) { require('fs').writeFileSync(TRACE, ''); }
 if (parts.parent) {
     parts.run(__filename);
     return; // node runs this file as a function (CommonJS), so it can end here
@@ -1181,16 +1182,20 @@ async function speedChanges(fixes, opts = {}) {
     test('reports', async check => {
         // A report waits for the sign-in however long that takes (a fix stepping in on the sign-in page).
         const { w } = await setup(['wake-audio'], { apiClient: false });
+        const looks = [];
+        noteTimers(w, looks, ms => ms >= 1000);
         const ctx = new w.AudioContext(), a = addMedia(w, 'audio');
         a.className = 'mediaPlayerAudio hide';
         ctx.createMediaElementSource(a);
         ctx.state = 'suspended';
         a.dispatchEvent(new w.Event('play'));
         await wait(90000); // a minute and a half without a sign-in
+        const waiting = pending(looks).length, looked = looks.length;
         const sent = [];
         w.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { sent.push(JSON.parse(r.data)); return Promise.resolve(); } };
         await wait(2100);
-        check('report: still waiting after a minute and a half without a sign-in; sent once signed in', sent.length === 1 && sent[0].length === 1 && sent[0][0].Fix === 'wake-audio' && sent[0][0].Count === 1, JSON.stringify(sent));
+        check('report: still waiting after a minute and a half without a sign-in, one look at a time; sent once signed in, no look left', waiting === 1 && looked > 40 && sent.length === 1 && sent[0].length === 1 && sent[0][0].Fix === 'wake-audio' && sent[0][0].Count === 1 && !pending(looks).length,
+            `${waiting} ${looked} ${pending(looks).length} ${JSON.stringify(sent)}`);
     });
     function failingServer(fixes) {
         const pm = buggyPm(), timers = [], sent = [];
@@ -1298,7 +1303,7 @@ async function speedChanges(fixes, opts = {}) {
         token = 't'; // signed in five minutes later
         await wait(2100); // the next look for the sign-in
         const next = pending(t.timers);
-        check('report: held until a late sign-in: sent then, and what stepped in meanwhile a minute after it', t.applied().join() === '1' && next.length === 1 && next[0].ms > 59000 && next[0].ms <= 60000,
+        check('report: held until a late sign-in: sent then, and what stepped in meanwhile a minute after it (the one minute timer set)', t.applied().join() === '1' && t.timers.length === 1 && next.length === 1 && next[0].ms > 59000 && next[0].ms <= 60000,
             t.applied().join() + ' ' + JSON.stringify(t.timers));
     });
     test('reports', async check => {
@@ -3056,10 +3061,12 @@ async function speedChanges(fixes, opts = {}) {
     test('cast-rejoin', async check => {
         // the cast stopped on the TV before the app reconnected (so no reconnect), and another started within the 10 s
         const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true } });
+        const looks = [];
+        noteTimers(c.w, looks, ms => ms >= 1000);
         await c.playing();
         c.cast.onSessionConnected({ sessionId: 'another', media: [], receiver: { friendlyName: 'TV' }, addMessageListener() {}, addMediaListener() {}, addUpdateListener() {}, sendMessage() {} });
         await wait(10100);
-        check('0.17 cast-rejoin check: a new cast session within the 10 s is no clean pass', checksOf(c) === '', checksOf(c));
+        check('0.17 cast-rejoin check: a new cast session within the 10 s is no clean pass, nor a second look', checksOf(c) === '' && looks.length === 1, `${checksOf(c)} ${JSON.stringify(looks)}`);
     });
     test('cast-rejoin', async check => {
         // A reconnect is the same session again while connected: another session (another Chromecast, the receiver
