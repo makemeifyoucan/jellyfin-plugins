@@ -1,8 +1,12 @@
 'use strict';
 // Live check of DogEar's own player (Web/player.js) with the real injected scripts, in a real Jellyfin:
-//   ./build.sh --plugin DogEar && JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh
-//   node DogEar/tools/live-player.js
-// (Before a release, again with every plugin installed: ./tools/live-server.sh with no setting.)
+//   ./build.sh --plugin DogEar
+//   flock -o "$(cd "$(git rev-parse --git-common-dir)" && pwd)/build.lock" bash -c \
+//     'trap "./tools/live-server.sh stop" EXIT; JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh &&
+//      node DogEar/tools/live-player.js'
+// tools/live-server.sh starts a server only inside the build lock, held around the whole check (the repository's
+// README, Checking the plugins in a real Jellyfin). Before a release, again with every plugin installed: the same with
+// no JELLYFIN_LIVE_PLUGINS.
 // Plays Long Book (two MP3 files of about 165 s) the way a listener does and checks what jellyfin-web, the server and
 // DogEar make of it: direct play across files, how the start went, speed, smart rewind, DogEar's own play button, where
 // a seek lands, the sleep fade and voice boost, a transcode, Jellyfin Desktop's device profile, the book's end and a
