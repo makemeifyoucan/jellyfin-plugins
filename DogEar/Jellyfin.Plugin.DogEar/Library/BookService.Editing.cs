@@ -228,12 +228,7 @@ public sealed partial class BookService
 
         var save = new List<(BaseItem File, IReadOnlyList<ChapterMark> Marks)>();
         var why = book.Files.Count > 1 && !embedded ? EditFileTitles(book, chapters, edit, current) : EditMarks(book, chapters, edit, current, save);
-        if (why is not null)
-        {
-            return why;
-        }
-
-        if (SaveChapterEdit(book, read, edit, save) is { } refused)
+        if ((why ?? SaveChapterEdit(book, read, edit, save)) is { } refused) // saved only when the list was accepted
         {
             return refused;
         }

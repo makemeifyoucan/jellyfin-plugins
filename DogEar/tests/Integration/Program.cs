@@ -1261,10 +1261,8 @@ foreach (var listSaved in new[] { true, false })
     File.Move(rep.Originals[0], Path.Combine(rep.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
     File.WriteAllText(rep.Finals[0], "new one");
     var earlier = new M4bCombiner.PendingMigration { NewPaths = rep.Originals.ToList(), OldBookId = Guid.NewGuid(), Positions = { new M4bCombiner.PendingPosition { UserId = user.Id, BookPositionTicks = 42 } } };
-    var repJob = KilledJob(rep, true);
-    repJob.Replaced = new() { earlier };
-    killedData.Write(JsonSerializer.Serialize(repJob));
-    var newer = new M4bCombiner.PendingMigration { NewPaths = rep.Finals.ToList(), OldBookId = Guid.NewGuid() };
+    killedData.Write(JsonSerializer.Serialize(KilledJob(rep, true)));
+    var newer = new M4bCombiner.PendingMigration { NewPaths = rep.Finals.ToList(), OldBookId = Guid.NewGuid(), Replaced = { earlier } };
     killedPending.Write(JsonSerializer.Serialize(listSaved ? new[] { newer } : new[] { earlier }));
     await StartKilled();
     var repLeft = killedPending.Read<List<M4bCombiner.PendingMigration>>() ?? new();
