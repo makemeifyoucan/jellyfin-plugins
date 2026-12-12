@@ -10382,13 +10382,11 @@ async function speedChanges(fixes, opts = {}) {
     // failure. Then the connection manager announces 'connected'.
     const SIGNED_IN = 'MediaBrowser Client="Jellyfin%20Web", Device="Firefox", DeviceId="d1", Version="12.4.0", Token="tok"';
     // A page whose fetch answers from answers, one a try (the last one repeating): { status, headers, body }, 'error' for
-    // a network failure, or a function giving the promise (one answered later). On a clock of its own: each wait of a
-    // second or more (the fix's) is held until advance() runs it, moving the clock on by all of it, then the next one it
-    // set, and so on; waits: those asked for. fetch is set before the script, as browsers have it, or after (late:
-    // jellyfin-web's polyfill on old TVs).
+    // a network failure, or a function giving the promise (one answered later). waits: the fix's waits asked for (the
+    // page's timers of 1 to 30 s); advance() lets the clock run until each has run or been cleared, those they set
+    // included. fetch is set before the script, as browsers have it, or after (late: jellyfin-web's polyfill on old TVs).
     async function signInPage(fixes, answers, opts = {}) {
         const tries = [], timers = [];
-        let offset = 0;
         const fakeFetch = win => (url, init = {}) => {
             tries.push({ url: String(url), init });
             const a = answers.length > 1 ? answers.shift() : answers[0];
@@ -10400,10 +10398,14 @@ async function speedChanges(fixes, opts = {}) {
         };
         const s = await setup(fixes, {
             before: win => {
-                const later = win.setTimeout.bind(win), unset = win.clearTimeout.bind(win), clock = win.Date.now.bind(win.Date);
-                win.Date.now = () => clock() + offset;
-                win.setTimeout = (fn, ms, ...a) => (ms >= 1000 && ms <= 30000 ? 1e6 + timers.push({ fn, ms, a }) : later(fn, ms, ...a));
-                win.clearTimeout = id => (id > 1e6 ? (timers[id - 1e6 - 1] || {}).cleared = true : unset(id));
+                const later = win.setTimeout.bind(win), unset = win.clearTimeout.bind(win);
+                win.setTimeout = (fn, ms, ...a) => {
+                    if (!(ms >= 1000 && ms <= 30000)) { return later(fn, ms, ...a); }
+                    const t = { ms, at: Date.now() + ms };
+                    timers.push(t);
+                    return (t.id = later((...args) => { t.ran = true; fn(...args); }, ms, ...a));
+                };
+                win.clearTimeout = id => { timers.filter(t => t.id === id).forEach(t => { t.cleared = true; }); unset(id); };
                 if (!opts.late) { win.fetch = fakeFetch(win); }
             }
         });
@@ -10416,10 +10418,7 @@ async function speedChanges(fixes, opts = {}) {
             get waits() { return timers.map(t => t.ms); },
             async advance() {
                 for (let t; (t = timers.find(x => !x.ran && !x.cleared));) {
-                    t.ran = true;
-                    offset += t.ms;
-                    t.fn(...t.a);
-                    await wait(1);
+                    await wait(Math.max(0, t.at - Date.now()));
                 }
             },
             count: () => appliedCount(s.w, 'keep-sign-in'),
