@@ -15,19 +15,9 @@ if (switches.length) {
 const clock = require('../virtual-clock');
 const { JSDOM } = require('jsdom');
 
-let pass = 0, fail = 0, lastCheck = 'none yet';
-function check(name, ok, detail) {
-    lastCheck = name;
-    if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + JSON.stringify(detail) : '')); }
-}
-// A promise rejected with nothing to catch it is a failed check, and the run goes on.
-process.on('unhandledRejection', e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, (e && e.stack) || e));
-// A run that stops before its end would end with exit code 0 and no summary line.
-process.on('beforeExit', () => {
-    check(`the run reaches its end (it stopped after "${lastCheck}")`, false);
-    console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(1);
-});
+// Its checks, and how its run ends (a FAIL for a stray rejection or a run that stops early), as every suite's. Taken
+// here, after the re-run above without the switches, so the parent's exit meets no listener of its own.
+const { check, run } = require('../checks').checks();
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // A script run in a child process with the clock required first, from the clock's folder (its require("./virtual-clock")
 // is the same clock): its exit code, stdout and stderr.
@@ -37,7 +27,7 @@ const child = (code, env) => {
     return { status: r.status, out: r.stdout, err: r.stderr };
 };
 
-(async () => {
+run(async () => {
     check('installed: it says so', clock.installed === true);
     {
         const timers = require('timers');
@@ -355,6 +345,4 @@ const child = (code, env) => {
         check('VCLOCK_CPU=5: time passes while a timer runs (0 to 5 ms each)', cpu({}) === 10 && c.every(v => v >= 10 && v <= 15) && c.some(v => v > 10), c);
     }
 
-    console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(fail ? 1 : 0);
-})().catch(e => { console.error(e); process.exit(2); });
+});

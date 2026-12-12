@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
-const { checks } = require('./checks');
+const { checks } = require('../../../tools/checks');
 
 const HTML = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.DogEar/Configuration/configPage.html'), 'utf8');
 const wait = ms => new Promise(r => setTimeout(r, ms));
