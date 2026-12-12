@@ -161,31 +161,21 @@ or Custom CSS that restyles Jellyfin restyles them too.
   - Jellyfin loads some of those components' styles only on demand, so DogEar carries copies (`jellyfin-fallback.css`), generated from jellyfin-web's source. It loads them only where Jellyfin's own would be, and Jellyfin's own always win once loaded. After a jellyfin-web update, run `node DogEar/tools/jellyfin-css.js <jellyfin-web>` at the repository root to make the copies again, and rebuild.
   - A new **major** Jellyfin version (13.x) will need a rebuild, like every plugin.
 - **Playback** goes through DogEar's own audio player inside jellyfin-web.
-  - As the server sends jellyfin-web's `config.json`, it adds the player (`DogEarPlayer`) to its plugin list. jellyfin-web then makes it one of its players, as it does for its own plugins. Nothing on disk changes.
-  - It plays audiobook files only. Music and video stay with Jellyfin's own players. For books it comes before Jellyfin's audio player and the desktop app's mpv player.
-  - jellyfin-web still keeps the queue (one item per file) and asks the server how to stream each file. It still reports progress, and runs the now-playing bar, the lock screen, the Android notification, background playback and remote control.
-  - DogEar's player owns the audio. The position it reports is right for direct play and for every kind of transcode, so nothing is guessed afterwards. It tells a file that played to its end from a stream cut short (Jellyfin then resumes from where it stopped), and from an old stream that runs out or fails while a seek's new stream is coming. It keeps the book's speed from file to file and does smart rewind however you resume. The sleep timer's fade-out never touches your saved volume. Voice boost has its own sound path.
-  - Jellyfin Desktop would play any file, so there DogEar asks the server for what the desktop app's built-in browser can play. The official Windows and macOS builds have no AAC, so such books are transcoded.
-  - jellyfin-web can leave the player out: with a custom `config.json` that has no plugin list, or when a page can't read `config.json` and falls back on the list built into jellyfin-web (seen in the Android app). The player then adds itself as soon as jellyfin-web loads its plugins. Once it plays a book, the device writes why to Jellyfin's log (**DogEar diagnostics**, *DogEar added its player*).
-  - If that fails too, books start in Jellyfin's own player (through the server's remote-control commands), which DogEar's pages can't follow. The device then reports *player not loaded*, with the step that failed.
-- **The page follows events, not a clock.** It listens to the player (a file loaded or emptied, play, pause, a seek, a speed change, the end) and to Jellyfin's own playback start and stop. One timer waits for the next moment that matters: the next chapter, the sleep timer, the up-next countdown or the end of the story.
-  - A seek counts where it goes from the moment it is asked, in direct play and in a transcode alike. So skipped credits, up next and the sleep timer act on the new place at once.
-  - Jellyfin's Stop ends a book at once. Between two files Jellyfin names the next one, so a gap between files isn't taken for a stop.
-  - Nothing else watches the player, and nothing checks it on a clock. A page in the background (a locked phone, a tab behind others) runs no timer each second, and catches up when it shows again.
-- **Jellyfin's own playback bugs** that reach books are fixed in DogEar's player, for its own playback only. So DogEar works the same with or without the **Web Client Fixes** plugin, which repairs Jellyfin's own players for music and video.
-  - In the Android app: the sound path Android puts to sleep is woken (at play, on return to the app, and at the next tap). Books play through the low-latency audio output, so pause, seek and stop answer at once, not half a second late. A book started without a tap (from another device, or a slow start) starts at the next tap. Nothing stays stuck after a video interrupts a book. The notification keeps up at speeds other than 1x and after a seek.
-  - Everywhere: a Stop stops the book, and the file doesn't play after it. That holds while Jellyfin changes the stream (a seek in a transcode), between two of a book's files, and while a book's file loads (just after a start, Next, Previous or a pick from the queue). It includes Jellyfin's own Stop and a remote's.
-  - Stopping from Now Playing on a phone no longer leaves the now-playing bar stuck.
-  - LG's remote pauses with its Pause key.
-  - With KDE Plasma's browser integration, Plasma's media controls keep Next and Previous (a book's chapters) after Jellyfin changes page.
-  - On Now Playing, where DogEar's player stands in, a space typed in one of DogEar's fields (Add chapter here, a rename, Edit metadata) is typed. Jellyfin's page would take it for play or pause.
-- **Cast to device** goes through Jellyfin's own session commands. The controlling page sends each action to DogEar on the other device. That device answers each action and reports what changes: the book, pause, speed, voice boost, the sleep timer, a seek.
-  - Nothing is sent on a timer. jellyfin-web counts every remote command as someone using the device, so timed messages would keep its screensaver from ever starting.
-  - Between reports, the position moves on at the book's speed. Jellyfin's own session updates (the device's progress reports, about every 10 seconds) keep it right and follow it from file to file.
+  - The server adds the player to jellyfin-web's `config.json` as it sends it, so jellyfin-web loads it like one of its own. Nothing on disk changes.
+  - It plays audiobooks only; music and video stay with Jellyfin's players. jellyfin-web still keeps the queue, reports progress, and runs the now-playing bar, the lock screen and the Android notification.
+  - Because DogEar's player owns the audio, the position it reports is exact, in direct play and in a transcode. It also keeps the book's speed across files, and does smart rewind however you resume.
+  - In Jellyfin Desktop, DogEar asks the server only for formats the app's browser can play. The official Windows and macOS builds have no AAC, so AAC books are transcoded.
+  - If jellyfin-web leaves the player out (as seen in the Android app), the player adds itself. If even that fails, books play in Jellyfin's own player, which DogEar's pages can't follow. Either way, the device writes the reason to Jellyfin's log (**DogEar diagnostics**).
+- **The page reacts to events, not a clock.** It acts on what the player and Jellyfin report (play, pause, a seek, the end of a file), plus one timer for the next moment that matters, such as the next chapter or the sleep timer. A seek takes effect at once, so credits skipping, up next and the sleep timer follow it. A page in the background runs no timer each second, and catches up when it shows again.
+- **Jellyfin's own playback bugs** that reach books are fixed in DogEar's player, so DogEar works the same with or without the **Web Client Fixes** plugin.
+  - In the Android app, pause, seek and stop answer at once, and sound comes back after a call or a video. A book started from another device starts at your next tap if Android blocks it.
+  - Everywhere, Stop always stops the book, even while a file is loading or between two files.
+  - LG's remote Pause key works, and KDE Plasma's media controls keep Next and Previous.
+- **Cast to device** uses Jellyfin's own session commands.
+  - Each action goes to DogEar on the other device, which carries it out and reports back. Between reports, the position moves on at the book's speed.
+  - Nothing is sent on a timer, so the playing device's screensaver can still start.
   - Both devices must be signed in as the same user.
-  - A browser may refuse to start or resume sound until it has been tapped once, as with Jellyfin's own remote control.
-  - Voice boost can be switched from another device only once it has been turned on there in that session, because the browser's audio processing needs a tap to set up. Until then the button is hidden.
-  - Home rows refresh when another device changes what you've listened to. Jellyfin 12 sends those updates on its own channel, which earlier versions of DogEar didn't listen to.
+  - A browser may need one tap before it plays sound, as with Jellyfin's own remote control. Voice boost can be switched remotely only after it has been turned on once on that device.
 - **Troubleshooting.** If a book doesn't start within a few seconds, DogEar tries once more. If that fails too, or the audio element reports an error, the device sends its recent playback events to Jellyfin's log. They appear as a warning starting with **DogEar diagnostics** (Dashboard › Logs). A device sends at most one report every two minutes, and the server takes at most one a minute per device. A start, stop or seek that takes more than 3 seconds to reach the player is reported the same way. Send that entry, with the time it happened.
 
 ## Renames, moves and new files
