@@ -4835,6 +4835,29 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- ... on the device controlled, another user signs in there (no reload) and plays a book: the last
+    // user's remotes aren't sent it, under the new user's token
+    {
+        const subs = [];
+        let user = 'user1';
+        const { w, calls } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB') });
+        w.ApiClient.getCurrentUserId = () => user;
+        const a = await addAudio(w, A1, 12 * 60);
+        await wait(300);
+        castSend(subs, 'sessA', 'sessB', 'hello', { book: 'book1' });
+        await wait(100);
+        const n = castSent(calls, 'sessA').length;
+        user = 'user2';
+        await wait(1100);
+        a.pause();
+        await wait(300);
+        a.play();
+        await wait(300);
+        check('cast there: another user signed in, a book playing: no report to the last user\'s remote', n > 0 && castSent(calls, 'sessA').length === n,
+            JSON.stringify(castSent(calls, 'sessA').slice(n).map(m => m.op)));
+        w.close();
+    }
+
     // ---------------- ... the device that controls, hidden, its book on the open player: not redrawn each 2 s (nobody sees
     // it), and redrawn as it shows
     {
