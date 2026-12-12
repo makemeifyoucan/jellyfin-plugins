@@ -349,11 +349,18 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         await wait(20);
         const before = rows();
         before[0].querySelector('details').open = true;
+        const touched = [];
+        const watch = new w.MutationObserver(records => records.forEach(r => touched.push(r.type + ':' + (r.target.id || r.target.nodeName))));
+        watch.observe(doc.querySelector('#SciLogPage'), { subtree: true, childList: true, attributes: true, characterData: true });
         const n = follows(server).length;
         await until(() => follows(server).length >= n + 3);
         await wait(10);
         check('follow, nothing new: the rows shown stay (an open Details stays open)', follows(server).length >= n + 3 && rows().length === 2 &&
             rows().every((r, i) => r === before[i]) && rows()[0].querySelector('details').open, follows(server).length - n + ' / ' + rows().map((r, i) => r === before[i]).join(','));
+        watch.takeRecords().forEach(r => touched.push(r.type + ':' + (r.target.id || r.target.nodeName)));
+        watch.disconnect();
+        // The answer is the same as the last (its size and last entry): nothing is drawn, not even the summary again.
+        check('follow, nothing new: nothing on the page is drawn again', touched.length === 0, touched.slice(0, 6).join(', '));
         server.log.push(entry(500, 'Error', 'New error'));
         await until(() => rows().length === 3);
         check('follow, a new entry: on top, marked, the rows below the same (an open Details stays open)', rows().length === 3 && /New error/.test(rows()[0].textContent) &&

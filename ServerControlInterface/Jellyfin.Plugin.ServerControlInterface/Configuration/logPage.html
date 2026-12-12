@@ -386,6 +386,10 @@
                         // More was written than one answer holds (it has the newest): the list read again, so Show older
                         // reaches the rest.
                         if (r.More) { return load(); }
+                        // The same size and last entry: nothing was written since (LogReader.Read sends the entry at after
+                        // again every time), so nothing is drawn. What else draw() shows changes only with the files
+                        // listed, and the list read again after a listing (start(), newDay()) draws it.
+                        if (r.Size === fileSize && r.Last === followFrom) { return newDay(mine); }
                         var fresh = list(r.Entries);
                         // Only the entries at from and past it were read again: the newest first, so they lead the list,
                         // and the walk stops at the first older one rather than going through all of them (up to 2,000).
