@@ -5869,11 +5869,21 @@ function jellyfinBar(w, pm, player) {
         const pos = q.chapterIndex ? multiFiles[Number(q.chapterIndex)].BookStartTicks : Number(q.bookPositionTicks || 0), i = Math.min(2, Math.floor(pos / (5 * MIN)));
         r(Object.assign(plan, { StartIndex: i, StartPositionTicks: pos - i * 5 * MIN }));
     }, 1500));
-    for (const [where, act, file, plays] of [['a skip back out of the file it starts in', 'back', 1, true], ['a skip forward in the file it starts in', 'fwd', 2, false]]) {
-        // DogEar's Pause while a start is on its way (chapter 3, the start of Part 3), then a skip: out of the file it
-        // starts in, a start of its own, which plays, as a chapter in another file does; in it, a start only because the
-        // old file still plays, which the Pause holds, as a skip while paused (the skip's start played)
-        const { w, doc, calls, hub } = await setup('#/home', { __play: placedPlay });
+    // A move made once jellyfin-web has the server's answer for the start on its way: it stops the old stream, then asks
+    // the server how to stream the start's, and the player holds nothing meanwhile (jellyfin-web playbackmanager.js 2664
+    // onPlaybackChanging, 3648 its stop, then 2788 player.play): a second or two here, each round trip taking one.
+    const holdingNothing = 'once the player holds nothing (the old stream stopped for the start\'s), ';
+    const afterChapter = [
+        ['a skip back out of the file it starts in', 'data-act="back"', 1, true],
+        ['a skip forward in the file it starts in', 'data-act="fwd"', 2, false],
+        ['the chapter it starts at again', 'data-chapter="2"', 2, false]
+    ];
+    for (const [where, target, file, plays, gap] of [...afterChapter, ...afterChapter.slice(0, 2).map(m => m.concat(true))]) {
+        // DogEar's Pause while a start is on its way (chapter 3, the start of Part 3), then a skip or a chapter: out of the
+        // file it starts in, a start of its own, which plays, as a chapter in another file does; in it, a start only
+        // because the start's stream isn't playing yet, which the Pause holds, as a move while paused (the skip's start
+        // played)
+        const { w, doc, calls, hub } = await setup('#/home', Object.assign({ __play: placedPlay }, gap && { __pm: { delay: 1000 } }));
         await addAudio(w, multiFiles[0].ItemId, 60);
         await wait(1300);
         await openQueue(w);
@@ -5883,29 +5893,35 @@ function jellyfinBar(w, pm, player) {
         button().click();
         await wait(100);
         const shown = button().title;
-        doc.querySelector('.abp-player [data-act="' + act + '"]').click();
+        if (gap) {
+            await waitFor(() => !hub.item(), 5000);
+        }
+        const empty = !hub.item();
+        doc.querySelector('.abp-player [' + target + ']').click();
         const starts = () => posted(calls, 'Audiobooks/Books/book2/Play').length;
         await waitFor(() => starts() === 2 && !!hub.item() && hub.item().Id === multiFiles[file].ItemId, 4000);
         await wait(1000);
         const item = hub.item() && hub.item().Id;
-        check(`Pause while a start is on its way, then ${where}: ${plays ? 'that start plays' : 'the Pause holds'}`, shown === 'Play' && starts() === 2
-            && item === multiFiles[file].ItemId && hub.element().paused === !plays && button().title === (plays ? 'Pause' : 'Play'),
-            { shown, starts: starts(), item, paused: hub.element().paused, title: button().title });
+        check(`Pause while a start is on its way, then ${gap ? holdingNothing : ''}${where}: ${plays ? 'that start plays' : 'the Pause holds'}`, shown === 'Play'
+            && empty === !!gap && starts() === 2 && item === multiFiles[file].ItemId && hub.element().paused === !plays && button().title === (plays ? 'Pause' : 'Play'),
+            { shown, empty, starts: starts(), item, paused: hub.element().paused, title: button().title });
         w.close();
     }
-    for (const [where, move] of [
+    const inFile = [
         ['DogEar\'s skip back', t => t.doc.querySelector('.abp-player [data-act="back"]').click()],
         ['DogEar\'s Previous', t => t.doc.querySelector('.abp-player [data-act="prev"]').click()],
         ['Jellyfin\'s Previous (a headset\'s)', t => t.pm.previousTrack()],
         ['Jellyfin\'s Next (a headset\'s)', t => t.pm.nextTrack()],
-        ['the lock screen\'s seek', t => t.pm.seekMs(60 * 1000, t.player)]
-    ]) {
+        ['the lock screen\'s seek', t => t.pm.seekMs(60 * 1000, t.player)],
+        ['a chapter tapped', t => t.doc.querySelector('.abp-player [data-chapter="1"]').click()]
+    ];
+    for (const [where, move, gap] of [...inFile, ...inFile.filter(([where]) => /skip|seek/.test(where)).map(m => m.concat(true))]) {
         // DogEar's Pause while a start in the file playing is on its way (a bookmark at 15:00 in a book of one file), then
-        // a move in that file: a start only because the old stream still plays, which the Pause holds, as a move while
-        // paused (it played: the Pause was kept for the bookmark's start, which the move's replaced)
+        // a move in that file: a start only because the start's stream isn't playing yet, which the Pause holds, as a
+        // move while paused (it played: the Pause was kept for the bookmark's start, which the move's replaced)
         const slow = plan => new Promise(r => setTimeout(() => r(plan), 1500));
         const meta = [], positions = [];
-        const t = await setup('#/home', { __play: slow, __before: d => fakeMediaSession(d.defaultView, meta, positions) });
+        const t = await setup('#/home', Object.assign({ __play: slow, __before: d => fakeMediaSession(d.defaultView, meta, positions) }, gap && { __pm: { delay: 1000 } }));
         const { w, doc, calls, hub, routes } = t;
         routes['Audiobooks/Books/book1'] = Object.assign(JSON.parse(JSON.stringify(single)),
             { Bookmarks: [{ Id: 'bm1', FileIndex: 0, PositionTicks: 15 * MIN, BookPositionTicks: 15 * MIN, Note: 'here' }] });
@@ -5921,14 +5937,18 @@ function jellyfinBar(w, pm, player) {
         button().click();
         await wait(100);
         const shown = button().title;
+        if (gap) {
+            await waitFor(() => !hub.item(), 5000);
+        }
+        const empty = !hub.item();
         move(t);
         const starts = () => posted(calls, 'Audiobooks/Books/book1/Play').length;
         await waitFor(() => starts() === 2, 4000);
         await wait(17000);
         const reports = calls.filter(c => c.path === 'Audiobooks/Diagnostics').map(c => c.body.Reason);
-        check(`Pause while a start in the file playing is on its way, then ${where}: the Pause holds, not reported as a start that never played`, shown === 'Play'
-            && starts() === 2 && hub.element().paused && button().title === 'Play' && !reports.length,
-            { shown, starts: starts(), paused: hub.element().paused, title: button().title, reports });
+        check(`Pause while a start in the file playing is on its way, then ${gap ? holdingNothing : ''}${where}: the Pause holds, not reported as a start that never played`,
+            shown === 'Play' && empty === !!gap && starts() === 2 && hub.element().paused && button().title === 'Play' && !reports.length,
+            { shown, empty, starts: starts(), paused: hub.element().paused, title: button().title, reports });
         w.close();
     }
 
