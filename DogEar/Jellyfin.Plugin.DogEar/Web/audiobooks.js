@@ -6364,7 +6364,7 @@
                 Promise.resolve().then(function () {
                     return coverFile ? client().ajax({ type: 'POST', url: api.url('Books/' + book.Id + '/Image'), data: coverFile, contentType: coverFile.type || 'image/jpeg' })
                         : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
-                }).then(null, function (e) { return e || 1; }).then(function (coverFailed) {
+                }).then(function () {}, function (e) { return e || 1; }).then(function (coverFailed) {
                     return api.post('Books/' + book.Id + '/Edit', null, body).then(function () { if (coverFailed) throw coverFailed; });
                 }).then(function () {
                     toast('Saved');

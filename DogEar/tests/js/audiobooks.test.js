@@ -2804,6 +2804,9 @@ run(async () => {
         const img = calls.find(c => c.path === 'Audiobooks/Books/book1/ImageUrl');
         const edit = calls.find(c => c.path === 'Audiobooks/Books/book1/Edit' && c.type === 'POST');
         check('cover url saved first', img && img.body.Url === 'https://example.org/c.jpg' && calls.indexOf(img) < calls.indexOf(edit));
+        await wait(600); // the dialog's closing animation
+        const savedToasts = [...doc.querySelectorAll('.toast')].map(t => t.textContent).join('|');
+        check('edit: a cover and fields both saved say Saved and close the dialog', /Saved/.test(savedToasts) && !/Could not/.test(savedToasts) && !doc.querySelector('.abp-edit.formDialog'), savedToasts);
         check('edit posted', edit && edit.body.Series === 'Standalones' && edit.body.SeriesIndex === 2.5 && edit.body.Genres.join() === 'Sci-Fi,Space' && edit.body.Narrators[0] === 'Ray Porter', JSON.stringify(edit && edit.body));
 
         // A cover the server can't save (here its 500: kept in memory, not on disk) doesn't stop the fields' save; the
