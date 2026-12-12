@@ -62,7 +62,7 @@ fi
 # The plugins asked for, checked before anything is downloaded or stopped: a misspelt folder would otherwise be left out
 # like any other, and the server would start without the plugin it was meant to check. Names are split on space, tab and
 # newline (read -d '' reads past the first line), lose a trailing "/" (shell completion, as build.sh's --plugin), and
-# only spaces is as unset. live-pages.js asks the running server which plugins it has instead.
+# only spaces is as unset.
 FOLDERS=()
 for yaml in "$ROOT"/*/build.yaml; do FOLDERS+=("$(basename "$(dirname "$yaml")")"); done
 read -rd '' -a WANTED <<< "${JELLYFIN_LIVE_PLUGINS:-}" || true

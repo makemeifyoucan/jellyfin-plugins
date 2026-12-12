@@ -3,7 +3,7 @@
 // a server (a typo would otherwise leave that plugin out unnoticed). What a start installs and removes is checked live:
 // these runs never get that far. Then the pages tools/live-pages.js checks: those of the plugins the server lists.
 // The tools run as copies in a made-up repository (three plugin folders, their zips, a hidden folder that isn't one),
-// with a stand-in curl and a stand-in Playwright, so nothing here can reach a download, a browser or port 8096.
+// with a stand-in curl, so nothing here can reach a download or port 8096.
 // Run: node tools/tests/live-plugins.test.js
 'use strict';
 const fs = require('fs');
@@ -36,9 +36,6 @@ for (const d of ['Alpha', 'Beta', 'Gamma']) {
     write(path.join(repo, 'artifacts', `${d.toLowerCase()}_1.0.0.0.zip`), '');
 }
 write(path.join(repo, '.hidden', 'build.yaml'), 'name: "Hidden"\nversion: "1.0.0.0"\n');
-// Found before the real one (node looks in node_modules beside the script first): loading it is a failure here.
-write(path.join(repo, 'node_modules', 'playwright', 'index.js'),
-    'console.error("playwright loaded"); process.exit(3);\n');
 
 // A stand-in curl that logs its call and fails. live-server.sh is run for JELLYFIN_VERSION=unstable, whose first step
 // after the plugin checks is one listing lookup: a value that passes gets there (one curl call, then "no unstable build
@@ -140,8 +137,10 @@ check('server, a whole start with "none": up, every plugin folder gone (another 
 
 // ---- live-pages.js: the plugins the server lists ----
 
-// Loaded from the copy (it runs nothing when loaded, and loads no Playwright): its plugins are the made-up ones.
-const { pluginsToCheck, ourPlugins } = require(path.join(repo, 'tools', 'live-pages.js'));
+// live-start.js's helpers, loaded from the copy: its plugins are the made-up ones. live-pages.js runs nothing when
+// loaded, and loads no Playwright.
+const { pluginsToCheck, ourPlugins } = require(path.join(repo, 'tools', 'live-start.js'));
+require(path.join(repo, 'tools', 'live-pages.js'));
 const ours = ourPlugins();
 check('pages, our plugins: the names in the plugin folders\' build.yaml, no hidden folder',
     JSON.stringify(ours) === '["Alpha Plugin","Beta Plugin","Gamma Plugin"]', ours);

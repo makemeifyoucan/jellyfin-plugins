@@ -11,25 +11,7 @@ const path = require('path');
 const out = path.resolve(process.argv[2] || 'live-pages');
 const BASE = 'http://127.0.0.1:8096/web/';
 const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
-const ROOT = path.join(__dirname, '..');
-const { installedPlugins, nameFromBuildYaml } = require('./live-start.js');
-
-// This repository's plugins in the server's list (the others, Jellyfin's own TMDb and the like, don't count): the names
-// of those active, whose pages are checked, and of the rest with their status (Disabled, Malfunctioned, NotSupported,
-// Restart; one listed in several versions counts as active when one of them is, as live-start.js's splitPlugins).
-// ours: the names in the plugin folders' build.yaml files, as live-server.sh's "$ROOT"/*/build.yaml finds them.
-function pluginsToCheck(plugins, ours) {
-    const listed = ours.filter(n => plugins.some(p => p.Name === n));
-    const active = listed.filter(n => plugins.some(p => p.Name === n && p.Status === 'Active'));
-    const inactive = listed.filter(n => !active.includes(n))
-        .map(n => `${n} (${plugins.filter(p => p.Name === n).map(p => p.Status).join(', ')})`);
-    return { active, inactive };
-}
-
-function ourPlugins() {
-    return fs.readdirSync(ROOT).filter(d => !d.startsWith('.') && fs.existsSync(path.join(ROOT, d, 'build.yaml')))
-        .map(d => nameFromBuildYaml(fs.readFileSync(path.join(ROOT, d, 'build.yaml'), 'utf8'), path.join(d, 'build.yaml')));
-}
+const { installedPlugins, ourPlugins, pluginsToCheck } = require('./live-start.js');
 
 const DEVICES = [
     ['desktop', { viewport: { width: 1440, height: 1000 } }],
@@ -99,5 +81,3 @@ async function main() {
 if (require.main === module) {
     main().catch(e => { console.error(e.message || e); process.exit(2); });
 }
-
-module.exports = { pluginsToCheck, ourPlugins };
