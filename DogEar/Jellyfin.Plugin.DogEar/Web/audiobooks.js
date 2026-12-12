@@ -83,6 +83,7 @@
     var shelfLoading = false;  // or 'again': asked for meanwhile (refreshShelf)
     var earlyHome = null;      // {at, promise}: the home rows, asked for together with the settings when a load starts on home
     var shelfAt = 0; // last shelf refresh, so the periodic refresh doesn't repeat a fresh one
+    var shelfFailed = null;    // {at, wait}: the rows' last request failed: asked again after wait ms (refreshShelf)
     var homeSections = null;   // the user's Jellyfin home sections in slot order, from the Home request (see homeSlot)
 
     // ================================================================== playback
@@ -4662,6 +4663,7 @@
         var early = earlyHome && elapsed(earlyHome.at) < 15000 ? earlyHome.promise : null;
         earlyHome = null; // used once; later refreshes ask again
         (early || api.get('Home', { limit: cfg.HomeShelfLimit })).then(function (home) {
+            shelfFailed = null;
             shelfLoaded();
             if (knownUser !== forUser) {
                 return; // asked for the user who has since signed out
@@ -4677,7 +4679,11 @@
                 fillShelf('la', 'Listen Again', cfg.ShowListenAgainShelf ? home.ListenAgain || [] : [], 'finished');
             }
             placeShelf();
-        }, shelfLoaded);
+        }, function () {
+            // Refused (a server restarting) or not sent: asked again in 10 s, 20, 40... up to the poll's 5 minutes.
+            shelfFailed = { at: Date.now(), wait: shelfFailed ? Math.min(shelfFailed.wait * 2, 300000) : 10000 };
+            shelfLoaded();
+        });
     }
 
     function shelfLoaded() {
@@ -6919,6 +6925,7 @@
         }
         earlyHome = null;
         shelfAt = 0;
+        shelfFailed = null;
         homeSections = null;
         Object.keys(shelves).forEach(function (key) {
             var sh = shelves[key];
@@ -7237,8 +7244,10 @@
             }
             safely('favorites', watchFavorites); // tab switches only change classes, which the DOM observer doesn't see
             safely('book buttons', detailButtons);
-            // Live updates keep the rows current; polling is the fallback for when the connection is down.
-            if (isHome() && elapsed(shelfAt) > (connectionOpen() ? 300000 : 60000)) {
+            // Live updates keep the rows current; polling is the fallback for when the connection is down, and a failed
+            // request is asked again sooner (refreshShelf).
+            if (isHome() && (elapsed(shelfAt) > (connectionOpen() ? 300000 : 60000)
+                || (shelfFailed && elapsed(shelfFailed.at) > shelfFailed.wait))) {
                 refreshShelf();
             }
         }

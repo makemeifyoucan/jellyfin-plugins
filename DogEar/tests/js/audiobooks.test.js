@@ -1897,6 +1897,42 @@ run(async () => {
         check('... the home rows\' request throwing before it goes out: asked for again on a later way home', thrown > 1 && homeAsks() > asked, thrown + ' ' + asked + ' ' + homeAsks());
         w.close();
     }
+    // ---------------- the home rows refused (a server restarting): asked for again in 10 s, then 20, 40... up to the poll's
+    // 5 minutes, not first at the poll (dogear-rows-failed-wait)
+    const refuseHome = state => d => {
+        const api = d.defaultView.ApiClient, getJSON = api.getJSON;
+        api.getJSON = url => (/Audiobooks\/Home/.test(url) && ++state.asks && state.down ? REFUSED() : getJSON(url));
+    };
+    {
+        const state = { down: true, asks: 0 };
+        const { w, doc } = await setup('#/home', { __before: refuseHome(state) });
+        await wait(3200);
+        const homeAsks = () => state.asks, refused = homeAsks();
+        const noRows = doc.querySelectorAll('.abp-shelf').length === 0;
+        state.down = false;
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() + 11000;
+        await waitFor(() => doc.querySelectorAll('.abp-shelf').length > 0, 1500);
+        check('home rows refused on load, then answered: asked again within 10 s, and the rows show', refused >= 1 && noRows && homeAsks() === refused + 1
+            && doc.querySelectorAll('.abp-shelf').length > 0, { refused, asks: homeAsks(), noRows });
+        w.Date.now = realNow;
+        w.close();
+    }
+    {
+        const state = { down: true, asks: 0 };
+        const { w } = await setup('#/home', { __before: refuseHome(state) });
+        await wait(3200);
+        const homeAsks = () => state.asks, first = homeAsks();
+        const realNow = w.Date.now.bind(w.Date), counts = [];
+        for (const ahead of [11000, 25000, 32000, 60000, 73000]) {
+            w.Date.now = () => realNow() + ahead;
+            await wait(1200);
+            counts.push(homeAsks() - first);
+        }
+        check('home rows refused each time: asked again after 10 s, then 20 s, then 40 s, not more often', counts.join(',') === '1,1,2,2,3', counts.join(','));
+        w.Date.now = realNow;
+        w.close();
+    }
     {
         // ... the settings' request giving no promise (another script's wrapper of getJSON that doesn't hand its answer
         // on): failed as one that threw, so asked for again, and the home rows come
