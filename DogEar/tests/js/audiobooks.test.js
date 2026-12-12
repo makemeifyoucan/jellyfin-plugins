@@ -4048,7 +4048,7 @@ run(async () => {
     // the server refuses commands, with that status.
     const castApi = (subs, device, session, net = {}) => calls => ({
         deviceId: () => device,
-        getSessions: q => Promise.resolve(q && q.DeviceId === device ? [{ Id: session }] : []),
+        getSessions: q => Promise.resolve(q && q.DeviceId === device ? [{ Id: session, UserId: 'user1' }] : []),
         sendCommand: (id, cmd) => {
             calls.push({ type: 'POST', path: 'Sessions/' + id + '/Command', body: cmd, failed: !!net.fail });
             return net.fail ? Promise.reject(Object.assign(new Error('refused'), { status: net.fail })) : Promise.resolve();
@@ -4798,8 +4798,10 @@ run(async () => {
         let user = 'user1';
         const { w, doc, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
         w.ApiClient.getCurrentUserId = () => user;
-        // Jellyfin 12's session key holds the user (SessionManager.cs:481-482): another user, another session here.
-        w.ApiClient.getSessions = () => Promise.resolve([{ Id: user === 'user1' ? 'sessA' : 'sessA2' }]);
+        // Jellyfin 12's session key holds the user (SessionManager.cs:481-482): another user, another session here. An
+        // admin is given every user's session on the device, the last user's first.
+        const sessions = [{ Id: 'sessA', UserId: 'user1' }];
+        w.ApiClient.getSessions = q => Promise.resolve(q && q.DeviceId === 'devA' ? sessions.slice() : []);
         pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
         await waitFor(() => !!w.localStorage.getItem('abp.remote.sessB'), 2500);
         castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book2', pos: 7 * MIN, paused: false, rate: 1, boost: false, boostOk: true, sleep: null });
@@ -4808,6 +4810,8 @@ run(async () => {
         const title = () => { const e = doc.querySelector('.abp-player .abp-title'); return e ? e.textContent : null; };
         const before = title();
         user = 'user2';
+        sessions.push({ Id: 'sessA2', UserId: 'user2' });
+        const hellosBefore = castSent(calls, 'sessB').filter(m => m.op === 'hello').length;
         await wait(1100);
         const after = title();
         await wait(2200);
@@ -4815,9 +4819,9 @@ run(async () => {
             !!before && /Well|Hero|Ascension|Empire/.test(before) && after !== before && title() !== before, { before, after, later: title() });
         check('... and no bye sent under the new user\'s token', !castSent(calls, 'sessB').some(m => m.op === 'bye'), JSON.stringify(castSent(calls, 'sessB').map(m => m.op)));
         await waitFor(() => castSent(calls, 'sessB').filter(m => m.op === 'hello').length > 1, 3000);
-        const hellos = castSent(calls, 'sessB').filter(m => m.op === 'hello');
-        check('... and the new user\'s hello is signed with their own session', hellos.length > 1 && hellos[0].from === 'sessA'
-            && hellos[hellos.length - 1].from === 'sessA2', JSON.stringify(hellos.map(m => m.from)));
+        const hellos = castSent(calls, 'sessB').filter(m => m.op === 'hello').map(m => m.from);
+        check('... and the new user\'s hellos are signed with their own session', hellosBefore > 0 && hellos.length > hellosBefore
+            && hellos.slice(0, hellosBefore).every(f => f === 'sessA') && hellos.slice(hellosBefore).every(f => f === 'sessA2'), JSON.stringify(hellos));
         w.close();
     }
 
@@ -4838,6 +4842,29 @@ run(async () => {
         await wait(300);
         check('cast there: signed out, a book playing on: no report to the device that controls it', n > 0 && castSent(calls, 'sessA').length === n,
             JSON.stringify(castSent(calls, 'sessA').slice(n)));
+        w.close();
+    }
+
+    // ---------------- ... this session's id asked for the last user, answered once another has signed in: not kept, so
+    // the new user's hellos are signed with their own session
+    {
+        const subs = [];
+        let user = 'user1', answer = null;
+        const { w, pm, calls } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        w.ApiClient.getCurrentUserId = () => user;
+        const sessions = [{ Id: 'sessA', UserId: 'user1' }];
+        w.ApiClient.getSessions = q => (answer ? Promise.resolve(q && q.DeviceId === 'devA' ? sessions.slice() : [])
+            : new Promise(resolve => { answer = () => resolve(sessions.slice(0, 1)); }));
+        pm.setActivePlayer(sessionPlayer(), sessionTarget('sessB'));
+        await waitFor(() => !!answer, 2500);
+        user = 'user2';
+        sessions.push({ Id: 'sessA2', UserId: 'user2' });
+        await wait(1100);
+        answer();
+        await waitFor(() => castSent(calls, 'sessB').some(m => m.op === 'hello'), 12000);
+        const hellos = castSent(calls, 'sessB').filter(m => m.op === 'hello').map(m => m.from);
+        check('cast: this session\'s id answered for the last user after another signed in: not used', hellos.length > 0
+            && hellos.every(f => f === 'sessA2'), JSON.stringify(hellos));
         w.close();
     }
 

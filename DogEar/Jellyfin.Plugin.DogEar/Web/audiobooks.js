@@ -2937,13 +2937,18 @@
     }
 
     function ownSessionId() {
-        var c = client();
+        var c = client(), forUser = knownUser;
         if (mySession || !c || typeof c.getSessions !== 'function' || typeof c.deviceId !== 'function') {
             return Promise.resolve(mySession);
         }
         return request(function () { return c.getSessions({ DeviceId: c.deviceId() }); }).then(function (list) {
-            mySession = (list && list[0] && list[0].Id) || null;
-            return mySession;
+            // This user's: an admin is given every user's session on this device (SessionManager.cs:2154-2158), and
+            // an answer for the last user (signed out since) isn't kept.
+            var mine = (Array.isArray(list) ? list : []).filter(function (s) { return normId(s.UserId) === forUser; })[0];
+            if (knownUser !== forUser) {
+                return null;
+            }
+            return (mySession = mine ? mine.Id : null);
         }, function () {
             return null;
         });
