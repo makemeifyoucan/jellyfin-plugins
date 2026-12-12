@@ -1448,19 +1448,30 @@
     // connected, reopened again and the command retried.
     var LOCAL_COMMANDS = { Seek: 'seek', Stop: 'stop' };
 
+    // jellyfin-web 12.4's live connection is the SDK's socket (ServerConnections.js 51-57: apiClient.subscribe is
+    // apiClient._sdk's; WebSocketService.socketStatus is WebSocket.OPEN while open), and it never opens
+    // jellyfin-apiclient's own (isWebSocketOpen false for good). An older jellyfin-web's is jellyfin-apiclient's.
+    function sdkSocket(c) {
+        return c && c._sdk ? c._sdk.webSocket || {} : null;
+    }
+
     function connectionOpen() {
-        var c = client();
-        return !c || typeof c.isWebSocketOpen !== 'function' || c.isWebSocketOpen();
+        var c = client(), ws = sdkSocket(c);
+        return ws ? ws.socketStatus === 1 : !c || typeof c.isWebSocketOpen !== 'function' || c.isWebSocketOpen();
     }
 
     function ensureConnection() {
         if (connectionOpen()) {
             return Promise.resolve(true);
         }
-        diag('connection closed, reopening');
         var c = client();
+        // The SDK reconnects on its own: a socket of jellyfin-apiclient's beside it could take this device's commands
+        // from the server, which sends them to one socket (WebSocketController.cs 98-128), unheard.
+        diag(sdkSocket(c) ? 'connection closed, waiting' : 'connection closed, reopening');
         try {
-            (c.ensureWebSocket || c.openWebSocket).call(c);
+            if (!sdkSocket(c)) {
+                (c.ensureWebSocket || c.openWebSocket).call(c);
+            }
         } catch (e) {
             diag('reopen failed', String(e));
         }

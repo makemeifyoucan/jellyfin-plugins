@@ -4993,6 +4993,58 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- jellyfin-web 12.4's live connection is the SDK's socket (ServerConnections.js 51-57: apiClient.subscribe
+    // is apiClient._sdk's), and it never opens jellyfin-apiclient's own, whose isWebSocketOpen stays false
+    // (dogear-connection-open): DogEar asks the SDK's
+    const sdkConnection = status => d => {
+        const api = d.defaultView.ApiClient, legacy = [];
+        api.isWebSocketOpen = () => false;
+        api.ensureWebSocket = () => legacy.push('ensureWebSocket');
+        api.openWebSocket = () => legacy.push('openWebSocket');
+        api._sdk = { webSocket: { socketStatus: status } };
+        api.__legacy = legacy;
+    };
+    {
+        const { w, calls } = await setup('#/home', { __before: sdkConnection(1) });
+        await wait(3200);
+        const homeAsks = () => calls.filter(c => c.path === 'Audiobooks/Home').length, asked = homeAsks();
+        const realNow = w.Date.now.bind(w.Date);
+        w.Date.now = () => realNow() + 61000;
+        await wait(1200);
+        const after61 = homeAsks();
+        w.Date.now = () => realNow() + 301000;
+        await wait(1200);
+        const after301 = homeAsks();
+        check('12.4\'s connection, the SDK\'s socket open: the home rows\' fallback poll waits its 5 minutes, not the 60 s of a connection down',
+            after61 === asked && after301 === asked + 1, { asked, after61, after301 });
+        w.ApiClient._sdk.webSocket.socketStatus = 'disconnected';
+        w.Date.now = () => realNow() + 301000 + 61000;
+        await wait(1200);
+        check('... and with the SDK\'s socket down, every 60 s', homeAsks() === after301 + 1 && w.ApiClient.__legacy.length === 0, { asks: homeAsks(), legacy: w.ApiClient.__legacy });
+        w.Date.now = realNow;
+        w.close();
+    }
+    {
+        // ... a command sent through the server (no player here) waits for the SDK's socket to reconnect (it does so on its
+        // own), and opens no socket of jellyfin-apiclient's beside it: one the server could send this device's commands to,
+        // which jellyfin-web doesn't listen to
+        const order = [];
+        const { w, doc } = await setup('#/home', { __noPlayer: true, __before: sdkConnection('disconnected') });
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => { if (/\/Play/.test(req.url)) { order.push(w.ApiClient._sdk.webSocket.socketStatus === 1 ? 'play' : 'play, closed'); } return ajax(req); };
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        doc.querySelector('.abp-browser [data-book="book2"] [data-card-act="play"]').click();
+        await wait(300);
+        order.push('reconnected');
+        w.ApiClient._sdk.webSocket.socketStatus = 1;
+        await wait(900);
+        check('12.4\'s connection, the SDK\'s socket down: Play through the server waits for it, and no socket of jellyfin-apiclient\'s is opened',
+            order.join(',') === 'reconnected,play' && w.ApiClient.__legacy.length === 0, { order, legacy: w.ApiClient.__legacy });
+        w.close();
+    }
+
     // ---------------- the server says the device isn't connected: reconnect and send again
     {
         let attempts = 0;
