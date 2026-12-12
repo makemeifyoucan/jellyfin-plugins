@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Jellyfin.Database.Implementations.Entities;
@@ -237,6 +238,27 @@ public sealed partial class BookService
             ud.LastPlayedDate = null;
             _userData.SaveUserData(user, live, ud, UserDataSaveReason.TogglePlayed, CancellationToken.None);
         }
+    }
+
+    /// <summary>
+    /// The book's files Jellyfin marks played, with Jellyfin's play count and date, read from the live items (the index's
+    /// copies go stale). Only files the book's progress counts as finished: a file reopened for a new listen
+    /// (<see cref="ListeningAgain"/>) keeps Jellyfin's old mark, which its progress no longer counts.
+    /// </summary>
+    public List<(int Index, int PlayCount, DateTime? LastPlayedUtc)> PlayedMarks(Book book, User user)
+    {
+        var inputs = FileInputs(book, user);
+        var marks = new List<(int Index, int PlayCount, DateTime? LastPlayedUtc)>();
+        for (var i = 0; i < book.Files.Count; i++)
+        {
+            ResumeCalculator.Effective(inputs[i], out _, out var finished, out _);
+            if (finished && LiveUserData(user, book.Files[i], out _) is { Played: true } ud)
+            {
+                marks.Add((i, ud.PlayCount, ud.LastPlayedDate));
+            }
+        }
+
+        return marks;
     }
 
     /// <summary>

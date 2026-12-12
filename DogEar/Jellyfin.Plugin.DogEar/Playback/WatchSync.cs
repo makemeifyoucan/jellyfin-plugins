@@ -69,7 +69,7 @@ public static class WatchSync
 
             ud.Played = true;
             ud.PlayCount = Math.Max(ud.PlayCount, playCount);
-            ud.LastPlayedDate = lastPlayedUtc ?? ud.LastPlayedDate;
+            ud.LastPlayedDate = ResumeCalculator.Known(lastPlayedUtc) ?? ud.LastPlayedDate; // a time not known dates nothing
             userData.SaveUserData(user, file, ud, UserDataSaveReason.Import, CancellationToken.None);
         }
         catch (Exception ex)

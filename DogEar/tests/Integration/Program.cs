@@ -1147,6 +1147,23 @@ Check("convert each: a file Jellyfin marked played keeps its mark, its play coun
     $"{mxOne?.Played} {mxOne?.PlayCount} {mxOne?.PlaybackPositionTicks} {mxOne?.LastPlayedDate:o}");
 Check("convert each: a file Jellyfin didn't mark played isn't marked (the place's file keeps only its place)",
     userData[(user.Id, mxNewItems[1].Id)] is { Played: false } mxTwo && mxTwo.PlaybackPositionTicks == TimeSpan.FromSeconds(2).Ticks);
+// The marks a convert records: Jellyfin's, read fresh, only where the book's progress counts the file finished. A file
+// reopened for a new listen (tracked, not finished) keeps Jellyfin's old mark, which mustn't come back on its new file.
+var pmItems = new List<AudioBook> { FileItem("/nowhere/Marks/01.mp3", 60), FileItem("/nowhere/Marks/02.mp3", 60), FileItem("/nowhere/Marks/03.mp3", 60) };
+var pmRep = new Folder { Id = Guid.NewGuid(), Path = "/nowhere/Marks", Name = "Marks" };
+var pmBook = new Book { Key = "/nowhere/Marks", Id = pmRep.Id, LibraryId = libId, Representative = pmRep, Files = pmItems, Title = "Marks", FolderTitle = "Marks", FolderPath = "/nowhere/Marks", DateAdded = DateTime.UtcNow, Keys = pmItems.Select(_ => (FileKey?)null).ToList() };
+var pmAt = new DateTime(2026, 10, 1, 8, 0, 0, DateTimeKind.Utc);
+foreach (var (pmItem, pmCount) in pmItems.Zip(new[] { 1, 3, 2 }))
+{
+    userData[(user.Id, pmItem.Id)] = new UserItemData { Key = pmItem.Id.ToString(), Played = true, PlayCount = pmCount, LastPlayedDate = pmAt };
+}
+
+store.Set(user.Id, pmItems[0].Id, TimeSpan.FromSeconds(60).Ticks, true);
+store.Reopen(user.Id, pmItems[2].Id, pmAt.AddDays(1));
+var pmMarks = svc.PlayedMarks(pmBook, user);
+Check("convert marks: Jellyfin's played marks where the book counts the file finished, not on a file reopened for a new listen",
+    string.Join(",", pmMarks.Select(x => $"{x.Index}:{x.PlayCount}")) == "0:1,1:3" && pmMarks.All(x => x.LastPlayedUtc == pmAt),
+    string.Join(",", pmMarks.Select(x => $"{x.Index}:{x.PlayCount}:{x.LastPlayedUtc:o}")));
 var mxMarks = store.GetBookmarks(user.Id, mxRep.Id);
 Check("convert each: bookmark follows its new file, the book keeps its voice boost", mxMarks.Count == 1 && mxMarks[0].FileIndex == 0 && mxMarks[0].PositionTicks == TimeSpan.FromSeconds(1).Ticks
     && mxMarks[0].Key?.Name == "01 one.mp3" && svc.ToDetail(mxNew, user).Settings is { Boost: true });

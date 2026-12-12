@@ -46,13 +46,14 @@ public sealed partial class M4bCombiner
                 m.Bookmarks.Add(new PendingBookmark { UserId = user.Id, BookPositionTicks = book.StartOf(b.FileIndex) + b.PositionTicks, Note = b.Note, CreatedUtc = b.CreatedUtc, Id = b.Id });
             }
 
-            // Jellyfin's played marks: a converted file is a new item with none, so its own clients and filters would
-            // show it unplayed. Only what was there is recorded: nothing is marked that the listener hadn't marked.
-            for (var i = 0; i < book.Files.Count; i++)
+            // Jellyfin's played marks, for files converted each on their own: each is a new item with none, so
+            // Jellyfin's clients and filters would show it unplayed. Only what was there is recorded: nothing is marked
+            // that the listener hadn't marked. A combined file's finished state follows its place.
+            if (newPaths.Count == book.Files.Count)
             {
-                if (_userData.GetUserData(user, book.Files[i]) is { Played: true } ud)
+                foreach (var (index, count, when) in _books.PlayedMarks(book, user))
                 {
-                    m.Played.Add(new PendingPlayed { UserId = user.Id, FileIndex = i, PlayCount = ud.PlayCount, LastPlayedUtc = ud.LastPlayedDate });
+                    m.Played.Add(new PendingPlayed { UserId = user.Id, FileIndex = index, PlayCount = count, LastPlayedUtc = when });
                 }
             }
         }
@@ -131,14 +132,31 @@ public sealed partial class M4bCombiner
             SavePending();
         }
 
+        var kept = book.Files.Select(f => f.Id).ToHashSet();
+        var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
+
+        // Played marks first (files converted each on their own: the old file i is m.Paths[i] now), so a place that the
+        // new lengths put a moment before the end of a played file doesn't keep the mark off it, and a finished book's
+        // last file keeps its play count. A file kept as it was is the same item, with its marks.
+        if (m.Paths.Count == m.OldFileIds.Count)
+        {
+            var paths = book.Files.Select(f => f.Path).ToList();
+            foreach (var p in m.Played.Where(p => p.FileIndex >= 0 && p.FileIndex < m.Paths.Count))
+            {
+                var at = paths.IndexOf(m.Paths[p.FileIndex]);
+                if (at >= 0 && !m.OldFileIds.Contains(book.Files[at].Id))
+                {
+                    WatchSync.PushPlayed(_users, _userData, _logger, p.UserId, book.Files[at], p.PlayCount, p.LastPlayedUtc);
+                }
+            }
+        }
+
         // A file kept as it was (already in the format) is in both lists: its entries stay, and the place set here is
         // the latest, so the book resumes there: dated when it was last heard, or just past a later entry of another
         // file, here and in Jellyfin alike. Not now: the book would become the latest activity of everyone who ever
         // started it (Continue Listening and Listen again go by it). A time that isn't known (a book Jellyfin marks
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
-        var kept = book.Files.Select(f => f.Id).ToHashSet();
-        var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
         foreach (var p in m.Positions)
         {
             var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
@@ -149,21 +167,6 @@ public sealed partial class M4bCombiner
             _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index), at);
             _store.Remove(p.UserId, gone);
             WatchSync.Push(_users, _userData, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = at });
-        }
-
-        // Files converted each on their own: the old file i is m.Paths[i] now. A combined file's finished state follows
-        // its place, above; a file kept as it was is the same item, with its marks.
-        if (m.Paths.Count == m.OldFileIds.Count)
-        {
-            var paths = book.Files.Select(f => f.Path).ToList();
-            foreach (var p in m.Played.Where(p => p.FileIndex < m.Paths.Count))
-            {
-                var at = paths.IndexOf(m.Paths[p.FileIndex]);
-                if (at >= 0 && !m.OldFileIds.Contains(book.Files[at].Id))
-                {
-                    WatchSync.PushPlayed(_users, _userData, _logger, p.UserId, book.Files[at], p.PlayCount, p.LastPlayedUtc);
-                }
-            }
         }
 
         foreach (var g in m.Bookmarks.GroupBy(b => b.UserId))
