@@ -82,7 +82,14 @@ const last = list => list[list.length - 1];
         "onRejection: () => { null.push(1); }");
     check('onRejection that throws: the rejection and the throw are FAILs, and the run goes on',
         r.lines.some(l => l.startsWith('FAIL a promise rejected with nothing to catch it, after "none yet" "Error: stray')) &&
-        r.lines.some(l => l.startsWith('FAIL onRejection handles it "TypeError')) && r.status === 1 && last(r.lines) === '1 passed, 2 failed', r);
+        r.lines.some(l => l.startsWith('FAIL onRejection handles it, after "none yet" "TypeError')) && r.status === 1 &&
+        last(r.lines) === '1 passed, 2 failed', r);
+}
+{
+    const r = suite("check('a', true); Promise.reject();", "onRejection: () => { null.push(1); }");
+    check('onRejection: a rejection after main, with no reason, is one FAIL, the hook not called',
+        r.lines.filter(l => l.startsWith('FAIL')).length === 1 && r.lines.includes('FAIL a promise rejected with nothing to catch it, after "a"') &&
+        r.status === 1 && last(r.lines) === '1 passed, 1 failed', r);
 }
 {
     const r = suite("check('a', true); await new Promise(() => {}); check('b', true);", "onRejection: () => {}");
