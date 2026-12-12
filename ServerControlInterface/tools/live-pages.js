@@ -16,7 +16,7 @@ const http = require('http');
 const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
-const { pluginsToCheck, ourPlugins } = require('../../tools/live-pages.js');
+const { pluginsToCheck, ourPlugins } = require('../../tools/live-start.js');
 
 const out = path.resolve(process.argv[2] || 'live-pages');
 const SERVER = 'http://127.0.0.1:8096';
@@ -119,7 +119,7 @@ function getPage(headers, where = '/web/') {
     const br = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' });
     const etag = br.headers.etag || '';
     // Beside other plugins that edit the page, the outermost one's ETag goes out, hashed from the whole page (ours in it).
-    // Alone when it is the only one of this repository's plugins active on the server, as tools/live-pages.js finds them.
+    // Alone when it is the only one of this repository's plugins active on the server (one not active edits no page).
     const { active } = pluginsToCheck(await api('GET', '/Plugins', { token }), ourPlugins());
     const alone = active.length === 1 && active[0] === 'Server Control Interface';
     check(`page: Brotli, with the script, a weak ${alone ? 'sci-' : 'plugin'} ETag and Vary`, br.status === 200 && br.headers['content-encoding'] === 'br' && /ServerControlInterface\/sci\.js/.test(br.page)
