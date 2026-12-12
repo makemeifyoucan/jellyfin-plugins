@@ -406,7 +406,7 @@ const castWorld = async (fixes, opts = {}) => {
     const app = opts.app !== false, jf = opts.jellyfin || {};
     const events = jellyfinEvents();
     let win = null, sessionCount = 0, currentResolve = null, currentReject = null, pairingId = null;
-    const c = { noChoice: false, sent: [], sessions: [], newest: null, requests: 0, initializes: 0, activations: 0, pairErrors: 0, bar: null, closed: 0, timeupdates: 0, looks: [] };
+    const c = { noChoice: false, sent: [], sessions: [], newest: null, requests: 0, initializes: 0, activations: 0, pairErrors: 0, bar: null, closed: 0, timeupdates: 0 };
     const receiver = {
         item: null, position: 0,
         // To the sender: the bridge hands it to its newest Session (Chrome's library has one a session).
@@ -548,12 +548,6 @@ const castWorld = async (fixes, opts = {}) => {
             if (app) { w.NativeInterface = {}; }
             w.Events = events;
             w.chrome = { cast: chromeCast };
-            // opts.holdLooks: the 10 s look after playbackstart is held, to be run by hand (c.looks)
-            if (opts.holdLooks) {
-                const later = w.setTimeout.bind(w), clear = w.clearTimeout.bind(w);
-                w.setTimeout = (fn, ms) => (ms === 10000 ? 1e6 + c.looks.push({ fn, cleared: false }) : later(fn, ms));
-                w.clearTimeout = id => (id > 1e6 ? (c.looks[id - 1e6 - 1].cleared = true) : clear(id));
-            }
         }
     });
     if (app) { s.w.NavigationHelper = { playbackManager: pm }; }
@@ -3026,11 +3020,12 @@ async function speedChanges(fixes, opts = {}) {
         check('0.17 cast-rejoin: a new connection after it is Jellyfin\'s own: paired, the player, identified', c.pm.getCurrentPlayer() === c.player && c.world.requests === 2 && c.cast.session.sessionId === 's2' && c.identifies() === 2 && c.count('cast-rejoin') === 1);
     });
     test('cast-rejoin', async check => {
-        const c = await castWorld('f=&c=cast-rejoin', { holdLooks: true });
+        const c = await castWorld('f=&c=cast-rejoin');
         await c.playing();
         check('0.17 cast-rejoin check: 12.4 taking the reconnect for a new connection is the bug (and held back)', checksOf(c) === 'cast-rejoin:bug' && c.world.bar === 'Episode 1' && c.world.closed === 0 && c.identifies() === 1, checksOf(c));
         check('0.17 cast-rejoin check: ...naming the first step seen', /\(connect\)$/.test(c.w.__webClientFixes.checks[0].detail), c.w.__webClientFixes.checks[0].detail);
-        check('0.17 cast-rejoin check: ...the look for a reconnect after playbackstart ended by it', c.world.looks.length === 1 && c.world.looks[0].cleared);
+        await wait(10100);
+        check('0.17 cast-rejoin check: ...the look for a reconnect after playbackstart ended by it: no clean pass 10 s later', checksOf(c) === 'cast-rejoin:bug', checksOf(c));
     });
     test('cast-rejoin', async check => {
         const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { rejoin: true } });
@@ -3053,21 +3048,20 @@ async function speedChanges(fixes, opts = {}) {
         check('0.17 cast-rejoin check: a reconnect Jellyfin failed on halfway is no clean pass, its failure Jellyfin\'s own', threw && checksOf(c) === '' && c.count('cast-rejoin') === 0 && !Object.prototype.hasOwnProperty.call(c.cast, 'sendMessage'), checksOf(c));
     });
     test('cast-rejoin', async check => {
-        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true }, holdLooks: true });
+        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true } });
         await c.playing();
-        check('0.17 cast-rejoin check: a Jellyfin not setting up again on playbackstart: no reconnect, nothing said yet', c.world.sessions.length === 1 && checksOf(c) === '' && c.world.looks.length === 1 && !c.world.looks[0].cleared);
-        c.world.looks[0].fn();
-        await wait(5);
+        await wait(9900);
+        check('0.17 cast-rejoin check: a Jellyfin not setting up again on playbackstart: no reconnect, nothing said for 10 s', c.world.sessions.length === 1 && checksOf(c) === '', checksOf(c));
+        await wait(200);
         check('0.17 cast-rejoin check: ...none 10 s later is a clean pass', checksOf(c) === 'cast-rejoin:clean' && c.count('cast-rejoin') === 0, checksOf(c));
     });
     test('cast-rejoin', async check => {
         // the cast stopped on the TV before the app reconnected (so no reconnect), and another started within the 10 s
-        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true }, holdLooks: true });
+        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true } });
         await c.playing();
         c.cast.onSessionConnected({ sessionId: 'another', media: [], receiver: { friendlyName: 'TV' }, addMessageListener() {}, addMediaListener() {}, addUpdateListener() {}, sendMessage() {} });
-        c.world.looks[0].fn();
-        await wait(5);
-        check('0.17 cast-rejoin check: a new cast session within the 10 s is no clean pass', c.world.looks.length === 1 && checksOf(c) === '', checksOf(c));
+        await wait(10100);
+        check('0.17 cast-rejoin check: a new cast session within the 10 s is no clean pass', checksOf(c) === '', checksOf(c));
     });
     test('cast-rejoin', async check => {
         // A reconnect is the same session again while connected: another session (another Chromecast, the receiver
@@ -3087,12 +3081,10 @@ async function speedChanges(fixes, opts = {}) {
         check('0.17 cast-rejoin: the same session after the cast ended: connected anew (Identify, the Chromecast the player)', again.identifies() === againIds + 1 && again.pm.getCurrentPlayer() === again.player && again.count('cast-rejoin') === againHeld, `${again.identifies()} ${again.count('cast-rejoin')}`);
     });
     test('cast-rejoin', async check => {
-        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true }, holdLooks: true });
+        const c = await castWorld('f=&c=cast-rejoin', { jellyfin: { noReinit: true } });
         await c.playing();
         c.endOnTv();
-        await wait(5);
-        c.world.looks[0].fn();
-        await wait(5);
+        await wait(10100);
         check('0.17 cast-rejoin check: the cast ended before the 10 s were up: nothing said', checksOf(c) === '', checksOf(c));
     });
     test('cast-rejoin', async check => {
