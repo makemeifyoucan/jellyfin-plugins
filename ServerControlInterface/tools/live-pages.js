@@ -269,7 +269,25 @@ function getPage(headers, where = '/web/') {
                 const came = await page.waitForFunction(() => [...document.querySelectorAll('#SciLogPage #sciEntries tbody tr.sciNew')].some(r => /sci-nobody/.test(r.textContent)), null, { timeout: 15000 }).then(() => true, () => false);
                 check('desktop: following shows a failed sign-in as it comes in, marked', came, (await page.locator('#SciLogPage #sciEntries tbody tr').first().textContent()).slice(0, 200));
                 await page.screenshot({ path: path.join(out, 'desktop-log-follow.png') });
-                await page.locator('#SciLogPage label:has(#sciFollow)').click();
+                // The next part of today's log begins (as when a day's file reaches its size limit): each follow answer
+                // names the newest log, so following moves on to it at the next follow. Its write time a day ahead keeps
+                // it the newest while Jellyfin goes on writing its own file; it is removed straight after.
+                const part = file.replace(/\.log$/, '_001.log');
+                const partPath = path.join(path.resolve(process.env.JELLYFIN_LIVE_DIR || '/tmp/jellyfin-live'), 'log', part);
+                try {
+                    fs.writeFileSync(partPath, `[${new Date().toISOString().replace('T', ' ').slice(0, 23)} +00:00] [INF] [1] Main: SCI live check: the next part\n`);
+                    const ahead = new Date(Date.now() + 86400000);
+                    fs.utimesSync(partPath, ahead, ahead);
+                    const movedAt = Date.now();
+                    const moved = await page.waitForFunction(p => document.querySelector('#SciLogPage #sciFile').value === p &&
+                        /the next part/.test(document.querySelector('#SciLogPage #sciEntries').textContent), part, { timeout: 10000 }).then(() => true, () => false);
+                    const took = Date.now() - movedAt;
+                    check('desktop: following moves on to the next part of the log within a follow or two (4 s)', moved && took <= 4000 &&
+                        await page.locator('#SciLogPage #sciFollow').isChecked(), `${moved} after ${took} ms, shown ${await page.locator('#SciLogPage #sciFile').inputValue()}`);
+                } finally {
+                    await page.locator('#SciLogPage label:has(#sciFollow)').click();
+                    fs.rmSync(partPath, { force: true });
+                }
             }
             check(`${device}: no page errors`, errors.length === 0, errors.join(' | '));
             await context.close();
