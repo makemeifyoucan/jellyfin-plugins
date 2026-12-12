@@ -17,9 +17,9 @@ Web Client Fixes' own parts.
   so a method is wrapped once however many fixes step into it; a few older wrappers of a method only one fix steps into
   go straight through `keepMarks`, and move onto `chainMethod` when a second fix steps in. A few shared functions
   (`Events.trigger`, `fetch`, the query client's `invalidateQueries`) have one wrapper with a table of the fixes that
-  want each call instead (`onTrigger`, `wrapFetch`, `onInvalidate`, and `onXhrOpen` for `XMLHttpRequest`'s `open()`),
-  which stay as they are. Every wrapper goes through `keepMarks`, which keeps another plugin's marks on the function it
-  wraps and counts Web Client Fixes' own wraps for the wrapper guard (below).
+  want each call instead (`onTrigger`, `wrapFetch`, `onInvalidate`), which stay as they are; `onXhrOpen` keeps such a
+  table on one `beforeMethod` wrap of `XMLHttpRequest`'s `open()`. Every wrapper goes through `keepMarks`, which keeps
+  another plugin's marks on the function it wraps and counts Web Client Fixes' own wraps for the wrapper guard (below).
 - **Tests on the old code:** save the old script with `git show
   HEAD:WebClientFixes/Jellyfin.Plugin.WebClientFixes/Web/fixes.js > <scratch>/old.js`, then run
   `WCF_SCRIPT=<scratch>/old.js node WebClientFixes/tests/js/fixes.test.js`. Each new test should fail there; the same
@@ -50,7 +50,7 @@ These are the root `CLAUDE.md`'s *Scripts every device loads* budgets for `fixes
 with Brotli), its start-up time (the shared `tools/live-start.js` with `WebClientFixes/tools/live-start-init.js`, in a
 real Jellyfin) and its wraps, each function once and the fixes in each chain counted (the browser tests); its README's
 *Build and test* has the details. When one fails, make the change cheaper first. A new wrap, or a fix joining a chain,
-in the recorded list raises that budget.
+in the recorded list raises that budget: only on purpose, and say why in the commit.
 
 ## Review levels
 
