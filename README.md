@@ -66,6 +66,8 @@ step 2), so a release is seen working beside the others, and in `tools/dev-check
 
 ### Checking the plugins in a real Jellyfin
 
+Each check runs inside the build lock (below); the commands it runs:
+
 ```
 JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # Jellyfin 12.4 at http://127.0.0.1:8096, one plugin installed
 JELLYFIN_LIVE_PLUGINS=DogEar node tools/live-pages.js out   # its settings page in the real dashboard, desktop and phone
@@ -80,7 +82,12 @@ JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin installed: is 
 first-run setup with a throwaway `admin` account, and installs each plugin's zip for the version its `build.yaml`
 names (only the plugin folders `JELLYFIN_LIVE_PLUGINS` names, when set, removing the others; `none` installs none and
 removes every other plugin in its data folder, and a name that is no plugin folder, or a missing zip for a plugin to
-install, stops it before it downloads or stops anything); it lists the plugins that loaded.
+install, stops it before it downloads or stops anything); it lists the plugins that loaded. A start runs only under
+the build lock (`tools/build-lock.sh`), taken around the whole check, which stops the server however it ends:
+`flock -o "$(cd "$(git rev-parse --git-common-dir)" && pwd)/build.lock" bash -c 'trap "./tools/live-server.sh stop" EXIT;
+./tools/live-server.sh && ...'` (the main checkout's `.git`, from a worktree too). Outside
+it, the script refuses and prints that command. `build.sh` and `dev-check.sh` take the lock themselves, waiting while
+another build or check holds it.
 `live-pages.js` signs in, opens each settings page, saves screenshots and fails on a page that doesn't open or a script
 error. `live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the
 CPU slowed 4 times) over first visits and reloads, as a browser and with `--android` as the app (the app's own scripts
@@ -128,8 +135,8 @@ is), installs every plugin's zip on it, and checks that each loads, that `live-m
 every settings page opens. `live-server.sh` takes the build as `JELLYFIN_VERSION`: `unstable` (the latest weekly build),
 `unstable-<YYYYMMDDHH>`, or a release candidate, looked up under `repo.jellyfin.org`'s `preview/`; each runs in a folder
 of its own (`/tmp/jellyfin-live-<build>`), so the stable server's data stays as it is (it refuses a folder holding
-another build's data, which Jellyfin migrates to its own version). In a Claude session both go through the lock, as
-every live check does (CLAUDE.md *The lock*). `dev-check.sh` ends by naming the build and its folder: a plugin's own
+another build's data, which Jellyfin migrates to its own version). `dev-check.sh` takes the build lock itself, and
+`live-server.sh` starts only under it, as every live check does (CLAUDE.md *The lock*). `dev-check.sh` ends by naming the build and its folder: a plugin's own
 checks on it set both, as above. `JELLYFIN_LIVE_DIR` is how the other live tools (`live-media.py`, a plugin's own)
 find that folder, and for `unstable` the build named (`unstable-<YYYYMMDDHH>`) keeps a weekly build that lands in
 between from starting another folder. A weekly scheduled check in the All plugins conversation watches for release

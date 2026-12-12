@@ -1,0 +1,174 @@
+// The build lock (tools/build-lock.sh): build.sh and tools/dev-check.sh take <git folder>/build.lock themselves, wait
+// with a message while another conversation holds it, and don't wait for themselves under an outer
+// `flock -o <lock> bash -c '...'`; tools/live-server.sh starts a server only under it, and its stop takes it.
+// Copies of the scripts run in a made-up git repository, with a stand-in pgrep (no live server is stopped) and curl
+// (nothing is downloaded); the lock they take is that repository's, never this one's.
+// Run: node tools/tests/build-lock.test.js
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn, spawnSync } = require('child_process');
+
+const ROOT = path.join(__dirname, '..', '..');
+const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'build-lock-test-')));
+const holders = [];
+process.on('exit', () => {
+    for (const h of holders) h.kill('SIGKILL');
+    fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+let pass = 0, fail = 0;
+function check(name, ok, detail) {
+    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : JSON.stringify(detail)); }
+}
+const write = (file, text, mode) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text, { mode: mode || 0o644 });
+};
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// The environment: git finds only the made-up repository, and no lock is named from outside.
+const env = { ...process.env, GIT_CEILING_DIRECTORIES: scratch };
+for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'JELLYFIN_PLUGINS_BUILD_LOCK']) delete env[k];
+const bin = path.join(scratch, 'bin');
+const pgrepLog = path.join(scratch, 'pgrep.log');
+write(path.join(bin, 'pgrep'), `#!/bin/bash\necho pgrep >> "${pgrepLog}"\nexit 1\n`, 0o755);
+write(path.join(bin, 'curl'), '#!/bin/bash\nexit 22\n', 0o755);
+env.PATH = bin + ':' + env.PATH;
+
+// The made-up repository: the scripts as they are now, one plugin, one commit (so a worktree can be made).
+const repo = path.join(scratch, 'repo');
+for (const f of ['build.sh', 'tools/build-lock.sh', 'tools/live-server.sh', 'tools/dev-check.sh']) {
+    write(path.join(repo, f), fs.readFileSync(path.join(ROOT, f), 'utf8'), 0o755);
+}
+write(path.join(repo, 'Alpha', 'build.yaml'), 'name: "Alpha"\nversion: "1.0.0.0"\n');
+const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
+    { cwd: repo, env, encoding: 'utf8' });
+git('init', '-q');
+git('add', '.');
+git('commit', '-qm', 'scripts');
+const LOCK = path.join(repo, '.git', 'build.lock');
+
+const helper = path.join(repo, 'tools', 'build-lock.sh');
+function bash(script, opts = {}) {
+    const r = spawnSync('bash', ['-c', `. "${helper}"; ${script}`], { cwd: opts.cwd || repo, encoding: 'utf8',
+        env: { ...env, ...opts.env }, timeout: 20000 });
+    return { status: r.status, out: (r.stdout || '').trim(), err: r.stderr || '' };
+}
+function run(args, opts = {}) {
+    const start = Date.now();
+    const r = spawnSync(args[0], args.slice(1), { cwd: opts.cwd || repo, encoding: 'utf8', env: { ...env, ...opts.env },
+        timeout: 20000 });
+    return { status: r.status, out: r.stdout, err: r.stderr, ms: Date.now() - start };
+}
+// A command run as another conversation would, through an outer flock of the lock.
+const underLock = (args, opts) => run(['flock', '-o', LOCK, ...args], opts);
+// Another conversation holding the lock for ms, from a process that isn't the caller's parent.
+function holdFor(ms) {
+    const h = spawn('flock', ['-o', LOCK, 'sleep', String(ms / 1000)], { stdio: 'ignore' });
+    holders.push(h);
+    for (let i = 0; i < 200 && spawnSync('flock', ['-n', LOCK, 'true']).status === 0; i++) sleepMs(10);
+    return h;
+}
+const waited = (r) => /waiting for the build lock \(.*build\.lock\), held by pid \d+ in .*: flock -o .*sleep/.test(r.err);
+
+// ---- where the lock is ----
+
+let r = bash('build_lock_path .');
+check('path: the repository\'s git folder', r.out === LOCK, r);
+git('worktree', 'add', '-q', path.join(scratch, 'wt'));
+r = bash('build_lock_path .', { cwd: path.join(scratch, 'wt') });
+check('path: a worktree shares the main checkout\'s lock', r.out === LOCK, r);
+fs.mkdirSync(path.join(scratch, 'nogit'));
+r = bash('build_lock_path .', { cwd: path.join(scratch, 'nogit') });
+check('path: none outside a git repository', r.status === 0 && r.out === '', r);
+r = bash('build_lock_path .', { env: { JELLYFIN_PLUGINS_BUILD_LOCK: '/x/y.lock' } });
+check('path: JELLYFIN_PLUGINS_BUILD_LOCK names another', r.out === '/x/y.lock', r);
+
+// ---- who holds it ----
+
+r = bash(`build_lock_held "${LOCK}" && echo held || echo free`);
+check('held: free when nobody holds it', r.out === 'free', r);
+r = underLock(['bash', '-c', `. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free`]);
+check('held: under an outer flock -o', r.out.trim() === 'held', r);
+r = underLock(['bash', '-c', `bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'`]);
+check('held: two processes below the holder', r.out.trim() === 'held', r);
+let h = holdFor(5000);
+r = bash(`build_lock_held "${LOCK}" && echo held || echo free`);
+check('held: not by a process this one doesn\'t run under', r.out === 'free', r);
+h.kill('SIGKILL');
+// A shell that took it through a descriptor: /proc/locks names the flock(1) that took it, long gone.
+r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock 9; bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'`]);
+check('held: by a parent shell that took it through a descriptor', r.out.trim() === 'held', r);
+// A parent with the file open that doesn't hold it: unlocked, or refused by flock -n while another holds it.
+r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock 9; flock -u 9; flock -o "${LOCK}" sleep 1 & sleep 0.3; bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'; wait`]);
+check('held: not by a parent that has the file open but unlocked it', r.out.trim() === 'free', r);
+h = holdFor(1500);
+r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock -n 9; bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'`]);
+check('held: not by a parent whose flock -n was refused', r.out.trim() === 'free', r);
+h.kill('SIGKILL');
+// Where /proc/locks names another device than stat gives (btrfs subvolumes, overlayfs), no holder is found by its key:
+// the waiting message says so without one.
+const noKey = 'build_lock_key() { echo 00:00:0; }; ';
+h = holdFor(1500);
+r = run(['bash', '-c', `. "${helper}"; ${noKey}build_lock_take "${LOCK}" true`], { env: {} });
+check('take, no key match: says it waits, without a holder to name', r.err.includes(`waiting for the build lock (${LOCK})\n`), r);
+h.kill('SIGKILL');
+
+// ---- build.sh ----
+
+// --plugin with no such folder: refused (exit 2) right after the lock, so a run shows whether it waited.
+r = run(['bash', 'build.sh', '--plugin', 'Missing']);
+check('build.sh: takes a free lock and goes on', r.status === 2 && r.err.includes('no plugin folder Missing') &&
+    !waited(r), r);
+h = holdFor(1500);
+r = run(['bash', 'build.sh', '--plugin', 'Missing']);
+check('build.sh: waits for another holder, saying who, then goes on', r.status === 2 && waited(r) && r.ms >= 1000 &&
+    r.err.includes('no plugin folder Missing'), r);
+h = holdFor(1500);
+r = run(['bash', 'build.sh', '--plugin', 'Missing'], { env: { JELLYFIN_PLUGINS_BUILD_LOCK: path.join(scratch, 'other.lock') } });
+check('build.sh: JELLYFIN_PLUGINS_BUILD_LOCK\'s lock instead', r.status === 2 && !waited(r) && r.ms < 1000, r);
+h.kill('SIGKILL');
+r = underLock(['bash', 'build.sh', '--plugin', 'Missing']);
+check('build.sh: under an outer flock -o, doesn\'t wait for itself', r.status === 2 && !waited(r) &&
+    r.err.includes('no plugin folder Missing'), r);
+// From another folder, by a relative path: run again through flock, it still finds itself.
+r = run(['bash', '../repo/build.sh', '--plugin', 'Missing'], { cwd: path.join(scratch, 'nogit') });
+check('build.sh: run by a relative path from elsewhere', r.status === 2 && r.err.includes('no plugin folder Missing'), r);
+
+// ---- dev-check.sh ----
+
+// For "unstable", it starts the server first: the made-up repository's live-server.sh finds no zip for Alpha (exit 1).
+h = holdFor(1500);
+r = run(['bash', 'tools/dev-check.sh', '13.0']);
+check('dev-check.sh: a wrong argument gets its usage at once, without waiting', r.status === 2 && !waited(r) &&
+    r.ms < 1000 && r.out.includes('usage:'), r);
+r = run(['bash', 'tools/dev-check.sh', 'unstable']);
+check('dev-check.sh: waits for another holder, then goes on', r.status === 1 && waited(r) && r.ms >= 1000 &&
+    r.out.includes('FAIL the server starts') && r.out.includes('missing'), r);
+r = underLock(['bash', 'tools/dev-check.sh', 'unstable']);
+check('dev-check.sh: under an outer flock -o, doesn\'t wait for itself', r.status === 1 && !waited(r) &&
+    r.out.includes('FAIL the server starts'), r);
+
+// ---- live-server.sh ----
+
+// JELLYFIN_LIVE_PLUGINS=Bogus: a start that passes the lock stops at once on the name, before any download.
+r = run(['bash', 'tools/live-server.sh'], { env: { JELLYFIN_LIVE_PLUGINS: 'Bogus' } });
+check('live-server.sh: a start without the lock is refused, naming the command', r.status === 1 &&
+    r.err.includes(`flock -o ${LOCK} bash -c 'trap "./tools/live-server.sh stop" EXIT`) && !r.err.includes('Bogus'), r);
+r = underLock(['bash', 'tools/live-server.sh'], { env: { JELLYFIN_LIVE_PLUGINS: 'Bogus' } });
+check('live-server.sh: a start under the lock goes on', r.status === 1 && r.err.includes('"Bogus" isn\'t a plugin folder') &&
+    !r.err.includes('build lock'), r);
+fs.rmSync(pgrepLog, { force: true });
+h = holdFor(1500);
+r = run(['bash', 'tools/live-server.sh', 'stop']);
+check('live-server.sh: stop waits for another holder, then stops', r.status === 0 && waited(r) && r.ms >= 1000 &&
+    fs.existsSync(pgrepLog), r);
+fs.rmSync(pgrepLog, { force: true });
+r = underLock(['bash', 'tools/live-server.sh', 'stop']);
+check('live-server.sh: stop under the lock (a check\'s trap) stops at once', r.status === 0 && !waited(r) &&
+    fs.existsSync(pgrepLog), r);
+
+console.log(`build-lock: ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

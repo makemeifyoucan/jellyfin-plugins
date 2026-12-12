@@ -23,11 +23,15 @@ build, the live checks and the release steps in full. This file says what a Clau
 ```bash
 ./build.sh --plugin <Folder>                          # build, test and package one plugin
 ./build.sh                                            # every plugin
-JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh # a real Jellyfin with that plugin alone
+JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh # a real Jellyfin with that plugin alone (inside the lock, below)
 node tools/live-pages.js <out-dir>                    # the installed plugins' settings pages, screenshotted
-JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin: is the bug Jellyfin's own?
+JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin: is the bug Jellyfin's own? (inside the lock)
 ./tools/live-server.sh stop
 ```
+
+A live check runs inside the lock (*The lock*), the server started and stopped there:
+`flock -o /home/user/jellyfin-plugins/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
+export JELLYFIN_LIVE_PLUGINS=<Folder>; ./tools/live-server.sh && node tools/live-pages.js <out-dir>'`.
 
 Not `dotnet test`: each plugin's tests are .NET programs (`tests/<Suite>/`) and Node scripts (`tests/js/*.test.js`),
 and `build.sh` runs them. A test prints each failed check on a line starting with `FAIL`, prints `N passed, M failed`
@@ -59,7 +63,8 @@ as its last line, and exits non-zero on a failure.
 ## One plugin per conversation
 
 - Each plugin has its own conversation, and it changes only its own folder. The All plugins conversation changes the
-  shared files (`build.sh`, `tools/`, the root docs), on a branch with no plugin code.
+  shared files (`build.sh`, `tools/`, the root docs), or another conversation when the user asks, on a branch with no
+  plugin code.
 - Work for another plugin goes in an item in Plugin TODOs (below), not in code. Tell the user.
 - A bug in Jellyfin itself goes to Web Client Fixes. It is Jellyfin's when it shows with no plugin installed, or, for
   a plugin's own player or pages, when Jellyfin's code shows it (file and line).
@@ -85,8 +90,11 @@ as its last line, and exits non-zero on a failure.
 
 ## The lock
 
-- Full test suites, `./build.sh`, live checks and timing measurements take turns through one lock:
-  `flock -o /home/user/jellyfin-plugins/.git/build.lock bash -c '…'`. Always `-o`.
+- Full test suites, `./build.sh`, live checks and timing measurements take turns through one lock,
+  `/home/user/jellyfin-plugins/.git/build.lock` (`tools/build-lock.sh`; every worktree shares it).
+- `./build.sh` and `tools/dev-check.sh` take it themselves, and say who holds it while they wait.
+- Anything else goes inside `flock -o /home/user/jellyfin-plugins/.git/build.lock bash -c '…'`. Always `-o`.
+  `tools/live-server.sh` refuses to start a server outside it. Scripts run inside it don't wait for it again.
 - A live check stops its server however it ends: `trap "./tools/live-server.sh stop" EXIT`.
 - Run them in the background with a long timeout (a full build can take over 30 minutes with the wait).
 
@@ -124,11 +132,13 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 **A fix:**
 1. **Look it up** in the bug ledger (below). Skip a `rejected` bug unless something changed.
 2. **See the bug** first: in Jellyfin's code (file and line, in the fix's comment) and live on the current stable
-   Jellyfin, with your plugin alone and with no plugin installed (`JELLYFIN_LIVE_PLUGINS=none`). When a release
-   candidate is out, compare the cited file at its tag. A bug only on a release candidate waits until it is stable.
-   A bug the release candidate fixes still gets its fix for the stable release. A plugin it breaks is a `todo`, fixed
-   before that version ships, and holds up no plugin release. A bug only your own player or pages meet is shown by
-   Jellyfin's code instead of the no-plugin run. A bug in your own code needs only the live run with your plugin alone.
+   Jellyfin, with your plugin alone and with no plugin installed (`JELLYFIN_LIVE_PLUGINS=none`). Then:
+   - A bug only your own player or pages meet: Jellyfin's code shows it, instead of the no-plugin run.
+   - A bug in your own code: only the live run with your plugin alone.
+   - A release candidate out: compare the cited file at its tag. A bug only on the release candidate waits until it is
+     stable. A bug the release candidate fixes still gets its fix for the stable release.
+   - A release candidate that breaks a plugin: a `todo`, fixed before that Jellyfin version ships. It holds up no
+     plugin release.
 3. **Write a test that fails on the old code.**
 4. **Touch only your own players and elements.**
 5. **Run the live check alone.**
@@ -205,8 +215,9 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Merge only after the release exists and checks out: its tag on the head commit, the zip's MD5 equal to
   `manifest.json`'s. Merge through the API with `merge_method=merge` and `sha=$(git rev-parse HEAD)`.
 - `./build.sh --manifest --release <Folder>` once per version. Never `--replace` a published version.
-- After merging: move the shipped items' device steps to their device checklists, close the shipped items, mark their
-  ledger entries `fixed` with `fix` and `since`, fast-forward the branch.
+- After merging: check `main` (README *Releasing*, step 8), move the shipped items' device steps to their device
+  checklists, close the shipped items, mark their ledger entries `fixed` with `fix` and `since`, fast-forward the
+  branch.
 - Put Jellyfin issue numbers in code spans in pull request text (`` `jellyfin-web #1234` ``).
 
 ## Settings pages
@@ -241,11 +252,13 @@ TODO notes in the repository.
 - Write as you find, not at the end: a crash or summary loses what isn't written.
 - Update with the version you read. On a conflict, read again and redo the change.
 - Committed, not released: `kind` `release`, with "Done in commit <hash> (<branch>)".
-- Close with `status` `done`, `updated`, and `closedIn`: the release tag, the pull request, or `not done: <why>`.
+- Close with `status` `done`, `updated`, and `closedIn`: the release tag, the pull request, `not done: <why>`, or, for
+  a device checklist the user reports done, `checked: <date>`.
   Never delete an item.
 - Leave other plugins' items alone, except to hand over a copy.
 - One `device` item per plugin and device (`<prefix>-device-<device>`). A release adds its device steps there.
-- Reopen an item only when its reason changed, and say what. Ask before reopening one the user closed.
+- Reopen an item only when its reason changed, and say what. Ask before reopening one the user closed, except a device
+  checklist a release reopens to add its steps.
 - Ping the conversation an item is for (`send_message` with its title as `session_name`, then its id, `priority`
   `later`) when you add or finish an item for it, or an item of its stops waiting. When several sessions have the title,
   ask the user; when none has it, tell the user. The item is the record: a ping says nothing the item doesn't.
