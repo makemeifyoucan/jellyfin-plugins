@@ -51,4 +51,30 @@ public static class WatchSync
             logger.LogDebug(ex, "Could not copy watched state to {Item}", file.Id);
         }
     }
+
+    /// <summary>
+    /// Copies a played mark to an item that replaced a played one (a file converted). Only onto a blank state, as
+    /// <see cref="Push"/>: a file with a place in it keeps the place, and one marked already keeps its own mark.
+    /// </summary>
+    public static void PushPlayed(IUserManager users, IUserDataManager userData, ILogger logger, Guid userId, BaseItem file, int playCount, DateTime? lastPlayedUtc)
+    {
+        try
+        {
+            var user = users.GetUserById(userId);
+            var ud = user is null ? null : userData.GetUserData(user, file);
+            if (user is null || ud is null || ud.Played || ud.PlaybackPositionTicks > 0)
+            {
+                return;
+            }
+
+            ud.Played = true;
+            ud.PlayCount = Math.Max(ud.PlayCount, playCount);
+            ud.LastPlayedDate = lastPlayedUtc ?? ud.LastPlayedDate;
+            userData.SaveUserData(user, file, ud, UserDataSaveReason.Import, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Could not copy the played mark to {Item}", file.Id);
+        }
+    }
 }

@@ -1113,6 +1113,9 @@ var mxBook = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Represent
 store.Set(user.Id, mxItems[1].Id, TimeSpan.FromSeconds(2).Ticks, false);
 store.AddBookmark(user.Id, mxBook.Id, 0, TimeSpan.FromSeconds(1).Ticks, "first file");
 store.SaveSettings(user.Id, mxBook.Id, null, null, true, mxBook.KeyAt(0));
+// Jellyfin marks the first file played (heard twice, in an app of its own): its converted file gets the same mark
+var mxPlayedAt = new DateTime(2026, 11, 3, 20, 15, 0, DateTimeKind.Utc);
+userData[(user.Id, mxItems[0].Id)] = new UserItemData { Key = mxItems[0].Id.ToString(), Played = true, PlayCount = 2, LastPlayedDate = mxPlayedAt };
 // Its chapters are its files: the first one converted and the one left as it is renamed
 Check("convert each: chapters renamed", svc.EditChapters(mxBook, new[] { Ce(0, 0, "Opening"), Ce(1, 0, "02 Two"), Ce(2, 0, "Epilogue") }) is null
     && overrides.Get(mxDir)?.Chapters?.Titles is { Count: 2 });
@@ -1139,6 +1142,9 @@ Check("convert each: position moved to the same place in the new file", store.Ge
 Check("convert each: Jellyfin gets the time the place is kept at (past the file heard meanwhile), so its own resume row agrees",
     store.Get(user.Id, mxNewItems[1].Id) is { } mxPlace && mxPlace.T > store.Get(user.Id, mxItems[2].Id)!.T && userData[(user.Id, mxNewItems[1].Id)].LastPlayedDate == mxPlace.T,
     $"{store.Get(user.Id, mxNewItems[1].Id)?.T:o} {store.Get(user.Id, mxItems[2].Id)?.T:o} {userData[(user.Id, mxNewItems[1].Id)].LastPlayedDate:o}");
+Check("convert each: a file Jellyfin marked played keeps its mark, its play count and when, on its converted file",
+    userData.TryGetValue((user.Id, mxNewItems[0].Id), out var mxOne) && mxOne is { Played: true, PlayCount: 2, PlaybackPositionTicks: 0 } && mxOne.LastPlayedDate == mxPlayedAt,
+    $"{mxOne?.Played} {mxOne?.PlayCount} {mxOne?.PlaybackPositionTicks} {mxOne?.LastPlayedDate:o}");
 Check("convert each: a file Jellyfin didn't mark played isn't marked (the place's file keeps only its place)",
     userData[(user.Id, mxNewItems[1].Id)] is { Played: false } mxTwo && mxTwo.PlaybackPositionTicks == TimeSpan.FromSeconds(2).Ticks);
 var mxMarks = store.GetBookmarks(user.Id, mxRep.Id);

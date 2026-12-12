@@ -12,9 +12,10 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 
 /// <summary>
 /// Carrying everyone's position, finished state and bookmarks from a book's old files to its new ones (one combined
-/// file, or each file converted). They are recorded as places in the book before the files move (combine-pending.json,
-/// so a restart in between loses nothing) and applied when the index first holds a book of exactly the new files, each
-/// with its length known: a place goes to the new file it falls in, as a book is as long in any format.
+/// file, or each file converted), and, for files converted each on their own, the played marks Jellyfin had on them.
+/// They are recorded as places in the book before the files move (combine-pending.json, so a restart in between loses
+/// nothing) and applied when the index first holds a book of exactly the new files, each with its length known: a place
+/// goes to the new file it falls in, as a book is as long in any format.
 /// </summary>
 public sealed partial class M4bCombiner
 {
@@ -43,6 +44,16 @@ public sealed partial class M4bCombiner
             foreach (var b in _store.GetBookmarks(user.Id, book.Id))
             {
                 m.Bookmarks.Add(new PendingBookmark { UserId = user.Id, BookPositionTicks = book.StartOf(b.FileIndex) + b.PositionTicks, Note = b.Note, CreatedUtc = b.CreatedUtc, Id = b.Id });
+            }
+
+            // Jellyfin's played marks: a converted file is a new item with none, so its own clients and filters would
+            // show it unplayed. Only what was there is recorded: nothing is marked that the listener hadn't marked.
+            for (var i = 0; i < book.Files.Count; i++)
+            {
+                if (_userData.GetUserData(user, book.Files[i]) is { Played: true } ud)
+                {
+                    m.Played.Add(new PendingPlayed { UserId = user.Id, FileIndex = i, PlayCount = ud.PlayCount, LastPlayedUtc = ud.LastPlayedDate });
+                }
             }
         }
 
@@ -138,6 +149,21 @@ public sealed partial class M4bCombiner
             _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index), at);
             _store.Remove(p.UserId, gone);
             WatchSync.Push(_users, _userData, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = at });
+        }
+
+        // Files converted each on their own: the old file i is m.Paths[i] now. A combined file's finished state follows
+        // its place, above; a file kept as it was is the same item, with its marks.
+        if (m.Paths.Count == m.OldFileIds.Count)
+        {
+            var paths = book.Files.Select(f => f.Path).ToList();
+            foreach (var p in m.Played.Where(p => p.FileIndex < m.Paths.Count))
+            {
+                var at = paths.IndexOf(m.Paths[p.FileIndex]);
+                if (at >= 0 && !m.OldFileIds.Contains(book.Files[at].Id))
+                {
+                    WatchSync.PushPlayed(_users, _userData, _logger, p.UserId, book.Files[at], p.PlayCount, p.LastPlayedUtc);
+                }
+            }
         }
 
         foreach (var g in m.Bookmarks.GroupBy(b => b.UserId))
@@ -242,6 +268,9 @@ public sealed partial class M4bCombiner
         public List<PendingPosition> Positions { get; set; } = new();
 
         public List<PendingBookmark> Bookmarks { get; set; } = new();
+
+        /// <summary>Gets or sets the old files Jellyfin marked played, per user (empty in entries written before they were kept).</summary>
+        public List<PendingPlayed> Played { get; set; } = new();
     }
 
     public sealed class PendingPosition
@@ -266,5 +295,17 @@ public sealed partial class M4bCombiner
         public string Note { get; set; } = string.Empty;
 
         public DateTime CreatedUtc { get; set; }
+    }
+
+    public sealed class PendingPlayed
+    {
+        public Guid UserId { get; set; }
+
+        /// <summary>Gets or sets the old file's place in the book.</summary>
+        public int FileIndex { get; set; }
+
+        public int PlayCount { get; set; }
+
+        public DateTime? LastPlayedUtc { get; set; }
     }
 }
