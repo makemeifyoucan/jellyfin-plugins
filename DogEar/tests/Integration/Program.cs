@@ -1251,6 +1251,29 @@ Check("killed after its commit finished: the change is kept, its migration still
     reported.Contains(whole.Dir) && whole.Finals.All(File.Exists) && !whole.Originals.Any(File.Exists) && !Directory.Exists(whole.Work) && killedData.Read<M4bCombiner.RunningJob>() is null
     && killedPending.Read<List<M4bCombiner.PendingMigration>>() is [{ } keptMove] && keptMove.NewPaths.SequenceEqual(whole.Finals));
 
+// Killed in its commit after its migration replaced an earlier one of the same files (a convert of a convert not yet
+// carried over): the undo puts the earlier one back, whether the server was killed after the list was saved (it holds
+// the new one) or before (it still holds the earlier one: kept once, not twice).
+foreach (var listSaved in new[] { true, false })
+{
+    var rep = KilledBook("Replaced Earlier " + listSaved);
+    Directory.CreateDirectory(Path.Combine(rep.Dir, M4bCombiner.OriginalsFolder));
+    File.Move(rep.Originals[0], Path.Combine(rep.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
+    File.WriteAllText(rep.Finals[0], "new one");
+    var earlier = new M4bCombiner.PendingMigration { NewPaths = rep.Originals.ToList(), OldBookId = Guid.NewGuid(), Positions = { new M4bCombiner.PendingPosition { UserId = user.Id, BookPositionTicks = 42 } } };
+    var repJob = KilledJob(rep, true);
+    repJob.Replaced = new() { earlier };
+    killedData.Write(JsonSerializer.Serialize(repJob));
+    var newer = new M4bCombiner.PendingMigration { NewPaths = rep.Finals.ToList(), OldBookId = Guid.NewGuid() };
+    killedPending.Write(JsonSerializer.Serialize(listSaved ? new[] { newer } : new[] { earlier }));
+    await StartKilled();
+    var repLeft = killedPending.Read<List<M4bCombiner.PendingMigration>>() ?? new();
+    Check($"killed in its commit, its migration having replaced an earlier one ({(listSaved ? "the list saved" : "the list not saved yet")}): the undo puts the earlier one back, once, with its places",
+        repLeft is [{ } back] && back.OldBookId == earlier.OldBookId && back.Positions is [{ BookPositionTicks: 42 }] && rep.Originals.All(File.Exists) && killedData.Read<M4bCombiner.RunningJob>() is null,
+        JsonSerializer.Serialize(repLeft));
+    killedPending.Delete();
+}
+
 // An undo that can't put an original back yet (here a folder has taken its name): the record stays, and the next start,
 // once the way is clear, finishes it.
 var throwingMonitor = Fake<ILibraryMonitor>.Create((m, a) => m.Name == "ReportFileSystemChanged" ? throw new InvalidOperationException("monitor down") : Common(m, a));

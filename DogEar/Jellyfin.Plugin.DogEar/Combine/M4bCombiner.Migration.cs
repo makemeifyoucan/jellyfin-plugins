@@ -24,8 +24,10 @@ public sealed partial class M4bCombiner
     // A change to _pending not on disk: see SavePending.
     private bool _pendingUnsaved;
 
-    // Returns the earlier migrations of the same files this one replaced, to put back if the change fails.
-    private List<PendingMigration> RecordMigration(Book book, IReadOnlyList<string> newPaths)
+    // Returns the earlier migrations of the same files this one replaced, to put back if the change fails. They go to
+    // the job's record first (noteReplaced), before the list changes: a server killed from then on finds them there, and
+    // the start's undo puts them back (CleanUp).
+    private List<PendingMigration> RecordMigration(Book book, IReadOnlyList<string> newPaths, Action<List<PendingMigration>> noteReplaced)
     {
         var m = new PendingMigration
         {
@@ -66,6 +68,7 @@ public sealed partial class M4bCombiner
         lock (_pendingLock)
         {
             var replaced = _pending.Where(p => p.Paths.Any(newPaths.Contains)).ToList();
+            noteReplaced(replaced);
             _pending.RemoveAll(replaced.Contains);
             _pending.Add(m);
             if (!SavePending())
@@ -82,14 +85,16 @@ public sealed partial class M4bCombiner
     }
 
     // A change that failed after recording its migration: there will be no new files to move anything to. The earlier
-    // migrations it replaced (RecordMigration), if known, go back: their files are as they were.
+    // migrations it replaced (RecordMigration), if known, go back: their files are as they were. Compared by what they
+    // move, not by reference: read back from a job's record, one may still be in the list (the server killed before the
+    // list was saved).
     private void ForgetMigration(IReadOnlyList<string> newPaths, IReadOnlyList<PendingMigration>? replaced = null)
     {
         lock (_pendingLock)
         {
             if (_pending.RemoveAll(p => p.Paths.SequenceEqual(newPaths)) > 0 || replaced is { Count: > 0 })
             {
-                _pending.AddRange((replaced ?? Array.Empty<PendingMigration>()).Where(r => !_pending.Contains(r)));
+                _pending.AddRange((replaced ?? Array.Empty<PendingMigration>()).Where(r => !_pending.Any(p => p.OldBookId == r.OldBookId && p.Paths.SequenceEqual(r.Paths))));
                 SavePending();
             }
         }

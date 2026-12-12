@@ -147,8 +147,11 @@ public sealed partial class M4bCombiner
         job.Committing = true;
         job.NewPaths = newPaths;
         job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
-        NoteJob(job);
-        var replaced = RecordMigration(book, newPaths);
+        var replaced = RecordMigration(book, newPaths, r =>
+        {
+            job.Replaced = r;
+            NoteJob(job);
+        });
         var moved = new List<(string From, string To)>();
         var placed = new List<string>();
         try
