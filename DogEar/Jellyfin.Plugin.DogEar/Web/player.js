@@ -1289,12 +1289,18 @@
                     if (i >= 0) {
                         playsUnderWay.splice(i, 1);
                     }
-                    if (changeAt >= at && !(move && move !== m && changeAt >= move.at)) {
-                        changeAt = 0; // the change of item this play announced (not a newer move's) has landed with it
-                    }
                     if (move === m) {
                         move = null; // its new item started, or went elsewhere, or it failed
                     }
+                };
+                // Resolved, it is taken to have landed the change of item announced since it was asked, unless a newer
+                // move is under way (that one's). Failed, it announced none: a play fails only before its stop
+                // (playInternal catches every failure after it, 12.4 lines 2430-2434).
+                var landed = function () {
+                    if (changeAt >= at && !(move && move !== m)) {
+                        changeAt = 0;
+                    }
+                    settled();
                 };
                 try {
                     result = play.apply(this, arguments);
@@ -1303,9 +1309,9 @@
                     throw e;
                 }
                 if (result && typeof result.then === 'function') {
-                    result.then(settled, settled);
+                    result.then(landed, settled);
                 } else {
-                    settled();
+                    landed();
                 }
                 return result;
             };
@@ -1320,11 +1326,13 @@
                     if (type === 'playbackcancelled') {
                         cancelledAfterLetGo(pm);
                     }
-                    if (player === self && move && startAskedAt < move.at) {
+                    // An older start's report, or error (which names no player, 12.4 line 3550, but follows the play()
+                    // of the start it fails): Next pressed as the file loads. The move, its Pause and its change stay.
+                    if ((player === self || type === 'playbackerror') && move && startAskedAt < move.at) {
                         if (changeAt < move.at) {
                             changeAt = 0;
                         }
-                        return; // an older start (Next pressed as the file loads): the move, its change and Pause stay
+                        return;
                     }
                     changeAt = 0;
                     pauseNext = false;

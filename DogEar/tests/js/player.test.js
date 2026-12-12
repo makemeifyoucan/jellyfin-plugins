@@ -1580,6 +1580,98 @@ function done(t, name) {
             && t.hub.item() === A && t.el().paused === false, { during: during - t.w.Date.now(), failed, changing: t.hub.changing() });
         done(t, 'changing, a play that fails');
     }
+    for (const [settles, when] of [['fails', 'after'], ['fails', 'before'], ['opens an ebook', 'after']]) {
+        // A play asked of playbackManager by id (it fetches the items first: `playbackmanager.js` 12.4 lines 2152-2155) as
+        // a file ends: that stop names the next file, and jellyfin-web goes on with nextTrack once it has the user
+        // (3601-3620; its checks held here). The play then fails before it stops anything, or settles with no event of
+        // its own (an ebook's reader: playOther, 2361-2363 and 2308-2316): it announced no change of item, and the
+        // file's stays under way (DogEar hears no stop) until the next file plays. (An ebook opened before that Next
+        // begins still ends the file's change: its play can't be told from one that announced it.)
+        const A1 = book('a1', 30), A2 = book('a2', 30);
+        const t = await setup({ items: { a1: A1, a2: A2 }, pm: { delay: 50 } });
+        const play = t.pm.play, nextTrack = t.pm.nextTrack;
+        let settle = null, next = null;
+        t.pm.play = function (o) {
+            return !o.ids ? play.apply(this, arguments) : new t.w.Promise((resolve, reject) => {
+                settle = settles === 'fails' ? () => reject(new Error('network')) : resolve;
+            });
+        };
+        t.pm.nextTrack = () => { next = () => nextTrack.call(t.pm); };
+        await t.pm.play({ items: [A1, A2] });
+        await turns(80);
+        const el = t.el();
+        t.media.advance(el, 1799);
+        await turns();
+        t.pm.play({ ids: ['b1'], serverId: 'srv1' }).catch(() => {});
+        t.clock(10);
+        t.deps.events.on(t.pm, 'playbackstop', () => t.clock(100)); // the user fetched before nextTrack
+        t.media.finish(el);
+        for (let i = 0; i < 100 && when === 'after' && !next; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        const before = t.hub.item() === null && t.hub.changing() > 0 && !next === (when === 'before');
+        settle();
+        for (let i = 0; i < 10; i++) {
+            await null; // the play settled, before jellyfin-web's next step
+        }
+        const settled = { item: t.hub.item(), changing: t.hub.changing() };
+        const kept = settled.item === null && settled.changing > 0 && !next === (when === 'before');
+        for (let i = 0; i < 100 && !next; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        next();
+        for (let i = 0; i < 100 && !reportsOf(t, 'start', 'a2').length; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        await turns();
+        check(`A play by id ${settles === 'fails' ? 'that fails' : 'that opens an ebook'} ${when} the file's end has begun Next: the change of item stays under way until the next file plays`,
+            before && kept && t.hub.item() === A2 && el.paused === false && reportsOf(t, 'start', 'a2').length === 1 && t.hub.changing() === 0 && !logged(t, 'let go of the leftover player').length,
+        { before, kept, settled: { item: settled.item && settled.item.Id, changing: settled.changing }, item: t.hub.item() && t.hub.item().Id,
+            changing: t.hub.changing(), letGos: logged(t, 'let go of the leftover player').length });
+        done(t, `a play by id that ${settles} ${when} the file's end has begun next`);
+    }
+    {
+        // ... or Next while the play is under way: its stop names the next file, which waits for the server, and Next
+        // again does nothing (jellyfin-web reads the item of a player that holds none: lines 3635-3638, 734-735). The play
+        // then fails: that first Next's change of item stays under way until its file plays.
+        const A1 = book('a1', 30), A2 = book('a2', 30), A3 = book('a3', 30), g = gatedProfile(item => !!item && item.Id === 'a2');
+        const t = await setup({ items: { a1: A1, a2: A2, a3: A3 }, profile: g.profile, pm: { delay: 50 } });
+        const play = t.pm.play;
+        let fail = null;
+        t.pm.play = function (o) {
+            return !o.ids ? play.apply(this, arguments) : new t.w.Promise((resolve, reject) => { fail = () => reject(new Error('network')); });
+        };
+        await t.pm.play({ items: [A1, A2, A3] });
+        await turns(80);
+        const el = t.el();
+        t.media.advance(el, 5);
+        t.pm.play({ ids: ['b1'], serverId: 'srv1' }).catch(() => {});
+        t.clock(10);
+        t.pm.nextTrack();
+        for (let i = 0; i < 100 && !t.pm.stops.length; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        t.clock(100);
+        const between = t.hub.item() === null && t.hub.changing() > 0;
+        t.pm.nextTrack();
+        t.clock(100);
+        fail();
+        for (let i = 0; i < 100 && !t.pm.failedPlays.length; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        const failed = { item: t.hub.item(), changing: t.hub.changing() };
+        const kept = failed.item === null && failed.changing > 0 && t.pm.failedPlays.length === 1;
+        g.release();
+        for (let i = 0; i < 100 && !reportsOf(t, 'start', 'a2').length; i++) {
+            await new Promise(r => setTimeout(r, 20));
+        }
+        await turns();
+        check('A play by id, Next, Next again (nothing), then the play fails: the change of item stays under way until the next file plays', between && kept
+            && t.hub.item() === A2 && el.paused === false && t.hub.changing() === 0 && !logged(t, 'let go of the leftover player').length,
+        { between, kept, failed: { item: failed.item && failed.item.Id, changing: failed.changing }, failedPlays: t.pm.failedPlays.length,
+            item: t.hub.item() && t.hub.item().Id, changing: t.hub.changing(), letGos: logged(t, 'let go of the leftover player').length });
+        done(t, 'a play by id, next, next, then it fails');
+    }
     {
         // hub.started: how each stream's start went, once its play() has settled (DogEar times its starts from Play by it,
         // and sends a book again only when it never reached the player).
@@ -3353,8 +3445,8 @@ function done(t, name) {
     // that Next brings the same file), then Pause: the start that loads, interrupted, settles, and jellyfin-web reports it
     // (onPlaybackStarted, `playbackmanager.js` 12.4 lines 2788-2796). That older start leaves the newer move be, and its
     // Pause.
-    async function pauseAfterNextWhileLoading() {
-        const A1 = book('a1', 30), A2 = book('a2', 30);
+    async function pauseAfterNextWhileLoading(extra) {
+        const A1 = book('a1', 30), A2 = book('a2', 30, extra);
         const t = await setup({ items: { a1: A1, a2: A2 }, durationOf: (url, id) => (id === 'a2' ? null : undefined), pm: { delay: 50 } });
         await t.pm.play({ items: [A1, A2] });
         await turns(80);
@@ -3398,6 +3490,23 @@ function done(t, name) {
             && reportsOf(t, 'start', 'a2').length === 1, { loading, reported, streams: t.pm.streamInfos.length, item: t.hub.item() && t.hub.item().Id,
             notPlayed: notPlayed(t), starts: reportsOf(t, 'start', 'a2').length });
         done(t, 'pause after next while the next file loads, then stop');
+    }
+    {
+        // ... then that file fails for good (direct play, no transcode allowed: jellyfin-web fires 'playbackerror', which
+        // names no player, and stops, `playbackmanager.js` 12.4 lines 3505-3508 and 3550-3551) before Next stops it: that
+        // error is the older start's too. Next goes on (the queue reset leaves its item be), and the file starts paused.
+        const { t, el, A2, loading } = await pauseAfterNextWhileLoading({ SupportsTranscoding: false });
+        const reported = reportsOf(t, 'start', 'a2').length === 1;
+        t.media.fail(el, 2); // its 'error', and jellyfin-web's answer, at once
+        const failed = JSON.stringify(t.pm.errors) === JSON.stringify([{ type: 'NETWORK_ERROR', retried: false, ticks: null }]) && t.hub.item() === null;
+        await new Promise(r => setTimeout(r, 400));
+        t.media.metadata(el, 1800);
+        await turns();
+        const start = reportsOf(t, 'start', 'a2');
+        check('Jellyfin\'s Pause after Next pressed while the next file loads, then that file fails for good: an older start\'s error; the file Next brings starts paused',
+            loading && reported && failed && t.hub.item() === A2 && el.paused === true && t.player.paused() === true && start.length === 2 && start[1].IsPaused === true,
+        { loading, reported, failed, errors: t.pm.errors, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused, start: start.map(r => r.IsPaused) });
+        done(t, 'pause after next while the next file loads, then it fails');
     }
     {
         // ... a transcode, with a seek of the file loading asked before Next: its stream plays after Next (jellyfin-web
