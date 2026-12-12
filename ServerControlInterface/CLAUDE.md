@@ -14,7 +14,8 @@ Server Control Interface's own parts.
   - `node ServerControlInterface/tools/live-restart.js <dir>`: a real restart from the dashboard;
   - `node ServerControlInterface/tools/live-maintenance.js <dir>`: maintenance mode with a real viewer;
   - and `node tools/live-pages.js <dir>`.
-- `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed.
+- `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed, so it
+  runs inside the lock too: `flock -o <main checkout>/.git/build.lock ServerControlInterface/tools/live-two-copies.sh`.
 
 ## A test on the old code
 

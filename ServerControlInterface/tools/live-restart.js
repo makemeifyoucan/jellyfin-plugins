@@ -2,8 +2,10 @@
 // Restarts the server tools/live-server.sh started, from its real dashboard, the way an administrator would: the
 // dashboard's Restart button, the plugin's dialog, Now. Then it watches the corner card through the restart, the
 // page's own reload and the report after it, and saves screenshots of the dialog and each stage of the card.
-//   JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
-//   node ServerControlInterface/tools/live-restart.js <out-dir>
+// From the repository root, inside the build lock (CLAUDE.md The lock: live-server.sh starts a server only there):
+//   flock -o <main checkout>/.git/build.lock bash -c 'trap "./tools/live-server.sh stop" EXIT;
+//     JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh &&
+//     node ServerControlInterface/tools/live-restart.js <out-dir>'
 // Uses the Playwright that comes with the cloud container (require('playwright') works from any folder).
 const fs = require('fs');
 const path = require('path');
