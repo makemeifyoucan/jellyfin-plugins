@@ -13,7 +13,8 @@
  *              reaching the player reliably [how long the player takes to respond] ·
  *              starting a book [what is queued with the book · watching the start until it plays] · commands ·
  *              smart rewind · voice boost · speed · sleep timer · next, previous and seeks by chapter ·
- *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote]
+ *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
+ *              the controlled device's reports and commands]
  *   UI         Jellyfin's parts · history: pages and dialogs · pages · dialogs [Escape and the Android back button] ·
  *              cards, rows and lists [cards · rows of cards · lists] · book actions · home rows · the Favorites tab ·
  *              the book page · a chapter's menu and the chapter editor · the series page · the library page ·
@@ -3213,6 +3214,8 @@
             render();
         }
     }
+
+    // ---- the controlled device's reports and commands
 
     // A report. From the device controlled here: shown, if it is from the page followed there, or another page there
     // playing a book while that one doesn't. From a device no longer controlled from here (a page here that did closed
