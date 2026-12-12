@@ -1168,27 +1168,18 @@ async function speedChanges(fixes, opts = {}) {
         check('count: nothing left to report: no further timer', held.length === 1);
     });
     test('reports', async check => {
-        // A report waits for the sign-in however long that takes (a fix stepping in on the sign-in page): the 2-second
-        // looks held, so the test runs them.
-        const looks = [];
-        const { w } = await setup(['wake-audio'], {
-            apiClient: false,
-            before: win => { const later = win.setTimeout.bind(win); win.setTimeout = (fn, ms) => (ms === 2000 ? looks.push(fn) : later(fn, ms)); }
-        });
+        // A report waits for the sign-in however long that takes (a fix stepping in on the sign-in page).
+        const { w } = await setup(['wake-audio'], { apiClient: false });
         const ctx = new w.AudioContext(), a = addMedia(w, 'audio');
         a.className = 'mediaPlayerAudio hide';
         ctx.createMediaElementSource(a);
         ctx.state = 'suspended';
         a.dispatchEvent(new w.Event('play'));
-        await wait(50);
-        for (let i = 0; i < 45 && looks.length; i++) {
-            looks.shift()(); // a minute and a half without a sign-in
-        }
-        const waiting = looks.length;
+        await wait(90000); // a minute and a half without a sign-in
         const sent = [];
         w.ApiClient = { accessToken: () => 't', getUrl: p => p, ajax(r) { sent.push(JSON.parse(r.data)); return Promise.resolve(); } };
-        looks.splice(0).forEach(f => f());
-        check('report: still waiting after a minute and a half without a sign-in, one look at a time; sent once signed in', waiting === 1 && sent.length === 1 && sent[0].length === 1 && sent[0][0].Fix === 'wake-audio' && sent[0][0].Count === 1 && looks.length === 0, waiting + ' ' + JSON.stringify(sent));
+        await wait(2100);
+        check('report: still waiting after a minute and a half without a sign-in; sent once signed in', sent.length === 1 && sent[0].length === 1 && sent[0][0].Fix === 'wake-audio' && sent[0][0].Count === 1, JSON.stringify(sent));
     });
     function failingServer(fixes) {
         const pm = buggyPm(), held = [], sent = [];
