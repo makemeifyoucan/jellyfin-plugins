@@ -10,6 +10,8 @@
 #                                 for itself forever)
 #   build_lock_take LOCK CMD...   when not held: says who holds it, if anyone, waits for it, then runs CMD under it
 #                                 (exec); when held, returns, and the caller goes on
+#   build_lock_enter DIR ARGS...  a script's first step: the whole script under the lock of the repository DIR is in
+#                                 (run again through flock with ARGS, by its path as called); nothing outside git
 #
 # Linux only (flock(1) and /proc/locks, as in the cloud environment): without flock, nothing is locked.
 
@@ -28,7 +30,7 @@ build_lock_key() {
     printf '%02x:%02x:%s' $(((dev >> 8) & 0xfff)) $(((dev & 0xff) | ((dev >> 12) & 0xfff00))) "$ino"
 }
 
-# The pids /proc/locks names as holding LOCK: the process that took it (flock(1) itself, under `flock -o`).
+# The pids /proc/locks names as holding LOCK, one a line: the process that took it (flock(1) itself, under `flock -o`).
 build_lock_holders() {
     local key
     [ -e "$1" ] && key=$(build_lock_key "$1") || return 0
@@ -36,17 +38,13 @@ build_lock_holders() {
 }
 
 build_lock_held() {
-    local holders pid=$BASHPID stat
-    holders=" $(build_lock_holders "$1" | tr '\n' ' ') "
-    [ "$holders" != "  " ] || return 1
-    # This process, then each parent up to init. /proc/<pid>/stat: the name in parentheses (which may hold spaces),
-    # then state and the parent's pid.
+    local holders pid=$BASHPID
+    holders=$(build_lock_holders "$1")
+    [ -n "$holders" ] || return 1
+    # This process, then each parent up to init.
     while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
-        [[ $holders == *" $pid "* ]] && return 0
-        stat=$(cat "/proc/$pid/stat" 2>/dev/null) || return 1
-        stat=${stat##*) }
-        set -- $stat
-        pid=$2
+        grep -qx "$pid" <<< "$holders" && return 0
+        pid=$(awk '/^PPid:/ { print $2 }' "/proc/$pid/status" 2>/dev/null) || return 1
     done
     return 1
 }
@@ -55,11 +53,17 @@ build_lock_take() {
     local lock=$1 pid
     shift
     build_lock_held "$lock" && return 0
-    if ! flock -n -o "$lock" true; then
-        for pid in $(build_lock_holders "$lock"); do
-            echo "waiting for the build lock ($lock), held by pid $pid in $(readlink "/proc/$pid/cwd" 2>/dev/null):" \
-                "$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" >&2
-        done
-    fi
+    for pid in $(build_lock_holders "$lock"); do
+        echo "waiting for the build lock ($lock), held by pid $pid in $(readlink "/proc/$pid/cwd" 2>/dev/null):" \
+            "$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" >&2
+    done
     exec flock -o "$lock" "$@"
+}
+
+# Called with the script's own arguments, before it changes folder ($0 is the path it was called by).
+build_lock_enter() {
+    local lock
+    lock=$(build_lock_path "$1")
+    shift
+    [ -z "$lock" ] || build_lock_take "$lock" "$BASH" "$0" "$@"
 }

@@ -56,19 +56,14 @@ function bash(script, opts = {}) {
         env: { ...env, ...opts.env }, timeout: 20000 });
     return { status: r.status, out: (r.stdout || '').trim(), err: r.stderr || '' };
 }
-// A command run as another conversation would, through an outer flock of the lock.
-function underLock(args, opts = {}) {
-    const start = Date.now();
-    const r = spawnSync('flock', ['-o', LOCK, ...args], { cwd: repo, encoding: 'utf8', env: { ...env, ...opts.env },
-        timeout: 20000 });
-    return { status: r.status, out: r.stdout, err: r.stderr, ms: Date.now() - start };
-}
 function run(args, opts = {}) {
     const start = Date.now();
-    const r = spawnSync(args[0], args.slice(1), { cwd: repo, encoding: 'utf8', env: { ...env, ...opts.env },
+    const r = spawnSync(args[0], args.slice(1), { cwd: opts.cwd || repo, encoding: 'utf8', env: { ...env, ...opts.env },
         timeout: 20000 });
     return { status: r.status, out: r.stdout, err: r.stderr, ms: Date.now() - start };
 }
+// A command run as another conversation would, through an outer flock of the lock.
+const underLock = (args, opts) => run(['flock', '-o', LOCK, ...args], opts);
 // Another conversation holding the lock for ms, from a process that isn't the caller's parent.
 function holdFor(ms) {
     const h = spawn('flock', ['-o', LOCK, 'sleep', String(ms / 1000)], { stdio: 'ignore' });

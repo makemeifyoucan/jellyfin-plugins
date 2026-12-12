@@ -48,7 +48,7 @@ stop() {
 . "$ROOT/tools/build-lock.sh"
 LOCK=$(build_lock_path "$ROOT")
 if [ "${1:-start}" = stop ]; then
-    [ -z "$LOCK" ] || build_lock_take "$LOCK" "$BASH" "$0" "$@"
+    build_lock_enter "$ROOT" "$@"
     stop
     exit 0
 fi

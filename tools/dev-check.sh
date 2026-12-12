@@ -16,8 +16,7 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # The whole check under the build lock (tools/build-lock.sh): taken here when nothing this runs under holds it.
 . "$ROOT/tools/build-lock.sh"
-LOCK=$(build_lock_path "$ROOT")
-[ -z "$LOCK" ] || build_lock_take "$LOCK" "$BASH" "$0" "$@"
+build_lock_enter "$ROOT" "$@"
 cd "$ROOT"
 case "${1:-}" in
     unstable | unstable-* | *-rc*) ;; # the names tools/live-server.sh takes as a development build
