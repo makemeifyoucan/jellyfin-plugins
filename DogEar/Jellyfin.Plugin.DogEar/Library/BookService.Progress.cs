@@ -6,6 +6,7 @@ using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Model.Entities;
+using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.DogEar.Library;
 
@@ -252,9 +253,23 @@ public sealed partial class BookService
         for (var i = 0; i < book.Files.Count; i++)
         {
             ResumeCalculator.Effective(inputs[i], out _, out var finished, out _);
-            if (finished && LiveUserData(user, book.Files[i], out _) is { Played: true } ud)
+            if (!finished)
             {
-                marks.Add((i, ud.PlayCount, ud.LastPlayedDate));
+                continue;
+            }
+
+            // A mark that can't be read is left behind rather than failing the convert, which calls this after its
+            // whole encode: the marks are a courtesy to Jellyfin's clients, the book's own progress moves without them.
+            try
+            {
+                if (LiveUserData(user, book.Files[i], out _) is { Played: true } ud)
+                {
+                    marks.Add((i, ud.PlayCount, ud.LastPlayedDate));
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not read the played mark of {Item}", book.Files[i].Id);
             }
         }
 
