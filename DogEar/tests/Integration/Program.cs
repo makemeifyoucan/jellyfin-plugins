@@ -422,6 +422,28 @@ overrides.Rekey("/x/rekey-from", "/x/rekey-to");
 Check("overrides: moved onto a path with its own edits, both are kept", overrides.Get("/x/rekey-to")?.Title == "Own" && overrides.Get("/x/rekey-from")?.Title == "Moved");
 overrides.Rekey("/x/rekey-from", "/x/rekey-free");
 Check("overrides: moved onto a free path", overrides.Get("/x/rekey-free")?.Title == "Moved" && overrides.Get("/x/rekey-from") is null);
+// Update reads, changes and saves in one hold of the store's lock (dogear-record-writes-lock): a change started while
+// another is held inside its own waits for it and starts from what it saved, so neither is lost. With Get, then Set,
+// the second would read before the first saves and put the record back without the first's change.
+overrides.Set("/x/update", new BookOverride { Title = "Start" });
+using (var inside = new ManualResetEventSlim())
+using (var go = new ManualResetEventSlim())
+{
+    var first = Task.Run(() => overrides.Update("/x/update", o => { inside.Set(); go.Wait(); o!.Author = "First"; return o; }));
+    inside.Wait();
+    var second = Task.Run(() => overrides.Update("/x/update", o => { o!.Series = "Second"; return o; }));
+    var waited = !second.Wait(300);
+    go.Set();
+    await Task.WhenAll(first, second);
+    var both = overrides.Get("/x/update");
+    Check("overrides: a change waits for one held inside its own, and both are kept",
+        waited && both?.Title == "Start" && both.Author == "First" && both.Series == "Second", $"{waited} {both?.Title}|{both?.Author}|{both?.Series}");
+}
+
+BookOverride? updateSaw = new();
+Check("overrides: an update that returns null changes nothing, and one of a book with no edits is given null",
+    overrides.Update("/x/update", _ => null) is null && overrides.Get("/x/update")?.Author == "First"
+    && overrides.Update("/x/none", o => { updateSaw = o; return null; }) is null && updateSaw is null && overrides.Get("/x/none") is null);
 var coverImages = savedImages.Count;
 await svc.SaveCoverFromUrlAsync(edited, "https://example.org/c.jpg", default);
 Check("cover saved", imageHosts.Requested.Contains("https://example.org/c.jpg") && savedImages.Count == coverImages + 1, string.Join(",", imageHosts.Requested));
