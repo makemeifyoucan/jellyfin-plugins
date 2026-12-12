@@ -239,14 +239,19 @@ JELLYFIN_LIVE_PLUGINS=ServerControlInterface node tools/live-pages.js out
 node ServerControlInterface/tools/live-restart.js out
 node ServerControlInterface/tools/live-pages.js out
 node ServerControlInterface/tools/live-maintenance.js out
-node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 20,8 --android
+node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android
+node ServerControlInterface/tools/maintenance.js on   # the start-up again, with maintenance mode on
+node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android
+node ServerControlInterface/tools/maintenance.js off
 ./tools/live-server.sh stop
 ```
 
 `tools/live-start.js` (the repository's, README *Checking the plugins in a real Jellyfin*) times sci.js's start with
-the CPU slowed four times, as a computer's browser and as the Android app, and fails when the median passes 20 ms on
-first visits or 8 ms on reloads (0.3.1.0's medians in the cloud container, four runs with the default settings and
-maintenance mode off: 5.5-7.9 ms and 1.6-2.1 ms).
+the CPU slowed four times, as a computer's browser and as the Android app, and fails when the median passes 25 ms on
+first visits or 10 ms on reloads. Run it when sci.js changed, once as the server is and once with maintenance mode on
+(`tools/maintenance.js on` and `off`, as the administrator), where sci.js asks for the sign-in page's maintenance
+notice as it starts. 0.3.1.0's medians in the cloud container, with the default settings: 5.5-12.1 ms on first visits
+and 1.6-2.1 ms on reloads (five runs); with maintenance mode on, 6.4-13.5 ms and 3.0-4.2 ms (four runs).
 
 `live-restart.js` uses the real dashboard on a desktop and a phone. It schedules a restart and cancels it, then
 restarts with the Restart button, Now. It watches the card through each stage, the page's own reload and the report

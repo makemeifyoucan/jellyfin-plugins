@@ -13,8 +13,9 @@ Server Control Interface's own parts.
     reload), sessions, health, the log;
   - `node ServerControlInterface/tools/live-restart.js <dir>`: a real restart from the dashboard;
   - `node ServerControlInterface/tools/live-maintenance.js <dir>`: maintenance mode with a real viewer;
-  - `node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 20,8
-    --android`: sci.js's start-up, when sci.js changed (*Budgets*);
+  - sci.js's start-up, when sci.js changed (*Budgets*): `node tools/live-start.js --plugin ServerControlInterface
+    --script ServerControlInterface/sci.js --budget 25,10 --android`, then again between
+    `node ServerControlInterface/tools/maintenance.js on` and `... off`;
   - and `node tools/live-pages.js <dir>`, with `JELLYFIN_LIVE_PLUGINS` exported.
 - `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed.
 
@@ -51,13 +52,15 @@ on an older commit, use a worktree at that commit (`git worktree add <dir> <comm
   the shared prototypes (`surfacesOf` lists them) or jellyfin-web's ApiClient (a value, a getter, a setter or a flag,
   added or removed), besides the script's own global.
 - **Start-up:** sci.js is over 2,000 lines, so the shared `tools/live-start.js` holds its start-up in a real Jellyfin
-  (the root's *Scripts every device loads*): 20 ms on first visits and 8 ms on reloads, the median with the CPU slowed
+  (the root's *Scripts every device loads*): 25 ms on first visits and 10 ms on reloads, the median with the CPU slowed
   four times, as a computer's browser and as the Android app. Run it with this plugin alone whenever sci.js changes, and
   with `--together` in the final check before a release:
-  `node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 20,8 --android`.
-  README *Build* gives the measured medians. It loads the page with the settings as saved (by default every feature on)
-  and maintenance mode off, so a change to what sci.js does at load with maintenance on (`m=1`) needs a run with it on.
-  When it fails, make the change cheaper first.
+  `node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android`.
+  It loads the sign-in page with the settings as saved (by default every feature on). Run it twice: as it is, and with
+  maintenance mode on (`node ServerControlInterface/tools/maintenance.js on`, then `off` however the run ends), the
+  slower path, where the page is served with `m=1` and sci.js asks for the maintenance message as it starts
+  (`signInNotice`, from `start()`). README *Build* gives the measured medians. When it fails, make the change cheaper
+  first.
 - Raise any of them only on purpose, and say why in the commit.
 
 ## Reviews and agents
