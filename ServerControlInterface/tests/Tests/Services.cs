@@ -420,6 +420,18 @@ static class Services
         var listedNames = string.Join(",", listed.Select(f => f.Name));
         check("log: files with one write time listed by name, newest part first: the page's newest is the server's",
             listedNames == $"log_{day}_002.log,log_{day}_001.log,log_{day}.log" && listed[0].Name == LogReader.Newest(listed), listedNames);
+
+        // A follow names the newest server log, so a page following an older one moves on to it; a conversion's log
+        // written since doesn't count, and a read that isn't a follow names none. With no file asked, the same newest.
+        var ffmpeg = Path.Combine(sameTime, "log", "FFmpeg.Transcode-2026-12-12_00-00-00_x.log");
+        File.WriteAllText(ffmpeg, "ffmpeg version 7.1\n");
+        File.SetLastWriteTimeUtc(ffmpeg, now.AddMinutes(1));
+        var followed = logApi.Read($"log_{day}.log", null, null, null, 0, null).Value;
+        var read = logApi.Read($"log_{day}.log", null, null, null, null, null).Value;
+        var newest = logApi.Read(null, null, null, null, null, null).Value;
+        check("log: a follow names the newest server log, a conversion's newer log not counted; a plain read names none; no file reads the newest",
+            followed?.Newest == $"log_{day}_002.log" && read is { Newest: null } && newest?.File == $"log_{day}_002.log",
+            $"{followed?.Newest} / {read?.Newest} / {newest?.File}");
     }
 
     // The controllers as an API key calls them (Jellyfin names it ""), from a page that went away at once (the request's

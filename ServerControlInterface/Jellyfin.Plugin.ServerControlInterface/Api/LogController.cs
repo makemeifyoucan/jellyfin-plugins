@@ -51,7 +51,7 @@ public sealed class LogController : ControllerBase
     public ActionResult<LogPage> Read([FromQuery] string? file, [FromQuery] string? level, [FromQuery] string? q, [FromQuery] long? before, [FromQuery] long? after, [FromQuery] int? limit)
     {
         Response.Headers.CacheControl = "no-store";
-        var name = string.IsNullOrEmpty(file) ? LogReader.Newest(Files().Value ?? Array.Empty<LogFileLine>()) : file;
+        var name = string.IsNullOrEmpty(file) ? NewestServerLog() : file;
         if (name is null)
         {
             return new LogPage();
@@ -75,13 +75,41 @@ public sealed class LogController : ControllerBase
 
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return LogReader.Read(stream, name, LogReader.MinLevel(level), q, before, after, Math.Clamp(limit ?? 200, 1, MaxLimit));
+            LogPage page;
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                page = LogReader.Read(stream, name, LogReader.MinLevel(level), q, before, after, Math.Clamp(limit ?? 200, 1, MaxLimit));
+            }
+
+            if (after is not null)
+            {
+                page.Newest = NewestServerLog();
+            }
+
+            return page;
         }
         catch (IOException ex)
         {
             _logger.LogWarning(ex, "Server Control Interface: couldn't read {File}", name);
             return Problem("The log file couldn't be read.", statusCode: 500);
         }
+    }
+
+    /// <summary>
+    /// The newest of Jellyfin's own logs, or null. Asked at every follow (every 2 s while a page follows), so the names
+    /// are sorted out first and only the server's few logs are looked at, not every conversion's (FFmpeg) log as
+    /// <see cref="Files"/> does.
+    /// </summary>
+    private string? NewestServerLog()
+    {
+        var dir = _paths.LogDirectoryPath;
+        if (!Directory.Exists(dir))
+        {
+            return null;
+        }
+
+        return LogReader.Newest(Directory.EnumerateFiles(dir).Select(f => Path.GetFileName(f))
+            .Where(n => LogReader.SafeName(n) && LogReader.KindOf(n) == "server")
+            .Select(n => new LogFileLine { Name = n, ModifiedUtc = System.IO.File.GetLastWriteTimeUtc(Path.Combine(dir, n)), Kind = "server" }));
     }
 }
