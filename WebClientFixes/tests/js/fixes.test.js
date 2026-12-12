@@ -8270,7 +8270,7 @@ async function speedChanges(fixes, opts = {}) {
     // songs play in another plugin's player, opts.ownQueue in one of Jellyfin's with a queue of its own (getPlaylist, as
     // the Android app's ExoPlayer: playbackManager's flow kept here, to show the fix stays out); opts.appVideo: the video
     // player is the Android app's (getPlaylist), which playbackManager hands the list once the server has answered
-    // (sendPlaybackListToPlayer: play({ items })), never current nor announcing playbackstart; opts.quick: the 10 s a clean pass waits made short;
+    // (sendPlaybackListToPlayer: play({ items })), never current nor announcing playbackstart;
     // opts.fixedStop: the audio player fires 'stopped' even holding nothing (as a Jellyfin without the bug would);
     // opts.precheck: playInternal's checks before playAfterBitrateDetect (runInterceptors, detectBitrate) held
     // (precheck()); opts.fade: the audio player's stop(true) fades out first (fade(): its end, then 'stopped' and
@@ -8282,10 +8282,6 @@ async function speedChanges(fixes, opts = {}) {
         const s = await setup(fixes, { before: win => {
             win.Events = jellyfinEvents();
             win.Loading = { shown: false, show() { this.shown = true; }, hide() { this.shown = false; } };
-            if (opts.quick) {
-                const later = win.setTimeout.bind(win);
-                win.setTimeout = (fn, ms, ...a) => later(fn, ms === 10000 ? 100 : ms, ...a);
-            }
         } });
         const w = s.w, ev = w.Events;
         const held = list => new Promise((resolve, reject) => list.push({ resolve, reject }));
@@ -8670,16 +8666,16 @@ async function speedChanges(fixes, opts = {}) {
     });
     test('next-stop', async check => {
         // Checking and watching: the bug reported, and repaired. A Stop Jellyfin carried out with nothing played after,
-        // Stop before nextTrack: a clean pass once 10 s have gone by (made short here) where the player held nothing (a
+        // Stop before nextTrack: a clean pass once 10 s have gone by where the player held nothing (a
         // song's end, the audio player hearing the Stop as a Jellyfin without the bug would); two episodes (the video
         // player hears a Stop even empty) tell nothing.
-        const runs = await Promise.all([['f=&c=next-stop', 'audio'], ['f=&w=next-stop', 'audio'], ['f=&c=next-stop', 'audio', { quick: true, fixedStop: true }], ['f=&c=next-stop', 'video', { quick: true }],
-            ['f=&c=next-stop', 'video', { quick: true }]].map(([f, kind, o]) => nextStops(f, kind, o)));
+        const runs = await Promise.all([['f=&c=next-stop', 'audio'], ['f=&w=next-stop', 'audio'], ['f=&c=next-stop', 'audio', { fixedStop: true }], ['f=&c=next-stop', 'video'],
+            ['f=&c=next-stop', 'video']].map(([f, kind, o]) => nextStops(f, kind, o)));
         const [asked, watched, clean, episodes, late] = runs;
         for (const t of [asked, watched]) { await t.ends(); await t.user(); await t.stop(); await t.fetch(); }
         for (const t of [clean, episodes]) { await t.ends(); await t.stop(); await t.user(); }
         await late.ends(); await late.user(); await late.stop(); await late.fetch();
-        await wait(300);
+        await wait(10100);
         check('next-stop check: the bug, once, and repaired', checksOf(asked) === 'next-stop:bug' && asked.stopped() && asked.next.plays === 0, `${checks(asked.posts)} ${nextStopDetail(asked)}`);
         check('next-stop watch: the bug reported, and the fix back on (repaired)', checksOf(watched) === 'next-stop:bug' && watched.stopped() && modeOf(watched.w, 'next-stop') === 'fix', checksOf(watched));
         check('next-stop check: Jellyfin carrying out a Stop the player held nothing for (a song\'s end), nothing played after: a clean pass, nothing counted', clean.stopped() && checksOf(clean) === 'next-stop:clean' && !appliedCount(clean.w, 'next-stop'), `${checks(clean.posts)} ${nextStopDetail(clean)}`);
