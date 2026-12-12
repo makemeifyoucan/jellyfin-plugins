@@ -52,7 +52,7 @@ as its last line, and exits non-zero on a failure.
 - Respect nullable types. Use `!` only with a comment saying why.
 - Dispose with `using`.
 - The build has 0 warnings. `Directory.Build.targets` makes every warning in a plugin's project an error, unused usings
-  (IDE0005) included.
+  (IDE0005) included, except NuGet's audit warnings: an advisory on a package Jellyfin pulls in is no plugin's to fix.
 - A type per file, except small types only one other type uses (a plugin's `CLAUDE.md` names any other exception).
 
 ## One plugin per conversation
@@ -65,9 +65,12 @@ as its last line, and exits non-zero on a failure.
 - Exception: a Jellyfin bug that hits audiobooks in DogEar's player is fixed in DogEar.
 - Web Client Fixes acts only on Jellyfin's own players; DogEar only on its own. Neither looks for the other. A hook both
   wrap (`Events.trigger`, playbackManager's `play`, `stop`, `seekMs`) is wrapped once by each, and each passes the call
-  on. Either can load first.
+  on. Each keeps the marks the other sets on its wrapper (DogEar's `__dogearStop`, kept by Web Client Fixes'
+  `keepMarks`). Either can load first.
 - Shipped code (what goes in a plugin's zip) is never shared. A patch two plugins need is written in each. The first to
-  fix it puts a copy (commit, code, tests) in an item for the other, and does the same for later changes.
+  fix it puts a copy (commit, code, tests) in an item for the other, and does the same for later changes. DogEar first:
+  a `wcf-` item when the bug also hits Jellyfin's own players. Web Client Fixes first: a `dogear-` item only when it
+  also hits books in DogEar's player or pages. A patch every plugin needs gets an item for each, plus an `all-` item.
 - When your plugin conflicts with Web Client Fixes, Web Client Fixes changes: add a `wcf-` item.
 
 ## Each plugin alone
@@ -75,7 +78,7 @@ as its last line, and exits non-zero on a failure.
 - Build, test and run your plugin alone: `./build.sh --plugin <Folder>` and
   `JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh`.
 - All plugins together only for the final check before a release (`./build.sh --manifest`, then the live checks with
-  every plugin installed) and for `tools/dev-check.sh` on Jellyfin's next version.
+  every plugin installed), for `tools/dev-check.sh` on Jellyfin's next version, and for a change to the shared files.
 
 ## The lock
 
@@ -91,6 +94,7 @@ as its last line, and exits non-zero on a failure.
 - Never `git stash`: every worktree shares it.
 - Lanes only where files don't overlap. Three or four agents at a time.
 - Run `npm ci` in the main checkout before making worktrees when `package-lock.json` changed.
+- Once their commits are in (`git cherry HEAD <branch>` shows each as `-`), remove the worktrees and their branches.
 
 ## Changing a plugin's code
 
@@ -98,9 +102,10 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 
 **One kind of change per commit:**
 - **Reorganize:** moves, comments, layout. Nothing else. Prove it with `tools/check-moves.sh --plugin <Folder> <base>`,
-  not by reading. Read what the tool lists as not checked.
-- **Simplify:** the same behaviour from different code. A test pinning the path goes first and still passes after. A
-  bug it finds is a fix, in its own commit. A redesign it suggests becomes an item.
+  not by reading. Read what the tool lists as not checked, and give those files a `medium` review. Every suite keeps
+  its pass count.
+- **Simplify:** the same behaviour from different code, never inside a reorganize commit. A test pinning the path goes
+  first and still passes after. A bug it finds is a fix, in its own commit. A redesign it suggests becomes an item.
 - **Fix:** the steps below.
 - **Feature:** a plan in an item (problem, Jellyfin code it relies on, commits, tests, live checks, review level,
   effort range), agreed by the user before the first commit. Stop and report when the effort passes twice its top.
@@ -124,7 +129,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 3. **Write a test that fails on the old code.**
 4. **Touch only your own players and elements.**
 5. **Run the live check alone.**
-6. **Record it:** the ledger entry, a `release` item with the device steps, and the other plugin's copy if needed.
+6. **Record it:** the ledger entry, a `release` item with the device steps (the release moves them to the device
+   checklist), and the other plugin's copy if needed.
 7. **Search for the same mistake** elsewhere in your plugin.
 
 **An idea** (a question whose answer isn't known) starts when the user picks it:
@@ -149,8 +155,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Every phone, TV, browser and app loads and runs a plugin's device scripts on every page load.
 - Wrap each shared function (`Events.trigger`, playbackManager's, `fetch`, `XMLHttpRequest`) once, through one wrapper
   with a table of handlers.
-- Code on every DOM change, `timeupdate`, timer tick or request returns at once when its feature is off. It reads no
-  layout before that. A timer does nothing while the page is hidden.
+- Code on every DOM change, `timeupdate`, timer tick or request returns at once when its feature is off or the page
+  isn't its own. It reads no layout before that. A timer does nothing while the page is hidden.
 - Over 500 lines: a test enforces its compressed size and its list of wraps. Over 2,000 lines: also its start-up time
   (`tools/live-start.js`). Raise a budget only on purpose, and say why in the commit.
 - Server code on every request returns after one check when its feature is off.
@@ -169,7 +175,9 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   after a batch over 1,000 lines, and when the user asks.
 - Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file.
   A first release and a batch over 1,000 lines reorganize before the next version commit. Reorganize only when no other
-  open branch changes the same files, and never between a version commit and its manifest.
+  open branch changes the same files, and never between a version commit and its manifest. When such a branch holds up
+  a release, merge it if it is yours; otherwise the user chooses between waiting and releasing without the reorganize
+  (it then comes before the following version commit). A first release always waits.
 
 ## The cloud environment
 
