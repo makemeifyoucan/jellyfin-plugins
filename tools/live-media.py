@@ -7,7 +7,7 @@
 #   ./tools/live-media.py --files-only         the files alone, no server
 #
 # With a server, in the same check as its start, inside the build lock (CLAUDE.md, The lock):
-#   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c
+#   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
 #       'trap "./tools/live-server.sh stop" EXIT; ./tools/live-server.sh && ./tools/live-media.py && <the checks>'
 #
 # Run it again at any time: it makes only the files that are missing, adds only the libraries that are missing, and

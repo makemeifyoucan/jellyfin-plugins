@@ -3,7 +3,7 @@
 # settings pages, APIs and device scripts live instead of only in jsdom and stylesheet renders.
 #
 #   ./build.sh                    (the zips the server installs)
-#   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c
+#   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
 #       'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=<Folder>;
 #       ./tools/live-server.sh && node tools/live-pages.js out'
 #

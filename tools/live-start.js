@@ -3,7 +3,7 @@
 // (*Scripts every device loads*) asks of every device script over 2,000 lines.
 //
 //   (inside the build lock, with the server:
-//   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c
+//   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
 //   'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=<Folder>; ./tools/live-server.sh &&
 //   node tools/live-start.js ...')
 //   node tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> [--android]
