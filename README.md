@@ -126,7 +126,7 @@ plugin loading, how `index.html` is served). A plugin built for 12 loads on a ne
 ./build.sh --no-tests                                 # the zips, as users install them
 ./tools/dev-check.sh 13.0-rc1                         # or unstable, unstable-<YYYYMMDDHH>
 export JELLYFIN_VERSION=13.0-rc1 JELLYFIN_LIVE_DIR=/tmp/jellyfin-live-13.0-rc1   # a plugin's own checks on it:
-JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # that plugin alone, then its live checks
+JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh   # that plugin alone, then its live checks (inside the lock, above)
 unset JELLYFIN_VERSION JELLYFIN_LIVE_DIR              # back to the stable server
 ```
 
@@ -173,7 +173,8 @@ request is merged, so `main`'s `manifest.json` never lists a version Jellyfin ca
 2. The final check, the one time every plugin is built and tested together: `./build.sh --manifest --release <Folder>`
    (one `--release` for each plugin released) builds them all, runs every test (the side-by-side ones included), adds
    the new version to `manifest.json`, and writes the zip and its release notes to `artifacts/`. A release that changes
-   a settings page or a device script is also checked live with every plugin installed (`./tools/live-server.sh`).
+   a settings page or a device script is also checked live with every plugin installed (`./tools/live-server.sh`, inside
+   the build lock: *Checking the plugins in a real Jellyfin*).
    Versions already listed are left alone. A plugin `--release` names whose build changed under its listed version, or
    didn't change at all, stops it and asks for a new version number; another plugin's changed build only gets a warning,
    as not released (a plugin changes after its release until its next version is set). Run it once per version

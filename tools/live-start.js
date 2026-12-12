@@ -2,7 +2,9 @@
 // How long a device script takes to start in a real Jellyfin, held to a budget: the start-up check the root CLAUDE.md
 // (*Scripts every device loads*) asks of every device script over 2,000 lines.
 //
-//   JELLYFIN_LIVE_PLUGINS=<Folder> ./tools/live-server.sh
+//   (inside the build lock, with the server: flock -o <repository>/.git/build.lock bash -c
+//   'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=<Folder>; ./tools/live-server.sh &&
+//   node tools/live-start.js ...')
 //   node tools/live-start.js --plugin <Folder> --script <url part> --budget <first>,<later> [--android]
 //                            [--total <first>,<later>] [--init <file> | --init-module <file>]
 //                            [--first <n>] [--later <n>] [--together]
@@ -420,11 +422,11 @@ async function main() {
         process.exit(2);
     }
     if (others.length && !options.together) {
-        console.error(`also installed: ${others.join(', ')}. Check ${name} alone (JELLYFIN_LIVE_PLUGINS=${options.plugin} ./tools/live-server.sh), or pass --together for the final check before a release.`);
+        console.error(`also installed: ${others.join(', ')}. Check ${name} alone (JELLYFIN_LIVE_PLUGINS=${options.plugin} ./tools/live-server.sh, inside the build lock), or pass --together for the final check before a release.`);
         process.exit(2);
     }
     if (options.together && missing.length) {
-        console.error(`--together needs every plugin installed and active; not running: ${missing.join(', ')}. Start the live server with every plugin (./tools/live-server.sh with no setting).`);
+        console.error(`--together needs every plugin installed and active; not running: ${missing.join(', ')}. Start the live server with every plugin (./tools/live-server.sh with no setting, inside the build lock).`);
         process.exit(2);
     }
     console.log(`${name} ${own.Version}, ${options.script}${initFile ? ', set up by ' + initFile : ''}, CPU slowed ${SLOWDOWN}x, ${options.first} first visits and ${options.later} reloads` +

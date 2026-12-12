@@ -2,7 +2,7 @@
 # Test media for the live checks: short files made with ffmpeg under $JELLYFIN_LIVE_DIR/media, a library for each set
 # on the server tools/live-server.sh runs, a wait for the scan, and a map of the items' ids for probes to read.
 #
-#   ./tools/live-server.sh
+#   ./tools/live-server.sh                     (inside the build lock, as every live check: CLAUDE.md, The lock)
 #   ./tools/live-media.py                      movies, shows, music and books
 #   ./tools/live-media.py --sets movies,livetv
 #   ./tools/live-media.py --files-only         the files alone, no server
