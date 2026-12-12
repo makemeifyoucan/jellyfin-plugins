@@ -285,9 +285,22 @@ public sealed partial class BookService
             }
         }
 
-        // Onto the record as it is now: its other fields changed since the read above (an Identify's ForgetItemEdits, a
-        // cover) stay. The chapters are this list's, built on the read above, so they are saved only if the record's
-        // chapters are still the ones read: another admin's chapter save, or a convert's migration moving them to the new
+        if (SaveChapterEdit(book, read, edit, save) is { } refused)
+        {
+            return refused;
+        }
+
+        ChaptersChanged();
+        return null;
+    }
+
+    // Saves a chapter edit built on the record as <paramref name="read"/> had it: the record, then Jellyfin's chapters of
+    // the files it changes (<paramref name="save"/>). Returns why it wasn't saved, or null.
+    private string? SaveChapterEdit(Book book, (string Chapters, FileKey? FirstFile) read, ChapterEdit edit, List<(BaseItem File, IReadOnlyList<ChapterMark> Marks)> save)
+    {
+        // Onto the record as it is now: its other fields changed since the edit's read (an Identify's ForgetItemEdits, a
+        // cover) stay. The chapters are this list's, built on that read, so they are saved only if the record's chapters
+        // are still the ones read: another admin's chapter save, or a convert's migration moving them to the new
         // files, landing in between was replaced, keyed to the old files (dogear-chapter-save-races). The record and
         // Jellyfin's chapters are saved in one hold of _chapterSaves, so two saves reach Jellyfin in the record's order.
         lock (_chapterSaves)
@@ -326,7 +339,6 @@ public sealed partial class BookService
             }
         }
 
-        ChaptersChanged();
         return null;
     }
 

@@ -96,40 +96,7 @@ public sealed partial class M4bCombiner
                 }
             }
 
-            // The commit: originals aside, the new files in place. If any of it fails, everything moved goes back, so
-            // the book is left as it was (the new files are then deleted with the other leftovers below). A listener is
-            // looked for once the migration is recorded, just before the files move: recording it reads every user's
-            // place, bookmarks and played marks, and Play pressed meanwhile would have the files moved from under it.
-            var converted = outputs.SelectMany(o => o.Inputs).ToHashSet();
-            var newPaths = NewFileList(book, oneFile, outputs);
-            var originals = book.Files.Where((_, i) => converted.Contains(i)).Select(f => f.Path).ToList();
-            job.Committing = true;
-            job.NewPaths = newPaths;
-            job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
-            NoteJob(job);
-            RecordMigration(book, newPaths);
-            var moved = new List<(string From, string To)>();
-            var placed = new List<string>();
-            try
-            {
-                if (IsPlaying(book))
-                {
-                    throw new InvalidOperationException("Someone started listening while it was being converted; nothing was changed. Try again later.");
-                }
-
-                MoveOriginals(folder, originals, moved);
-                foreach (var o in outputs)
-                {
-                    File.Move(o.Partial, o.Final);
-                    placed.Add(o.Final);
-                }
-            }
-            catch
-            {
-                keepRecord = !UndoCommit(folder, placed, moved, newPaths);
-                throw;
-            }
-
+            Commit(book, folder, oneFile, outputs, job, ref keepRecord);
             _monitor.ReportFileSystemChanged(folder);
             status.State = "done";
             status.Percent = 100;
@@ -156,6 +123,44 @@ public sealed partial class M4bCombiner
                 _runningFile.Delete(); // done, or undone: nothing left for a start to clean up (a failure is logged)
             }
             _one.Release();
+        }
+    }
+
+    // The commit: originals aside, the new files in place. If any of it fails, everything moved goes back, so the book is
+    // left as it was (the new files are then deleted with the other leftovers). <paramref name="keepRecord"/> is set when
+    // an original couldn't be put back: the job's record stays for the next start.
+    private void Commit(Book book, string folder, bool oneFile, List<Output> outputs, RunningJob job, ref bool keepRecord)
+    {
+        // A listener is looked for once the migration is recorded, just before the files move: recording it reads every
+        // user's place, bookmarks and played marks, and Play pressed meanwhile would have the files moved from under it.
+        var converted = outputs.SelectMany(o => o.Inputs).ToHashSet();
+        var newPaths = NewFileList(book, oneFile, outputs);
+        var originals = book.Files.Where((_, i) => converted.Contains(i)).Select(f => f.Path).ToList();
+        job.Committing = true;
+        job.NewPaths = newPaths;
+        job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
+        NoteJob(job);
+        RecordMigration(book, newPaths);
+        var moved = new List<(string From, string To)>();
+        var placed = new List<string>();
+        try
+        {
+            if (IsPlaying(book))
+            {
+                throw new InvalidOperationException("Someone started listening while it was being converted; nothing was changed. Try again later.");
+            }
+
+            MoveOriginals(folder, originals, moved);
+            foreach (var o in outputs)
+            {
+                File.Move(o.Partial, o.Final);
+                placed.Add(o.Final);
+            }
+        }
+        catch
+        {
+            keepRecord = !UndoCommit(folder, placed, moved, newPaths);
+            throw;
         }
     }
 
