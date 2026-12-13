@@ -1260,10 +1260,11 @@ await hwApp.StopAsync();
 
 // ---------------- library-add-scan on the server: a library added while a library scan runs is left unscanned
 // Jellyfin 12.4's LibraryManager.AddVirtualFolder with StartScanInBackground (3939-3949), as LibraryStructureController
-// below does it: refreshLibrary=true while IsScanRunning drops the scan; while idle, Jellyfin's own scan starts. The test
-// plays the scan's runs (LibWorld: started at a progress, ended with a status, which raises TaskCompleted as TaskManager
-// does) and whether a run reached a library (its folder's children). rerun: the run going ends during the add and another
-// starts; fail: the add throws.
+// below does it: refreshLibrary=true while IsScanRunning drops the scan; while idle, Jellyfin's own scan starts; a name
+// taken gets a number (Movies2). The test plays the scan's runs (LibWorld: started at a progress, ended with a status,
+// which raises TaskCompleted as TaskManager does) and whether a run reached a library (its folder's children).
+// rerun: the run going ends during the add and another starts; fail: the add throws; shares: the library's folder is
+// another library's; short: a filter of the action's own answers instead of it.
 var libWorld = new LibWorld();
 var libScanTask = Fake<MediaBrowser.Model.Tasks.IScheduledTask>.Of((m, a) => m.Name == "get_Key" ? "RefreshLibrary" : null);
 var libWorker = Fake<MediaBrowser.Model.Tasks.IScheduledTaskWorker>.Of((m, a) => m.Name switch
@@ -1274,6 +1275,7 @@ var libWorker = Fake<MediaBrowser.Model.Tasks.IScheduledTaskWorker>.Of((m, a) =>
     _ => null,
 });
 libWorld.Worker = libWorker;
+// a: the call's arguments, which every method answered here takes.
 var libTasks = Fake<MediaBrowser.Model.Tasks.ITaskManager>.Of((m, a) =>
 {
     switch (m.Name)
@@ -1286,7 +1288,7 @@ var libTasks = Fake<MediaBrowser.Model.Tasks.ITaskManager>.Of((m, a) =>
 });
 var libManager = Fake<ILibraryManager>.Of((m, a) => m.Name switch
 {
-    "get_IsScanRunning" => libWorld.Running,
+    "get_IsScanRunning" => libWorld.ScanRunning(),
     "GetVirtualFolders" => libWorld.Libraries(),
     "FindByPath" => libWorld.FolderAt((string)a![0]!),
     "GetCount" => libWorld.Children(((InternalItemsQuery)a![0]!).ParentId),
@@ -1318,7 +1320,7 @@ cfg.FixLibraryAddScan = true;
 using (var libHttp = new HttpClient())
 {
     // Adds a library (a folder on disk holding a file, unless empty), as the dashboard does: refreshLibrary=true.
-    async Task<HttpStatusCode> LibAdd(string name, bool refresh = true, string device = "admin-pc", string path = "/Library/VirtualFolders", string extra = "", bool empty = false)
+    async Task<HttpStatusCode> LibAddAsync(string name, bool refresh = true, string device = "admin-pc", string path = "/Library/VirtualFolders", string extra = "", bool empty = false)
     {
         libWorld.Disk(name, empty);
         var req = new HttpRequestMessage(HttpMethod.Post, $"{libBase}{path}?name={name}&refreshLibrary={(refresh ? "true" : "false")}{extra}");
@@ -1330,9 +1332,10 @@ using (var libHttp = new HttpClient())
     }
 
     int LibStepped() => libLog.Status().Single(x => x.Id == "library-add-scan").Count;
+    string LibReason() => S(libRetire, "library-add-scan").Reason ?? string.Empty;
 
     // Added while idle: Jellyfin's own scan; nothing more.
-    await LibAdd("idle");
+    await LibAddAsync("idle");
     var jellyfinStarted = libWorld.Running && libWorld.Progress == 0;
     libWorld.Reach("idle");
     libWorld.End();
@@ -1340,79 +1343,102 @@ using (var libHttp = new HttpClient())
 
     // The bug: added at 58%, Jellyfin drops its scan: asked for again at once, while the run goes, and counted.
     libWorld.Start(58);
-    await LibAdd("late");
+    await LibAddAsync("late");
     var duringRun = libWorld.Queued == 1 && libWorld.QueuedWhileRunning;
     libWorld.End();
     Check("library-add-scan: added during a scan: its scan asked for again while the scan runs (Jellyfin's queue runs it after), counted", duringRun && libWorld.Queued == 1 && LibStepped() == 1 && libLog.Status().Single(x => x.Id == "library-add-scan").LastDetail?.Contains("the library late", StringComparison.Ordinal) == true, $"{duringRun} queued {libWorld.Queued} stepped {LibStepped()}");
 
     // Added as the run starts (0%, the libraries not listed yet): asked for all the same, the scan it didn't need.
     libWorld.Start(0);
-    await LibAdd("early");
+    await LibAddAsync("early");
     libWorld.Reach("early");
     libWorld.End();
     Check("library-add-scan: added as a scan starts: asked for all the same", libWorld.Queued == 2 && LibStepped() == 2, $"queued {libWorld.Queued}");
 
     // Left alone: refreshLibrary=false, an add that failed, another action, an add over which the run ended and another
-    // started (Jellyfin's look may have found the scan idle).
+    // started (Jellyfin's look may have found the scan idle), an add a filter of the action's own answered instead.
     libWorld.Start(40);
-    await LibAdd("norefresh", refresh: false);
-    var failed = await LibAdd("broken", extra: "&fail=1");
-    await LibAdd("otheraction", path: "/Library/VirtualFolders/Paths");
-    await LibAdd("rerun", extra: "&rerun=1");
+    await LibAddAsync("norefresh", refresh: false);
+    var failed = await LibAddAsync("broken", extra: "&fail=1");
+    await LibAddAsync("otheraction", path: "/Library/VirtualFolders/Paths");
+    await LibAddAsync("rerun", extra: "&rerun=1");
+    var shortAnswer = await LibAddAsync("short", extra: "&short=1");
+    var notAdded = !libWorld.Libraries().Any(l => l.Name == "short");
     libWorld.End();
-    Check("library-add-scan: refreshLibrary=false, a failed add, another action, the run ending during the add: nothing", failed == HttpStatusCode.InternalServerError && libWorld.Queued == 2 && LibStepped() == 2, $"{failed} queued {libWorld.Queued}");
+    Check("library-add-scan: refreshLibrary=false, a failed add, another action, the run ending during the add, an add not run: nothing", failed == HttpStatusCode.InternalServerError && shortAnswer == HttpStatusCode.Accepted && notAdded && libWorld.Queued == 2 && LibStepped() == 2, $"{failed} {shortAnswer} {notAdded} queued {libWorld.Queued}");
+
+    // A run ending while the scan is looked at before the add, and Jellyfin's queued scan starting: its parts don't go
+    // together (running, with the new run's end), so the add isn't taken for one made during a run.
+    libWorld.Start(99);
+    libWorld.EndOnScanRead = true;
+    await LibAddAsync("torn");
+    libWorld.End();
+    Check("library-add-scan: a run ending while the scan is looked at before the add: nothing", libWorld.Queued == 2, $"queued {libWorld.Queued}");
 
     // Two libraries in one run: each asked for (Jellyfin's queue makes them one run), both counted.
     libWorld.Start(70);
-    await LibAdd("two-a");
-    await LibAdd("two-b");
+    await LibAddAsync("two-a");
+    await LibAddAsync("two-b");
     libWorld.End();
     Check("library-add-scan: two libraries added during one scan: each asked for, both counted", libWorld.Queued == 4 && LibStepped() == 4, $"queued {libWorld.Queued} stepped {LibStepped()}");
 
     // Switched off: the bug; back on, no restart: asked for.
     cfg.FixLibraryAddScan = false;
     libWorld.Start(70);
-    await LibAdd("off");
+    await LibAddAsync("off");
     libWorld.End();
     var offQueued = libWorld.Queued;
     cfg.FixLibraryAddScan = true;
     libWorld.Start(70);
-    await LibAdd("on");
+    await LibAddAsync("on");
     libWorld.End();
     Check("library-add-scan: switched off, the bug: nothing asked for; back on, no restart: asked for", offQueued == 4 && libWorld.Queued == 5, $"off {offQueued} on {libWorld.Queued}");
 
     // Checking, after a Jellyfin upgrade: asked for at the add as always; as the run ends, a library it reached (added
-    // past 0%) is a clean pass, a missed one the bug. An add at 0%, nothing on disk, a run cancelled: nothing.
+    // past 0%) is a clean pass, a missed one the bug. Nothing: an add at 0%, nothing on disk, a run cancelled, a folder
+    // another library holds (its items there before the add); asked for even when looking at the libraries fails.
     libRetire.OnStartup(new Version(12, 5, 0), cfg);
     var libChecking = libRetire.Modes(cfg).Check.Contains("library-add-scan");
     var queued = libWorld.Queued;
     libWorld.Start(58);
-    await LibAdd("c-clean", device: "c1");
+    await LibAddAsync("c-clean", device: "c1");
     libWorld.Reach("c-clean");
     libWorld.End();
     var libClean = S(libRetire, "library-add-scan");
     libWorld.Start(0);
-    await LibAdd("c-zero", device: "c2");
+    await LibAddAsync("c-zero", device: "c2");
     libWorld.End();
     libWorld.Start(58);
-    await LibAdd("c-empty", device: "c3", empty: true);
+    await LibAddAsync("c-empty", device: "c3", empty: true);
     libWorld.End();
     libWorld.Start(58);
-    await LibAdd("c-cancelled", device: "c5");
+    await LibAddAsync("c-cancelled", device: "c5");
     libWorld.End(MediaBrowser.Model.Tasks.TaskCompletionStatus.Cancelled);
-    var libNothing = S(libRetire, "library-add-scan");
-    Check("library-add-scan: checking, a scan past 0% that reached the library: a clean pass; at 0%, nothing on disk, cancelled: nothing; each asked for", libChecking && libClean.Mode == FixMode.Checking && libClean.Clean == 1 && libNothing.Mode == FixMode.Checking && libNothing.Clean == 1 && libWorld.Queued == queued + 4, $"{libChecking} {libClean.Mode} {libClean.Clean} then {libNothing.Mode} {libNothing.Clean}, queued {libWorld.Queued - queued}");
     libWorld.Start(58);
-    await LibAdd("c-bug", device: "c4");
+    await LibAddAsync("c-shared", device: "c6", extra: "&shares=c-clean");
+    libWorld.End();
+    libWorld.Start(58);
+    libWorld.LibrariesFail = true;
+    await LibAddAsync("c-error", device: "c7");
+    libWorld.LibrariesFail = false;
+    libWorld.End();
+    var libNothing = S(libRetire, "library-add-scan");
+    Check("library-add-scan: checking, a scan past 0% that reached the library: a clean pass; at 0%, nothing on disk, cancelled, another library's folder: nothing; each asked for, even when looking fails", libChecking && libClean.Mode == FixMode.Checking && libClean.Clean == 1 && libNothing.Mode == FixMode.Checking && libNothing.Clean == 1 && libWorld.Queued == queued + 6, $"{libChecking} {libClean.Mode} {libClean.Clean} then {libNothing.Mode} {libNothing.Clean}, queued {libWorld.Queued - queued}");
+
+    // A name taken: Jellyfin adds c-clean2 (on a folder of its own), which the run misses; the c-clean it has scanned
+    // doesn't count for it.
+    libWorld.Start(58);
+    libWorld.Disk("c-other", empty: false);
+    await LibAddAsync("c-clean", device: "c4", extra: "&shares=c-other");
     libWorld.End();
     var libBug = S(libRetire, "library-add-scan");
-    Check("library-add-scan: checking, a missed library: the bug (on until the next upgrade), asked for at the add, not again", libBug.Mode == FixMode.Active && libBug.Reason!.Contains("on c4: a library added during a library scan was left unscanned", StringComparison.Ordinal) && libWorld.Queued == queued + 5, libBug.Reason);
+    Check("library-add-scan: checking, a missed library (its name taken, so renamed): the bug (on until the next upgrade), asked for at the add, not again", libBug.Mode == FixMode.Active && LibReason().Contains("on c4: a library added during a library scan was left unscanned", StringComparison.Ordinal) && libWorld.Queued == queued + 7 && libWorld.Libraries().Any(l => l.Name == "c-clean2"), LibReason());
 
     // An error at the run's end doesn't reach Jellyfin's task manager (it runs its queued tasks after).
     libRetire.OnStartup(new Version(12, 5, 1), cfg);
     libWorld.Start(58);
-    await LibAdd("throws");
-    libWorld.Throw = true;
+    await LibAddAsync("throws");
+    libWorld.Throwing.Add("throws");
     var endThrew = false;
     try
     {
@@ -1423,45 +1449,70 @@ using (var libHttp = new HttpClient())
         endThrew = true;
     }
 
-    libWorld.Throw = false;
+    libWorld.Throwing.Clear();
     Check("library-add-scan: an error looking at the libraries as the run ends doesn't reach the task manager", !endThrew, $"threw {endThrew}");
 
     // Watching (off, after clean passes): nothing asked for at the add; a miss at 0% tells nothing; a missed library past
     // 0% brings the fix back on, and is asked for then, once the task is idle.
-    libRetire.OnStartup(new Version(12, 6, 0), cfg);
-    async Task LibCleanPass(string device, string name)
+    async Task LibCleanPassAsync(string device, string name)
     {
         libWorld.Start(58);
-        await LibAdd(name, device: device);
+        await LibAddAsync(name, device: device);
         libWorld.Reach(name);
         libWorld.End();
     }
 
-    foreach (var device in new[] { "d1", "d2", "d3", "d4" })
+    async Task<bool> LibWatchedAsync(Version jellyfin)
     {
-        await LibCleanPass(device, "w-" + device);
+        libRetire.OnStartup(jellyfin, cfg);
+        foreach (var device in new[] { "d1", "d2", "d3", "d4" })
+        {
+            await LibCleanPassAsync(device, $"w-{device}-{jellyfin}");
+        }
+
+        now = now.AddDays(1);
+        await LibCleanPassAsync("d1", $"w-again-{jellyfin}");
+        return S(libRetire, "library-add-scan").Mode == FixMode.Watching && libRetire.Modes(cfg).Watch.Contains("library-add-scan");
     }
 
-    now = now.AddDays(1);
-    await LibCleanPass("d1", "w-d1-again");
-    var libWatched = S(libRetire, "library-add-scan").Mode == FixMode.Watching && libRetire.Modes(cfg).Watch.Contains("library-add-scan");
+    var libWatched = await LibWatchedAsync(new Version(12, 6, 0));
     queued = libWorld.Queued;
     libWorld.Start(0);
-    await LibAdd("w-zero");
+    await LibAddAsync("w-zero");
     libWorld.End();
     var zeroLeft = libWorld.Queued == queued && S(libRetire, "library-add-scan").Mode == FixMode.Watching;
     libWorld.Start(58);
-    await LibAdd("w-bug", device: "d5");
+    await LibAddAsync("w-bug", device: "d5");
     var atAdd = libWorld.Queued - queued;
     libWorld.End();
     var libBack = S(libRetire, "library-add-scan");
-    Check("library-add-scan: watched after clean passes: nothing asked for at an add; a miss at 0%: nothing; a missed library: back on, and asked for", libWatched && zeroLeft && atAdd == 0 && libBack.Mode == FixMode.Active && libBack.Reason!.Contains("came back", StringComparison.Ordinal) && libWorld.Queued == queued + 1 && !libWorld.QueuedWhileRunning, $"{libWatched} {zeroLeft} at add {atAdd} {libBack.Mode} {libBack.Reason} queued {libWorld.Queued - queued}");
+    Check("library-add-scan: watched after clean passes: nothing asked for at an add; a miss at 0%: nothing; a missed library: back on, and asked for", libWatched && zeroLeft && atAdd == 0 && libBack.Mode == FixMode.Active && LibReason().Contains("came back", StringComparison.Ordinal) && libWorld.Queued == queued + 1 && !libWorld.QueuedWhileRunning, $"{libWatched} {zeroLeft} at add {atAdd} {libBack.Mode} {LibReason()} queued {libWorld.Queued - queued}");
+
+    // Watching, an admin turns the fix back on while the run goes: the library added before gets its scan at the end.
+    libWatched = await LibWatchedAsync(new Version(12, 7, 0));
+    queued = libWorld.Queued;
+    libWorld.Start(58);
+    await LibAddAsync("w-restored");
+    libRetire.Restore("library-add-scan");
+    libWorld.End();
+    Check("library-add-scan: watching, turned back on by an admin during the run: the library added before gets its scan as it ends", libWatched && libWorld.Queued == queued + 1, $"{libWatched} queued {libWorld.Queued - queued}");
+
+    // Watching, two libraries missed in one run, the second unreadable as it ends: the first's bug still gets its scan.
+    libWatched = await LibWatchedAsync(new Version(12, 8, 0));
+    queued = libWorld.Queued;
+    libWorld.Start(58);
+    await LibAddAsync("w-first");
+    await LibAddAsync("w-second");
+    libWorld.Throwing.Add("w-second");
+    libWorld.End();
+    libWorld.Throwing.Clear();
+    Check("library-add-scan: watching, a library unreadable as the run ends: the other's bug still brings its scan", libWatched && S(libRetire, "library-add-scan").Mode == FixMode.Active && libWorld.Queued == queued + 1, $"{libWatched} {S(libRetire, "library-add-scan").Mode} queued {libWorld.Queued - queued}");
 
     // Retired (a Jellyfin listed as having fixed it): left alone.
     var libRetired = RetiredByJellyfin("library-add-scan");
     queued = libWorld.Queued;
     libWorld.Start(58);
-    await LibAdd("retired");
+    await LibAddAsync("retired");
     libWorld.End();
     Check("library-add-scan: retired: left alone", S(libRetired, "library-add-scan").Mode == FixMode.Retired && libWorld.Queued == queued, $"queued {libWorld.Queued - queued}");
 }
@@ -2762,11 +2813,12 @@ sealed class Lines<T> : ILogger<T>
     }
 }
 
-// library-add-scan's test world: the libraries (a folder on disk each, and its folder item with the children a scan
-// gave it), the scan's runs, and the scans queued.
+// library-add-scan's test world: the libraries (each a name and its folders), the folder items with the children a
+// scan gave them, a folder on disk for each, the scan's runs, and the scans queued.
 public sealed class LibWorld
 {
     private readonly string _disk = Directory.CreateTempSubdirectory().FullName;
+    private readonly Dictionary<string, string[]> _libraries = new();
     private readonly Dictionary<string, Folder> _folders = new();
     private readonly HashSet<Guid> _reached = new();
     private DateTime _ended = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -2786,7 +2838,13 @@ public sealed class LibWorld
     // The last scan queued found a scan running, so Jellyfin's queue runs it after.
     public bool QueuedWhileRunning { get; private set; }
 
-    public bool Throw { get; set; }
+    // GetVirtualFolders throws; FindByPath throws for these libraries' folders.
+    public bool LibrariesFail { get; set; }
+
+    public HashSet<string> Throwing { get; } = new();
+
+    // The run ends at the next look at IsScanRunning, after answering it, and Jellyfin's queued scan starts.
+    public bool EndOnScanRead { get; set; }
 
     // The library's folder on disk: holding a file, or nothing.
     public void Disk(string name, bool empty)
@@ -2798,17 +2856,46 @@ public sealed class LibWorld
         }
     }
 
-    // As AddVirtualFolder: the library and its folder item (ValidateTopLibraryFolders), nothing in it.
-    public void Add(string name) => _folders[PathOf(name)] = new Folder { Id = Guid.NewGuid(), Path = PathOf(name) };
+    // As AddVirtualFolder: the library under a name of its own (a number after a name taken), on its own folder or on
+    // another library's, and its folder item (ValidateTopLibraryFolders), nothing in a new one.
+    public void Add(string name, string? shares = null)
+    {
+        var taken = name;
+        for (var n = 2; _libraries.ContainsKey(taken); n++)
+        {
+            taken = name + n;
+        }
 
-    public List<MediaBrowser.Model.Entities.VirtualFolderInfo> Libraries() =>
-        _folders.Keys.Select(p => new MediaBrowser.Model.Entities.VirtualFolderInfo { Name = Path.GetFileName(p), Locations = new[] { p } }).ToList();
+        var path = PathOf(shares ?? name);
+        _libraries[taken] = new[] { path };
+        if (!_folders.ContainsKey(path))
+        {
+            _folders[path] = new Folder { Id = Guid.NewGuid(), Path = path };
+        }
+    }
 
-    public Folder? FolderAt(string path) => Throw ? throw new IOException("the disk went away") : _folders.GetValueOrDefault(path);
+    public List<MediaBrowser.Model.Entities.VirtualFolderInfo> Libraries() => LibrariesFail
+        ? throw new IOException("a library's folder went away")
+        : _libraries.Select(l => new MediaBrowser.Model.Entities.VirtualFolderInfo { Name = l.Key, Locations = l.Value }).ToList();
+
+    public Folder? FolderAt(string path) => Throwing.Any(n => PathOf(n) == path) ? throw new IOException("the disk went away") : _folders.GetValueOrDefault(path);
 
     public int Children(Guid folder) => _reached.Contains(folder) ? 3 : 0;
 
-    // The run going reached the library.
+    public bool ScanRunning()
+    {
+        var running = Running;
+        if (EndOnScanRead)
+        {
+            EndOnScanRead = false;
+            End();
+            Start(0);
+        }
+
+        return running;
+    }
+
+    // The run going reached the library's folder.
     public void Reach(string name) => _reached.Add(_folders[PathOf(name)].Id);
 
     public object? Queue()
@@ -2831,7 +2918,10 @@ public sealed class LibWorld
         Progress = null;
         _ended = _ended.AddMinutes(1);
         Last = new MediaBrowser.Model.Tasks.TaskResult { EndTimeUtc = _ended, Status = status, Key = "RefreshLibrary" };
-        Completed?.Invoke(Worker, new MediaBrowser.Model.Tasks.TaskCompletionEventArgs(Worker!, Last));
+        if (Worker is { } worker)
+        {
+            Completed?.Invoke(worker, new MediaBrowser.Model.Tasks.TaskCompletionEventArgs(worker, Last));
+        }
     }
 
     private string PathOf(string name) => Path.Combine(_disk, name);
@@ -2847,14 +2937,15 @@ public sealed class LibraryStructureController : ControllerBase
     public LibraryStructureController(LibWorld world) => _world = world;
 
     [HttpPost("Library/VirtualFolders")]
-    public ActionResult AddVirtualFolder([FromQuery] string name, [FromQuery] bool refreshLibrary = false)
+    [LibAnswersFirst]
+    public ActionResult AddVirtualFolder([FromQuery] string name, [FromQuery] bool refreshLibrary = false, [FromQuery] string? shares = null)
     {
         if (Request.Query.ContainsKey("fail"))
         {
-            throw new InvalidOperationException("A library with that name exists");
+            throw new InvalidOperationException("A library's folder could not be made");
         }
 
-        _world.Add(name);
+        _world.Add(name, shares);
         if (Request.Query.ContainsKey("rerun"))
         {
             _world.End();
@@ -2874,5 +2965,19 @@ public sealed class LibraryStructureController : ControllerBase
     {
         _world.Add(name);
         return NoContent();
+    }
+}
+
+// short: a filter of the action's own, run inside the fix's (Order 1), answers instead of the action.
+sealed class LibAnswersFirst : Microsoft.AspNetCore.Mvc.Filters.ActionFilterAttribute
+{
+    public LibAnswersFirst() => Order = 1;
+
+    public override void OnActionExecuting(Microsoft.AspNetCore.Mvc.Filters.ActionExecutingContext context)
+    {
+        if (context.HttpContext.Request.Query.ContainsKey("short"))
+        {
+            context.Result = new StatusCodeResult(StatusCodes.Status202Accepted);
+        }
     }
 }

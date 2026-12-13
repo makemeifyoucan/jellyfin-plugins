@@ -266,12 +266,13 @@ What counts, for each fix:
   same object with its type kept is a clean pass, counted for the device of the listing's sign-in. Watching, the bug
   brings the fix back on and the type is put back.
 - `library-add-scan`: checked by the server itself, on a library added (`refreshLibrary=true`) while the scan had
-  passed 0% (it had listed the libraries) and returned during that same run. When the run ends, before the scan the
-  fix queued, the library holding items is a clean pass; its folders holding nothing in Jellyfin, while one holds
-  something on disk, is the bug; both for the device of the add's sign-in. An add at 0% or across two runs, or a run
-  cancelled or failed, tells nothing. A Jellyfin that fixes it by queuing a scan itself still reads as the bug then:
-  its release is retired with `FixedIn`. Watching, nothing is queued at the add; the bug brings the fix back on and
-  the scan is queued then.
+  passed 0% (it had listed the libraries) and returned during that same run, when the one new library is known
+  (Jellyfin may rename it: `Movies2`) and, right after the add, its folders hold nothing in Jellyfin (not a folder
+  another library holds) and one of them something on disk. When the run ends, before the scan the fix queued, the
+  library holding items is a clean pass, still nothing the bug; both for the device of the add's sign-in. An add at 0%
+  or across two runs, or a run cancelled or failed, tells nothing. A Jellyfin that fixes it by queuing a scan itself
+  still reads as the bug then: its release is retired with `FixedIn`. Watching, nothing is queued at the add; at the
+  run's end a missed library gets its scan if the fix is on by then (the bug brought it back, or an admin did).
 - `home-rows`: a watch-status change: a `UserDataChanged` message from the server (heard through jellyfin-web's own
   `apiClient.subscribe`) that changes an item's `Played` or `PlaybackPositionTicks` from what was last heard or cached.
   A favourite isn't one (its button marks `['User', id, 'Items']` stale itself, and its message changes neither), and
@@ -553,11 +554,12 @@ Jellyfin's `LibraryStructureController.AddVirtualFolder` alone, so no other acti
 Scan Media Library task's progress and last result, which tells runs apart) and after it. An add made while a scan
 ran, and returned during that same run, had its scan dropped by `StartScanInBackground`: `QueueLibraryScan` asks for
 it again, and Jellyfin's task manager runs it once the running scan ends, folding it with any other scan queued
-meanwhile. Checking and watching, an add made past 0% is also noted, under a lock, with the library's folders and the
-sign-in; Jellyfin raises `ITaskManager.TaskCompleted` for that run once the task is idle and before it runs the
-queued scan, and there each noted library's folders (`FindByPath`) are looked at: children in Jellyfin, a clean pass;
-none while one of them holds something on disk, the bug. A run cancelled or failed drops what it noted. Any error
-there is logged and kept from Jellyfin's task manager. *Stepped in* counts the scans asked for, for the device of the
+meanwhile. Checking and watching, an add made past 0% is also noted, under a lock, with the new library's folders
+(the one library `GetVirtualFolders` lists after the add and not before) and the sign-in, when those folders
+(`FindByPath`) have no children in Jellyfin yet and one holds something on disk. Jellyfin raises
+`ITaskManager.TaskCompleted` for that run once the task is idle and before it runs the queued scan; there each noted
+library's folders are looked at again: children, a clean pass; none, the bug. A run cancelled or failed drops what it
+noted. Errors are logged, one library at a time, and kept from the add and from Jellyfin's task manager. *Stepped in* counts the scans asked for, for the device of the
 add.
 
 ## Adding a fix for a new Jellyfin bug
