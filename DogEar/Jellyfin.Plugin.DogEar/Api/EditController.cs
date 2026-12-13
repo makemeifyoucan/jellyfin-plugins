@@ -61,7 +61,7 @@ public sealed class EditController : DogEarControllerBase
         return Books.EditChapters(book!, request.Chapters ?? new List<ChapterEditDto>()) is { } why ? BadRequest(why) : Saved();
     }
 
-    /// <summary>Uploads a cover: send the image bytes as the body with an image/* Content-Type.</summary>
+    /// <summary>Uploads a cover: send the bytes of a JPEG, PNG, GIF or WebP image as the body with an image/* Content-Type.</summary>
     [HttpPost("Books/{id}/Image")]
     [Authorize(Policy = Policies.RequiresElevation)]
     [RequestSizeLimit(25_000_000)]
@@ -73,14 +73,14 @@ public sealed class EditController : DogEarControllerBase
             return error;
         }
 
-        var mime = Request.ContentType?.Split(';')[0].Trim() ?? string.Empty;
-        if (!mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+        if (Request.ContentType?.TrimStart().StartsWith("image/", StringComparison.OrdinalIgnoreCase) != true)
         {
             return BadRequest("Send an image with an image/* Content-Type");
         }
 
-        // Streamed to the cover's kept copy as it arrives (the size limit applies while reading).
-        return await Books.SaveCoverAsync(book!, Request.Body, mime, ct).ConfigureAwait(false) ? Saved() : BadRequest("Empty image");
+        // Streamed to the cover's kept copy as it arrives (the size limit applies while reading). Its first bytes, not
+        // the header, say whether it is an image, and of which type.
+        return await Books.SaveCoverAsync(book!, Request.Body, ct).ConfigureAwait(false) ? Saved() : BadRequest("Send a JPEG, PNG, GIF or WebP image");
     }
 
     [HttpPost("Books/{id}/ImageUrl")]

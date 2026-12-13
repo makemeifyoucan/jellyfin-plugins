@@ -302,6 +302,14 @@
             return request(function () {
                 return client().ajax({ type: 'DELETE', url: api.url(path) });
             });
+        },
+        // A file, as it is, through fetch: ApiClient.ajax sends a File as text, its properties in place of its bytes
+        // (jellyfin-apiclient 1.11.0, getFetchPromise). An error status fails, as there.
+        upload: function (path, file, type) {
+            return request(function () {
+                return fetch(api.url(path), { method: 'POST', body: file, headers: { Authorization: 'MediaBrowser Token="' + client().accessToken() + '"', 'Content-Type': type } })
+                    .then(function (r) { if (!r.ok) throw r; });
+            });
         }
     };
 
@@ -6313,7 +6321,7 @@
                     '<div class="abp-edit-cover">' +
                         '<div class="abp-edit-image">' + coverInner(imageUrl(book, 300)) + '</div>' +
                         '<div class="abp-edit-cover-fields">' +
-                            '<label class="raised emby-button abp-upload">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/*" hidden></label>' +
+                            '<label class="raised emby-button abp-upload">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/jpeg,image/png,image/gif,image/webp" hidden></label>' +
                             inputField('coverUrl', 'Cover image URL', '', ' type="url" placeholder="https://"', 'Or upload one. Leave empty to keep the current cover.') +
                             '<div class="fieldDescription abp-cover-note"></div>' +
                         '</div>' +
@@ -6362,7 +6370,7 @@
                 var url = f('coverUrl').value.trim();
                 // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
                 Promise.resolve().then(function () {
-                    return coverFile ? client().ajax({ type: 'POST', url: api.url('Books/' + book.Id + '/Image'), data: coverFile, contentType: coverFile.type || 'image/jpeg' })
+                    return coverFile ? api.upload('Books/' + book.Id + '/Image', coverFile, coverFile.type || 'image/jpeg')
                         : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
                 }).then(function () {}, function (e) { return e || 1; }).then(function (coverFailed) {
                     return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
