@@ -9,7 +9,7 @@ const virtualClock = require('../../../tools/virtual-clock');
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
-const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('./fake-jellyfin');
+const { installFakeMedia, makePlaybackManager, makeDeps, eventsOf } = require('../../../tools/fake-jellyfin');
 const { checks } = require('../../../tools/checks');
 
 const TICKS = 10000000;
