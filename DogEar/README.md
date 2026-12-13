@@ -56,7 +56,7 @@ DogEar turns a Jellyfin **Books** library into a proper audiobook player.
   - The originals stay in a hidden folder until you delete them from the same screen. A book can be changed again once they're deleted.
   - Everyone's progress, bookmarks, speed and voice boost move to the new files, and so do edited chapters. A file left as it was, already in the format, keeps its edited chapters too.
   - If the server's ffmpeg has no encoder for the format, the screen says so and nothing changes.
-- **Edit everything (admins):** title, author, series and book number, year, narrators, genres, publisher, ASIN, description and cover (upload or URL). Title, author and series override the folder names. Edited fields are locked, so metadata refreshes keep them.
+- **Edit everything (admins):** title, author, series and book number, year, narrators, genres, publisher, ASIN, description and cover (upload a JPEG, PNG, GIF or WebP image, or give a URL). Title, author and series override the folder names. Edited fields are locked, so metadata refreshes keep them.
 - **Watch state.** Mark finished or unplayed, start over, or mark **listened up to here** on any chapter, without playing anything.
 - **Listening history.** DogEar keeps the time listened per book and day, from the players' progress reports (seeks left out), and when books were finished.
   - **Listening stats** is a button in the library page's toolbar. It shows today, the last 7 days, this month and this year, the current and longest streak, a chart of the last 30 days, books finished per year, and this month's most listened books, in your own time zone.
@@ -256,7 +256,7 @@ it.
 
 Every device that opens Jellyfin runs both scripts on every page load, whether or not it plays a book. Three guards
 keep them cheap.
-- **Size.** DogEar compresses its scripts and styles itself, at the smallest size: Brotli for a device that takes it, else gzip. Each is compressed once, the first time it is asked for after the server starts, then kept in memory. This also holds over HTTPS, where Jellyfin's own response compression leaves a plugin's answers whole (it compresses only jellyfin-web's files there). Where Jellyfin does compress, at its fastest setting, the scripts came out half as large again. `tests/Harness` fails when a script, as DogEar sends it with Brotli, passes its budget: `audiobooks.js` 76 KB and `player.js` 24 KB (71 KB and 21 KB at 0.9.5). Every build prints both. Browsers ask for Brotli only over HTTPS, so over plain HTTP they get gzip, about a fifth larger.
+- **Size.** DogEar compresses its scripts and styles itself, at the smallest size: Brotli for a device that takes it, else gzip. Each is compressed once, the first time it is asked for after the server starts, then kept in memory. This also holds over HTTPS, where Jellyfin's own response compression leaves a plugin's answers whole (it compresses only jellyfin-web's files there). Where Jellyfin does compress, at its fastest setting, the scripts came out half as large again. `tests/Harness` fails when a script, as DogEar sends it with Brotli, passes its budget: `audiobooks.js` 77 KB and `player.js` 24 KB (71 KB and 21 KB at 0.9.5). Every build prints both. Browsers ask for Brotli only over HTTPS, so over plain HTTP they get gzip, about a fifth larger.
 - **Wraps.** `audiobooks.test.js` fails when the shared functions the scripts wrap change from its list, or when a script wraps one twice. The list: jellyfin-web's playbackManager, `Events` and router, the page's history, the lock screen's media session, the Android app's notification and back button, and the now-playing bar's slider.
 - **Start-up.** The repository's `tools/live-start.js` times `audiobooks.js`'s start in a real Jellyfin, as a computer's browser and as the Android app, with the CPU slowed four times to stand in for a phone. It fails when the median takes more than 100 ms on first visits or 20 ms on reloads. 0.9.5's medians in the cloud container were 22-49 ms and 5-7 ms. Run it at the repository root, with the live server running, inside the build lock as above: `node tools/live-start.js --plugin DogEar --script Audiobooks/Client/audiobooks.js --budget 100,20 --android`.
 
@@ -283,7 +283,7 @@ Playback:
 
 Admin:
 - `GET|POST Books/{id}/Edit`: the edit form's fields, and saving them.
-- `POST Books/{id}/Image`: a cover, sent as the image bytes with an image/* Content-Type. `POST Books/{id}/ImageUrl {Url}`.
+- `POST Books/{id}/Image`: a cover, sent as the bytes of a JPEG, PNG, GIF or WebP image (anything else is refused with a 400; the Content-Type isn't read). `POST Books/{id}/ImageUrl {Url}`.
 - `POST Books/{id}/Chapters {Chapters: [{FileIndex, StartTicks, Title}]}`: the whole list. 400, with the reason, when it can't be saved.
 - `GET Books/{id}/Metadata/Search?title&author`, `POST Books/{id}/Metadata/Apply {Source, Id}`.
 - `GET Health`.
