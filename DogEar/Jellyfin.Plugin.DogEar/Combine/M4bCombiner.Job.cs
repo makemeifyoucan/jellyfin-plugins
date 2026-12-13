@@ -92,7 +92,7 @@ public sealed partial class M4bCombiner
             throw new InvalidOperationException(unreadable);
         }
 
-        var outputs = Plan(book, oneFile, format, found.Select(p => p!).ToList());
+        var outputs = Plan(book, oneFile, format, found.Select(p => p!).ToList()); // CannotRead refused any null
         if (outputs.Count == 0)
         {
             throw new InvalidOperationException(AlreadyIn(book, format));
@@ -165,9 +165,10 @@ public sealed partial class M4bCombiner
         var originals = book.Files.Where((_, i) => converted.Contains(i)).Select(f => f.Path).ToList();
         job.Committing = true;
         job.NewPaths = newPaths;
+        job.Migration = Guid.NewGuid();
         job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
         NoteJob(job);
-        RecordMigration(book, newPaths);
+        RecordMigration(book, newPaths, job.Migration);
         var moved = new List<(string From, string To)>();
         var placed = new List<string>();
         try
@@ -186,7 +187,7 @@ public sealed partial class M4bCombiner
         }
         catch
         {
-            if (!UndoCommit(folder, placed, moved, newPaths))
+            if (!UndoCommit(folder, placed, moved, job.Migration))
             {
                 KeepUndo(job);
                 keepRecord = true;
@@ -450,7 +451,7 @@ public sealed partial class M4bCombiner
     // Undoes a commit cut off part way: the new files placed so far go (never an original's path: new files always get a
     // name of their own), the originals moved so far come back, and the migration recorded for it is forgotten (the
     // earlier ones it replaced back). Returns false when an original couldn't be put back (KeepUndo).
-    private bool UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, IReadOnlyList<string> newPaths)
+    private bool UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, Guid migration)
     {
         foreach (var file in placed)
         {
@@ -458,7 +459,7 @@ public sealed partial class M4bCombiner
         }
 
         var back = RestoreOriginals(folder, moved);
-        ForgetMigration(newPaths);
+        ForgetMigration(migration);
         return back;
     }
 

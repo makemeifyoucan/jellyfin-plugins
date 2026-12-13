@@ -25,11 +25,13 @@ public sealed partial class M4bCombiner
     private bool _pendingUnsaved;
 
     // The earlier migrations of the same files that this one replaces go with it (Replaced), saved in the same write:
-    // an undo, by the job or at the next start, puts them back (ForgetMigration).
-    private void RecordMigration(Book book, IReadOnlyList<string> newPaths)
+    // an undo, by the job or at the next start, puts them back (ForgetMigration). <paramref name="id"/> is on the job's
+    // record before this: an undo forgets that migration only, never an earlier one with the same new files.
+    private void RecordMigration(Book book, IReadOnlyList<string> newPaths, Guid id)
     {
         var m = new PendingMigration
         {
+            Id = id,
             NewPath = newPaths[0],
             NewPaths = newPaths.ToList(),
             OldBookId = book.Id,
@@ -83,11 +85,11 @@ public sealed partial class M4bCombiner
 
     // A change that failed after recording its migration: there will be no new files to move anything to. The earlier
     // migrations it replaced go back: their files are as they were.
-    private void ForgetMigration(IReadOnlyList<string> newPaths)
+    private void ForgetMigration(Guid id)
     {
         lock (_pendingLock)
         {
-            var forgotten = _pending.Where(p => p.Paths.SequenceEqual(newPaths)).ToList();
+            var forgotten = _pending.Where(p => p.Id == id).ToList();
             if (forgotten.Count > 0)
             {
                 _pending.RemoveAll(forgotten.Contains);
@@ -302,6 +304,9 @@ public sealed partial class M4bCombiner
         public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
 
         public List<PendingPosition> Positions { get; set; } = new();
+
+        /// <summary>Gets or sets the migration's id, also on its job's record (empty in entries written before there was one).</summary>
+        public Guid Id { get; set; }
 
         /// <summary>Gets or sets the earlier migrations of the same files this one replaced: they come back if its change is undone.</summary>
         public List<PendingMigration> Replaced { get; set; } = new();

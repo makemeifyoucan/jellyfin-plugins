@@ -2825,8 +2825,9 @@ run(async () => {
         await wait(150);
         const edit2 = calls.find(c => c.path === 'Audiobooks/Books/book1/Edit' && c.type === 'POST');
         const toasts = [...doc.querySelectorAll('.toast')].map(t => t.textContent).join('|');
-        check('edit: a cover that can\'t be saved doesn\'t stop the fields\' save, and the failure shows with the dialog open',
-            edit2 && edit2.body.Title === 'Hail Mary' && /Could not save changes/.test(toasts) && doc.querySelector('.abp-edit.formDialog') && !again.querySelector('[type=submit]').disabled,
+        const detailAsks = calls.filter(c => c.path === 'Audiobooks/Books/book1' || /Audiobooks\/Books\/book1\/Detail/.test(c.path)).length;
+        check('edit: a cover that can\'t be saved doesn\'t stop the fields\' save; the page says the cover wasn\'t saved, keeps the dialog open and shows the saved fields',
+            edit2 && edit2.body.Title === 'Hail Mary' && /Saved, but not the cover/.test(toasts) && !/Could not save changes/.test(toasts) && doc.querySelector('.abp-edit.formDialog') && !again.querySelector('[type=submit]').disabled && detailAsks > 0,
             JSON.stringify(edit2 && edit2.body) + ' ' + toasts);
         w.close();
     }
