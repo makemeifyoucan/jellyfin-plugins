@@ -85,7 +85,9 @@ public sealed partial class M4bCombiner
 
     // A change that failed after recording its migration: there will be no new files to move anything to. The earlier
     // migrations it replaced go back: their files are as they were.
-    // A record written before migrations had an Id names none (empty): its migration is the one to exactly its new files.
+    // A record written before migrations had an Id names none (empty): it forgets the migration to exactly its new
+    // files, as before. That can't tell its own from an earlier one to the same files when the server was killed
+    // before the new one was saved: a case left from releases without the Id, gone once their records are.
     private void ForgetMigration(Guid id, IReadOnlyList<string> newPaths)
     {
         lock (_pendingLock)
