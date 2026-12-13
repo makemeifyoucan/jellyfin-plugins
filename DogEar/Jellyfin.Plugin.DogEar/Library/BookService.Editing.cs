@@ -383,7 +383,7 @@ public sealed partial class BookService
     /// Sets an uploaded cover; false (nothing changed or kept) unless it starts as a JPEG, PNG, GIF or WebP image does
     /// (<see cref="ImageExtensionOf"/>). Its type is its bytes', not the request's: a client can name an image type over
     /// any body (jellyfin-web's ApiClient sends a File given as a request's data as text: jellyfin-apiclient 1.11.0,
-    /// `getFetchPromise`).
+    /// `src/apiClient.js:103-110`).
     /// </summary>
     public async Task<bool> SaveCoverAsync(Book book, System.IO.Stream image, CancellationToken ct)
     {

@@ -43,7 +43,8 @@ var collection = new CollectionFolder { Id = libId, Name = "Audiobooks", Path = 
 // An uploaded cover: a PNG's signature, then the bytes given (a cover is kept only when it starts as an image does).
 MemoryStream Png(params byte[] rest) => new(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.Concat(rest).ToArray());
 // What jellyfin-web's ApiClient sends for a File given as a request's data: its properties as text, under the image type
-// the page named (jellyfin-apiclient 1.11.0, getFetchPromise). DogEar kept it as the cover (dogear-cover-upload-broken).
+// the page named (jellyfin-apiclient 1.11.0, src/apiClient.js:103-110). DogEar kept it as the cover
+// (dogear-cover-upload-broken).
 var fileAsText = "name=cover.png&lastModified=1765630000000&size=70&type=image%2Fpng"u8.ToArray();
 AudioBook Ab(string path, long minutes, bool mixed = true, string? name = null) => new AudioBook
 {
@@ -3426,7 +3427,8 @@ using (var abandonIdentify = new CancellationTokenSource())
 }
 
 // ---------- the cover upload's endpoint: the request as the edit dialog sent it (a File through ApiClient.ajax) is
-// refused with what to send, and the cover stays; an image is saved whatever image type the request names
+// refused with what to send, and the cover stays; an image is saved whatever type the request names, or none (a
+// browser names a picked file by its extension: an image named cover.bin goes out as application/octet-stream)
 var uploadRequest = abandonEdits.ControllerContext.HttpContext.Request;
 async Task<Microsoft.AspNetCore.Mvc.ActionResult> Upload(string? contentType, byte[] body)
 {
@@ -3438,15 +3440,19 @@ async Task<Microsoft.AspNetCore.Mvc.ActionResult> Upload(string? contentType, by
 
 var uploadCover = overrides.Get(cutBook.Key)?.CoverFile;
 var uploadText = await Upload("image/png", fileAsText);
-var uploadForm = await Upload("application/x-www-form-urlencoded; charset=UTF-8", Png(1, 2, 3).ToArray());
-Check("cover upload endpoint: a File's properties as text under an image type are refused (400, with what to send), and an image under another type; the cover stays",
-    uploadText is Microsoft.AspNetCore.Mvc.BadRequestObjectResult { Value: "Send a JPEG, PNG, GIF or WebP image" } && uploadForm is Microsoft.AspNetCore.Mvc.BadRequestObjectResult
-    && overrides.Get(cutBook.Key)?.CoverFile == uploadCover,
-    $"{uploadText} {(uploadText as Microsoft.AspNetCore.Mvc.ObjectResult)?.Value} {uploadForm} {overrides.Get(cutBook.Key)?.CoverFile == uploadCover}");
-var uploadPng = await Upload("image/jpeg; charset=binary", Png(4, 5, 6).ToArray());
-Check("cover upload endpoint: an image is saved (204), by its bytes' type",
-    uploadPng is Microsoft.AspNetCore.Mvc.NoContentResult && lastImageType == "image/png" && overrides.Get(cutBook.Key)?.CoverFile is { } uploadKept && uploadKept != uploadCover,
-    $"{uploadPng} {lastImageType} {overrides.Get(cutBook.Key)?.CoverFile}");
+Check("cover upload endpoint: a File's properties as text under an image type are refused (400, with what to send); the cover stays",
+    uploadText is Microsoft.AspNetCore.Mvc.BadRequestObjectResult { Value: "Send a JPEG, PNG, GIF or WebP image" } && overrides.Get(cutBook.Key)?.CoverFile == uploadCover,
+    $"{uploadText} {(uploadText as Microsoft.AspNetCore.Mvc.ObjectResult)?.Value} {overrides.Get(cutBook.Key)?.CoverFile == uploadCover}");
+var uploads = new List<string>();
+foreach (var uploadType in new[] { "image/jpeg; charset=binary", "application/octet-stream", null })
+{
+    var uploadBefore = overrides.Get(cutBook.Key)?.CoverFile;
+    lastImageType = null;
+    uploads.Add($"{(await Upload(uploadType, Png(4, 5, 6).ToArray())).GetType().Name} {lastImageType} {overrides.Get(cutBook.Key)?.CoverFile is { } uploadKept && uploadKept != uploadBefore}");
+}
+
+Check("cover upload endpoint: an image is saved (204) by its bytes' type, under another image's type, a type that isn't an image's, or none",
+    uploads.All(u => u == "NoContentResult image/png True"), string.Join(" | ", uploads));
 
 // ---------- a cover download that hits HttpClient's own timeout (a TaskCanceledException, nothing cancelled): the match
 // is saved without the cover, in Identify as in the scheduled scan, which goes on to the next book; the timeout is the

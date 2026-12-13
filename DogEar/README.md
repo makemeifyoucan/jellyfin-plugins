@@ -283,7 +283,7 @@ Playback:
 
 Admin:
 - `GET|POST Books/{id}/Edit`: the edit form's fields, and saving them.
-- `POST Books/{id}/Image`: a cover, sent as the bytes of a JPEG, PNG, GIF or WebP image with an image/* Content-Type (anything else is refused with a 400). `POST Books/{id}/ImageUrl {Url}`.
+- `POST Books/{id}/Image`: a cover, sent as the bytes of a JPEG, PNG, GIF or WebP image (anything else is refused with a 400; the Content-Type isn't read). `POST Books/{id}/ImageUrl {Url}`.
 - `POST Books/{id}/Chapters {Chapters: [{FileIndex, StartTicks, Title}]}`: the whole list. 400, with the reason, when it can't be saved.
 - `GET Books/{id}/Metadata/Search?title&author`, `POST Books/{id}/Metadata/Apply {Source, Id}`.
 - `GET Health`.

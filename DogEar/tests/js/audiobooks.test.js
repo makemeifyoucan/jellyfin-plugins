@@ -308,7 +308,7 @@ async function setup(hash, overrides) {
         ajax: req => {
             const { path: p, query } = parse(req.url);
             // Data that isn't a string goes out as text, property by property (a File's name, size and type, not its
-            // bytes: jellyfin-apiclient 1.11.0, getFetchPromise), which DogEar's server refuses wherever it is sent.
+            // bytes: jellyfin-apiclient 1.11.0, src/apiClient.js:103-110), which DogEar's server refuses wherever it is sent.
             const text = typeof req.data === 'string';
             calls.push({ type: req.type, path: p, query, body: text ? JSON.parse(req.data) : undefined });
             if (req.data && !text) {
@@ -2839,7 +2839,8 @@ run(async () => {
         // An uploaded cover goes out as the file itself, through fetch, with the token: ApiClient.ajax would send a
         // File's properties as text (the fake's ajax, above), which the server kept as the cover
         // (dogear-cover-upload-broken). One the server refuses (its 400: not an image), or that can't be sent, doesn't
-        // stop the fields' save, as with an address; a file with no type of its own is named a JPEG.
+        // stop the fields' save, as with an address. The page names no type: the browser sends the file's own, and the
+        // server reads the bytes.
         const fetched = [];
         let answer;
         w.fetch = (url, init) => { fetched.push({ url, init }); return answer ? w.Promise.resolve(answer) : w.Promise.reject(new TypeError('Failed to fetch')); };
@@ -2858,17 +2859,17 @@ run(async () => {
         };
         const refused = [];
         for (answer of [{ ok: false, status: 400 }, null]) {
-            refused.push(await upload(new w.File(['not an image'], 'notes')) + ' ' + (fetched.length && fetched[0].init.headers['Content-Type']));
+            refused.push(await upload(new w.File(['not an image'], 'notes')) + ' ' + fetched.length);
         }
         check('edit: an uploaded cover the server refuses, or that can\'t be sent, doesn\'t stop the fields\' save; the page says the cover wasn\'t saved and keeps the dialog open',
-            refused.every(r => r === 'Saved, but not the cover true true image/jpeg'), refused.join(' | '));
+            refused.every(r => r === 'Saved, but not the cover true true 1'), refused.join(' | '));
         answer = { ok: true, status: 204 };
         const png = new w.File([new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3])], 'cover.png', { type: 'image/png' });
         const uploaded = await upload(png);
         const up = fetched[0];
-        check('edit: an uploaded cover goes out as the file itself (not through ApiClient.ajax, which sends a File\'s properties as text), with the token and the file\'s type',
+        check('edit: an uploaded cover goes out as the file itself (not through ApiClient.ajax, which sends a File\'s properties as text), with the token and no type named for it',
             fetched.length === 1 && up.url === 'http://srv/Audiobooks/Books/book1/Image' && up.init.method === 'POST' && up.init.body === png
-            && up.init.headers.Authorization === 'MediaBrowser Token="token"' && up.init.headers['Content-Type'] === 'image/png' && !calls.some(c => /\/Image$/.test(c.path)),
+            && JSON.stringify(up.init.headers) === '{"Authorization":"MediaBrowser Token=\\"token\\""}' && !calls.some(c => /\/Image$/.test(c.path)),
             JSON.stringify(fetched.map(f => [f.url, f.init.method, f.init.headers, f.init.body === png])) + ' ajax: ' + calls.filter(c => /\/Image$/.test(c.path)).length);
         check('edit: an uploaded cover and the fields both saved say Saved and close the dialog', uploaded === 'Saved true false', uploaded);
         w.close();

@@ -304,10 +304,10 @@
             });
         },
         // A file, as it is, through fetch: ApiClient.ajax sends a File as text, its properties in place of its bytes
-        // (jellyfin-apiclient 1.11.0, getFetchPromise). An error status fails, as there.
-        upload: function (path, file, type) {
+        // (jellyfin-apiclient 1.11.0, src/apiClient.js:103-110). An error status fails, as there.
+        upload: function (path, file) {
             return request(function () {
-                return fetch(api.url(path), { method: 'POST', body: file, headers: { Authorization: 'MediaBrowser Token="' + client().accessToken() + '"', 'Content-Type': type } })
+                return fetch(api.url(path), { method: 'POST', body: file, headers: { Authorization: 'MediaBrowser Token="' + client().accessToken() + '"' } })
                     .then(function (r) { if (!r.ok) throw r; });
             });
         }
@@ -6370,7 +6370,7 @@
                 var url = f('coverUrl').value.trim();
                 // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
                 Promise.resolve().then(function () {
-                    return coverFile ? api.upload('Books/' + book.Id + '/Image', coverFile, coverFile.type || 'image/jpeg')
+                    return coverFile ? api.upload('Books/' + book.Id + '/Image', coverFile)
                         : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
                 }).then(function () {}, function (e) { return e || 1; }).then(function (coverFailed) {
                     return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
