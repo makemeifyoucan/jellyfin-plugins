@@ -6359,24 +6359,19 @@
                 };
                 var saveBtn = form.querySelector('[type=submit]');
                 saveBtn.disabled = true;
-                var steps = Promise.resolve();
-                if (coverFile) {
-                    steps = steps.then(function () {
-                        return client().ajax({ type: 'POST', url: api.url('Books/' + book.Id + '/Image'), data: coverFile, contentType: coverFile.type || 'image/jpeg' });
+                var url = f('coverUrl').value.trim();
+                // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
+                Promise.resolve().then(function () {
+                    return coverFile ? client().ajax({ type: 'POST', url: api.url('Books/' + book.Id + '/Image'), data: coverFile, contentType: coverFile.type || 'image/jpeg' })
+                        : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
+                }).then(function () {}, function (e) { return e || 1; }).then(function (coverFailed) {
+                    return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
+                        toast(coverFailed ? 'Saved, but not the cover' : 'Saved');
+                        detailCache = {}; // its title, series and author show on other books' pages too
+                        if (coverFailed) saveBtn.disabled = false; else closeDialog(d);
+                        bookChanged(book.Id);
                     });
-                } else if (f('coverUrl').value.trim()) {
-                    steps = steps.then(function () {
-                        return api.post('Books/' + book.Id + '/ImageUrl', null, { Url: f('coverUrl').value.trim() });
-                    });
-                }
-                steps.then(function () {
-                    return api.post('Books/' + book.Id + '/Edit', null, body);
-                }).then(function () {
-                    toast('Saved');
-                    detailCache = {}; // its title, series and author show on other books' pages too
-                    closeDialog(d);
-                    bookChanged(book.Id);
-                }, function () {
+                }).then(null, function () {
                     saveBtn.disabled = false;
                     toast('Could not save changes');
                 });
