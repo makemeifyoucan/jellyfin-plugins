@@ -6331,7 +6331,7 @@
             show();
         });
         address.addEventListener('input', function () {
-            if (file) {
+            if (file && address.value.trim()) { // not a stray key press taken back
                 file = null;
                 input.value = ''; // the same file can be picked again
                 show();

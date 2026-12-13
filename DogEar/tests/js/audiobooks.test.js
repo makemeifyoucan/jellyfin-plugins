@@ -2895,8 +2895,13 @@ run(async () => {
         const png = new w.File([new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3])], 'cover.png', { type: 'image/png' });
         pickFile(png);
         const picked = chosen();
+        address.value = ' '; // a stray key press in the address field, then taken back: no address, so the file stays
+        address.dispatchEvent(new w.Event('input'));
+        address.value = '';
+        address.dispatchEvent(new w.Event('input'));
+        check('edit: a key press in the address field that leaves no address doesn\'t drop the picked file', picked === 'cover.png true ' && chosen() === picked, picked + ' | ' + chosen());
         pickFile(null);
-        check('edit: a pick taken back shows the book\'s own cover again, with no name', picked === 'cover.png true ' && chosen() === ' false ', picked + ' | ' + chosen());
+        check('edit: a pick taken back shows the book\'s own cover again, with no name', chosen() === ' false ', chosen());
 
         pickFile(png);
         answer = { ok: true, status: 204 };
