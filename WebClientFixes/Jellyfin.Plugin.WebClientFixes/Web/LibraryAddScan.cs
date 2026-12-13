@@ -25,18 +25,22 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// progress passes 0 only after: Folder.ValidateChildrenInternal2 438-456): the library gets its folder and nothing in it
 /// until the next scan (12-hourly by default, or Scan All Libraries). Seen live on 12.4 with no plugin.
 /// Here, an MVC action filter on that action alone (LibraryStructureController.AddVirtualFolder, put there by
-/// <see cref="Register"/>). An add with refreshLibrary=true made while a scan ran, and returned while the same run still
-/// goes, had its scan dropped: the filter asks for it again through Jellyfin's own queue (ILibraryManager.QueueLibraryScan),
-/// which runs it once the running scan ends, as one run with any other scan queued meanwhile (TaskManager.cs 157-172 and
-/// 238-260). An add made as the run starts, before it lists the libraries, costs a scan it didn't need.
-/// Checking and watching: an add made after the run had passed 0% (the libraries listed) is the situation, when the one
-/// new library is known (Jellyfin may rename it) and, right after the add, its folders hold nothing in Jellyfin (not a
-/// folder another library holds) and one of them something on disk. When that run ends (ITaskManager.TaskCompleted,
-/// raised before TaskManager runs the queued scan: TaskManager.cs 228-233), the library holding items is a clean pass,
-/// still nothing the bug; both for the device of the add's sign-in. A run cancelled or failed tells nothing. A Jellyfin
-/// that fixes it by queuing a scan itself still reads as the bug then: it is retired by hand (FixedIn). Watching (off),
-/// nothing is queued at the add; at the run's end a missed library gets its scan if the fix is on by then (the bug
-/// brought it back, or an admin did). Stepped in counts the scans asked for.
+/// <see cref="Register"/>). An add with refreshLibrary=true made while a scan ran and returned while one still runs had
+/// its scan dropped: the scan is owed. Not left in Jellyfin's queue (QueueLibraryScan while a scan runs): TaskManager
+/// empties its queue whenever any task ends and starts only the idle ones (ExecuteQueuedTasks, TaskManager.cs 237-262),
+/// so another task ending during the scan would drop it again. When that run of Scan Media Library ends
+/// (ITaskManager.TaskCompleted, any status), <see cref="Settle"/> later, after the tasks Jellyfin queued meanwhile have
+/// started, the owed scan is asked for (QueueLibraryScan, which starts it at once) unless a scan is running again (one
+/// started after the run lists the libraries afresh). An add made as the run starts, before it lists the libraries, costs
+/// a scan it didn't need; one whose run ends between Jellyfin's look and the action's end isn't seen.
+/// Checking and watching: an add made after the run had passed 0% (the libraries listed), returned during that same run,
+/// is the situation, when the one new library is known (Jellyfin may rename it) and, right after the add, its folders
+/// hold nothing in Jellyfin (not a folder another library holds) and one of them something on disk. When that run
+/// completes (TaskCompleted is raised before TaskManager runs anything queued: TaskManager.cs 228-233), the library
+/// holding items is a clean pass (and owes no scan), still nothing the bug; both for the device of the add's sign-in. A
+/// Jellyfin that fixes it by queuing a scan itself still reads as the bug then: it is retired by hand (FixedIn). Watching
+/// (off), the owed scan is asked for only if the fix is on by the run's end (the bug brought it back, or an admin did).
+/// Stepped in counts the libraries whose scan it asked for, each for the device that added it.
 /// </summary>
 public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
 {
@@ -50,7 +54,7 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
     private readonly FixLog _log;
     private readonly ILogger<LibraryAddScanFilter> _logger;
     private readonly object _lock = new();
-    private List<Added> _noted = new(); // under _lock: adds the run going now is to tell the check about
+    private List<Added> _owed = new(); // under _lock: libraries whose scan the run going now dropped
 
     public LibraryAddScanFilter(ILibraryManager library, ITaskManager tasks, FixLog log, ILogger<LibraryAddScanFilter> logger)
     {
@@ -60,6 +64,15 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
         _logger = logger;
         _tasks.TaskCompleted += OnTaskCompleted;
     }
+
+    /// <summary>
+    /// Gets how long after a run's end it waits before asking for the owed scan: what Jellyfin queued meanwhile starts as
+    /// the run ends (ExecuteQueuedTasks, through ScheduledTaskWorker.Execute's Task.Run: 283-285), and is running by then.
+    /// </summary>
+    public TimeSpan Settle { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Gets the last ask after a run's end (the tests wait on it).</summary>
+    public Task LastAsk { get; private set; } = Task.CompletedTask;
 
     /// <summary>Puts the filter on Jellyfin's AddVirtualFolder alone, so other actions don't pay for it.</summary>
     /// <param name="options">The MVC options, as the plugin's services configure them.</param>
@@ -80,11 +93,11 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
     private async Task AddingAsync(ActionExecutingContext context, ActionExecutionDelegate next, string name)
     {
         Run? before = null;
-        HashSet<string>? known = null; // the libraries before the add, when the check may look at this one
+        HashSet<string>? known = null; // the libraries before the add: the one new after it is the add's
         try
         {
             before = Now();
-            if (before is { Running: true, Progress: > 0 } && FixRetirement.ModeNow(FixId) is FixMode.Checking or FixMode.Watching)
+            if (before is { Running: true })
             {
                 known = _library.GetVirtualFolders().Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
             }
@@ -100,69 +113,65 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
             return; // no scan ran (Jellyfin started its own), or nothing added
         }
 
-        var user = context.HttpContext.User;
-        var added = new Added(name, null, user.FindFirstValue(Claims.DeviceId), user.FindFirstValue(Claims.Device), user.FindFirstValue(Claims.Client), false);
-        if (known is not null)
-        {
-            added = ForTheCheck(added, known);
-        }
-
+        Added added;
         try
         {
-            var ask = FixRetirement.ModeNow(FixId) is FixMode.Active or FixMode.Checking;
+            var user = context.HttpContext.User;
+            added = new Added(name, user.FindFirstValue(Claims.DeviceId), user.FindFirstValue(Claims.Device), user.FindFirstValue(Claims.Client), DateTime.UtcNow);
             lock (_lock)
             {
-                // Under the lock, and while the run goes (IsScanRunning is false before TaskCompleted): its end sees it.
-                if (Now() is not { Running: true } after || after.LastEnd != before.LastEnd)
+                // Under the lock, and while a run goes (IsScanRunning is false before TaskCompleted): its end sees it.
+                if (Now() is not { Running: true } after)
                 {
                     return; // the run ended during the add: Jellyfin's look may have found the scan idle
                 }
 
-                if (added.Paths is not null)
-                {
-                    _noted.Add(added with { Asked = ask });
-                }
-            }
-
-            if (ask)
-            {
-                Scan(added, 1);
+                added.Situation = after.LastEnd == before.LastEnd && before.Progress > 0;
+                _owed.Add(added);
             }
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Web Client Fixes: could not ask again for the scan of a library added during a library scan");
+            _logger.LogError(ex, "Web Client Fixes: could not note a library added during a library scan");
+            return;
         }
+
+        Identify(added, known);
     }
 
-    // The library the add made, with its folders, when the check can tell about it: the one library not there before
-    // (Jellyfin may have renamed it: GetValidFilename, and Movies2 beside Movies, LibraryManager.cs 3814-3826), whose
-    // folders hold nothing in Jellyfin yet (a folder another library holds or shares has its items) and one of them
-    // something on disk. Otherwise as it was: the fix goes on without the check.
-    private Added ForTheCheck(Added added, HashSet<string> known)
+    // The library the add made (the one not there before: Jellyfin may have renamed it, GetValidFilename, and Movies2
+    // beside Movies, LibraryManager.cs 3814-3826), and, for the check, its folders, when it can tell: they hold nothing in
+    // Jellyfin yet (a folder another library holds or shares has its items) and one of them something on disk. Looked at
+    // once the library is owed its scan, so a slow share delays nothing; a run that ended meanwhile took it as it was.
+    private void Identify(Added added, HashSet<string>? known)
     {
         try
         {
-            var made = _library.GetVirtualFolders().Where(f => !known.Contains(f.Name)).ToList();
-            if (made.Count == 1 && made[0].Locations is { } paths && Reached(paths) == false
-                && paths.Any(p => Directory.Exists(p) && Directory.EnumerateFileSystemEntries(p).Any()))
+            if (known is null || _library.GetVirtualFolders().Where(f => !known.Contains(f.Name)).ToList() is not [var made])
             {
-                return added with { Name = made[0].Name, Paths = paths };
+                return; // none or several new (another add at once): can't tell which
+            }
+
+            IReadOnlyList<string>? paths = null;
+            if (added.Situation && FixRetirement.ModeNow(FixId) is FixMode.Checking or FixMode.Watching && Reached(made.Locations) == false
+                && made.Locations.Any(p => Directory.Exists(p) && Directory.EnumerateFileSystemEntries(p).Any()))
+            {
+                paths = made.Locations;
+            }
+
+            lock (_lock)
+            {
+                if (_owed.Contains(added))
+                {
+                    added.Name = made.Name;
+                    added.Paths = paths;
+                }
             }
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Web Client Fixes: could not look at a library added during a library scan, for its check");
+            _logger.LogError(ex, "Web Client Fixes: could not look at a library added during a library scan");
         }
-
-        return added;
-    }
-
-    private void Scan(Added last, int libraries)
-    {
-        _library.QueueLibraryScan();
-        var what = libraries == 1 ? $"the library {last.Name}" : $"{libraries} libraries";
-        _log.Record(FixId, last.Device, last.Client, $"asked again for the scan of {what}, added during a library scan, which Jellyfin had dropped", count: libraries);
     }
 
     // The scan as Jellyfin's look sees it, with the run's progress and the end of the run before it (which tells runs
@@ -175,7 +184,7 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
         return worker?.LastExecutionResult?.EndTimeUtc == lastEnd ? run : null;
     }
 
-    // Raised on the task's thread before TaskManager runs the queued tasks: whatever happens, it returns.
+    // Raised on the task's thread before TaskManager runs the queued tasks: whatever happens, it returns at once.
     private void OnTaskCompleted(object? sender, TaskCompletionEventArgs e)
     {
         try
@@ -188,18 +197,26 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
             List<Added> ended;
             lock (_lock)
             {
-                if (_noted.Count == 0)
+                if (_owed.Count == 0)
                 {
                     return;
                 }
 
-                ended = _noted;
-                _noted = new List<Added>();
+                ended = _owed;
+                _owed = new List<Added>();
             }
 
+            // An add from before this run (whose own run's end was never raised): this run listed it afresh.
+            var start = e.Result?.StartTimeUtc ?? DateTime.MinValue;
+            ended.RemoveAll(a => a.At < start);
             if (e.Result?.Status == TaskCompletionStatus.Completed)
             {
                 Check(ended);
+            }
+
+            if (ended.Count > 0)
+            {
+                LastAsk = AskAsync(ended);
             }
         }
         catch (Exception ex)
@@ -208,42 +225,32 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
         }
     }
 
-    // As the run ends, before the scan queued after it: a clean pass for each library it reached, the bug for each it
-    // missed. A missed one whose scan wasn't asked for at the add (watching then) gets it now if the fix is on: the bug
-    // brought it back, or an admin did meanwhile.
+    // As the run ends, before anything queued after it: for each add of the situation, a clean pass when the run reached
+    // the library (which then owes no scan), the bug when it didn't. Each library in its own try.
     private void Check(List<Added> ended)
     {
-        var unasked = new List<Added>();
-        foreach (var added in ended)
+        foreach (var added in ended.ToList())
         {
             try
             {
                 var mode = FixRetirement.ModeNow(FixId);
-                var reached = added.Paths is { } paths ? Reached(paths) : null;
-                if (reached is null || mode is null)
+                if (added.Paths is not { } paths || mode is not (FixMode.Checking or FixMode.Watching) || Reached(paths) is not { } reached)
                 {
-                    continue; // can't tell, or switched off or retired since
+                    continue;
                 }
 
-                if (reached == true)
+                if (reached)
                 {
+                    ended.Remove(added);
                     if (mode == FixMode.Checking)
                     {
                         FixRetirement.Current?.Record(FixId, CheckResult.Clean, added.DeviceId, added.Device, "a library added during a library scan was scanned");
                     }
-
-                    continue;
                 }
-
-                if (mode != FixMode.Active)
+                else
                 {
                     // Checking, the bug keeps it on; watching, it brings it back on.
                     FixRetirement.Current?.Record(FixId, CheckResult.Bug, added.DeviceId, added.Device, "a library added during a library scan was left unscanned");
-                }
-
-                if (!added.Asked)
-                {
-                    unasked.Add(added);
                 }
             }
             catch (Exception ex)
@@ -251,10 +258,31 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
                 _logger.LogError(ex, "Web Client Fixes: could not look at the library {Library}, added during a library scan", added.Name);
             }
         }
+    }
 
-        if (unasked.Count > 0 && FixRetirement.ModeNow(FixId) == FixMode.Active)
+    // Settle after the run's end: the owed scan, unless a scan is running again (it lists the libraries afresh) or the fix
+    // is off (watching, switched off or retired).
+    private async Task AskAsync(List<Added> owed)
+    {
+        try
         {
-            Scan(unasked[^1], unasked.Count);
+            await Task.Delay(Settle).ConfigureAwait(false);
+            if (FixRetirement.ModeNow(FixId) is not (FixMode.Active or FixMode.Checking)
+                || _library.IsScanRunning
+                || _tasks.ScheduledTasks.FirstOrDefault(t => t.ScheduledTask.Key == ScanTask)?.State is not TaskState.Idle)
+            {
+                return;
+            }
+
+            _library.QueueLibraryScan();
+            foreach (var added in owed)
+            {
+                _log.Record(FixId, added.Device, added.Client, $"asked again for the scan of the library {added.Name}, added during a library scan, which Jellyfin had dropped");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Web Client Fixes: could not ask again for the scan of the libraries added during a library scan");
         }
     }
 
@@ -268,9 +296,34 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
     // The scan as an add saw it.
     private sealed record Run(bool Running, double? Progress, DateTime? LastEnd);
 
-    // A library added during a run: its name, its folders (only when the check can tell about it), the sign-in that
-    // added it, and whether its scan was asked for then.
-    private sealed record Added(string Name, IReadOnlyList<string>? Paths, string? DeviceId, string? Device, string? Client, bool Asked);
+    // A library whose scan a run dropped: its name (as Jellyfin made it, once known), the sign-in that added it, when,
+    // whether it is the check's situation, and its folders when the check can tell about it. Name and Paths change under
+    // the filter's lock until the run's end takes it.
+    private sealed class Added
+    {
+        public Added(string name, string? deviceId, string? device, string? client, DateTime at)
+        {
+            Name = name;
+            DeviceId = deviceId;
+            Device = device;
+            Client = client;
+            At = at;
+        }
+
+        public string Name { get; set; }
+
+        public string? DeviceId { get; }
+
+        public string? Device { get; }
+
+        public string? Client { get; }
+
+        public DateTime At { get; }
+
+        public bool Situation { get; set; }
+
+        public IReadOnlyList<string>? Paths { get; set; }
+    }
 
     // Jellyfin's LibraryStructureController.AddVirtualFolder (POST /Library/VirtualFolders) gets the filter, nothing else.
     private sealed class OnAddVirtualFolder : IApplicationModelConvention
