@@ -310,7 +310,7 @@ async function setup(hash, overrides) {
             // Data that isn't a string goes out as text, property by property (a File's name, size and type, not its
             // bytes: jellyfin-apiclient 1.11.0, src/apiClient.js:103-110), which DogEar's server refuses wherever it is sent.
             const text = typeof req.data === 'string';
-            calls.push({ type: req.type, path: p, query, body: text ? JSON.parse(req.data) : undefined });
+            calls.push({ type: req.type, path: p, query, body: text && req.data ? JSON.parse(req.data) : undefined });
             if (req.data && !text) {
                 return Promise.reject({ status: 400 });
             }
