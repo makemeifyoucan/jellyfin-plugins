@@ -2838,53 +2838,75 @@ run(async () => {
 
         // An uploaded cover goes out as the file itself, through fetch, with the token: ApiClient.ajax would send a
         // File's properties as text (the fake's ajax, above), which the server kept as the cover
-        // (dogear-cover-upload-broken). One the server refuses (its 400: not an image), or that can't be sent, doesn't
-        // stop the fields' save, as with an address. The page names no type: the browser sends the file's own, and the
-        // server reads the bytes.
+        // (dogear-cover-upload-broken). The page names no type: the browser sends the file's own, and the server reads
+        // the bytes. The dialog the failed cover above left open still holds that cover's address.
         const fetched = [];
         let answer;
         w.fetch = (url, init) => { fetched.push({ url, init }); return answer ? w.Promise.resolve(answer) : w.Promise.reject(new TypeError('Failed to fetch')); };
         w.ApiClient.ajax = ajax;
-        const upload = async file => { // through the dialog the failed cover above left open
+        w.URL.createObjectURL = () => 'blob:picked'; // a browser's (jsdom has none): a picked file's preview
+        const dialog = again.closest('.formDialog'), cover = again.querySelector('[name="cover"]'), address = again.querySelector('[name="coverUrl"]');
+        let emptied = 0; // the times the page emptied the file input (jsdom's holds no file to lose)
+        Object.defineProperty(cover, 'value', { get: () => '', set: v => { emptied += v === '' ? 1 : 0; }, configurable: true });
+        const pickFile = file => {
+            Object.defineProperty(cover, 'files', { value: file ? [file] : [], configurable: true });
+            cover.dispatchEvent(new w.Event('change'));
+        };
+        // The picked file's name, whether the preview is the file's, and the address field.
+        const chosen = () => [dialog.querySelector('.abp-cover-note').textContent, /^blob:/.test((dialog.querySelector('.abp-edit-image img') || {}).src || ''), address.value].join(' ');
+        const save = async () => {
             const before = new Set(doc.querySelectorAll('.toast')); // older ones go while this one is read
             calls.length = 0;
             fetched.length = 0;
-            again.querySelector('[name="coverUrl"]').value = '';
-            Object.defineProperty(again.querySelector('[name="cover"]'), 'files', { value: [file], configurable: true });
-            again.querySelector('[name="cover"]').dispatchEvent(new w.Event('change'));
             again.dispatchEvent(new w.Event('submit', { cancelable: true }));
             await wait(750); // the save, and the dialog's closing animation
             return [[...doc.querySelectorAll('.toast')].filter(t => !before.has(t)).map(t => t.textContent).join('|'), calls.some(c => c.path === 'Audiobooks/Books/book1/Edit' && c.type === 'POST'),
-                !!doc.querySelector('.abp-edit.formDialog') && !again.querySelector('[type=submit]').disabled].join(' ');
+                !!doc.querySelector('.abp-edit.formDialog') && !again.querySelector('[type=submit]').disabled, fetched.length].join(' ');
         };
+
+        // The file or the address, whichever came last: a picked file empties the address.
+        const notes = new w.File(['not an image'], 'notes');
+        pickFile(notes);
+        check('edit: a picked cover shows its name and its preview, and takes the place of an address typed before it', chosen() === 'notes true ', chosen());
+
+        // One the server refuses (its 400: not an image), or that can't be sent, doesn't stop the fields' save, as with
+        // an address, and stays picked: the next Save sends it again (a network failure is worth another try).
         const refused = [];
         for (answer of [{ ok: false, status: 400 }, null]) {
-            refused.push(await upload(new w.File(['not an image'], 'notes')) + ' ' + fetched.length);
+            refused.push(await save() + ' ' + (fetched.length && fetched[0].init.body === notes) + ' ' + chosen());
         }
-        check('edit: an uploaded cover the server refuses, or that can\'t be sent, doesn\'t stop the fields\' save; the page says the cover wasn\'t saved and keeps the dialog open',
-            refused.every(r => r === 'Saved, but not the cover true true 1'), refused.join(' | '));
-        // The file that wasn't saved is dropped (its name and preview too), so the next Save sends the address typed
-        // since, not the file again; before the fix, every refusal was a 204, so this never came up.
-        const dropped = [again.closest('.formDialog').querySelector('.abp-cover-note').textContent, again.querySelector('[name="cover"]').value].join('|');
-        calls.length = 0;
-        fetched.length = 0;
-        let urlSent;
-        w.ApiClient.ajax = req => /\/ImageUrl$/.test(req.url) ? (urlSent = JSON.parse(req.data).Url, Promise.reject({ status: 500 })) : ajax(req); // refused: the dialog stays open for the upload below
-        again.querySelector('[name="coverUrl"]').value = 'https://example.org/e.jpg';
-        again.dispatchEvent(new w.Event('submit', { cancelable: true }));
-        await wait(150);
+        check('edit: an uploaded cover the server refuses, or that can\'t be sent, doesn\'t stop the fields\' save; the page says the cover wasn\'t saved, keeps the dialog open, and the next Save sends the file again',
+            refused.every(r => r === 'Saved, but not the cover true true 1 true notes true '), refused.join(' | '));
+
+        // An address typed after a file wasn't saved takes the file's place: the next Save sends the address, not the
+        // file again. Before the fix every upload was answered 204, so the dialog never met a refused file.
+        address.value = 'https://example.org/e.jpg';
+        address.dispatchEvent(new w.Event('input'));
+        const afterAddress = chosen() + ' ' + emptied;
+        let addressSent;
+        w.ApiClient.ajax = req => /\/ImageUrl$/.test(req.url) ? (addressSent = JSON.parse(req.data).Url, Promise.reject({ status: 500 })) : ajax(req); // refused: the dialog stays open
+        const addressSaved = await save();
         w.ApiClient.ajax = ajax;
-        check('edit: after an uploaded cover that wasn\'t saved, its name goes, and a cover address typed next is what the next Save sends',
-            dropped === '|' && !fetched.length && urlSent === 'https://example.org/e.jpg', dropped + ' fetches ' + fetched.length + ' address ' + urlSent);
-        answer = { ok: true, status: 204 };
+        check('edit: a cover address typed after a picked file takes its place (its name and preview go, the input is emptied), and is what the next Save sends',
+            afterAddress === ' false https://example.org/e.jpg 1' && addressSaved === 'Saved, but not the cover true true 0' && addressSent === 'https://example.org/e.jpg',
+            afterAddress + ' | ' + addressSaved + ' | ' + addressSent);
+
+        // A pick taken back (the picker cancelled) leaves no file: the preview is the book's own cover again.
         const png = new w.File([new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3])], 'cover.png', { type: 'image/png' });
-        const uploaded = await upload(png);
+        pickFile(png);
+        const picked = chosen();
+        pickFile(null);
+        check('edit: a pick taken back shows the book\'s own cover again, with no name', picked === 'cover.png true ' && chosen() === ' false ', picked + ' | ' + chosen());
+
+        pickFile(png);
+        answer = { ok: true, status: 204 };
+        const uploaded = await save();
         const up = fetched[0];
         check('edit: an uploaded cover goes out as the file itself (not through ApiClient.ajax, which sends a File\'s properties as text), with the token and no type named for it',
             fetched.length === 1 && up.url === 'http://srv/Audiobooks/Books/book1/Image' && up.init.method === 'POST' && up.init.body === png
             && JSON.stringify(up.init.headers) === '{"Authorization":"MediaBrowser Token=\\"token\\""}' && !calls.some(c => /\/Image$/.test(c.path)),
             JSON.stringify(fetched.map(f => [f.url, f.init.method, f.init.headers, f.init.body === png])) + ' ajax: ' + calls.filter(c => /\/Image$/.test(c.path)).length);
-        check('edit: an uploaded cover and the fields both saved say Saved and close the dialog', uploaded === 'Saved true false', uploaded);
+        check('edit: an uploaded cover and the fields both saved say Saved and close the dialog', uploaded === 'Saved true false 1', uploaded);
         w.close();
     }
 

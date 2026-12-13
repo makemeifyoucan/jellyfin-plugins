@@ -6312,15 +6312,34 @@
 
     // ------------------------------------------------------------------ edit metadata (admins): Jellyfin's metadata editor layout
 
-    // The cover picked in the edit dialog: its name and a preview. With none (the pick taken back, or a file that wasn't
-    // saved), the book's own cover again, and an empty input, so the same file can be picked again.
-    function showPickedCover(d, book, file) {
-        d.el.querySelector('.abp-cover-note').textContent = file ? file.name : '';
-        d.el.querySelector('.abp-edit-image').innerHTML = file && window.URL && URL.createObjectURL ? '<img class="abp-img" alt="" src="' + URL.createObjectURL(file) + '">'
-            : coverInner(imageUrl(book, 300));
-        if (!file) {
-            d.el.querySelector('[name="cover"]').value = '';
-        }
+    // The edit dialog's new cover: a picked file or a typed address, whichever came last (a pick empties the address, an
+    // address typed takes a picked file's place). A Save after a cover that wasn't saved then sends the same again, or
+    // what was changed since: a file the server refused doesn't go again in place of an address typed after it. Returns
+    // the picked file's getter. The preview shows the picked file, or the book's own cover when none is (a pick taken back).
+    function coverChoice(d, book) {
+        var file = null, input = d.el.querySelector('[name="cover"]'), address = d.el.querySelector('[name="coverUrl"]');
+        var show = function () {
+            d.el.querySelector('.abp-cover-note').textContent = file ? file.name : '';
+            d.el.querySelector('.abp-edit-image').innerHTML = file && window.URL && URL.createObjectURL ? '<img class="abp-img" alt="" src="' + URL.createObjectURL(file) + '">'
+                : coverInner(imageUrl(book, 300));
+        };
+        input.addEventListener('change', function () {
+            file = input.files && input.files[0];
+            if (file) {
+                address.value = '';
+            }
+            show();
+        });
+        address.addEventListener('input', function () {
+            if (file) {
+                file = null;
+                input.value = ''; // the same file can be picked again
+                show();
+            }
+        });
+        return function () {
+            return file;
+        };
     }
 
     function openEdit(book) {
@@ -6352,11 +6371,7 @@
                 'abp-edit');
             var form = d.el.querySelector('form');
             var f = function (name) { return form.querySelector('[name="' + name + '"]'); };
-            var coverFile = null;
-            f('cover').addEventListener('change', function () {
-                coverFile = f('cover').files && f('cover').files[0];
-                showPickedCover(d, book, coverFile);
-            });
+            var picked = coverChoice(d, book);
             form.addEventListener('submit', function (ev) {
                 ev.preventDefault();
                 var list = function (v) { return v.split(',').map(function (x) { return x.trim(); }).filter(Boolean); };
@@ -6375,16 +6390,12 @@
                 };
                 var saveBtn = form.querySelector('[type=submit]');
                 saveBtn.disabled = true;
-                var url = f('coverUrl').value.trim();
+                var url = f('coverUrl').value.trim(), coverFile = picked();
                 // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
                 Promise.resolve().then(function () {
                     return coverFile ? api.upload('Books/' + book.Id + '/Image', coverFile)
                         : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
-                }).then(function () {}, function (e) {
-                    coverFile = null; // a file that wasn't saved isn't sent again by the next Save: a cover address typed since is
-                    showPickedCover(d, book);
-                    return e || 1;
-                }).then(function (coverFailed) {
+                }).then(function () {}, function (e) { return e || 1; }).then(function (coverFailed) {
                     return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
                         toast(coverFailed ? 'Saved, but not the cover' : 'Saved');
                         detailCache = {}; // its title, series and author show on other books' pages too
