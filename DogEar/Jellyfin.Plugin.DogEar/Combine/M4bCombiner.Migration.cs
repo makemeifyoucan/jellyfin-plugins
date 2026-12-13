@@ -85,11 +85,12 @@ public sealed partial class M4bCombiner
 
     // A change that failed after recording its migration: there will be no new files to move anything to. The earlier
     // migrations it replaced go back: their files are as they were.
-    private void ForgetMigration(Guid id)
+    // A record written before migrations had an Id names none (empty): its migration is the one to exactly its new files.
+    private void ForgetMigration(Guid id, IReadOnlyList<string> newPaths)
     {
         lock (_pendingLock)
         {
-            var forgotten = _pending.Where(p => p.Id == id).ToList();
+            var forgotten = _pending.Where(p => id == Guid.Empty ? p.Paths.SequenceEqual(newPaths) : p.Id == id).ToList();
             if (forgotten.Count > 0)
             {
                 _pending.RemoveAll(forgotten.Contains);

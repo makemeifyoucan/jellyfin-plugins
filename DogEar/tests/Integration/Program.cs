@@ -1284,6 +1284,25 @@ foreach (var (listSaved, samePaths) in new[] { (true, false), (false, false), (f
     killedPending.Delete();
 }
 
+// A record written before migrations had an Id (no Migration on it), with every pending migration as old (no Id): the
+// undo forgets the one to exactly its new files, not every migration with no Id.
+{
+    var noId = KilledBook("No Migration Id");
+    Directory.CreateDirectory(Path.Combine(noId.Dir, M4bCombiner.OriginalsFolder));
+    File.Move(noId.Originals[0], Path.Combine(noId.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
+    File.WriteAllText(noId.Finals[0], "new one");
+    var noIdJob = KilledJob(noId, true);
+    noIdJob.Migration = Guid.Empty;
+    killedData.Write(JsonSerializer.Serialize(noIdJob));
+    var anotherBook = new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(killedWork, "Author", "Another", "01.m4b") }, OldBookId = Guid.NewGuid() };
+    killedPending.Write(JsonSerializer.Serialize(new[] { new M4bCombiner.PendingMigration { NewPaths = noId.Finals.ToList(), OldBookId = Guid.NewGuid() }, anotherBook }));
+    await StartKilled();
+    var noIdLeft = killedPending.Read<List<M4bCombiner.PendingMigration>>() ?? new();
+    Check("killed in its commit, a record and pending list from before migrations had an Id: only its own migration is forgotten, another book's stays",
+        noIdLeft is [{ } noIdKept] && noIdKept.OldBookId == anotherBook.OldBookId && noId.Originals.All(File.Exists), JsonSerializer.Serialize(noIdLeft));
+    killedPending.Delete();
+}
+
 // An undo that can't put an original back yet (here a folder has taken its name): the record stays, and the next start,
 // once the way is clear, finishes it.
 var throwingMonitor = Fake<ILibraryMonitor>.Create((m, a) => m.Name == "ReportFileSystemChanged" ? throw new InvalidOperationException("monitor down") : Common(m, a));

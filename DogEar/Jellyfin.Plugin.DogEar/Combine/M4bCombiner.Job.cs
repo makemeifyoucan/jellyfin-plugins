@@ -187,7 +187,7 @@ public sealed partial class M4bCombiner
         }
         catch
         {
-            if (!UndoCommit(folder, placed, moved, job.Migration))
+            if (!UndoCommit(folder, placed, moved, job.Migration, job.NewPaths))
             {
                 KeepUndo(job);
                 keepRecord = true;
@@ -451,7 +451,7 @@ public sealed partial class M4bCombiner
     // Undoes a commit cut off part way: the new files placed so far go (never an original's path: new files always get a
     // name of their own), the originals moved so far come back, and the migration recorded for it is forgotten (the
     // earlier ones it replaced back). Returns false when an original couldn't be put back (KeepUndo).
-    private bool UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, Guid migration)
+    private bool UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, Guid migration, IReadOnlyList<string> newPaths)
     {
         foreach (var file in placed)
         {
@@ -459,7 +459,7 @@ public sealed partial class M4bCombiner
         }
 
         var back = RestoreOriginals(folder, moved);
-        ForgetMigration(migration);
+        ForgetMigration(migration, newPaths);
         return back;
     }
 
