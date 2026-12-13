@@ -1193,6 +1193,7 @@ M4bCombiner.RunningJob KilledJob((string Dir, string[] Originals, string[] Final
     Finals = b.Finals.ToList(),
     Committing = committing,
     NewPaths = committing ? b.Finals.ToList() : new(),
+    Migration = committing ? Guid.NewGuid() : Guid.Empty,
     Originals = committing ? b.Originals.Select(f => new M4bCombiner.RunningMove { From = f, To = Path.Combine(b.Dir, M4bCombiner.OriginalsFolder, Path.GetFileName(f)) }).ToList() : new()
 };
 
@@ -1210,8 +1211,9 @@ File.Move(cut.Originals[0], Path.Combine(cut.Dir, M4bCombiner.OriginalsFolder, "
 File.WriteAllText(cut.Finals[0], "new one");
 File.WriteAllText(cut.Partials[1], "half of new two");
 File.WriteAllText(cut.Finals[1], "a file of that name put there since, not the job's"); // its partial is still there
-killedData.Write(JsonSerializer.Serialize(KilledJob(cut, true)));
-killedPending.Write(JsonSerializer.Serialize(new[] { new M4bCombiner.PendingMigration { NewPaths = cut.Finals.ToList(), OldBookId = Guid.NewGuid() } }));
+var cutJob = KilledJob(cut, true);
+killedData.Write(JsonSerializer.Serialize(cutJob));
+killedPending.Write(JsonSerializer.Serialize(new[] { new M4bCombiner.PendingMigration { Id = cutJob.Migration, NewPaths = cut.Finals.ToList(), OldBookId = Guid.NewGuid() } }));
 // An orphaned ffmpeg still writing the partial file: here tail, by the name ffmpeg, following it (Linux only, as the cleanup).
 System.Diagnostics.Process? orphan = null;
 if (OperatingSystem.IsLinux())
@@ -1250,6 +1252,56 @@ await StartKilled();
 Check("killed after its commit finished: the change is kept, its migration still to apply, and Jellyfin told (the job's own report may be lost); the work folder and the record go",
     reported.Contains(whole.Dir) && whole.Finals.All(File.Exists) && !whole.Originals.Any(File.Exists) && !Directory.Exists(whole.Work) && killedData.Read<M4bCombiner.RunningJob>() is null
     && killedPending.Read<List<M4bCombiner.PendingMigration>>() is [{ } keptMove] && keptMove.NewPaths.SequenceEqual(whole.Finals));
+
+// Killed in its commit after its migration replaced an earlier one of the same files (the book changed again before the
+// earlier change's places were carried over): the undo puts the earlier one back if the list was saved (it holds the new
+// one); if not, the list still holds the earlier one and nothing is forgotten. Then the same with an earlier migration
+// to exactly the same new files: only the killed job's own migration is forgotten, never that one.
+foreach (var (listSaved, samePaths) in new[] { (true, false), (false, false), (false, true) })
+{
+    var rep = KilledBook("Replaced Earlier " + listSaved + samePaths);
+    Directory.CreateDirectory(Path.Combine(rep.Dir, M4bCombiner.OriginalsFolder));
+    File.Move(rep.Originals[0], Path.Combine(rep.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
+    File.WriteAllText(rep.Finals[0], "new one");
+    var oldest = new M4bCombiner.PendingMigration { Id = Guid.NewGuid(), NewPaths = new() { rep.Finals[0] }, OldBookId = Guid.NewGuid() };
+    var earlier = new M4bCombiner.PendingMigration
+    {
+        Id = Guid.NewGuid(),
+        NewPaths = samePaths ? rep.Finals.ToList() : new() { rep.Finals[0], Path.Combine(rep.Dir, "02 Two.mp3") },
+        OldBookId = Guid.NewGuid(),
+        Positions = { new M4bCombiner.PendingPosition { UserId = user.Id, BookPositionTicks = 42 } },
+        Replaced = { oldest }
+    };
+    var repJob = KilledJob(rep, true);
+    killedData.Write(JsonSerializer.Serialize(repJob));
+    var newer = new M4bCombiner.PendingMigration { Id = repJob.Migration, NewPaths = rep.Finals.ToList(), OldBookId = Guid.NewGuid(), Replaced = { earlier } };
+    killedPending.Write(JsonSerializer.Serialize(listSaved ? new[] { newer } : new[] { earlier }));
+    await StartKilled();
+    var repLeft = killedPending.Read<List<M4bCombiner.PendingMigration>>() ?? new();
+    Check($"killed in its commit, its migration having replaced an earlier one ({(listSaved ? "the list saved" : "the list not saved yet")}{(samePaths ? ", the same new files" : string.Empty)}): the earlier one is in the list after the undo, once, with its places",
+        repLeft is [{ } back] && back.Id == earlier.Id && back.Positions is [{ BookPositionTicks: 42 }] && rep.Originals.All(File.Exists) && killedData.Read<M4bCombiner.RunningJob>() is null,
+        JsonSerializer.Serialize(repLeft));
+    killedPending.Delete();
+}
+
+// A record written before migrations had an Id (no Migration on it), with every pending migration as old (no Id): the
+// undo forgets the one to exactly its new files, not every migration with no Id.
+{
+    var noId = KilledBook("No Migration Id");
+    Directory.CreateDirectory(Path.Combine(noId.Dir, M4bCombiner.OriginalsFolder));
+    File.Move(noId.Originals[0], Path.Combine(noId.Dir, M4bCombiner.OriginalsFolder, "01 One.mp3"));
+    File.WriteAllText(noId.Finals[0], "new one");
+    var noIdJob = KilledJob(noId, true);
+    noIdJob.Migration = Guid.Empty;
+    killedData.Write(JsonSerializer.Serialize(noIdJob));
+    var anotherBook = new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(killedWork, "Author", "Another", "01.m4b") }, OldBookId = Guid.NewGuid() };
+    killedPending.Write(JsonSerializer.Serialize(new[] { new M4bCombiner.PendingMigration { NewPaths = noId.Finals.ToList(), OldBookId = Guid.NewGuid() }, anotherBook }));
+    await StartKilled();
+    var noIdLeft = killedPending.Read<List<M4bCombiner.PendingMigration>>() ?? new();
+    Check("killed in its commit, a record and pending list from before migrations had an Id: only its own migration is forgotten, another book's stays",
+        noIdLeft is [{ } noIdKept] && noIdKept.OldBookId == anotherBook.OldBookId && noId.Originals.All(File.Exists), JsonSerializer.Serialize(noIdLeft));
+    killedPending.Delete();
+}
 
 // An undo that can't put an original back yet (here a folder has taken its name): the record stays, and the next start,
 // once the way is clear, finishes it.
