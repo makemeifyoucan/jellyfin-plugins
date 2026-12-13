@@ -4,13 +4,12 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
+const { checks } = require('../../../tools/checks');
 
 const HTML = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Configuration/configPage.html'), 'utf8');
 const wait = ms => new Promise(r => setTimeout(r, ms));
-let pass = 0, fail = 0;
-function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + detail : '')); }
-}
+// A promise rejected with nothing to catch it is a FAIL and the run goes on; a run that stops early says where.
+const { check, run } = checks();
 
 // What a check needs comes from the server (CleanNeeded, DaysNeeded, DevicesNeeded): not 5, 2 and 2 here, to show the
 // page reads them.
@@ -53,7 +52,7 @@ async function open(status, config) {
     return s;
 }
 
-(async () => {
+run(async () => {
     {
         const s = await open('ok', 'ok');
         check('page: switches show the stored settings (missing ones on)', s.q('FixStalePlayer').checked && !s.q('FixNowPlayingStop').checked && s.q('FixPauseKey').checked && s.q('AutoRetire').checked);
@@ -185,7 +184,4 @@ async function open(status, config) {
         check('0.11 page: settings that didn\'t load aren\'t saved over (they\'d all read as off)', s.saved.length === 0 && s.alerts.length === 1, s.alerts.join());
         s.w.close();
     }
-
-    console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(fail ? 1 : 0);
-})().catch(e => { console.error(e); process.exit(2); });
+});
