@@ -3,11 +3,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Claims;
+using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.WebClientFixes.Api;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.IO;
 using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApplicationModels;
@@ -32,7 +34,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// (ITaskManager.TaskCompleted, any status), <see cref="Settle"/> later, after the tasks Jellyfin queued meanwhile have
 /// started, the owed scan is asked for (QueueLibraryScan, which starts it at once) unless a scan is running again (one
 /// started after the run lists the libraries afresh). An add made as the run starts, before it lists the libraries, costs
-/// a scan it didn't need; one whose run ends between Jellyfin's look and the action's end isn't seen.
+/// a scan it didn't need, and so does one whose run ends during the add when Jellyfin's own scan then starts before the
+/// filter looks again. A scan that starts during the add, before the library exists, isn't seen (the filter saw none).
 /// Checking and watching: an add made after the run had passed 0% (the libraries listed), returned during that same run,
 /// is the situation, when the one new library is known (Jellyfin may rename it) and, right after the add, its folders
 /// hold nothing in Jellyfin (not a folder another library holds) and one of them something on disk. When that run
@@ -40,7 +43,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// holding items is a clean pass (and owes no scan), still nothing the bug; both for the device of the add's sign-in. A
 /// Jellyfin that fixes it by queuing a scan itself still reads as the bug then: it is retired by hand (FixedIn). Watching
 /// (off), the owed scan is asked for only if the fix is on by the run's end (the bug brought it back, or an admin did).
-/// Stepped in counts the libraries whose scan it asked for, each for the device that added it.
+/// Stepped in counts the libraries whose scan it asked for, each for the device that added it. Known limit: a library an
+/// admin scans by hand during the run reads as a clean pass.
 /// </summary>
 public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
 {
@@ -54,7 +58,9 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
     private readonly FixLog _log;
     private readonly ILogger<LibraryAddScanFilter> _logger;
     private readonly object _lock = new();
+    private readonly CancellationTokenSource _stop = new(); // Dispose: no ask from a host being stopped (Restart)
     private List<Added> _owed = new(); // under _lock: libraries whose scan the run going now dropped
+    private int _disposed;
 
     public LibraryAddScanFilter(ILibraryManager library, ITaskManager tasks, FixLog log, ILogger<LibraryAddScanFilter> logger)
     {
@@ -67,7 +73,8 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
 
     /// <summary>
     /// Gets how long after a run's end it waits before asking for the owed scan: what Jellyfin queued meanwhile starts as
-    /// the run ends (ExecuteQueuedTasks, through ScheduledTaskWorker.Execute's Task.Run: 283-285), and is running by then.
+    /// the run ends (ExecuteQueuedTasks, through ScheduledTaskWorker.Execute's Task.Run: ScheduledTaskWorker.cs 284-286),
+    /// and is running by then.
     /// </summary>
     public TimeSpan Settle { get; init; } = TimeSpan.FromSeconds(2);
 
@@ -88,7 +95,17 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
             : next();
     }
 
-    public void Dispose() => _tasks.TaskCompleted -= OnTaskCompleted;
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return;
+        }
+
+        _tasks.TaskCompleted -= OnTaskCompleted;
+        _stop.Cancel();
+        _stop.Dispose();
+    }
 
     private async Task AddingAsync(ActionExecutingContext context, ActionExecutionDelegate next, string name)
     {
@@ -141,8 +158,9 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
 
     // The library the add made (the one not there before: Jellyfin may have renamed it, GetValidFilename, and Movies2
     // beside Movies, LibraryManager.cs 3814-3826), and, for the check, its folders, when it can tell: they hold nothing in
-    // Jellyfin yet (a folder another library holds or shares has its items) and one of them something on disk. Looked at
-    // once the library is owed its scan, so a slow share delays nothing; a run that ended meanwhile took it as it was.
+    // Jellyfin yet (a folder another library holds or shares has its items) and one of them something on disk that
+    // Jellyfin doesn't ignore (.DS_Store, @eaDir: IgnoreFile, IgnorePatterns.cs 85-86 and 103, Jellyfin 12.4). Looked at once the library is owed its scan, so a run that
+    // ends meanwhile still asks for it; the add's answer waits for it (a slow share slows the add).
     private void Identify(Added added, HashSet<string>? known)
     {
         try
@@ -154,7 +172,7 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
 
             IReadOnlyList<string>? paths = null;
             if (added.Situation && FixRetirement.ModeNow(FixId) is FixMode.Checking or FixMode.Watching && Reached(made.Locations) == false
-                && made.Locations.Any(p => Directory.Exists(p) && Directory.EnumerateFileSystemEntries(p).Any()))
+                && made.Locations.Any(Holds))
             {
                 paths = made.Locations;
             }
@@ -216,7 +234,7 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
 
             if (ended.Count > 0)
             {
-                LastAsk = AskAsync(ended);
+                LastAsk = AskAsync(ended, _stop.Token);
             }
         }
         catch (Exception ex)
@@ -262,11 +280,11 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
 
     // Settle after the run's end: the owed scan, unless a scan is running again (it lists the libraries afresh) or the fix
     // is off (watching, switched off or retired).
-    private async Task AskAsync(List<Added> owed)
+    private async Task AskAsync(List<Added> owed, CancellationToken stop)
     {
         try
         {
-            await Task.Delay(Settle).ConfigureAwait(false);
+            await Task.Delay(Settle, stop).ConfigureAwait(false);
             if (FixRetirement.ModeNow(FixId) is not (FixMode.Active or FixMode.Checking)
                 || _library.IsScanRunning
                 || _tasks.ScheduledTasks.FirstOrDefault(t => t.ScheduledTask.Key == ScanTask)?.State is not TaskState.Idle)
@@ -280,10 +298,28 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
                 _log.Record(FixId, added.Device, added.Client, $"asked again for the scan of the library {added.Name}, added during a library scan, which Jellyfin had dropped");
             }
         }
+        catch (OperationCanceledException)
+        {
+            // Stopped (Dispose) while waiting: the host is going.
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Web Client Fixes: could not ask again for the scan of the libraries added during a library scan");
         }
+    }
+
+    // Whether the folder holds something on disk Jellyfin would look at: an entry its ignore rules don't skip.
+    private bool Holds(string path)
+    {
+        if (!Directory.Exists(path) || _library.FindByPath(path, true) is not Folder folder)
+        {
+            return false;
+        }
+
+        var dir = new DirectoryInfo(path);
+        return dir.EnumerateFileSystemInfos().Any(e => !_library.IgnoreFile(
+            new FileSystemMetadata { FullName = e.FullName, Name = e.Name, Extension = e.Extension, IsDirectory = e is DirectoryInfo, Exists = true },
+            folder));
     }
 
     // Whether the library's folders hold anything in Jellyfin; null when none of them is known.

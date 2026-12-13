@@ -1294,6 +1294,7 @@ var libManager = Fake<ILibraryManager>.Of((m, a) => m.Name switch
     "FindByPath" => libWorld.FolderAt((string)a![0]!),
     "GetCount" => libWorld.Children(((InternalItemsQuery)a![0]!).ParentId),
     "QueueLibraryScan" => libWorld.Queue(),
+    "IgnoreFile" => ((MediaBrowser.Model.IO.FileSystemMetadata)a![0]!).Name is ['.' or '@', ..], // as IgnorePatterns' .* and @eaDir
     _ => null,
 });
 var libLines = new ListLogger();
@@ -1323,10 +1324,11 @@ libRetire.OnStartup(new Version(12, 4, 0), cfg);
 cfg.FixLibraryAddScan = true;
 using (var libHttp = new HttpClient())
 {
-    // Adds a library (a folder on disk holding a file, unless empty), as the dashboard does: refreshLibrary=true.
-    async Task<HttpStatusCode> LibAddAsync(string name, bool refresh = true, string device = "admin-pc", string path = "/Library/VirtualFolders", string extra = "", bool empty = false)
+    // Adds a library (a folder on disk holding a file, unless empty; junk: only what Jellyfin ignores), as the dashboard
+    // does: refreshLibrary=true.
+    async Task<HttpStatusCode> LibAddAsync(string name, bool refresh = true, string device = "admin-pc", string path = "/Library/VirtualFolders", string extra = "", bool empty = false, bool junk = false)
     {
-        libWorld.Disk(name, empty);
+        libWorld.Disk(name, empty, junk);
         var req = new HttpRequestMessage(HttpMethod.Post, $"{libBase}{path}?name={name}&refreshLibrary={(refresh ? "true" : "false")}{extra}");
         req.Headers.Add("X-Test-User", hwAdminId.ToString("N"));
         req.Headers.Add("X-Test-Device", device);
@@ -1426,7 +1428,8 @@ using (var libHttp = new HttpClient())
 
     // Checking, after a Jellyfin upgrade: as the run ends, a library it reached (added past 0%) is a clean pass and owes
     // no scan, a missed one the bug. Nothing for the check (each asked for all the same): an add at 0%, nothing on disk,
-    // a run cancelled, a folder another library holds (its items there before the add), looking at the libraries failing.
+    // a run cancelled, a folder another library holds (its items there before the add), looking at the libraries failing,
+    // a folder holding only what Jellyfin ignores (.DS_Store, @eaDir: no items even when a scan reaches it).
     libRetire.OnStartup(new Version(12, 5, 0), cfg);
     var libChecking = libRetire.Modes(cfg).Check.Contains("library-add-scan");
     var queued = libWorld.Queued;
@@ -1453,8 +1456,11 @@ using (var libHttp = new HttpClient())
     await LibAddAsync("c-error", device: "c7");
     libWorld.LibrariesFail = false;
     await LibEndAsync();
+    libWorld.Start(58);
+    await LibAddAsync("c-junk", device: "c8", junk: true);
+    await LibEndAsync();
     var libNothing = S(libRetire, "library-add-scan");
-    Check("library-add-scan: checking, a scan past 0% that reached the library: a clean pass, no scan; at 0%, nothing on disk, cancelled, another library's folder, looking failing: nothing, each asked for", libChecking && libClean.Mode == FixMode.Checking && libClean.Clean == 1 && cleanAsked == 0 && libNothing.Mode == FixMode.Checking && libNothing.Clean == 1 && libWorld.Queued == queued + 5, $"{libChecking} {libClean.Mode} {libClean.Clean} asked {cleanAsked}, then {libNothing.Mode} {libNothing.Clean}, queued {libWorld.Queued - queued}");
+    Check("library-add-scan: checking, a scan past 0% that reached the library: a clean pass, no scan; at 0%, nothing on disk, cancelled, another library's folder, looking failing, only ignored files: nothing, each asked for", libChecking && libClean.Mode == FixMode.Checking && libClean.Clean == 1 && cleanAsked == 0 && libNothing.Mode == FixMode.Checking && libNothing.Clean == 1 && libWorld.Queued == queued + 6, $"{libChecking} {libClean.Mode} {libClean.Clean} asked {cleanAsked}, then {libNothing.Mode} {libNothing.Clean}, queued {libWorld.Queued - queued}");
 
     // A run whose end was never raised (its history file couldn't be written): its adds are left to the next run, which
     // lists them afresh, and tell the check nothing.
@@ -1567,6 +1573,18 @@ using (var libHttp = new HttpClient())
     await LibAddAsync("retired");
     await LibEndAsync();
     Check("library-add-scan: retired: left alone", S(libRetired, "library-add-scan").Mode == FixMode.Retired && libWorld.Queued == queued, $"queued {libWorld.Queued - queued}");
+
+    // Stopped (Jellyfin 12.4's Restart disposes the host in the same process) while waiting to ask: nothing asked for.
+    // Last: the filter hears no run's end after it.
+    var libStopping = Retirement("library-stopping");
+    libStopping.OnStartup(new Version(12, 4, 0), cfg);
+    queued = libWorld.Queued;
+    libWorld.Start(58);
+    await LibAddAsync("stopping");
+    libWorld.End(MediaBrowser.Model.Tasks.TaskCompletionStatus.Completed, false);
+    libFilter.Dispose();
+    await libFilter.LastAsk;
+    Check("library-add-scan: stopped while waiting to ask: nothing asked for", libWorld.Queued == queued, $"queued {libWorld.Queued - queued}");
 }
 
 await libApp.StopAsync();
@@ -2902,11 +2920,16 @@ public sealed class LibWorld
     // The run ends at that look at the libraries from now (1: the next), after answering it.
     public int EndOnLibrariesRead { get; set; }
 
-    // The library's folder on disk: holding a file, or nothing.
-    public void Disk(string name, bool empty)
+    // The library's folder on disk: holding a file, nothing, or only what Jellyfin ignores (junk).
+    public void Disk(string name, bool empty, bool junk = false)
     {
         Directory.CreateDirectory(PathOf(name));
-        if (!empty)
+        if (junk)
+        {
+            Directory.CreateDirectory(Path.Combine(PathOf(name), "@eaDir"));
+            File.WriteAllText(Path.Combine(PathOf(name), ".DS_Store"), string.Empty);
+        }
+        else if (!empty)
         {
             File.WriteAllText(Path.Combine(PathOf(name), "film.mkv"), string.Empty);
         }

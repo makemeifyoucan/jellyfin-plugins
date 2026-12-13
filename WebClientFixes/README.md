@@ -268,11 +268,12 @@ What counts, for each fix:
 - `library-add-scan`: checked by the server itself, on a library added (`refreshLibrary=true`) while the scan had
   passed 0% (it had listed the libraries) and returned during that same run, when the one new library is known
   (Jellyfin may rename it: `Movies2`) and, right after the add, its folders hold nothing in Jellyfin (not a folder
-  another library holds) and one of them something on disk. When the run ends, before the scan the fix queued, the
-  library holding items is a clean pass (and owes no scan), still nothing the bug; both for the device of the add's
+  another library holds) and one of them something on disk that Jellyfin doesn't ignore (`IgnoreFile`: not only
+  `.DS_Store` or `@eaDir`). When the run ends, before the scan the fix would ask for, the library holding items is a clean pass (and owes no scan), still nothing the bug; both for the device of the add's
   sign-in. An add at 0% or across two runs, or a run cancelled or failed, tells nothing. A Jellyfin that fixes it by
   queuing a scan itself still reads as the bug then: its release is retired with `FixedIn`. Watching, a missed library
-  gets its scan only if the fix is on by the run's end (the bug brought it back, or an admin did).
+  gets its scan only if the fix is on by the run's end (the bug brought it back, or an admin did). Known limit: a
+  library an admin scans by hand during the run reads as a clean pass.
 - `home-rows`: a watch-status change: a `UserDataChanged` message from the server (heard through jellyfin-web's own
   `apiClient.subscribe`) that changes an item's `Played` or `PlaybackPositionTicks` from what was last heard or cached.
   A favourite isn't one (its button marks `['User', id, 'Items']` stale itself, and its message changes neither), and
@@ -559,12 +560,12 @@ queue whenever any task ends and starts only the idle ones, so another task endi
 Jellyfin raises `ITaskManager.TaskCompleted` for the run once the task is idle and before it runs what was queued;
 there the adds from before the run's start are dropped (that run listed them afresh), and 2 seconds later, when what
 Jellyfin queued has started, `QueueLibraryScan` asks for the owed scan, unless a scan is running again or the fix is
-off by then. Checking and watching, an add made past 0% of the same run also keeps the new library's folders, when
-those (`FindByPath`) have no children in Jellyfin yet and one holds something on disk. At the run's end each one's
-folders are looked at again: children, a clean pass (no scan owed); none, the bug. A run cancelled or failed checks
-nothing, but its owed scans are still asked for. Errors are logged, one library at a time, and kept from the add and
-from Jellyfin's task manager. *Stepped in* counts the libraries whose scan was asked for, each for the device that
-added it.
+off by then. Checking and watching, an add made past 0% of the same run also keeps the new library's folders, when those
+(`FindByPath`) have no children in Jellyfin yet and one holds something on disk Jellyfin doesn't ignore. At the run's
+end each one's folders are looked at again: children, a clean pass (no scan owed); none, the bug. A run cancelled or
+failed checks nothing, but its owed scans are still asked for. Errors are logged, one library at a time, and kept from
+the add and from Jellyfin's task manager. Stopping the server (Restart too) drops an ask still waiting. *Stepped in*
+counts the libraries whose scan was asked for, each for the device that added it.
 
 ## Adding a fix for a new Jellyfin bug
 
