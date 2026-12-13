@@ -28,5 +28,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         // sessions-hardware: one instance (it notes what the listings in flight share), on every MVC action.
         serviceCollection.AddSingleton<SessionsHardwareFilter>();
         serviceCollection.Configure<MvcOptions>(o => o.Filters.AddService<SessionsHardwareFilter>());
+        // library-add-scan: one instance (it notes the libraries added during a scan until it ends), on AddVirtualFolder alone.
+        serviceCollection.AddSingleton<LibraryAddScanFilter>();
+        serviceCollection.Configure<MvcOptions>(LibraryAddScanFilter.Register);
     }
 }
