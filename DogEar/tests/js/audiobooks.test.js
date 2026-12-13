@@ -2863,6 +2863,19 @@ run(async () => {
         }
         check('edit: an uploaded cover the server refuses, or that can\'t be sent, doesn\'t stop the fields\' save; the page says the cover wasn\'t saved and keeps the dialog open',
             refused.every(r => r === 'Saved, but not the cover true true 1'), refused.join(' | '));
+        // The file that wasn't saved is dropped (its name and preview too), so the next Save sends the address typed
+        // since, not the file again; before the fix, every refusal was a 204, so this never came up.
+        const dropped = [again.closest('.formDialog').querySelector('.abp-cover-note').textContent, again.querySelector('[name="cover"]').value].join('|');
+        calls.length = 0;
+        fetched.length = 0;
+        let urlSent;
+        w.ApiClient.ajax = req => /\/ImageUrl$/.test(req.url) ? (urlSent = JSON.parse(req.data).Url, Promise.reject({ status: 500 })) : ajax(req); // refused: the dialog stays open for the upload below
+        again.querySelector('[name="coverUrl"]').value = 'https://example.org/e.jpg';
+        again.dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(150);
+        w.ApiClient.ajax = ajax;
+        check('edit: after an uploaded cover that wasn\'t saved, its name goes, and a cover address typed next is what the next Save sends',
+            dropped === '|' && !fetched.length && urlSent === 'https://example.org/e.jpg', dropped + ' fetches ' + fetched.length + ' address ' + urlSent);
         answer = { ok: true, status: 204 };
         const png = new w.File([new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3])], 'cover.png', { type: 'image/png' });
         const uploaded = await upload(png);
