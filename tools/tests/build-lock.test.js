@@ -108,6 +108,16 @@ h = holdFor(1500);
 r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock -n 9; bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'`]);
 check('held: not by a parent whose flock -n was refused', r.out.trim() === 'free', r);
 h.kill('SIGKILL');
+// The waiting message names the holder: flock(1), under flock -o.
+h = holdFor(1500);
+r = bash(`build_lock_take "${LOCK}" true`);
+check('take: names the holder, flock(1) under flock -o', waited(r) && r.err.includes(`held by pid ${h.pid} in `), r);
+h.kill('SIGKILL');
+// With no holder to name (another user's, say): it says it waits, without one.
+h = holdFor(1500);
+r = bash(`build_lock_holders() { :; }; build_lock_take "${LOCK}" true`);
+check('take, no holder found: says it waits, without one', r.err === `waiting for the build lock (${LOCK})\n`, r);
+h.kill('SIGKILL');
 // Where /proc/locks names another device than stat gives (btrfs subvolumes, overlayfs), no holder is found by its key:
 // the waiting message says so without one.
 const noKey = 'build_lock_key() { echo 00:00:0; }; ';
