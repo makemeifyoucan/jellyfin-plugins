@@ -60,9 +60,10 @@ def sources(rev):
     return {n: git('show', f'{rev}:{n}') for n in names}
 
 
-def code_end(line, i, hole=False):
+def code_end(line, i, hole=False, out=None):
     """Where code from i ends: the line's length (a comment ends it too), or, in an interpolated string's hole, past
-    the } that closes it. None when a string in it doesn't close on this line."""
+    the } that closes it. None when a string in it doesn't close on this line. out, when given, gets the code read:
+    each string or char literal as "" (an interpolated string's holes kept before it), a comment as a space."""
     depth = 0
     while i < len(line):
         c = line[i]
@@ -73,23 +74,30 @@ def code_end(line, i, hole=False):
             if end < 0:
                 break
             i = end + 2
-        elif c == "'":
-            m = CHAR.match(line, i)
-            i = m.end() if m else i + 1
+            if out is not None:
+                out.append(' ')
+        elif c == "'" and (m := CHAR.match(line, i)):
+            i = m.end()
+            if out is not None:
+                out.append('""')
         elif c in '$@"' and (m := STRING_START.match(line, i)):
-            i = string_end(line, m)
+            i = string_end(line, m, out)
             if i is None:
                 return None
+            if out is not None:
+                out.append('""')
         elif hole and c == '}' and depth == 0:
             return i + 1
         else:
             depth += c == '{'
             depth -= c == '}'
             i += 1
+            if out is not None:
+                out.append(c)
     return None if hole else len(line)
 
 
-def string_end(line, m):
+def string_end(line, m, out=None):
     """Where the string literal m opens ends, or None when it goes on to the next line. A raw string ends at its own
     run of quotes; a verbatim one at a quote not doubled; a regular one at a quote not escaped by a backslash. An
     interpolated one's holes are code, which can hold strings of their own."""
@@ -108,7 +116,9 @@ def string_end(line, m):
         elif c == '\\' and not verbatim:
             i += 2
         elif c == '{' and interpolated:
-            i = code_end(line, i + 1, hole=True)
+            if out is not None:
+                out.append(' ')
+            i = code_end(line, i + 1, hole=True, out=out)
             if i is None:
                 return None
         else:
@@ -119,6 +129,13 @@ def string_end(line, m):
 def spans_lines(line):
     """Whether a string literal on this line goes on to the next (a raw or verbatim string over several lines)."""
     return '"' in line and code_end(line, 0) is None
+
+
+def code_of(text):
+    """A line's code: its string and char literals as "", a comment as a space (one to the line's end dropped)."""
+    out = []
+    code_end(text, 0, out=out)
+    return ''.join(out)
 
 
 def header(lines, i):
@@ -221,19 +238,18 @@ def scan(files):
                 names[key][s.group(1)] = path
             s = STATIC_INIT.match(line)
             if s:
-                init, j = s.group(2), i
+                init, j = code_of(s.group(2)), i
                 while ';' not in init and j + 1 < len(lines):   # an initializer over several lines
                     j += 1
-                    init += ' ' + lines[j].strip()
+                    init += ' ' + code_of(lines[j].strip())
                 statics[key][path].append((s.group(1), init))
         flush()
     return blocks, decls, members, statics, names
 
 
-def names_in(init, name, type_name):
-    """Whether an initializer names a static of its own type: alone, or after the type's name (not after another
-    object's dot, and not inside a string)."""
-    text = re.sub(r'"(?:\\.|[^"\\])*"', '""', init)
+def names_in(text, name, type_name):
+    """Whether an initializer's code (its literals blanked: code_of) names a static of its own type: alone, or after
+    the type's name (not after another object's dot)."""
     for m in re.finditer(rf'\b{re.escape(name)}\b', text):
         before = text[:m.start()].rstrip()
         if not before.endswith('.') or re.search(rf'(?<![\w.]){re.escape(type_name)}\s*\.$', before):

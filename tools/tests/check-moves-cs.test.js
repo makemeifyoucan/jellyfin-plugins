@@ -17,20 +17,26 @@ if (spawnSync('python3', ['--version']).status !== 0) {
 }
 const { check, run } = checks();
 
-// spans_lines of each line, through the tool itself (its file name isn't a module name, so loaded by path).
-function spans(lines) {
+// One of the tool's functions on each line, through the tool itself (its file name isn't a module name, so loaded by
+// path): their results, or Python's error.
+function each(fn, lines) {
     const load = 'import importlib.util, json, sys\n'
         + 'spec = importlib.util.spec_from_file_location("cm", sys.argv[1])\n'
         + 'cm = importlib.util.module_from_spec(spec); spec.loader.exec_module(cm)\n'
-        + 'print(json.dumps([cm.spans_lines(l) for l in json.load(sys.stdin)]))';
+        + `print(json.dumps([cm.${fn}(l) for l in json.load(sys.stdin)]))`;
     const r = spawnSync('python3', ['-I', '-c', load, path.join(TOOLS, 'check-moves-cs.py')],
         { input: JSON.stringify(lines), encoding: 'utf8' });
     return r.status === 0 ? JSON.parse(r.stdout) : r.stderr;
 }
+function table(fn, cases) {
+    const got = each(fn, cases.map(([line]) => line));
+    cases.forEach(([line, want], i) => check(`${fn}(${JSON.stringify(line)}) is ${JSON.stringify(want)}`,
+        Array.isArray(got) && got[i] === want, Array.isArray(got) ? got[i] : got));
+}
 
 // ---- spans_lines: which lines hold a string literal that goes on to the next ----
 
-const cases = [
+table('spans_lines', [
     // A verbatim string's doubled quotes are one quote each: three quotes in a row there open no raw string.
     ['var x = @"a""""b";', false],
     ['[GeneratedRegex(@"""[^""]*""|\'[^\']*\'|\\d+", RegexOptions.IgnoreCase)]', false],   // SCI's HealthRules.cs
@@ -61,10 +67,18 @@ const cases = [
     ['x(/* a " */ 1);', false],
     ['var u = "http://a" + "b";', false],
     ['var x = "a" + @"b', true],
-];
-const got = spans(cases.map(([line]) => line));
-cases.forEach(([line, want], i) => check(`spans_lines(${JSON.stringify(line)}) is ${want}`,
-    Array.isArray(got) && got[i] === want, Array.isArray(got) ? got[i] : got));
+]);
+
+// ---- code_of: an initializer's code, as the check of statics across partial files reads it ----
+
+table('code_of', [
+    ['\'"\' + Other + \'"\';', '"" + Other + "";'],     // a quote in a char literal opens no string
+    ['@"C:\\" + Other;', '"" + Other;'],                // nor a backslash before a verbatim string's last quote
+    ['"a;b" + Other', '"" + Other'],                      // a ; in a string ends nothing
+    ['"""x;y""" + Other', '"" + Other'],
+    ['$"{A}{B}".Length + C; // D', ' A B"".Length + C; '],  // a hole's code is code; a comment isn't
+    ['F(/* G */ H)', 'F(  H)'],
+]);
 
 // ---- check-moves.sh on a scratch repository: a plugin whose C# holds such a line ----
 
@@ -91,8 +105,12 @@ const rules = (regex, multi) => [
     '    private static partial Regex Variable();',
     '}',
     ''];
-function commit(lines) {
-    fs.writeFileSync(path.join(src, 'Rules.cs'), lines.join('\n'));
+// Commits the plugin's C#: Rules.cs alone, or each file named.
+function commit(files) {
+    for (const f of fs.readdirSync(src).filter(f => f.endsWith('.cs'))) { fs.rmSync(path.join(src, f)); }
+    for (const [name, lines] of Object.entries(Array.isArray(files) ? { 'Rules.cs': files } : files)) {
+        fs.writeFileSync(path.join(src, name), lines.join('\n'));
+    }
     git('add', '-A');
     git('commit', '-q', '-m', 'x');
     return git('rev-parse', 'HEAD').stdout.trim();
@@ -117,4 +135,20 @@ run(async () => {
     r = movesSh(base, raw);
     check('check-moves.sh: a raw string over three lines: exit 2, its line named',
         r.status === 2 && /Rules\.cs:5: a string literal spans lines/.test(r.stderr), r.stdout + r.stderr);
+
+    // A static initializer that names a static now declared in another file of its partial type: across files the
+    // compiler picks which runs first. The name sits after a quote in a char literal, or after a ; in a string.
+    const partial = (body) => ['namespace P;', '', 'public static partial class Names', '{', ...body, '}', ''];
+    const b = '    private static readonly string B = "b";';
+    for (const [what, a] of [
+        ['after a quote in a char literal', ['    private static readonly string A = \'"\' + B + \'"\';']],
+        ['after a ; in a string, on its next line', ['    private static readonly string A = "a;" +', '        B;']],
+    ]) {
+        const one = commit({ 'Names.cs': partial([b, ...a]) });
+        const split = commit({ 'Names.cs': partial(a), 'Names.B.cs': partial([b]) });
+        r = movesSh(one, split);
+        check(`check-moves.sh: an initializer naming B ${what}, B moved to another partial file: exit 1, B named`,
+            r.status === 1 && /DIFFERENT P\.Names\.A \(P\/Jellyfin\.Plugin\.P\/Names\.cs\) names B/.test(r.stdout),
+            r.stdout + r.stderr);
+    }
 });
