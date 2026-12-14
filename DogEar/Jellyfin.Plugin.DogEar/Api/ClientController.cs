@@ -107,7 +107,8 @@ public sealed class ClientController : DogEarControllerBase
     /// the spaces around each line (its indentation); every line break of what is left stays, so automatic semicolons fall
     /// as written. A copy of Web Client Fixes' FixesController.StripComments (shipped code is never shared): safe only
     /// while nothing else in a script spans lines, which tools/check-served.js checks in every build, with a JavaScript
-    /// copy of this rule the tests hold it to. Pure, for tests.
+    /// copy of this rule the tests hold it to. A later comment over lines loses a */ on a line starting with //: that
+    /// check fails such a script. Pure, for tests.
     /// </summary>
     public static string StripComments(string script)
     {

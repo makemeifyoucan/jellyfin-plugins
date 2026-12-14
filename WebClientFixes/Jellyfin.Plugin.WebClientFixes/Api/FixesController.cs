@@ -75,7 +75,8 @@ public sealed class FixesController : ControllerBase
     /// line; a block that stays keeps its own lines starting with //, one of which may hold its */), blank lines and the
     /// spaces around each line (its indentation, a quarter of its size); every line break of what is left stays, so
     /// automatic semicolons are as written. fixes.js is ES5 with no line continuations, so no string spans lines and none
-    /// of that is inside one. Pure, for tests.
+    /// of that is inside one. A later comment over lines loses a */ on a line starting with //: tools/check-served.js
+    /// fails such a script. Pure, for tests.
     /// </summary>
     public static string StripComments(string script)
     {

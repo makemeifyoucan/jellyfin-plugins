@@ -651,8 +651,9 @@ var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();
 var sentLines = text.Split('\n');
 // fixes.js's header closes on a line of its own (checked below), where StripComments drops it whatever else it does.
 var headerLines = Array.FindIndex(sourceLines, l => l.Contains("*/", StringComparison.Ordinal)) + 1;
-// A // line holding a \r, U+2028 or U+2029 may hold code after it, which stays: counted as sent (fixes.js has none).
-bool Dropped(string l) => l.Length == 0 || (l.StartsWith("//", StringComparison.Ordinal) && l.IndexOfAny(['\r', '\u2028', '\u2029']) < 0);
+// A // line goes only when it holds only comments: a \r, U+2028 or U+2029 in it may end its comment before code, which
+// stays. StripComments decides, on the line alone after a line of code.
+bool Dropped(string l) => l.Length == 0 || (l.StartsWith("//", StringComparison.Ordinal) && FixesController.StripComments("x;\n" + l) == "x;");
 // 0.17.1: every line sent is a line of the source less its indentation, in order, and every line left out is a
 // whole-line comment, a blank line or the header.
 var at = 0;

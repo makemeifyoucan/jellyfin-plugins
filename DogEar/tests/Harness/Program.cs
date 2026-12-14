@@ -526,14 +526,14 @@ var stripCases = scripts.Select(Source).Concat(stripEdges.Select(c => c.Item1)).
     "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
     "/* a */ /* b *//\nx;",
 }).ToArray();
-// Every run of up to three of these after a header's */, on a header of one line and of two, and on a line of its
-// own: hand-picked cases miss what the next change of the rule turns on, these find where DogEar's copy and strip()
-// part (the white space is where .NET's trimming and JavaScript's differ). Web Client Fixes' suite runs only its own
-// cases (wcf-strip-generated-headers).
+// Every run of up to three of these after a header's */, on a header of one line, of two, and of two whose last starts
+// with //, and on a line of its own: hand-picked cases miss what the next change of the rule turns on, these find where
+// DogEar's copy and strip() part (the white space is where .NET's trimming and JavaScript's differ). Web Client Fixes'
+// suite runs only its own cases (wcf-strip-generated-headers).
 var afterClose = new[] { string.Empty, " ", "\t", "\u00a0", "\u0085", "\ufeff", "/* x */", "/* x", "// x", "\r", "\u2028", "\u2029", "y;", "*/", "/" };
 var tails = afterClose.SelectMany(x => afterClose.SelectMany(y => afterClose.Select(z => x + y + z))).Distinct();
 // Each also on a line of its own between two of code, where the // line rule meets it.
-var generated = tails.SelectMany(t => new[] { $"/* a */{t}\nz;", $"/* a\n */{t}\nz;", $"y;\n{t}\nz;" }).ToArray();
+var generated = tails.SelectMany(t => new[] { $"/* a */{t}\nz;", $"/* a\n */{t}\nz;", $"/* a\n// b */{t}\nz;", $"y;\n{t}\nz;" }).ToArray();
 var (strippedByTool, stripError) = StripByCheckServed(stripCases.Concat(generated).ToArray());
 Check("tools/check-served.js's strip() runs", stripError is null, stripError);
 if (strippedByTool is not null)

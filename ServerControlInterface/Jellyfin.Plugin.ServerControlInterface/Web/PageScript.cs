@@ -28,7 +28,7 @@ public static class PageScript
     /// spaces around each line. Every other line break stays, so automatic semicolons fall as written. Safe only where no
     /// string, template or other comment spans lines, as in sci.js: the tests check that the result has the source's
     /// tokens with the same line breaks between them, and that it is what strip() in tools/check-served.js makes of it.
-    /// Pure.
+    /// A later comment over lines loses a */ on a line starting with //: tools/check-served.js fails such a script. Pure.
     /// </summary>
     public static string StripComments(string script)
     {
