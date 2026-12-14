@@ -15,10 +15,10 @@
  * the volume, smart rewind after a pause, and the voice boost's sound path.
  *
  * It also works around the bugs of Jellyfin's (jellyfin-web's, the apps') that reach books in it (see "Jellyfin's bugs"),
- * for this player and its element only: Jellyfin's own players are the Web Client Fixes plugin's to repair, and the two
- * never look for each other. Where both hook the same shared object (playbackManager's play, nextTrack, previousTrack,
- * setCurrentPlaylistItem, stop and seek, Events.trigger), each hook goes on to the one it found, and acts only for its
- * own player.
+ * for this player and its element only (one exception: leftBehind): Jellyfin's own players are the Web Client Fixes
+ * plugin's to repair, and the two never look for each other. Where both hook the same shared object (playbackManager's
+ * play, nextTrack, previousTrack, setCurrentPlaylistItem, stop, seek, pause, unpause and playPause, Events.trigger),
+ * each hook goes on to the one it found, and acts only for its own player.
  *
  * window.__dogearPlayer is how audiobooks.js reaches it (see "for DogEar", at the end of the player), and how the
  * player reaches DogEar: through the hooks audiobooks.js sets on it (hub.log, hub.rewindSeconds, hub.ended,
@@ -34,8 +34,8 @@
  *   Jellyfin's bugs     the sound path's sleep (Android) · the Android app's audio output ·
  *                       a book started without a tap · a leftover player after a video · changes of item ·
  *                       a stop between two items · a stop during a stream change · a pause between two files ·
- *                       a failing 'playbackstop' listener · the TV remote's Pause key · KDE Plasma's media controls ·
- *                       set up as the player is made
+ *                       a pause as a file comes · a failing 'playbackstop' listener · the TV remote's Pause key ·
+ *                       KDE Plasma's media controls · set up as the player is made
  *   for DogEar          what audiobooks.js asks of the player, then hub.ready
  *   registration        (the name jellyfin-web asks for, on window) when jellyfin-web leaves it out
  *   the device profile  appHost's, for the files this player plays (getDeviceProfile)
@@ -610,6 +610,10 @@
         };
 
         self.getDeviceProfile = function (item, options) {
+            var m = !options && !opts && self.canPlayItem(item) && moveUnderWay();
+            if (m) {
+                m.mine = true; // a start's profile: its file is on its way here (see "a pause as a file comes")
+            }
             if (options && opts) {
                 changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry });
                 // a live note stays until superseded: its stream can come after 20 newer notes (a slow server)
@@ -619,6 +623,13 @@
             var base = appHost && typeof appHost.getDeviceProfile === 'function' ? appHost.getDeviceProfile(item, options) : null;
             return Promise.resolve(base).then(deviceProfile);
         };
+
+        function fileAsked() {
+            seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
+            supersede(seeksMade, true);
+            startAskedAt = Date.now();
+            afterOther = !!leftBehind(watchedPm);
+        }
 
         self.play = function (streamInfo) {
             if (streamChange(streamInfo) && staleChange(streamInfo)) {
@@ -632,9 +643,7 @@
             watchPlaybackManager();
             watchSeeks();
             if (!streamChange(streamInfo)) {
-                seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands (below)
-                supersede(seeksMade, true);
-                startAskedAt = Date.now();
+                fileAsked();
             }
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
@@ -1213,15 +1222,15 @@
         //
         // Let go, it goes with its target, as setCurrentPlayerInternal keeps them: playbackManager keeps the current
         // player's target apart from _currentPlayer, and announces no change to a player whose target is the one it still
-        // holds (`playbackmanager.js` setCurrentPlayerInternal, triggerPlayerChange: 12.4 lines 944 and 68), so the next
+        // holds (`playbackmanager.js` setCurrentPlayerInternal, triggerPlayerChange: 12.4 lines 953 and 67), so the next
         // start of this player would announce nothing, and the now-playing bar, once released, would stay down.
-        // setActivePlayer('localplayer') with no player current clears the target and announces nothing (line 796).
+        // setActivePlayer('localplayer') with no player current clears the target and announces nothing (line 805).
         //
         // Let go at that stop, no player is current until the new item starts. A Stop in that time still reaches this
         // player (see "a stop between two items"). Should playbackManager give up on the new item instead
         // (cancelPlayback: the server refused it, say, or had no stream for it), it finds no player current, so it
         // neither removes this one nor announces the player change (`playbackmanager.js` cancelPlayback,
-        // removeCurrentPlayer: 12.4 lines 2437 and 936), and the now-playing bar and the media session (Android's
+        // removeCurrentPlayer: 12.4 lines 2419 and 945), and the now-playing bar and the media session (Android's
         // notification), which follow playerchange, stay on the book. The change it would have announced, had this player
         // not been let go, is announced here.
         function leftover(pm) {
@@ -1300,6 +1309,7 @@
             watchedPm = pm;
             watchStop(pm);
             watchMoves(pm);
+            watchPause(pm);
             var play = pm.play;
             pm.play = function () {
                 if (!changeUnderWay()) {
@@ -1319,7 +1329,7 @@
                 };
                 // Resolved, it is taken to have landed the change of item announced since it was asked, unless a newer
                 // move is under way (that one's). Failed, it announced none: a play fails only before its stop
-                // (playInternal catches every failure after it, 12.4 lines 2430-2434).
+                // (playInternal catches every failure after it, 12.4 lines 2412-2416).
                 var landed = function () {
                     if (changeAt >= at && !(move && move !== m)) {
                         changeAt = 0;
@@ -1350,7 +1360,7 @@
                     if (type === 'playbackcancelled') {
                         cancelledAfterLetGo(pm);
                     }
-                    // An older start's report, or error (which names no player, 12.4 line 3550, but follows the play()
+                    // An older start's report, or error (which names no player, 12.4 line 3529, but follows the play()
                     // of the start it fails): Next pressed as the file loads. The move, its Pause and its change stay.
                     if ((player === self || type === 'playbackerror') && move && startAskedAt < move.at) {
                         if (changeAt < move.at) {
@@ -1377,12 +1387,12 @@
         // playInternal: the pre-play and network checks, then playAfterBitrateDetect, which stops the item playing
         // (onPlaybackChanging, its stop naming the new item), waits for the device profile, the user, the item and the
         // server's PlaybackInfo, and only then calls the new item's player (`playbackmanager.js` playInternal,
-        // playAfterBitrateDetect: 12.4 lines 2403 and 2653, its stop at 2664, its play() at 2788). When a file ends with
+        // playAfterBitrateDetect: 12.4 lines 2385 and 2635, its stop at 2646, its play() at 2770). When a file ends with
         // another queued, jellyfin-web names the next item in its stop, keeps this player current and goes on a moment
-        // later (onPlaybackStopped: the user's settings, then nextTrack, line 3620). A Stop (DogEar's, Jellyfin's, the
+        // later (onPlaybackStopped: the user's settings, then nextTrack, line 3599). A Stop (DogEar's, Jellyfin's, the
         // Android notification's, a remote's) before the item playing is stopped stops it, and the new one plays after.
         // Once it is stopped, playbackManager.stop clears its _playNextAfterEnded and calls this player's stop (line
-        // 4087), which has nothing to stop: no 'stopped' goes out, the queue is kept, this player stays current, and
+        // 4066), which has nothing to stop: no 'stopped' goes out, the queue is kept, this player stays current, and
         // the new item plays all the same.
         // Where another player is current (a song before a book's file), the Stop goes to it, and the book's file plays
         // after it too.
@@ -1394,7 +1404,7 @@
         // the newer one wins). Nor, within the 15 s such a play takes at most, is a play of the item that the ended
         // change's stop named (jellyfin-web passes the queue's entry along), newer move or not. Neither is answered, as
         // jellyfin-web reports a start for every play() that settles, resolved or rejected (and tries a transcode after
-        // a rejection: lines 2788-2801), and neither is a play that reached play() just before the Stop and was stopped
+        // a rejection: lines 2770-2783), and neither is a play that reached play() just before the Stop and was stopped
         // before it played. Left pending, it is forgotten: the stream jellyfin-web set on this player is taken back,
         // and the loading spinner it shows for that play hidden. A move begun after the Stop plays as usual (between
         // two files the Stop has reset the queue, so jellyfin-web's own nextTrack finds nothing left to play). A Stop
@@ -1406,6 +1416,7 @@
         // Only this player's plays are refused: a move to another player (a video or music in Jellyfin's own after a
         // book) goes on as Jellyfin has it.
         var stopAsked = false; // within playbackManager.stop: a Stop that ended a change of item or a move
+        var afterOther = false; // a player was left behind (leftBehind) as the file's play() came
         var lastStop = 0; // when the latest Stop was asked (Date.now's ms)
         var named = null; // the next item jellyfin-web's latest stop named
         var stopEnded = null; // the change a Stop ended ({ item, at }): a play of that item on its way isn't played
@@ -1473,7 +1484,36 @@
             if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
                 deps.loading.hide();
             }
+            letGoOther(watchedPm); // no start will be reported to replace it
             return new Promise(noop);
+        }
+
+        // Jellyfin's own player, stopped for a book after a song, stays current with nothing loaded until the book's
+        // start is reported (`playbackmanager.js` 12.4 lines 3627-3635, 3366). A play refused here, or stopped as its
+        // file loads, never is, and every later play then throws there (3617, 945-950): that player is let go, as
+        // removeCurrentPlayer would. Only a local player without a queue of its own, holding nothing.
+        function leftBehind(pm) {
+            try {
+                var cur = pm && pm._currentPlayer;
+                return cur && cur !== self && cur.isLocalPlayer && !cur.getPlaylist && !pm.currentItem(cur) ? cur : null;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function letGoOther(pm) {
+            var cur = leftBehind(pm);
+            if (!cur) {
+                return;
+            }
+            pm._currentPlayer = null;
+            if (typeof pm.setActivePlayer === 'function') {
+                pm.setActivePlayer('localplayer');
+            }
+            log('let go of a player left with nothing loaded', cur.id);
+            try {
+                events.trigger(pm, 'playerchange', [null, null, cur]);
+            } catch (e) { /* a listener's failure stays out of the Stop and the play() that led here */ }
         }
 
         // playbackManager.stop is shared (another plugin may hook it too): it goes on to the stop it found, once the
@@ -1484,12 +1524,14 @@
         // a video"): until that item starts no player is current, and the now-playing bar's Stop still names this
         // player. A Stop then, naming this player or none, is the user's Stop of what plays, and goes to this player:
         // jellyfin-web's stop calls the player named, or the current one, and with none would call nobody (12.4
-        // `playbackmanager.js` stop, line 4087), so nothing would reset the queue, announce the stop or hide the bar.
+        // `playbackmanager.js` stop, line 4066), so nothing would reset the queue, announce the stop or hide the bar.
         // And while this player's stream starts with no player current (a book started from idle: a player becomes
-        // current only as its start is reported, line 3387), a Stop naming none that overtook its play goes to this
+        // current only as its start is reported, line 3366), a Stop naming none that overtook its play goes to this
         // player too, so the play() it interrupts is left unanswered (see "a stop between two items"). A theme song's
         // stop on a page change (themeMediaPlayer.js stopIfPlaying) names none too and can't be told apart: it counts
         // as a Stop, since a Stop lost would play the book after the listener stopped it.
+        // The same while this player's file loads after a song: a Stop naming none, or Jellyfin's player left current
+        // (leftBehind), would find nothing to stop there. It goes to this player, and that player is let go.
         function watchStop(pm) {
             var stop = pm.stop;
             if (typeof stop !== 'function') {
@@ -1501,11 +1543,15 @@
             pm.stop = function (player) {
                 var letGoStop = (!player || player === self) && letGoUnderWay(pm);
                 stopAsked = !player || player === pm._currentPlayer || letGoStop ? endChange() : false;
-                var toSelf = letGoStop || (!player && !pm._currentPlayer && !!opts && !errorsLive && overtaken(opts));
+                var cur = pm._currentPlayer;
+                var toSelf = letGoStop || ((!player || player === cur) && (!cur || afterOther && leftBehind(pm)) && !!opts && !errorsLive && overtaken(opts));
                 try {
                     return toSelf ? stop.call(this, self) : stop.apply(this, arguments);
                 } finally {
                     stopAsked = false;
+                    if (toSelf) {
+                        letGoOther(pm);
+                    }
                 }
             };
         }
@@ -1529,13 +1575,13 @@
         // A seek in a transcode, or the retry after an error, has jellyfin-web change the stream (changeStream): it
         // asks the server for the new stream, sets isChangingStream on the player (its getPlayerData is the player),
         // waits for the old transcode to stop, plays the new stream and clears the flag when that play settles
-        // (`playbackmanager.js` changeStream, changeStreamToUrl, setSrcIntoPlayer: 12.4 lines 1703, 1779 and
-        // 1800-1806). A Stop in that time goes unheard: onPlaybackStopped returns at once while the flag is set
-        // (line 3558: no stop report, no 'playbackstop', the session stays), and then the new stream plays anyway, after
+        // (`playbackmanager.js` changeStream, changeStreamToUrl, setSrcIntoPlayer: 12.4 lines 1712, 1788 and
+        // 1809-1815). A Stop in that time goes unheard: onPlaybackStopped returns at once while the flag is set
+        // (line 3537: no stop report, no 'playbackstop', the session stays), and then the new stream plays anyway, after
         // the listener stopped it. A Stop pressed before the flag is set is heard, and then the new stream plays all the
-        // same, as does a change asked before a newer start or seek (built from the item it was asked under, line 1754).
+        // same, as does a change asked before a newer start or seek (built from the item it was asked under, line 1763).
         // So a stop here clears the flag first, and each change is noted as asked (getDeviceProfile with options and that
-        // item, 1716-1719, its only such call), at the player's place (placeMs, 2290-2303). A start supersedes the notes,
+        // item, 1725-1728, its only such call), at the player's place (placeMs, 2272-2285). A start supersedes the notes,
         // a landing those asked before its seek, except a retry's at the element's own seek (isRetry: the failed stream
         // still plays). A change plays (play) if it answers a live note (its item, within 1 s), or if a live note has its
         // item and no superseded one is at its place: a seek the wrapper missed (SyncPlay swaps playbackManager.seek,
@@ -1560,7 +1606,7 @@
         }
 
         // Whether a play() is jellyfin-web's change of the stream playing (changeStream): the one play whose streamInfo
-        // has resetSubtitleOffset set to false (playbackmanager.js:1757).
+        // has resetSubtitleOffset set to false (playbackmanager.js:1766).
         function streamChange(streamInfo) {
             return streamInfo.resetSubtitleOffset === false;
         }
@@ -1568,8 +1614,8 @@
         // ---- a pause between two files
 
         // Jellyfin's Pause while the book changes files would pause the empty element (`playbackmanager.js` playPause,
-        // 12.4 lines 4109-4133): the next file starts paused instead, and its stream changes (a retry) until it plays;
-        // so does one after Next before the old file stops (a move under way: playInternal, 2403-2428), pausing it and
+        // 12.4 lines 4088-4112): the next file starts paused instead, and its stream changes (a retry) until it plays;
+        // so does one after Next before the old file stops (a move under way: playInternal, 2385-2410), pausing it and
         // its stream changes too, until that move ends or a newer one begins (DogEar's hand-over at a book's skipped
         // end credits pauses it, then plays the queue's entry). A play takes it back; the change's end, a Stop, a new
         // play, or the change over unseen (at the next move) forgets it.
@@ -1598,6 +1644,25 @@
             startPaused = change ? startPaused || kept() : kept();
             pauseNext = change && pauseNext;
             return startPaused;
+        }
+
+        // ---- a pause as a file comes
+
+        // Jellyfin's Pause and Play go to the player named or the current one (`playbackmanager.js` 12.4 lines
+        // 4088-4118). While this player's file is on its way, none is current, or Jellyfin's own is with nothing loaded
+        // (leftBehind), and the Pause is lost. It is passed on naming this player then: kept as between two files before
+        // play() arrives (once the move's profile was asked here), the element paused while the file loads.
+        function watchPause(pm) {
+            ['pause', 'unpause', 'playPause'].forEach(function (name) {
+                var fn = pm[name];
+                if (typeof fn === 'function') {
+                    pm[name] = function (player) {
+                        var cur = pm._currentPlayer, m = moveUnderWay();
+                        return fn.apply(this, (!player || player === cur) && (!cur || (!opts || afterOther) && leftBehind(pm))
+                            && (opts ? !errorsLive : m && m.mine && !m.stopped) ? [self] : arguments);
+                    };
+                }
+            });
         }
 
         // ---- a failing 'playbackstop' listener (Now Playing on phones)
