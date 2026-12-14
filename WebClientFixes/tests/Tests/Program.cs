@@ -620,7 +620,11 @@ var brScript = br.GetScript() as FileContentResult;
 Check("0.15 api: Brotli when the device takes br, the same script inside, smaller than gzip", brScript is not null && br.Response.Headers.ContentEncoding == "br" && br.Response.Headers.Vary.ToString().Contains("Accept-Encoding", StringComparison.Ordinal) && Unbrotli(brScript.FileContents) == text && brScript.FileContents.Length < gzScript!.FileContents.Length, $"{brScript?.FileContents.Length} vs gzip {gzScript?.FileContents.Length}");
 Check("0.15 api: br read properly (by name only: \"*\" gets gzip)", FixesController.AcceptsBrotli("gzip, deflate, br") && FixesController.AcceptsBrotli("BR;q=0.5") && !FixesController.AcceptsBrotli("br;q=0, gzip") && !FixesController.AcceptsBrotli("*") && !FixesController.AcceptsBrotli("gzip") && !FixesController.AcceptsBrotli(""));
 string Resource(string name) => ReadAll(typeof(Plugin).Assembly.GetManifestResourceStream(name)!);
-var source = Resource("Jellyfin.Plugin.WebClientFixes.Web.fixes.js");
+// fixes.js as written, from the repository (the checks below read its indentation and comments), and its path.
+var repo = RepoRoot();
+var sourceFile = repo is null ? null : Path.Combine(repo, "WebClientFixes", "Jellyfin.Plugin.WebClientFixes", "Web", "fixes.js");
+var source = sourceFile is not null && File.Exists(sourceFile) ? File.ReadAllText(sourceFile) : string.Empty;
+Check("api: Web/fixes.js read from the repository holding the suite", source.Length > 0, sourceFile ?? $"no build.sh above {AppContext.BaseDirectory}");
 var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPage.html");
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
@@ -728,6 +732,51 @@ if (node is not null)
     Check("0.15 api: the script as sent parses (node --check)", node.ExitCode == 0, nodeErrors);
 }
 
+// Devices get node tools/strip.js's output on Web/fixes.js, byte for byte (the server's copy before compression; the
+// checks above hold the compressed copies to it).
+var (toolStripped, toolError) = sourceFile is null ? (null, "no repository") : StripJs(sourceFile);
+Check("api: fixes.js is sent as tools/strip.js leaves it, byte for byte", script is not null && toolStripped is not null && script.FileContents.AsSpan().SequenceEqual(toolStripped), toolError ?? $"{script?.FileContents.Length} bytes sent, {toolStripped?.Length} from tools/strip.js");
+
+// The repository holding the suite's build folder: the first folder up with a build.sh (the build maps source paths, so
+// CallerFilePath can't; and a worktree inside another checkout must not reach that checkout's copy). Null when none.
+string? RepoRoot()
+{
+    var up = new DirectoryInfo(AppContext.BaseDirectory);
+    while (up is not null && !File.Exists(Path.Combine(up.FullName, "build.sh")))
+    {
+        up = up.Parent;
+    }
+
+    return up?.FullName;
+}
+
+// A file as node tools/strip.js writes it (STRIP_IN and STRIP_OUT, as the build runs it); or why it couldn't run.
+(byte[]? Bytes, string? Error) StripJs(string file)
+{
+    var output = Path.Combine(Directory.CreateTempSubdirectory().FullName, "stripped.js");
+    var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+    start.ArgumentList.Add(Path.Combine(repo!, "tools", "strip.js")); // repo is set: the caller passes a file under it
+    start.Environment["STRIP_IN"] = file;
+    start.Environment["STRIP_OUT"] = output;
+    try
+    {
+        using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
+        var errors = run.StandardError.ReadToEndAsync();
+        run.StandardOutput.ReadToEnd();
+        if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
+        {
+            run.Kill(true);
+            return (null, "node didn't end within a minute");
+        }
+
+        return run.ExitCode == 0 ? (File.ReadAllBytes(output), null) : (null, $"node exited {run.ExitCode}: {errors.Result.Trim()}");
+    }
+    catch (System.ComponentModel.Win32Exception ex)
+    {
+        return (null, "node didn't run: " + ex.Message);
+    }
+}
+
 // Every build checks the shipped scripts against strip() in tools/check-served.js, a JavaScript copy of StripComments:
 // both give the same text, on fixes.js and on the edges of the rule, or the build goes on checking a rule the server no
 // longer follows. So StripComments and strip() change in one branch (tools/ is the All plugins conversation's, so the
@@ -758,18 +807,10 @@ for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
 }
 
 // Each text as tools/check-served.js's strip() leaves it, through node (as JSON both ways, so no character is lost on
-// the way); or why it couldn't run. The tool is in the repository holding the suite's build folder, the first folder up
-// with a build.sh (the build maps source paths, so CallerFilePath can't; and a worktree inside another checkout must not
-// reach that checkout's copy).
+// the way); or why it couldn't run. The tool is in the repository holding the suite (RepoRoot).
 (string[]? Texts, string? Error) StripByCheckServed(string[] texts)
 {
-    var up = new DirectoryInfo(AppContext.BaseDirectory);
-    while (up is not null && !File.Exists(Path.Combine(up.FullName, "build.sh")))
-    {
-        up = up.Parent;
-    }
-
-    var tool = up is null ? null : Path.Combine(up.FullName, "tools", "check-served.js");
+    var tool = repo is null ? null : Path.Combine(repo, "tools", "check-served.js");
     if (tool is null || !File.Exists(tool))
     {
         return (null, $"tools/check-served.js not found in the repository holding {AppContext.BaseDirectory}");
