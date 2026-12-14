@@ -878,7 +878,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 const after = await state(), starts = reports.filter(r => r.kind === 'Start' && norm(r.item) === norm(f1) && r.s >= c.from);
                 const next = await nextPlays();
                 await stopAndSettle().catch(() => {});
-                xcheck(`a song, then a book, Stop ${named ? 'naming the current player' : 'naming none'} before the book's play() arrives: nothing plays, no player left current, the next play works`,
+                check(`a song, then a book, Stop ${named ? 'naming the current player' : 'naming none'} before the book's play() arrives: nothing plays, no player left current, the next play works`,
                     c.ready && !after.player && !(after.el && after.el.src) && starts.length === 0 && next, { c: { ready: c.ready, before: c.before }, after, starts: starts.length, next });
             }
             // Fix B: a Stop while the book's file loads after a song, alone or at once after a seek of the book's: the

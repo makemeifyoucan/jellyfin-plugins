@@ -1473,7 +1473,36 @@
             if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
                 deps.loading.hide();
             }
+            letGoOther(watchedPm); // no start will be reported to replace it
             return new Promise(noop);
+        }
+
+        // Jellyfin's own player, stopped for a book after a song, stays current with nothing loaded until the book's
+        // start is reported (`playbackmanager.js` 12.4 lines 3627-3635, 3366). A play refused here never is, and every
+        // later play then throws there (3617, 945-950): that player is let go, as removeCurrentPlayer would. Only a
+        // local player without a queue of its own, holding nothing.
+        function leftBehind(pm) {
+            try {
+                var cur = pm && pm._currentPlayer;
+                return cur && cur !== self && cur.isLocalPlayer && !cur.getPlaylist && !pm.currentItem(cur) ? cur : null;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function letGoOther(pm) {
+            var cur = leftBehind(pm);
+            if (!cur) {
+                return;
+            }
+            pm._currentPlayer = null;
+            if (typeof pm.setActivePlayer === 'function') {
+                pm.setActivePlayer('localplayer'); // clears its target, announces nothing (805-811)
+            }
+            log('let go of a player left with nothing loaded', cur.id);
+            try {
+                events.trigger(pm, 'playerchange', [null, null, cur]);
+            } catch (e) { /* a listener's failure stays out of the play() that led here */ }
         }
 
         // playbackManager.stop is shared (another plugin may hook it too): it goes on to the stop it found, once the

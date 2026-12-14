@@ -4086,6 +4086,82 @@ run(async () => {
         done(t, 'stop: a seek after a Stop during a song\'s move');
     }
 
+    // ---------------------------------------------------------------- Jellyfin's bugs: a Stop before a book's play() arrives
+    // After a song, Jellyfin's player is left current with nothing loaded (dogear-stop-leaves-player-current), and every
+    // later play throws there (3617). The play this player then refuses lets that player go, as removeCurrentPlayer
+    // would, and announces the change.
+    const playerChanges = t => {
+        const list = [];
+        t.deps.events.on(t.pm, 'playerchange', (e, p, target, prev) => list.push((p ? p.id : 'none') + '<' + (prev ? prev.id : 'none')));
+        return list;
+    };
+    for (const how of ['naming no player', 'naming Jellyfin\'s player (the bar\'s)']) {
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        const ch = playerChanges(t);
+        t.pm.play({ items: [B] });
+        await turns();
+        const before = who(t) === 'jellyfin' && !t.pm.jellyfinPlayer.item && t.hub.item() === null;
+        await (how === 'naming no player' ? t.pm.stop() : t.pm.stop(t.pm.jellyfinPlayer));
+        g.release();
+        await turns();
+        check(`a song, then a book, Stop ${how} before the book's play() arrives: not played, and no player is left current`,
+            before && notPlayed(t) === 1 && reportsOf(t, 'start', 'b2').length === 0 && who(t) === null, { before, notPlayed: notPlayed(t), current: who(t), changes: ch });
+        check('...: the change of player announced once', ch.join() === 'none<htmlaudioplayer', ch);
+        await t.pm.play({ items: [C] });
+        await turns();
+        check('...: the next book plays', t.hub.item() === C && t.el().paused === false && who(t) === 'dogear' && t.pm.failedPlays.length === 0,
+            { item: t.hub.item() && t.hub.item().Id, failed: t.pm.failedPlays, current: who(t) });
+        await t.pm.stop();
+        await t.pm.play({ items: [song('s2')] });
+        await turns();
+        check('...: and a song after it', t.pm.jellyfinPlays.join() === 's1,s2' && who(t) === 'jellyfin', t.pm.jellyfinPlays);
+        done(t, 'stop: a song, then a book, before its play()');
+    }
+    for (const when of ['before nextTrack', 'with its PlaybackInfo on its way']) {
+        // A song ends with a book queued after it, and Stop comes as the book is next.
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.play({ items: [song('s1'), B] });
+        await turns();
+        t.pm.jellyfinEnded();
+        if (when !== 'before nextTrack') {
+            await turns();
+        }
+        await t.pm.stop();
+        g.release();
+        await turns();
+        check(`a song ends with a book queued, Stop ${when}: not played, no player left current`, notPlayed(t) === 1 && who(t) === null,
+            { notPlayed: notPlayed(t), current: who(t) });
+        await t.pm.play({ items: [C] });
+        await turns();
+        check('...: the next book plays', t.hub.item() === C && t.el().paused === false && t.pm.failedPlays.length === 0,
+            { item: t.hub.item() && t.hub.item().Id, failed: t.pm.failedPlays });
+        done(t, 'stop: a song ends with a book queued');
+    }
+    {
+        // Book to book, a Stop between: as before the fix (this player current, holding nothing; the Stop ends the change).
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.pm.play({ items: [B] });
+        await turns();
+        await t.pm.stop();
+        g.release();
+        await turns();
+        check('book to book, a Stop between: not played, no player current, no failed play', notPlayed(t) === 1 && who(t) === null && t.pm.failedPlays.length === 0,
+            { notPlayed: notPlayed(t), current: who(t) });
+        done(t, 'stop: book to book');
+    }
+
     // ---------------------------------------------------------------- Jellyfin's bugs: a failing playbackstop listener
     const nowPlayingThrows = () => { throw new TypeError('Cannot read properties of undefined (reading \'Type\')'); };
     // jellyfin-web's Stop, and what escaped from it (null: nothing).
