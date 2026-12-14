@@ -135,6 +135,13 @@ r = bash(`build_lock_take "${LOCK}" true`);
 check('take, held by a shell\'s two descriptors: names the shell alone, once, with its folder and command',
     shared && namedCount(r) === 1 && r.err.includes(`held by pid ${h.pid} in ${scratch}: bash -c exec 9>>`) &&
     !r.err.includes('No such file'), { shared, ...r });
+// When the path finds none (another user's holder, root's under sudo, a find without -printf: a stand-in find), the
+// holder is found through /proc/locks, where its device matches stat's (not on btrfs subvolumes or overlayfs).
+h = holdFor(1500);
+r = bash(`find() { :; }; build_lock_take "${LOCK}" true`);
+check('take, none found by path: names the holder /proc/locks names', waited(r) &&
+    r.err.includes(`held by pid ${h.pid} in `), r);
+h.kill('SIGKILL');
 // A holder gone between the lookup and the message is left out, and with nobody left, nobody is named.
 r = bash(`${taken}build_lock_holders() { echo 999999999; }; build_lock_take "${LOCK}" true`);
 check('take, a holder gone since: not named', r.err === `waiting for the build lock (${LOCK})\n`, r);
