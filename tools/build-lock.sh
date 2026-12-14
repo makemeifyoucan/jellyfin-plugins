@@ -36,7 +36,7 @@ build_lock_fd_locked() {
     grep -q '^lock:.*FLOCK' "${1%/fd/*}/fdinfo/${1##*/}" 2>/dev/null
 }
 
-# The parent of the process PID.
+# The parent of the process PID; nothing once it has exited.
 build_lock_ppid() {
     awk '/^PPid:/ { print $2 }' "/proc/$1/status" 2>/dev/null
 }
@@ -45,20 +45,27 @@ build_lock_ppid() {
 # itself, under `flock -o`), found by the lock's path, as build_lock_held finds it. Not through /proc/locks: its device
 # and inode differ from stat's on btrfs subvolumes and overlayfs, and when a shell took the lock (`exec 9>LOCK;
 # flock 9`) it names the flock(1) that took it, long gone (its pid maybe another process's since). The shell's children
-# share its descriptor: only the topmost holder is named. Another user's holder can't be read, and isn't named.
+# share its descriptor: only the topmost holder is named. Not found, so not named: a holder whose descriptors this user
+# can't read (another user's, or root's under sudo), and one that opened the lock by another path (another mount
+# namespace or bind mount).
 build_lock_holders() {
-    local path fd pid held=()
+    local path fd pid ppid held=' '
     [ -e "$1" ] || return 0
     path=$(readlink -f "$1")
     # Every process's descriptors in one find (a readlink for each would start thousands of processes on a desktop),
-    # compared with the path exactly (find's -lname takes a pattern).
+    # compared with the path exactly (find's -lname takes a pattern). The pids are a string, not an array: bash before
+    # 4.4 takes an empty array for an unset one under set -u, as the scripts that source this run.
     while IFS= read -r fd; do
         pid=${fd#/proc/}
-        build_lock_fd_locked "$fd" && held+=("${pid%%/*}")
+        pid=${pid%%/*}
+        # A process with two descriptors of the lock is named once.
+        if [[ $held != *" $pid "* ]] && build_lock_fd_locked "$fd"; then held+="$pid "; fi
     done < <(find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%l\t%p\n' 2>/dev/null |
         LOCK_PATH="$path" awk -F '\t' '$1 == ENVIRON["LOCK_PATH"] { print $2 }')
-    for pid in "${held[@]}"; do
-        [[ " ${held[*]} " == *" $(build_lock_ppid "$pid") "* ]] || echo "$pid"
+    for pid in $held; do
+        # Not one that has exited since (no parent to read), nor a child of another holder.
+        ppid=$(build_lock_ppid "$pid")
+        if [ -n "$ppid" ] && [[ $held != *" $ppid "* ]]; then echo "$pid"; fi
     done
 }
 
@@ -80,16 +87,18 @@ build_lock_held() {
 }
 
 build_lock_take() {
-    local lock=$1 pid
+    local lock=$1 pid cwd named=
     shift
     build_lock_held "$lock" && return 0
     if ! flock -n -o "$lock" true 2>/dev/null; then
-        pid=$(build_lock_holders "$lock")
-        [ -n "$pid" ] || echo "waiting for the build lock ($lock)" >&2
-        for pid in $pid; do
-            echo "waiting for the build lock ($lock), held by pid $pid in $(readlink "/proc/$pid/cwd" 2>/dev/null):" \
+        for pid in $(build_lock_holders "$lock"); do
+            # A holder that has exited since is left out.
+            cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || continue
+            echo "waiting for the build lock ($lock), held by pid $pid in $cwd:" \
                 "$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline")" >&2
+            named=1
         done
+        [ -n "$named" ] || echo "waiting for the build lock ($lock)" >&2
     fi
     exec flock -o "$lock" "$@"
 }

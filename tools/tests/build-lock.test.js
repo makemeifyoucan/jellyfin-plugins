@@ -120,20 +120,26 @@ r = bash(`build_lock_holders() { :; }; build_lock_take "${LOCK}" true`);
 check('take, no holder found: says it waits, without one', r.err === `waiting for the build lock (${LOCK})\n`, r);
 h.kill('SIGKILL');
 // A shell that took it through a descriptor (/proc/locks names the flock(1) that took it, long gone), with children
-// that share the descriptor: the shell alone is named, with its folder and command.
-h = hold('bash', ['-c', `exec 9>>"${LOCK}"; flock 9; sleep 1.5 & sleep 1.5`], { cwd: scratch });
-// Once both its children share the descriptor.
-const children = () => {
-    try { return fs.readFileSync(`/proc/${h.pid}/task/${h.pid}/children`, 'utf8').split(' ').filter(Boolean).length; }
-    catch { return 0; }
-};
+// that share the descriptor: the shell alone is named, with its folder and command. It ends with wait, so bash stays
+// their parent (it would exec a last sleep), and holds the lock longer than the wait for its children may take.
+h = hold('bash', ['-c', `exec 9>>"${LOCK}"; flock 9; sleep 2.5 & sleep 2.5 & wait`], { cwd: scratch });
+const children = () => (spawnSync('pgrep', ['-P', String(h.pid)], { encoding: 'utf8' }).stdout || '').split('\n')
+    .filter(Boolean).length;
 for (let i = 0; i < 200 && children() < 2; i++) sleepMs(10);
 // build_lock_take returns once every descriptor sharing the lock is closed: the next check starts with it free.
 r = bash(`build_lock_take "${LOCK}" true`);
-const named = r.err.match(/held by pid/g) || [];
 check('take, held by a shell\'s descriptor: names the shell alone, with its folder and command',
-    named.length === 1 && r.err.includes(`held by pid ${h.pid} in ${scratch}: bash -c exec 9>>`) &&
-    !r.err.includes('No such file'), r);
+    (r.err.match(/held by pid/g) || []).length === 1 &&
+    r.err.includes(`held by pid ${h.pid} in ${scratch}: bash -c exec 9>>`) && !r.err.includes('No such file'), r);
+// A holder with two descriptors of the lock is named once.
+h = hold('bash', ['-c', `exec 9>>"${LOCK}"; flock 9; exec 3>&9; sleep 1.5`]);
+r = bash(`build_lock_take "${LOCK}" true`);
+check('take, a holder with two descriptors: named once', (r.err.match(/held by pid/g) || []).length === 1, r);
+// A holder gone between the lookup and the message is left out, and with nobody left, nobody is named.
+h = holdFor(1500);
+r = bash(`build_lock_holders() { echo 999999999; }; build_lock_take "${LOCK}" true`);
+check('take, a holder gone since: not named', r.err === `waiting for the build lock (${LOCK})\n`, r);
+h.kill('SIGKILL');
 
 // ---- build.sh ----
 
