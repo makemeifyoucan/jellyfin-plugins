@@ -6224,7 +6224,8 @@ run(async () => {
     // ---------------- Pause while a start of DogEar's is on its way, the old file still playing (a chapter or a bookmark in
     // another file, the credits skip, Up next): shown as paused at once, the file it starts paused as it plays, and no
     // second start (the button stayed Pause, and the new file played)
-    const slowPlay = (plan, query) => new Promise(r => setTimeout(() => r(Object.assign(plan, { StartIndex: query.chapterIndex ? Number(query.chapterIndex) : 0 })), 1500));
+    const slowPlayIn = ms => (plan, query) => new Promise(r => setTimeout(() => r(Object.assign(plan, { StartIndex: query.chapterIndex ? Number(query.chapterIndex) : 0 })), ms));
+    const slowPlay = slowPlayIn(1500);
     {
         const { w, doc, calls, hub, pm } = await setup('#/home', { __play: slowPlay });
         await addAudio(w, multiFiles[0].ItemId, 60);
@@ -6380,8 +6381,7 @@ run(async () => {
         // Pause between two files of the old book while the start is on its way (a chapter tapped near the end of a file):
         // the book's next file paused as it plays, then the new one (the next file played, shown as paused). The player
         // keeps a Pause between two files itself; Jellyfin's Next, below, brings a file only DogEar's kept Pause holds.
-        const slower = (plan, query) => new Promise(r => setTimeout(() => r(Object.assign(plan, { StartIndex: query.chapterIndex ? Number(query.chapterIndex) : 0 })), 2500));
-        const { w, doc, hub, deps, media } = await setup('#/home', { __play: slower });
+        const { w, doc, hub, deps, media } = await setup('#/home', { __play: slowPlayIn(2500) });
         const a = await addAudio(w, multiFiles[0].ItemId, 290);
         await wait(1300);
         await openQueue(w);
@@ -8591,11 +8591,11 @@ run(async () => {
     // ---------------- a Pause kept for a start, then a bookmark tapped before it plays: the bookmark's start plays (it
     // doesn't take that Pause over, as a move does), wherever it is: in the file playing, in another file, in the file the
     // first start goes to; asked before the server's answer for the first start, or once the player holds nothing for it
-    const BOOK2_PAGE = 'fedc0000000000000000000000000003';
+    const BOOK2_PAGE = 'fedc0000000000000000000000000003', BOOK2_LOCATE = { ['Audiobooks/Locate/' + BOOK2_PAGE]: { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' } };
     for (const [where, ticks, file] of [['the file playing', 3 * MIN, 0], ['another file', 6 * MIN, 1], ['the file that start goes to', 12 * MIN, 2]]) {
         for (const gap of [false, true]) {
             const { w, doc, calls, hub, routes } = await setup('#/home', Object.assign({ __play: placedPlay,
-                ['Audiobooks/Locate/' + BOOK2_PAGE]: { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' } },
+                ...BOOK2_LOCATE },
             gap && { __pm: { delay: 1000 } }));
             routes['Audiobooks/Books/book2'] = Object.assign(JSON.parse(JSON.stringify(multi)),
                 { Bookmarks: [{ Id: 'bm1', FileIndex: file, PositionTicks: ticks - file * 5 * MIN, BookPositionTicks: ticks, Note: 'here' }] });
@@ -8940,7 +8940,7 @@ run(async () => {
         w.close();
     }
     for (const [how, prepare, expect] of [
-        ['a song queued after the book', t => t.pm.queue({ items: [t.itemFor(SONG)] }), t => t.pm.jellyfinPlays.join() === SONG],
+        ['a song queued after the book', t => t.pm.queue({ items: [t.itemFor(SONG)] }), songPlays],
         ['repeat all', t => t.pm.setRepeatMode('RepeatAll'), t => !!t.hub.item() && t.hub.item().Id === multiFiles[0].ItemId]
     ]) {
         // Paused at the book's last chapter, Jellyfin's Next is jellyfin-web's own, as today: what Jellyfin's queue
@@ -8998,8 +8998,8 @@ run(async () => {
     // held (answer: 'late' 1.5 s, 'fails' at 1.5 s, 'never'), then DogEar's Next into the skipped end credits 300 ms
     // on: the book ends once the start's answer has come and it has put the song back (or, with no answer, as with no
     // start), and Jellyfin's queue goes on to the song, not the next book of the series.
-    const answered = (how, ms = 1500) => (plan, q) => how === 'never' ? new Promise(() => {})
-        : wait(ms).then(() => how === 'fails' ? Promise.reject(new Error('offline')) : atChapter(SPLIT)(plan, q));
+    const answered = how => (plan, q) => how === 'never' ? new Promise(() => {})
+        : wait(1500).then(() => how === 'fails' ? Promise.reject(new Error('offline')) : atChapter(SPLIT)(plan, q));
     const creditsBeforeAnswer = async (how, opts = {}) => {
         const t = await queuedDuring({ routes: Object.assign({ __play: answered(how) }, SPLIT_ROUTES), file: SPLIT_IDS[0], at: 60 });
         await openQueue(t.w);
@@ -9023,10 +9023,8 @@ run(async () => {
     }
     {
         // ...the book's details failing meanwhile (asked for alongside the start): the start's answer is what is waited for.
-        const getJSON = [];
         const t = await creditsBeforeAnswer('late', { before: t => {
             const real = t.w.ApiClient.getJSON;
-            getJSON.push(real);
             t.w.ApiClient.getJSON = function (url) {
                 return /Audiobooks\/Books\/book5(\?|$)/.test(url) && Date.now() - t.asked < 3000 ? Promise.reject(new Error('offline')) : real.apply(this, arguments);
             };
@@ -9098,7 +9096,7 @@ run(async () => {
     // ---------------- fix 4: the player page of a stopped book (dogear-stopped-book-controls). Book 1 at 12:00 with its
     // player open, then Stop (DogEar's): the page stays. Its skips and the slider pick where Play starts the book; they
     // and Stop send nothing to Jellyfin (it may play something else), and Play's request carries the place picked.
-    const stoppedBook = async (extra = {}, file = 'aaaa1111aaaa1111aaaa1111aaaa1111', at = 12 * 60) => {
+    const stoppedBook = async (extra = {}, file = A1, at = 12 * 60) => {
         const t = await setup('#/home', extra);
         t.a = await addAudio(t.w, file, at);
         await wait(1300);
@@ -9107,12 +9105,10 @@ run(async () => {
         t.player().querySelector('[data-act="stop"]').click();
         await waitFor(() => !t.hub.item(), 3000);
         await wait(500);
-        let seeks = 0;
-        const seek = t.pm.seek;
-        t.pm.seek = function () { seeks++; return seek.apply(this, arguments); };
-        t.sent = () => ({ seeks: seeks + t.pm.nativeSeeks.length + t.pm.msSeeks.length, stops: t.pm.stopCalls, control: t.calls.filter(c => c.path === 'Audiobooks/Control').length });
+        const seeks = countCalls(t.pm, 'seek');
+        t.sent = () => ({ seeks: seeks() + t.pm.nativeSeeks.length + t.pm.msSeeks.length, stops: t.pm.stopCalls, control: t.calls.filter(c => c.path === 'Audiobooks/Control').length });
         t.before = t.sent();
-        t.plays = id => t.calls.filter(c => c.path === 'Audiobooks/Books/' + id + '/Play').map(c => c.query || {});
+        t.plays = id => posted(t.calls, 'Audiobooks/Books/' + id + '/Play').map(c => c.query || {});
         return t;
     };
     const ticksOf = q => q && q.bookPositionTicks != null ? Number(q.bookPositionTicks) / TICKS : null;
@@ -9153,7 +9149,7 @@ run(async () => {
     }
     {
         // Into another file of book 2 (three files of 5:00): a skip back from 0:10 into Part 1, then the book page's Play.
-        const t = await stoppedBook({ __play: placedPlay, ['Audiobooks/Locate/' + BOOK2_PAGE]: { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' } },
+        const t = await stoppedBook({ __play: placedPlay, ...BOOK2_LOCATE },
             multiFiles[1].ItemId, 10);
         t.player().querySelector('[data-act="back"]').click();
         await wait(300);
@@ -9208,7 +9204,7 @@ run(async () => {
         // A song playing in Jellyfin's own player after the book stopped: the skips don't seek it, Stop doesn't stop it.
         const t = await stoppedBook({ __pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [t.itemFor(SONG)] });
-        await waitFor(() => t.pm.jellyfinPlays.join() === SONG, 3000);
+        await waitFor(() => songPlays(t), 3000);
         await wait(300);
         t.before = t.sent();
         t.player().querySelector('[data-act="back"]').click();
@@ -9217,7 +9213,7 @@ run(async () => {
         await wait(300);
         const sent = t.sent();
         check('a stopped book\'s player while a song plays in Jellyfin\'s player: its skip back and Stop leave the song alone',
-            t.pm.jellyfinPlays.join() === SONG && sent.seeks === t.before.seeks && sent.stops === t.before.stops && sent.control === t.before.control, { sent, before: t.before });
+            songPlays(t) && sent.seeks === t.before.seeks && sent.stops === t.before.stops && sent.control === t.before.control, { sent, before: t.before });
         t.w.close();
     }
 
@@ -9227,9 +9223,9 @@ run(async () => {
     // watch's retry plays it, or twice, so book 1 plays on: DogEar shows book 1 again as that play fails, and a skip
     // moves book 1 from its own place (it showed book 2 at 0:00 and sought book 1 to 0:30).
     const failingStart = async rejects => {
-        const t = await setup('#/home', { ['Audiobooks/Locate/' + BOOK2_PAGE]: { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' },
+        const t = await setup('#/home', { ...BOOK2_LOCATE,
             __play: placedPlay });
-        t.a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        t.a = await addAudio(t.w, A1, 12 * 60);
         await wait(1300);
         const play = t.pm.play;
         t.rejected = 0;
@@ -9260,8 +9256,8 @@ run(async () => {
         await wait(1500);
         check('a start of another book whose play fails twice: the book playing shown as that play fails, and after (it stays shown while the server answers)',
             t.rejected === 2 && during === 'Project Hail Mary' && failed === 'Project Hail Mary' && shown === 'Project Hail Mary'
-            && t.hub.item().Id === 'aaaa1111aaaa1111aaaa1111aaaa1111', { rejected: t.rejected, during, failed, shown, item: t.hub.item() && t.hub.item().Id });
-        check('...and a skip forward moves it on from its own place', t.hub.item().Id === 'aaaa1111aaaa1111aaaa1111aaaa1111' && near(t.hub.element().currentTime, at + 30, 3) && !t.hub.element().paused,
+            && t.hub.item().Id === A1, { rejected: t.rejected, during, failed, shown, item: t.hub.item() && t.hub.item().Id });
+        check('...and a skip forward moves it on from its own place', t.hub.item().Id === A1 && near(t.hub.element().currentTime, at + 30, 3) && !t.hub.element().paused,
             { at, t: t.hub.element().currentTime });
         t.w.close();
     }
@@ -9284,7 +9280,7 @@ run(async () => {
         t.doc.querySelector('.abp-player [data-act="fwd"]').click();
         await wait(20000);
         check('a start of another book awaiting the server, a skip forward, then its play fails twice: the book playing moved 30 s on, shown, no start of its own',
-            playerTitle(t) === 'Project Hail Mary' && t.hub.item().Id === 'aaaa1111aaaa1111aaaa1111aaaa1111' && near(t.hub.element().currentTime, 12 * 60 + 30, 2)
+            playerTitle(t) === 'Project Hail Mary' && t.hub.item().Id === A1 && near(t.hub.element().currentTime, 12 * 60 + 30, 2)
             && posted(t.calls, 'Audiobooks/Books/book2/Play').length === 1 && !posted(t.calls, 'Audiobooks/Books/book1/Play').length,
             { shown: playerTitle(t), item: t.hub.item() && t.hub.item().Id, t: t.hub.element().currentTime });
         t.w.close();
@@ -9293,9 +9289,9 @@ run(async () => {
     // ---------------- fix 6: look's request for the playing book's details failing while a newer one is on its way
     // (dogear-detail-fail-no-book). The player's request fails at 300 ms; the book page's, opened 100 ms on, answers at
     // 1.5 s: the player shows the book as that answer comes, from it (no further request), not 5 s after the failure.
-    {
-        const { w, doc } = await setup('#/home');
-        await wait(500);
+    // failFirstDetail: book 1's details failing at the first request (the player's), second(answer) at the second (the
+    // page's), the rest answered; the count of requests, as a function.
+    const failFirstDetail = (w, second) => {
         const getJSON = w.ApiClient.getJSON;
         let n = 0;
         w.ApiClient.getJSON = url => {
@@ -9303,10 +9299,15 @@ run(async () => {
             if (!/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname)) {
                 return r;
             }
-            return ++n === 1 ? wait(300).then(() => Promise.reject(Object.assign(new Error('503'), { status: 503 })))
-                : n === 2 ? r.then(x => wait(1500).then(() => x)) : r;
+            return ++n === 1 ? wait(300).then(REFUSED) : n === 2 ? second(r) : r;
         };
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        return () => n;
+    };
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(500);
+        const n = failFirstDetail(w, r => r.then(x => wait(1500).then(() => x)));
+        await addAudio(w, A1, 60);
         await wait(100);
         w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
         await wait(1700);
@@ -9314,7 +9315,7 @@ run(async () => {
         const title = doc.querySelector('.abp-player .abp-title'), shown = title && title.textContent;
         await wait(6000);
         check('the player\'s request for the playing book\'s details failing while the page\'s is on its way: the book shown as that one answers, with no further request',
-            shown === 'Project Hail Mary' && n === 2 && doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]').length === 3, { shown, n });
+            shown === 'Project Hail Mary' && n() === 2 && doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]').length === 3, { shown, n: n() });
         w.close();
     }
 
@@ -9323,23 +9324,15 @@ run(async () => {
         // newer request: the hang 5bc4d28 removed).
         const { w, doc } = await setup('#/home');
         await wait(500);
-        const getJSON = w.ApiClient.getJSON;
-        let n = 0;
-        w.ApiClient.getJSON = url => {
-            const r = getJSON(url);
-            if (!/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname)) {
-                return r;
-            }
-            return ++n === 1 ? wait(300).then(() => Promise.reject(Object.assign(new Error('503'), { status: 503 }))) : n === 2 ? new Promise(() => {}) : r;
-        };
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        const n = failFirstDetail(w, () => new Promise(() => {}));
+        await addAudio(w, A1, 60);
         await wait(100);
         w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
         await wait(7000);
         await openQueue(w);
         const title = doc.querySelector('.abp-player .abp-title');
-        check('...the page\'s request never answering: the player asks again 5 s on and shows the book', !!title && title.textContent === 'Project Hail Mary' && n === 3,
-            { n, title: title && title.textContent });
+        check('...the page\'s request never answering: the player asks again 5 s on and shows the book', !!title && title.textContent === 'Project Hail Mary' && n() === 3,
+            { n: n(), title: title && title.textContent });
         w.close();
     }
 
@@ -9350,17 +9343,8 @@ run(async () => {
         const subs = [];
         const { w, doc } = await setup('#/home', { __api: () => ({ subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; } }) });
         await wait(500);
-        const getJSON = w.ApiClient.getJSON;
-        let n = 0;
-        w.ApiClient.getJSON = url => {
-            const r = getJSON(url);
-            if (!/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname)) {
-                return r;
-            }
-            return ++n === 1 ? wait(300).then(() => Promise.reject(Object.assign(new Error('503'), { status: 503 })))
-                : n === 2 ? r.then(x => wait(1500).then(() => x)) : r;
-        };
-        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        const n = failFirstDetail(w, r => r.then(x => wait(1500).then(() => x)));
+        await addAudio(w, A1, 60);
         await wait(100);
         w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
         await wait(500);
@@ -9370,7 +9354,7 @@ run(async () => {
         const title = doc.querySelector('.abp-player .abp-title'), shown = title && title.textContent;
         await wait(6000);
         check('...a UserDataChanged message while the page\'s request is on its way: still shown as it answers, with no further request',
-            subs.length > 0 && shown === 'Project Hail Mary' && n === 2, { subs: subs.length, shown, n });
+            subs.length > 0 && shown === 'Project Hail Mary' && n() === 2, { subs: subs.length, shown, n: n() });
         w.close();
     }
 
@@ -9530,8 +9514,7 @@ run(async () => {
         // ...between two files of the old book while a start is on its way (a chapter tapped near the end of a file): the
         // Pause kept for the start too, so its file, whose play the player's own kept Pause doesn't reach, is paused
         // as it plays.
-        const slower = (plan, query) => new Promise(r => setTimeout(() => r(Object.assign(plan, { StartIndex: query.chapterIndex ? Number(query.chapterIndex) : 0 })), 2500));
-        const { w, doc, hub, deps, media, pm } = await setup('#/home', { __play: slower });
+        const { w, doc, hub, deps, media, pm } = await setup('#/home', { __play: slowPlayIn(2500) });
         const a = await addAudio(w, multiFiles[0].ItemId, 290);
         await wait(1300);
         await openQueue(w);

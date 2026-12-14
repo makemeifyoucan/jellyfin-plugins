@@ -942,9 +942,8 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             }
         }
 
-        // 20 to 25. R2's bugs in audiobooks.js's playback part (the R2 plan's commit 4, and 25 with fix 5), each shown
-        // live before its fix (as an expected failure until that fix's commit) and checked since. Each on a fresh page,
-        // after a play of Jellyfin's (DogEar's player watches playbackManager from its first play).
+        // 20 to 25. R2's bugs in audiobooks.js's playback part, each shown live before its fix. Each on a fresh page
+        // (DogEar's player watches playbackManager from the page's first play on).
         {
             const freshPage = async () => {
                 await page.goto(BASE + '#/home', { waitUntil: 'networkidle' });

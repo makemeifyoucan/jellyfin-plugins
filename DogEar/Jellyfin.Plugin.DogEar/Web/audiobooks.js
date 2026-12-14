@@ -361,13 +361,9 @@
             return out.got && out.got.k > k;
         };
         var p = out.p = api.get('Books/' + bookId).then(function (d) {
-            var failed = state.resolveFailed;
             if (newest()) {
                 cache[bookId] = { t: Date.now(), detail: d };
-                if (failed && resolveCache[failed.id] === bookId) {
-                    failed.detail = d; // a look whose request for this book failed takes it now (look), not the cache:
-                    tickSoon(); // Jellyfin's UserDataChanged empties that while requests are on their way
-                }
+                detailArrived(bookId, d);
             }
             if (!later()) {
                 out.got = { k: k, d: d };
@@ -427,6 +423,16 @@
     // The book a playing file belongs to couldn't be loaded: look asks again in a few seconds, while it still plays.
     function retryResolve(id) {
         state.resolveFailed = { id: id, at: Date.now() };
+    }
+
+    // The newest details of a book (loadDetail): a look whose request for this book failed takes them now (look), not
+    // from the cache, which Jellyfin's UserDataChanged empties while requests are on their way (hookLiveUpdates).
+    function detailArrived(bookId, d) {
+        var failed = state.resolveFailed;
+        if (failed && resolveCache[failed.id] === bookId) {
+            failed.detail = d;
+            tickSoon();
+        }
     }
 
     // Speed and voice boost are kept per user and book on the server (with the book's detail), so a book plays the same
@@ -733,15 +739,14 @@
     // has ended it.
     function planPending() {
         var p = state.planned;
-        if (p && !p.over && hub.lastStop() <= p.at
-            && (p.file ? (p.same || playingId() !== p.file) && changing() : notYet(p.at + 20000))) {
+        if (!p.over && hub.lastStop() <= p.at
+            && (p.file ? (p.same || playingId() !== p.file) && changing() : notYet(p.at + PLAN_MS))) {
             return true;
         }
-        if (p) {
-            p.over = true; // once over it stays so (a later change of item isn't this start's)
-        }
+        p.over = true; // once over it stays so (a later change of item isn't this start's)
         return false;
     }
+    var PLAN_MS = 20000;
 
     // Whether that start is on its way with its place known: from the place it was asked for, in the book loaded, or
     // from the server's answer (playBook). Where the book is then is that place, not the old stream's (place).
@@ -771,7 +776,7 @@
     // (bookEnded), or the page's first.
     function stopDropped() {
         var p = state.planned;
-        if (p && p.dropped && performance.now() - p.dropped < 20000 && Date.now() - p.droppedAt < 20000 && p.file && playingId() === p.file) {
+        if (p.dropped && performance.now() - p.dropped < 20000 && Date.now() - p.droppedAt < 20000 && p.file && playingId() === p.file) {
             p.dropped = 0;
             diag('start after it was dropped: stopped');
             askStop();
@@ -1415,7 +1420,7 @@
         }
         var pending = planPending(), planned = state.planned, back = pending && planned.queueBack, asked = Date.now();
         if (pending && !back && planned.answer && planned.book === normId(d.Book.Id)) {
-            queueBackOrStop(planned.answer.then(null, function () {}), asked, planned.at + 20000).then(function () {
+            queueBackOrStop(planned.answer.then(null, function () {}), asked, planned.at + PLAN_MS).then(function () {
                 if (state.planned === planned && detailIs(d.Book.Id)) {
                     return hub.lastStop() > asked ? bookEnded(true) : creditsEnd(d);
                 }
@@ -1623,8 +1628,8 @@
         opts = opts || {};
         // A Play of a stopped book with no place of its own (DogEar's button, the book page's Play) starts at the place
         // picked on its player since (seekBook). Any start takes the pick.
-        if (state.pickedBook === normId(bookId) && detailIs(bookId) && opts.chapterIndex == null && opts.bookPositionTicks == null
-            && !opts.fromStart) {
+        var here = detailIs(bookId);
+        if (state.pickedBook === normId(bookId) && here && opts.chapterIndex == null && opts.bookPositionTicks == null && !opts.fromStart) {
             opts = { bookPositionTicks: fileStart(state.fileIndex) + state.pos };
         }
         state.pickedBook = null;
@@ -1645,10 +1650,10 @@
         }
         var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null }; // see planPending
         // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
-        var chosen = detailIs(bookId) && opts.chapterIndex != null && state.detail.Chapters[opts.chapterIndex];
+        var chosen = here && opts.chapterIndex != null && state.detail.Chapters[opts.chapterIndex];
         var there = chosen ? { file: chosen.FileIndex, pos: chosen.StartTicks }
-            : detailIs(bookId) && opts.bookPositionTicks != null ? placeAt(opts.bookPositionTicks)
-                : detailIs(bookId) && opts.fromStart ? { file: 0, pos: 0 } : null;
+            : here && opts.bookPositionTicks != null ? placeAt(opts.bookPositionTicks)
+                : here && opts.fromStart ? { file: 0, pos: 0 } : null;
         if (there) {
             state.fileIndex = there.file;
             state.pos = there.pos;
@@ -1759,14 +1764,12 @@
         var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode();
         try {
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
-            if (r && r.catch) {
-                r.catch(function (e) {
-                    diag('local play failed', String(e && e.message || e));
-                    tickSoon(); // what plays is still the old file: look sees it (another book's: shown again)
-                });
-            }
+            var played = Promise.resolve(r).then(function () { return true; }, function (e) {
+                diag('local play failed', String(e && e.message || e));
+                tickSoon(); // what plays is still the old file: look sees it (another book's: shown again)
+                return false;
+            });
             planned.queueBack = Promise.resolve(queued).then(function (kept) {
-                var played = Promise.resolve(r).then(function () { return true; }, function () { return false; });
                 if (kept && repeat && repeat !== 'RepeatNone') {
                     played.then(function () { return putBackRepeat(pm, files, repeat); }).then(null, function () {});
                 }
@@ -2183,7 +2186,7 @@
     // stands, from DogEar's button or Jellyfin's controls (the element's own, unless it ended), and a Pause holds on
     // the streams that come meanwhile (the book's next file, the start's): each is paused as it plays. A Pause is kept
     // in its start's record (state.planned.pause), so one kept for an older start doesn't hold: a start asked for since
-    // plays (pauseAsTapped), its stream read as it plays.
+    // plays (pauseAsTapped), its stream read as it plays, unless it is a move that took the Pause along (startMove).
     function holdPause(a) {
         var kept = state.planned.pause;
         if (kept && !kept.held) {
@@ -2202,8 +2205,8 @@
         }
     });
 
-    // That Pause, as the file that comes starts (look; a start's file, or its end): unless a start was asked for since,
-    // which plays.
+    // That Pause, as the file that comes starts (look; a start's file, or its end), once no start is on its way: a start
+    // asked for since has a record of its own, which holds no Pause unless it is a move that took it along.
     function pauseAsTapped() {
         if (!state.planned.pause || planPending()) {
             return;
