@@ -171,7 +171,7 @@ check('without node: the build fails with MSB3073 for the node command, which ex
     && !fs.existsSync(path.join(out, 'P.dll')), r.output.slice(-2000));
 
 // What may not be marked: what tools/check-served.js doesn't check (a name not ending in .js, as written; a file
-// outside the project's folder: one build, whose error names all three), and two resources of one manifest name (a
+// outside the project's folder: one build, whose error names each), and two resources of one manifest name (a
 // language's copy is named as the script it translates).
 const marked = fs.readFileSync(csproj, 'utf8');
 // A sibling folder whose name is the project's and a zero-width space, which a comparison by culture can ignore.
@@ -182,11 +182,12 @@ for (const [file, text] of [[path.join(web, 'a.de.js'), A], [path.join(web, 'd.J
     fs.writeFileSync(file, text);
 }
 for (const [what, items, says] of [
-    ['a style sheet, a script named .JS and two scripts outside the project\'s folder', ['<EmbeddedResource Update="Web\\c.css" Strip="true" />',
-        '<EmbeddedResource Include="Web\\d.JS" Strip="true" />', '<EmbeddedResource Include="..\\outside.js" Strip="true" />',
-        '<EmbeddedResource Include="..\\P\u200b\\e.js" Strip="true" />'],
-        // In any order (MSBuild's batches set it).
-        /^(?=.*marks .*Web.c\.css)(?=.*marks .*Web.d\.JS)(?=.*marks .*\.\..outside\.js)(?=.*marks .*\.\..P\u200b.e\.js).*, which isn't a \.js file in the project's folder/m],
+    ['a style sheet, a script named .JS and two scripts outside the project\'s folder',
+        ['<EmbeddedResource Update="Web\\c.css" Strip="true" />', ...['Web\\d.JS', '..\\outside.js', `..\\${path.basename(sibling)}\\e.js`]
+            .map((file) => `<EmbeddedResource Include="${file}" Strip="true" />`)],
+        // Each, in any order (MSBuild's batches set it).
+        new RegExp(`^${['Web.c\\.css', 'Web.d\\.JS', '\\.\\..outside\\.js', '\\.\\..P\u200b.e\\.js'].map((name) => `(?=.*marks .*${name})`).join('')}`
+            + '.*, which isn\'t a \\.js file in the project\'s folder', 'm')],
     ['a language\'s copy beside its script', ['<EmbeddedResource Include="Web\\a.de.js" Strip="true" />'],
         /marks more than one resource named Jellyfin\.Plugin\.P\.Web\.a\.js:/],
 ]) {
@@ -205,8 +206,8 @@ fs.mkdirSync(rootObj, { recursive: true });
 const inRepo = fs.mkdtempSync(path.join(rootObj, 'strip-build-test-'));
 process.on('exit', () => {
     fs.rmSync(inRepo, { recursive: true, force: true });
-    // The repository's obj/ too, when this made it and nothing else is in it.
-    if (madeRootObj && fs.readdirSync(rootObj).length === 0) fs.rmdirSync(rootObj);
+    // The repository's obj/ too, when this made it (rmdirSync leaves it when anything else is in it).
+    if (madeRootObj) try { fs.rmdirSync(rootObj); } catch { /* not empty */ }
 });
 const plugin = path.join(inRepo, 'Jellyfin.Plugin.Strip', 'Jellyfin.Plugin.Strip.csproj');
 fs.mkdirSync(path.dirname(plugin));
