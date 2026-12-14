@@ -11,12 +11,14 @@ const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerC
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // jsdom fires no unhandledrejection on the window: a promise the page leaves rejected reaches this process. Each counts
-// as an error of the window opened last (its case's 'no errors' checks), and the check at the end counts them all.
+// as an error of the window opened last (its case's 'no errors' checks), and the check at the end counts them all. One
+// Node reports after main has returned is a FAIL of its own (tools/checks.js).
 const unhandled = [];
 let errorsNow = null;
 const { check, run } = checks({
     onRejection: (e, after) => {
-        unhandled.push(`${(e && e.stack) || e} (after "${after}")`);
+        // The stack of the first only: a page that rejects on every tick would make the closing check's FAIL line huge.
+        unhandled.push(`${String((unhandled.length === 0 && e && e.stack) || e)} (after "${after}")`);
         if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); }
     },
 });
