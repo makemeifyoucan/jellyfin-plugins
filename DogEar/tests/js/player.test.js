@@ -4652,9 +4652,10 @@ run(async () => {
             { onItsWay, item: t.hub.item() && t.hub.item().Id, paused: t.el().paused, keys: logged(t, 'pause key').length });
         done(t, 'pause key as a book comes');
     }
-    {
-        // Only Jellyfin's own audio player is taken for left behind (DogEar/CLAUDE.md): another local player of
-        // Jellyfin's left current with nothing loaded (its video player, a reader) keeps the Pause named for it.
+    for (const [id, mine] of [['htmlvideoplayer', false], ['mpvaudioplayer', true]]) {
+        // Only Jellyfin's own audio player is taken for left behind (DogEar/CLAUDE.md), jellyfin-web's or the desktop
+        // app's (mpv): another local player of Jellyfin's left current with nothing loaded (its video player, a reader)
+        // keeps the Pause named for it.
         const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
         const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
         await t.pm.play({ items: [A] });
@@ -4662,7 +4663,7 @@ run(async () => {
         await t.pm.stop();
         await t.pm.play({ items: [song('s1')] });
         await turns();
-        t.pm.jellyfinPlayer.id = 'htmlvideoplayer';
+        t.pm.jellyfinPlayer.id = id;
         t.pm.play({ items: [B] });
         await turns();
         const onItsWay = t.hub.item() === null && who(t) === 'jellyfin';
@@ -4671,9 +4672,10 @@ run(async () => {
         const kept = t.player.paused();
         g.release();
         await turns();
-        check('another local player of Jellyfin\'s left with nothing loaded: a Pause naming none goes to it, not taken here', onItsWay && kept === false,
-            { onItsWay, kept });
-        done(t, 'pause: not for another of Jellyfin\'s players');
+        check(mine ? 'the desktop app\'s audio player (mpv) left with nothing loaded: a Pause naming none is taken here'
+            : 'another local player of Jellyfin\'s left with nothing loaded: a Pause naming none goes to it, not taken here',
+        onItsWay && kept === mine, { id, onItsWay, kept });
+        done(t, 'pause: only Jellyfin\'s audio players, ' + id);
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: KDE Plasma's media controls

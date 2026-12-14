@@ -1492,11 +1492,13 @@
         // start is reported (`playbackmanager.js` 12.4 lines 3627-3635, 3366). A play refused here, or stopped as its
         // file loads, never is, and every later play then throws there (3617, 945-950): that player is let go, as
         // removeCurrentPlayer would. Only Jellyfin's own audio player (DogEar/CLAUDE.md: the one exception to touching
-        // only DogEar's players), local and holding nothing; its video player and readers are local players too.
+        // only DogEar's players), local and holding nothing: jellyfin-web's (htmlaudioplayer) or the desktop app's mpv
+        // one (jellyfin-desktop native/mpvAudioPlayer.js line 47); its video player and readers are local players too.
+        var AUDIO_PLAYERS = { htmlaudioplayer: true, mpvaudioplayer: true };
         function leftBehind(pm) {
             try {
                 var cur = pm && pm._currentPlayer;
-                return cur && cur.id === 'htmlaudioplayer' && cur.isLocalPlayer && !pm.currentItem(cur) ? cur : null;
+                return cur && AUDIO_PLAYERS[cur.id] === true && cur.isLocalPlayer && !pm.currentItem(cur) ? cur : null;
             } catch (e) {
                 return null;
             }

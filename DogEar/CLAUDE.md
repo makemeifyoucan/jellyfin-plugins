@@ -40,7 +40,8 @@ keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a 
   book's start of DogEar's never comes (refused, or stopped as its file loads), DogEar lets it go as jellyfin-web's
   removeCurrentPlayer would (`leftBehind`, `letGoOther`), and takes a Stop, a Pause or a Play (`pause`, `unpause`,
   `playPause`) meant for the book while it is left there (*Jellyfin's bugs*). Nothing else of Jellyfin's players is
-  touched: `leftBehind` names only its audio player (`htmlaudioplayer`), not its video player or readers.
+  touched: `leftBehind` names only its audio player (jellyfin-web's `htmlaudioplayer`, the desktop app's
+  `mpvaudioplayer`), not its video player or readers.
 - C#: types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape
   stays in one file, and the move checker (`tools/check-moves.sh --plugin DogEar`) holds each one-file type's
   serialized order.
