@@ -60,32 +60,33 @@ def sources(rev):
     return {n: git('show', f'{rev}:{n}') for n in names}
 
 
-def code_end(line, i, close=None):
-    """Where code from i ends: past the `close` that ends an interpolation's hole, or the line's length (a comment
-    ends it too). None when a string in it doesn't close on this line."""
+def code_end(line, i, hole=False):
+    """Where code from i ends: the line's length (a comment ends it too), or, in an interpolated string's hole, past
+    the } that closes it. None when a string in it doesn't close on this line."""
     depth = 0
     while i < len(line):
         c = line[i]
         if line.startswith('//', i):
-            return len(line) if close is None else None
+            break
         if line.startswith('/*', i):
             end = line.find('*/', i + 2)
             if end < 0:
-                return len(line) if close is None else None
+                break
             i = end + 2
         elif c == "'":
             m = CHAR.match(line, i)
             i = m.end() if m else i + 1
-        elif c in '$@"' and (m := STRING_START.match(line, i)) and m.group(2):
+        elif c in '$@"' and (m := STRING_START.match(line, i)):
             i = string_end(line, m)
             if i is None:
                 return None
-        elif c == close and depth == 0:
+        elif hole and c == '}' and depth == 0:
             return i + 1
         else:
-            depth += {'{': 1, '}': -1}.get(c, 0) if close else 0
+            depth += c == '{'
+            depth -= c == '}'
             i += 1
-    return len(line) if close is None else None
+    return None if hole else len(line)
 
 
 def string_end(line, m):
@@ -93,23 +94,21 @@ def string_end(line, m):
     run of quotes; a verbatim one at a quote not doubled; a regular one at a quote not escaped by a backslash. An
     interpolated one's holes are code, which can hold strings of their own."""
     prefix, quotes = m.group(1), len(m.group(2))
-    if quotes >= 3 and '@' not in prefix:
+    verbatim, interpolated = '@' in prefix, '$' in prefix
+    if quotes >= 3 and not verbatim:
         end = line.find('"' * quotes, m.end())
         return None if end < 0 else end + quotes
-    verbatim, interpolated, i = '@' in prefix, '$' in prefix, m.start(2) + 1
+    i = m.start(2) + 1
     while i < len(line):
         c = line[i]
-        if c == '"':
-            if verbatim and line.startswith('""', i):
-                i += 2
-                continue
+        if line.startswith(c * 2, i) and (c == '"' and verbatim or c in '{}' and interpolated):
+            i += 2
+        elif c == '"':
             return i + 1
-        if c == '\\' and not verbatim:
+        elif c == '\\' and not verbatim:
             i += 2
-        elif interpolated and c in '{}' and line.startswith(c * 2, i):
-            i += 2
-        elif interpolated and c == '{':
-            i = code_end(line, i + 1, '}')
+        elif c == '{' and interpolated:
+            i = code_end(line, i + 1, hole=True)
             if i is None:
                 return None
         else:
@@ -119,7 +118,7 @@ def string_end(line, m):
 
 def spans_lines(line):
     """Whether a string literal on this line goes on to the next (a raw or verbatim string over several lines)."""
-    return code_end(line, 0) is None
+    return '"' in line and code_end(line, 0) is None
 
 
 def header(lines, i):

@@ -78,6 +78,8 @@ for (const f of ['check-moves.sh', 'check-moves-cs.py', 'check-moves.js']) {
 }
 fs.writeFileSync(path.join(src, 'Jellyfin.Plugin.P.csproj'), '<Project Sdk="Microsoft.NET.Sdk" />\n');
 const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: repo, encoding: 'utf8' });
+// A one-line verbatim regex with doubled quotes, as in SCI's HealthRules.cs.
+const REGEX = '""""[^""]*""|\\d+';
 const rules = (regex, multi) => [
     'namespace P;',
     '',
@@ -100,18 +102,18 @@ const movesSh = (base, head) => spawnSync(path.join(repo, 'tools', 'check-moves.
 
 run(async () => {
     git('init', '-q');
-    const base = commit(rules('""""[^""]*""|\\d+'));
+    const lines = rules(REGEX);
+    const base = commit(lines);
     // The same members, moved: the attribute and its method now come first.
-    const lines = rules('""""[^""]*""|\\d+');
     const moved = commit([...lines.slice(0, 4), ...lines.slice(6, 8), '', lines[4], ...lines.slice(8)]);
     let r = movesSh(base, moved);
     check('check-moves.sh: members moved past a one-line verbatim string with doubled quotes: exit 0',
         r.status === 0 && /OK: C# of P\/Jellyfin\.Plugin\.P/.test(r.stdout), r.stdout + r.stderr);
-    const changed = commit(rules('""""[^""]*""|\\w+'));
+    const changed = commit(rules(REGEX.replace('\\d', '\\w')));
     r = movesSh(base, changed);
     check('check-moves.sh: that string changed: exit 1, its member named',
         r.status === 1 && /DIFFERENT members of P\.Rules/.test(r.stdout), r.stdout + r.stderr);
-    const raw = commit(rules('""""[^""]*""|\\d+', true));
+    const raw = commit(rules(REGEX, true));
     r = movesSh(base, raw);
     check('check-moves.sh: a raw string over three lines: exit 2, its line named',
         r.status === 2 && /Rules\.cs:5: a string literal spans lines/.test(r.stderr), r.stdout + r.stderr);
