@@ -8581,6 +8581,269 @@ run(async () => {
         w.close();
     }
 
+    // ================================================================ a start's state, its answer, a new book's first look
+    // A start of DogEar's keeps three things of its own until it plays: a Pause kept for it (keepPause), its watch
+    // (watchStart) and a seek that landed on its way (onSeeked). The first checks pin what a newer start, or a Stop, does
+    // to each. The rest pin what playBook does with the server's answer, and what look does as a new book's file plays,
+    // where no other check did (each found by taking a branch out).
+
+    // ---------------- a Pause kept for a start, then a bookmark tapped before it plays: the bookmark's start plays (it
+    // doesn't take that Pause over, as a move does), wherever it is: in the file playing, in another file, in the file the
+    // first start goes to; asked before the server's answer for the first start, or once the player holds nothing for it
+    const BOOK2_PAGE = 'fedc0000000000000000000000000003';
+    for (const [where, ticks, file] of [['the file playing', 3 * MIN, 0], ['another file', 6 * MIN, 1], ['the file that start goes to', 12 * MIN, 2]]) {
+        for (const gap of [false, true]) {
+            const { w, doc, calls, hub, routes } = await setup('#/home', Object.assign({ __play: placedPlay,
+                ['Audiobooks/Locate/' + BOOK2_PAGE]: { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' } },
+            gap && { __pm: { delay: 1000 } }));
+            routes['Audiobooks/Books/book2'] = Object.assign(JSON.parse(JSON.stringify(multi)),
+                { Bookmarks: [{ Id: 'bm1', FileIndex: file, PositionTicks: ticks - file * 5 * MIN, BookPositionTicks: ticks, Note: 'here' }] });
+            await addAudio(w, multiFiles[0].ItemId, 60);
+            await wait(1300);
+            await openQueue(w);
+            const button = () => doc.querySelector('.abp-player [data-act="play"]');
+            doc.querySelector('.abp-player [data-chapter="2"]').click(); // a start of Part 3
+            await wait(200);
+            button().click();
+            await wait(100);
+            const shown = button().title;
+            w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
+            await wait(800);
+            if (gap) {
+                await waitFor(() => !hub.item(), 5000);
+            }
+            const empty = !hub.item();
+            doc.querySelector('.abp-book [data-bm="bm1"]').click();
+            const starts = () => posted(calls, 'Audiobooks/Books/book2/Play').length;
+            const at = (ticks - file * 5 * MIN) / TICKS;
+            await waitFor(() => starts() === 2 && !!hub.item() && hub.item().Id === multiFiles[file].ItemId && hub.element().currentTime === at && !hub.element().paused, 8000);
+            await wait(1500);
+            const item = hub.item() && hub.item().Id, t = hub.element() && hub.element().currentTime;
+            check(`a Pause kept for a start, then ${gap ? holdingNothing : ''}a bookmark in ${where}: the bookmark plays`, shown === 'Play' && empty === gap
+                && starts() === 2 && item === multiFiles[file].ItemId && t >= at && t < at + 3 && !hub.element().paused, { shown, empty, starts: starts(), item, t, paused: hub.element() && hub.element().paused });
+            w.close();
+        }
+    }
+
+    // ---------------- a start whose book never reaches the player, then a newer start (answered before that start's 8 s
+    // are up, or after): the first is neither sent again nor reported, the newer one plays
+    for (const late of [false, true]) {
+        const { w, doc, calls, pm, hub } = await setup('#/home', { __play: plan => (plan.BookId === 'book1' ? new Promise(r => setTimeout(() => r(plan), late ? 9000 : 500)) : plan) });
+        const plays = [], play = pm.play;
+        pm.play = function (o) {
+            plays.push(o);
+            return plays.length === 1 ? Promise.resolve() : play.apply(pm, arguments); // the first goes nowhere
+        };
+        await wait(900);
+        await playFromLibrary(doc, 'book2');
+        await wait(2000);
+        w.location.hash = '#/home';
+        await wait(300);
+        await playFromLibrary(doc, 'book1');
+        await wait(25000);
+        const reports = calls.filter(c => c.path === 'Audiobooks/Diagnostics').map(c => c.body.Reason);
+        const item = hub.item() && hub.item().Id;
+        check(`a start that never arrives, then a newer one answered ${late ? 'after' : 'before'} its 8 s: the first neither sent again nor reported, the newer plays`,
+            plays.length === 2 && !reports.some(r => /not start/.test(r)) && !/didn't start/.test(doc.body.textContent) && item === A1 && !hub.element().paused,
+            { plays: plays.length, reports, item });
+        w.close();
+    }
+
+    // ---------------- "end of chapter", then Jellyfin's slider past that end while a start in the file playing is on its
+    // way (its new stream sought before it plays), then a newer start that fails or the server refuses: the first start's
+    // stream plays, and the seek counts there (the end of the chapter landed in), as with no newer start
+    for (const [how, answer] of [['fails', () => REFUSED()], ['is refused', plan => Object.assign(plan, { Error: 'busy' })]]) {
+        const subs = [];
+        let hold = false, n = 0;
+        const { w, doc, media, pm, calls } = await setup('#/home', {
+            __api: castApi(subs, 'devB', 'sessB'),
+            __play: (plan, q) => (++n === 2 ? answer(plan) : Object.assign(plan, { StartPositionTicks: Number(q.bookPositionTicks) || 0 })),
+            __durations: () => (hold ? null : undefined)
+        });
+        const a = await addAudio(w, A1, 12 * 60);
+        await wait(300);
+        await openQueue(w);
+        await setSleep(doc, 'chapter'); // the end of chapter 2, at 20:00
+        hold = true;
+        const loads = media.loads.length;
+        castSend(subs, 'sessA', 'sessB', 'play', { book: 'book1', opts: { bookPositionTicks: 15 * MIN } });
+        await waitFor(() => media.loads.length > loads);
+        media.metadata(a, 30 * 60, true);
+        await wait(100);
+        pm.seek(25 * MIN); // to chapter 3, in the new stream, before it plays
+        await wait(100);
+        castSend(subs, 'sessA', 'sessB', 'play', { book: 'book1', opts: { bookPositionTicks: 16 * MIN } });
+        await wait(100);
+        hold = false;
+        media.data(a);
+        await waitFor(() => !a.paused && !w.__dogearPlayer.changing());
+        await wait(2000);
+        check(`seek landed while a start was on its way, then a newer start that ${how}: not paused past the end of chapter`,
+            posted(calls, 'Audiobooks/Books/book1/Play').length === 2 && a.currentTime === 25 * 60 && pauses(w, a) === 0 && !a.paused, { t: a.currentTime, pauses: pauses(w, a) });
+        playTo(w, a, 30 * 60 - 0.2);
+        await wait(300);
+        check('...it pauses at the end of the chapter landed in', pauses(w, a) >= 1);
+        w.close();
+    }
+
+    // ---------------- ... and that seek, then Jellyfin's Stop: it isn't counted at a later play. "End of chapter" set on
+    // the stopped book (chapter 1, where the seek left it), then the book played from 25:00 by Jellyfin: paused there at
+    // once, the timer over, as with no seek before the Stop
+    {
+        const subs = [];
+        let hold = false;
+        const { w, doc, media, pm, hub } = await setup('#/home', {
+            __api: castApi(subs, 'devB', 'sessB'),
+            __play: (plan, q) => Object.assign(plan, { StartPositionTicks: Number(q.bookPositionTicks) || 0 }),
+            __durations: () => (hold ? null : undefined)
+        });
+        const a = await addAudio(w, A1, 2 * 60);
+        await wait(300);
+        await openQueue(w);
+        hold = true;
+        const loads = media.loads.length;
+        castSend(subs, 'sessA', 'sessB', 'play', { book: 'book1', opts: { bookPositionTicks: 5 * MIN } });
+        await waitFor(() => media.loads.length > loads);
+        media.metadata(a, 30 * 60, true);
+        await wait(100);
+        pm.seek(8 * MIN); // in the new stream, before it plays
+        await wait(100);
+        pm.stop();
+        await wait(1500);
+        hold = false;
+        const stopped = !hub.item();
+        await setSleep(doc, 'chapter'); // the end of chapter 1, at 10:00
+        const b = await addAudio(w, A1, 25 * 60);
+        await wait(4000);
+        const sleepShown = doc.querySelector('.abp-player [data-act="sleep"]').textContent.trim();
+        check('seek landed while a start was on its way, then Jellyfin\'s Stop: not counted at a later play (paused at once past the end of chapter)',
+            stopped && b.currentTime === 25 * 60 && b.paused && pauses(w, b) === 1 && sleepShown === '', { stopped, t: b.currentTime, paused: b.paused, pauses: pauses(w, b), sleepShown });
+        w.close();
+    }
+
+    // ---------------- a book's file after another book's (Jellyfin's own play): that book's voice boost, off unless it was
+    // saved on, though the sound path the last book's tap built is there
+    for (const saved of [false, true]) {
+        const { w, doc, hub } = await setup('#/home', Object.assign({ __audio: true, __cfg: CFG16 },
+            saved && { 'Audiobooks/Books/book2': Object.assign({}, multi, { Settings: { Boost: true } }) }));
+        await addAudio(w, A1, 60);
+        await wait(1300);
+        await openQueue(w);
+        doc.querySelector('.abp-player [data-act="boost"]').click();
+        await wait(300);
+        const first = hub.boostOn();
+        await addAudio(w, B1, 60);
+        await wait(1300);
+        check(`another book after a boosted one: its own boost, ${saved ? 'on' : 'off'}`, first && hub.boostOn() === saved, { first, now: hub.boostOn() });
+        w.close();
+    }
+
+    // ---------------- after a book, an AudioBook file of no book DogEar knows: Now Playing opened again is Jellyfin's
+    {
+        const NO_BOOK = 'dddd4444dddd4444dddd4444dddd4444';
+        const { w, doc, pm, itemFor } = await setup('#/home', { __items: { [NO_BOOK]: { Name: 'Not a book' } } });
+        await addAudio(w, A1, 60);
+        await wait(1300);
+        await pm.play({ items: [itemFor(NO_BOOK)] });
+        await wait(1300);
+        await openQueue(w);
+        const bar = doc.querySelector('.nowPlayingBarInfoContainer').title;
+        check('no book after a book: Now Playing isn\'t DogEar\'s', !doc.querySelector('.abp-player') && bar !== 'Open the audiobook player', bar);
+        w.close();
+    }
+
+    // ---------------- another book's file whose details fail to load (the server restarting): not shown as the last book,
+    // and picked up while it plays once the server answers again
+    {
+        const { w, doc } = await setup('#/home');
+        await addAudio(w, A1, 60);
+        await wait(1300);
+        const getJSON = w.ApiClient.getJSON;
+        let down = true;
+        w.ApiClient.getJSON = url => (down && /Audiobooks\/Books\/book2$/.test(new URL(url).pathname) ? REFUSED() : getJSON(url));
+        await addAudio(w, B1, 60);
+        await wait(1300);
+        await openQueue(w);
+        const shown = () => (doc.querySelector('.abp-player') || { textContent: '' }).textContent;
+        const bar = doc.querySelector('.nowPlayingBarInfoContainer');
+        check('details failed for another book: not shown as the last book', !/Project Hail Mary/.test(shown()) && bar.title !== 'Open the audiobook player', shown().slice(0, 60));
+        down = false;
+        await wait(7000);
+        w.location.hash = '#/home';
+        await wait(300);
+        await openQueue(w);
+        check('...the server answers again: that book is picked up while it plays', /The Final Empire/.test(shown()) && bar.title === 'Open the audiobook player', shown().slice(0, 60));
+        w.close();
+    }
+
+    // ---------------- a start the server refuses: the listener told why, and the server log has it
+    {
+        const { w, doc, calls } = await setup('#/home', { __play: plan => Object.assign(plan, { Error: 'busy' }) });
+        await wait(900);
+        await playFromLibrary(doc, 'book2');
+        await wait(1500);
+        const toasts = [...doc.querySelectorAll('.abp-toast')].map(t => t.textContent);
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        check('a start refused: told, and reported with its error', toasts.includes('Could not start playback: busy') && report && report.body.Reason === 'play error: busy'
+            && report.body.Events.some(e => e.includes('play error busy')), { toasts, report: report && report.body });
+        w.close();
+    }
+
+    // ---------------- the opening credits tapped on the page of a book not loaded: they play (a pick of credits isn't
+    // skipped), from the book's start
+    {
+        const { w, doc, hub } = await setup('#/home', Object.assign({}, CRED_ROUTES, {
+            'Audiobooks/Locate/fedc0000000000000000000000000005': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book5', Author: 'J. Doe' },
+            __play: (plan, q) => Object.assign(plan, { StartPositionTicks: q.chapterIndex != null ? credits.Chapters[Number(q.chapterIndex)].StartTicks : 0 })
+        }));
+        await wait(900);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000005&serverId=srv1';
+        await wait(800);
+        doc.querySelector('.abp-book [data-chapter="0"]').click();
+        await wait(4000);
+        const t = hub.element() && hub.element().currentTime;
+        check('opening credits tapped on a book not loaded: they play', hub.item() && hub.item().Id === CRED && t < 5 && !hub.element().paused, String(t));
+        w.close();
+    }
+
+    // ---------------- "end of chapter", then a chapter before it picked on another device controlling this one: the end of
+    // the chapter picked
+    {
+        const subs = [];
+        const { w, doc, hub } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB'), __play: (plan, q) => Object.assign(plan, { StartIndex: q.chapterIndex ? Number(q.chapterIndex) : 0 }) });
+        await addAudio(w, B2, 60);
+        await wait(1300);
+        await openQueue(w);
+        await setSleep(doc, 'chapter'); // the end of Part 2
+        castSend(subs, 'sessA', 'sessB', 'play', { book: 'book2', opts: { chapterIndex: 0 } });
+        await waitFor(() => hub.item() && hub.item().Id === B1 && !hub.element().paused, 5000);
+        await wait(500);
+        const a = hub.element();
+        playTo(w, a, 5 * 60 - 0.2);
+        await wait(500);
+        check('end of chapter, then an earlier chapter picked from another device: pauses at the end of that chapter', hub.item().Id === B1 && a.paused && pauses(w, a) === 1, { paused: a.paused, pauses: pauses(w, a) });
+        w.close();
+    }
+
+    // ---------------- "end of chapter", then a start from the server's place (another device's Play) past that end: the
+    // end of the chapter it starts in, as for a jump, not a pause
+    {
+        const subs = [];
+        const { w, doc } = await setup('#/home', { __api: castApi(subs, 'devB', 'sessB'), __play: plan => Object.assign(plan, { StartPositionTicks: 25 * MIN }) });
+        const a = await addAudio(w, A1, 12 * 60);
+        await wait(300);
+        await openQueue(w);
+        await setSleep(doc, 'chapter'); // the end of chapter 2, at 20:00
+        castSend(subs, 'sessA', 'sessB', 'play', { book: 'book1', opts: {} });
+        await waitFor(() => !w.__dogearPlayer.changing() && a.currentTime === 25 * 60, 5000);
+        await wait(1000);
+        check('end of chapter, then a start from the server\'s place past it: not paused there', a.currentTime === 25 * 60 && !a.paused && pauses(w, a) === 0, { t: a.currentTime, pauses: pauses(w, a) });
+        playTo(w, a, 30 * 60 - 0.2);
+        await wait(300);
+        check('...it pauses at the end of the chapter it started in', pauses(w, a) >= 1);
+        w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
