@@ -1463,10 +1463,9 @@
     // again): false at a Stop since `asked`, or at `until`.
     function queueBackOrStop(back, asked, until) {
         return new Promise(function (resolve) {
+            // It runs while the page is hidden too (an exception to the rule on hidden pages): a book ends at its
+            // credits on a locked phone, and a Stop there may leave the put-back it waits on unsettled for good.
             var timer = setInterval(function () {
-                if (document.hidden) {
-                    return; // the answer or the put-back still ends the wait (below); a Stop and the bound once shown
-                }
                 if (hub.lastStop() > asked || Date.now() >= until) {
                     clearInterval(timer);
                     resolve(false);

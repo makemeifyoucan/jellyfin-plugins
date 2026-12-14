@@ -9879,6 +9879,22 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- whole-plugin review after R2, round 1 (xhigh): what its findings showed
+    {
+        // Next into skipped end credits while a start's answer is waited for, the page hidden (a locked phone), then a
+        // Stop: the book is finished at once (found: the wait went on while hidden, so nothing until the page showed).
+        const t = await creditsBeforeAnswer('never');
+        setHidden(t.doc, true, true);
+        await wait(300);
+        t.pm.stop();
+        await wait(1000);
+        const soon = finished(t.calls);
+        setHidden(t.doc, false, true);
+        check('Next into skipped end credits awaiting an answer, the page hidden, then a Stop: the book finished (once) at once, nothing next',
+            soon === 1 && !nextStarted(t.calls) && !t.hub.item(), Object.assign({ soon }, queueNow(t)));
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
