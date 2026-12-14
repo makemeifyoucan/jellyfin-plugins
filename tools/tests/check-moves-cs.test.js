@@ -20,9 +20,11 @@ const { check, run } = checks();
 
 // One of the tool's readings of each line, through the tool itself (its file name isn't a module name, so loaded by
 // path): their results, or Python's error. spans: whether a string literal on the line goes on to the next. code:
-// the line's code. names_in: whether the line's code names P.Names' static B.
+// the line's code. names_in: whether the line's code names P.Names' static B (names_in_global: N's, a type in no
+// namespace).
 const READ = { spans: 'cm.line_codes([l])[0] is None', code: 'cm.line_codes([l])[0]',
-    names_in: 'cm.names_in(cm.line_codes([l])[0], "B", "P.Names")' };
+    names_in: 'cm.names_in(cm.line_codes([l])[0], "B", "P.Names")',
+    names_in_global: 'cm.names_in(cm.line_codes([l])[0], "B", ".N")' };
 function each(fn, lines) {
     const load = 'import importlib.util, json, sys\n'
         + 'spec = importlib.util.spec_from_file_location("cm", sys.argv[1])\n'
@@ -86,11 +88,12 @@ table('code', [
     ['@"C:\\" + Other;', '"" + Other;'],                // nor a backslash before a verbatim string's last quote
     ['"a;b" + Other', '"" + Other'],                      // a ; in a string ends nothing
     ['"""x;y""" + Other', '"" + Other'],
-    ['$"{A}{B}".Length + C; // D', ' A B"".Length + C; '],  // a hole's code is code; a comment isn't
+    ['$"{A}{B}".Length + C; // D', 'A B"".Length + C; '],  // a hole's code is code; a comment isn't
     ['F(/* G */ H)', 'F(  H)'],
-    ['$"""{B}"""', ' B""'],                              // a raw string's holes are code too
-    ['$$"""{"a":"{{B}}"}"""', ' B""'],                   // its single braces are text
-    ['$"{d:yyyy//MM}" + B', ' d"" + B'],
+    ['$"""{B}"""', 'B""'],                              // a raw string's holes are code too
+    ['$$"""{"a":"{{B}}"}"""', 'B""'],                   // its single braces are text
+    ['$"{d:yyyy//MM}" + B', 'd"" + B'],
+    ['/* why */ private int B;', 'private int B;'],    // a comment the line opens with: the code starts after
 ]);
 
 // ---- names_in: a static of the type's own, alone or through its type's name ----
@@ -102,10 +105,17 @@ table('names_in', [
     ['global::P.Names.B', true],
     ['Names<int>.B', true],
     ['P.Names<T>.B', true],
+    ['Names<List<int>>.B', true],
+    ['Arr[1..B]', true],                                 // a range's .. is no member access
     ['Other.Names.B', false],                             // another type of the same name
     ['obj.Names.B', false],
     ['x.B', false],
     ['"B"', false],
+]);
+table('names_in_global', [
+    ['N.B', true],
+    ['x?.N.B', false],
+    ['arr[0].N.B', false],
 ]);
 
 // ---- check-moves.sh on a scratch repository: a plugin whose C# holds such a line ----
@@ -210,6 +220,14 @@ run(async () => {
             ['    #region Paths /* and globs', '    private static readonly string A = B;', '    #endregion']],
         ['of a tuple type', ['    private static readonly int A = T.X;'],
             ['    private static (int X, int Y) T = (1, 2);'], 'T'],
+        ['declared after a comment its line opens with', ['    private static readonly string A = B;'],
+            ['    /* why */ private static readonly string B = "b";']],
+        ['whose attribute holds brackets two deep', ['    private static readonly string A = B;'],
+            ['    [A(x[i[0]])] private static string B = "b";']],
+        ['as a second declarator', ['    private static readonly int A = Z;'],
+            ['    private static int Y = 1, Z = 2;'], 'Z'],
+        // An operator's body runs when it is called: it is no initializer.
+        ['in an operator\'s body', ['    public static bool operator ==(TYPE a, TYPE c) => a.Equals(B);'], b, null],
         // A static constructor and a conversion operator declare no static named after the type.
         ['through its type\'s name', ['    private static readonly int A = TYPE.Other;',
             '    private static readonly int Other = 1;'],
@@ -223,7 +241,7 @@ run(async () => {
     r = movesSh(commit(one), commit(split));
     check('check-moves.sh: statics moved to other partial files: exit 1', r.status === 1, r.stdout + r.stderr);
     cases.forEach(([what, , , name = 'B'], n) => {
-        const said = new RegExp(`DIFFERENT P\\.Names${n}\\.A \\(P/Jellyfin\\.Plugin\\.P/Names${n}\\.cs\\) names `
+        const said = new RegExp(`DIFFERENT P\\.Names${n}\\.\\w+ \\(P/Jellyfin\\.Plugin\\.P/Names${n}\\.cs\\) names `
             + `${name || '\\w+'}, a static declared in P/Jellyfin\\.Plugin\\.P/Names${n}\\.B\\.cs:`).test(r.stdout);
         check(name ? `check-moves.sh: an initializer naming ${name} ${what}, ${name} moved to another partial file: `
             + 'named'
@@ -232,18 +250,33 @@ run(async () => {
 
     // Three records, changed in one commit. A ) in S's default string, or in a comment in T's header, closes nothing:
     // their parameters' order is still compared. A ( in R's opens nothing: its members are still compared one by one.
-    // Old's initializer named a static in its other file in base already: not this change's.
+    // Old's initializer named a static in its other file in base already: not this change's. Merge's two files become
+    // one, its initializer before the static it names. U's comment line changes: comments aren't code. V's header
+    // holds a comment over two lines whose second line holds a ).
     const params = (xy) => ['namespace P;', '', `public record S(string Close = ")", ${xy});`, ''];
     const commented = (xy) => ['namespace P;', '', 'public record T(', '    string A, // see x)', `    ${xy});`, ''];
     const record = (op) => ['namespace P;', '', 'public record R(string Open = "(")', '{',
         `    public int A => 1 ${op} 2;`, '', '    public int C() => (3);', '}', ''];
     const old = { 'Old.cs': partial('Old', ['    private static readonly string A = B;']),
         'Old.B.cs': partial('Old', b) };
-    const files = (xy, op) => ({ 'S.cs': params(xy), 'T.cs': commented(xy), 'R.cs': record(op), ...old });
-    r = movesSh(commit(files('int X, int Y', '+')), commit(files('int Y, int X', '-')));
+    const merge = ['    private static readonly int A = B + 1;'], mergeB = ['    private static readonly int B = 5;'];
+    const note = (text) => ['namespace P;', '', 'public class U', '{', `    /* ${text} */`, '    public int A => 1;',
+        '}', ''];
+    const carried = (xy) => ['namespace P;', '', 'public record V(', '    /* a', `    b) */ ${xy});`, ''];
+    const files = (xy, op) => ({ 'S.cs': params(xy), 'T.cs': commented(xy), 'V.cs': carried(xy), 'R.cs': record(op),
+        ...old });
+    r = movesSh(commit({ ...files('int X, int Y', '+'), 'Merge.cs': partial('Merge', merge),
+        'Merge.B.cs': partial('Merge', mergeB), 'U.cs': note('old note') }),
+    commit({ ...files('int Y, int X', '-'), 'Merge.cs': partial('Merge', [...merge, ...mergeB]),
+        'U.cs': note('new') }));
     check('check-moves.sh: records changed: exit 1', r.status === 1, r.stdout + r.stderr);
     check('check-moves.sh: a record\'s parameters reordered after a comment holding ")": its header named',
         /DIFFERENT type header of P\.T:/.test(r.stdout), r.stdout);
+    check('check-moves.sh: a record\'s parameters reordered after a two-line comment holding ")": its header named',
+        /DIFFERENT type header of P\.V:/.test(r.stdout), r.stdout);
+    check('check-moves.sh: two files made one, an initializer now before the static it names: named',
+        /DIFFERENT P\.NamesMerge\.A now runs before B, which it names/.test(r.stdout), r.stdout);
+    check('check-moves.sh: a /* */ comment line changed: its type not named', !/P\.U\b/.test(r.stdout), r.stdout);
     check('check-moves.sh: an initializer naming a static in another file in base already: not named',
         !/NamesOld/.test(r.stdout), r.stdout);
     check('check-moves.sh: a record\'s parameters reordered after a default string holding ")": its header named',

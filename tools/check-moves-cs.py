@@ -36,11 +36,12 @@ TYPE_EXPR = r'(?:\((?:[^()]|\([^()]*\))*\)|[\w<>\[\],?.\s])+?'
 MEMBER = re.compile(r'^(?:\[.*?\]\s*)*public\s+(?!(?:static|const|class|record|struct|interface|enum|delegate|event)\b)'
                     + TYPE_EXPR + r'\s(\w+)\s*(\{|=>|=(?!>)|;)')
 # A static member declared on a line (read on its code, literals blanked): its attributes (brackets one deep inside:
-# typeof(int[])), its modifiers before static (any words: private protected), static, then those that can follow it
+# typeof(int[][])), its modifiers before static (any words: private protected), static, then those that can follow it
 # (static readonly, static volatile). A static lambda's static comes after other text.
-STATIC = r'^(?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]\s*)*(?:\w+\s+)*static\b(?!\s+(?:class|record|struct))'
+BRACKETS = r'\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]'   # brackets, two deep inside
+STATIC = r'^(?:' + BRACKETS + r'\s*)*(?:\w+\s+)*static\b(?!\s+(?:class|record|struct))'
 STATIC_INIT = re.compile(STATIC + r'\s+(?:(?:readonly|volatile|new|unsafe)\s+)*' + TYPE_EXPR
-                         + r'\s(\w+)\s*(?:\{\s*get;\s*(?:(?:\w+\s+)?(?:set|init);\s*)?\}\s*)?=(?!>)(.*)$')
+                         + r'\s(\w+)\s*(?:\{\s*get;\s*(?:(?:\w+\s+)?(?:set|init);\s*)?\}\s*)?=(?![>=])(.*)$')
 STATIC_NAME = re.compile(STATIC + r'\s+' + TYPE_EXPR + r'\s(\w+)\s*(?:\{|=>|=|;)')
 STATIC_METHOD = re.compile(STATIC + r'[^=;{]*?\s(\w+)\s*(?:<[^>]*>)?\s*\(')
 NAMELESS = re.compile(r'\b(?:const|operator)\s')   # a constant or an operator: no static an initializer can read early
@@ -167,7 +168,7 @@ def line_codes(lines, keep=False):
                 continue
             code = ''.join(out)
             comment = code.endswith('/*')
-            code = code[:-2] if comment else code
+            code = (code[:-2] if comment else code).lstrip()   # a comment the line opens with: the code starts after
         codes.append(code)
     return codes
 
@@ -240,7 +241,7 @@ def scan(files):
             if i <= skip_to:
                 continue
             line = stripped[i]
-            if not line or line.startswith('//'):
+            if not line or line.startswith('//') or codes[i] == '':   # blank, or only comment
                 continue
             if codes[i] is None:
                 raise CantCheck(f'{path}:{i + 1}: a string literal spans lines')
@@ -297,11 +298,13 @@ def scan(files):
 
 
 def read_statics(codes, i, type_name, names, inits, path):
-    """A member line's static: its name into names (name -> files), its initializer's code, read on over the lines it
-    continues on, into inits. A static constructor (named as its type) declares no name either."""
+    """A member line's statics: each name into names (name -> files), each initializer's code, read on over the lines
+    it continues on, into inits. A static constructor (named as its type), a constant or an operator declares none."""
     code = codes[i]   # the patterns read no literal or comment
+    if NAMELESS.search(code):
+        return
     s = STATIC_NAME.search(code) or STATIC_METHOD.search(code)
-    if s and s.group(1) != type_name and not NAMELESS.search(code):
+    if s and s.group(1) != type_name:
         names[s.group(1)].add(path)   # an overloaded method can be declared in several files
     s = STATIC_INIT.match(code)
     if s:
@@ -309,21 +312,62 @@ def read_statics(codes, i, type_name, names, inits, path):
         while not statement_ends(init) and j + 1 < len(codes):   # an initializer over several lines
             j += 1
             init += ' ' + (codes[j] or '')
-        inits.append((s.group(1), init))
+        for name, value in declarators(s.group(1), init):
+            names[name].add(path)
+            inits.append((name, value))
+
+
+def declarators(name, init):
+    """A static declaration's names and initializers: static int X = 1, Y = X; is (X, 1) and (Y, X). A comma outside
+    parentheses, brackets and braces starts another only where a name and = follow it."""
+    found, depth, start = [], 0, 0
+    for k, c in enumerate(init + ','):
+        depth += c in '([{'
+        depth -= c in ')]}'
+        if c == ',' and depth <= 0 and (k == len(init) or re.match(r'\s*\w+\s*=(?![>=])', init[k + 1:])):
+            found.append(init[start:k])
+            start = k + 1
+    m = [re.match(r'\s*(\w+)\s*=(.*)$', part, re.S) for part in found[1:]]
+    return [(name, found[0])] + [(x.group(1), x.group(2)) for x in m]
 
 
 def names_in(text, name, key):
     """Whether an initializer's code (line_codes') names a static of its own type (key, its full
-    name): alone, or after the type's name, as far qualified as it likes, with type arguments or none (not after
-    another object's dot)."""
-    parts = key.split('.')
-    names = '|'.join(r'\s*\.\s*'.join(map(re.escape, parts[k:])) for k in range(len(parts)))
+    name): alone or after a range's .., or after the type's name, as far qualified as it likes, with type arguments or
+    none (not after another object's dot)."""
+    parts = [re.escape(p) + r'(?:\s*<(?:[^<>]|<[^<>]*>)*>)?' for p in key.split('.') if p]   # type arguments or none
+    names = '|'.join(r'\s*\.\s*'.join(parts[k:]) for k in range(len(parts)))
     for m in re.finditer(rf'\b{re.escape(name)}\b', text):
         before = text[:m.start()].rstrip()
-        if not before.endswith('.') or re.search(rf'(?<![\w.:])(?:global\s*::\s*)?(?:{names})(?:\s*<[^<>]*>)?\s*\.$',
-                                                 before):
+        if not before.endswith('.') or before.endswith('..') or re.search(
+                rf'(?<![\w.:])(?:global\s*::\s*)?(?:{names})\s*\.$', before):
             return True
     return False
+
+
+def static_problems(a, b):
+    """What a change does to the statics' initializers (base a, head b scanned): the order of two that share a file,
+    an initializer now before a static it names that sat in another file in base, and an initializer newly naming a
+    static of another file."""
+    for key in sorted(set(a[3]) | set(b[3])):
+        # Two initializers that shared a file in base and share one in head keep their order; ones now in different
+        # files have none (the cross-file check below covers what that can break).
+        where = {n: (f, i) for f, v in a[3].get(key, {}).items() for i, (n, _) in enumerate(v)}
+        for path, inits in b[3].get(key, {}).items():
+            for i, (x, init) in enumerate(inits):
+                for y, _ in inits[i + 1:]:
+                    together = x in where and y in where and where[x][0] == where[y][0]
+                    if together and where[x][1] > where[y][1]:
+                        yield f'DIFFERENT static initializer order in {key}: {x} now runs before {y} ({path})'
+                    elif not together and y != x and names_in(init, y, key):
+                        yield (f'DIFFERENT {key}.{x} now runs before {y}, which it names, in {path} (they were in '
+                               'different files: no order between them)')
+        before = {(name, other) for name, _, other, _ in across_files(a, key)}   # base's own: not this change's
+        for name, path, other, elsewhere in across_files(b, key):
+            if (name, other) not in before:
+                yield (f'DIFFERENT {key}.{name} ({path}) names {other}, a static declared in {", ".join(elsewhere)}: '
+                       'across partial files the compiler picks which initializer runs first (and a method can read a '
+                       'static not set yet)')
 
 
 def across_files(scanned, key):
@@ -412,23 +456,9 @@ def main():
                 print(f'DIFFERENT {key} now spreads settable properties over {len(mb)} files: its serialized order is '
                       'no longer fixed')
 
-    for key in sorted(set(a[3]) | set(b[3])):
-        # Two initializers that shared a file in base and share one in head keep their order; ones now in different
-        # files have none (the cross-file check below covers what that can break).
-        where = {n: (f, i) for f, v in a[3].get(key, {}).items() for i, (n, _) in enumerate(v)}
-        for path, inits in b[3].get(key, {}).items():
-            for i, (x, _) in enumerate(inits):
-                for y, _ in inits[i + 1:]:
-                    if x in where and y in where and where[x][0] == where[y][0] and where[x][1] > where[y][1]:
-                        problems += 1
-                        print(f'DIFFERENT static initializer order in {key}: {x} now runs before {y} ({path})')
-        before = {(name, other) for name, _, other, _ in across_files(a, key)}   # base's own: not this change's
-        for name, path, other, elsewhere in across_files(b, key):
-            if (name, other) not in before:
-                problems += 1
-                print(f'DIFFERENT {key}.{name} ({path}) names {other}, a static declared in {", ".join(elsewhere)}: '
-                      'across partial files the compiler picks which initializer runs first (and a method can read a '
-                      'static not set yet)')
+    for problem in static_problems(a, b):
+        problems += 1
+        print(problem)
 
     count = lambda s: sum(len(v) for t in s.values() for v in t.values())
     print(('DIFFERENT' if problems else 'OK') + f': C# of {SRC} ({sum(sum(c.values()) for c in b[0].values())} members, '
