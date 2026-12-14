@@ -85,4 +85,14 @@ run(async () => {
     r = runIn(['flock', '-o', LOCK, 'bash', '-c', `bash ${SCRIPT}`]);
     check('under an outer flock -o bash -c: doesn\'t wait for itself', r.status === 1 && !waited(r) && r.ms < 10000 &&
         started(r), r);
+    // A CDPATH holding a folder that also has ServerControlInterface/tools (another checkout, say): cd from the script's
+    // relative path must not go there. build-lock.sh's own cd misses the lock under it too (an all- item), so the outer
+    // flock -o stands in for it.
+    const decoy = path.join(scratch, 'decoy');
+    fs.mkdirSync(path.join(decoy, 'ServerControlInterface', 'tools'), { recursive: true });
+    env.CDPATH = decoy;
+    r = runIn(['flock', '-o', LOCK, 'bash', SCRIPT]);
+    delete env.CDPATH;
+    check('with a CDPATH that has its own ServerControlInterface/tools: works in its own checkout', r.status === 1 &&
+        started(r), r);
 });
