@@ -168,8 +168,9 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   sub-section headers.
 - Headers are comment lines: `// `, four or more `=` or `-`, then a title.
 - No function over 80 lines (except a closure holding sections).
-- `tools/check-organization.js <Folder>` checks this in every build. The plugin's `tests/organization.json` lists what
-  it still carries, with ceilings; the list only shrinks. A plugin without the file fails.
+- `tools/check-organization.js <Folder>` checks this in every build, on the scripts as written. The plugin's
+  `tests/organization.json` lists what it still carries, with ceilings; the list only shrinks. A plugin without the file
+  fails.
 - A helper two sections use goes in the shared helpers.
 - Comments say why (often a Jellyfin bug, with its file and line). Names say what.
 
@@ -179,8 +180,12 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   with a table of handlers.
 - Code on every DOM change, `timeupdate`, timer tick or request returns at once when its feature is off or the page
   isn't its own. It reads no layout before that. A timer does nothing while the page is hidden.
-- Over 500 lines: a test enforces its compressed size and its list of wraps. Over 2,000 lines: also its start-up time
-  (`tools/live-start.js`). Raise a budget only on purpose, and say why in the commit.
+- A plugin's server may send its scripts without their comments and indentation, so nothing but a script's opening
+  `/* */` comment spans lines: no string or template literal, and no other comment. `tools/check-served.js <Folder>`
+  checks it in every build.
+- Over 500 lines: a test enforces its size as the server sends it (stripped where it strips, then compressed) and its
+  list of wraps. Over 2,000 lines: also its start-up time (`tools/live-start.js`). Raise a budget only on purpose, and
+  say why in the commit.
 - Server code on every request returns after one check when its feature is off.
 
 **When to do what:**

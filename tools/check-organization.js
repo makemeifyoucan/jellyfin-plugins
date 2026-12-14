@@ -488,4 +488,4 @@ if (require.main === module) {
     }
     process.exit(code);
 }
-module.exports = { check };
+module.exports = { check, scripts };

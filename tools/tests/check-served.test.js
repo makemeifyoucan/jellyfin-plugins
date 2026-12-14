@@ -1,0 +1,121 @@
+// tools/check-served.js, on small made-up scripts and plugin folders. Needs acorn, from package.json, as the tool does.
+// Run: node tools/tests/check-served.test.js
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const tool = path.join(__dirname, '..', 'check-served.js');
+const { check: findAll, strip, read, sameCode } = require(tool);
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'served-test-'));
+process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
+
+let pass = 0, fail = 0;
+function check(name, ok, detail) {
+    if (ok) { pass++; } else { fail++; console.log('FAIL', name, JSON.stringify(detail)); }
+}
+const texts = src => findAll(src).findings.map(f => `${f.line}: ${f.text}`);
+
+// ---- strip(): the plugins' rule, on Web Client Fixes' and Server Control Interface's own examples ----
+
+check('strip: the opening block, whole-line comments, blank lines and indentation go; a // inside a line stays',
+    strip('/*\n * header\n */\nvar a = 1; // kept\n    // gone\n\n    var b = \'//not a comment\';\n')
+        === 'var a = 1; // kept\nvar b = \'//not a comment\';', strip('/*\n * header\n */\nvar a = 1; // kept\n'));
+const breaks = strip('// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n');
+check('strip: every other line break stays', breaks === 'if (a) {\nb()\n(c)\n}', breaks);
+check('strip: an opening block with code after it on its last line stays, its lines trimmed',
+    strip('/* a\n */ var x;\n// y\nz;') === '/* a\n*/ var x;\nz;', strip('/* a\n */ var x;\n// y\nz;'));
+check('strip: a block that isn\'t on the first line stays', strip('x;\n/* a */\ny;') === 'x;\n/* a */\ny;');
+const windows = strip('var a;\r\n  // b\r\nc();');
+check('strip: Windows line ends', windows === 'var a;\nc();', windows);
+const nbsp = String.fromCharCode(0xa0), bom = String.fromCharCode(0xfeff), nel = String.fromCharCode(0x85);
+check('strip: trims what .NET\'s Trim() does (a no-break space, U+0085), not U+FEFF',
+    strip(`${nbsp}a;${nel}\n${bom}b;`) === `a;\n${bom}b;`, strip(`${nbsp}a;${nel}\n${bom}b;`));
+
+// ---- check(): what spans lines ----
+
+const MAP = '/*\n * The map.\n */\n';
+let found = texts(MAP + '(function () {\n    // why\n    var s = \'a // b\', t = `c ${s}`;\n'
+    + '    /* one line */ f(s, t);\n})();\n');
+check('a script with only its opening block over lines: nothing found', found.length === 0, found);
+found = texts('var a = 1;\nvar s = \'one \\\n    two\';\n');
+check('a string continued over lines: named by its lines, and it isn\'t the same code stripped (its indentation went)',
+    found.length === 2 && found[0] === '2: a string continued over lines (lines 2-3)'
+    && /2: stripped, it isn't the same code: token 9/.test(found[1]), found);
+found = texts('var t = `one\ntwo`;\n');
+check('a template literal over lines, even one stripping leaves alone', found.length === 1
+    && found[0] === '1: a template literal over lines (lines 1-2)', found);
+found = texts('var t = `one ${a}\n  two ${b}`;\n');
+check('...its text after a ${ } part too',
+    found.some(f => f.startsWith('1: a template literal over lines (lines 1-2)')), found);
+found = texts('var a = 1;\n/*\n * later\n */\nvar b = 2;\n');
+check('a /* */ comment over lines past the opening one', found.length === 1
+    && found[0].startsWith('2: a /* */ comment over lines (lines 2-4): only the one the script opens with'), found);
+found = texts('var a = 1; /*\n// x */ var b = 2;\n');
+check('...one whose line starting with // went, with its */: it doesn\'t parse stripped', found.length === 2
+    && found.some(f => f.startsWith('1: stripped, it doesn\'t parse')), found);
+found = texts('/* a\n */ var x; /* b */\ny;\n');
+check('an opening block that the rule takes with the code after its */: not the same code', found.length === 1
+    && found[0].startsWith('2: stripped, it isn\'t the same code: token 1 is "var" in the source and "y"'), found);
+check('a script that doesn\'t parse throws acorn\'s SyntaxError', (() => {
+    try { findAll('var a = \'open\n'); } catch (e) { return e instanceof SyntaxError; }
+    return false;
+})());
+
+// ---- sameCode(): a line break moved is a difference, as automatic semicolons would fall elsewhere ----
+
+const same = (a, b) => sameCode(read(a).tokens, read(b).tokens);
+check('same code: the same tokens and breaks, whatever the spaces and comments',
+    same('a\n  b // c\n/* d */ e', 'a\nb\ne') === null);
+check('same code: a break in a comment between two tokens counts as one', same('a /*\n*/ b', 'a\nb') === null);
+const lost = same('return\nx', 'return x');
+check('same code: a line break lost is named',
+    lost && lost.line === 2 && lost.text.includes('token 2 is after a line break, "x"'), lost);
+const extra = same('a', 'a b');
+check('same code: a token more in the stripped one',
+    extra && extra.text.includes('token 2 is nothing in the source and "b"'), extra);
+
+// ---- the command, on plugin folders ----
+
+let runs = 0;
+function run(scriptsByPath, { yaml = true } = {}) {
+    const name = 'Plugin' + runs++;
+    const folder = path.join(scratch, name);
+    fs.mkdirSync(folder, { recursive: true });
+    if (yaml) { fs.writeFileSync(path.join(folder, 'build.yaml'), 'name: x\n'); }
+    for (const [rel, text] of Object.entries(scriptsByPath)) {
+        fs.mkdirSync(path.dirname(path.join(folder, rel)), { recursive: true });
+        fs.writeFileSync(path.join(folder, rel), text);
+    }
+    const r = spawnSync(process.execPath, [tool, name + '/'], { cwd: scratch, encoding: 'utf8' });
+    return { status: r.status, out: r.stdout + r.stderr, name };
+}
+const A = 'Jellyfin.Plugin.X/Web/a.js';
+let r = run({ [A]: MAP + 'var a = 1; // why\n', 'Jellyfin.Plugin.X/bin/b.js': 'var t = `x\ny`;\n' });
+check('command: passes, with each script\'s size whole and stripped; build output left out', r.status === 0
+    && r.out.includes('served: the same code stripped (a.js 37 B, 17 B stripped)'), r.out);
+r = run({ [A]: 'var a = 1;\nvar t = `x\ny`;\n' });
+check('command: a finding: its file and line, exit 1', r.status === 1
+    && r.out.includes(`${r.name}/${A}:2: a template literal over lines (lines 2-3)`)
+    && r.out.includes('served: 1 found'), r.out);
+r = run({ [A]: 'var a = \'open\n' });
+check('command: a script that doesn\'t parse: can\'t check, exit 2, naming it', r.status === 2
+    && r.out.includes(`can't parse ${r.name}/${A}`), r.out);
+r = run({});
+check('command: a plugin with no scripts passes', r.status === 0 && r.out.includes('(no scripts)'), r.out);
+r = run({ [A]: 'var a;\n' }, { yaml: false });
+check('command: a folder without a build.yaml: exit 2', r.status === 2 && r.out.includes('no plugin folder'), r.out);
+const usage = spawnSync(process.execPath, [tool], { encoding: 'utf8' });
+check('command: no folder: the usage, exit 2', usage.status === 2 && usage.stderr.includes('usage:'), usage.stderr);
+
+// A copy of the tool where no node_modules is above it, nor through NODE_PATH or ~/.node_modules: acorn can't be found.
+const alone = path.join(scratch, 'alone', 'tools', 'check-served.js');
+fs.mkdirSync(path.dirname(alone), { recursive: true });
+fs.copyFileSync(tool, alone);
+const bare = spawnSync(process.execPath, [alone, 'nowhere'],
+    { cwd: scratch, encoding: 'utf8', env: { ...process.env, NODE_PATH: '', HOME: scratch } });
+check('acorn missing: can\'t check, says to run npm ci', bare.status === 2 && bare.stderr.includes('npm ci'), bare.stderr);
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
