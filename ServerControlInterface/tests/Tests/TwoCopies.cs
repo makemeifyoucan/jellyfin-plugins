@@ -127,10 +127,10 @@ static class TwoCopies
         running = pluginA;
         Listed.Add(Listing("0.1.0.1", pluginB));
         var asideOnce = StandsAsideIn(copyB) && StandsAsideIn(copyB) && !StandsAsideIn(copyA);
-        // The way back names the newer copy's folder, here this one's: the next start keeps the newer copy and deletes the
-        // older (PluginManager.cs:812-850), and the dashboard's Plugins page shows only the copy that runs (one card per
-        // plugin, the first entry: jellyfin-web 12.4's src/apps/dashboard/features/plugins/api/pluginInfo.ts:8-25; the
-        // older copy is listed first).
+        // The way back names the newer copy's folder, here this one's: the next start keeps the newer copy and deletes
+        // the older (Jellyfin 12.4's Emby.Server.Implementations/Plugins/PluginManager.cs:812-850), and the dashboard's
+        // Plugins page shows only the copy that runs (one card per plugin, the first entry: jellyfin-web 12.4's
+        // src/apps/dashboard/features/plugins/api/pluginInfo.ts:8-25; the older copy is listed first).
         check("copies: the copy Jellyfin runs acts, the other stands aside, and says so once, with both versions, the one the next start keeps, and its folder", asideOnce && linesA.Count == 0 && linesB.Count == 1
             && linesB[0].StartsWith("Warning: Server Control Interface 0.1.0.1 stands aside: Jellyfin runs Server Control Interface 0.1.0.0 as well", StringComparison.Ordinal)
             && linesB[0].Contains("At its next start Jellyfin deletes the older copy and runs 0.1.0.1 alone", StringComparison.Ordinal)

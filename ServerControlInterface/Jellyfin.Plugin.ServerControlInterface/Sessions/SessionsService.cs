@@ -41,9 +41,9 @@ public sealed class SessionsService
     /// <remarks>
     /// Jellyfin 12.4 reports a part it doesn't copy as not direct, a part the file hasn't got too, with no codec then
     /// (<c>MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs:347-363</c>, <c>ActualOutputVideoCodec</c> in
-    /// <c>MediaBrowser.Controller/MediaEncoding/EncodingJobInfo.cs:420-454</c>): a song has no video to convert, as
-    /// jellyfin-web 12.4's dashboard reads it (<c>src/components/playback/playmethodhelper.js:6</c>). Only converting
-    /// the video is heavy work.
+    /// <c>MediaBrowser.Controller/MediaEncoding/EncodingJobInfo.cs:420-454</c>): a song has no video to convert.
+    /// jellyfin-web 12.4's dashboard reads a missing video codec as copied too, though only with the audio copied (a
+    /// remux, <c>src/components/playback/playmethodhelper.js:6</c>). Only converting the video is heavy work.
     /// </remarks>
     public static string? Conversion(TranscodingInfo? t) => t switch
     {

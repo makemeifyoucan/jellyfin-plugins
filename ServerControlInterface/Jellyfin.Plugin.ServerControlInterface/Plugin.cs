@@ -106,11 +106,12 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             if (Interlocked.CompareExchange(ref _copy, current ? 1 : 2, 0) == 0 && !current)
             {
                 // Both load for this start only: loading a copy saves its manifest as active, its version being its
-                // assembly's as after any install (Emby.Server.Implementations/Plugins/PluginManager.cs:635-652), and
-                // the next start keeps the newest active copy and deletes the older one's folder (812-850). The
-                // dashboard's Plugins page shows only the copy that runs (one card per plugin, the first:
-                // jellyfin-web 12.4's src/apps/dashboard/features/plugins/api/pluginInfo.ts:8-25), so keeping the
-                // older version is done by hand.
+                // assembly's as after any install (Jellyfin 12.4's
+                // Emby.Server.Implementations/Plugins/PluginManager.cs:635-652), and the next start keeps the newest
+                // active copy and deletes the older one's folder (812-850). The dashboard's Plugins page shows only the
+                // copy that runs (one card per plugin, the first: jellyfin-web 12.4's
+                // src/apps/dashboard/features/plugins/api/pluginInfo.ts:8-25), so keeping the older version is done by
+                // hand.
                 var own = OwnVersion();
                 var (newer, folder) = own >= running!.Version ? (own, Path.GetDirectoryName(AssemblyFilePath)) : (running.Version, running.Path);
                 _logger.LogWarning(

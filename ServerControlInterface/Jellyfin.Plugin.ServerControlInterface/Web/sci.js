@@ -44,9 +44,10 @@
         return;
     }
 
-    // This runs before jellyfin-web's polyfills (src/lib/legacy/index.ts), on every engine jellyfin-web supports (its
-    // browserslist has Chrome 27, 38 and 47; webOS 3 TVs run Chrome 38): nothing here needs URL's searchParams (Chrome
-    // 51), Object.assign (45) or Element.closest (41), and nothing at load fetch (42) or Promise (32).
+    // This runs before jellyfin-web's polyfills (12.4's src/lib/legacy/index.ts), on every engine jellyfin-web supports
+    // (its browserslist has Chrome 27, 38 and 47, 12.4's package.json:151-153; webOS 3 TVs run Chrome 38): nothing here
+    // needs URL's searchParams (Chrome 51), Object.assign (45) or Element.closest (41), and nothing at load fetch (42)
+    // or Promise (32).
     var script = document.currentScript;
     var src = (script && script.src) || '';
     var query = (src || location.href).split('#')[0];

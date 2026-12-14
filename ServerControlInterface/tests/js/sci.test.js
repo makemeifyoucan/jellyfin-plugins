@@ -1359,7 +1359,7 @@ run(async () => {
     }
     {
         // An older engine jellyfin-web still supports (webOS 3 TVs run Chrome 38): the script runs before jellyfin-web's
-        // polyfills (src/lib/legacy/index.ts), so without URL's searchParams (Chrome 51), Object.assign (45),
+        // polyfills (12.4's src/lib/legacy/index.ts), so without URL's searchParams (Chrome 51), Object.assign (45),
         // Element.closest (41) and fetch (42). It loads with no error and adds no fetch; with jellyfin-web's fetch there
         // later (whatwg-fetch), a viewer's refusal shows the maintenance screen, which asks the server with it, and its
         // button works with no closest.
