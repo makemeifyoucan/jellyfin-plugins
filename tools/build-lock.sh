@@ -57,15 +57,16 @@ build_lock_key() {
 # share its descriptor: only the topmost holder is named (a child no longer under it, its parent gone or itself
 # daemonized, is named too: it still holds the lock; so is one under a process whose descriptors can't be read, such as
 # a setuid one, between it and the holder). A descriptor counts when its file is the lock's by device and inode too:
-# another container's or chroot's process may hold a file of its own at the same path. When the path finds none (a holder whose descriptors this user
-# can't read, another user's or root's under sudo; one that opened the lock by another path, or by a path with a tab or
-# a newline; a find without -printf), /proc/locks, which anyone can read, names the flock(1) that took it, where its
-# device matches stat's. Only flock(1) is named there: a program that took it through flock(2) itself isn't.
+# another container's or chroot's process may hold a file of its own at the same path. When the path finds none (a
+# holder whose descriptors this user can't read, another user's or root's under sudo; one that opened the lock by
+# another path, or by a path with a tab or a newline; a find without -printf), /proc/locks, which anyone can read, names
+# the flock(1) that took it, where its device matches stat's. Only flock(1) is named there: a program that took it
+# through flock(2) itself isn't.
 build_lock_holders() {
     local path id fd pid held=' ' key comm
     [ -e "$1" ] || return 0
     path=$(readlink -f "$1")
-    id=$(stat -L -c '%d:%i' "$1")
+    id=$(stat -L -c '%d:%i' "$1" 2>/dev/null)
     # Every process's descriptors in one find (a readlink for each would start thousands of processes on a desktop),
     # compared with the path exactly (find's -lname takes a pattern). With too many processes for one command line, it
     # finds none, and /proc/locks is asked. The pids are a string, not an array: bash before 4.4 takes an empty array
@@ -120,12 +121,16 @@ build_lock_take() {
             # A holder that has exited since is left out (an exited one not yet reaped reads an empty command), and
             # another user's folder isn't named. Each read may fail, under the set -e of the scripts that source this.
             cmd=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline") || continue
+            cmd=${cmd% }
             [ -n "$cmd" ] || continue
             cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || true
             echo "waiting for the build lock ($lock), held by pid $pid${cwd:+ in $cwd}: $cmd" >&2
             named=1
         done
-        [ -n "$named" ] || echo "waiting for the build lock ($lock)" >&2
+        # Nobody named: unless it has been let go since (then there is no wait to report).
+        if [ -z "$named" ] && ! flock -n -o "$lock" true 2>/dev/null; then
+            echo "waiting for the build lock ($lock)" >&2
+        fi
     fi
     exec flock -o "$lock" "$@"
 }

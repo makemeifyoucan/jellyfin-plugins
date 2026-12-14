@@ -123,7 +123,8 @@ release(h);
 h = holdFor(1500);
 // By its path alone: no /proc/locks key to fall back on.
 r = bash(`build_lock_key() { return 1; }; build_lock_take "${LOCK}" true`);
-check('take: names the holder by its path, flock(1) under flock -o', waited(r) && r.err.includes(`held by pid ${h.pid} in `), r);
+check('take: names the holder by its path, flock(1) under flock -o',
+    waited(r) && r.err.includes(`held by pid ${h.pid} in `), r);
 release(h);
 // With no holder to name (another user's, say): it says it waits, without one. A stand-in flock -n finds the lock taken
 // (exec runs the real one, on a lock that is free).
@@ -136,15 +137,20 @@ check('take, no holder found: says it waits, without one', r.err === `waiting fo
 // slow the start: the waiter is stopped once it has said who holds it, then the holder's whole group.
 h = hold('bash', ['-c', `exec 9>>"${LOCK}"; flock 9; exec 3>&9; sleep 20 & sleep 20 & wait`],
     { cwd: scratch, detached: true });
-const children = () => (spawnSync('pgrep', ['-P', String(h.pid)], { encoding: 'utf8' }).stdout || '').split('\n')
-    .filter(Boolean).length;
+// Its children, from each process's PPid (no pgrep needed).
+const ppid = (pid) => {
+    try { return /^PPid:\s+(\d+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, 'utf8'))[1]; } catch { return ''; }
+};
+const children = () => fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p) && ppid(p) === String(h.pid)).length;
 for (let i = 0; i < 200 && children() < 2; i++) sleepMs(10);
 const shared = children() >= 2;
 // The waiter runs on its own, its messages to a file, and is stopped once it has said who holds it: when it has become
 // the flock(1) that waits (or after 10 s).
 const errFile = path.join(scratch, 'waiter.err');
+const errFd = fs.openSync(errFile, 'w');
 const w = spawn('bash', sourced(`build_lock_take "${LOCK}" true`),
-    { cwd: repo, env, stdio: ['ignore', 'ignore', fs.openSync(errFile, 'w')] });
+    { cwd: repo, env, stdio: ['ignore', 'ignore', errFd] });
+fs.closeSync(errFd);
 holders.push(w);
 const comm = () => { try { return fs.readFileSync(`/proc/${w.pid}/comm`, 'utf8').trim(); } catch { return ''; } };
 for (let i = 0; i < 1000 && comm() !== 'flock'; i++) sleepMs(10);
