@@ -55,6 +55,9 @@ check('a /* */ comment over lines past the opening one', found.length === 1
 found = texts('var a = 1; /*\n// x */ var b = 2;\n');
 check('...one whose line starting with // went, with its */: it doesn\'t parse stripped', found.length === 2
     && found.some(f => f.startsWith('1: stripped, it doesn\'t parse')), found);
+found = texts(`var s = "a${String.fromCharCode(0x2028)}b";\nvar a = 1; /*\n// x */\nvar b = 2;\n`);
+check('stripped, it doesn\'t parse: filed at the source line of its error, acorn\'s (line:column) left out',
+    found.some(f => f === '2: stripped, it doesn\'t parse: Unterminated comment'), found);
 found = texts('/* a\n */ var x; /* b */\ny;\n');
 check('an opening block with code after its */ on a line ending in */: the rule takes the code with it',
     found.length === 1

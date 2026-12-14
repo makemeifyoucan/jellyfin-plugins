@@ -41,8 +41,15 @@ const trim = s => trimEnd(trimStart(s));
 // when the script's first line starts with /* and the first line holding */ ends with it; each line is trimmed; the
 // empty ones and those starting with // go; the rest are joined with \n.
 function strip(src) {
+    return kept(src).map(k => k.text).join('\n');
+}
+
+// The lines strip() keeps, trimmed, each with its line in the source.
+function kept(src) {
     const lines = src.split('\n');
-    return lines.slice(headerLines(lines)).map(trim).filter(l => l.length > 0 && !l.startsWith('//')).join('\n');
+    const from = headerLines(lines);
+    return lines.slice(from).map((l, i) => ({ text: trim(l), line: from + i + 1 }))
+        .filter(k => k.text.length > 0 && !k.text.startsWith('//'));
 }
 
 // How many lines the opening /* */ block takes, which strip() drops: none when the first line doesn't start with /*,
@@ -152,8 +159,11 @@ function check(whole) {
         if (!(e instanceof SyntaxError)) {
             throw e;
         }
-        findings.push({ line: 1, text: `stripped, it doesn't parse: ${e.message} (at the stripped script's line`
-            + ` ${lineFinder(stripped)(e.pos)})` });
+        // Filed at the source line the stripped one came from; acorn's (line:column) left out of its message, as it
+        // counts lines its own way.
+        const at = kept(src)[lineFinder(stripped)(e.pos) - 1];
+        const message = e.message.replace(/ \(\d+:\d+\)$/, '');
+        findings.push({ line: at ? at.line : 1, text: `stripped, it doesn't parse: ${message}` });
     }
     return { findings: findings.sort((a, b) => a.line - b.line), stripped };
 }
