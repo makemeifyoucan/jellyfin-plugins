@@ -3,14 +3,15 @@
 // tools/check-organization.js.
 //
 // Web Client Fixes (FixesController.StripComments) and Server Control Interface (PageScript.StripComments) send their
-// device script without the /* */ block it opens with (when only white space and comments follow its */ on that line),
-// the lines whose first non-blank characters are //, blank lines, and the white space around each line. (PageScript
-// still drops it when the first line holding */ ends with */: strip() differs from it only on a header whose last line
-// holds more than its */, or whose first is /*/, and sci.js's header closes on a line of its own.) Every other line break stays, so
-// automatic semicolons fall as written. That is safe only while nothing else in the script spans lines: a string
-// continued with a \ at a line's end, a template literal over lines, or another /* */ comment over lines would come out
-// changed, or broken. The other plugins are held to it too, ready for the same step (Plugin TODOs
-// all-strip-comments-served); a plugin that strips another way changes strip() below first.
+// device script without the /* */ block it opens with, the lines whose first non-blank characters are //, blank lines,
+// and the white space around each line. Web Client Fixes drops the block when only white space and comments follow its
+// */ on that line, as strip() below does; Server Control Interface when the first line holding */ ends with */. The two
+// differ only on a block whose last line holds more than its */, or whose first line is /*/, and sci.js's closes on a
+// line of its own. Every other line break stays, so automatic semicolons fall as written. That is safe only while
+// nothing else in the script spans lines: a string continued with a \ at a line's end, a template literal over lines,
+// or another /* */ comment over lines would come out changed, or broken. The other plugins are held to it too, ready
+// for the same step (Plugin TODOs all-strip-comments-served); a plugin that strips another way changes strip() below
+// first.
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
 // order mark it starts with left out first (as the plugins' StreamReader does):
