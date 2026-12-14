@@ -69,6 +69,50 @@ const nbsp = String.fromCharCode(0xa0), bom = String.fromCharCode(0xfeff), nel =
 check('strip: trims what .NET\'s Trim() does (a no-break space, U+0085), not U+FEFF',
     strip(`${nbsp}a;${nel}\n${bom}b;`) === `a;\n${bom}b;`, strip(`${nbsp}a;${nel}\n${bom}b;`));
 
+// The plugins' own cases (Web Client Fixes', Server Control Interface's and DogEar's suites), here before their copies of
+// the rule go (all-build-time-strip). Those their suites give a result for keep it...
+for (const [what, src, expected] of [
+    ['a one-line opening block with code after it stays; a // line after it goes', '/* one line */ var a;\n// gone\nvar b;',
+        '/* one line */ var a;\nvar b;'],
+    ['the opening block, // lines, blank lines and indentation go; code and its trailing comments stay',
+        '/*\n * map\n */\n\'use strict\';\n    // why\n\n    var a = 1; // kept\n\tif (a) {\n        b(\'// in a string\');\n    }\n',
+        '\'use strict\';\nvar a = 1; // kept\nif (a) {\nb(\'// in a string\');\n}'],
+    ['a line starting with // goes when only comments follow a mix of \\r, U+2028 and U+2029',
+        'foo();\n// a\r // b /* c */ \nbaz();', 'foo();\nbaz();'],
+    ['the opening block goes when // comments a mix of \\r and U+2028 parts follow it', '/* a\n */ // x\r// y /* z */\nw;', 'w;'],
+]) {
+    const got = strip(src);
+    check(`strip: ${what}`, got === expected, got);
+}
+// ...and those they only compared with strip() are pinned at what it gives on them today.
+const pinned = [
+    ['', ''],
+    ['  /* indented header */  \r\nvar a;', 'var a;'],
+    ['/* header\n */ var a;\nvar b;', '/* header\n*/ var a;\nvar b;'],
+    ['/* never closed\nvar a;', '/* never closed\nvar a;'],
+    ['var a; /* not a header */\nvar b;', 'var a; /* not a header */\nvar b;'],
+    ['var a;\n  /* a comment on its own line */\nvar b;\n/* over\n  lines */ var c;', 'var a;\n/* a comment on its own line */\nvar b;\n/* over\nlines */ var c;'],
+    ['\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b', 'var a;\n\ufeffvar b;\ufeff\n\u200b'],
+    ['/* a */ /* b *//\nx;', '/* a */ /* b *//\nx;'],
+    ['/* x */', ''],
+    ['/* x */ y;', '/* x */ y;'],
+    ['  /* a\n b */\n c;', 'c;'],
+    ['/* never closed\nx;', '/* never closed\nx;'],
+    ['a;\n/* not the opening one\n */\nb;', 'a;\n/* not the opening one\n*/\nb;'],
+    ['/* a */\n/* b */\nc;', '/* b */\nc;'],
+    ['\r\n\r\n// c\r\n\r', ''],
+    ['x; // tail\n   //only\n\t/\n', 'x; // tail\n/'],
+    ['\u00a0/* x */\u00a0\ny;', 'y;'],
+    ['\u0085/* x */\u0085\ny;', 'y;'],
+    ['\u1680/* x */\u1680\ny;', 'y;'],
+    ['\u3000/* x */\u3000\ny;', 'y;'],
+    ['\u200b/* x */\u200b\ny;', '\u200b/* x */\u200b\ny;'],
+    ['\ufeff/* x */\ufeff\ny;', '\ufeff/* x */\ufeff\ny;'],
+    ['\u180e/* x */\u180e\ny;', '\u180e/* x */\u180e\ny;'],
+];
+const moved = pinned.filter(([src, expected]) => strip(src) !== expected).map(([src]) => src);
+check(`strip: the plugins' ${pinned.length} other cases give what they gave when moved here`, moved.length === 0, moved);
+
 // ---- check(): what spans lines ----
 
 const MAP = '/*\n * The map.\n */\n';
