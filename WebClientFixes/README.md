@@ -537,8 +537,8 @@ left over (a proxy Jellyfin doesn't know, whose address every request through it
 server restart, an app's start counts from its next start (the app signs in just after the script request).
 
 `sessions-hardware` works there alone too (`Web/SessionsHardware.cs`, an MVC action filter, not a startup filter; no
-section in `fixes.js`). It is on every MVC action, and while its switch is on (read at each) costs a look at the action:
-Jellyfin's `SessionController.GetSessions` (`GET /Sessions`), for a user who isn't an administrator (an administrator's
+section in `fixes.js`), which an MVC convention puts on Jellyfin's `SessionController.GetSessions` (`GET /Sessions`)
+alone, so no other action pays for it (`Web/OnAction.cs`, shared with `library-add-scan`). With its switch on, for a user who isn't an administrator (an administrator's
 or an API key's listing clears nothing), notes under a lock every live session's `TranscodingInfo` whose type isn't
 `none`, with that type, before the action runs. Once the action has answered, the answer's sessions that hold a noted
 object get a copy of it (Jellyfin's `none` with them, as Jellyfin means it for that user); then, once the last such

@@ -25,9 +25,9 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<AndroidSignIns>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<AndroidSignIns>());
         serviceCollection.AddHostedService<PlayingFavoriteService>();
-        // sessions-hardware: one instance (it notes what the listings in flight share), on every MVC action.
+        // sessions-hardware: one instance (it notes what the listings in flight share), on GetSessions alone.
         serviceCollection.AddSingleton<SessionsHardwareFilter>();
-        serviceCollection.Configure<MvcOptions>(o => o.Filters.AddService<SessionsHardwareFilter>());
+        serviceCollection.Configure<MvcOptions>(SessionsHardwareFilter.Register);
         // library-add-scan: one instance (it notes the libraries added during a scan until it ends), on AddVirtualFolder alone.
         serviceCollection.AddSingleton<LibraryAddScanFilter>();
         serviceCollection.Configure<MvcOptions>(LibraryAddScanFilter.Register);

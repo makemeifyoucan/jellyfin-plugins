@@ -1140,7 +1140,7 @@ var (hwApp, hwBase) = await TestHost(
         services.AddSingleton(hwManager);
         services.AddSingleton(hwWorld);
         services.AddSingleton<SessionsHardwareFilter>(); // as PluginServiceRegistrator registers it
-        services.Configure<MvcOptions>(o => o.Filters.AddService<SessionsHardwareFilter>());
+        services.Configure<MvcOptions>(SessionsHardwareFilter.Register);
         services.AddControllers(o => o.Filters.Add(new HwSlowAnswer(hwWorld))).AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
         services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
     },
