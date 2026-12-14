@@ -641,7 +641,8 @@ bool Dropped(string l) => l.Length == 0 || l.StartsWith("//", StringComparison.O
 // 0.17.1: every line sent is a line of the source less its indentation, in order, and every line left out is a
 // whole-line comment, a blank line or the header.
 var at = 0;
-var inOrder = sourceLines[0].StartsWith("/*", StringComparison.Ordinal) && headerLines > 1 && sourceLines[headerLines - 1] == "*/";
+var inOrder = sourceLines[0].StartsWith("/*", StringComparison.Ordinal) && headerLines > 1;
+Check("api: fixes.js's header closes on a line of its own (where the 0.15 test counts it)", headerLines > 0 && sourceLines[headerLines - 1] == "*/", headerLines > 0 ? sourceLines[headerLines - 1] : "no */");
 var onlyComments = true;
 foreach (var line in sentLines)
 {
@@ -664,7 +665,7 @@ var droppedLines = sourceLines.Skip(headerLines).Count(Dropped);
 Check("0.15 api: the script is sent as fixes.js less its header, whole-line comments, blank lines and indentation", text == FixesController.StripComments(source) && inOrder && onlyComments && sentLines.Length == sourceLines.Length - headerLines - droppedLines && !sentLines.Any(Dropped) && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
 Check("0.15 api: a comment's text inside a line of code stays (only whole lines go)", FixesController.StripComments("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n") == "var a = 1; // kept\nvar b = '//not a comment';" && FixesController.StripComments("/* one line */ var a;\n// gone\nvar b;") == "/* one line */ var a;\nvar b;");
 // The header goes only when nothing but white space and comments follows its */, the first after its /*.
-foreach (var (name, input, expected) in new[]
+var headerCases = new[]
 {
     ("code between it and a second comment on its line stays", "/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
     ("code between it and a second comment on its last line stays", "/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
@@ -672,7 +673,8 @@ foreach (var (name, input, expected) in new[]
     ("an empty block goes", "/**/\nvar a;", "var a;"),
     ("it goes with comments after its */", "/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
     ("it stays when a comment after its */ goes on over lines", "/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
-})
+};
+foreach (var (name, input, expected) in headerCases)
 {
     var got = FixesController.StripComments(input);
     Check($"api: the header rule: {name}", got == expected, System.Text.Json.JsonSerializer.Serialize(got));
@@ -705,8 +707,8 @@ if (node is not null)
 // both give the same text, on fixes.js and on the edges of the rule, or the build goes on checking a rule the server no
 // longer follows. So StripComments and strip() change in one branch (tools/ is the All plugins conversation's, so the
 // user says which conversation makes it): a branch that changes either alone fails here.
-var stripCases = new[]
-{
+string[] stripCases =
+[
     source,
     string.Empty,
     "/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n",
@@ -718,14 +720,9 @@ var stripCases = new[]
     "var a; /* not a header */\nvar b;",
     "var a;\n  /* a comment on its own line */\nvar b;\n/* over\n  lines */ var c;",
     "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
-    "/* map */ 'use strict'; /* note */\nvar a;",
-    "/* a\n */ init(); /* b */\nvar c;",
-    "/*/\n still comment */\nvar a;",
-    "/**/\nvar a;",
-    "/*\n * map\n */ /* global ApiClient */ // end\nx;",
-    "/* a\n */ /* b\n c */\nx;",
     "/* a */ /* b *//\nx;",
-};
+    .. headerCases.Select(c => c.Item2),
+];
 var (strippedByTool, stripError) = StripByCheckServed(stripCases);
 Check("api: tools/check-served.js's strip() runs", stripError is null, stripError);
 for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)

@@ -39,7 +39,7 @@ const trimStart = s => s.replace(LEADING, '');
 const trimEnd = s => s.replace(TRAILING, '');
 const trim = s => trimEnd(trimStart(s));
 
-// The script as the plugins' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
+// The script as Web Client Fixes' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
 // when the script's first line starts with /* and nothing but white space and comments follows the block's */ on its
 // line; each line is trimmed; the empty ones and those starting with // go; the rest are joined with \n.
 function strip(src) {
