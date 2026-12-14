@@ -628,7 +628,10 @@ counts the libraries whose scan was asked for, each for the device that added it
 
 ## Build and test
 
-    dotnet build Jellyfin.Plugin.WebClientFixes -c Release                       # NuGet Jellyfin.Controller 12.*; needs node (it strips fixes.js)
+A build that strips `fixes.js` needs Node.js: the first, and any after `fixes.js` or the strip step changes
+(`tools/strip-scripts.targets`).
+
+    dotnet build Jellyfin.Plugin.WebClientFixes -c Release                       # NuGet Jellyfin.Controller 12.*
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls   # offline
     (cd .. && npm ci)                           # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests)
     cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=… -p:ProbeDll=…]   # needs node

@@ -653,22 +653,26 @@ var pageRows = string.Join(",", System.Text.RegularExpressions.Regex.Matches(con
 Check("0.18 catalogue: the settings page has a row for every fix, in catalogue order, its id beside its own switch", pageRows == string.Join(",", FixCatalog.All.Select(f => f.Id + "=" + switchOf.GetValueOrDefault(f.Id, "?"))), pageRows);
 var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();
 var sentLines = text.Split('\n');
-// 0.17.1: every line sent is a line of the source less its indentation, in order. Which lines go is tools/strip.js's
-// rule, whose bytes the server's are held to below.
+// 0.17.1: every line sent is a line of the source less its indentation, in order, and every line left out is blank, a
+// line of the opening /* */ block (fixes.js's closes on a line of its own) or starts with //: a check of its own on
+// tools/strip.js's rule, whose bytes the server's are held to below.
+var opening = sourceLines[0].StartsWith("/*", StringComparison.Ordinal) ? Array.FindIndex(sourceLines, l => l.Contains("*/", StringComparison.Ordinal)) + 1 : 0;
 var at = 0;
 var inOrder = true;
-foreach (var line in sentLines)
+var onlyComments = true;
+foreach (var line in sentLines.Append<string?>(null))
 {
     while (at < sourceLines.Length && sourceLines[at] != line)
     {
+        onlyComments &= at < opening || sourceLines[at].Length == 0 || sourceLines[at].StartsWith("//", StringComparison.Ordinal);
         at++;
     }
 
-    inOrder &= at < sourceLines.Length;
+    inOrder &= line is null || at < sourceLines.Length;
     at++;
 }
 
-Check("0.15 api: the script is sent as lines of fixes.js in order, without their indentation, at under half its size", inOrder && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}");
+Check("0.15 api: the script is sent as lines of fixes.js in order, without their indentation, leaving out only comments and blank lines, at under half its size", inOrder && onlyComments && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
 // Devices get node tools/strip.js's output on Web/fixes.js, byte for byte (the server's copy before compression; the
 // checks above hold the compressed copies to it).
 var stripped = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.stripped.js");
@@ -676,8 +680,11 @@ var (stripExit, stripErrors) = repo is null || sourceFile is null ? (null, "no r
     : RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = sourceFile, ["STRIP_OUT"] = stripped });
 var toolStripped = stripExit == 0 ? File.ReadAllBytes(stripped) : null;
 Check("api: fixes.js is sent as tools/strip.js leaves it, byte for byte", script is not null && toolStripped is not null && script.FileContents.AsSpan().SequenceEqual(toolStripped), toolStripped is null ? $"tools/strip.js: exit {stripExit}, {stripErrors}" : $"{script?.FileContents.Length} bytes sent, {toolStripped.Length} from tools/strip.js");
-// ...and it parses (node --check), for a run of this suite alone: build.sh's tools/check-served.js checks it too.
-var (checkExit, checkErrors) = toolStripped is null ? (null, "not stripped") : RunNode(["--check", stripped]);
+// ...and the script sent parses (node --check), for a run of this suite alone: build.sh's tools/check-served.js checks
+// it too.
+var sentFile = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.sent.js");
+File.WriteAllBytes(sentFile, script?.FileContents ?? []);
+var (checkExit, checkErrors) = RunNode(["--check", sentFile]);
 Check("0.15 api: the script as sent parses (node --check)", checkExit == 0, checkErrors);
 
 // The repository holding the suite's build folder: the first folder up with a build.sh (the build maps source paths, so
@@ -706,8 +713,9 @@ string? RepoRoot()
     try
     {
         using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
+        // Both read asynchronously, so the timeout below holds while node hangs with its streams open.
         var errors = run.StandardError.ReadToEndAsync();
-        run.StandardOutput.ReadToEnd();
+        _ = run.StandardOutput.ReadToEndAsync();
         if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
         {
             run.Kill(true);
