@@ -4,7 +4,8 @@
 //   node ServerControlInterface/tests/js/same-code.js <source.js> <served.js> [<source.js> <served.js> ...]
 // Prints a JSON array, one entry for each pair: { strip, code }.
 // - strip: null when the served script is what tools/check-served.js's strip() makes of the source, byte for byte (the
-//   rule build.sh checks every plugin's shipped scripts with), else its first line that differs.
+//   rule build.sh checks every plugin's shipped scripts with), else its first line that differs, counted in the
+//   stripped text.
 // - code: null when the served script has the source's tokens (acorn's, compared by their text), with a line break
 //   before each where the source has one, so automatic semicolons fall alike (check-served.js's sameCode()); else the
 //   first difference, or why either doesn't tokenize.
@@ -27,21 +28,23 @@ function stripDiffers(source, served) {
     // Every character outside printable ASCII escaped, so white space that differs shows.
     const shown = l => (l === undefined ? 'nothing'
         : JSON.stringify(l).replace(/[^\x20-\x7e]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
-    return `line ${i + 1} is ${shown(a[i])} from strip(), ${shown(b[i])} served`;
+    return `line ${i + 1} of the stripped text is ${shown(a[i])} from strip(), ${shown(b[i])} served`;
 }
 
 function compare(source, served) {
-    let code;
-    try {
-        const differs = sameCode(read(source).tokens, read(served).tokens);
-        code = differs && differs.text;
-    } catch (e) {
-        if (!(e instanceof SyntaxError)) {
-            throw e;
+    const [a, b] = [['the source', source], ['served', served]].map(([which, text]) => {
+        try {
+            return read(text).tokens;
+        } catch (e) {
+            if (!(e instanceof SyntaxError)) {
+                throw e;
+            }
+            return `${which}, it doesn't tokenize: ${e.message}`;
         }
-        code = `doesn't tokenize: ${e.message}`;
-    }
-    return { strip: stripDiffers(source, served), code };
+    });
+    const failed = [a, b].find(t => typeof t === 'string');
+    const differs = failed ? null : sameCode(a, b);
+    return { strip: stripDiffers(source, served), code: failed || (differs && differs.text) };
 }
 
 const files = process.argv.slice(2);

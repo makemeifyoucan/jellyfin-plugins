@@ -85,21 +85,32 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
             }
         }
 
+        // Process.Start returns null only when it reuses a process through the shell, which UseShellExecute (off) rules out.
         using var node = System.Diagnostics.Process.Start(start)!;
         var errors = node.StandardError.ReadToEndAsync();
-        var output = (node.StandardOutput.ReadToEnd() + errors.Result).Trim();
+        var output = node.StandardOutput.ReadToEnd();
         node.WaitForExit();
+        // The answer is stdout alone: node may write warnings on stderr (NODE_OPTIONS, a deprecation) and still answer.
+        var shown = (output + errors.Result).Trim();
         if (node.ExitCode != 0)
         {
-            return (null, output);
+            return (null, shown);
         }
 
-        using var answer = JsonDocument.Parse(output);
-        return (answer.RootElement.EnumerateArray().Select(e => (e.GetProperty("strip").GetString(), e.GetProperty("code").GetString())).ToList(), output);
+        try
+        {
+            using var answer = JsonDocument.Parse(output);
+            var results = answer.RootElement.EnumerateArray().Select(e => (e.GetProperty("strip").GetString(), e.GetProperty("code").GetString())).ToList();
+            return results.Count == pairs.Length ? (results, shown) : (null, $"{results.Count} answers for {pairs.Length} pairs: {shown}");
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            return (null, $"same-code.js's answer doesn't read ({ex.Message}): {shown}");
+        }
     }
-    catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or JsonException or InvalidOperationException or KeyNotFoundException)
+    catch (System.ComponentModel.Win32Exception ex)
     {
-        return (null, "same-code.js didn't answer: " + ex.Message);
+        return (null, "node didn't run: " + ex.Message);
     }
     finally
     {
@@ -107,15 +118,15 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
     }
 }
 
-// strip() and StripComments on what sci.js may come to hold: every character .NET trims (char.IsWhiteSpace, which
-// JavaScript's \s doesn't match alike) and two it doesn't (U+FEFF, U+200B), an opening block that isn't one, Windows
-// line ends.
-var white = Enumerable.Range(0, 0x10000).Select(c => (char)c)
-    .Where(c => (char.IsWhiteSpace(c) && c != '\n') || c == (char)0xFEFF || c == (char)0x200B);
+// strip() and StripComments on what sci.js may come to hold: every character of the Basic Multilingual Plane around a
+// line of code, so each that one trims and the other keeps shows (.NET's Trim takes char.IsWhiteSpace, which
+// JavaScript's \s doesn't match alike); an opening block that isn't one; Windows line ends. \n splits lines, and a lone
+// surrogate isn't text.
+var bmp = Enumerable.Range(0, 0x10000).Select(c => (char)c).Where(c => c != '\n' && !char.IsSurrogate(c));
 string[] edges =
 {
     "", "/* x */", "/* x */ y;", "  /* a\n b */\n c;", "/* never closed\nx;", "a;\n/* not the opening one\n */\nb;",
-    "/* a */\n/* b */\nc;", string.Join('\n', white.Select(c => $"{c}x;{c}")), "\r\n\r\n// c\r\n\r", "x; // tail\n   //only\n\t/\n",
+    "/* a */\n/* b */\nc;", string.Join('\n', bmp.Select(c => $"{c}x;{c}")), "\r\n\r\n// c\r\n\r", "x; // tail\n   //only\n\t/\n",
 };
 
 // One node run: sci.js, two changes of code, then the edge cases.
