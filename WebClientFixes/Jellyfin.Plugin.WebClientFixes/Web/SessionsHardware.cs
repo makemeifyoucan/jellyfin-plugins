@@ -12,7 +12,6 @@ using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Session;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -28,13 +27,14 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// administrator's own GET /Sessions and plugins reading ISessionManager.Sessions (Server Control Interface's Sessions
 /// page) show none until the transcode's next progress report brings a new TranscodingInfo (TranscodeManager.cs 351):
 /// a few seconds, or for good once the transcode is throttled or done. GetSessions has no other caller.
-/// Here, an MVC action filter on that endpoint (SessionController.GetSessions): for a user who isn't an administrator
-/// (administrators and API keys carry the Administrator role, and Jellyfin leaves their listings alone), every live
+/// Here, an MVC action filter on that endpoint alone (SessionController.GetSessions, put there by
+/// <see cref="Register"/>): for a user who isn't an administrator (administrators and API keys carry the Administrator
+/// role, and Jellyfin leaves their listings alone), every live
 /// TranscodingInfo whose type isn't none is noted before the action; after it, the answer's entries holding a noted
 /// one get a copy of it as Jellyfin left it (none, as Jellyfin means them to see), and once the last listing in flight
 /// is past that, the noted type is put back on those same objects where it is none, before any answer is written.
 /// Nothing else sets a noted one to none: a new type comes with a new object. While GetSessions runs, other readers can
-/// still see none. The switch is read at every MVC action; while it is on, an action costs a look at its name.
+/// still see none.
 /// Checking: a plain listing (no deviceId, controllableByUserId or activeWithinSeconds, so all the user's own sessions
 /// are in it) with a transcode of theirs whose type isn't none: none after the action is the bug (and it is put back, as
 /// always); the same object with its type kept is a clean pass. Watching (off): the bug brings the fix back on, and the type is put back.
@@ -67,10 +67,13 @@ public sealed class SessionsHardwareFilter : IAsyncActionFilter
         _logger = logger;
     }
 
+    /// <summary>Puts the filter on Jellyfin's GetSessions alone, so other actions don't pay for it.</summary>
+    /// <param name="options">The MVC options, as the plugin's services configure them.</param>
+    public static void Register(MvcOptions options) => options.Conventions.Add(new OnAction<SessionsHardwareFilter>("Session", "GetSessions"));
+
     public Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
         return Plugin.Config.FixSessionsHardware
-            && context.ActionDescriptor is ControllerActionDescriptor { ControllerName: "Session", ActionName: "GetSessions" }
             && !context.HttpContext.User.IsInRole(Administrator)
             ? Listing(context, next)
             : next();

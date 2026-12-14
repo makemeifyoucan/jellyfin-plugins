@@ -847,7 +847,7 @@
         // Jellyfin's choice of device (its cast menu, autocast.js at sign-in, the device controlled from here gone): the
         // device controlled from here follows at once, hidden page or not. jellyfin-web announces it from inside its own
         // start of playback, before it reports the start, and calls each handler without a catch (playbackmanager.js,
-        // setCurrentPlayerInternal 944-972; utils/events.ts): an error stays out of it, reported a turn later.
+        // setCurrentPlayerInternal 953-981; utils/events.ts): an error stays out of it, reported a turn later.
         events.on(pm, 'playerchange', function () {
             if (cfg) {
                 safely('device change', watchRemote);
@@ -1726,8 +1726,8 @@
     // A start of DogEar's in the book that plays here (playBook: a chapter or a seek in another file, a bookmark, start
     // over, a resume, the skip past opening credits in another file) is a new play of the book's files, and
     // jellyfin-web's play makes the items it plays its whole queue once the first of them starts (playWithIntros:
-    // `playbackmanager.js:2388`). An item added to the queue by hand (Add to queue at its end, Play next after the entry
-    // playing: queueAll, `playbackmanager.js:3356`) would be gone, and at the book's end the next book of the series
+    // `playbackmanager.js:2370`). An item added to the queue by hand (Add to queue at its end, Play next after the entry
+    // playing: queueAll, `playbackmanager.js:3335`) would be gone, and at the book's end the next book of the series
     // start instead of it, or playback stop. So the queue is read as the start is sent (getPlaylist copies it at once),
     // and once the play has replaced it, every entry that isn't one of the book's files goes back where it was among
     // them, in the same order: after the same file of the book; after the book's last file if it came after every file
@@ -1771,7 +1771,7 @@
     // The entries kept go back once the play has replaced the queue: none of them is in it, and the entry playing is one
     // of the book's files. Not after a play that failed or never replaced it, nor twice (a newer start of the book put
     // them back already). They are queued as they are (asQueued; jellyfin-web keeps an entry's PlaylistItemId), at the
-    // end, then moved among the book's files (movePlaylistItem, `playbackmanager.js:3160`); should the queue's end not be
+    // end, then moved among the book's files (movePlaylistItem, `playbackmanager.js:3139`); should the queue's end not be
     // them, they stay where jellyfin-web put them. Resolves with whether they are in the queue.
     function putBackQueued(pm, files, kept) {
         var idOf = function (e) { return e.PlaylistItemId; };
@@ -1823,9 +1823,9 @@
     }
 
     // jellyfin-web's queue goes by the first item it is given, and may queue others in place of all of them
-    // (translateItemsForPlayback, `playbackmanager.js:1815`; getPlaybackPromise, 1841): a Photo becomes its folder's
-    // photos and videos (getNonItemTypePromise, 1931), a lone Episode the series' episodes from it on
-    // (getEpisodePlaybackPromise, 2068), a folder, playlist, artist, genre, series or season what it holds. The entries
+    // (translateItemsForPlayback, `playbackmanager.js:1824`; getPlaybackPromise, 1852): a Photo becomes its folder's
+    // photos and videos (getNonItemTypePromise, 1928), a lone Episode the series' episodes from it on
+    // (getEpisodePlaybackPromise, 2056), a folder, playlist, artist, genre, series or season what it holds. The entries
     // kept are moved into place once queued, so the order they are queued in doesn't matter: one that stays as it is
     // goes first. With none (a lone episode, photos alone), null: they aren't put back.
     var QUEUED_AS_OTHERS = ['Program', 'Playlist', 'MusicArtist', 'PhotoAlbum', 'MusicGenre', 'Genre', 'Studio', 'Person', 'Series', 'Season'];
@@ -7015,7 +7015,7 @@
 
     // Jellyfin's sign-in without a reload (a sign-in, a session restored once the server answers, another user or
     // server): this user's settings are asked for at once, a hidden page too. jellyfin-web sends it from its own promise
-    // of the sign-in, which an error here would break (connectionManager.js, onLocalUserSignIn 202-212).
+    // of the sign-in, which an error here would break (connectionManager.js, onLocalUserSignIn 203-213).
     function hookSignIn() {
         var sc = jellyfin('ServerConnections'), events = jellyfin('events');
         if (!sc || !events || sc.__abpSignIn) {

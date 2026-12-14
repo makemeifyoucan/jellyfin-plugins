@@ -6457,8 +6457,8 @@ run(async () => {
         r(Object.assign(plan, { StartIndex: i, StartPositionTicks: pos - i * 5 * MIN }));
     }, 1500));
     // A move made once jellyfin-web has the server's answer for the start on its way: it stops the old stream, then asks
-    // the server how to stream the start's, and the player holds nothing meanwhile (jellyfin-web playbackmanager.js 2664
-    // onPlaybackChanging, 3648 its stop, then 2788 player.play): a second or two here, each round trip taking one.
+    // the server how to stream the start's, and the player holds nothing meanwhile (jellyfin-web playbackmanager.js 2646
+    // onPlaybackChanging, 3627 its stop, then 2770 player.play): a second or two here, each round trip taking one.
     const holdingNothing = 'once the player holds nothing (the old stream stopped for the start\'s), ';
     const afterChapter = [
         ['a skip back out of the file it starts in', 'data-act="back"', 1, true],
@@ -7262,7 +7262,7 @@ run(async () => {
     // next: Jellyfin's item, or the id of one (a song unless it is a book's file).
     const SONG = 'ffff0000ffff0000ffff0000ffff0000';
     const queuedAfterBook = async (next, opts = {}) => {
-        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: Object.assign({}, CFG16, PLAY_CREDITS) }));
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: Object.assign({}, CFG16, PLAY_CREDITS), __pm: { jellyfinPlayer: true } }));
         t.pmOptions.videoPlayer = !!opts.videoPlayer;
         t.pmOptions.nextEpisodeAutoPlay = !opts.noAutoPlay;
         t.next = typeof next === 'string' ? t.itemFor(next) : next;
@@ -7949,6 +7949,31 @@ run(async () => {
             && allFinished(t.calls) === 1 && !nextStarted(t.calls) && !t.hub.item() && t.pm.streamInfos.length === 1
             && !t.doc.querySelector('.nowPlayingBarInfoContainer').title, { finished: finished(t.calls), next: nextStarted(t.calls), streams: t.pm.streamInfos.length });
         t.w.close();
+    }
+
+    // ---------------- Jellyfin's Pause while a start of DogEar's loads from idle (player.js takes it: "a pause as a file
+    // comes"): the book stays paused once its file comes, with no retry of the start and nothing reported
+    for (const how of ['pause()', 'playPause()']) {
+        let hold = true;
+        const { w, calls, doc, pm, hub, media } = await setup('#/home', { __durations: (url, id) => (hold && id === multiFiles[0].ItemId ? null : undefined) });
+        const plays = recordPlays(pm);
+        await wait(900);
+        await playFromLibrary(doc, 'book2');
+        await waitFor(() => !!hub.item(), 3000);
+        const loading = !!hub.item() && hub.element().readyState === 0 && !pm.getCurrentPlayer();
+        how === 'pause()' ? pm.pause() : pm.playPause();
+        await wait(300);
+        const afterPause = { current: pm.getCurrentPlayer() === w.__t.player, paused: hub.element().paused };
+        hold = false;
+        if (hub.element().getAttribute('src') !== null && hub.element().readyState === 0) {
+            media.metadata(hub.element(), 1200);
+        }
+        await wait(17000);
+        const report = calls.filter(c => c.path === 'Audiobooks/Diagnostics').map(c => c.body.Reason);
+        const button = doc.querySelector('.abp-player [data-act="play"]');
+        check(`Jellyfin's ${how} while a start of DogEar's loads from idle: paused, one play asked, nothing reported, no toast`, loading && plays.length === 1 && report.length === 0
+            && hub.element().paused && !/didn't start/.test(doc.body.textContent), { loading, afterPause, plays: plays.length, report, paused: hub.element().paused, button: button && button.title });
+        w.close();
     }
 
     // ---------------- chapter ticks follow the listening while the book plays, and stay after it stops
@@ -8675,10 +8700,11 @@ run(async () => {
             });
         });
         const WRAPS = [
-            // player.js, at its first play: its own moves and stops noted, then jellyfin-web's run
+            // player.js, at its first play: its own moves, stops and pauses noted, then jellyfin-web's run
             'player.js: playbackManager.play', 'player.js: playbackManager.stop', 'player.js: playbackManager.seek',
             'player.js: playbackManager.nextTrack', 'player.js: playbackManager.previousTrack',
-            'player.js: playbackManager.setCurrentPlaylistItem',
+            'player.js: playbackManager.setCurrentPlaylistItem', 'player.js: playbackManager.pause',
+            'player.js: playbackManager.unpause', 'player.js: playbackManager.playPause',
             // one wrapper for its 'playbackstop' listeners called one by one and, until jellyfin-web asks for the
             // player, the plugin list watched; and whether one of a stop's listeners went back
             'player.js: Events.trigger', 'player.js: appRouter.back',

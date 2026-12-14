@@ -202,7 +202,7 @@ public sealed class FixesController : ControllerBase
 
     private sealed record ScriptBytes(byte[] Plain, byte[] Gzipped, byte[] Brotli);
 
-    /// <summary>A device reports that a fix stepped in.</summary>
+    /// <summary>A device reports that a fix stepped in (not one made on the server alone: <see cref="FixInfo.OnServer"/>, a 400).</summary>
     /// <remarks>Also from a user whose access schedule has ended: parental-refusal steps in for exactly them.</remarks>
     [HttpPost("Applied")]
     [Authorize(Policy = Policies.IgnoreParentalControl)]
@@ -212,7 +212,7 @@ public sealed class FixesController : ControllerBase
     }
 
     /// <summary>A device reports every fix that stepped in since its last report, in one request a minute (0.24; scripts loaded before then send <see cref="Applied"/>).</summary>
-    /// <remarks>One report per fix, so at most every fix. Each known fix is counted, once (a fix named again isn't: one request counts no more than <see cref="Applied"/> would for each); a 400 when any wasn't, which the device doesn't send again.</remarks>
+    /// <remarks>One report per fix, so at most every fix. Each known fix is counted, once (a fix named again isn't: one request counts no more than <see cref="Applied"/> would for each), except one made on the server alone (<see cref="FixInfo.OnServer"/>), never counted from a report; a 400 when any wasn't, which the device doesn't send again.</remarks>
     [HttpPost("AppliedAll")]
     [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult AppliedAll([FromBody] List<AppliedReport> reports)
@@ -235,19 +235,23 @@ public sealed class FixesController : ControllerBase
 
     // device and client: the session's sign-in's, not the report's.
     private bool Record(AppliedReport? report, string? device, string? client) =>
-        report is not null && !string.IsNullOrEmpty(report.Fix) && _log.Record(report.Fix, device, client, report.Detail, null, report.Count ?? 1);
+        report is { Fix: { Length: > 0 } fix } && FromDevice(fix) && _log.Record(fix, device, client, report.Detail, null, report.Count ?? 1);
 
-    /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule).</summary>
+    // A fix a device may report: not one made on the server alone, which counts and checks itself (a report of it, from
+    // any signed-in user, could retire it or count it). Unknown ids are left to the log and retirement, which refuse them.
+    private static bool FromDevice(string fix) => FixCatalog.Find(fix) is not { OnServer: true };
+
+    /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule; not for a fix made on the server alone, a 400).</summary>
     [HttpPost("Checked")]
     [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult Checked([FromBody] CheckedReport report)
     {
-        if (report is null || string.IsNullOrEmpty(report.Fix) || string.IsNullOrEmpty(report.Result))
+        if (report is not { Fix: { Length: > 0 } fix, Result: { Length: > 0 } result } || !FromDevice(fix))
         {
             return BadRequest();
         }
 
-        var ok = _retirement.Record(report.Fix, report.Result, User.FindFirstValue(Claims.DeviceId), User.FindFirstValue(Claims.Device), report.Detail);
+        var ok = _retirement.Record(fix, result, User.FindFirstValue(Claims.DeviceId), User.FindFirstValue(Claims.Device), report.Detail);
         return ok ? NoContent() : BadRequest();
     }
 

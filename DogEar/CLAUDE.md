@@ -35,6 +35,11 @@ keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a 
 ## DogEar's code
 
 - `player.js` and `audiobooks.js` open with a map of their sections: keep it in step with the headers.
+- `player.js` acts on Jellyfin's own audio player in one case only (the owner's decision, 2026-12-13, an exception to the
+  root's "touch only your own players"): when that player is left current with nothing loaded after a song and a
+  book's start of DogEar's never comes (refused, or stopped as its file loads), DogEar lets it go as jellyfin-web's
+  removeCurrentPlayer would (`leftBehind`, `letGoOther`), and takes a Stop or a Pause meant for the book while it is
+  left there (*Jellyfin's bugs*). Nothing else of Jellyfin's players is touched.
 - C#: types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape
   stays in one file, and the move checker (`tools/check-moves.sh --plugin DogEar`) holds each one-file type's
   serialized order.

@@ -568,6 +568,19 @@ Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjec
 Check("0.10 api: a check accepted", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "clean" }) is NoContentResult && S(apiRetirement, "stale-player").Clean == 1);
 Check("0.10 api: unknown fix or result, or none -> 400", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "great" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport { Fix = "x", Result = "clean" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport()) is BadRequestResult);
 Controller(log2).Checked(new CheckedReport { Fix = "wake-audio", Result = "bug", Detail = "the audio output was still suspended 1.5 s after play" });
+// A fix made on the server alone counts and checks itself: a device's report of it (any signed-in user can post one)
+// could retire it, or count for it, so none is taken.
+string ServerOnlyState() => $"{S(apiRetirement, "sessions-hardware").Clean} {S(apiRetirement, "library-add-scan").Mode} {Count3("sessions-hardware")} {Count3("app-script-cache")} {log2.Status().Single(x => x.Id == "playing-favorite").Count}";
+var serverOnlyBefore = ServerOnlyState();
+Check("api: a fix made on the server alone: a device's check, step-in or step-ins of it -> 400, nothing recorded",
+    Controller(log2).Checked(new CheckedReport { Fix = "sessions-hardware", Result = "clean" }) is BadRequestResult
+    && Controller(log2).Checked(new CheckedReport { Fix = "library-add-scan", Result = "bug" }) is BadRequestResult
+    && Controller(log2).Applied(new AppliedReport { Fix = "playing-favorite" }) is BadRequestResult
+    && Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "app-script-cache" } }) is BadRequestResult
+    && Controller(log2).Checked(new CheckedReport { Fix = "playing-favorite", Result = "clean" }) is BadRequestResult
+    && ServerOnlyState() == serverOnlyBefore, $"{serverOnlyBefore} -> {ServerOnlyState()}");
+var staleBefore = Count3("stale-player");
+Check("api: a step-ins report naming a fix made on the server alone and a device's: 400, the device's still counted", Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "stale-player" } }) is BadRequestResult && Count3("stale-player") == staleBefore + 1 && Count3("sessions-hardware") == 0, $"{Count3("stale-player") - staleBefore}");
 Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-audio").Reason!.Contains("on Test Phone: the audio output was still suspended", StringComparison.Ordinal), S(apiRetirement, "wake-audio").Reason);
 var status = (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2).Status().Result!).Value!;
 var spStatus = status.Single(x => x.Id == "stale-player");
@@ -613,6 +626,7 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
 var serverOnly = new[] { "playing-favorite", "app-script-cache", "sessions-hardware", "library-add-scan" };
+Check("catalogue: the fixes made on the server alone are those marked OnServer", string.Join(",", FixCatalog.All.Where(f => f.OnServer).Select(f => f.Id).Order(StringComparer.Ordinal)) == string.Join(",", serverOnly.Order(StringComparer.Ordinal)));
 var scriptFixes = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"^    FIXES\['([a-z-]+)'\] = ", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Groups[1].Value));
 Check("catalogue: fixes.js has every fix once, in catalogue order, but those on the server alone", scriptFixes == string.Join(",", AllIds.Split(',').Except(serverOnly)), scriptFixes);
 // The size guard: every device downloads the script once a version and reads all of it on every page load, every fix
@@ -1219,7 +1233,7 @@ using (var parentalHttp = new HttpClient())
 await parentalApp.StopAsync();
 
 // ---------------- sessions-hardware on the server: a non-administrator's GET /Sessions clears a transcode's type for all
-// Jellyfin 12.4's SessionController.GetSessions (SessionManager.cs 2161-2170), as HwSessionController below does it:
+// Jellyfin 12.4's SessionController.GetSessions (SessionManager.cs 2161-2170), as SessionController below does it:
 // for a user who isn't an administrator, their own sessions' live TranscodingInfo set to none (fixed: a Jellyfin that
 // hides it on a copy), then answered with DTOs holding those same objects (ToSessionInfoDto), written as JSON once the
 // action is done. hold: the action waits, after the clearing, until released; slow: the answer waits before it is written.
@@ -1255,7 +1269,7 @@ var (hwApp, hwBase) = await TestHost(
         services.AddSingleton(hwManager);
         services.AddSingleton(hwWorld);
         services.AddSingleton<SessionsHardwareFilter>(); // as PluginServiceRegistrator registers it
-        services.Configure<MvcOptions>(o => o.Filters.AddService<SessionsHardwareFilter>());
+        services.Configure<MvcOptions>(SessionsHardwareFilter.Register);
         services.AddControllers(o => o.Filters.Add(new HwSlowAnswer(hwWorld))).AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
         services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
     },
@@ -2356,6 +2370,16 @@ var copyPaths = PathsIn(copiesDir);
 var settingsFile = SettingsIn(copiesDir);
 var settingsSaved = File.ReadAllText(settingsFile);
 var copyServer = Fake<MediaBrowser.Controller.IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersion" ? new Version(12, 4, 0) : null);
+
+// The plugin's own registration puts each server fix's filter on its action (the tests above register them by hand).
+var registered = new ServiceCollection();
+new PluginServiceRegistrator().RegisterServices(registered, copyServer);
+using (var registeredServices = registered.BuildServiceProvider())
+{
+    var onActions = string.Join(",", registeredServices.GetRequiredService<IOptions<MvcOptions>>().Value.Conventions.Select(c => c.GetType())
+        .Where(t => t.Name.StartsWith("OnAction", StringComparison.Ordinal)).Select(t => t.GetGenericArguments()[0].Name).Order(StringComparer.Ordinal));
+    Check("server fixes: the plugin's registration puts sessions-hardware's and library-add-scan's filters on their actions", onActions == "LibraryAddScanFilter,SessionsHardwareFilter", onActions);
+}
 var jellyfinSerializer = new JellyfinXmlSerializer(); // one for the server, as Jellyfin has
 Type In(System.Reflection.Assembly copy, Type type) => copy.GetType(type.FullName!, true)!;
 object LoggerFor(Type category, List<string> lines) => Activator.CreateInstance(typeof(Lines<>).MakeGenericType(category), lines)!;
@@ -2650,7 +2674,7 @@ public sealed class HwWorld
 
 // As Jellyfin 12.4's SessionController.GetSessions with SessionManager.GetSessions (2161-2170) and ToSessionInfoDto: a
 // user who isn't an administrator gets their own sessions, their live TranscodingInfo set to none first (fixed: a
-// Jellyfin that leaves it), in DTOs holding the same objects. Named as Jellyfin's, which the filter goes by.
+// Jellyfin that leaves it), in DTOs holding the same objects. Named as Jellyfin's, which the filter's convention (Web/OnAction.cs) goes by.
 public sealed class SessionController : ControllerBase
 {
     private readonly HwWorld _world;
