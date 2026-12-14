@@ -618,6 +618,21 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="library-add-scan">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixLibraryAddScan"><span>New library left empty when added during a scan (dashboard)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">A library added while a library scan is running gets nothing in it until the next scan, often 12 hours later.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin skips the scan of a library added while another scan runs, counting on the running scan to find it, but that scan has already listed the libraries, so the new one gets only its folder. The fix asks Jellyfin for that scan again, so it runs as soon as the running scan ends. On the server, for every app. Not reported to Jellyfin.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="home-rows">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">
