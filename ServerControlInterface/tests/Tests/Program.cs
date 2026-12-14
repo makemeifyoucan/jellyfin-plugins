@@ -58,7 +58,7 @@ Check("script: its Brotli and gzip decode to it", IndexPage.Unbrotli(served.Brot
 // the compressed ones to).
 var stripRun = Directory.CreateTempSubdirectory("sci-strip-");
 var toolOut = Path.Combine(stripRun.FullName, "sci.stripped.js");
-var (stripExit, stripErrors) = repo is null || sourceFile is null ? (null, "no repository")
+var (stripExit, _, stripErrors) = repo is null || sourceFile is null ? (null, string.Empty, "no repository")
     : RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = sourceFile, ["STRIP_OUT"] = toolOut });
 var toolStripped = stripExit == 0 ? File.ReadAllBytes(toolOut) : null;
 Check("script: sci.js is sent as tools/strip.js leaves it, byte for byte", toolStripped is not null && served.Plain.AsSpan().SequenceEqual(toolStripped),
@@ -79,9 +79,9 @@ string? RepoRoot()
     return up?.FullName;
 }
 
-// node with these arguments and environment: its exit code (null when it didn't run or end within a minute) and what it
-// printed on stderr, or why.
-(int? Exit, string Errors) RunNode(string[] args, Dictionary<string, string>? env = null)
+// node with these arguments and environment: its exit code (null when it didn't run or end within a minute), what it
+// printed on stdout, and on stderr, or why.
+(int? Exit, string Output, string Errors) RunNode(string[] args, Dictionary<string, string>? env = null)
 {
     var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
     foreach (var (name, value) in env ?? [])
@@ -94,18 +94,18 @@ string? RepoRoot()
         using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
         // Both read asynchronously, so the timeout below holds while node hangs with its streams open.
         var errors = run.StandardError.ReadToEndAsync();
-        _ = run.StandardOutput.ReadToEndAsync();
+        var output = run.StandardOutput.ReadToEndAsync();
         if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
         {
             run.Kill(true);
-            return (null, "node didn't end within a minute");
+            return (null, string.Empty, "node didn't end within a minute");
         }
 
-        return (run.ExitCode, errors.Result.Trim());
+        return (run.ExitCode, output.Result, errors.Result.Trim());
     }
     catch (System.ComponentModel.Win32Exception ex)
     {
-        return (null, "node didn't run: " + ex.Message);
+        return (null, string.Empty, "node didn't run: " + ex.Message);
     }
 }
 
@@ -120,25 +120,20 @@ var sameCodeScript = Path.Combine(repo ?? string.Empty, "ServerControlInterface"
     var dir = Directory.CreateTempSubdirectory("sci-same-code-").FullName;
     try
     {
-        var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
-        start.ArgumentList.Add(sameCodeScript);
+        var args = new List<string> { sameCodeScript };
         for (var i = 0; i < pairs.Length; i++)
         {
             foreach (var (name, text) in new[] { ($"source{i}.js", pairs[i].Source), ($"served{i}.js", pairs[i].Served) })
             {
                 File.WriteAllText(Path.Combine(dir, name), text);
-                start.ArgumentList.Add(Path.Combine(dir, name));
+                args.Add(Path.Combine(dir, name));
             }
         }
 
-        // Process.Start returns null only when it reuses a process through the shell, which UseShellExecute (off) rules out.
-        using var node = System.Diagnostics.Process.Start(start)!;
-        var errors = node.StandardError.ReadToEndAsync();
-        var output = node.StandardOutput.ReadToEnd();
-        node.WaitForExit();
+        var (exit, output, errors) = RunNode([.. args]);
         // The answer is stdout alone: node may write warnings on stderr (NODE_OPTIONS, a deprecation) and still answer.
-        var shown = (output + errors.Result).Trim();
-        if (node.ExitCode != 0)
+        var shown = (output + errors).Trim();
+        if (exit != 0)
         {
             return (null, shown);
         }
@@ -154,9 +149,9 @@ var sameCodeScript = Path.Combine(repo ?? string.Empty, "ServerControlInterface"
             return (null, $"same-code.js's answer doesn't read ({ex.Message}): {shown}");
         }
     }
-    catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
     {
-        return (null, "node didn't run on the pairs: " + ex.Message);
+        return (null, "the pairs weren't written: " + ex.Message);
     }
     finally
     {
