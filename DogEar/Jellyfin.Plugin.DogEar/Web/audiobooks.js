@@ -770,14 +770,15 @@
     }
 
     // A start on its way that the listener's Stop or the book's end overtook (bookId: only a start of that book): over
-    // at once. Its plan, should the server answer afterwards, isn't played (playBook). A play of it already on its way
+    // at once. Its plan, should the server answer afterwards, isn't played (playBook): one not answered yet (no file
+    // known) is dropped after planPending's 20 s too (the book's end waits that long for it: creditsEnd). A play of it already on its way
     // to the player doesn't play either: the player refuses one a Stop overtook, and stopDropped stops one no Stop
     // reached. Timed by both clocks: performance.now, which a clock set back doesn't move, and Date.now, which moves on
     // while a phone sleeps (performance.now stands still then). dropped is well above 0 by any Stop, as playBook's
     // overtaken reads it as a flag.
     function dropPlan(bookId) {
         var p = state.planned;
-        if (planPending() && (!bookId || p.book === normId(bookId))) {
+        if ((planPending() || (p.at && !p.file)) && (!bookId || p.book === normId(bookId))) {
             p.over = true;
             p.dropped = performance.now();
             p.droppedAt = Date.now();
@@ -1717,6 +1718,10 @@
             sendDiagnostics('play error: ' + plan.Error);
             return;
         }
+        if (!plan || !plan.ItemIds) {
+            toast('Could not start playback'); // an answer with no files (DogEar's server always names them)
+            return;
+        }
         plan.pressedAt = start.pressedAt;
         diag('plan', { ms: Date.now() - start.pressedAt });
         if (pm) {
@@ -1773,7 +1778,6 @@
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
             var played = Promise.resolve(r).then(function () { return true; }, function (e) {
                 playFailed(e);
-                tickSoon(); // what plays is still the old file: look sees it (another book's: shown again)
                 return false;
             });
             planned.queueBack = Promise.resolve(queued).then(function (kept) {
@@ -1794,6 +1798,7 @@
         function playFailed(e) {
             planned.failed = true;
             diag('local play failed', String(e && e.message || e));
+            tickSoon(); // what plays is still the old file: look sees it (another book's: shown again)
         }
     }
 
@@ -2750,19 +2755,21 @@
         return !!c && (!next || !!chapters()[c.Index + 1]);
     }
 
-    // Whether a paused book's Next or Previous (pausedChapterNav) keeps to Jellyfin's queue, as the same press while it
-    // plays would: the chapter it goes to is in the file playing, or in the queue's entry beside it (after it for Next).
-    // Otherwise (the book's other files not queued there: a song after one of its files) the press is jellyfin-web's
-    // own. A start on its way, or the device controlled from here, has no queue here to keep to.
+    // Whether a paused book's Next or Previous (pausedChapterNav) stays in the book, as the same press while it plays
+    // would (jellyfin-web's, to the queue's entry beside the file: `playbackmanager.js:3235` at 12.4): the chapter it
+    // goes to is in the file playing, or in the queue's entry beside it (after it for Next). Previous at the book's first
+    // chapter goes back to an entry queued before the book (a song), as it does while the book plays. Otherwise (the
+    // book's other files not queued there: a song after one of its files) the press is jellyfin-web's own. A start on
+    // its way, or the device controlled from here, has no queue here to keep to.
     function inQueueOrder(pm, next) {
-        var c = chapters()[next ? currentChapter().Index + 1 : prevTarget()];
-        var file = state.detail.Files[c.FileIndex];
-        if (!audioEl() || planPending() || c.FileIndex === place().file || !file) {
+        var at = currentChapter().Index, c = chapters()[next ? at + 1 : prevTarget()];
+        var file = state.detail.Files[c.FileIndex], first = !next && at === 0;
+        if (!audioEl() || planPending() || !file || (c.FileIndex === place().file && !first)) {
             return Promise.resolve(true);
         }
         return queueOf(pm).then(function (q) {
             var beside = q && q.list[q.at + (next ? 1 : -1)];
-            return !q || (beside && normId(beside.Id) === normId(file.ItemId));
+            return !q || (first ? !beside : !!beside && normId(beside.Id) === normId(file.ItemId));
         });
     }
 

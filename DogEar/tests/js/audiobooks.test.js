@@ -8999,7 +8999,7 @@ run(async () => {
     // on: the book ends once the start's answer has come and it has put the song back (or, with no answer, as with no
     // start), and Jellyfin's queue goes on to the song, not the next book of the series.
     const answered = how => (plan, q) => how === 'never' ? new Promise(() => {})
-        : wait(1500).then(() => how === 'fails' ? Promise.reject(new Error('offline')) : atChapter(SPLIT)(plan, q));
+        : wait(how === 'after 25 s' ? 25000 : 1500).then(() => how === 'fails' ? Promise.reject(new Error('offline')) : atChapter(SPLIT)(plan, q));
     const creditsBeforeAnswer = async (how, opts = {}) => {
         const t = await queuedDuring({ routes: Object.assign({ __play: answered(how) }, SPLIT_ROUTES), file: SPLIT_IDS[0], at: 60 });
         await openQueue(t.w);
@@ -9786,6 +9786,50 @@ run(async () => {
         await wait(3000);
         check('Next into skipped end credits awaiting a start\'s answer whose play throws, a change looking under way: the book finished (once)',
             finished(t.calls) === 1, queueNow(t));
+        t.w.close();
+    }
+
+    // ---------------- review round 3 (medium) of R2's batch: what its findings showed
+    {
+        // A song queued before book 2 (one file per chapter), paused 30 s into its first chapter: Jellyfin's Previous goes
+        // back to the song, as while it plays (found: DogEar restarted the chapter).
+        const t = await setup('#/home', { __play: placedPlay, __pm: { delay: 1000, jellyfinPlayer: true } });
+        await t.pm.play({ items: [t.itemFor(SONG)].concat(MULTI_IDS.map(t.itemFor)), startIndex: 1, startPositionTicks: 30 * TICKS });
+        await turns();
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.pm.previousTrack();
+        await waitFor(() => songPlays(t), 4000);
+        await wait(500);
+        check('a song queued before a book, paused in its first chapter: Jellyfin\'s Previous plays the song, no start of DogEar\'s', songPlays(t)
+            && !posted(t.calls, 'Audiobooks/Books/book2/Play').length, { song: t.pm.jellyfinPlays, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // ...and with nothing queued before it, the first chapter starts again, paused (DogEar's Previous).
+        const t = await setup('#/home', { __play: placedPlay, __pm: { delay: 1000 } });
+        await addAudio(t.w, MULTI_IDS[0], 30);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.pm.previousTrack();
+        await wait(2000);
+        const a = t.hub.element();
+        check('a book alone in the queue, paused 30 s into its first chapter: Jellyfin\'s Previous starts it again, paused', playingItem(t) === MULTI_IDS[0]
+            && a.currentTime < 2 && a.paused, { item: playingItem(t), t: a.currentTime, paused: a.paused });
+        t.w.close();
+    }
+    {
+        // Next into skipped end credits while a start's answer is on its way; it comes 25 s on, after the book has ended
+        // (20 s at most) and the song queued after it plays: the start isn't played (found: it replaced the song).
+        const t = await creditsBeforeAnswer('after 25 s');
+        await waitFor(() => songPlays(t), 25000);
+        await wait(8000);
+        check('Next into skipped end credits, the start\'s answer coming after the book ended into the song: the song plays on, the start not played',
+            songOnly(t) && !SPLIT_IDS.includes(playingItem(t)), Object.assign({ item: playingItem(t) }, queueNow(t)));
         t.w.close();
     }
 
