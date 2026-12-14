@@ -85,35 +85,36 @@ module.exports = { strip, kept, opening, withoutBom };
 // them). <in> must be UTF-8, a byte order mark left out (one in UTF-16 stops it, where a StreamReader would have read
 // it). It writes a temporary file beside <out>, named by its process, and renames it, so a run cut short leaves no
 // partial <out> for a later build to take as up to date; a failed one removes it. A failure is one line on stderr in
-// MSBuild's form for an error (<origin> : error : <text>), which the build shows at any verbosity, build.sh's quiet
-// included; anything else node prints there, such as a warning, leaves the build alone.
-if (require.main === module) {
+// MSBuild's form for an error, "tools/strip.js : error : <in> <reason>" (an origin with no colon: MSBuild would not read
+// a path holding one as an origin), which the build shows at any verbosity, build.sh's quiet included. It sets the exit
+// code rather than exit, so the line is written first wherever stderr is written asynchronously.
+function main() {
     const fs = require('fs');
     const { isUtf8 } = require('buffer');
-    const fail = (origin, text, code = 1) => {
-        console.error(`${origin} : error : ${text}`);
-        process.exit(code);
+    const fail = (text, code = 1) => {
+        console.error(`tools/strip.js : error : ${text}`);
+        return code;
     };
     const { STRIP_IN: input, STRIP_OUT: output } = process.env;
     if (!input || !output) {
-        fail('tools/strip.js', 'usage: STRIP_IN=<in> STRIP_OUT=<out> node tools/strip.js', 2);
+        return fail('usage: STRIP_IN=<in> STRIP_OUT=<out> node tools/strip.js', 2);
     }
     const partial = `${output}.${process.pid}.partial`;
-    let failed;
     try {
         const bytes = fs.readFileSync(input);
-        if (isUtf8(bytes)) {
-            fs.writeFileSync(partial, strip(withoutBom(bytes.toString('utf8'))));
-            fs.renameSync(partial, output);
-        } else {
-            failed = "isn't UTF-8: save it as UTF-8 to strip it";
+        if (!isUtf8(bytes)) {
+            return fail(`${input} isn't UTF-8: save it as UTF-8 to strip it`);
         }
+        fs.writeFileSync(partial, strip(withoutBom(bytes.toString('utf8'))));
+        fs.renameSync(partial, output);
+        return 0;
     } catch (e) {
-        failed = e.message;
+        return fail(`${input}: ${e.message}`);
     } finally {
         fs.rmSync(partial, { force: true });
     }
-    if (failed) {
-        fail(input, failed);
-    }
+}
+
+if (require.main === module) {
+    process.exitCode = main();
 }

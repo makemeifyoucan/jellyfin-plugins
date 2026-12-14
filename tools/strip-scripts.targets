@@ -41,9 +41,11 @@
           Outputs="@(_ScriptToStrip->'%(Stripped)')">
     <MakeDir Directories="$(_StrippedDir)" />
     <!-- The paths go through the environment, not the command line, which sh would read ($ and ` in a path). strip.js
-         prints its errors in MSBuild's form, so they show at build.sh's verbosity (quiet). -->
+         prints its errors in MSBuild's form, so they show at build.sh's verbosity (quiet); node's own (strip.js not
+         loading, a refused NODE_OPTIONS) show from -v minimal up, MSB3073 alone at quiet. NODE_NO_WARNINGS: a warning
+         node prints is in that form too, and would count as the build's (an error under -warnaserror). -->
     <Exec StandardOutputImportance="low" WorkingDirectory="$(MSBuildThisFileDirectory)" Command="node strip.js"
-          EnvironmentVariables="STRIP_IN=%(_ScriptToStrip.FullPath);STRIP_OUT=%(_ScriptToStrip.Stripped)" />
+          EnvironmentVariables="NODE_NO_WARNINGS=1;STRIP_IN=%(_ScriptToStrip.FullPath);STRIP_OUT=%(_ScriptToStrip.Stripped)" />
   </Target>
   <!-- Runs even when _StripScripts is up to date and skipped. The marked items go by their mark, not by their file: an
        unmarked item of the same file stays. -->

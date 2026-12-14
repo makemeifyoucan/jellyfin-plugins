@@ -5,7 +5,7 @@
 //   unmarked; the unmarked one byte for byte.
 // - An edit to a marked script, or to strip.js, strips again; a build with nothing changed doesn't, and keeps the
 //   stripped files and the stripped resources; dotnet clean removes the stripped files.
-// - A warning node prints on stderr while stripping doesn't fail the build.
+// - A warning node would print on stderr while stripping neither fails the build nor shows in it.
 // - From a clean obj/, without node on the path, the build fails with MSB3073 for the node command (exit code 127)
 //   rather than embed a script with its comments.
 // - A marked resource that isn't a .js file, or two marked resources that share a manifest name, stop the build, and
@@ -148,7 +148,8 @@ fs.writeFileSync(path.join(scratch, 'warn.js'), "process.emitWarning('a warning'
 fs.appendFileSync(path.join(web, 'a.js'), '// warned\n');
 const unwarned = mtime(strippedA);
 r = build({ ...process.env, NODE_OPTIONS: `--require ${path.join(scratch, 'warn.js')}` });
-check('a warning from node while stripping: the build passes, and strips', r.status === 0 && mtime(strippedA) !== unwarned,
+check('a warning from node while stripping: the build passes, strips, and shows no warning', r.status === 0
+    && mtime(strippedA) !== unwarned && !/warning/i.test(r.output.replace(/\b0 Warning\(s\)/, '')),
     r.output.slice(-2000));
 
 // An edit to the project file (a mark moved from one script to another of its name): the next build strips again.
@@ -203,7 +204,7 @@ for (const [what, items, says] of [
     ['a language\'s copy beside its script', ['<EmbeddedResource Include="Web\\a.de.js" Strip="true" />'],
         /marks more than one resource named Jellyfin\.Plugin\.P\.Web\.a\.js \(names compared ignoring case\):/],
     // What strip.js says shows at build.sh's verbosity (quiet), which hides what a command prints but its errors.
-    ['a script in UTF-16', ['<EmbeddedResource Include="Web\\u.js" Strip="true" />'], /Web.u\.js : error : isn't UTF-8/],
+    ['a script in UTF-16', ['<EmbeddedResource Include="Web\\u.js" Strip="true" />'], /strip\.js : error : \S*Web.u\.js isn't UTF-8/],
 ]) {
     fs.writeFileSync(csproj, marked.replace('  </ItemGroup>', `${items.map((i) => `    ${i}\n`).join('')}  </ItemGroup>`));
     r = build();
