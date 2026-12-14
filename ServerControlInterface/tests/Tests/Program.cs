@@ -74,7 +74,7 @@ if (repo is not null && sourceFile is not null)
     {
         var toolOut = Path.Combine(stripRun, "sci.stripped.js");
         var (exit, _, errors) = RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = sourceFile, ["STRIP_OUT"] = toolOut });
-        stripFailed = $"tools/strip.js: exit {exit?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"}, {errors}";
+        stripFailed = exit is null ? $"tools/strip.js: {errors}" : $"tools/strip.js: exit {exit}, {errors}";
         toolStripped = exit == 0 ? File.ReadAllBytes(toolOut) : null;
     }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -92,7 +92,7 @@ Check("script: sci.js is sent as tools/strip.js leaves it, byte for byte", toolS
     : $"{served.Plain.Length} bytes sent, {toolStripped.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin ServerControlInterface builds it)");
 
 // Deletes a temp folder; one left behind fails no check.
-void DeleteTemp(string dir)
+static void DeleteTemp(string dir)
 {
     try
     {
@@ -134,9 +134,7 @@ string? RepoRoot()
         // share it: a process node started can hold them open after node ends.
         var errors = run.StandardError.ReadToEndAsync();
         var output = run.StandardOutput.ReadToEndAsync();
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        var limit = TimeSpan.FromMinutes(1);
-        if (!run.WaitForExit(limit) || !Task.WaitAll([output, errors], TimeSpan.FromTicks(Math.Max(0, (limit - clock.Elapsed).Ticks))))
+        if (!Task.WaitAll([run.WaitForExitAsync(), output, errors], TimeSpan.FromMinutes(1)))
         {
             run.Kill(true);
             return (null, string.Empty, "node, or a process it started, didn't end within a minute");
