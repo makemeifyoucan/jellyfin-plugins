@@ -9096,6 +9096,11 @@ run(async () => {
     // ---------------- fix 4: the player page of a stopped book (dogear-stopped-book-controls). Book 1 at 12:00 with its
     // player open, then Stop (DogEar's): the page stays. Its skips and the slider pick where Play starts the book; they
     // and Stop send nothing to Jellyfin (it may play something else), and Play's request carries the place picked.
+    // The seeks sent to Jellyfin's player since this call, every way it takes one.
+    const seeksSent = t => {
+        const calls = countCalls(t.pm, 'seek');
+        return () => calls() + t.pm.nativeSeeks.length + t.pm.msSeeks.length;
+    };
     const stoppedBook = async (extra = {}, file = A1, at = 12 * 60) => {
         const t = await setup('#/home', extra);
         t.a = await addAudio(t.w, file, at);
@@ -9105,8 +9110,8 @@ run(async () => {
         t.player().querySelector('[data-act="stop"]').click();
         await waitFor(() => !t.hub.item(), 3000);
         await wait(500);
-        const seeks = countCalls(t.pm, 'seek');
-        t.sent = () => ({ seeks: seeks() + t.pm.nativeSeeks.length + t.pm.msSeeks.length, stops: t.pm.stopCalls, control: t.calls.filter(c => c.path === 'Audiobooks/Control').length });
+        const seeks = seeksSent(t);
+        t.sent = () => ({ seeks: seeks(), stops: t.pm.stopCalls, control: t.calls.filter(c => c.path === 'Audiobooks/Control').length });
         t.before = t.sent();
         t.plays = id => posted(t.calls, 'Audiobooks/Books/' + id + '/Play').map(c => c.query || {});
         return t;
@@ -9222,7 +9227,7 @@ run(async () => {
     // book 2's files (the server's answer 1.5 s on) rejects, its item lookup failing in an outage, once, so the start
     // watch's retry plays it, or twice, so book 1 plays on: DogEar shows book 1 again as that play fails, and a skip
     // moves book 1 from its own place (it showed book 2 at 0:00 and sought book 1 to 0:30).
-    const failingStart = async rejects => {
+    const failingStart = async (rejects, beforeClick) => {
         const t = await setup('#/home', { ...BOOK2_LOCATE,
             __play: placedPlay });
         t.a = await addAudio(t.w, A1, 12 * 60);
@@ -9238,10 +9243,14 @@ run(async () => {
         };
         t.w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
         await wait(800);
+        if (beforeClick) {
+            beforeClick(t);
+        }
         t.doc.querySelector('.abp-book [data-act="resume"]').click();
         return t;
     };
     const playerTitle = t => (t.doc.querySelector('.abp-player .abp-title') || {}).textContent;
+    const sliderAt = t => Number(t.doc.querySelector('.abp-player input[type="range"]').value);
     {
         const t = await failingStart(2);
         await wait(300);
@@ -9642,15 +9651,15 @@ run(async () => {
         // Will's rule (14 Dec): a place picked on a stopped book lapses as the page is hidden (the phone locked, the tab
         // left): Play then resumes at the place the server keeps, and the player shows where the book stopped again.
         const t = await stoppedBook();
-        const slider = () => Number(t.player().querySelector('input[type="range"]').value), stopped = slider();
+        const stopped = sliderAt(t);
         t.player().querySelector('[data-act="fwd"]').click();
         await wait(300);
-        const picked = slider();
+        const picked = sliderAt(t);
         setHidden(t.doc, true);
         await wait(1000);
         setHidden(t.doc, false);
         await wait(1200);
-        const shown = slider();
+        const shown = sliderAt(t);
         t.player().querySelector('[data-act="play"]').click();
         await wait(1500);
         const q = t.plays('book1')[0];
@@ -9698,7 +9707,6 @@ run(async () => {
         // A stopped book's skip (a pick), then the same book played by Jellyfin at 20:00 and stopped there, then a skip
         // again and the page hidden: the place it stopped at the second time is shown (found: the first pick's place).
         const t = await stoppedBook({ __pm: { jellyfinPlayer: true } });
-        const slider = () => Number(t.player().querySelector('input[type="range"]').value);
         t.player().querySelector('[data-act="fwd"]').click();
         await wait(300);
         await addAudio(t.w, A1, 20 * 60);
@@ -9706,15 +9714,15 @@ run(async () => {
         t.player().querySelector('[data-act="stop"]').click();
         await waitFor(() => !t.hub.item(), 3000);
         await wait(500);
-        const stopped = slider();
+        const stopped = sliderAt(t);
         t.player().querySelector('[data-act="fwd"]').click();
         await wait(300);
-        const picked = slider();
+        const picked = sliderAt(t);
         setHidden(t.doc, true);
         await wait(1000);
         setHidden(t.doc, false);
         await wait(1200);
-        const shown = slider();
+        const shown = sliderAt(t);
         check('a stopped book picked, played again by Jellyfin, stopped, picked again, then the page hidden: the place it last stopped at shown',
             picked > stopped && shown === stopped, { stopped, picked, shown });
         t.w.close();
@@ -9722,23 +9730,10 @@ run(async () => {
     {
         // Book 1 playing; book 2 started from its page; Jellyfin's play of book 2's files rejects at once, and book 2's
         // details answer 4 s later: book 1 stays shown (found: book 2 shown once its details came).
-        const t = await setup('#/home', Object.assign({ __play: placedPlay }, BOOK2_LOCATE));
-        await addAudio(t.w, A1, 12 * 60);
-        await wait(1300);
-        const play = t.pm.play;
-        let rejected = 0;
-        t.pm.play = function (o) {
-            if (o && o.ids && o.ids.some(id => MULTI_IDS.includes(id))) {
-                rejected++;
-                return Promise.reject(new Error('item lookup failed'));
-            }
-            return play.apply(this, arguments);
-        };
-        t.w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
-        await wait(800);
-        const getJSON = t.w.ApiClient.getJSON;
-        t.w.ApiClient.getJSON = url => /\/Audiobooks\/Books\/book2$/.test(new URL(url).pathname) ? wait(4000).then(() => getJSON(url)) : getJSON(url);
-        t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        const t = await failingStart(Infinity, t => {
+            const getJSON = t.w.ApiClient.getJSON;
+            t.w.ApiClient.getJSON = url => /\/Audiobooks\/Books\/book2$/.test(new URL(url).pathname) ? wait(4000).then(() => getJSON(url)) : getJSON(url);
+        });
         await wait(300);
         await openQueue(t.w);
         const shown = new Set();
@@ -9746,8 +9741,8 @@ run(async () => {
             await wait(100);
             shown.add(playerTitle(t));
         }
-        check('another book\'s start whose play fails at once, its details answering 4 s later: the book still playing stays shown', rejected >= 1
-            && !shown.has('The Final Empire') && playingItem(t) === A1, { rejected, shown: [...shown], item: playingItem(t) });
+        check('another book\'s start whose play fails at once, its details answering 4 s later: the book still playing stays shown', t.rejected >= 1
+            && !shown.has('The Final Empire') && playingItem(t) === A1, { rejected: t.rejected, shown: [...shown], item: playingItem(t) });
         t.w.close();
     }
     {
@@ -9759,19 +9754,18 @@ run(async () => {
         const a = t.hub.element();
         await wait(1300);
         await openQueue(t.w);
-        const seeks = countCalls(t.pm, 'seek'), sent = () => seeks() + t.pm.nativeSeeks.length + t.pm.msSeeks.length, before = sent();
+        const sent = seeksSent(t), before = sent();
         t.pmOptions.delay = 3000;
         await playToEnd(t.w, a);
         await wait(800);
-        const player = t.doc.querySelector('.abp-player'), slider = () => player && Number(player.querySelector('input[type="range"]').value);
-        const at = slider();
-        player.querySelector('[data-act="back"]').click();
+        const at = sliderAt(t);
+        t.doc.querySelector('.abp-player [data-act="back"]').click();
         await wait(300);
-        const picked = slider();
+        const picked = sliderAt(t);
         await waitFor(() => songPlays(t), 5000);
         await wait(300);
         check('a book ending into a song that takes 3 s to load, a skip on the book\'s player meanwhile: the place picked, nothing sought, the song plays',
-            !!player && picked < at && sent() === before && songPlays(t), { at, picked, seeks: sent() - before, song: songPlays(t) });
+            picked < at && sent() === before && songPlays(t), { at, picked, seeks: sent() - before, song: songPlays(t) });
         t.w.close();
     }
     {

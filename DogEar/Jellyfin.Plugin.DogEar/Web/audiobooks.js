@@ -1415,19 +1415,19 @@
     // then is sent again: watchStart); with nothing to put back, the book ends then. A start of this book on the local
     // path with no answer yet keeps what is queued only once answered: its answer is waited for first (planned.answer,
     // 20 s from its request at most, as planPending), then all is decided again; with an answer that failed or carried
-    // an error the queue is read as with no start. A start of another book replaces the queue: not waited for. A newer
-    // start asked for meanwhile goes on instead (the book doesn't end; the book's details loaded afresh are still the
-    // book), and a Stop meanwhile ends either wait at once (the play it overtook is never answered): the book is only
-    // marked finished.
-    function creditsEnd(d, waited) {
+    // an error the queue is read as with no start; once its play has failed (planned.failed) it isn't waited for again.
+    // A start of another book replaces the queue: not waited for. A newer start asked for meanwhile goes on instead (the
+    // book doesn't end; the book's details loaded afresh are still the book), and a Stop meanwhile ends either wait at
+    // once (the play it overtook is never answered): the book is only marked finished.
+    function creditsEnd(d) {
         if (state.endHandledFor === d.Book.Id) {
             return;
         }
         var pending = planPending(), planned = state.planned, back = pending && planned.queueBack, asked = Date.now();
-        if (pending && !back && !waited && planned.answer && planned.book === normId(d.Book.Id)) {
+        if (pending && !back && !planned.failed && planned.answer && planned.book === normId(d.Book.Id)) {
             queueBackOrStop(planned.answer.then(null, function () {}), asked, planned.at + PLAN_MS).then(function () {
                 if (state.planned === planned && detailIs(d.Book.Id)) {
-                    return hub.lastStop() > asked ? bookEnded(true) : creditsEnd(d, true); // once: a play that threw sets none
+                    return hub.lastStop() > asked ? bookEnded(true) : creditsEnd(d);
                 }
             });
             return;
@@ -1772,8 +1772,7 @@
         try {
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
             var played = Promise.resolve(r).then(function () { return true; }, function (e) {
-                planned.failed = true; // its answer then shows nothing (planAnswered): the old book plays on
-                diag('local play failed', String(e && e.message || e));
+                playFailed(e);
                 tickSoon(); // what plays is still the old file: look sees it (another book's: shown again)
                 return false;
             });
@@ -1789,6 +1788,10 @@
                 return false;
             });
         } catch (e) {
+            playFailed(e);
+        }
+        // Its answer then shows nothing (planAnswered, planned.failed): the old book plays on.
+        function playFailed(e) {
             planned.failed = true;
             diag('local play failed', String(e && e.message || e));
         }
@@ -2060,7 +2063,7 @@
             remoteDo('seek', { n: targetBookTicks }, { pos: targetBookTicks });
             return;
         }
-        if (stoppedHere(true)) {
+        if (stoppedHere()) {
             var to = placeAt(targetBookTicks); // where Play starts it (playBook), in skipped end credits too
             state.pickedBook = state.pickedBook || { id: normId(state.detail.Book.Id), file: state.fileIndex, pos: state.pos };
             state.fileIndex = to.file;
@@ -2086,14 +2089,14 @@
     }
 
     // The book shown is stopped on this device: not playing, DogEar's player holding no file (none being looked up), no
-    // change under way (Jellyfin's to an item after the book's end included), Jellyfin's player this device's (none
-    // counts), and no device controlled from here. Its player page's slider and skips then pick where Play starts it,
-    // and Stop sends nothing: Jellyfin's player holds no file of the book (it may play a song: not DogEar's to move).
-    // Jellyfin's Cast to a receiver without DogEar isn't here: those reach the cast book, as before. forSeek: a seek picks
-    // the place during Jellyfin's change too (to a song after the book's end: not DogEar's to move), which a Stop ends.
-    function stoppedHere(forSeek) {
-        return !!state.detail && !state.playing && !state.resolving && !playingId() && !planPending() && (forSeek || !changing())
-            && playingHere() && !remoteDogEar();
+    // start of DogEar's on its way, Jellyfin's player this device's (none counts), and no device controlled from here.
+    // Its player page's slider and skips then pick where Play starts it, during Jellyfin's change to an item after the
+    // book's end too (a song: not DogEar's to move); Stop sends nothing once no change is under way (stop): Jellyfin's
+    // player then holds no file of the book. Jellyfin's Cast to a receiver without DogEar isn't here: those reach the
+    // cast book, as before.
+    function stoppedHere() {
+        return !!state.detail && !state.playing && !state.resolving && !playingId() && !planPending() && playingHere()
+            && !remoteDogEar();
     }
 
     // The Pause a move takes along (startMove): one kept for the start on its way, or the book's own while no start is
@@ -2314,7 +2317,7 @@
             remoteDo('stop');
             return;
         }
-        var idle = stoppedHere(); // read before dropPlan ends a start on its way
+        var idle = stoppedHere() && !changing(); // read before dropPlan ends a start on its way
         clearSleep();
         state.planned.watch = null; // the listener stopped it: no start-up retry
         dropPlan();
