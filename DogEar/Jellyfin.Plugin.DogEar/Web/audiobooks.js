@@ -7,7 +7,7 @@
  *
  * One script, one closure, in three parts (marked "// ===="), each in sections (marked by a long "// ------" rule); the
  * longer sections are in sub-sections (marked "// ---- "), listed here in brackets:
- *   playback   (first, the shared state) utilities [diagnostics · the server] · book data ·
+ *   playback   (first, the shared state) utilities [diagnostics · the server · the player and the book] · book data ·
  *              following the player [looking at the player · a change on its way] · when to look at the player ·
  *              where the player is in the book · the book's end [Jellyfin's queue after the book] ·
  *              reaching the player reliably [how long the player takes to respond] ·
@@ -15,7 +15,8 @@
  *              smart rewind · voice boost · speed · sleep timer · next, previous and seeks by chapter ·
  *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
  *              the controlled device's reports and commands]
- *   UI         Jellyfin's parts · history: pages and dialogs · pages · dialogs [Escape and the Android back button] ·
+ *   UI         Jellyfin's parts · shared UI helpers · history: pages and dialogs · pages ·
+ *              dialogs [Escape and the Android back button] ·
  *              cards, rows and lists [cards · rows of cards · lists] · book actions · home rows · the Favorites tab ·
  *              the book page · a chapter's menu and the chapter editor · the series page · the library page ·
  *              listening stats · the player page [the player's menus] · the now-playing bar · up next ·
@@ -315,6 +316,36 @@
         }
     };
 
+    // ---- the player and the book: helpers that several playback sections use
+
+    // Events jellyfin-web's Events fires on DogEar's player (not on its element: onPlayer).
+    function onPlayerEvents(player, types, fn) {
+        var events = jellyfin('events') || window.Events;
+        if (events) {
+            types.forEach(function (type) {
+                events.on(player, type, fn);
+            });
+        }
+    }
+
+    // The Pause a move takes along (startMove): one kept for the start on its way, or the book's own while no start is
+    // on its way (state.paused is then the old file's, and a start asked for since plays).
+    function pauseKept() {
+        return state.planned.pause || (state.playing && state.paused && !planPending() && { held: true });
+    }
+
+    // Where Previous goes (a chapter's index, -1 for none): the chapter's start, or the chapter before near its start.
+    function prevTarget() {
+        var c = currentChapter();
+        if (!c) {
+            return -1;
+        }
+        var into = bookPos() - c.BookStartTicks;
+        // 0 turns the restart off: Previous always goes to the chapter before (the first chapter restarts).
+        var threshold = (cfg && cfg.PreviousChapterThresholdSeconds != null ? cfg.PreviousChapterThresholdSeconds : 5) * TICKS;
+        return threshold > 0 && into > threshold ? c.Index : Math.max(0, c.Index - 1);
+    }
+
     // ------------------------------------------------------------------ book data
 
     // A book's requests on their way: {p: the newest, n: how many, k: how many sent, done: the newest answered,
@@ -542,16 +573,6 @@
     }
 
     var MEDIA_ERRORS = { 1: 'aborted', 2: 'network', 3: 'decode', 4: 'source not supported' };
-
-    // Events jellyfin-web's Events fires on DogEar's player (not on its element: onPlayer).
-    function onPlayerEvents(player, types, fn) {
-        var events = jellyfin('events') || window.Events;
-        if (events) {
-            types.forEach(function (type) {
-                events.on(player, type, fn);
-            });
-        }
-    }
 
     // The player's audio element. Its events are caught at the document (media events don't bubble, but capture sees
     // them), so handlers can be added before the player has made its element. Handlers run in the order added; one that
@@ -1479,9 +1500,10 @@
     }
 
     // Jellyfin's queue goes on to an item queued after the book, from its skipped end credits (creditsEnd). They aren't
-    // heard meanwhile (jellyfin-web asks the server how to play the item before it stops the book's file, and plays on
-    // should that fail), and the book's files still to come leave the queue: Play next puts the item ahead of them, and
-    // the credits' own file would play after it.
+    // heard meanwhile: the book is paused first, since jellyfin-web stops its file only once the item's start is under
+    // way (after its interceptors and bitrate check: onPlaybackChanging, `playbackmanager.js:2646` at 12.4), and cancels
+    // playback should that start fail (onPlaybackRejection, cancelPlayback 2419-2427). The book's files still to come
+    // leave the queue: Play next puts the item ahead of them, and the credits' own file would play after it.
     function handOver(pm, entry) {
         if (hub.player && !hub.player.paused()) {
             hub.player.pause();
@@ -2110,12 +2132,6 @@
             && !remoteDogEar();
     }
 
-    // The Pause a move takes along (startMove): one kept for the start on its way, or the book's own while no start is
-    // on its way (state.paused is then the old file's, and a start asked for since plays).
-    function pauseKept() {
-        return state.planned.pause || (state.playing && state.paused && !planPending() && { held: true });
-    }
-
     // A place picked on a stopped book is the listener's choice of the moment: it lapses as the page is hidden, so Play
     // there later resumes at the place the server keeps, which another device may have moved on meanwhile.
     // The player shows the place it had before the pick again. A start on its way when the page hides has taken the
@@ -2296,18 +2312,6 @@
 
     function prevChapter() {
         goChapter(prevTarget());
-    }
-
-    // Where Previous goes (a chapter's index, -1 for none): the chapter's start, or the chapter before near its start.
-    function prevTarget() {
-        var c = currentChapter();
-        if (!c) {
-            return -1;
-        }
-        var into = bookPos() - c.BookStartTicks;
-        // 0 turns the restart off: Previous always goes to the chapter before (the first chapter restarts).
-        var threshold = (cfg && cfg.PreviousChapterThresholdSeconds != null ? cfg.PreviousChapterThresholdSeconds : 5) * TICKS;
-        return threshold > 0 && into > threshold ? c.Index : Math.max(0, c.Index - 1);
     }
 
     function nextChapter() {
@@ -3688,6 +3692,53 @@
                 }
             } catch (e) { /* no spinner */ }
         }
+    }
+
+    // ------------------------------------------------------------------ shared UI helpers: a series' books, buttons
+
+    // A series, by its author when there is one.
+    function seriesQuery(series, author) {
+        return author ? { series: series, author: author } : { series: series };
+    }
+
+    // Reading order: by series number (unnumbered last), then by title.
+    function inSeriesOrder(a, b) {
+        var ai = a.SeriesIndex == null ? 1e9 : a.SeriesIndex, bi = b.SeriesIndex == null ? 1e9 : b.SeriesIndex;
+        return ai - bi || compareTitles(a.Title, b.Title);
+    }
+
+    function sortSeries(books) {
+        return books.sort(inSeriesOrder);
+    }
+
+    // Books of the series that aren't in the library (from Audible; needs one book matched to Audible).
+    function missingBooks(box, series, author) {
+        if (!box) {
+            return;
+        }
+        api.get('Series/Missing', seriesQuery(series, author)).then(function (list) {
+            if (!list || !list.length || !box.isConnected) {
+                return;
+            }
+            box.innerHTML = listSection('Not in your library', list.map(function (m) {
+                return listRowHtml({
+                    cls: 'abp-missing-row',
+                    lead: esc(m.Sequence),
+                    title: '<bdi>' + esc(m.Title) + '</bdi>' + (m.IsNew ? '<span class="abp-new-badge">New</span>' : ''),
+                    secondary: m.Upcoming ? 'Coming soon' : '',
+                    aside: m.Year || ''
+                });
+            }).join(''), 'abp-missing-list');
+        }, function () { /* no Audible match or offline: show nothing */ });
+    }
+
+    function detailButton(act, iconName, title, cls, iconCls) {
+        return '<button type="button" class="button-flat detailButton emby-button ' + (cls || '') + '" data-act="' + act + '" title="' + esc(title) + '">' +
+            '<div class="detailButton-content">' + icon(iconName, 'detailButton-icon' + (iconCls ? ' ' + iconCls : '')) + '</div></button>';
+    }
+
+    function combineTitle(book) {
+        return book.FileCount > 1 ? 'Combine or convert' : 'Convert format';
     }
 
     // ------------------------------------------------------------------ history: pages and dialogs
@@ -5161,11 +5212,6 @@
 
     // ------------------------------------------------------------------ the book page (Jellyfin's item detail page)
 
-    function detailButton(act, iconName, title, cls, iconCls) {
-        return '<button type="button" class="button-flat detailButton emby-button ' + (cls || '') + '" data-act="' + act + '" title="' + esc(title) + '">' +
-            '<div class="detailButton-content">' + icon(iconName, 'detailButton-icon' + (iconCls ? ' ' + iconCls : '')) + '</div></button>';
-    }
-
     function detailImageHtml(b) {
         var url = imageUrl(b, 360);
         if (!url) {
@@ -5492,21 +5538,6 @@
 
     // ------------------------------------------------------------------ the series page
 
-    // A series, by its author when there is one.
-    function seriesQuery(series, author) {
-        return author ? { series: series, author: author } : { series: series };
-    }
-
-    // Reading order: by series number (unnumbered last), then by title.
-    function inSeriesOrder(a, b) {
-        var ai = a.SeriesIndex == null ? 1e9 : a.SeriesIndex, bi = b.SeriesIndex == null ? 1e9 : b.SeriesIndex;
-        return ai - bi || compareTitles(a.Title, b.Title);
-    }
-
-    function sortSeries(books) {
-        return books.sort(inSeriesOrder);
-    }
-
     SCREENS.series = function (s) {
         var name = s.arg.series, author = s.arg.author;
         s.books = {};
@@ -5551,27 +5582,6 @@
                 '<div class="abp-missing padded-right"></div>'
         });
         missingBooks(s.el.querySelector('.abp-missing'), name, author);
-    }
-
-    // Books of the series that aren't in the library (from Audible; needs one book matched to Audible).
-    function missingBooks(box, series, author) {
-        if (!box) {
-            return;
-        }
-        api.get('Series/Missing', seriesQuery(series, author)).then(function (list) {
-            if (!list || !list.length || !box.isConnected) {
-                return;
-            }
-            box.innerHTML = listSection('Not in your library', list.map(function (m) {
-                return listRowHtml({
-                    cls: 'abp-missing-row',
-                    lead: esc(m.Sequence),
-                    title: '<bdi>' + esc(m.Title) + '</bdi>' + (m.IsNew ? '<span class="abp-new-badge">New</span>' : ''),
-                    secondary: m.Upcoming ? 'Coming soon' : '',
-                    aside: m.Year || ''
-                });
-            }).join(''), 'abp-missing-list');
-        }, function () { /* no Audible match or offline: show nothing */ });
     }
 
     // ------------------------------------------------------------------ the library page
@@ -6699,10 +6709,6 @@
         { id: 'mp3', name: 'MP3', short: 'MP3', file: 'MP3',
             text: 'Plays everywhere, old devices included, but takes about 1.5 to 2 times the space of Opus for the same quality. Chapters are kept as MP3 chapter tags.' }
     ];
-
-    function combineTitle(book) {
-        return book.FileCount > 1 ? 'Combine or convert' : 'Convert format';
-    }
 
     // One option of a choice of one: Jellyfin's list item, with its radio icons.
     function choiceRow(attr, value, on, label, text, aside, disabled) {
