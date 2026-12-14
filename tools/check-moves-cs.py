@@ -35,7 +35,8 @@ TYPE_EXPR = r'(?:\((?:[^()]|\([^()]*\))*\)|[\w<>\[\],?.\s])+?'
 MEMBER = re.compile(r'^(?:\[.*?\]\s*)*public\s+(?!(?:static|const|class|record|struct|interface|enum|delegate|event)\b)'
                     + TYPE_EXPR + r'\s(\w+)\s*(\{|=>|=(?!>)|;)')
 STATIC_INIT = re.compile(r'^(?:(?:public|internal|private|protected)\s+)?(?:static\s+readonly|readonly\s+static|static)\s+'
-                         r'(?!class|record|struct)' + TYPE_EXPR + r'\s(\w+)\s*=(?!>)(.*)$')
+                         r'(?!class|record|struct)' + TYPE_EXPR
+                         + r'\s(\w+)\s*(?:\{\s*get;\s*(?:(?:\w+\s+)?(?:set|init);\s*)?\}\s*)?=(?!>)(.*)$')
 STATIC_NAME = re.compile(r'\bstatic\b(?!\s+(?:class|record|struct))[^=(;{]*?\s(\w+)\s*(?:\{|=>|=|;)')
 STATIC_METHOD = re.compile(r'\bstatic\b(?!\s+(?:class|record|struct))[^=;{]*?\s(\w+)\s*(?:<[^>]*>)?\s*\(')
 SETTABLE = re.compile(r'\b(?:set|init)\s*;')
@@ -62,9 +63,10 @@ def sources(rev):
 
 def code_end(line, i, hole=False, out=None):
     """Where code from i ends: the line's length (a comment ends it too), or, in an interpolated string's hole, past
-    the } that closes it. None when a string in it doesn't close on this line. out, when given, gets the code read:
-    each string or char literal as "" (an interpolated string's holes kept before it), a comment as a space."""
-    depth = 0
+    the } or the format's : that ends it. None when a string in it, or the hole, doesn't close on this line. out, when
+    given, gets the code read: each string or char literal as "" (an interpolated string's holes kept before it), a
+    comment as a space."""
+    depth = 0   # parentheses, brackets and braces open within a hole: a : or } there doesn't end it
     while i < len(line):
         c = line[i]
         if line.startswith('//', i):
@@ -86,11 +88,11 @@ def code_end(line, i, hole=False, out=None):
                 return None
             if out is not None:
                 out.append('""')
-        elif hole and c == '}' and depth == 0:
+        elif hole and depth == 0 and (c == '}' or c == ':' and line[i - 1] != ':' and not line.startswith('::', i)):
             return i + 1
         else:
-            depth += c == '{'
-            depth -= c == '}'
+            depth += c in '([{'
+            depth -= c in ')]}'
             i += 1
             if out is not None:
                 out.append(c)
@@ -100,25 +102,29 @@ def code_end(line, i, hole=False, out=None):
 def string_end(line, m, out=None):
     """Where the string literal m opens ends, or None when it goes on to the next line. A raw string ends at its own
     run of quotes; a verbatim one at a quote not doubled; a regular one at a quote not escaped by a backslash. An
-    interpolated one's holes are code, which can hold strings of their own."""
+    interpolated one's holes are code, which can hold strings of their own; a hole's format, after its :, is the
+    string's text again. A raw string's hole opens with as many braces as it has $ (braces before those are text)."""
     prefix, quotes = m.group(1), len(m.group(2))
-    verbatim, interpolated = '@' in prefix, '$' in prefix
-    if quotes >= 3 and not verbatim:
-        end = line.find('"' * quotes, m.end())
-        return None if end < 0 else end + quotes
-    i = m.start(2) + 1
+    verbatim, dollars = '@' in prefix, prefix.count('$')
+    raw = quotes >= 3 and not verbatim
+    close = '"' * quotes if raw else '"'
+    i = m.end() if raw else m.start(2) + 1
     while i < len(line):
         c = line[i]
-        if line.startswith(c * 2, i) and (c == '"' and verbatim or c in '{}' and interpolated):
+        if not raw and line.startswith(c * 2, i) and (c == '"' and verbatim or c in '{}' and dollars):
             i += 2
-        elif c == '"':
-            return i + 1
-        elif c == '\\' and not verbatim:
+        elif line.startswith(close, i):
+            return i + len(close)
+        elif c == '\\' and not verbatim and not raw:
             i += 2
-        elif c == '{' and interpolated:
+        elif c == '{' and dollars:
+            n = len(line) - i - len(line[i:].lstrip('{'))   # the run of braces
+            if n < dollars:
+                i += n
+                continue
             if out is not None:
                 out.append(' ')
-            i = code_end(line, i + 1, hole=True, out=out)
+            i = code_end(line, i + n, hole=True, out=out)
             if i is None:
                 return None
         else:
@@ -127,7 +133,8 @@ def string_end(line, m, out=None):
 
 
 def spans_lines(line):
-    """Whether a string literal on this line goes on to the next (a raw or verbatim string over several lines)."""
+    """Whether a string literal on this line goes on to the next (a raw or verbatim string over several lines, or an
+    interpolated string's hole)."""
     return '"' in line and code_end(line, 0) is None
 
 
@@ -138,12 +145,31 @@ def code_of(text):
     return ''.join(out)
 
 
+def parentheses_open(line):
+    """How many parentheses a line's code leaves open (its literals and comments aside)."""
+    code = code_of(line)
+    return code.count('(') - code.count(')')
+
+
+def statement_ends(code):
+    """Whether code (code_of's) holds a ; outside its parentheses, brackets and braces: a lambda's body doesn't end
+    the statement it is in."""
+    depth = 0
+    for c in code:
+        depth += c in '([{'
+        depth -= c in ')]}'
+        if c == ';' and depth <= 0:
+            return True
+    return False
+
+
 def header(lines, i):
     """A type header and the lines it continues on while its parentheses are open: (text, index of its last line)."""
-    text, j = lines[i].strip(), i
-    while text.count('(') > text.count(')') and j + 1 < len(lines):
+    text, j, depth = lines[i].strip(), i, parentheses_open(lines[i].strip())
+    while depth > 0 and j + 1 < len(lines):
         j += 1
         text += ' ' + lines[j].strip()
+        depth += parentheses_open(lines[j].strip())
     return text, j
 
 
@@ -169,7 +195,7 @@ def scan(files):
     decls = collections.defaultdict(set)
     members = collections.defaultdict(lambda: collections.defaultdict(list))   # type -> file -> member lines
     statics = collections.defaultdict(lambda: collections.defaultdict(list))   # type -> file -> (name, initializer)
-    names = collections.defaultdict(dict)                                       # type -> static name -> file
+    names = collections.defaultdict(lambda: collections.defaultdict(set))       # type -> static name -> its files
     for path, src in files.items():
         namespace, stack, lines, block = '', [], src.split('\n'), None   # stack: (indent, name, key, kind)
 
@@ -233,13 +259,14 @@ def scan(files):
             key = top[2]
             if MEMBER.match(line):
                 members[key][path].append(re.sub(r'\s+', ' ', line))
-            s = STATIC_NAME.search(line) or STATIC_METHOD.search(line)
-            if s and 'const ' not in line:
-                names[key][s.group(1)] = path
+            code = code_of(line) if 'static' in line else ''
+            s = STATIC_NAME.search(code) or STATIC_METHOD.search(code)
+            if s and 'const ' not in code:
+                names[key][s.group(1)].add(path)   # an overloaded method can be declared in several files
             s = STATIC_INIT.match(line)
             if s:
                 init, j = code_of(s.group(2)), i
-                while ';' not in init and j + 1 < len(lines):   # an initializer over several lines
+                while not statement_ends(init) and j + 1 < len(lines):   # an initializer over several lines
                     j += 1
                     init += ' ' + code_of(lines[j].strip())
                 statics[key][path].append((s.group(1), init))
@@ -249,10 +276,10 @@ def scan(files):
 
 def names_in(text, name, type_name):
     """Whether an initializer's code (its literals blanked: code_of) names a static of its own type: alone, or after
-    the type's name (not after another object's dot)."""
+    the type's name, however qualified (not after another object's dot)."""
     for m in re.finditer(rf'\b{re.escape(name)}\b', text):
         before = text[:m.start()].rstrip()
-        if not before.endswith('.') or re.search(rf'(?<![\w.]){re.escape(type_name)}\s*\.$', before):
+        if not before.endswith('.') or re.search(rf'(?<!\w){re.escape(type_name)}\s*\.$', before):
             return True
     return False
 
@@ -344,10 +371,12 @@ def main():
                         print(f'DIFFERENT static initializer order in {key}: {x} now runs before {y} ({path})')
         for path, inits in b[3].get(key, {}).items():
             for name, init in inits:
-                for other, file in b[4].get(key, {}).items():
-                    if file != path and other != name and names_in(init, other, key.rsplit('.', 1)[-1]):
+                for other, files in b[4].get(key, {}).items():
+                    elsewhere = sorted(files - {path})
+                    if elsewhere and other != name and names_in(init, other, key.rsplit('.', 1)[-1]):
                         problems += 1
-                        print(f'DIFFERENT {key}.{name} ({path}) names {other}, a static declared in {file}: across '
+                        print(f'DIFFERENT {key}.{name} ({path}) names {other}, a static declared in '
+                              f'{", ".join(elsewhere)}: across '
                               'partial files the compiler picks which initializer runs first (and a method can read a '
                               'static not set yet)')
 
