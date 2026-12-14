@@ -17,7 +17,8 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { strip } = require('../strip');
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'strip-build-test-'));
+// A $ in its path, which sh would read in a command line.
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'strip-build-test-$x-'));
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }));
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(130));
 
@@ -53,11 +54,14 @@ fs.writeFileSync(path.join(project, 'P.csproj'), `<Project Sdk="Microsoft.NET.Sd
     <RootNamespace>Jellyfin.Plugin.P</RootNamespace>
     <ImplicitUsings>disable</ImplicitUsings>
     <UseAppHost>false</UseAppHost>
+    <!-- So a second item of a marked script's file may be included (NETSDK1022 otherwise). -->
+    <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Web\\a.js" Strip="true" />
     <EmbeddedResource Include="Web\\b.js" Strip="true" />
     <EmbeddedResource Include="Web\\c.css" />
+    <EmbeddedResource Include="Web\\b.js" LogicalName="b.whole.js" />
   </ItemGroup>
 </Project>
 `);
@@ -108,7 +112,8 @@ check('two marked scripts: each embedded as strip() gives it, its byte order mar
 check('...each stripped, not as written', got[NAME_A] !== undefined
     && !got[NAME_A].includes('// why') && got[NAME_B] === 'var b = 2;', got);
 check('an unmarked resource beside them: byte for byte', got[NAME_C] === C, got);
-check('no other resource', Object.keys(got).length === 3, Object.keys(got));
+check('an unmarked resource of a marked script\'s file: kept, byte for byte', got['b.whole.js'] === B, got);
+check('no other resource', Object.keys(got).length === 4, Object.keys(got));
 
 // Nothing changed: the strip step is skipped (its file isn't written again), the files and resources stay stripped.
 const first = mtime(strippedA);
@@ -133,6 +138,20 @@ r = build();
 check('an edit to strip.js: the next build strips again', r.status === 0 && mtime(strippedA) !== before,
     { status: r.status, before, now: mtime(strippedA) });
 
+// An edit to the project file (a mark moved from one script to another of its name): the next build strips again.
+const unedited = mtime(strippedA);
+fs.appendFileSync(path.join(project, 'P.csproj'), '\n');
+r = build();
+check('an edit to the project file: the next build strips again', r.status === 0 && mtime(strippedA) !== unedited,
+    { status: r.status, unedited, now: mtime(strippedA) });
+
+// A script that isn't UTF-8 (UTF-16, with its byte order mark): strip.js stops, writing nothing.
+fs.writeFileSync(path.join(scratch, 'utf16.js'), Buffer.from('\uFEFFvar a;\n', 'utf16le'));
+const run = spawnSync(process.execPath, [path.join(tools, 'strip.js'), path.join(scratch, 'utf16.js'), path.join(scratch, 'utf16.out')],
+    { encoding: 'utf8' });
+check('a script in UTF-16: strip.js stops, saying so, and writes nothing', run.status === 1 && run.stderr.includes("isn't UTF-8")
+    && fs.readdirSync(scratch).every((f) => !f.startsWith('utf16.out')), run);
+
 r = dotnet(['clean', '-c', 'Release', '-nologo', '-v', 'quiet', '-o', out]);
 check('dotnet clean: the stripped files go', r.status === 0 && (!fs.existsSync(stripped) || fs.readdirSync(stripped).length === 0),
     fs.existsSync(stripped) ? fs.readdirSync(stripped) : 'no folder');
@@ -150,22 +169,27 @@ check('without node: the build fails with MSB3073 for the node command, which ex
     && r.output.split('\n').some((l) => l.includes('MSB3073') && l.includes('node ') && l.includes('exited with code 127'))
     && !fs.existsSync(path.join(out, 'P.dll')), r.output.slice(-2000));
 
-// What may not be marked: a resource that isn't a script, and two that share a manifest name (a language's copy is
-// named as the script it translates).
+// What may not be marked: what tools/check-served.js doesn't check (a name not ending in .js, as written; a file
+// outside the project's folder), and two resources of one manifest name (a language's copy is named as the script it
+// translates).
 const csproj = path.join(project, 'P.csproj');
 const marked = fs.readFileSync(csproj, 'utf8');
-fs.writeFileSync(path.join(web, 'a.de.js'), A);
+for (const [name, text] of [['Web/a.de.js', A], ['Web/d.JS', B], ['outside.js', B]]) {
+    fs.writeFileSync(path.join(name.startsWith('Web') ? project : scratch, name), text);
+}
 for (const [what, item, says] of [
-    ['a style sheet', '<EmbeddedResource Update="Web\\c.css" Strip="true" />', /marks Web.c\.css, which isn't a \.js file/],
+    ['a style sheet', '<EmbeddedResource Update="Web\\c.css" Strip="true" />', /marks Web.c\.css, which isn't a \.js file in the project's folder/],
+    ['a script named .JS', '<EmbeddedResource Include="Web\\d.JS" Strip="true" />', /marks Web.d\.JS, which isn't a \.js file/],
+    ['a script outside the project\'s folder', '<EmbeddedResource Include="..\\outside.js" Strip="true" />',
+        /marks \.\..outside\.js, which isn't a \.js file in the project's folder/],
     ['a language\'s copy beside its script', '<EmbeddedResource Include="Web\\a.de.js" Strip="true" />',
-        /marks resources that share a manifest name \(.*Jellyfin\.Plugin\.P\.Web\.a\.js.*Jellyfin\.Plugin\.P\.Web\.a\.js/],
+        /marks more than one resource named Jellyfin\.Plugin\.P\.Web\.a\.js:/],
 ]) {
     fs.writeFileSync(csproj, marked.replace('  </ItemGroup>', `    ${item}\n  </ItemGroup>`));
     r = build();
     check(`marked, ${what}: the build stops, naming it`, r.status !== 0 && says.test(r.output), r.output.slice(-2000));
 }
 fs.writeFileSync(csproj, marked);
-fs.rmSync(path.join(web, 'a.de.js'));
 
 // The repository's own Directory.Build.targets imports the step: a project in a scratch folder under its obj/
 // (ignored by git), where its Directory.Build files apply, runs the step's first target alone (no build; a target it

@@ -80,19 +80,34 @@ function withoutBom(text) {
 
 module.exports = { strip, kept, opening, withoutBom };
 
-// node tools/strip.js <in> <out>: writes strip() of <in> to <out>, withoutBom() first. The
-// build runs it for each script marked Strip="true" (tools/strip-scripts.targets). It writes a temporary file beside
-// <out>, named by its process, and renames it: a run cut short leaves no partial <out> for a later build to take as
-// up to date, and two runs at once don't share it.
+// node tools/strip.js <in> <out>: writes strip() of <in> to <out>, withoutBom() first; with no arguments, the files
+// in STRIP_IN and STRIP_OUT (as the build runs it for each script marked Strip="true": tools/strip-scripts.targets).
+// <in> must be UTF-8 (one in UTF-16 stops it, where a StreamReader would have read it). It writes a temporary file
+// beside <out>, named by its process, and renames it, so a run cut short leaves no partial <out> for a later build to
+// take as up to date; a failed one removes it.
 if (require.main === module) {
     const fs = require('fs');
     const args = process.argv.slice(2);
-    if (args.length !== 2) {
-        console.error('usage: node tools/strip.js <in> <out>');
+    const [input, output] = args.length ? args : [process.env.STRIP_IN, process.env.STRIP_OUT];
+    if (args.length > 2 || !input || !output) {
+        console.error('usage: node tools/strip.js <in> <out> (or STRIP_IN and STRIP_OUT set)');
         process.exit(2);
     }
-    const [input, output] = args;
+    let text;
+    try {
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(input));
+    } catch (e) {
+        if (!(e instanceof TypeError)) {
+            throw e;
+        }
+        console.error(`${input} isn't UTF-8: save it as UTF-8 to strip it`);
+        process.exit(1);
+    }
     const partial = `${output}.${process.pid}.partial`;
-    fs.writeFileSync(partial, strip(withoutBom(fs.readFileSync(input, 'utf8'))));
-    fs.renameSync(partial, output);
+    try {
+        fs.writeFileSync(partial, strip(withoutBom(text)));
+        fs.renameSync(partial, output);
+    } finally {
+        fs.rmSync(partial, { force: true });
+    }
 }
