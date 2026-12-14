@@ -9834,6 +9834,51 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- review round 4 (high) of R2's batch: what its findings showed
+    {
+        // A stopped book, two skips forward (13:00 picked), then Play refused by the server: Play again starts at 13:00,
+        // the place shown (found: the pick was dropped as the first Play was asked, so the second resumed at 12:00).
+        let asks = 0;
+        const t = await stoppedBook({ __play: plan => asks++ === 0 ? REFUSED() : plan });
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(1500);
+        const shown = sliderAt(t);
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(1500);
+        const q = t.plays('book1');
+        check('a stopped book picked at 13:00, its Play refused, then Play again: that Play starts at 13:00', asks === 2 && q.length === 2
+            && near(ticksOf(q[1]), 13 * 60, 2), { asks, q, shown });
+        t.w.close();
+    }
+    {
+        // Book 2 (one file per chapter) playing; book 5 started from its page, then Pause and Jellyfin's Next before its
+        // details have come: book 5 still starts, paused (found: Next moved book 2 to its next chapter, which replaced
+        // book 5's start).
+        const t = await setup('#/home', Object.assign({ __play: slowPlay,
+            'Audiobooks/Locate/fedc0000000000000000000000000005': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book5', Author: 'J. Doe' } }, CRED_ROUTES));
+        await addAudio(t.w, MULTI_IDS[0], 60);
+        await wait(1300);
+        t.w.location.hash = '#/details?id=fedc0000000000000000000000000005&serverId=srv1';
+        await wait(800);
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => /\/Audiobooks\/Books\/book5$/.test(new URL(url).pathname) ? wait(3000).then(() => getJSON(url)) : getJSON(url);
+        t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        await wait(200);
+        t.pm.playPause();
+        await wait(100);
+        t.pm.nextTrack();
+        await waitFor(() => playingItem(t) === CRED, 5000);
+        await wait(3500);
+        check('another book\'s start on its way, Pause, then Jellyfin\'s Next before its details came: that book starts, paused, the old book not moved',
+            playingItem(t) === CRED && t.hub.element().paused && !posted(t.calls, 'Audiobooks/Books/book2/Play').length,
+            { item: playingItem(t), paused: t.hub.element().paused, book2: posted(t.calls, 'Audiobooks/Books/book2/Play').length });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

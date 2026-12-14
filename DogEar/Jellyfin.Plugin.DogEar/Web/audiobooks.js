@@ -1426,6 +1426,10 @@
         }
         var pending = planPending(), planned = state.planned, back = pending && planned.queueBack, asked = Date.now();
         if (pending && !back && !planned.failed && planned.answer && planned.book === normId(d.Book.Id)) {
+            if (planned.creditsWait) {
+                return; // already waiting (a second Next into them)
+            }
+            planned.creditsWait = true;
             queueBackOrStop(planned.answer.then(null, function () {}), asked, planned.at + PLAN_MS).then(function () {
                 if (state.planned === planned && detailIs(d.Book.Id)) {
                     return hub.lastStop() > asked ? bookEnded(true) : creditsEnd(d);
@@ -1460,6 +1464,9 @@
     function queueBackOrStop(back, asked, until) {
         return new Promise(function (resolve) {
             var timer = setInterval(function () {
+                if (document.hidden) {
+                    return; // the answer or the put-back still ends the wait (below); a Stop and the bound once shown
+                }
                 if (hub.lastStop() > asked || Date.now() >= until) {
                     clearInterval(timer);
                     resolve(false);
@@ -1633,14 +1640,15 @@
     function playBook(bookId, opts) {
         opts = opts || {};
         // A Play of a stopped book with no place of its own (DogEar's button, the book page's Play) starts at the place
-        // picked on its player since (seekBook). Any start takes the pick.
+        // picked on its player since (seekBook). Any start takes the pick; it is let go once the start is placed
+        // (planAnswered) or the book plays (look), so a Play again after one that failed still starts there.
         var here = detailIs(bookId);
         var pick = state.pickedBook;
         if (pick && pick.id === normId(bookId) && here && opts.chapterIndex == null && opts.bookPositionTicks == null && !opts.fromStart) {
             opts = { bookPositionTicks: fileStart(state.fileIndex) + state.pos };
         }
-        state.pickedBook = null;
         if (remoteDogEar()) {
+            state.pickedBook = null; // the device controlled from here has it
             // DogEar on the device controlled from here starts it, as it would from its own player, and reports it.
             var to = remote, name = to.name || 'the other device', asked = to.asked = normId(bookId);
             sendRemote(to.id, 'play', { tab: to.tab, book: bookId, opts: opts }).then(function (s) {
@@ -1745,6 +1753,7 @@
             state.fileIndex = plan.StartIndex || 0;
             state.pos = plan.StartPositionTicks || 0;
             planned.placed = true;
+            state.pickedBook = null;
             // Only a chapter picked sets or clears a pick of credits: a skip within them since keeps it (creditsPick drops
             // it once the place leaves them).
             var picked = opts.chapterIndex != null && d.Chapters[opts.chapterIndex];
@@ -2112,7 +2121,7 @@
     // The player shows the place it had before the pick again.
     function dropPick() {
         var p = state.pickedBook;
-        if (p) {
+        if (p && !planPending()) { // a start on its way has taken it
             state.pickedBook = null;
             if (detailIs(p.id)) {
                 state.fileIndex = p.file;
@@ -2746,10 +2755,15 @@
     }
 
     // A paused book's Next and Previous are DogEar's chapter moves in any book, so they keep the Pause across files
-    // (startMove). Not Next at its last chapter: Jellyfin's own goes on through its queue, as after the book's end.
+    // (startMove). Not Next at its last chapter: Jellyfin's own goes on through its queue, as after the book's end. Nor
+    // while another book's start is on its way: the book shown is still the old one until its details come, and a move
+    // of it would replace that start.
     function pausedChapterNav(next) {
         var c = state.playing && state.detail && pauseKept() && currentChapter();
-        return !!c && (!next || !!chapters()[c.Index + 1]);
+        if (!c || (planPending() && state.planned.book !== normId(state.detail.Book.Id))) {
+            return false; // none, or another book's start on its way, its details not yet shown: not the shown book's
+        }
+        return !next || !!chapters()[c.Index + 1];
     }
 
     // Whether a paused book's Next or Previous (pausedChapterNav) stays in the book, as the same press while it plays
@@ -7161,6 +7175,7 @@
         sleepPrefs = { loaded: false, timer: null, bedtime: null };
         resolveCache = {};
         resolvePending = {};
+        state.pickedBook = null; // their own pick
         detailCache = {};
         detailPending = {};
         locateCache = {};
