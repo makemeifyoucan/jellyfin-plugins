@@ -620,13 +620,41 @@ async function playUnpausesATurnLater() {
     check(name + "stopped at once: its 'unpause' dropped by the stop's load", atOnce === 0 && !dropped.length, { atOnce, dropped });
 }
 
+// ---- Jellyfin's player destroyed by a stop with nothing next
+
+// playbackmanager.js 3583-3590: onPlaybackStopped destroys the player that stopped (destroyPlayer, 2454-2456) when no
+// player takes a next item: after an end with nothing queued, and after playbackManager's stop (which also destroys it
+// itself, htmlAudioPlayer/plugin.js 248-250: twice in all). An end with a next item of its own destroys nothing.
+async function stopWithNothingNextDestroys() {
+    const name = "Jellyfin's player, a stop with nothing next: ";
+    const t = setup();
+    const heard = [];
+    t.Events.on(t.own, 'unpause', () => heard.push('unpause'));
+    await t.pm.play({ items: [song('s1'), song('s2')] });
+    await turns();
+    t.pm.jellyfinEnded();
+    await turns();
+    check(name + '(an end with a song next: not destroyed, the song plays)', t.own.destroys === 0 && t.pm.jellyfinPlays.join() === 's1,s2', { destroys: t.own.destroys, plays: t.pm.jellyfinPlays });
+    t.pm.jellyfinEnded();
+    await turns();
+    const n = heard.length;
+    t.pm.unpause(t.own);
+    await turns();
+    check(name + "an end: destroyed, an unpause heard by none", t.own.destroys === 1 && heard.length === n, { destroys: t.own.destroys, heard: heard.slice(n) });
+    await t.pm.play({ items: [song('s3')] });
+    await turns();
+    await t.pm.stop();
+    await turns();
+    check(name + "playbackManager's stop: destroyed twice", t.own.destroys === 3, t.own.destroys);
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
     pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
     failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
-    leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, playUnpausesATurnLater];
+    leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, playUnpausesATurnLater, stopWithNothingNextDestroys];
 
 run(async () => {
     for (const section of SECTIONS) {

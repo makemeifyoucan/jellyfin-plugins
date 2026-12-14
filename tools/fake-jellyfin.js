@@ -62,16 +62,16 @@
  * playlist, never becomes current (records: videoPlays). options.jellyfinPlayer stands for Jellyfin's own player in a
  * browser (pm.jellyfinPlayer): it takes the items this one doesn't (a song, a video), becomes current as one plays
  * (a turn after its play's call, as its play resolves), holds it until it ends (pm.jellyfinEnded()) or stops, and then
- * names the next item as onPlaybackStopped does (records: jellyfinPlays); its stop is over at once, finds nothing to
- * stop once its source is gone (a stop, an end), and with destroyPlayer destroys it (playbackManager's stop, and
- * onPlaybackChanging when the new item goes to another player). Before its first play it has no media element: pause
- * and unpause do nothing, paused() is false. Then it pauses and unpauses as its media element (pause, unpause, paused;
- * its 'pause' and 'unpause' a turn later); a play gives 'unpause' a turn later too, before 'playbackstart' (a stop
- * before then drops it); a stop, an end and destroy leave it paused, an end's 'pause' at once, a stop's and destroy's
- * none (its src reset drops it); after destroy (its element's events unbound) no 'pause', no 'unpause' and no end
- * reach anyone until its next play, but a stop is still reported (its source kept; 'stopped' is triggered on the
- * player, not its element). Its currentSrc() is an address for the item while it plays
- * (the fake asks no PlaybackInfo for it), null once it stops or ends, kept by destroy, as 12.4's. An item marked
+ * names the next item as onPlaybackStopped does (with nothing next, destroying it; records: jellyfinPlays); its stop
+ * is over at once, finds nothing to stop once its source is gone (a stop, an end), and with destroyPlayer destroys it
+ * (playbackManager's stop, and onPlaybackChanging when the new item goes to another player). Before its first play it
+ * has no media element: pause and unpause do nothing, paused() is false. Then it pauses and unpauses as its media
+ * element (pause, unpause, paused; its 'pause' and 'unpause' a turn later); a play gives 'unpause' a turn later too,
+ * before 'playbackstart' (a stop before then drops it); a stop, an end and destroy leave it paused, an end's 'pause' at
+ * once, a stop's and destroy's none (its src reset drops it); after destroy (its element's events unbound) no 'pause',
+ * no 'unpause' and no end reach anyone until its next play, but a stop is still reported (its source kept; 'stopped'
+ * is triggered on the player, not its element). Its currentSrc() is an address for the item while it plays (the fake
+ * asks no PlaybackInfo for it), null once it stops or ends, kept by destroy, as 12.4's. An item marked
  * refused, for it, is refused by the server: playbackManager gives up on it (onPlaybackRejection, cancelPlayback: the
  * current player, whichever it is, destroyed and no longer current, as for an item no player takes; records:
  * pm.jellyfinPlayer.destroys). A
@@ -1188,7 +1188,8 @@ function makePlaybackManager(window, player, options) {
             own.isPaused = true;
             own.loads++;
         },
-        // onPlaybackStopped, for this player
+        // onPlaybackStopped, for this player: with nothing next, it is destroyed (destroyPlayer, playbackmanager.js
+        // 3583-3590) and no longer current
         stopped() {
             const nextItem = playNextAfterEnded ? nextItemInfo() : null;
             const info = { player: own, state: {}, nextItem: nextItem ? nextItem.item : null, nextMediaType: nextItem ? nextItem.item.MediaType : null };
@@ -1199,6 +1200,7 @@ function makePlaybackManager(window, player, options) {
             Events.trigger(pm, 'playbackstop', [info]);
             if (!nextItem) {
                 own.streamInfo = null;
+                own.destroy();
                 removeCurrentPlayer(own);
                 return;
             }
