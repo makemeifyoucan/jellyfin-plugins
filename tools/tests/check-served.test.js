@@ -26,6 +26,27 @@ const breaks = strip('// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n');
 check('strip: every other line break stays', breaks === 'if (a) {\nb()\n(c)\n}', breaks);
 check('strip: an opening block with code after it on its last line stays, its lines trimmed',
     strip('/* a\n */ var x;\n// y\nz;') === '/* a\n*/ var x;\nz;', strip('/* a\n */ var x;\n// y\nz;'));
+// The opening block goes only when nothing but white space and comments follows its first */: a last line that also
+// ends with another comment keeps the code between the two, and a comment that goes on to the next line keeps it all.
+for (const [what, src, expected] of [
+    ['code between it and a second comment on its line stays', "/* map */ 'use strict'; /* note */\nvar a;",
+        "/* map */ 'use strict'; /* note */\nvar a;"],
+    ['code between it and a second comment on its last line stays', '/* a\n */ init(); /* b */\nvar c;',
+        '/* a\n*/ init(); /* b */\nvar c;'],
+    ['it goes with comments after its */', '/*\n * map\n */ /* global ApiClient */ // end\nx;', 'x;'],
+    ['it stays when a comment after its */ goes on over lines', '/* a\n */ /* b\n c */\nx;', '/* a\n*/ /* b\nc */\nx;'],
+    ...[['\r', '\\r'], ['\u2028', 'U+2028'], ['\u2029', 'U+2029']].map(([end, name]) => [
+        `it stays when a // comment after its */ ends at a ${name} before code`, `/* a */ // x${end}y;\nz;`,
+        `/* a */ // x${end}y;\nz;`]),
+    ['it goes with a // comment after its */ and a Windows line end', '/* a\r\n */ // b\r\nx;', 'x;'],
+]) {
+    const got = strip(src);
+    check(`strip: the opening block: ${what}`, got === expected, got);
+}
+const slashStar = strip('/*/\n still comment */\nvar a;');
+check('strip: the opening /* doesn\'t count as its own close (/*/ opens a block)', slashStar === 'var a;', slashStar);
+const empty = strip('/**/\nvar a;');
+check('strip: an empty opening block goes', empty === 'var a;', empty);
 check('strip: a block that isn\'t on the first line stays', strip('x;\n/* a */\ny;') === 'x;\n/* a */\ny;');
 const windows = strip('var a;\r\n  // b\r\nc();');
 check('strip: Windows line ends', windows === 'var a;\nc();', windows);
@@ -59,18 +80,19 @@ found = texts(`var s = "a${String.fromCharCode(0x2028)}b";\nvar a = 1; /*\n// x 
 check('stripped, it doesn\'t parse: filed at the source line of its error, acorn\'s (line:column) left out',
     found.some(f => f === '2: stripped, it doesn\'t parse: Unterminated comment'), found);
 found = texts('/* a\n */ var x; /* b */\ny;\n');
-check('an opening block with code after its */ on a line ending in */: the rule takes the code with it',
-    found.length === 1
-    && found[0].startsWith('2: stripped, it isn\'t the same code: token 1 is "var" in the source and "y"'), found);
-found = texts('/*/ x\n */\ny;\n');
-check('an opening block whose first line holds a */ not at its end: the rule keeps it, so it may not span lines',
+check('an opening block with code after its */ on a line ending in */: the rule keeps it, so it may not span lines',
     found.length === 1 && found[0].startsWith('1: a /* */ comment over lines (lines 1-2)'), found);
+found = texts('/*\n * map\n */ /* global ApiClient */\nx;\n');
+check('an opening block with only a comment after its */: it goes, nothing found', found.length === 0, found);
+found = texts('/*/ x\n */\ny;\n');
+check('an opening block whose first line is /*/: its /* isn\'t its */, so the block goes whole', found.length === 0
+    && findAll('/*/ x\n */\ny;\n').stripped === 'y;', found);
 found = texts('\n/*\n * map\n */\nx;\n');
 check('a block after a blank first line isn\'t the opening one (the rule keeps it)', found.length === 1
     && found[0].startsWith('2: a /* */ comment over lines (lines 2-4)'), found);
-found = texts(bom + '/* a\n*/ x = 1; /* c */\ny();\n');
-check('a byte order mark first is left out, as the plugins\' StreamReader does: then as without it',
-    found.length === 1 && found[0].includes('"x"'), found);
+found = texts(bom + '/* a\n */\ny();\n');
+check('a byte order mark first is left out, as the plugins\' StreamReader does: then as without it (the block goes)',
+    found.length === 0, found);
 check('...and the stripped script has none', findAll(bom + MAP + 'x;\n').stripped === 'x;');
 found = texts(`var s = "a${String.fromCharCode(0x2028)}b";\nvar t = \`c ${'$'}{\n  d\n} e\`;\n`);
 check('a U+2028 in a string, and a template literal\'s ${ } part over lines: served as they are, nothing found',
