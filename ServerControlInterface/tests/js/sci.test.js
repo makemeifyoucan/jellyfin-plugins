@@ -5,13 +5,11 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM, ResourceLoader, VirtualConsole } = require('jsdom');
+const { checks } = require('../../../tools/checks');
 
 const code = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
 
-let pass = 0, fail = 0;
-function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
-}
+const { check, run } = checks();
 const wait = ms => new Promise(r => setTimeout(r, ms));
 async function until(fn, ms = 2000) {
     const end = Date.now() + ms;
@@ -325,7 +323,7 @@ async function restartThrough(t, opts = {}) {
     await until(() => !/Checking the plugins/.test(card().textContent));
 }
 
-(async () => {
+run(async () => {
     // ---------------- a restart from start to end: the card, the button, the dialog, the report
     {
         const t = await open();
@@ -2582,6 +2580,4 @@ async function restartThrough(t, opts = {}) {
 
     check('wraps: in every test window, after all it was made to do, nothing changed but the listed shared functions and its own global',
         unexpectedChanges.length === 0, unexpectedChanges.join(' | '));
-    console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(fail ? 1 : 0);
-})().catch(e => { console.error(e); process.exit(2); });
+});

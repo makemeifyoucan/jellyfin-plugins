@@ -5,22 +5,15 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
+const { pageChecks } = require('./rejections');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/logPage.html'), 'utf8');
 // The page script, which styles its corner card's classes for the whole document, the dashboard's pages included.
 const sciJs = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
 
-let pass = 0, fail = 0;
-function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
-}
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const until = async (ok, ms = 2000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) { await wait(5); } };
-// jsdom fires no unhandledrejection on the window: a promise the page leaves rejected reaches this process. Each counts
-// as an error of the window opened last (its case's 'no errors' checks), and the check at the end counts them all.
-const unhandled = [];
-let errorsNow = null;
-process.on('unhandledRejection', e => { unhandled.push(String(e)); if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); } });
+const { check, run, watch, allCounted } = pageChecks();
 const ymd = d => d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
 const today = 'log_' + ymd(new Date()) + '.log';
 const yesterday = 'log_' + ymd(new Date(Date.now() - 86400000)) + '.log';
@@ -79,9 +72,7 @@ async function open(server) {
     w.SCI_TEST_LOG_EVERY = 40;
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
     w.ApiClient = { getUrl: p => 'http://srv/' + p, getJSON: url => server.answer(url).then(x => JSON.parse(JSON.stringify(x))) };
-    const errors = [];
-    errorsNow = errors;
-    w.addEventListener('error', e => errors.push(e.message));
+    const errors = watch(w);
     for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
     const pageEl = w.document.querySelector('#SciLogPage');
     pageEl.dispatchEvent(new w.Event('pageshow'));
@@ -92,7 +83,7 @@ async function open(server) {
 const asked = (server, name) => server.asked.filter(u => u.pathname.endsWith('/Log')).map(u => u.searchParams.get(name));
 const follows = server => asked(server, 'after').filter(a => a !== null);
 
-(async () => {
+run(async () => {
     {
         const server = makeServer();
         const { w, doc, shown, errors, rows, close } = await open(server);
@@ -853,8 +844,5 @@ const follows = server => asked(server, 'after').filter(a => a !== null);
         check('server error: says so, spinner gone', /Couldn't list the log files/.test(doc.querySelector('#sciEntries .sciError').textContent) && shown.loading === 0 && errors.length === 0);
         close();
     }
-    await wait(150);
-    check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
-    console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(fail ? 1 : 0);
-})().catch(e => { console.error(e); process.exit(2); }); // a crash fails the suite: unhandledRejection is caught above
+    await allCounted();
+});
