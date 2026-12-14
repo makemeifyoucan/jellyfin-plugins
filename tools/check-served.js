@@ -3,12 +3,15 @@
 // tools/check-organization.js.
 //
 // Web Client Fixes (FixesController.StripComments) and Server Control Interface (PageScript.StripComments) send their
-// device script without the /* */ block it opens with (when nothing follows its */ on that line), the lines whose first
-// non-blank characters are //, blank lines, and the white space around each line. Every other line break stays, so
-// automatic semicolons fall as written. That is safe only while nothing else in the script spans lines: a string
-// continued with a \ at a line's end, a template literal over lines, or another /* */ comment over lines would come out
-// changed, or broken. The other plugins are held to it too, ready for the same step (Plugin TODOs
-// all-strip-comments-served); a plugin that strips another way changes strip() below first.
+// device script without the /* */ block it opens with, the lines whose first non-blank characters are //, blank lines,
+// and the white space around each line. Web Client Fixes drops the block when only white space and comments follow its
+// */ on that line, as strip() below does; Server Control Interface when the first line holding */ ends with */. The two
+// differ only on a block whose last line holds more than its */, or whose first line is /*/, and sci.js's closes on a
+// line of its own. Every other line break stays, so automatic semicolons fall as written. That is safe only while
+// nothing else in the script spans lines: a string continued with a \ at a line's end, a template literal over lines,
+// or another /* */ comment over lines would come out changed, or broken. The other plugins are held to it too, ready
+// for the same step (Plugin TODOs all-strip-comments-served); a plugin that strips another way changes strip() below
+// first.
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
 // order mark it starts with left out first (as the plugins' StreamReader does):
@@ -37,9 +40,9 @@ const trimStart = s => s.replace(LEADING, '');
 const trimEnd = s => s.replace(TRAILING, '');
 const trim = s => trimEnd(trimStart(s));
 
-// The script as the plugins' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
-// when the script's first line starts with /* and the first line holding */ ends with it; each line is trimmed; the
-// empty ones and those starting with // go; the rest are joined with \n.
+// The script as Web Client Fixes' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
+// when the script's first line starts with /* and nothing but white space and comments follows the block's */ on its
+// line; each line is trimmed; the empty ones and those starting with // go; the rest are joined with \n.
 function strip(src) {
     return kept(src).map(k => k.text).join('\n');
 }
@@ -53,13 +56,39 @@ function kept(src) {
 }
 
 // How many lines the opening /* */ block takes, which strip() drops: none when the first line doesn't start with /*,
-// or when the first line holding */ doesn't end with it.
+// when the block never closes, or when anything but white space and comments follows its */ on that line (a line ending
+// with */ may hold code between the block's own and a second comment). Its */ is the first one after the /*.
 function headerLines(lines) {
     if (!trimStart(lines[0]).startsWith('/*')) {
         return 0;
     }
-    const close = lines.findIndex(l => l.includes('*/'));
-    return close >= 0 && trimEnd(lines[close]).endsWith('*/') ? close + 1 : 0;
+    for (let i = 0, from = lines[0].indexOf('/*') + 2; i < lines.length; i++, from = 0) {
+        const close = lines[i].indexOf('*/', from);
+        if (close >= 0) {
+            return onlyComments(lines[i].slice(close + 2)) ? i + 1 : 0;
+        }
+    }
+    return 0;
+}
+
+// Whether the rest of a line is only white space and comments: /* */ ones that close on it, and a // one at its end.
+// JavaScript also ends a // comment at a \r, U+2028 or U+2029, which the split at \n leaves inside the line: what
+// follows one is code (one at the line's end, as in a Windows line end, is only white space).
+function onlyComments(rest) {
+    for (;;) {
+        rest = trimStart(rest);
+        if (rest.length === 0) {
+            return true;
+        }
+        if (rest.startsWith('//')) {
+            return !/[\r\u2028\u2029]/.test(trimEnd(rest));
+        }
+        const close = rest.startsWith('/*') ? rest.indexOf('*/', 2) : -1;
+        if (close < 0) {
+            return false;
+        }
+        rest = rest.slice(close + 2);
+    }
 }
 
 // ---------------------------------------------------------------- the checks
