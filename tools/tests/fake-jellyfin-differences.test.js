@@ -477,12 +477,41 @@ async function mediaSourceOfThePlayerGiven() {
     check(name + 'a player that can tell is asked', (t.pm.currentMediaSource(telling) || {}).Id === 'told' && t.pm.playMethod(telling) === 'Transcode');
 }
 
+// ---- isPlaying with Jellyfin's player
+
+// playbackmanager.js 984-992: the player given, or the current one; its own isPlaying() if any, else whether its
+// currentSrc() is not null. htmlAudioPlayer/plugin.js (12.4) 406-408: currentSrc() is its _currentSrc, set as it plays
+// (195, 208), null after onEndedInternal (htmlMediaHelper.js 342-361: a stop or an end); destroy (270-273) keeps it.
+async function isPlayingWithJellyfinsPlayer() {
+    const name = "isPlaying, Jellyfin's player: ";
+    const t = setup();
+    check(name + 'before any play, nothing plays', thrown(() => t.pm.isPlaying(t.own)) === null && t.pm.isPlaying(t.own) === false && t.pm.isPlaying() === false);
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    let answer = null;
+    const error = thrown(() => { answer = t.pm.isPlaying(); });
+    check(name + 'current and playing: true', !error && answer === true && typeof t.own.currentSrc() === 'string', { error, answer });
+    await t.pm.stop();
+    await turns();
+    check(name + 'stopped: false', t.pm.isPlaying(t.own) === false && t.own.currentSrc() === null);
+    await t.pm.play({ items: [song('s2')] });
+    await turns();
+    t.pm.jellyfinEnded();
+    await turns();
+    check(name + 'ended: false', t.pm.isPlaying(t.own) === false);
+    await t.pm.play({ items: [song('s3')] });
+    await turns();
+    t.own.destroy();
+    check(name + 'destroyed: its source kept, so true', t.pm.isPlaying(t.own) === true);
+    check(name + "a player's own isPlaying is asked", t.pm.isPlaying({ isPlaying: () => 'its own', currentSrc: () => null }) === 'its own');
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
     pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
     failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
-    changingReadsTheStateFirst, mediaSourceOfThePlayerGiven];
+    changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer];
 
 run(async () => {
     for (const section of SECTIONS) {

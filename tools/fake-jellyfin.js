@@ -66,7 +66,8 @@
  * unpauses as its media element (pause, unpause, paused; its 'pause' and 'unpause' a turn later); a play gives
  * 'unpause' at once, before 'playbackstart'; a stop, an end and destroy leave it paused, an end's 'pause' at once, a
  * stop's and destroy's none (its src reset drops it); after destroy (its element's events unbound) no 'pause', no
- * 'unpause' and no end reach anyone until its next play. An item marked
+ * 'unpause' and no end reach anyone until its next play. Its currentSrc() is an address for the item while it plays
+ * (the fake asks no PlaybackInfo for it), null once it stops or ends, kept by destroy, as 12.4's. An item marked
  * refused, for it, is refused by the server: playbackManager gives up on it (onPlaybackRejection, cancelPlayback: the
  * current player, whichever it is, destroyed and no longer current, as for an item no player takes; records:
  * pm.jellyfinPlayer.destroys). A
@@ -78,7 +79,7 @@
  * options.remotePlayers, as autocast.js and the cast menu give it) and its target ({id, deviceName, supportedCommands});
  * getPlayerInfo gives them back as
  * jellyfin-web does; play with one current is its own play() (a rejection without one, or with enableRemotePlayers
- * false). Only those, getCurrentPlayer, currentItem, paused, pause, unpause and playPause (the player given,
+ * false). Only those, getCurrentPlayer, currentItem, isPlaying, paused, pause, unpause and playPause (the player given,
  * or the current one when none is: a null given reaches none; playPause asks the player's own playPause first) and the
  * events: the rest of this fake works on its one local player.
  * options.nextEpisodeAutoPlay false: the user's EnableNextEpisodeAutoPlay off (onPlaybackStopped goes on to a Video
@@ -1105,12 +1106,14 @@ function makePlaybackManager(window, player, options) {
         isPaused: false, // its media element's paused (false before its first play, with no element yet: plugin.js 506-513)
         bound: false, // its element's events bound: play binds them (111-114), destroy unbinds them (270-273)
         loads: 0, // its element's loads: one drops the element's events still queued, as a media element's load does
+        src: undefined, // its _currentSrc (currentSrc(), 406-408): set as it plays, null once stopped or ended
         destroys: 0,
         // htmlAudioPlayer/plugin.js (12.4) 101-213: the src set (a load, which leaves the element paused), then its
         // element's play(), whose 'play' is passed on as 'unpause' (355-357) before the play resolves, so before
         // playbackManager's 'playbackstart'.
         play(item, onStarted) {
             own.streamInfo = { item };
+            own.src = base + 'Audio/' + item.Id + '/stream.' + (item.Container || 'mp3') + '?Static=true';
             own.holds = true;
             own.bound = true;
             own.loads++;
@@ -1134,6 +1137,7 @@ function makePlaybackManager(window, player, options) {
         // htmlAudioPlayer/plugin.js (12.4) 487-513: pause() and unpause() are its element's pause() and play(), whose
         // 'pause' and 'play' events it passes on as 'pause' and 'unpause' (355-361), a turn later; paused() is the
         // element's.
+        currentSrc: () => own.src,
         pause() { own.setPaused(true); },
         unpause() { own.setPaused(false); },
         paused: () => own.isPaused,
@@ -1151,6 +1155,7 @@ function makePlaybackManager(window, player, options) {
         // Its stop (236-268) and its end (onEnded, 320-322) end in onEndedInternal (htmlMediaHelper.js 342-361): the
         // element paused, then its src reset (resetSrc, 188-192), whose load drops the 'pause' still queued: no 'pause'.
         unload() {
+            own.src = null;
             own.holds = false;
             own.isPaused = true;
             own.loads++;
@@ -1390,7 +1395,15 @@ function makePlaybackManager(window, player, options) {
     pm.currentMediaSource = ofPlayer('currentMediaSource', 'mediaSource');
     pm.playMethod = ofPlayer('playMethod', 'playMethod');
     pm.getCurrentPlayer = () => current;
-    pm.isPlaying = () => !!current && current.currentSrc() != null;
+    // jellyfin-web's (playbackmanager.js 984-992): the player given, or the current one; its own isPlaying() when it
+    // has one, else whether it has a currentSrc().
+    pm.isPlaying = function (p) {
+        p = p || current;
+        if (p && p.isPlaying) {
+            return p.isPlaying();
+        }
+        return p ? p.currentSrc() != null : false;
+    };
     // jellyfin-web's (playbackmanager.js 4088-4118): the player given, or the current one when none is (a default
     // parameter: a null given reaches no player); playPause asks the player's own playPause when it has one, else goes
     // on to unpause or pause, through the object (a wrapper on either sees it). Own properties, as DogEar's wrap check
