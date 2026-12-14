@@ -69,9 +69,10 @@ byte[]? toolStripped = null;
 var stripFailed = "no repository holding the suite";
 if (repo is not null && sourceFile is not null)
 {
-    var stripRun = Directory.CreateTempSubdirectory("sci-strip-").FullName;
+    string? stripRun = null;
     try
     {
+        stripRun = Directory.CreateTempSubdirectory("sci-strip-").FullName;
         var toolOut = Path.Combine(stripRun, "sci.stripped.js");
         var (exit, _, errors) = RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = sourceFile, ["STRIP_OUT"] = toolOut });
         stripFailed = exit is null ? $"tools/strip.js: {errors}" : $"tools/strip.js: exit {exit}, {errors}";
@@ -79,7 +80,7 @@ if (repo is not null && sourceFile is not null)
     }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
     {
-        stripFailed = "tools/strip.js's output didn't read: " + ex.Message;
+        stripFailed = "tools/strip.js's files didn't write or read: " + ex.Message;
     }
     finally
     {
@@ -91,11 +92,16 @@ Check("script: sci.js is sent as tools/strip.js leaves it, byte for byte", toolS
     toolStripped is null ? stripFailed
     : $"{served.Plain.Length} bytes sent, {toolStripped.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin ServerControlInterface builds it)");
 
-// Deletes a temp folder; one left behind fails no check.
-static void DeleteTemp(string dir)
+// Deletes a temp folder, if one was made; one left behind fails no check.
+static void DeleteTemp(string? dir)
 {
     try
     {
+        if (dir is null)
+        {
+            return;
+        }
+
         Directory.Delete(dir, true);
     }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -136,8 +142,12 @@ string? RepoRoot()
         var output = run.StandardOutput.ReadToEndAsync();
         if (!Task.WaitAll([run.WaitForExitAsync(), output, errors], TimeSpan.FromMinutes(1)))
         {
+            // Kill reaches node and what it started while node runs; a process node left behind once it ended isn't
+            // node's any more, and goes on until it ends by itself. What node wrote on stderr says why, when its end
+            // closed it.
             run.Kill(true);
-            return (null, string.Empty, "node, or a process it started, didn't end within a minute");
+            var said = errors.Wait(TimeSpan.FromSeconds(1)) ? errors.Result.Trim() : string.Empty;
+            return (null, string.Empty, "node, or a process it started, didn't end within a minute" + (said.Length > 0 ? ": " + said : string.Empty));
         }
 
         return (run.ExitCode, output.Result, errors.Result.Trim());
@@ -145,6 +155,11 @@ string? RepoRoot()
     catch (System.ComponentModel.Win32Exception ex)
     {
         return (null, string.Empty, "node didn't run: " + ex.Message);
+    }
+    catch (AggregateException ex)
+    {
+        // Task.WaitAll when a read failed, or Kill when part of node's tree couldn't be stopped.
+        return (null, string.Empty, "node's run failed: " + ex.InnerException?.Message);
     }
 }
 
@@ -160,9 +175,10 @@ string? RepoRoot()
         return (null, "no repository holding the suite");
     }
 
-    var dir = Directory.CreateTempSubdirectory("sci-same-code-").FullName;
+    string? dir = null;
     try
     {
+        dir = Directory.CreateTempSubdirectory("sci-same-code-").FullName;
         var args = new List<string> { Path.Combine(repo, "ServerControlInterface", "tests", "js", "same-code.js") };
         for (var i = 0; i < pairs.Length; i++)
         {
