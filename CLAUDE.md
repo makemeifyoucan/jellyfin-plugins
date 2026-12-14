@@ -129,8 +129,8 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 - **Feature:** a plan in an item (problem, Jellyfin code it relies on, commits, tests, live checks, effort range),
   agreed by the user before the first commit. Stop and report when the effort passes twice its top.
 - **Review fixes:** one commit per round. Each behaviour change has a test that fails on the reviewed code, or the
-  probe that showed it, named in the message. A new behaviour the review leads to gets a commit of its own (*When to do
-  what*).
+  probe that showed it, named in the message. A new behaviour the review leads to gets a commit of its own
+  (*When to do what*).
 - **Release:** version and changelog, then the manifest (README *Releasing*).
 - A test that passes on the old code (pinning a path) goes first, in its own commit. A fix's test goes in the fix.
 - The message says why, what was checked live, and what still needs a device.
@@ -198,26 +198,30 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   or test and doesn't) or a nit. A nit is neither an error nor a gap. Class each finding, and name the classes in the
   round's commit message, or, where a round has no commit (a plan, a round with nothing to fix), in the item or the
   report to the user.
-- Confirm each finding (a failing test, a probe, or the source read again; a nit needs none) and fix it yourself, nits
-  included. Name any that proved wrong. One that isn't yours to fix (another plugin's, or the shared files' in a
-  plugin's conversation) goes in an item in Plugin TODOs (*One plugin per conversation*) and then counts as a nit does
-  below; name the open items to the next round's reviewer. One that needs the user's decision is put to the user, and
-  the next round waits for the answer.
+- Confirm each finding (a failing test or a probe; for a statement in a document, its source read again; a nit needs
+  none) and fix it yourself, nits included. Name any that proved wrong. One that isn't yours to fix (another plugin's,
+  or the shared files' in a plugin's conversation) goes in an item in Plugin TODOs (*One plugin per conversation*) and
+  then counts as a nit does below; once an open item holds it, a later round doesn't file or count it again. One that
+  needs the user's decision is put to the user, and the next round waits for the answer when the answer could change
+  what that round reads.
 - Another round, up to the third, unless the last one's confirmed findings were nits or none: the review has then
-  ended. A code review's third or later round that found more: fix it and stop. A later round runs only when the user
-  asks, or after a `/simplify` of the last round's fixes that changed something (below).
-- When a round's fixes change 50 lines or more, `/simplify` them, and nothing else, before the next round. The last
-  round's too, however the review ended: what `/simplify` changes there, and any bug it fixes, gets one more round at
-  `high`, whatever its number. That round is the review's last: fix what it finds and stop, with no further
-  `/simplify`, and the user decides. What `/simplify` finds is not an error, a gap or a nit; a bug it finds is still a
-  fix (*Simplify*, above).
+  ended. A code review's third or later round that found more than nits: fix it and stop, and the user decides what
+  follows. A later round runs only when the user asks, or after a `/simplify` of the last round's fixes that changed
+  something (below).
+- When a round's fixes change 50 lines or more (added plus removed), `/simplify` those fixes alone before the next
+  round. The last round's too, however the review ended: what `/simplify` changes there, and any bug it fixes, gets
+  one more round at `high`, whatever its number. That round is the review's last, with no further `/simplify`: fix
+  what it finds, and when it found more than nits the user decides what follows. What `/simplify` finds is not an
+  error, a gap or a nit; a bug it finds is still a fix (*Simplify*, above).
 - A plan's review, or another document's outside a batch, runs when the user asks for it: a fresh reviewer each round,
   with the round's level set as that reviewer's effort, three rounds at most and no `/simplify`. Its first two rounds
-  follow the rules above. Its third round fails the document when it finds an error: report the round to the user in
-  full, with nothing it found fixed. A rewrite, and its review from round 1, wait for the user's word. With no error,
-  fix what it found: the document has passed, and the review ends.
+  follow the rules above, and a round that ends the review passes the document. Its third round fails the document
+  when it finds an error: report the round to the user in full, with nothing it found fixed. A fix or a rewrite, and
+  the review from round 1 that follows it, wait for the user's word. With no error, fix what it found: the document
+  has passed, and the review ends.
 - The whole plugin (`/code-review <level> <Folder>/`, its own rounds by the same levels, one run per lane over 2,000
-  lines) before its first release, after a batch over 1,000 lines, and when the user asks.
+  lines, a round being every lane's run) before its first release, after a batch over 1,000 lines, and when the user
+  asks.
 - Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file. A
   first release and a batch over 1,000 lines reorganize before the next version commit. Reorganize only when no other
   open branch changes the same files, and never between a version commit and its manifest. When another open branch that
