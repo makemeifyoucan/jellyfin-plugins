@@ -125,18 +125,41 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
     }
 }
 
+// The opening block goes only when nothing but white space and comments follows its */, the first after its /*: the
+// same rule as strip() in tools/check-served.js (and Web Client Fixes' StripComments).
+(string Name, string Source, string Stripped)[] headerCases =
+[
+    ("code between it and a second comment on its line stays", "/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
+    ("code after it on its last line stays", "/* a\n */ var x;\n// y\nz;", "/* a\n*/ var x;\nz;"),
+    ("code between it and a second comment on its last line stays", "/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
+    ("/*/ doesn't close itself: the block goes whole", "/*/\n still comment */\nvar a;", "var a;"),
+    ("an empty block goes", "/**/\nvar a;", "var a;"),
+    ("it goes with comments after its */", "/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
+    ("it stays when a comment after its */ goes on over lines", "/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
+    ("it stays when a // comment after its */ ends at a \\r before code", "/* a */ // x\ry;\nz;", "/* a */ // x\ry;\nz;"),
+    ("it stays when a // comment after its */ ends at a U+2028 before code", "/* a */ // x\u2028y;\nz;", "/* a */ // x\u2028y;\nz;"),
+    ("it stays when a // comment after its */ ends at a U+2029 before code", "/* a */ // x\u2029y;\nz;", "/* a */ // x\u2029y;\nz;"),
+    ("it goes with a // comment after its */ and a Windows line end", "/* a\r\n */ // b\r\nx;", "x;"),
+];
+foreach (var (name, input, expected) in headerCases)
+{
+    var got = PageScript.StripComments(input);
+    Check($"strip: the opening block: {name}", got == expected, JsonSerializer.Serialize(got));
+}
+
 // strip() and StripComments on what sci.js may come to hold: every character of the Basic Multilingual Plane around a
 // line of code, so each that one trims and the other keeps shows (.NET's Trim takes char.IsWhiteSpace, which
-// JavaScript's \s doesn't match alike); the opening block's own trims (TrimStart before /*, TrimEnd after */), with
-// white space .NET trims and characters it doesn't (U+200B, U+FEFF, U+180E); an opening block that isn't one; Windows
-// line ends. \n splits lines, and a lone surrogate isn't text.
+// JavaScript's \s doesn't match alike); the opening block's own trims (TrimStart before its /* and after its */), with
+// white space .NET trims and characters it doesn't (U+200B, U+FEFF, U+180E); an opening block that isn't one; a comment
+// after the block that is followed by a /; the header rule's cases (above); Windows line ends. \n splits lines, and a
+// lone surrogate isn't text.
 var bmp = Enumerable.Range(0, 0x10000).Select(c => (char)c).Where(c => c != '\n' && !char.IsSurrogate(c));
 var aroundHeader = new[] { 0xA0, 0x85, 0x1680, 0x3000, 0x200B, 0xFEFF, 0x180E }.Select(c => $"{(char)c}/* x */{(char)c}\ny;");
 string[] edges =
 [
     "", "/* x */", "/* x */ y;", "  /* a\n b */\n c;", "/* never closed\nx;", "a;\n/* not the opening one\n */\nb;",
     "/* a */\n/* b */\nc;", string.Join('\n', bmp.Select(c => $"{c}x;{c}")), "\r\n\r\n// c\r\n\r", "x; // tail\n   //only\n\t/\n",
-    .. aroundHeader,
+    "/* a */ /* b *//\nx;", .. aroundHeader, .. headerCases.Select(c => c.Source),
 ];
 
 // One node run: sci.js, two changes of code, then the edge cases.
@@ -154,7 +177,6 @@ Check("strip: tools/check-served.js's strip() gives the same bytes on edge cases
 Check("strip: the opening block, // lines, blank lines and indentation go; code and its trailing comments stay",
     PageScript.StripComments("/*\n * map\n */\n'use strict';\n    // why\n\n    var a = 1; // kept\n\tif (a) {\n        b('// in a string');\n    }\n")
     == "'use strict';\nvar a = 1; // kept\nif (a) {\nb('// in a string');\n}");
-Check("strip: an opening block with code after it on its last line stays", PageScript.StripComments("/* a\n */ var x;\n// y\nz;") == "/* a\n*/ var x;\nz;");
 Check("strip: without an opening block, and with Windows line ends", PageScript.StripComments("var a;\r\n  // b\r\nc();") == "var a;\nc();");
 
 string? Coding(params string[] acceptEncoding) => served.For(acceptEncoding).Encoding;
