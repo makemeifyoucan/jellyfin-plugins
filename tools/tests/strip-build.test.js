@@ -46,8 +46,9 @@ fs.writeFileSync(path.join(scratch, 'Directory.Build.targets'),
     '<Project><Import Project="$(MSBuildThisFileDirectory)tools/strip-scripts.targets" /></Project>\n');
 const project = path.join(scratch, 'P');
 const web = path.join(project, 'Web');
+const csproj = path.join(project, 'P.csproj');
 fs.mkdirSync(web, { recursive: true });
-fs.writeFileSync(path.join(project, 'P.csproj'), `<Project Sdk="Microsoft.NET.Sdk">
+fs.writeFileSync(csproj, `<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <OutputType>Exe</OutputType>
@@ -140,15 +141,15 @@ check('an edit to strip.js: the next build strips again', r.status === 0 && mtim
 
 // An edit to the project file (a mark moved from one script to another of its name): the next build strips again.
 const unedited = mtime(strippedA);
-fs.appendFileSync(path.join(project, 'P.csproj'), '\n');
+fs.appendFileSync(csproj, '\n');
 r = build();
 check('an edit to the project file: the next build strips again', r.status === 0 && mtime(strippedA) !== unedited,
     { status: r.status, unedited, now: mtime(strippedA) });
 
 // A script that isn't UTF-8 (UTF-16, with its byte order mark): strip.js stops, writing nothing.
 fs.writeFileSync(path.join(scratch, 'utf16.js'), Buffer.from('\uFEFFvar a;\n', 'utf16le'));
-const run = spawnSync(process.execPath, [path.join(tools, 'strip.js'), path.join(scratch, 'utf16.js'), path.join(scratch, 'utf16.out')],
-    { encoding: 'utf8' });
+const run = spawnSync(process.execPath, [path.join(tools, 'strip.js')], { encoding: 'utf8',
+    env: { ...process.env, STRIP_IN: path.join(scratch, 'utf16.js'), STRIP_OUT: path.join(scratch, 'utf16.out') } });
 check('a script in UTF-16: strip.js stops, saying so, and writes nothing', run.status === 1 && run.stderr.includes("isn't UTF-8")
     && fs.readdirSync(scratch).every((f) => !f.startsWith('utf16.out')), run);
 
@@ -170,24 +171,23 @@ check('without node: the build fails with MSB3073 for the node command, which ex
     && !fs.existsSync(path.join(out, 'P.dll')), r.output.slice(-2000));
 
 // What may not be marked: what tools/check-served.js doesn't check (a name not ending in .js, as written; a file
-// outside the project's folder), and two resources of one manifest name (a language's copy is named as the script it
-// translates).
-const csproj = path.join(project, 'P.csproj');
+// outside the project's folder: one build, whose error names all three), and two resources of one manifest name (a
+// language's copy is named as the script it translates).
 const marked = fs.readFileSync(csproj, 'utf8');
-for (const [name, text] of [['Web/a.de.js', A], ['Web/d.JS', B], ['outside.js', B]]) {
-    fs.writeFileSync(path.join(name.startsWith('Web') ? project : scratch, name), text);
+for (const [file, text] of [[path.join(web, 'a.de.js'), A], [path.join(web, 'd.JS'), B], [path.join(scratch, 'outside.js'), B]]) {
+    fs.writeFileSync(file, text);
 }
-for (const [what, item, says] of [
-    ['a style sheet', '<EmbeddedResource Update="Web\\c.css" Strip="true" />', /marks Web.c\.css, which isn't a \.js file in the project's folder/],
-    ['a script named .JS', '<EmbeddedResource Include="Web\\d.JS" Strip="true" />', /marks Web.d\.JS, which isn't a \.js file/],
-    ['a script outside the project\'s folder', '<EmbeddedResource Include="..\\outside.js" Strip="true" />',
-        /marks \.\..outside\.js, which isn't a \.js file in the project's folder/],
-    ['a language\'s copy beside its script', '<EmbeddedResource Include="Web\\a.de.js" Strip="true" />',
+for (const [what, items, says] of [
+    ['a style sheet, a script named .JS and a script outside the project\'s folder', ['<EmbeddedResource Update="Web\\c.css" Strip="true" />',
+        '<EmbeddedResource Include="Web\\d.JS" Strip="true" />', '<EmbeddedResource Include="..\\outside.js" Strip="true" />'],
+        // In any order (MSBuild's batches set it).
+        /^(?=.*marks .*Web.c\.css)(?=.*marks .*Web.d\.JS)(?=.*marks .*\.\..outside\.js).*, which isn't a \.js file in the project's folder/m],
+    ['a language\'s copy beside its script', ['<EmbeddedResource Include="Web\\a.de.js" Strip="true" />'],
         /marks more than one resource named Jellyfin\.Plugin\.P\.Web\.a\.js:/],
 ]) {
-    fs.writeFileSync(csproj, marked.replace('  </ItemGroup>', `    ${item}\n  </ItemGroup>`));
+    fs.writeFileSync(csproj, marked.replace('  </ItemGroup>', `${items.map((i) => `    ${i}\n`).join('')}  </ItemGroup>`));
     r = build();
-    check(`marked, ${what}: the build stops, naming it`, r.status !== 0 && says.test(r.output), r.output.slice(-2000));
+    check(`marked, ${what}: the build stops, naming each`, r.status !== 0 && says.test(r.output), r.output.slice(-2000));
 }
 fs.writeFileSync(csproj, marked);
 

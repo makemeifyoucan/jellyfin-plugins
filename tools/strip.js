@@ -80,32 +80,30 @@ function withoutBom(text) {
 
 module.exports = { strip, kept, opening, withoutBom };
 
-// node tools/strip.js <in> <out>: writes strip() of <in> to <out>, withoutBom() first; with no arguments, the files
-// in STRIP_IN and STRIP_OUT (as the build runs it for each script marked Strip="true": tools/strip-scripts.targets).
-// <in> must be UTF-8 (one in UTF-16 stops it, where a StreamReader would have read it). It writes a temporary file
-// beside <out>, named by its process, and renames it, so a run cut short leaves no partial <out> for a later build to
-// take as up to date; a failed one removes it.
+// STRIP_IN=<in> STRIP_OUT=<out> node tools/strip.js: writes strip() of <in> to <out>, as the build runs it for each
+// script marked Strip="true" (tools/strip-scripts.targets; the paths go through the environment so that no shell reads
+// them). <in> must be UTF-8, a byte order mark left out (one in UTF-16 stops it, where a StreamReader would have read
+// it). It writes a temporary file beside <out>, named by its process, and renames it, so a run cut short leaves no
+// partial <out> for a later build to take as up to date; a failed one removes it.
 if (require.main === module) {
     const fs = require('fs');
-    const args = process.argv.slice(2);
-    const [input, output] = args.length ? args : [process.env.STRIP_IN, process.env.STRIP_OUT];
-    if (args.length > 2 || !input || !output) {
-        console.error('usage: node tools/strip.js <in> <out> (or STRIP_IN and STRIP_OUT set)');
+    const { STRIP_IN: input, STRIP_OUT: output } = process.env;
+    if (!input || !output) {
+        console.error('usage: STRIP_IN=<in> STRIP_OUT=<out> node tools/strip.js');
         process.exit(2);
     }
+    const bytes = fs.readFileSync(input);
     let text;
     try {
-        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(input));
-    } catch (e) {
-        if (!(e instanceof TypeError)) {
-            throw e;
-        }
+        // Leaves out a leading byte order mark, as withoutBom() does.
+        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
         console.error(`${input} isn't UTF-8: save it as UTF-8 to strip it`);
         process.exit(1);
     }
     const partial = `${output}.${process.pid}.partial`;
     try {
-        fs.writeFileSync(partial, strip(withoutBom(text)));
+        fs.writeFileSync(partial, strip(text));
         fs.renameSync(partial, output);
     } finally {
         fs.rmSync(partial, { force: true });
