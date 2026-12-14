@@ -9642,18 +9642,20 @@ run(async () => {
         // Will's rule (14 Dec): a place picked on a stopped book lapses as the page is hidden (the phone locked, the tab
         // left): Play then resumes at the place the server keeps, and the player shows where the book stopped again.
         const t = await stoppedBook();
+        const slider = () => Number(t.player().querySelector('input[type="range"]').value), stopped = slider();
         t.player().querySelector('[data-act="fwd"]').click();
         await wait(300);
+        const picked = slider();
         setHidden(t.doc, true);
         await wait(1000);
         setHidden(t.doc, false);
         await wait(1200);
-        const label = t.player().querySelector('.abp-pos, .abp-time, .abp-elapsed');
+        const shown = slider();
         t.player().querySelector('[data-act="play"]').click();
         await wait(1500);
         const q = t.plays('book1')[0];
-        check('a stopped book, a skip forward, then the page hidden and shown again: Play resumes at the server\'s place, not the place picked',
-            !!q && ticksOf(q) === null && !q.fromStart, { q, shown: label && label.textContent });
+        check('a stopped book, a skip forward, then the page hidden and shown again: the place it stopped at shown again, and Play resumes at the server\'s place',
+            picked > stopped && shown === stopped && !!q && ticksOf(q) === null && !q.fromStart, { stopped, picked, shown, q });
         t.w.close();
     }
 

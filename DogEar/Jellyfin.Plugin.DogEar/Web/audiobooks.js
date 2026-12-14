@@ -2087,18 +2087,18 @@
     // and Stop sends nothing: Jellyfin's player holds no file of the book (it may play a song: not DogEar's to move).
     // Jellyfin's Cast to a receiver without DogEar isn't here: those reach the cast book, as before.
     function stoppedHere() {
-        return !!state.detail && !state.playing && !state.resolving && !playingId() && !switching() && !changing() && playingHere()
+        return !!state.detail && !state.playing && !state.resolving && !playingId() && !planPending() && !changing() && playingHere()
             && !remoteDogEar();
     }
 
-    // The book's own Pause: it plays here, paused, with no start on its way (state.paused is then the old file's, and a
-    // start asked for since plays unless its Pause was kept for it: state.planned.pause).
-    function ownPause() {
-        return state.playing && state.paused && !planPending();
+    // The Pause a move takes along (startMove): one kept for the start on its way, or the book's own while no start is
+    // on its way (state.paused is then the old file's, and a start asked for since plays).
+    function pauseKept() {
+        return state.planned.pause || (state.playing && state.paused && !planPending() && { held: true });
     }
 
-    // A place picked on a stopped book is the listener's choice of the moment: it lapses as the page is hidden (Will, 14
-    // Dec), so Play there later resumes at the place the server keeps, which another device may have moved on meanwhile.
+    // A place picked on a stopped book is the listener's choice of the moment: it lapses as the page is hidden, so Play
+    // there later resumes at the place the server keeps, which another device may have moved on meanwhile.
     // The player shows the place it had before the pick again.
     function dropPick() {
         var p = state.pickedBook;
@@ -2117,7 +2117,7 @@
     // its stream paused as it comes (holdPause, pauseAsTapped). inFile: in the file a start on its way goes to, whose
     // stream the player may already hold paused. A stopped book's move plays (state.playing is false).
     function startMove(opts, inFile) {
-        var kept = state.planned.pause || (ownPause() && { held: true }), was = state.planned;
+        var kept = pauseKept(), was = state.planned;
         playBook(state.detail.Book.Id, opts);
         if (kept && state.planned !== was) {
             state.planned.pause = { held: inFile && kept.held };
@@ -2269,22 +2269,19 @@
     }
 
     function prevChapter() {
-        var c = prevTarget();
-        if (c) {
-            goChapter(c.Index);
-        }
+        goChapter(prevTarget());
     }
 
-    // Where Previous goes: the chapter's start, or the chapter before once near its start.
+    // Where Previous goes (a chapter's index, -1 for none): the chapter's start, or the chapter before near its start.
     function prevTarget() {
         var c = currentChapter();
         if (!c) {
-            return null;
+            return -1;
         }
         var into = bookPos() - c.BookStartTicks;
         // 0 turns the restart off: Previous always goes to the chapter before (the first chapter restarts).
         var threshold = (cfg && cfg.PreviousChapterThresholdSeconds != null ? cfg.PreviousChapterThresholdSeconds : 5) * TICKS;
-        return threshold > 0 && into > threshold ? c : chapters()[Math.max(0, c.Index - 1)];
+        return threshold > 0 && into > threshold ? c.Index : Math.max(0, c.Index - 1);
     }
 
     function nextChapter() {
@@ -2741,7 +2738,7 @@
     // A paused book's Next and Previous are DogEar's chapter moves in any book, so they keep the Pause across files
     // (startMove). Not Next at its last chapter: Jellyfin's own goes on through its queue, as after the book's end.
     function pausedChapterNav(next) {
-        var c = state.playing && state.detail && (ownPause() || state.planned.pause) && currentChapter();
+        var c = state.playing && state.detail && pauseKept() && currentChapter();
         return !!c && (!next || !!chapters()[c.Index + 1]);
     }
 
@@ -2750,14 +2747,14 @@
     // Otherwise (the book's other files not queued there: a song after one of its files) the press is jellyfin-web's
     // own. A start on its way, or the device controlled from here, has no queue here to keep to.
     function inQueueOrder(pm, next) {
-        var c = next ? chapters()[currentChapter().Index + 1] : prevTarget();
+        var c = chapters()[next ? currentChapter().Index + 1 : prevTarget()];
         var file = state.detail.Files[c.FileIndex];
         if (!audioEl() || planPending() || c.FileIndex === place().file || !file) {
             return Promise.resolve(true);
         }
         return queueOf(pm).then(function (q) {
             var beside = q && q.list[q.at + (next ? 1 : -1)];
-            return !q || (!!beside && normId(beside.Id) === normId(file.ItemId));
+            return !q || (beside && normId(beside.Id) === normId(file.ItemId));
         });
     }
 
@@ -2800,16 +2797,15 @@
             pm[name] = function () {
                 prevPress = false;
                 var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
-                if (!(audioEl() || remoteOn() || planPending())) {
-                    return orig.apply(pm, args);
-                }
-                if (chapterNavActive()) {
-                    return move();
-                }
-                if (pausedChapterNav(next)) {
-                    return inQueueOrder(pm, next).then(function (ours) {
-                        return ours ? move() : orig.apply(pm, args);
-                    });
+                if (audioEl() || remoteOn() || planPending()) {
+                    if (chapterNavActive()) {
+                        return move();
+                    }
+                    if (pausedChapterNav(next)) {
+                        return inQueueOrder(pm, next).then(function (ours) {
+                            return ours ? move() : orig.apply(pm, args);
+                        });
+                    }
                 }
                 return orig.apply(pm, args);
             };
@@ -7442,10 +7438,10 @@
     var caughtUp = false; // shown again since the last pagehide (which comes before every stay in the browser's cache)
     function onVisibility() {
         if (document.hidden) {
-            dropPick();
             clearInterval(secondTimer);
             secondTimer = null;
             pageWatcher.disconnect();
+            dropPick();
             return;
         }
         if (secondTimer) {
