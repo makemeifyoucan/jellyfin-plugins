@@ -226,71 +226,79 @@ public sealed partial class BookService
         var current = GetChapters(book, out var embedded);
         var edit = record?.ChaptersFor(book) ?? new ChapterEdit { Files = book.FileKeys() };
 
-        string Title(ChapterEditDto c, int number) =>
-            string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : c.Title.Trim()[..Math.Min(200, c.Title.Trim().Length)];
-
         var save = new List<(BaseItem File, IReadOnlyList<ChapterMark> Marks)>();
-        if (book.Files.Count > 1 && !embedded)
-        {
-            if (chapters.Count != book.Files.Count || chapters.Any(c => c.StartTicks != 0))
-            {
-                return "This book's chapters are its files: only their titles can change.";
-            }
-
-            // Kept: a title given now or before. An emptied one goes back to the file's own, as does one left as the file's.
-            var titles = new Dictionary<int, string>();
-            foreach (var c in chapters.Where(c => !string.IsNullOrWhiteSpace(c.Title)))
-            {
-                var title = Title(c, 0);
-                if (edit.Titles?.ContainsKey(c.FileIndex) == true || title != current[c.FileIndex].Title)
-                {
-                    titles[c.FileIndex] = title;
-                }
-            }
-
-            edit.Titles = titles;
-        }
-        else
-        {
-            var number = 0;
-            foreach (var g in chapters.GroupBy(c => c.FileIndex).OrderBy(g => g.Key))
-            {
-                var file = book.Files[g.Key];
-                var runtime = file.RunTimeTicks ?? 0;
-                if (g.Any(c => c.StartTicks < 0 || (runtime > 0 && c.StartTicks >= runtime)))
-                {
-                    return "A chapter starts past the end of its file.";
-                }
-
-                if (g.GroupBy(c => c.StartTicks).Any(s => s.Count() > 1))
-                {
-                    return "Two chapters of a file can't start at the same time.";
-                }
-
-                // In time order; the file's first chapter starts at its beginning.
-                var marks = g.OrderBy(c => c.StartTicks)
-                    .Select((c, i) => new ChapterMark { Start = i == 0 ? 0 : c.StartTicks, Title = Title(c, ++number) })
-                    .ToList();
-                var had = current.Where(c => c.FileIndex == g.Key).Select(c => (c.StartTicks, c.Title)).ToList();
-                if (TooShort(marks, had.Select(c => c.StartTicks).ToHashSet(), runtime) is { } why)
-                {
-                    return why;
-                }
-
-                if (!had.SequenceEqual(marks.Select(m => (m.Start, m.Title))))
-                {
-                    (edit.Marks ??= new())[g.Key] = marks;
-                    save.Add((file, marks));
-                }
-            }
-        }
-
-        if (SaveChapterEdit(book, read, edit, save) is { } refused)
+        var why = book.Files.Count > 1 && !embedded ? EditFileTitles(book, chapters, edit, current) : EditMarks(book, chapters, edit, current, save);
+        if ((why ?? SaveChapterEdit(book, read, edit, save)) is { } refused) // saved only when the list was accepted
         {
             return refused;
         }
 
         ChaptersChanged();
+        return null;
+    }
+
+    private static string ChapterTitle(ChapterEditDto c, int number) =>
+        string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : c.Title.Trim()[..Math.Min(200, c.Title.Trim().Length)];
+
+    // A book whose chapters are its files: only their titles change. Returns why the list can't be saved, or null.
+    private static string? EditFileTitles(Book book, IReadOnlyList<ChapterEditDto> chapters, ChapterEdit edit, IReadOnlyList<ChapterDto> current)
+    {
+        if (chapters.Count != book.Files.Count || chapters.Any(c => c.StartTicks != 0))
+        {
+            return "This book's chapters are its files: only their titles can change.";
+        }
+
+        // Kept: a title given now or before. An emptied one goes back to the file's own, as does one left as the file's.
+        var titles = new Dictionary<int, string>();
+        foreach (var c in chapters.Where(c => !string.IsNullOrWhiteSpace(c.Title)))
+        {
+            var title = ChapterTitle(c, 0);
+            if (edit.Titles?.ContainsKey(c.FileIndex) == true || title != current[c.FileIndex].Title)
+            {
+                titles[c.FileIndex] = title;
+            }
+        }
+
+        edit.Titles = titles;
+        return null;
+    }
+
+    // Chapters at times within the files: each changed file's markers go into the edit and onto the list to save in
+    // Jellyfin (<paramref name="save"/>). Returns why the list can't be saved, or null.
+    private static string? EditMarks(Book book, IReadOnlyList<ChapterEditDto> chapters, ChapterEdit edit, IReadOnlyList<ChapterDto> current, List<(BaseItem File, IReadOnlyList<ChapterMark> Marks)> save)
+    {
+        var number = 0;
+        foreach (var g in chapters.GroupBy(c => c.FileIndex).OrderBy(g => g.Key))
+        {
+            var file = book.Files[g.Key];
+            var runtime = file.RunTimeTicks ?? 0;
+            if (g.Any(c => c.StartTicks < 0 || (runtime > 0 && c.StartTicks >= runtime)))
+            {
+                return "A chapter starts past the end of its file.";
+            }
+
+            if (g.GroupBy(c => c.StartTicks).Any(s => s.Count() > 1))
+            {
+                return "Two chapters of a file can't start at the same time.";
+            }
+
+            // In time order; the file's first chapter starts at its beginning.
+            var marks = g.OrderBy(c => c.StartTicks)
+                .Select((c, i) => new ChapterMark { Start = i == 0 ? 0 : c.StartTicks, Title = ChapterTitle(c, ++number) })
+                .ToList();
+            var had = current.Where(c => c.FileIndex == g.Key).Select(c => (c.StartTicks, c.Title)).ToList();
+            if (TooShort(marks, had.Select(c => c.StartTicks).ToHashSet(), runtime) is { } why)
+            {
+                return why;
+            }
+
+            if (!had.SequenceEqual(marks.Select(m => (m.Start, m.Title))))
+            {
+                (edit.Marks ??= new())[g.Key] = marks;
+                save.Add((file, marks));
+            }
+        }
+
         return null;
     }
 
@@ -371,27 +379,34 @@ public sealed partial class BookService
         return null;
     }
 
-    /// <summary>Sets an uploaded cover; false (and nothing changed) when the upload was empty.</summary>
-    public async Task<bool> SaveCoverAsync(Book book, System.IO.Stream image, string mimeType, CancellationToken ct)
+    /// <summary>
+    /// Sets an uploaded cover; false (nothing changed or kept) unless it starts as a JPEG, PNG, GIF or WebP image does
+    /// (<see cref="ImageExtensionOf"/>). Its type is its bytes', not the request's: a client can name an image type over
+    /// any body (jellyfin-web's ApiClient sends a File given as a request's data as text: jellyfin-apiclient 1.11.0,
+    /// `src/apiClient.js:103-110`).
+    /// </summary>
+    public async Task<bool> SaveCoverAsync(Book book, System.IO.Stream image, CancellationToken ct)
     {
+        var head = new byte[12];
+        var read = await image.ReadAtLeastAsync(head, head.Length, throwOnEndOfStream: false, ct).ConfigureAwait(false);
+        if (ImageExtensionOf(head.AsSpan(0, read)) is not { } extension)
+        {
+            return false;
+        }
+
         // Keep a copy so the cover survives a rename of the book's folder (the override stores its full path). The
         // upload is written straight there and Jellyfin reads it from there, so it is never held in memory whole.
-        var copy = System.IO.Path.Combine(_overrides.CoverDirectory, Guid.NewGuid().ToString("N") + ExtensionFor(mimeType));
+        var copy = System.IO.Path.Combine(_overrides.CoverDirectory, Guid.NewGuid().ToString("N") + extension);
         try
         {
             var output = System.IO.File.Create(copy);
             await using (output.ConfigureAwait(false))
             {
+                await output.WriteAsync(head.AsMemory(0, read), ct).ConfigureAwait(false);
                 await image.CopyToAsync(output, ct).ConfigureAwait(false);
             }
 
-            if (new System.IO.FileInfo(copy).Length == 0)
-            {
-                DeleteCoverCopy(copy);
-                return false;
-            }
-
-            await SetCoverAsync(book, copy, mimeType, record: () => RememberCover(book, copy, null)).ConfigureAwait(false);
+            await SetCoverAsync(book, copy, MimeFor(copy), record: () => RememberCover(book, copy, null)).ConfigureAwait(false);
         }
         catch
         {
@@ -494,13 +509,17 @@ public sealed partial class BookService
         }
     }
 
-    private static string ExtensionFor(string mime) => mime.ToLowerInvariant() switch
-    {
-        "image/png" => ".png",
-        "image/webp" => ".webp",
-        "image/gif" => ".gif",
-        _ => ".jpg"
-    };
+    /// <summary>
+    /// The extension a kept cover takes from its first bytes (<see cref="MimeFor"/> gives its type back), or null when
+    /// they start none of the four images a cover can be: JPEG (FF D8 FF), PNG (its eight-byte signature), GIF ("GIF87a"
+    /// or "GIF89a") and WebP ("RIFF", four bytes of length, "WEBP").
+    /// </summary>
+    private static string? ImageExtensionOf(ReadOnlySpan<byte> head) =>
+        head.StartsWith<byte>([0xFF, 0xD8, 0xFF]) ? ".jpg"
+        : head.StartsWith<byte>([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) ? ".png"
+        : head.StartsWith("GIF87a"u8) || head.StartsWith("GIF89a"u8) ? ".gif"
+        : head.Length >= 12 && head.StartsWith("RIFF"u8) && head[8..].StartsWith("WEBP"u8) ? ".webp"
+        : null;
 
     private static string MimeFor(string path) => System.IO.Path.GetExtension(path).ToLowerInvariant() switch
     {

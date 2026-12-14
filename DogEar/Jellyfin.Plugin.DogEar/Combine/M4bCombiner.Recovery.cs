@@ -144,7 +144,7 @@ public sealed partial class M4bCombiner
         else if (job.Originals.All(m => File.Exists(m.To) || File.Exists(m.From)))
         {
             // An original aside whose place something else has taken can't go back: the undo says so (KeepUndo).
-            var back = UndoCommit(job.Folder, placed, Aside(job), job.NewPaths);
+            var back = UndoCommit(job.Folder, placed, Aside(job), job.Migration, job.NewPaths);
             ReportChanged(job.Folder); // new files went, and originals came back, even when not all of them could
             if (!back)
             {
@@ -222,6 +222,9 @@ public sealed partial class M4bCombiner
 
         /// <summary>Gets or sets the book's files once changed (its recorded migration's).</summary>
         public List<string> NewPaths { get; set; } = new();
+
+        /// <summary>Gets or sets the id of the migration the commit records (PendingMigration.Id): an undo forgets it.</summary>
+        public Guid Migration { get; set; }
 
         /// <summary>
         /// Gets or sets a value indicating whether an undo left the originals in <see cref="Originals"/> aside: only they

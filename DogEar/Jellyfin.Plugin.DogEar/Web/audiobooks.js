@@ -302,6 +302,14 @@
             return request(function () {
                 return client().ajax({ type: 'DELETE', url: api.url(path) });
             });
+        },
+        // A file, as it is, through fetch: ApiClient.ajax sends a File as text, its properties in place of its bytes
+        // (jellyfin-apiclient 1.11.0, src/apiClient.js:103-110). An error status fails, as there.
+        upload: function (path, file) {
+            return request(function () {
+                return fetch(api.url(path), { method: 'POST', body: file, headers: { Authorization: 'MediaBrowser Token="' + client().accessToken() + '"' } })
+                    .then(function (r) { if (!r.ok) throw r; });
+            });
         }
     };
 
@@ -6304,6 +6312,36 @@
 
     // ------------------------------------------------------------------ edit metadata (admins): Jellyfin's metadata editor layout
 
+    // The edit dialog's new cover: a picked file or a typed address, whichever came last (a pick empties the address, an
+    // address typed takes a picked file's place). A Save after a cover that wasn't saved then sends the same again, or
+    // what was changed since: a file the server refused doesn't go again in place of an address typed after it. Returns
+    // the picked file's getter. The preview shows the picked file, or the book's own cover when none is (a pick taken back).
+    function coverChoice(d, book) {
+        var file = null, input = d.el.querySelector('[name="cover"]'), address = d.el.querySelector('[name="coverUrl"]');
+        var show = function () {
+            d.el.querySelector('.abp-cover-note').textContent = file ? file.name : '';
+            d.el.querySelector('.abp-edit-image').innerHTML = file && window.URL && URL.createObjectURL ? '<img class="abp-img" alt="" src="' + URL.createObjectURL(file) + '">'
+                : coverInner(imageUrl(book, 300));
+        };
+        input.addEventListener('change', function () {
+            file = input.files && input.files[0];
+            if (file) {
+                address.value = '';
+            }
+            show();
+        });
+        address.addEventListener('input', function () {
+            if (file && address.value.trim()) { // not a stray key press taken back
+                file = null;
+                input.value = ''; // the same file can be picked again
+                show();
+            }
+        });
+        return function () {
+            return file;
+        };
+    }
+
     function openEdit(book) {
         spinner(true);
         return api.get('Books/' + book.Id + '/Edit').then(function (e) {
@@ -6313,7 +6351,7 @@
                     '<div class="abp-edit-cover">' +
                         '<div class="abp-edit-image">' + coverInner(imageUrl(book, 300)) + '</div>' +
                         '<div class="abp-edit-cover-fields">' +
-                            '<label class="raised emby-button abp-upload">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/*" hidden></label>' +
+                            '<label class="raised emby-button abp-upload">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/jpeg,image/png,image/gif,image/webp" hidden></label>' +
                             inputField('coverUrl', 'Cover image URL', '', ' type="url" placeholder="https://"', 'Or upload one. Leave empty to keep the current cover.') +
                             '<div class="fieldDescription abp-cover-note"></div>' +
                         '</div>' +
@@ -6333,14 +6371,7 @@
                 'abp-edit');
             var form = d.el.querySelector('form');
             var f = function (name) { return form.querySelector('[name="' + name + '"]'); };
-            var coverFile = null;
-            f('cover').addEventListener('change', function () {
-                coverFile = f('cover').files && f('cover').files[0];
-                d.el.querySelector('.abp-cover-note').textContent = coverFile ? coverFile.name : '';
-                if (coverFile && window.URL && URL.createObjectURL) {
-                    d.el.querySelector('.abp-edit-image').innerHTML = '<img class="abp-img" alt="" src="' + URL.createObjectURL(coverFile) + '">';
-                }
-            });
+            var picked = coverChoice(d, book);
             form.addEventListener('submit', function (ev) {
                 ev.preventDefault();
                 var list = function (v) { return v.split(',').map(function (x) { return x.trim(); }).filter(Boolean); };
@@ -6359,24 +6390,19 @@
                 };
                 var saveBtn = form.querySelector('[type=submit]');
                 saveBtn.disabled = true;
-                var steps = Promise.resolve();
-                if (coverFile) {
-                    steps = steps.then(function () {
-                        return client().ajax({ type: 'POST', url: api.url('Books/' + book.Id + '/Image'), data: coverFile, contentType: coverFile.type || 'image/jpeg' });
+                var url = f('coverUrl').value.trim(), coverFile = picked();
+                // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
+                Promise.resolve().then(function () {
+                    return coverFile ? api.upload('Books/' + book.Id + '/Image', coverFile)
+                        : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
+                }).then(function () {}, function (e) { return e || 1; }).then(function (coverFailed) {
+                    return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
+                        toast(coverFailed ? 'Saved, but not the cover' : 'Saved');
+                        detailCache = {}; // its title, series and author show on other books' pages too
+                        if (coverFailed) saveBtn.disabled = false; else closeDialog(d);
+                        bookChanged(book.Id);
                     });
-                } else if (f('coverUrl').value.trim()) {
-                    steps = steps.then(function () {
-                        return api.post('Books/' + book.Id + '/ImageUrl', null, { Url: f('coverUrl').value.trim() });
-                    });
-                }
-                steps.then(function () {
-                    return api.post('Books/' + book.Id + '/Edit', null, body);
-                }).then(function () {
-                    toast('Saved');
-                    detailCache = {}; // its title, series and author show on other books' pages too
-                    closeDialog(d);
-                    bookChanged(book.Id);
-                }, function () {
+                }).then(null, function () {
                     saveBtn.disabled = false;
                     toast('Could not save changes');
                 });

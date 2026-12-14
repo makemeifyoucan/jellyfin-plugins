@@ -46,73 +46,22 @@ public sealed partial class M4bCombiner
             Directory.CreateDirectory(work);
             status.State = "running";
             status.Message = "Reading the files";
-            var found = await ProbeAllAsync(book, ct).ConfigureAwait(false);
-            if (CannotRead(book, found) is { } unreadable)
-            {
-                throw new InvalidOperationException(unreadable);
-            }
-
-            var probes = found.Select(p => p!).ToList();
-            outputs = Plan(book, oneFile, format, probes);
-            if (outputs.Count == 0)
-            {
-                throw new InvalidOperationException(AlreadyIn(book, format));
-            }
-
-            if (outputs.Any(o => !o.Copy) && !_encoder.SupportsEncoder(format.Encoder))
-            {
-                throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
-            }
+            outputs = await PlanJobAsync(book, oneFile, format, ct).ConfigureAwait(false);
 
             // On record before the first file is written, so a start after the server was killed finds what to clean up.
             var job = new RunningJob { Folder = folder, Work = work, Partials = outputs.Select(o => o.Partial).ToList(), Finals = outputs.Select(o => o.Final).ToList() };
             NoteJob(job);
             noted = true;
-            var cover = CoverPath(book);
-            var total = outputs.Sum(o => o.Seconds);
-            var before = 0.0;
-            for (var n = 0; n < outputs.Count; n++)
-            {
-                var o = outputs[n];
-                status.Message = o.Copy ? "Joining the files (no re-encoding)"
-                    : outputs.Count > 1 ? $"Encoding file {n + 1} of {outputs.Count} to {format.Name} {o.Kbps} kbps"
-                    : $"Encoding to {format.Name} {o.Kbps} kbps";
-                var done = before;
-                await EncodeAsync(book, o, format, cover, work, seconds =>
-                {
-                    if (total > 0)
-                    {
-                        status.Percent = Math.Clamp(Math.Round((done + seconds) / total * 100, 1), 0, 99.9);
-                    }
-                }, ct).ConfigureAwait(false);
-                before += o.Seconds;
-            }
-
+            await EncodeAllAsync(book, outputs, format, work, status, ct).ConfigureAwait(false);
             status.State = "verifying";
             status.Message = outputs.Count > 1 ? "Checking the new files" : "Checking the new file";
-            var checks = await ProbeEachAsync(outputs.Select(o => o.Partial).ToList(), (path, token) => FfTools.ProbeAsync(_encoder.ProbePath, path, token), ct).ConfigureAwait(false);
-            for (var n = 0; n < outputs.Count; n++)
-            {
-                var (o, check) = (outputs[n], checks[n]);
-                if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > Math.Max(3, o.Seconds * 0.005) || check.ChapterCount != o.Chapters.Count)
-                {
-                    var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;
-                    throw new InvalidOperationException(check is null
-                        ? $"The new file{which} can't be read."
-                        : $"The new file{which} doesn't match: {check.DurationSeconds:0}s and {check.ChapterCount} chapters, expected {o.Seconds:0}s and {o.Chapters.Count}.");
-                }
-            }
-
+            await VerifyAsync(outputs, ct).ConfigureAwait(false);
             Commit(book, folder, oneFile, outputs, job, ref keepRecord);
             ReportChanged(folder);
             status.State = "done";
             status.Percent = 100;
             status.OutputPath = outputs[0].Final;
-            status.Message = oneFile
-                ? $"Combined {book.Files.Count} files into {Path.GetFileName(outputs[0].Final)}. The originals are in {OriginalsFolder}."
-                : outputs.Count == 1
-                    ? $"Converted {Path.GetFileName(book.Files[outputs[0].Inputs[0]].Path)} to {Path.GetFileName(outputs[0].Final)}. The original is in {OriginalsFolder}."
-                    : $"Converted {outputs.Count} files to {format.Name}. The originals are in {OriginalsFolder}.";
+            status.Message = DoneMessage(book, oneFile, format, outputs);
             _logger.LogInformation("DogEar: {Message} ('{Title}')", status.Message, book.Title);
         }
         catch (Exception ex)
@@ -134,6 +83,76 @@ public sealed partial class M4bCombiner
         }
     }
 
+    // The new files, from the book's files read with ffprobe; refused when there is nothing to do or no encoder for it.
+    private async Task<List<Output>> PlanJobAsync(Book book, bool oneFile, AudioFormat format, CancellationToken ct)
+    {
+        var found = await ProbeAllAsync(book, ct).ConfigureAwait(false);
+        if (CannotRead(book, found) is { } unreadable)
+        {
+            throw new InvalidOperationException(unreadable);
+        }
+
+        var outputs = Plan(book, oneFile, format, found.Select(p => p!).ToList()); // CannotRead refused any null
+        if (outputs.Count == 0)
+        {
+            throw new InvalidOperationException(AlreadyIn(book, format));
+        }
+
+        if (outputs.Any(o => !o.Copy) && !_encoder.SupportsEncoder(format.Encoder))
+        {
+            throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
+        }
+
+        return outputs;
+    }
+
+    // Each new file in turn, the job's percent following the whole book's length.
+    private async Task EncodeAllAsync(Book book, List<Output> outputs, AudioFormat format, string work, CombineStatusDto status, CancellationToken ct)
+    {
+        var cover = CoverPath(book);
+        var total = outputs.Sum(o => o.Seconds);
+        var before = 0.0;
+        for (var n = 0; n < outputs.Count; n++)
+        {
+            var o = outputs[n];
+            status.Message = o.Copy ? "Joining the files (no re-encoding)"
+                : outputs.Count > 1 ? $"Encoding file {n + 1} of {outputs.Count} to {format.Name} {o.Kbps} kbps"
+                : $"Encoding to {format.Name} {o.Kbps} kbps";
+            var done = before;
+            await EncodeAsync(book, o, format, cover, work, seconds =>
+            {
+                if (total > 0)
+                {
+                    status.Percent = Math.Clamp(Math.Round((done + seconds) / total * 100, 1), 0, 99.9);
+                }
+            }, ct).ConfigureAwait(false);
+            before += o.Seconds;
+        }
+    }
+
+    // Each new file read back: its length and chapters as planned, or the job fails before anything moves.
+    private async Task VerifyAsync(List<Output> outputs, CancellationToken ct)
+    {
+        var checks = await ProbeEachAsync(outputs.Select(o => o.Partial).ToList(), (path, token) => FfTools.ProbeAsync(_encoder.ProbePath, path, token), ct).ConfigureAwait(false);
+        for (var n = 0; n < outputs.Count; n++)
+        {
+            var (o, check) = (outputs[n], checks[n]);
+            if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > Math.Max(3, o.Seconds * 0.005) || check.ChapterCount != o.Chapters.Count)
+            {
+                var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;
+                throw new InvalidOperationException(check is null
+                    ? $"The new file{which} can't be read."
+                    : $"The new file{which} doesn't match: {check.DurationSeconds:0}s and {check.ChapterCount} chapters, expected {o.Seconds:0}s and {o.Chapters.Count}.");
+            }
+        }
+    }
+
+    private static string DoneMessage(Book book, bool oneFile, AudioFormat format, List<Output> outputs) => oneFile
+        ? $"Combined {book.Files.Count} files into {Path.GetFileName(outputs[0].Final)}. The originals are in {OriginalsFolder}."
+        : outputs.Count == 1
+            ? $"Converted {Path.GetFileName(book.Files[outputs[0].Inputs[0]].Path)} to {Path.GetFileName(outputs[0].Final)}. The original is in {OriginalsFolder}."
+            : $"Converted {outputs.Count} files to {format.Name}. The originals are in {OriginalsFolder}.";
+
     // The commit: originals aside, the new files in place. If any of it fails, everything moved goes back, so the book is
     // left as it was (the new files are then deleted with the other leftovers). <paramref name="keepRecord"/> is set when
     // an original couldn't be put back: the job's record stays for the next start.
@@ -146,9 +165,10 @@ public sealed partial class M4bCombiner
         var originals = book.Files.Where((_, i) => converted.Contains(i)).Select(f => f.Path).ToList();
         job.Committing = true;
         job.NewPaths = newPaths;
+        job.Migration = Guid.NewGuid();
         job.Originals = originals.Select(f => new RunningMove { From = f, To = OriginalsTarget(folder, f) }).ToList();
         NoteJob(job);
-        var replaced = RecordMigration(book, newPaths);
+        RecordMigration(book, newPaths, job.Migration);
         var moved = new List<(string From, string To)>();
         var placed = new List<string>();
         try
@@ -167,7 +187,7 @@ public sealed partial class M4bCombiner
         }
         catch
         {
-            if (!UndoCommit(folder, placed, moved, newPaths, replaced))
+            if (!UndoCommit(folder, placed, moved, job.Migration, job.NewPaths))
             {
                 KeepUndo(job);
                 keepRecord = true;
@@ -430,8 +450,8 @@ public sealed partial class M4bCombiner
 
     // Undoes a commit cut off part way: the new files placed so far go (never an original's path: new files always get a
     // name of their own), the originals moved so far come back, and the migration recorded for it is forgotten (the
-    // earlier ones it replaced back, when known). Returns false when an original couldn't be put back (KeepUndo).
-    private bool UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, IReadOnlyList<string> newPaths, IReadOnlyList<PendingMigration>? replaced = null)
+    // earlier ones it replaced back). Returns false when an original couldn't be put back (KeepUndo).
+    private bool UndoCommit(string folder, IEnumerable<string> placed, List<(string From, string To)> moved, Guid migration, IReadOnlyList<string> newPaths)
     {
         foreach (var file in placed)
         {
@@ -439,7 +459,7 @@ public sealed partial class M4bCombiner
         }
 
         var back = RestoreOriginals(folder, moved);
-        ForgetMigration(newPaths, replaced);
+        ForgetMigration(migration, newPaths);
         return back;
     }
 
