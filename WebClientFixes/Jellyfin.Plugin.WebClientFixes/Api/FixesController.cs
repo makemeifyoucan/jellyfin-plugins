@@ -71,7 +71,7 @@ public sealed class FixesController : ControllerBase
 
     /// <summary>
     /// The script as sent: without its whole-line comments (lines whose first non-blank characters are //), the /* ... */
-    /// block it opens with (when nothing but white space follows its */ on that line), blank lines and the spaces around
+    /// block it opens with (when nothing but white space and comments follows its */ on that line), blank lines and the spaces around
     /// each line (its indentation, a quarter of its size); every line break of what is left stays, so automatic semicolons
     /// are as written. fixes.js is ES5 with no line continuations, so no string spans lines and none of that is inside
     /// one. Pure, for tests.
@@ -83,8 +83,8 @@ public sealed class FixesController : ControllerBase
     }
 
     // How many lines the opening /* ... */ block takes: none when the script doesn't open with one, when it never closes,
-    // or when anything but white space follows its */ on that line (a line ending with */ may hold code and a second
-    // comment after the block's own). The block's */ is the first after its /*, so "/*/" doesn't close it.
+    // or when anything but white space and comments follows its */ on that line (a line ending with */ may hold code
+    // between the block's own and a second comment). The block's */ is the first after its /*, so "/*/" doesn't close it.
     private static int HeaderLines(string[] lines)
     {
         if (!lines[0].TrimStart().StartsWith("/*", StringComparison.Ordinal))
@@ -97,11 +97,32 @@ public sealed class FixesController : ControllerBase
             var close = lines[i].IndexOf("*/", from, StringComparison.Ordinal);
             if (close >= 0)
             {
-                return lines[i][(close + 2)..].Trim().Length == 0 ? i + 1 : 0;
+                return OnlyComments(lines[i][(close + 2)..]) ? i + 1 : 0;
             }
         }
 
         return 0;
+    }
+
+    // Whether the rest of a line is only white space and comments: /* */ ones that close on it, and a // one at its end.
+    private static bool OnlyComments(string rest)
+    {
+        while (true)
+        {
+            rest = rest.TrimStart();
+            if (rest.Length == 0 || rest.StartsWith("//", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            var close = rest.StartsWith("/*", StringComparison.Ordinal) ? rest.IndexOf("*/", 2, StringComparison.Ordinal) : -1;
+            if (close < 0)
+            {
+                return false;
+            }
+
+            rest = rest[(close + 2)..];
+        }
     }
 
     // The coding's q, else (with star) "*"'s, wherever each is in the header: taken unless it is 0 or neither is there.

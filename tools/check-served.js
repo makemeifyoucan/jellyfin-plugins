@@ -3,8 +3,10 @@
 // tools/check-organization.js.
 //
 // Web Client Fixes (FixesController.StripComments) and Server Control Interface (PageScript.StripComments) send their
-// device script without the /* */ block it opens with (when nothing follows its */ on that line), the lines whose first
-// non-blank characters are //, blank lines, and the white space around each line. Every other line break stays, so
+// device script without the /* */ block it opens with (when only white space and comments follow its */ on that line),
+// the lines whose first non-blank characters are //, blank lines, and the white space around each line. (PageScript
+// still drops it when the first line holding */ ends with */: strip() differs from it only on a header whose last line
+// holds more than its */, or whose first is /*/, and sci.js's header closes on a line of its own.) Every other line break stays, so
 // automatic semicolons fall as written. That is safe only while nothing else in the script spans lines: a string
 // continued with a \ at a line's end, a template literal over lines, or another /* */ comment over lines would come out
 // changed, or broken. The other plugins are held to it too, ready for the same step (Plugin TODOs
@@ -38,8 +40,8 @@ const trimEnd = s => s.replace(TRAILING, '');
 const trim = s => trimEnd(trimStart(s));
 
 // The script as the plugins' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
-// when the script's first line starts with /* and nothing but white space follows the block's */ on its line; each line
-// is trimmed; the empty ones and those starting with // go; the rest are joined with \n.
+// when the script's first line starts with /* and nothing but white space and comments follows the block's */ on its
+// line; each line is trimmed; the empty ones and those starting with // go; the rest are joined with \n.
 function strip(src) {
     return kept(src).map(k => k.text).join('\n');
 }
@@ -53,8 +55,8 @@ function kept(src) {
 }
 
 // How many lines the opening /* */ block takes, which strip() drops: none when the first line doesn't start with /*,
-// when the block never closes, or when anything but white space follows its */ on that line (code, or code and another
-// comment: the line ending with */ doesn't say the block's own */ is last). Its */ is the first one after the /*.
+// when the block never closes, or when anything but white space and comments follows its */ on that line (a line ending
+// with */ may hold code between the block's own and a second comment). Its */ is the first one after the /*.
 function headerLines(lines) {
     if (!trimStart(lines[0]).startsWith('/*')) {
         return 0;
@@ -62,10 +64,25 @@ function headerLines(lines) {
     for (let i = 0, from = lines[0].indexOf('/*') + 2; i < lines.length; i++, from = 0) {
         const close = lines[i].indexOf('*/', from);
         if (close >= 0) {
-            return trim(lines[i].slice(close + 2)).length === 0 ? i + 1 : 0;
+            return onlyComments(lines[i].slice(close + 2)) ? i + 1 : 0;
         }
     }
     return 0;
+}
+
+// Whether the rest of a line is only white space and comments: /* */ ones that close on it, and a // one at its end.
+function onlyComments(rest) {
+    for (;;) {
+        rest = trimStart(rest);
+        if (rest.length === 0 || rest.startsWith('//')) {
+            return true;
+        }
+        const close = rest.startsWith('/*') ? rest.indexOf('*/', 2) : -1;
+        if (close < 0) {
+            return false;
+        }
+        rest = rest.slice(close + 2);
+    }
 }
 
 // ---------------------------------------------------------------- the checks

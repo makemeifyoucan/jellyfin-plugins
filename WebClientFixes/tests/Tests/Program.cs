@@ -635,12 +635,13 @@ var pageRows = string.Join(",", System.Text.RegularExpressions.Regex.Matches(con
 Check("0.18 catalogue: the settings page has a row for every fix, in catalogue order, its id beside its own switch", pageRows == string.Join(",", FixCatalog.All.Select(f => f.Id + "=" + switchOf.GetValueOrDefault(f.Id, "?"))), pageRows);
 var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();
 var sentLines = text.Split('\n');
+// fixes.js's header closes on a line of its own (checked below), where StripComments drops it whatever else it does.
 var headerLines = Array.FindIndex(sourceLines, l => l.Contains("*/", StringComparison.Ordinal)) + 1;
 bool Dropped(string l) => l.Length == 0 || l.StartsWith("//", StringComparison.Ordinal);
 // 0.17.1: every line sent is a line of the source less its indentation, in order, and every line left out is a
 // whole-line comment, a blank line or the header.
 var at = 0;
-var inOrder = sourceLines[0].StartsWith("/*", StringComparison.Ordinal) && headerLines > 1;
+var inOrder = sourceLines[0].StartsWith("/*", StringComparison.Ordinal) && headerLines > 1 && sourceLines[headerLines - 1] == "*/";
 var onlyComments = true;
 foreach (var line in sentLines)
 {
@@ -662,13 +663,15 @@ for (; at < sourceLines.Length; at++)
 var droppedLines = sourceLines.Skip(headerLines).Count(Dropped);
 Check("0.15 api: the script is sent as fixes.js less its header, whole-line comments, blank lines and indentation", text == FixesController.StripComments(source) && inOrder && onlyComments && sentLines.Length == sourceLines.Length - headerLines - droppedLines && !sentLines.Any(Dropped) && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
 Check("0.15 api: a comment's text inside a line of code stays (only whole lines go)", FixesController.StripComments("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n") == "var a = 1; // kept\nvar b = '//not a comment';" && FixesController.StripComments("/* one line */ var a;\n// gone\nvar b;") == "/* one line */ var a;\nvar b;");
-// The header goes only when nothing but white space follows its */, the first after its /*.
+// The header goes only when nothing but white space and comments follows its */, the first after its /*.
 foreach (var (name, input, expected) in new[]
 {
     ("code between it and a second comment on its line stays", "/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
     ("code between it and a second comment on its last line stays", "/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
     ("/*/ doesn't close itself: the block goes whole", "/*/\n still comment */\nvar a;", "var a;"),
     ("an empty block goes", "/**/\nvar a;", "var a;"),
+    ("it goes with comments after its */", "/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
+    ("it stays when a comment after its */ goes on over lines", "/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
 })
 {
     var got = FixesController.StripComments(input);
@@ -719,6 +722,9 @@ var stripCases = new[]
     "/* a\n */ init(); /* b */\nvar c;",
     "/*/\n still comment */\nvar a;",
     "/**/\nvar a;",
+    "/*\n * map\n */ /* global ApiClient */ // end\nx;",
+    "/* a\n */ /* b\n c */\nx;",
+    "/* a */ /* b *//\nx;",
 };
 var (strippedByTool, stripError) = StripByCheckServed(stripCases);
 Check("api: tools/check-served.js's strip() runs", stripError is null, stripError);

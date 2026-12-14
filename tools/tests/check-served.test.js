@@ -26,15 +26,18 @@ const breaks = strip('// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n');
 check('strip: every other line break stays', breaks === 'if (a) {\nb()\n(c)\n}', breaks);
 check('strip: an opening block with code after it on its last line stays, its lines trimmed',
     strip('/* a\n */ var x;\n// y\nz;') === '/* a\n*/ var x;\nz;', strip('/* a\n */ var x;\n// y\nz;'));
-// The opening block goes only when nothing but white space follows its first */: a last line that also ends with
-// another comment keeps the code between the two.
-for (const [src, expected] of [
-    ["/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"],
-    ['/* a\n */ init(); /* b */\nvar c;', '/* a\n*/ init(); /* b */\nvar c;'],
+// The opening block goes only when nothing but white space and comments follows its first */: a last line that also
+// ends with another comment keeps the code between the two, and a comment that goes on to the next line keeps it all.
+for (const [what, src, expected] of [
+    ['code between it and a second comment on its line stays', "/* map */ 'use strict'; /* note */\nvar a;",
+        "/* map */ 'use strict'; /* note */\nvar a;"],
+    ['code between it and a second comment on its last line stays', '/* a\n */ init(); /* b */\nvar c;',
+        '/* a\n*/ init(); /* b */\nvar c;'],
+    ['it goes with comments after its */', '/*\n * map\n */ /* global ApiClient */ // end\nx;', 'x;'],
+    ['it stays when a comment after its */ goes on over lines', '/* a\n */ /* b\n c */\nx;', '/* a\n*/ /* b\nc */\nx;'],
 ]) {
     const got = strip(src);
-    check(`strip: code between the opening block and a second comment on its last line stays (${JSON.stringify(src)})`,
-        got === expected, got);
+    check(`strip: the opening block: ${what}`, got === expected, got);
 }
 const slashStar = strip('/*/\n still comment */\nvar a;');
 check('strip: the opening /* doesn\'t count as its own close (/*/ opens a block)', slashStar === 'var a;', slashStar);
@@ -75,6 +78,8 @@ check('stripped, it doesn\'t parse: filed at the source line of its error, acorn
 found = texts('/* a\n */ var x; /* b */\ny;\n');
 check('an opening block with code after its */ on a line ending in */: the rule keeps it, so it may not span lines',
     found.length === 1 && found[0].startsWith('1: a /* */ comment over lines (lines 1-2)'), found);
+found = texts('/*\n * map\n */ /* global ApiClient */\nx;\n');
+check('an opening block with only a comment after its */: it goes, nothing found', found.length === 0, found);
 found = texts('/*/ x\n */\ny;\n');
 check('an opening block whose first line is /*/: its /* isn\'t its */, so the block goes whole', found.length === 0
     && findAll('/*/ x\n */\ny;\n').stripped === 'y;', found);
