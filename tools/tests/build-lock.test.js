@@ -64,13 +64,14 @@ function run(args, opts = {}) {
 }
 // A command run as another conversation would, through an outer flock of the lock.
 const underLock = (args, opts) => run(['flock', '-o', LOCK, ...args], opts);
-// Another conversation holding the lock for ms, from a process that isn't the caller's parent.
-function holdFor(ms) {
-    const h = spawn('flock', ['-o', LOCK, 'sleep', String(ms / 1000)], { stdio: 'ignore' });
+// Another conversation holding the lock, from a process that isn't the caller's parent: returned once it holds it.
+function hold(cmd, args, opts) {
+    const h = spawn(cmd, args, { stdio: 'ignore', ...opts });
     holders.push(h);
     for (let i = 0; i < 200 && spawnSync('flock', ['-n', LOCK, 'true']).status === 0; i++) sleepMs(10);
     return h;
 }
+const holdFor = (ms) => hold('flock', ['-o', LOCK, 'sleep', String(ms / 1000)]);
 const waited = (r) => /waiting for the build lock \(.*build\.lock\), held by pid \d+ in .*: flock -o .*sleep/.test(r.err);
 
 // ---- where the lock is ----
@@ -118,13 +119,21 @@ h = holdFor(1500);
 r = bash(`build_lock_holders() { :; }; build_lock_take "${LOCK}" true`);
 check('take, no holder found: says it waits, without one', r.err === `waiting for the build lock (${LOCK})\n`, r);
 h.kill('SIGKILL');
-// Where /proc/locks names another device than stat gives (btrfs subvolumes, overlayfs), no holder is found by its key:
-// the waiting message says so without one.
-const noKey = 'build_lock_key() { echo 00:00:0; }; ';
-h = holdFor(1500);
-r = run(['bash', '-c', `. "${helper}"; ${noKey}build_lock_take "${LOCK}" true`], { env: {} });
-check('take, no key match: says it waits, without a holder to name', r.err.includes(`waiting for the build lock (${LOCK})\n`), r);
-h.kill('SIGKILL');
+// A shell that took it through a descriptor (/proc/locks names the flock(1) that took it, long gone), with children
+// that share the descriptor: the shell alone is named, with its folder and command.
+h = hold('bash', ['-c', `exec 9>>"${LOCK}"; flock 9; sleep 1.5 & sleep 1.5`], { cwd: scratch });
+// Once both its children share the descriptor.
+const children = () => {
+    try { return fs.readFileSync(`/proc/${h.pid}/task/${h.pid}/children`, 'utf8').split(' ').filter(Boolean).length; }
+    catch { return 0; }
+};
+for (let i = 0; i < 200 && children() < 2; i++) sleepMs(10);
+// build_lock_take returns once every descriptor sharing the lock is closed: the next check starts with it free.
+r = bash(`build_lock_take "${LOCK}" true`);
+const named = r.err.match(/held by pid/g) || [];
+check('take, held by a shell\'s descriptor: names the shell alone, with its folder and command',
+    named.length === 1 && r.err.includes(`held by pid ${h.pid} in ${scratch}: bash -c exec 9>>`) &&
+    !r.err.includes('No such file'), r);
 
 // ---- build.sh ----
 

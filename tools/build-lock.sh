@@ -30,19 +30,36 @@ build_lock_path() {
     echo "$git/build.lock"
 }
 
-# The lock's "major:minor:inode" as /proc/locks writes it (device numbers in hex, Linux's st_dev encoding).
-build_lock_key() {
-    local dev ino
-    read -r dev ino < <(stat -c '%d %i' "$1") || return 1
-    printf '%02x:%02x:%s' $(((dev >> 8) & 0xfff)) $(((dev & 0xff) | ((dev >> 12) & 0xfff00))) "$ino"
+# True when the descriptor FD (/proc/PID/fd/N) holds a lock: its fdinfo lists the lock only while it holds it (not once
+# unlocked, or after a refused flock -n).
+build_lock_fd_locked() {
+    grep -q '^lock:.*FLOCK' "${1%/fd/*}/fdinfo/${1##*/}" 2>/dev/null
 }
 
-# The pids /proc/locks names as holding LOCK, one a line, for the waiting message: the process that took it (flock(1)
-# itself, under `flock -o`).
+# The parent of the process PID.
+build_lock_ppid() {
+    awk '/^PPid:/ { print $2 }' "/proc/$1/status" 2>/dev/null
+}
+
+# The pids holding LOCK, one a line, for the waiting message: each process with a descriptor that holds it (flock(1)
+# itself, under `flock -o`), found by the lock's path, as build_lock_held finds it. Not through /proc/locks: its device
+# and inode differ from stat's on btrfs subvolumes and overlayfs, and when a shell took the lock (`exec 9>LOCK;
+# flock 9`) it names the flock(1) that took it, long gone (its pid maybe another process's since). The shell's children
+# share its descriptor: only the topmost holder is named. Another user's holder can't be read, and isn't named.
 build_lock_holders() {
-    local key
-    [ -e "$1" ] && key=$(build_lock_key "$1") || return 0
-    awk -v key="$key" '$2 == "FLOCK" && $3 == "ADVISORY" && $6 == key { print $5 }' /proc/locks 2>/dev/null
+    local path fd pid held=()
+    [ -e "$1" ] || return 0
+    path=$(readlink -f "$1")
+    # Every process's descriptors in one find (a readlink for each would start thousands of processes on a desktop),
+    # compared with the path exactly (find's -lname takes a pattern).
+    while IFS= read -r fd; do
+        pid=${fd#/proc/}
+        build_lock_fd_locked "$fd" && held+=("${pid%%/*}")
+    done < <(find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%l\t%p\n' 2>/dev/null |
+        LOCK_PATH="$path" awk -F '\t' '$1 == ENVIRON["LOCK_PATH"] { print $2 }')
+    for pid in "${held[@]}"; do
+        [[ " ${held[*]} " == *" $(build_lock_ppid "$pid") "* ]] || echo "$pid"
+    done
 }
 
 # Held when this process or a parent holds it through a descriptor of its own: flock(1) under `flock -o`, or a shell
@@ -73,7 +90,7 @@ build_lock_take() {
         [ -n "$pid" ] || echo "waiting for the build lock ($lock)" >&2
         for pid in $pid; do
             echo "waiting for the build lock ($lock), held by pid $pid in $(readlink "/proc/$pid/cwd" 2>/dev/null):" \
-                "$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" >&2
+                "$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline")" >&2
         done
     fi
     exec flock -o "$lock" "$@"
