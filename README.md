@@ -50,14 +50,17 @@ it installs the npm packages again if `node_modules` isn't what `package-lock.js
 offline, with `--refdir`, it keeps what is installed, which must then hold acorn and the rest already), runs the tests
 of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files against the organization
 rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A plugin's
-`tests/organization.json` lists what it still carries (`{}` when nothing); a plugin without it fails. A compiler,
-analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build, `build.sh`'s or
-a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet
-build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch).
-With `--refdir`, every plugin project and test project compiles against the same Jellyfin DLLs from that folder, those
-of `Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a folder without
-`MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this way against a
-development build.
+`tests/organization.json` lists what it still carries (`{}` when nothing); a plugin without it fails. Each script must
+also stay the same code when the plugin's server sends it without its comments (the opening `/* */` block, whole-line
+`//` comments, blank lines and the white space around each line): nothing else in it spans lines, no string or template
+literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and stripped).
+A compiler, analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build,
+`build.sh`'s or a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one,
+a plain `dotnet build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no
+such switch). With `--refdir`, every plugin project and test project compiles against the same Jellyfin DLLs from that
+folder, those of `Jellyfin.Controller`'s NuGet graph (`Directory.Build.targets`), whatever its own project lists; a
+folder without `MediaBrowser.Controller.dll` stops the build, naming it. `tools/dev-check.sh` compiles each plugin this
+way against a development build.
 
 Each plugin is built, tested and run on its own while it is worked on: `--plugin`, and the live server with only that
 plugin installed (below). Some tests load a sibling plugin when it is built, to check that the two work side by side;
@@ -86,8 +89,9 @@ install, stops it before it downloads or stops anything); it lists the plugins t
 the build lock (`tools/build-lock.sh`), taken around the whole check, which stops the server however it ends:
 `flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c
 'trap "./tools/live-server.sh stop" EXIT; ./tools/live-server.sh && ...'` (the main checkout's `.git`, from a worktree
-too). Outside it, the script refuses and prints that command. `build.sh` and `dev-check.sh` take the lock themselves,
-waiting while another build or check holds it.
+too). Outside it, the script refuses and prints that command. `build.sh`, `dev-check.sh`,
+`ServerControlInterface/tools/live-two-copies.sh` and `live-server.sh stop` take the lock themselves
+(`build_lock_enter`), waiting while another build or check holds it.
 `live-pages.js` signs in, opens the settings page of each of this repository's plugins the server lists, saves
 screenshots and fails on a page that doesn't open, a script error, or a plugin listed but not active.
 `live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the CPU

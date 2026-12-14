@@ -1,7 +1,7 @@
 // build.sh's test runs, on a copy of build.sh in a made-up repository: a plugin with stand-in suites, and stand-ins
-// for dotnet, tools/npm-install.sh, tools/check-organization.js and tools/package.py, each of which logs its call. A
-// failing suite shows its FAIL lines (or, with none, the end of its output) and names its kept log; the suites after
-// it still run; the build exits 1 before packaging. Run: node tools/tests/build.test.js
+// for dotnet, tools/npm-install.sh, tools/check-organization.js, tools/check-served.js and tools/package.py, each of
+// which logs its call. A failing suite shows its FAIL lines (or, with none, the end of its output) and names its kept
+// log; the suites after it still run; the build exits 1 before packaging. Run: node tools/tests/build.test.js
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -47,6 +47,11 @@ function repo(suites) {
     write(path.join(dir, 'tools', 'npm-install.sh'), '#!/bin/bash\n', 0o755);
     write(path.join(dir, 'tools', 'check-organization.js'),
         `require('fs').appendFileSync(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'organization\\n');\n`);
+    // The served check fails with FAKE_SERVED_FAIL set, as on a script with a string over lines.
+    write(path.join(dir, 'tools', 'check-served.js'),
+        `require('fs').appendFileSync(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'served\\n');\n`
+        + 'if (process.env.FAKE_SERVED_FAIL) {\n'
+        + '    console.log("x.js:2: a template literal over lines");\n    process.exit(1);\n}\n');
     write(path.join(dir, 'tools', 'package.py'),
         `open(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'a').write('package\\n')\n`);
     write(path.join(dir, 'Fake', 'Jellyfin.Plugin.Fake', 'Fake.csproj'), '');
@@ -84,6 +89,9 @@ check('all pass: exit 0, each suite shows only its last line, packaged', r.statu
     r.out.includes('tools-a: 1 passed, 0 failed') && !r.out.includes('ok line') && r.out.includes('cs: 1 passed') &&
     r.out.includes('js-b: 0 passed') && r.calls[r.calls.length - 1] === 'package', r);
 check('all pass: no log is left behind', r.logs.length === 0, r.logs);
+check('all pass: the organization and served checks run, in that order, before anything is built',
+    r.calls.indexOf('organization') >= 0 && r.calls.indexOf('served') === r.calls.indexOf('organization') + 1 &&
+    r.calls.indexOf('served') < r.calls.findIndex((c) => c.startsWith('dotnet')), r.calls);
 
 // ---- plugin suites: a failure is shown, the rest still run, nothing is packaged ----
 
@@ -168,7 +176,15 @@ r = build(repo({
 check('a failing tools suite: shown, the next tools suite runs, then the build stops before building', r.status === 1 &&
     r.out.includes('FAIL tools check') && r.calls.includes('suite tools-b') &&
     !r.calls.some((c) => c.startsWith('dotnet')) && !r.calls.includes('suite js-c') && !r.calls.includes('package'), r);
-check('a failing tools suite: the organization check doesn\'t run either', !r.calls.includes('organization'), r.calls);
+check('a failing tools suite: the organization and served checks don\'t run either',
+    !r.calls.includes('organization') && !r.calls.includes('served'), r.calls);
+
+// ---- a script that isn't the same code served stripped stops the build before it builds anything ----
+
+r = build(repo({ 'Fake/tests/js/a.test.js': suite('js-a', []) }), { FAKE_SERVED_FAIL: '1' });
+check('a failing served check: its finding shown, and the build stops before building, testing or packaging',
+    r.status !== 0 && r.out.includes('== served: Fake') && r.out.includes('x.js:2: a template literal over lines') &&
+    !r.calls.some((c) => c.startsWith('dotnet')) && !r.calls.includes('suite js-a') && !r.calls.includes('package'), r);
 
 // ---- a build that fails (set -e stops it) leaves no log behind ----
 

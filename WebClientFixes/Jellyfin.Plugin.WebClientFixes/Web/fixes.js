@@ -13,8 +13,9 @@
  * Layout: set-up; shared helpers (modes and the console, telling the server, the page, requests, waiting for
  * jellyfin-web's objects, playback, the query cache, the Chromecast player, Web Audio); then one section per fix, in
  * the settings page's order (Android, phones, TVs, computers, every device), each ending with FIXES['<id>'], the
- * function that installs its hooks. playing-favorite, app-script-cache and sessions-hardware have no section: they work
- * on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs, Web/SessionsHardware.cs). The sections over 300 lines are split into sub-sections
+ * function that installs its hooks. playing-favorite, app-script-cache, sessions-hardware and library-add-scan have no
+ * section: they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs, Web/SessionsHardware.cs,
+ * Web/LibraryAddScan.cs). The sections over 300 lines are split into sub-sections
  * (// ---): dashboard-live (the Devices list; the Activity and Alerts lists; the hooks), home-rows (rows marked stale
  * and their fetches; watch-status changes; the hooks) and next-stop (the gap, the move and the players; a Stop in a gap
  * or a move; the Stop carried out; the next item's plays; the hooks). Then the start, which calls those for the fixes
@@ -6785,8 +6786,8 @@
     // now-playing bar, Shift+N, a media key or headset, the Android app's notification, Up Next's Start Now, Previous,
     // a remote control). The Still Watching plugin (plugins/stillWatching/plugin.ts, a preplay interceptor) starts its
     // session over only for a play's first item (isFirstItem) or once the question is answered; when the session has
-    // lasted the set time and the set number of episodes has played (by default 90 min and 3), it asks before every
-    // episode. playbackManager's nextTrack and previousTrack call playInternal with the previous media source, so
+    // lasted the set time and the set number of episodes has played or the user has been idle that long (by default
+    // 90 min and 3), it asks before every episode. playbackManager's nextTrack and previousTrack call playInternal with the previous media source, so
     // isFirstItem is false (`playOptions.isFirstItem || !prevSource`) for the user's Next as for the automatic advance
     // at an episode's end, which is the same nextTrack: the plugin can't tell them apart. A pick from the queue
     // (setCurrentPlaylistItem) passes no source, so it starts a session already.

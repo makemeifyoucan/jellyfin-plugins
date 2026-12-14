@@ -6,7 +6,8 @@ Web Client Fixes' own parts.
 
 ## A fix's parts
 
-- **Its parts:** an entry in `Fixes.cs` (id, name, log wording, switch, how it's checked, what one look settles), its
+- **Its parts:** an entry in `Fixes.cs` (id, name, log wording, switch, how it's checked, what one look settles,
+  `OnServer` for a fix made on the server alone), its
   switch in `PluginConfiguration`, a section in `Web/fixes.js` in the settings page's order ending with
   `FIXES['<id>']`, a row in README's table and a bullet under *Checking*, and tests in `tests/js/fixes.test.js` for the
   fix, check and watch modes.
@@ -51,13 +52,6 @@ with Brotli), its start-up time (the shared `tools/live-start.js` with `WebClien
 real Jellyfin) and its wraps, each function once and the fixes in each chain counted (the browser tests); its README's
 *Build and test* has the details. When one fails, make the change cheaper first. A new wrap, or a fix joining a chain,
 in the recorded list raises that budget: only on purpose, and say why in the commit.
-
-## Review levels
-
-On top of the root `CLAUDE.md`'s list, these take an `xhigh` review: `keepMarks` and the shared hooks (`chainMethod`,
-`beforeMethod`, `afterMethod`, `onPlay`, `onTrigger`, `wrapFetch`, `onInvalidate`, `onXhrOpen`, `wrapGetter`), the fixes
-on the playback path (`stale-player`, `stream-*`, `next-stop`, `early-tracks`, `wake-audio`, `audio-*`), the reports and
-their counts (`report`, `FixLog`, `applied.json`), and the server's index injection and request filters (`Web/`).
 
 ## When to do what
 
