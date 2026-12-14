@@ -94,7 +94,10 @@
  * 'Transcode', or {method, copyTimestamps}), and play({method}) decides for one call. A retry (EnableDirectPlay false)
  * always transcodes, unless the item says SupportsTranscoding: false; AllowVideoStreamCopy and AllowAudioStreamCopy
  * false (a change of stream's params) end its URL with allowVideoStreamCopy=false and allowAudioStreamCopy=false, as
- * 12.4's server does, so a play that always fails is retried twice, then ends in 'playbackerror'. Items: {Id, Name, Type, MediaType, ServerId,
+ * 12.4's server does, so a play that always fails is retried twice, then ends in 'playbackerror'. A transcode's URL is
+ * the server's: /audio/<id>/master.m3u8 for HLS, /Audio/<id>/stream.<container> otherwise, where 12.4's server writes
+ * /audio/ (lowercase) too: DogEar's player.test.js ('boost (a remote source the server transcodes): CORS kept') looks
+ * for http://srv/Audio/t1/, so the fake keeps the old case there until that check changes. Items: {Id, Name, Type, MediaType, ServerId,
  * RunTimeTicks, Container, AudioCodec, IsRemote, Path, SupportsTranscoding}: a remote source (IsRemote) with an http
  * Path that direct-plays starts from that address, another origin (createStreamInfo's enableDirectPlay); without one,
  * or in a change of stream, from the server's.
@@ -750,7 +753,9 @@ function makePlaybackManager(window, player, options) {
                 // MediaInfoHelper.cs (12.4) 327-335: added after the URL when the request says so (null is true)
                 + (q.allowVideoStreamCopy === false ? '&allowVideoStreamCopy=false' : '')
                 + (q.allowAudioStreamCopy === false ? '&allowAudioStreamCopy=false' : '');
-            source.TranscodingUrl = '/Audio/' + id + (protocol === 'hls' ? '/main.m3u8?' : '/stream.' + tc + '?') + query;
+            // StreamInfo.ToUrl (12.4, MediaBrowser.Model/Dlna/StreamInfo.cs 885-908): /audio/<id>/master.m3u8 for HLS, else
+            // /audio/<id>/stream.<container>; the progressive one keeps /Audio/ here (the header says why)
+            source.TranscodingUrl = (protocol === 'hls' ? '/audio/' + id + '/master.m3u8?' : '/Audio/' + id + '/stream.' + tc + '?') + query;
             source.TranscodingSubProtocol = protocol;
             source.TranscodingContainer = tc;
         }

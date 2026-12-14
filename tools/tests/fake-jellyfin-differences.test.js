@@ -331,11 +331,29 @@ async function failingPlayGivesUp() {
         { heard, errors: t.pm.errors, messages: t.pm.messages });
 }
 
+// ---- an audio HLS transcode's address
+
+// 12.4's server builds a transcode's URL in StreamInfo.ToUrl (MediaBrowser.Model/Dlna/StreamInfo.cs 885-908):
+// /audio/<id>/master.m3u8 for HLS; jellyfin-web plays mediaSource.TranscodingUrl on the server's address
+// (playbackmanager.js 2904-2908), as application/x-mpegURL.
+async function hlsTranscodeUrl() {
+    const name = 'an audio HLS transcode: ';
+    const t = setup({ answer: () => 'Transcode' });
+    t.player.getDeviceProfile = () => t.window.Promise.resolve({
+        DirectPlayProfiles: [], TranscodingProfiles: [{ Type: 'Audio', Context: 'Streaming', Protocol: 'hls', Container: 'ts', AudioCodec: 'aac' }]
+    });
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    const si = t.pm.streamInfos[0] || {};
+    check(name + 'the server\'s address, /audio/<id>/master.m3u8', /^http:\/\/srv\/audio\/b1\/master\.m3u8\?/.test(si.url || '')
+        && si.mimeType === 'application/x-mpegURL' && si.playMethod === 'Transcode', { url: si.url, mimeType: si.mimeType });
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
     pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
-    failingPlayGivesUp];
+    failingPlayGivesUp, hlsTranscodeUrl];
 
 run(async () => {
     for (const section of SECTIONS) {
