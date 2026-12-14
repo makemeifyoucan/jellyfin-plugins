@@ -518,8 +518,16 @@ var stripCases = scripts.Select(Source).Concat(stripEdges.Select(c => c.Item1)).
     "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
     "/* a */ /* b *//\nx;",
 }).ToArray();
-var (strippedByTool, stripError) = StripByCheckServed(stripCases);
+// Every run of up to three of these after a header's */, on a header of one line and of two: hand-picked cases miss
+// what the next change of the rule turns on, these find it whichever plugin's copy changed.
+var afterClose = new[] { string.Empty, " ", "/* x */", "/* x", "// x", "\r", "\u2028", "\u2029", "y;", "*/", "/" };
+var tails = afterClose.SelectMany(x => afterClose.SelectMany(y => afterClose.Select(z => x + y + z))).Distinct();
+var generated = tails.SelectMany(t => new[] { $"/* a */{t}\nz;", $"/* a\n */{t}\nz;" }).ToArray();
+var (strippedByTool, stripError) = StripByCheckServed(stripCases.Concat(generated).ToArray());
 Check("tools/check-served.js's strip() runs", stripError is null, stripError);
+var differing = strippedByTool is null ? generated : generated.Where((c, i) => strippedByTool[stripCases.Length + i] != ClientController.StripComments(c)).ToArray();
+Check($"tools/check-served.js's strip() gives what StripComments does (all {generated.Length} headers followed by up to three of comments, code and line ends)",
+    differing.Length == 0, $"{differing.Length} differ, first {System.Text.Json.JsonSerializer.Serialize(differing.FirstOrDefault())}");
 for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
 {
     var name = i < scripts.Length ? scripts[i] : $"case {i - scripts.Length + 1}";
