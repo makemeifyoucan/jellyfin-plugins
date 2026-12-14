@@ -14,9 +14,10 @@ The plugin's C# is the folder of <Folder>/Jellyfin.Plugin.*/*.csproj (its tests'
 3. The same order of serialized members in each type declared in one file: System.Text.Json and XmlSerializer follow
    declaration order (public properties, expression-bodied ones included, and public fields). A type split over several
    files has no order the code can rely on, so only its set of members is compared; a stored shape must stay in one file.
-4. The same order of static field initializers in each file of a type (they run in that order), and no initializer
-   naming a static field, property or method of the same type declared in another of its files (across files the
-   compiler picks the order, and a method can read a static that hasn't been set yet).
+4. The same order of static field and property initializers in each file of a type (they run in that order), and no
+   new initializer naming a static field, property or method of the same type declared in another of its files
+   (across files the compiler picks the order, and a method can read a static that hasn't been set yet); one base
+   already had isn't this change's.
 
 It relies on the code's layout (four spaces a level, as the build's formatting keeps it), and it can't check a string
 literal that spans lines (exit 2). Exit 0: nothing changed but layout. Exit 1: each difference is printed. Exit 2: can't
@@ -34,11 +35,21 @@ TYPE = re.compile(r'^(?:\[.*\]\s*)?(?:(?:public|internal|private|protected|file|
 TYPE_EXPR = r'(?:\((?:[^()]|\([^()]*\))*\)|[\w<>\[\],?.\s])+?'
 MEMBER = re.compile(r'^(?:\[.*?\]\s*)*public\s+(?!(?:static|const|class|record|struct|interface|enum|delegate|event)\b)'
                     + TYPE_EXPR + r'\s(\w+)\s*(\{|=>|=(?!>)|;)')
-STATIC_INIT = re.compile(r'^(?:(?:public|internal|private|protected)\s+)?(?:static\s+readonly|readonly\s+static|static)\s+'
-                         r'(?!class|record|struct)' + TYPE_EXPR + r'\s(\w+)\s*=(?!>)(.*)$')
-STATIC_NAME = re.compile(r'\bstatic\b(?!\s+(?:class|record|struct))[^=(;{]*?\s(\w+)\s*(?:\{|=>|=|;)')
-STATIC_METHOD = re.compile(r'\bstatic\b(?!\s+(?:class|record|struct))[^=;{]*?\s(\w+)\s*(?:<[^>]*>)?\s*\(')
+# A static member declared on a line (read on its code, literals blanked): its attributes (brackets one deep inside:
+# typeof(int[][])), its modifiers before static (any words: private protected), static, then those that can follow it
+# (static readonly, static volatile). A static lambda's static comes after other text.
+BRACKETS = r'\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]'   # brackets, two deep inside
+STATIC = r'^(?:' + BRACKETS + r'\s*)*(?:\w+\s+)*static\b(?!\s+(?:class|record|struct))'
+STATIC_INIT = re.compile(STATIC + r'\s+(?:(?:readonly|volatile|new|unsafe)\s+)*' + TYPE_EXPR
+                         + r'\s(\w+)\s*(?:\{\s*get;\s*(?:(?:\w+\s+)?(?:set|init);\s*)?\}\s*)?=(?![>=])(.*)$')
+STATIC_NAME = re.compile(STATIC + r'\s+' + TYPE_EXPR + r'\s(\w+)\s*(?:\{|=>|=|;)')
+STATIC_METHOD = re.compile(STATIC + r'[^=;{]*?\s(\w+)\s*(?:<[^>]*>)?\s*\(')
+NAMELESS = re.compile(r'\b(?:const|operator)\s')   # a constant or an operator: no static an initializer can read early
 SETTABLE = re.compile(r'\b(?:set|init)\s*;')
+# A string literal's start: its prefixes ($ interpolated, @ verbatim) and its run of quotes (three or more: raw).
+STRING_START = re.compile(r'([$@]*)("+)')
+CHAR = re.compile(r"'(?:\\.[^']*|[^'\\])'")   # a char literal: '"', '\'', '\u0022'
+LITERAL_OR_COMMENT = re.compile(r'["\'/]')   # a line with none of these is all code
 
 
 class CantCheck(Exception):
@@ -57,21 +68,134 @@ def sources(rev):
     return {n: git('show', f'{rev}:{n}') for n in names}
 
 
-def spans_lines(line):
-    """Whether a string literal on this line goes on to the next (a raw or verbatim string over several lines)."""
-    if '"""' in line:
-        return True
-    s = re.sub(r"'(?:\\.|[^'\\])'", '', line).replace('\\\\', '').replace('\\"', '').replace('""', '')
-    return s.count('"') % 2 == 1
+def code_end(line, i, hole=False, out=None, keep=False):
+    """Where code from i ends: the line's length (a comment ends it too), or, in an interpolated string's hole, past
+    the } or the format's : that ends it. None when a string in it, or the hole, doesn't close on this line. out, when
+    given, gets the code read: each string or char literal as "" (an interpolated string's holes kept before it), or
+    as written with keep, a comment as a space."""
+    depth = 0   # parentheses, brackets and braces open within a hole: a : or } there doesn't end it
+    while i < len(line):
+        c = line[i]
+        if line.startswith('//', i):
+            break
+        if line.startswith('/*', i):
+            end = line.find('*/', i + 2)
+            if end < 0:
+                if out is not None:
+                    out.append('/*')   # line_codes reads the next line as in the comment
+                break
+            i = end + 2
+            if out is not None:
+                out.append(' ')
+        elif (end := literal_end(line, i, None if keep else out)) != i:
+            if end is None:
+                return None
+            if out is not None:
+                out.append(line[i:end] if keep else '""')
+            i = end
+        elif hole and depth == 0 and (c == '}' or c == ':' and '::' not in line[i - 1:i + 2]):
+            return i + 1
+        else:
+            depth += c in '([{'
+            depth -= c in ')]}'
+            i += 1
+            if out is not None:
+                out.append(c)
+    return None if hole else len(line)
 
 
-def header(lines, i):
-    """A type header and the lines it continues on while its parentheses are open: (text, index of its last line)."""
-    text, j = lines[i].strip(), i
-    while text.count('(') > text.count(')') and j + 1 < len(lines):
+def literal_end(line, i, out=None):
+    """Past the string or char literal that starts at i (None when it goes on to the next line), or i when none does.
+    out: as code_end's, for an interpolated string's holes."""
+    if line[i] == "'" and (m := CHAR.match(line, i)):
+        return m.end()
+    if line[i] in '$@"' and (m := STRING_START.match(line, i)):
+        return string_end(line, m, out)
+    return i
+
+
+def string_end(line, m, out=None):
+    """Where the string literal m opens ends, or None when it goes on to the next line. A raw string ends at its own
+    run of quotes; a verbatim one at a quote not doubled; a regular one at a quote not escaped by a backslash. An
+    interpolated one's holes are code, which can hold strings of their own; a hole's format, after its :, is the
+    string's text again. A raw string's hole opens with as many braces as it has $ (braces before those are text)."""
+    prefix, quotes = m.group(1), len(m.group(2))
+    verbatim, dollars = '@' in prefix, prefix.count('$')
+    raw = quotes >= 3 and not verbatim
+    close = '"' * quotes if raw else '"'
+    i = m.end() if raw else m.start(2) + 1
+    while i < len(line):
+        c = line[i]
+        if not raw and line.startswith(c * 2, i) and (c == '"' and verbatim or c in '{}' and dollars):
+            i += 2
+        elif line.startswith(close, i):
+            return i + len(close)
+        elif c == '\\' and not verbatim and not raw:
+            i += 2
+        elif c == '{' and dollars:
+            n = len(line[i:]) - len(line[i:].lstrip('{'))   # the run of braces
+            if n < dollars:
+                i += n
+                continue
+            if out is not None:
+                out.append(' ')
+            i = code_end(line, i + n, hole=True, out=out)
+            if i is None:
+                return None
+        else:
+            i += 1
+    return None
+
+
+def line_codes(lines, keep=False):
+    """Each line's code (code_end's out: literals as "", or as written with keep, comments as spaces), a /* */ comment
+    carried on from line to line; None for a line whose string literal goes on to the next."""
+    codes, comment = [], False
+    for line in lines:
+        if comment:
+            end = line.find('*/')
+            if end < 0:
+                codes.append('')
+                continue
+            line = line[end + 2:].lstrip()
+        if line.startswith('#') or not LITERAL_OR_COMMENT.search(line):   # a #region's text is no comment
+            code, comment = line, False
+        else:
+            out = []
+            if code_end(line, 0, out=out, keep=keep) is None:
+                codes.append(None)
+                comment = False
+                continue
+            code = ''.join(out)
+            comment = code.endswith('/*')
+            code = (code[:-2] if comment else code).lstrip()   # a comment the line opens with: the code starts after
+        codes.append(code)
+    return codes
+
+
+def statement_ends(code):
+    """Whether code (line_codes') holds a ; outside its parentheses, brackets and braces: a lambda's body doesn't end
+    the statement it is in."""
+    depth = 0
+    for c in code:
+        depth += c in '([{'
+        depth -= c in ')]}'
+        if c == ';' and depth <= 0:
+            return True
+    return False
+
+
+def header(lines, codes, i):
+    """A type header and the lines it continues on while its parentheses are open: (text, index of its last line). The
+    text keeps its literals but no comment. lines are stripped; a line of codes' that is None ends it (scan can't check
+    it)."""
+    j = i
+    opens = lambda code: code.count('(') - code.count(')')
+    depth = opens(codes[i])
+    while depth > 0 and j + 1 < len(lines) and codes[j] is not None:
         j += 1
-        text += ' ' + lines[j].strip()
-    return text, j
+        depth += opens(codes[j] or '')
+    return ' '.join(text or '' for text in line_codes(lines[i:j + 1], keep=True)), j
 
 
 def header_words(text):
@@ -80,10 +204,14 @@ def header_words(text):
     m = re.match(r'([^(]*\b(?:class|record|struct)\s+\w+(?:<[^>]*>)?\s*)\(', text)
     if m:
         depth, k = 0, m.end() - 1
-        for k in range(m.end() - 1, len(text)):
+        while k < len(text):   # to the ) that closes the list, past its default values' literals
+            if (end := literal_end(text, k)) != k:
+                k = end or len(text)
+                continue
             depth += {'(': 1, ')': -1}.get(text[k], 0)
             if depth == 0:
                 break
+            k += 1
         params = re.sub(r'\(\s+', '(', re.sub(r'\s+\)', ')', re.sub(r'\s+', ' ', text[m.end() - 1:k + 1])))
         words = text[:m.end() - 1] + ' ' + text[k + 1:]
     found = set(re.findall(r'[\w<>.?\[\]]+|:', words)) - {'partial'}
@@ -96,9 +224,11 @@ def scan(files):
     decls = collections.defaultdict(set)
     members = collections.defaultdict(lambda: collections.defaultdict(list))   # type -> file -> member lines
     statics = collections.defaultdict(lambda: collections.defaultdict(list))   # type -> file -> (name, initializer)
-    names = collections.defaultdict(dict)                                       # type -> static name -> file
+    names = collections.defaultdict(lambda: collections.defaultdict(set))       # type -> static name -> its files
     for path, src in files.items():
         namespace, stack, lines, block = '', [], src.split('\n'), None   # stack: (indent, name, key, kind)
+        stripped = [line.strip() for line in lines]
+        codes = line_codes(stripped)
 
         def flush():
             nonlocal block
@@ -110,10 +240,10 @@ def scan(files):
         for i, raw in enumerate(lines):
             if i <= skip_to:
                 continue
-            line = raw.strip()
-            if not line or line.startswith('//'):
+            line = stripped[i]
+            if not line or line.startswith('//') or codes[i] == '':   # blank, or only comment
                 continue
-            if spans_lines(line):
+            if codes[i] is None:
                 raise CantCheck(f'{path}:{i + 1}: a string literal spans lines')
             indent = len(raw) - len(raw.lstrip(' '))
             if line in ('{', '}', '};') and (not stack or indent <= stack[-1][0]):
@@ -134,7 +264,9 @@ def scan(files):
             m = TYPE.match(line)
             if m and (not stack or (indent == stack[-1][0] + 4 and stack[-1][3] != 'enum')):
                 flush()
-                text, skip_to = header(lines, i)
+                text, skip_to = header(stripped, codes, i)
+                if None in codes[i:skip_to + 1]:
+                    raise CantCheck(f'{path}:{codes.index(None, i) + 1}: a string literal spans lines')
                 key = '.'.join([namespace] + [s[1] for s in stack] + [m.group(2)])
                 decls[key] |= header_words(text)
                 stack.append((indent, m.group(2), key, m.group(1).split()[-1]))
@@ -160,29 +292,93 @@ def scan(files):
             key = top[2]
             if MEMBER.match(line):
                 members[key][path].append(re.sub(r'\s+', ' ', line))
-            s = STATIC_NAME.search(line) or STATIC_METHOD.search(line)
-            if s and 'const ' not in line:
-                names[key][s.group(1)] = path
-            s = STATIC_INIT.match(line)
-            if s:
-                init, j = s.group(2), i
-                while ';' not in init and j + 1 < len(lines):   # an initializer over several lines
-                    j += 1
-                    init += ' ' + lines[j].strip()
-                statics[key][path].append((s.group(1), init))
+            read_statics(codes, i, top[1], names[key], statics[key][path], path)
         flush()
     return blocks, decls, members, statics, names
 
 
-def names_in(init, name, type_name):
-    """Whether an initializer names a static of its own type: alone, or after the type's name (not after another
-    object's dot, and not inside a string)."""
-    text = re.sub(r'"(?:\\.|[^"\\])*"', '""', init)
+def read_statics(codes, i, type_name, names, inits, path):
+    """A member line's statics: each name into names (name -> files), each initializer's code, read on over the lines
+    it continues on, into inits. A static constructor (named as its type), a constant or an operator declares none."""
+    code = codes[i]   # the patterns read no literal or comment
+    if NAMELESS.search(code):
+        return
+    s = STATIC_NAME.search(code) or STATIC_METHOD.search(code)
+    if s and s.group(1) != type_name:
+        names[s.group(1)].add(path)   # an overloaded method can be declared in several files
+    s = STATIC_INIT.match(code)
+    if s:
+        init, j = s.group(2), i
+        while not statement_ends(init) and j + 1 < len(codes):   # an initializer over several lines
+            j += 1
+            init += ' ' + (codes[j] or '')
+        for name, value in declarators(s.group(1), init):
+            names[name].add(path)
+            inits.append((name, value))
+
+
+def declarators(name, init):
+    """A static declaration's names and initializers: static int X = 1, Y = X; is (X, 1) and (Y, X). A comma outside
+    parentheses, brackets and braces starts another only where a name and = follow it."""
+    found, depth, start = [], 0, 0
+    for k, c in enumerate(init + ','):
+        depth += c in '([{'
+        depth -= c in ')]}'
+        if c == ',' and depth <= 0 and (k == len(init) or re.match(r'\s*\w+\s*=(?![>=])', init[k + 1:])):
+            found.append(init[start:k])
+            start = k + 1
+    m = [re.match(r'\s*(\w+)\s*=(.*)$', part, re.S) for part in found[1:]]
+    return [(name, found[0])] + [(x.group(1), x.group(2)) for x in m]
+
+
+def names_in(text, name, key):
+    """Whether an initializer's code (line_codes') names a static of its own type (key, its full
+    name): alone or after a range's .., or after the type's name, as far qualified as it likes, with type arguments or
+    none (not after another object's dot)."""
+    parts = [re.escape(p) + r'(?:\s*<(?:[^<>]|<[^<>]*>)*>)?' for p in key.split('.') if p]   # type arguments or none
+    names = '|'.join(r'\s*\.\s*'.join(parts[k:]) for k in range(len(parts)))
     for m in re.finditer(rf'\b{re.escape(name)}\b', text):
         before = text[:m.start()].rstrip()
-        if not before.endswith('.') or re.search(rf'(?<![\w.]){re.escape(type_name)}\s*\.$', before):
+        if not before.endswith('.') or before.endswith('..') or re.search(
+                rf'(?<![\w.:])(?:global\s*::\s*)?(?:{names})\s*\.$', before):
             return True
     return False
+
+
+def static_problems(a, b):
+    """What a change does to the statics' initializers (base a, head b scanned): the order of two that share a file,
+    an initializer now before a static it names that sat in another file in base, and an initializer newly naming a
+    static of another file."""
+    for key in sorted(set(a[3]) | set(b[3])):
+        # Two initializers that shared a file in base and share one in head keep their order; ones now in different
+        # files have none (the cross-file check below covers what that can break).
+        where = {n: (f, i) for f, v in a[3].get(key, {}).items() for i, (n, _) in enumerate(v)}
+        for path, inits in b[3].get(key, {}).items():
+            for i, (x, init) in enumerate(inits):
+                for y, _ in inits[i + 1:]:
+                    together = x in where and y in where and where[x][0] == where[y][0]
+                    if together and where[x][1] > where[y][1]:
+                        yield f'DIFFERENT static initializer order in {key}: {x} now runs before {y} ({path})'
+                    elif not together and y != x and names_in(init, y, key):
+                        yield (f'DIFFERENT {key}.{x} now runs before {y}, which it names, in {path} (they were in '
+                               'different files: no order between them)')
+        before = {(name, other) for name, _, other, _ in across_files(a, key)}   # base's own: not this change's
+        for name, path, other, elsewhere in across_files(b, key):
+            if (name, other) not in before:
+                yield (f'DIFFERENT {key}.{name} ({path}) names {other}, a static declared in {", ".join(elsewhere)}: '
+                       'across partial files the compiler picks which initializer runs first (and a method can read a '
+                       'static not set yet)')
+
+
+def across_files(scanned, key):
+    """Each initializer of type key that names a static declared in another of its files: (its name, its file, the
+    static's name, the files declaring that static but its own)."""
+    for path, inits in scanned[3].get(key, {}).items():
+        for name, init in inits:
+            for other, files in scanned[4].get(key, {}).items():
+                elsewhere = sorted(files - {path})
+                if elsewhere and other != name and names_in(init, other, key):
+                    yield name, path, other, elsewhere
 
 
 def source_folder(plugin):
@@ -260,24 +456,9 @@ def main():
                 print(f'DIFFERENT {key} now spreads settable properties over {len(mb)} files: its serialized order is '
                       'no longer fixed')
 
-    for key in sorted(set(a[3]) | set(b[3])):
-        # Two initializers that shared a file in base and share one in head keep their order; ones now in different
-        # files have none (the cross-file check below covers what that can break).
-        where = {n: (f, i) for f, v in a[3].get(key, {}).items() for i, (n, _) in enumerate(v)}
-        for path, inits in b[3].get(key, {}).items():
-            for i, (x, _) in enumerate(inits):
-                for y, _ in inits[i + 1:]:
-                    if x in where and y in where and where[x][0] == where[y][0] and where[x][1] > where[y][1]:
-                        problems += 1
-                        print(f'DIFFERENT static initializer order in {key}: {x} now runs before {y} ({path})')
-        for path, inits in b[3].get(key, {}).items():
-            for name, init in inits:
-                for other, file in b[4].get(key, {}).items():
-                    if file != path and other != name and names_in(init, other, key.rsplit('.', 1)[-1]):
-                        problems += 1
-                        print(f'DIFFERENT {key}.{name} ({path}) names {other}, a static declared in {file}: across '
-                              'partial files the compiler picks which initializer runs first (and a method can read a '
-                              'static not set yet)')
+    for problem in static_problems(a, b):
+        problems += 1
+        print(problem)
 
     count = lambda s: sum(len(v) for t in s.values() for v in t.values())
     print(('DIFFERENT' if problems else 'OK') + f': C# of {SRC} ({sum(sum(c.values()) for c in b[0].values())} members, '

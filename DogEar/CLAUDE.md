@@ -17,8 +17,9 @@ worktree at the parent commit, with only the test file brought over.
 `tools/virtual-clock.js`, shared by every plugin's suites. Every timer of the run (the scripts', the fakes', jsdom's and
 the tests' own), `Date.now` and `performance.now`, in every window (an iframe's keeps a real `Date.now`), then run on a
 clock that moves to the next timer whenever the process is idle: minutes of page time take seconds, the same way each
-time. Its header says how; `tools/tests/virtual-clock.test.js` tests it, in every build. `player.test.js`'s `setup()`
-keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a second or more.
+time. Its header says how; `tools/tests/virtual-clock.test.js` tests it, in every build that runs the tests.
+`player.test.js`'s `setup()` keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a second or
+more.
 - Wait as before, with `wait(ms)`, `turns()` and `waitFor(cond, ms)`. Give a wait the page time the code needs: a margin
   for a busy machine no longer buys anything. A check that something did *not* happen still waits past the timer that
   would do it.
@@ -38,8 +39,10 @@ keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a 
 - `player.js` acts on Jellyfin's own audio player in one case only (the owner's decision, 2026-12-13, an exception to the
   root's "touch only your own players"): when that player is left current with nothing loaded after a song and a
   book's start of DogEar's never comes (refused, or stopped as its file loads), DogEar lets it go as jellyfin-web's
-  removeCurrentPlayer would (`leftBehind`, `letGoOther`), and takes a Stop or a Pause meant for the book while it is
-  left there (*Jellyfin's bugs*). Nothing else of Jellyfin's players is touched.
+  removeCurrentPlayer would (`leftBehind`, `letGoOther`), and takes a Stop, a Pause or a Play (`pause`, `unpause`,
+  `playPause`) meant for the book while it is left there (*Jellyfin's bugs*). Nothing else of Jellyfin's players is
+  touched: `leftBehind` names only its audio player (jellyfin-web's `htmlaudioplayer`, the desktop app's
+  `mpvaudioplayer`), not its video player or readers.
 - C#: types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape
   stays in one file, and the move checker (`tools/check-moves.sh --plugin DogEar`) holds each one-file type's
   serialized order.

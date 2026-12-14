@@ -475,8 +475,9 @@ string Source(string name)
     return text.StartsWith('\ufeff') ? text[1..] : text;
 }
 
-// A file as DogEar sends it: a script without its comments (ClientController.StripComments), a style sheet as it is.
-byte[] AsSent(string name) => name.EndsWith(".js", StringComparison.Ordinal) ? Encoding.UTF8.GetBytes(ClientController.StripComments(Source(name))) : Embedded(name);
+// A file as DogEar sends it, from the server's own code (ClientController.AsSent, which its responses compress): a
+// script without its comments, a style sheet as it is.
+byte[] AsSent(string name) => ClientController.AsSent(name) ?? throw new InvalidOperationException("no web file " + name);
 
 // The scripts go out without their comments (dogear-strip-comments-served, as Web Client Fixes' since its 0.15.0).
 // StripComments on the edges of its rule, each case with what it gives...
@@ -497,8 +498,16 @@ var stripEdges = new[]
     ("/* a */ // x\u2028y;\nz;", "/* a */ // x\u2028y;\nz;"),
     ("/* a */ // x\u2029y;\nz;", "/* a */ // x\u2029y;\nz;"),
     ("/* a\r\n */ // b\r\nx;", "x;"),
+    // A line starting with // goes only after the header, and only when it holds only comments (a \r, U+2028 or U+2029
+    // ends one): a header that stays keeps its line holding its */, and code after such a terminator stays.
+    ("/* a\n// b */ code(); /* c */\n// d\nx();", "/* a\n// b */ code(); /* c */\nx();"),
+    ("foo();\n  // note\rbar();\nbaz();", "foo();\n// note\rbar();\nbaz();"),
+    ("foo();\n  // note\u2028bar();\nbaz();", "foo();\n// note\u2028bar();\nbaz();"),
+    ("foo();\n  // note\u2029bar();\nbaz();", "foo();\n// note\u2029bar();\nbaz();"),
+    ("foo();\n// a\r // b\u2028/* c */\u2029\nbaz();", "foo();\nbaz();"),
+    ("/* a\n */ // x\r// y\u2028/* z */\nw;", "w;"),
 };
-Check("StripComments: a comment's text inside a line of code stays (only whole lines go); indentation and blank lines go, every other line break stays; the header goes whole, and only when nothing but comments follows its */",
+Check("StripComments: a comment's text inside a line of code stays (only whole lines go); indentation and blank lines go, every other line break stays; the header goes whole, and only when nothing but comments follows its */; a // line goes only after the header, and only when it holds only comments",
     stripEdges.All(c => ClientController.StripComments(c.Item1) == c.Item2), string.Join(" | ", stripEdges.Select(c => ClientController.StripComments(c.Item1))));
 
 // ...and against strip() in tools/check-served.js, a JavaScript copy of the plugins' StripComments, which every build
@@ -518,19 +527,20 @@ var stripCases = scripts.Select(Source).Concat(stripEdges.Select(c => c.Item1)).
     "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
     "/* a */ /* b *//\nx;",
 }).ToArray();
-// Every run of up to three of these after a header's */, on a header of one line and of two: hand-picked cases miss
-// what the next change of the rule turns on, these find where DogEar's copy and strip() part (the white space is
-// where .NET's trimming and JavaScript's differ). Web Client Fixes' suite runs only its own cases
-// (wcf-strip-generated-headers).
+// Every run of up to three of these after a header's */, on a header of one line, of two, and of two whose last starts
+// with //, and on a line of its own: hand-picked cases miss what the next change of the rule turns on, these find where
+// DogEar's copy and strip() part (the white space is where .NET's trimming and JavaScript's differ). Web Client Fixes'
+// suite runs only its own cases (wcf-strip-generated-headers).
 var afterClose = new[] { string.Empty, " ", "\t", "\u00a0", "\u0085", "\ufeff", "/* x */", "/* x", "// x", "\r", "\u2028", "\u2029", "y;", "*/", "/" };
 var tails = afterClose.SelectMany(x => afterClose.SelectMany(y => afterClose.Select(z => x + y + z))).Distinct();
-var generated = tails.SelectMany(t => new[] { $"/* a */{t}\nz;", $"/* a\n */{t}\nz;" }).ToArray();
+// Each also on a line of its own between two of code, where the // line rule meets it.
+var generated = tails.SelectMany(t => new[] { $"/* a */{t}\nz;", $"/* a\n */{t}\nz;", $"/* a\n// b */{t}\nz;", $"y;\n{t}\nz;" }).ToArray();
 var (strippedByTool, stripError) = StripByCheckServed(stripCases.Concat(generated).ToArray());
 Check("tools/check-served.js's strip() runs", stripError is null, stripError);
 if (strippedByTool is not null)
 {
     var differing = generated.Select((c, i) => (Input: c, Got: strippedByTool[stripCases.Length + i], Expected: ClientController.StripComments(c))).Where(c => c.Got != c.Expected).ToArray();
-    Check($"tools/check-served.js's strip() gives what StripComments does (all {generated.Length} headers followed by up to three of white space, comments, code and line ends)",
+    Check($"tools/check-served.js's strip() gives what StripComments does (all {generated.Length} runs of up to three of white space, comments, code and line ends, after a header's */ or on a line of their own)",
         differing.Length == 0, differing.Length == 0 ? null : $"{differing.Length} differ, first {System.Text.Json.JsonSerializer.Serialize(differing[0])}");
 }
 for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)

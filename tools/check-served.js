@@ -2,14 +2,14 @@
 // node tools/check-served.js <Folder>. build.sh runs it for each plugin it builds and tests, after
 // tools/check-organization.js.
 //
-// Web Client Fixes (FixesController.StripComments) and Server Control Interface (PageScript.StripComments) send their
-// device script without the /* */ block it opens with, the lines whose first non-blank characters are //, blank lines,
-// and the white space around each line. Both drop the block only when nothing but white space and comments follows its
-// */ on that line, as strip() below does. Every other line break stays, so automatic semicolons fall as written. That
-// is safe only while nothing else in the script spans lines: a string continued with a \ at a line's end, a template
-// literal over lines, or another /* */ comment over lines would come out changed, or broken. The other plugins are held
-// to it too, ready for the same step (Plugin TODOs all-strip-comments-served); a plugin that strips another way changes
-// strip() below first.
+// Web Client Fixes (FixesController.StripComments), Server Control Interface (PageScript.StripComments) and DogEar
+// (ClientController.StripComments) send their device scripts without the /* */ block each opens with, whole-line //
+// comments, blank lines, and the white space around each line, step for step as strip() below does (their tests compare
+// the two, byte for byte, so a branch that changes the rule fails them unless it changes all four). Every other line
+// break stays, so automatic semicolons fall as written. That is safe only while nothing else in the script spans lines:
+// a string continued with a \ at a line's end, a template literal over lines, or another /* */ comment over lines would
+// come out changed, or broken. Home Load Probe is held to it too, ready for the same step (Plugin TODOs
+// hlp-strip-comments-served); a plugin that strips another way changes strip() below first.
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
 // order mark it starts with left out first (as the plugins' StreamReader does):
@@ -40,38 +40,42 @@ const trim = s => trimEnd(trimStart(s));
 
 // The script as the plugins' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
 // when the script's first line starts with /* and nothing but white space and comments follows the block's */ on its
-// line; each line is trimmed; the empty ones and those starting with // go; the rest are joined with \n.
+// line; each line is trimmed; the empty ones go, and so do those after the opening block that hold only comments and
+// start with //; the rest are joined with \n.
 function strip(src) {
     return kept(src).map(k => k.text).join('\n');
 }
 
-// The lines strip() keeps, trimmed, each with its line in the source.
+// The lines strip() keeps, trimmed, each with its line in the source. An opening block that stays keeps its lines
+// starting with //: one may hold its */, so the stripped text still parses. spans() fails every comment over lines but
+// a dropped opening block, a kept one included.
 function kept(src) {
     const lines = src.split('\n');
-    const from = headerLines(lines);
-    return lines.slice(from).map((l, i) => ({ text: trim(l), line: from + i + 1 }))
-        .filter(k => k.text.length > 0 && !k.text.startsWith('//'));
+    const block = opening(lines);
+    return lines.slice(block.dropped).map((l, i) => ({ text: trim(l), line: block.dropped + i + 1 }))
+        .filter(k => k.text.length > 0 && !(k.line > block.lines && k.text.startsWith('//') && onlyComments(k.text)));
 }
 
-// How many lines the opening /* */ block takes, which strip() drops: none when the first line doesn't start with /*,
-// when the block never closes, or when anything but white space and comments follows its */ on that line (a line ending
-// with */ may hold code between the block's own and a second comment). Its */ is the first one after the /*.
-function headerLines(lines) {
+// The opening /* */ block: how many lines it takes (none when the first line doesn't start with /* or the block never
+// closes), and how many of them strip() drops: all of them when nothing but white space and comments follows its */ on
+// that line, else none (a line ending with */ may hold code between the block's own and a second comment). Its */ is
+// the first one after the /*.
+function opening(lines) {
     if (!trimStart(lines[0]).startsWith('/*')) {
-        return 0;
+        return { lines: 0, dropped: 0 };
     }
     for (let i = 0, from = lines[0].indexOf('/*') + 2; i < lines.length; i++, from = 0) {
         const close = lines[i].indexOf('*/', from);
         if (close >= 0) {
-            return onlyComments(lines[i].slice(close + 2)) ? i + 1 : 0;
+            return { lines: i + 1, dropped: onlyComments(lines[i].slice(close + 2)) ? i + 1 : 0 };
         }
     }
-    return 0;
+    return { lines: 0, dropped: 0 };
 }
 
-// Whether the rest of a line is only white space and comments: /* */ ones that close on it, and a // one at its end.
-// JavaScript also ends a // comment at a \r, U+2028 or U+2029, which the split at \n leaves inside the line: what
-// follows one is code (one at the line's end, as in a Windows line end, is only white space).
+// Whether the rest of a line is only white space and comments: /* */ ones that close on it, and // ones. JavaScript
+// ends a // comment at a \r, U+2028 or U+2029 too, which the split at \n leaves inside the line: the rest goes on
+// after it.
 function onlyComments(rest) {
     for (;;) {
         rest = trimStart(rest);
@@ -79,7 +83,9 @@ function onlyComments(rest) {
             return true;
         }
         if (rest.startsWith('//')) {
-            return !/[\r\u2028\u2029]/.test(trimEnd(rest));
+            const end = rest.search(/[\r\u2028\u2029]/);
+            rest = end < 0 ? '' : rest.slice(end + 1);
+            continue;
         }
         const close = rest.startsWith('/*') ? rest.indexOf('*/', 2) : -1;
         if (close < 0) {
@@ -144,7 +150,7 @@ function spans(src, { tokens, comments }) {
     }
     // The comment the lines strip() drops hold whole: the opening block.
     const lines = src.split('\n');
-    const dropped = lines.slice(0, headerLines(lines)).join('\n').length;
+    const dropped = lines.slice(0, opening(lines).dropped).join('\n').length;
     comments.forEach(c => {
         if (c.end > dropped && src.slice(c.start, c.end).includes('\n')) {
             found.push({ line: c.from, text: `a /* */ comment over lines (lines ${c.from}-${c.to}): only the block the`
