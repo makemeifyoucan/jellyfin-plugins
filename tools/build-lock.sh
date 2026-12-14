@@ -64,8 +64,7 @@ build_lock_holders() {
 
 # Held when this process or a parent holds it through a descriptor of its own: flock(1) under `flock -o`, or a shell
 # that took it itself (`exec 9>LOCK; flock 9`), where /proc/locks names the flock(1) that took it, long gone. The file is
-# matched by its path, not by /proc/locks' device and inode, which differ from stat's on btrfs subvolumes and overlayfs;
-# the descriptor's fdinfo lists the lock only while it holds it (not once unlocked, or after a refused flock -n).
+# matched by its path, not by /proc/locks' device and inode, which differ from stat's on btrfs subvolumes and overlayfs.
 build_lock_held() {
     local pid=$BASHPID path fd
     flock -n -o "$1" true 2>/dev/null && return 1
@@ -73,10 +72,9 @@ build_lock_held() {
     # This process, then each parent up to init.
     while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
         for fd in "/proc/$pid/fd/"*; do
-            [ "$(readlink "$fd" 2>/dev/null)" = "$path" ] && grep -q '^lock:.*FLOCK' "/proc/$pid/fdinfo/${fd##*/}" \
-                2>/dev/null && return 0
+            [ "$(readlink "$fd" 2>/dev/null)" = "$path" ] && build_lock_fd_locked "$fd" && return 0
         done
-        pid=$(awk '/^PPid:/ { print $2 }' "/proc/$pid/status" 2>/dev/null) || return 1
+        pid=$(build_lock_ppid "$pid") || return 1
     done
     return 1
 }
