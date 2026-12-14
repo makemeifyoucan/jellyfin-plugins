@@ -634,7 +634,7 @@
             if (!streamChange(streamInfo)) {
                 seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands (below)
                 supersede(seeksMade, true);
-                startAskedAt = Date.now();
+                startAskedAt = Date.now(); afterOther = !!leftBehind(watchedPm);
             }
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
@@ -1406,6 +1406,7 @@
         // Only this player's plays are refused: a move to another player (a video or music in Jellyfin's own after a
         // book) goes on as Jellyfin has it.
         var stopAsked = false; // within playbackManager.stop: a Stop that ended a change of item or a move
+        var afterOther = false; // a player was left behind (leftBehind) as the file's play() came
         var lastStop = 0; // when the latest Stop was asked (Date.now's ms)
         var named = null; // the next item jellyfin-web's latest stop named
         var stopEnded = null; // the change a Stop ended ({ item, at }): a play of that item on its way isn't played
@@ -1478,9 +1479,9 @@
         }
 
         // Jellyfin's own player, stopped for a book after a song, stays current with nothing loaded until the book's
-        // start is reported (`playbackmanager.js` 12.4 lines 3627-3635, 3366). A play refused here never is, and every
-        // later play then throws there (3617, 945-950): that player is let go, as removeCurrentPlayer would. Only a
-        // local player without a queue of its own, holding nothing.
+        // start is reported (`playbackmanager.js` 12.4 lines 3627-3635, 3366). A play refused here, or stopped as its
+        // file loads, never is, and every later play then throws there (3617, 945-950): that player is let go, as
+        // removeCurrentPlayer would. Only a local player without a queue of its own, holding nothing.
         function leftBehind(pm) {
             try {
                 var cur = pm && pm._currentPlayer;
@@ -1502,7 +1503,7 @@
             log('let go of a player left with nothing loaded', cur.id);
             try {
                 events.trigger(pm, 'playerchange', [null, null, cur]);
-            } catch (e) { /* a listener's failure stays out of the play() that led here */ }
+            } catch (e) { /* a listener's failure stays out of the Stop and the play() that led here */ }
         }
 
         // playbackManager.stop is shared (another plugin may hook it too): it goes on to the stop it found, once the
@@ -1519,6 +1520,8 @@
         // player too, so the play() it interrupts is left unanswered (see "a stop between two items"). A theme song's
         // stop on a page change (themeMediaPlayer.js stopIfPlaying) names none too and can't be told apart: it counts
         // as a Stop, since a Stop lost would play the book after the listener stopped it.
+        // The same while this player's file loads after a song: a Stop naming none, or Jellyfin's player left current
+        // (leftBehind), would find nothing to stop there. It goes to this player, and that player is let go.
         function watchStop(pm) {
             var stop = pm.stop;
             if (typeof stop !== 'function') {
@@ -1530,11 +1533,15 @@
             pm.stop = function (player) {
                 var letGoStop = (!player || player === self) && letGoUnderWay(pm);
                 stopAsked = !player || player === pm._currentPlayer || letGoStop ? endChange() : false;
-                var toSelf = letGoStop || (!player && !pm._currentPlayer && !!opts && !errorsLive && overtaken(opts));
+                var cur = pm._currentPlayer;
+                var toSelf = letGoStop || ((cur ? (!player || player === cur) && afterOther && !!leftBehind(pm) : !player) && !!opts && !errorsLive && overtaken(opts));
                 try {
                     return toSelf ? stop.call(this, self) : stop.apply(this, arguments);
                 } finally {
                     stopAsked = false;
+                    if (toSelf) {
+                        letGoOther(pm);
+                    }
                 }
             };
         }

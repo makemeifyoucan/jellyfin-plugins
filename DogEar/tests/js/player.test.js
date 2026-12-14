@@ -4162,6 +4162,115 @@ run(async () => {
         done(t, 'stop: book to book');
     }
 
+    // ---------------------------------------------------------------- Jellyfin's bugs: a Stop while a book's file loads after a song
+    // Jellyfin's player is left current with nothing loaded until the book's start is reported (3627, 3366), so a Stop
+    // naming none or it stops nothing there, and the book plays when its file comes (dogear-stop-after-other-player).
+    // The Stop goes to this player then (its play() arrived with that player left behind: afterOther), which stops the
+    // book and lets that player go.
+    const slowB2 = (url, id) => (id === 'b2' ? null : undefined); // b2's file stays loading until media.metadata
+    for (const how of ['naming no player', 'naming Jellyfin\'s player (the bar\'s)']) {
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20);
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: slowB2 });
+        const starts = [];
+        t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        const ch = playerChanges(t);
+        t.pm.play({ items: [B] });
+        await turns();
+        const loading = t.hub.item() === B && t.el().readyState === 0 && who(t) === 'jellyfin' && !t.pm.jellyfinPlayer.item;
+        const stopsBefore = t.pm.stops.length;
+        await (how === 'naming no player' ? t.pm.stop() : t.pm.stop(t.pm.jellyfinPlayer));
+        if (t.el().getAttribute('src') !== null) {
+            t.media.metadata(t.el(), 1200);
+        }
+        await turns();
+        check(`a song, then a book, Stop ${how} while its file loads: the book is stopped, its play() not answered`,
+            loading && t.hub.item() === null && t.el().getAttribute('src') === null && reportsOf(t, 'start', 'b2').length === 0
+            && starts.join() === 'a1 started,b2 interrupted', { loading, item: t.hub.item() && t.hub.item().Id, starts });
+        check('...: Jellyfin told (a stop with nothing next, its queue reset), no player left current, the change announced once',
+            t.pm.stops.length === stopsBefore + 1 && last(t.pm.stops).nextItem === null && t.pm.playlist.length === 0 && who(t) === null
+            && ch.join() === 'none<htmlaudioplayer', { stops: t.pm.stops.length - stopsBefore, current: who(t), ch });
+        check('...: reported as a Stop from idle is: one stop, no start, no progress', reportsOf(t, 'stopped', 'b2').length === 1
+            && reportsOf(t, 'progress', 'b2').length === 0, t.pm.reports.filter(r => r.ItemId === 'b2'));
+        await t.pm.play({ items: [C] });
+        await turns();
+        check('...: the next book plays', t.hub.item() === C && t.el().paused === false && t.pm.failedPlays.length === 0,
+            { item: t.hub.item() && t.hub.item().Id, failed: t.pm.failedPlays });
+        done(t, 'stop: a song, then a book, as its file loads');
+    }
+    for (const how of ['naming no player', 'naming Jellyfin\'s player']) {
+        // The same at once after the book was sought (DogEar's seek, a change of stream asked before its element can
+        // seek): without the fix the Stop was lost, the seek dropped, and the book played from its start.
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 10);
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: slowB2 });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        t.pm.play({ items: [song('s1')] });
+        await turns();
+        t.pm.play({ items: [B] });
+        await turns();
+        const events = ownEvents(t);
+        t.hub.seek(5 * MIN);
+        await (how === 'naming no player' ? t.pm.stop() : t.pm.stop(t.pm.jellyfinPlayer));
+        await turns();
+        const held = { cur: who(t), events: events.slice(), src: t.el().getAttribute('src'), item: t.hub.item() && t.hub.item().Id };
+        if (t.el().getAttribute('src') !== null) {
+            t.media.metadata(t.el(), 1200);
+            await turns();
+        }
+        t.clock(11000);
+        await turns();
+        check(`a song, then a book, a seek of the book's, then Stop ${how} at once: the book stopped where sought, no player current`,
+            held.cur === null && held.events.join() === 'stopped' && held.src === null && held.item === null && reportsOf(t, 'start', 'b2').length === 0
+            && reportsOf(t, 'stopped', 'b2').length === 1 && who(t) === null && t.el().getAttribute('src') === null, { held, reports: t.pm.reports.filter(r => r.ItemId === 'b2').map(r => r.kind) });
+        t.pm.play({ items: [C] });
+        await turns();
+        const bookNext = t.hub.item() === C && t.el().paused === false && who(t) === 'dogear';
+        t.pm.play({ items: [song('s7')] });
+        await turns();
+        check('...: then a book and a song each play', bookNext && t.pm.jellyfinPlays.join() === 's1,s7' && who(t) === 'jellyfin', { bookNext, jellyfinPlays: t.pm.jellyfinPlays });
+        done(t, 'stop: at once after a seek of a loading book');
+    }
+    for (const second of ['a song', 'a book']) {
+        for (const how of ['naming no player', 'naming Jellyfin\'s player']) {
+            // A second play begun while the book's file loads after a song (jellyfin-web 12.4 loses it until the change
+            // ends: wcf-second-play-during-change-lost), its profile on its way, and Stop at once: the loading book is
+            // stopped. A song then plays when its profile comes; a book is ended by the Stop too.
+            const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), g = gatedProfile(item => !!item && (item.Id === 's9' || item.Id === 'c3'));
+            const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: (url, id) => (id === 'b2' || id === 'c3' ? null : undefined), profile: g.profile });
+            await t.pm.play({ items: [A] });
+            await turns();
+            await t.pm.stop();
+            t.pm.play({ items: [song('s1')] });
+            await turns();
+            t.pm.play({ items: [B] });
+            await turns();
+            const loading = t.hub.item() === B && who(t) === 'jellyfin' && !t.pm.jellyfinPlayer.item;
+            const events = ownEvents(t);
+            try {
+                const p = t.pm.play({ items: [second === 'a song' ? song('s9') : C] });
+                if (p && p.catch) {
+                    p.catch(() => {});
+                }
+            } catch (e) { /* as jellyfin-web may */ }
+            await (how === 'naming no player' ? t.pm.stop() : t.pm.stop(t.pm.jellyfinPlayer));
+            const atOnce = { events: events.slice(), src: t.el().getAttribute('src') !== null, item: t.hub.item() && t.hub.item().Id };
+            await turns();
+            g.release();
+            await turns();
+            const later = second === 'a song' ? t.pm.jellyfinPlays.join() === 's1,s9' && who(t) === 'jellyfin' : who(t) === null && t.hub.item() === null && t.pm.jellyfinPlays.join() === 's1';
+            check(`a song, then a book, ${second} played while its file loads, Stop ${how} at once: the book stopped, ${second === 'a song' ? 'the song then plays' : 'nothing plays'}`,
+                loading && atOnce.events.join() === 'stopped' && !atOnce.src && atOnce.item === null && later && reportsOf(t, 'start', 'b2').length === 0,
+                { loading, atOnce, cur: who(t), item: t.hub.item() && t.hub.item().Id, jellyfinPlays: t.pm.jellyfinPlays });
+            done(t, 'stop: a second play while a book loads after a song');
+        }
+    }
+
     // ---------------------------------------------------------------- Jellyfin's bugs: a failing playbackstop listener
     const nowPlayingThrows = () => { throw new TypeError('Cannot read properties of undefined (reading \'Type\')'); };
     // jellyfin-web's Stop, and what escaped from it (null: nothing).

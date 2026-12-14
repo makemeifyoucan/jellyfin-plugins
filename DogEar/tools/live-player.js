@@ -895,7 +895,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 const after = await state(), starts = reports.filter(r => r.kind === 'Start' && norm(r.item) === norm(f1) && r.s >= c.from);
                 const next = await nextPlays();
                 await stopAndSettle().catch(() => {});
-                xcheck(`a song, then a book, ${how} while its file loads: the book stopped, nothing plays, the next play works`,
+                check(`a song, then a book, ${how} while its file loads: the book stopped, nothing plays, the next play works`,
                     c.ready && !after.player && !(after.el && after.el.src && !after.el.paused) && starts.length === 0 && next,
                     { c: { ready: c.ready, before: c.before }, after, starts: starts.length, next });
             }
