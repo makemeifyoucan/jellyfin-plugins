@@ -485,13 +485,20 @@ var stripEdges = new[]
     ("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n", "var a = 1; // kept\nvar b = '//not a comment';"),
     ("/* one line */ var a;\n// gone\nvar b;", "/* one line */ var a;\nvar b;"),
     ("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n", "if (a) {\nb()\n(c)\n}"),
-    // The header goes only when nothing but white space follows its */, and its */ is the first after its /*.
+    // The header (Web Client Fixes' header cases): it goes only when nothing but white space and comments follows its
+    // */, and its */ is the first after its /*.
     ("/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
     ("/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
     ("/*/\n still comment */\nvar a;", "var a;"),
     ("/**/\nvar a;", "var a;"),
+    ("/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
+    ("/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
+    ("/* a */ // x\ry;\nz;", "/* a */ // x\ry;\nz;"),
+    ("/* a */ // x\u2028y;\nz;", "/* a */ // x\u2028y;\nz;"),
+    ("/* a */ // x\u2029y;\nz;", "/* a */ // x\u2029y;\nz;"),
+    ("/* a\r\n */ // b\r\nx;", "x;"),
 };
-Check("StripComments: a comment's text inside a line of code stays (only whole lines go); indentation and blank lines go, every other line break stays; the header goes whole, and only when nothing follows its */",
+Check("StripComments: a comment's text inside a line of code stays (only whole lines go); indentation and blank lines go, every other line break stays; the header goes whole, and only when nothing but comments follows its */",
     stripEdges.All(c => ClientController.StripComments(c.Item1) == c.Item2), string.Join(" | ", stripEdges.Select(c => ClientController.StripComments(c.Item1))));
 
 // ...and against strip() in tools/check-served.js, a JavaScript copy of the plugins' StripComments, which every build
@@ -509,6 +516,7 @@ var stripCases = scripts.Select(Source).Concat(stripEdges.Select(c => c.Item1)).
     "var a; /* not a header */\nvar b;",
     "var a;\n  /* a comment on its own line */\nvar b;\n/* over\n  lines */ var c;",
     "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
+    "/* a */ /* b *//\nx;",
 }).ToArray();
 var (strippedByTool, stripError) = StripByCheckServed(stripCases);
 Check("tools/check-served.js's strip() runs", stripError is null, stripError);

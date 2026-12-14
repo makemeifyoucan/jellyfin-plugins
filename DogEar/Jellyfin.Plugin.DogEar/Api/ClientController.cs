@@ -102,10 +102,11 @@ public sealed class ClientController : DogEarControllerBase
 
     /// <summary>
     /// A script as sent: without its whole-line comments (lines whose first non-blank characters are //), the /* ... */
-    /// block it opens with (when nothing but white space follows its */ on that line), blank lines and the spaces around
-    /// each line (its indentation); every line break of what is left stays, so automatic semicolons fall as written. A copy of Web Client Fixes' FixesController.StripComments
-    /// (shipped code is never shared): safe only while nothing else in a script spans lines, which tools/check-served.js
-    /// checks in every build, with a JavaScript copy of this rule the tests hold it to. Pure, for tests.
+    /// block it opens with (when nothing but white space and comments follows its */ on that line), blank lines and the
+    /// spaces around each line (its indentation); every line break of what is left stays, so automatic semicolons fall
+    /// as written. A copy of Web Client Fixes' FixesController.StripComments (shipped code is never shared): safe only
+    /// while nothing else in a script spans lines, which tools/check-served.js checks in every build, with a JavaScript
+    /// copy of this rule the tests hold it to. Pure, for tests.
     /// </summary>
     public static string StripComments(string script)
     {
@@ -114,8 +115,8 @@ public sealed class ClientController : DogEarControllerBase
     }
 
     // How many lines the opening /* ... */ block takes: none when the script doesn't open with one, when it never closes,
-    // or when anything but white space follows its */ on that line (a line ending with */ may hold code and a second
-    // comment after the block's own). The block's */ is the first after its /*, so "/*/" doesn't close it.
+    // or when anything but white space and comments follows its */ on that line (a line ending with */ may hold code
+    // between the block's own and a second comment). The block's */ is the first after its /*, so "/*/" doesn't close it.
     private static int HeaderLines(string[] lines)
     {
         if (!lines[0].TrimStart().StartsWith("/*", StringComparison.Ordinal))
@@ -128,11 +129,39 @@ public sealed class ClientController : DogEarControllerBase
             var close = lines[i].IndexOf("*/", from, StringComparison.Ordinal);
             if (close >= 0)
             {
-                return lines[i][(close + 2)..].Trim().Length == 0 ? i + 1 : 0;
+                return OnlyComments(lines[i][(close + 2)..]) ? i + 1 : 0;
             }
         }
 
         return 0;
+    }
+
+    // Whether the rest of a line is only white space and comments: /* */ ones that close on it, and a // one at its end.
+    // JavaScript also ends a // comment at a \r, U+2028 or U+2029, which the split at \n leaves inside the line: what
+    // follows one is code (one at the line's end, as in a Windows line end, is only white space).
+    private static bool OnlyComments(string rest)
+    {
+        while (true)
+        {
+            rest = rest.TrimStart();
+            if (rest.Length == 0)
+            {
+                return true;
+            }
+
+            if (rest.StartsWith("//", StringComparison.Ordinal))
+            {
+                return rest.TrimEnd().IndexOfAny(['\r', '\u2028', '\u2029']) < 0;
+            }
+
+            var close = rest.StartsWith("/*", StringComparison.Ordinal) ? rest.IndexOf("*/", 2, StringComparison.Ordinal) : -1;
+            if (close < 0)
+            {
+                return false;
+            }
+
+            rest = rest[(close + 2)..];
+        }
     }
 
     // Compressed here, as the device asks. Jellyfin's own response compression (12.4 registers ASP.NET's with its
