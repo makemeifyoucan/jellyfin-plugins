@@ -14,7 +14,7 @@
 set -euo pipefail
 . "$(dirname "$0")/../../tools/build-lock.sh"
 build_lock_enter "$(dirname "$0")" "$@"
-cd "$(dirname "$0")/../.."
+CDPATH= cd -- "$(dirname "$0")/../.." # with no CDPATH: a relative path could land in a folder it names
 D=${JELLYFIN_LIVE_DIR:-/tmp/jellyfin-live}
 BASE=http://127.0.0.1:8096
 ID=cbf53e64-2d62-4883-9b0c-d1e8e0991e94 # the plugin's
