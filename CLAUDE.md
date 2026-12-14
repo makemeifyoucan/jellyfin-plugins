@@ -116,7 +116,7 @@ as its last line, and exits non-zero on a failure.
 
 ## Changing a plugin's code
 
-A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lanes, budgets and `xhigh` parts.
+A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lanes and budgets.
 
 **One kind of change per commit:**
 - **Reorganize:** moves, comments, layout. Nothing else. Prove it with `tools/check-moves.sh --plugin <Folder> <base>`,
@@ -185,15 +185,19 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 **When to do what:**
 - Every change: `./build.sh --plugin <Folder>` (a change to shared files: `./build.sh`).
 - A page or device script changed: the live check alone, per fix or once per batch.
-- Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then `/code-review` on the result.
+- Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then `/code-review <level>` on the
+  result.
   No release without a review of all it ships.
-- Review level, by round (the owner's rule, 2026-12-14): round 1 `xhigh`, round 2 `high`, round 3 `medium`, whatever
-  the change: code, tests, tools or docs. Name the level when the round starts. `max` only when the user asks. The
-  kind of change no longer sets a level, and neither do the `xhigh` parts a plugin's file lists.
-- Confirm each finding (a failing test or a probe) and fix it yourself, nits included. Name any that proved wrong.
-- Another round unless the last one found nothing but nits. After a third round, fix and stop: the user decides.
-- The whole plugin (`/code-review <level> <Folder>/` at the round's level, one run per lane over 2,000 lines) before
-  its first release, after a batch over 1,000 lines, and when the user asks.
+- Review level, by round: round 1 `xhigh`, round 2 `high`, round 3 `medium`, whatever the change (code, tests, tools
+  or docs). A plan's review takes the same levels. Give the command its level each round: with none, it reuses the
+  last one typed. `max` only when the user asks. Neither the kind of change nor a plugin's file sets a level.
+- Confirm each finding (a failing test or a probe; a nit needs neither) and fix it yourself, nits included. One that
+  isn't yours to fix (another plugin's, the shared files') goes in an item (*One plugin per conversation*). Name any
+  that proved wrong.
+- Another round unless the last one's confirmed findings were nits or none. After a code review's third round, fix and
+  stop: the user decides.
+- The whole plugin (`/code-review <level> <Folder>/`, its own rounds from `xhigh`, one run per lane over 2,000 lines)
+  before its first release, after a batch over 1,000 lines, and when the user asks.
 - Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file. A
   first release and a batch over 1,000 lines reorganize before the next version commit. Reorganize only when no other
   open branch changes the same files, and never between a version commit and its manifest. When another open branch that

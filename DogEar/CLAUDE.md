@@ -55,8 +55,6 @@ in the commit.
 
 ## Reviews and agents
 
-- Review levels go by round (the root file, *When to do what*): the player (`player.js` and the playback C#) no longer
-  gets a level of its own.
 - Agent lanes split by file: one each for the C#, `player.js` and `audiobooks.js` has worked. Two lanes in one file: no,
   except `audiobooks.js`, split by part (the owner's decision, 2026-12-12, an exception to the root's "lanes only where
   files don't overlap"): one lane in its playback part and one in its UI part may run at once (the two share little,
