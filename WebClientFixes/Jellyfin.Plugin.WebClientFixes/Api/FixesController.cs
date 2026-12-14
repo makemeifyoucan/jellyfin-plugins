@@ -171,7 +171,7 @@ public sealed class FixesController : ControllerBase
     }
 
     /// <summary>A device reports every fix that stepped in since its last report, in one request a minute (0.24; scripts loaded before then send <see cref="Applied"/>).</summary>
-    /// <remarks>One report per fix, so at most every fix. Each known fix is counted, once (a fix named again isn't: one request counts no more than <see cref="Applied"/> would for each); a 400 when any wasn't, which the device doesn't send again.</remarks>
+    /// <remarks>One report per fix, so at most every fix. Each known fix is counted, once (a fix named again isn't: one request counts no more than <see cref="Applied"/> would for each), except one made on the server alone (<see cref="FixInfo.OnServer"/>), never counted from a report; a 400 when any wasn't, which the device doesn't send again.</remarks>
     [HttpPost("AppliedAll")]
     [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult AppliedAll([FromBody] List<AppliedReport> reports)
@@ -198,7 +198,7 @@ public sealed class FixesController : ControllerBase
 
     // A fix a device may report: not one made on the server alone, which counts and checks itself (a report of it, from
     // any signed-in user, could retire it or count it). Unknown ids are left to the log and retirement, which refuse them.
-    private static bool FromDevice(string fix) => FixCatalog.All.FirstOrDefault(f => f.Id == fix) is not { OnServer: true };
+    private static bool FromDevice(string fix) => FixCatalog.Find(fix) is not { OnServer: true };
 
     /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule).</summary>
     [HttpPost("Checked")]
