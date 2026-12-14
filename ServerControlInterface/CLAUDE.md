@@ -13,9 +13,13 @@ Server Control Interface's own parts.
     reload), sessions, health, the log;
   - `node ServerControlInterface/tools/live-restart.js <dir>`: a real restart from the dashboard;
   - `node ServerControlInterface/tools/live-maintenance.js <dir>`: maintenance mode with a real viewer;
-  - sci.js's start-up, when sci.js changed (*Budgets*): `node tools/live-start.js --plugin ServerControlInterface
-    --script ServerControlInterface/sci.js --budget 25,10 --android`, then the same command again after
-    `node ServerControlInterface/tools/maintenance.js` (maintenance mode on while it runs);
+  - sci.js's start-up, when sci.js changed (*Budgets*):
+    ```bash
+    node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js \
+      --budget 25,10 --android
+    ```
+    then the same command again as `node ServerControlInterface/tools/maintenance.js <the command>` (maintenance mode
+    on while it runs);
   - and `node tools/live-pages.js <dir>`.
 - `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed, so it
   takes the lock itself, as `build.sh` does (inside an outer `flock -o` it goes straight on):
@@ -60,20 +64,16 @@ old commit lacks or has older (the C# suite's `Program.cs` loads `tests/js/same-
   added or removed), besides the script's own global.
 - **Start-up:** sci.js is over 2,000 lines, so the shared `tools/live-start.js` holds its start-up in a real Jellyfin
   (the root's *Scripts every device loads*): 25 ms on first visits and 10 ms on reloads, the median with the CPU slowed
-  four times, as a computer's browser and as the Android app. Run it with this plugin alone whenever sci.js changes, and
-  with `--together` in the final check before a release:
-  `node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android`.
-  It loads the sign-in page with the settings as saved (by default every feature on). Run it twice: as it is, and with
-  maintenance mode on (`node ServerControlInterface/tools/maintenance.js <the same command>`, which turns it on, runs
-  the command, and turns it off however it ends), the slower path, where the page is served with `m=1` and sci.js
-  sends the request for the maintenance message as it starts (`signInNotice`, from `start()`). Only that is timed: the
-  notice drawn from the answer runs in a promise callback, which `live-start.js` doesn't count. README *Build* gives
-  the measured medians. When it fails, make the change cheaper first.
+  four times, as a computer's browser and as the Android app. Run it with this plugin alone whenever sci.js changes (the
+  command is in *Checking it*), and with `--together` in the final check before a release. It loads the sign-in page
+  with the settings as saved (by default every feature on). Run it twice: as it is, and with maintenance mode on
+  (`node ServerControlInterface/tools/maintenance.js <the command>`, which turns it on, runs the command, and turns it
+  off however it ends), the slower path, where the page is served with `m=1` and sci.js sends the request for the
+  maintenance message as it starts (`signInNotice`, from `start()`). Only that is timed: the notice drawn from the
+  answer runs in a promise callback, which `live-start.js` doesn't count. README *Build* gives the measured medians.
+  When it fails, make the change cheaper first.
 - Raise any of them only on purpose, and say why in the commit.
 
-## Reviews and agents
+## Agents
 
-- `xhigh` (the root's rules): sci.js's top level (its wraps and listeners run before jellyfin-web's own scripts),
-  `Web/ScriptInjection.cs` and `Maintenance/MaintenanceStartupFilter.cs` (on every request), and the plugin's first
-  release.
 - Agent lanes split by file: the C#, `Web/sci.js`, and the pages (`Configuration/*.html`). Two lanes in one file: no.
