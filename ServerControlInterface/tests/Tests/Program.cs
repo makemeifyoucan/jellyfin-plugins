@@ -125,15 +125,21 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
     }
 }
 
-// The opening block: what goes and what stays.
+// The opening block goes only when nothing but white space and comments follows its */, the first after its /*: the
+// same rule as strip() in tools/check-served.js (and Web Client Fixes' StripComments).
 (string Name, string Source, string Stripped)[] headerCases =
 [
+    ("code between it and a second comment on its line stays", "/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
     ("code after it on its last line stays", "/* a\n */ var x;\n// y\nz;", "/* a\n*/ var x;\nz;"),
+    ("code between it and a second comment on its last line stays", "/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
+    ("/*/ doesn't close itself: the block goes whole", "/*/\n still comment */\nvar a;", "var a;"),
     ("an empty block goes", "/**/\nvar a;", "var a;"),
+    ("it goes with comments after its */", "/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
     ("it stays when a comment after its */ goes on over lines", "/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
     ("it stays when a // comment after its */ ends at a \\r before code", "/* a */ // x\ry;\nz;", "/* a */ // x\ry;\nz;"),
     ("it stays when a // comment after its */ ends at a U+2028 before code", "/* a */ // x\u2028y;\nz;", "/* a */ // x\u2028y;\nz;"),
     ("it stays when a // comment after its */ ends at a U+2029 before code", "/* a */ // x\u2029y;\nz;", "/* a */ // x\u2029y;\nz;"),
+    ("it goes with a // comment after its */ and a Windows line end", "/* a\r\n */ // b\r\nx;", "x;"),
 ];
 foreach (var (name, input, expected) in headerCases)
 {
