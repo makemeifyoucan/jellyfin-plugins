@@ -1104,7 +1104,7 @@ using (var parentalHttp = new HttpClient())
 await parentalApp.StopAsync();
 
 // ---------------- sessions-hardware on the server: a non-administrator's GET /Sessions clears a transcode's type for all
-// Jellyfin 12.4's SessionController.GetSessions (SessionManager.cs 2161-2170), as HwSessionController below does it:
+// Jellyfin 12.4's SessionController.GetSessions (SessionManager.cs 2161-2170), as SessionController below does it:
 // for a user who isn't an administrator, their own sessions' live TranscodingInfo set to none (fixed: a Jellyfin that
 // hides it on a copy), then answered with DTOs holding those same objects (ToSessionInfoDto), written as JSON once the
 // action is done. hold: the action waits, after the clearing, until released; slow: the answer waits before it is written.
@@ -2241,6 +2241,16 @@ var copyPaths = PathsIn(copiesDir);
 var settingsFile = SettingsIn(copiesDir);
 var settingsSaved = File.ReadAllText(settingsFile);
 var copyServer = Fake<MediaBrowser.Controller.IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersion" ? new Version(12, 4, 0) : null);
+
+// The plugin's own registration puts each server fix's filter on its action (the tests above register them by hand).
+var registered = new ServiceCollection();
+new PluginServiceRegistrator().RegisterServices(registered, copyServer);
+using (var registeredServices = registered.BuildServiceProvider())
+{
+    var onActions = string.Join(",", registeredServices.GetRequiredService<IOptions<MvcOptions>>().Value.Conventions.Select(c => c.GetType())
+        .Where(t => t.Name.StartsWith("OnAction", StringComparison.Ordinal)).Select(t => t.GetGenericArguments()[0].Name).Order(StringComparer.Ordinal));
+    Check("server fixes: the plugin's registration puts sessions-hardware's and library-add-scan's filters on their actions", onActions == "LibraryAddScanFilter,SessionsHardwareFilter", onActions);
+}
 var jellyfinSerializer = new JellyfinXmlSerializer(); // one for the server, as Jellyfin has
 Type In(System.Reflection.Assembly copy, Type type) => copy.GetType(type.FullName!, true)!;
 object LoggerFor(Type category, List<string> lines) => Activator.CreateInstance(typeof(Lines<>).MakeGenericType(category), lines)!;
@@ -2535,7 +2545,7 @@ public sealed class HwWorld
 
 // As Jellyfin 12.4's SessionController.GetSessions with SessionManager.GetSessions (2161-2170) and ToSessionInfoDto: a
 // user who isn't an administrator gets their own sessions, their live TranscodingInfo set to none first (fixed: a
-// Jellyfin that leaves it), in DTOs holding the same objects. Named as Jellyfin's, which the filter goes by.
+// Jellyfin that leaves it), in DTOs holding the same objects. Named as Jellyfin's, which the filter's convention (Web/OnAction.cs) goes by.
 public sealed class SessionController : ControllerBase
 {
     private readonly HwWorld _world;

@@ -27,8 +27,9 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// administrator's own GET /Sessions and plugins reading ISessionManager.Sessions (Server Control Interface's Sessions
 /// page) show none until the transcode's next progress report brings a new TranscodingInfo (TranscodeManager.cs 351):
 /// a few seconds, or for good once the transcode is throttled or done. GetSessions has no other caller.
-/// Here, an MVC action filter on that endpoint alone (SessionController.GetSessions, put there by <see cref="Register"/>): for a user who isn't an administrator
-/// (administrators and API keys carry the Administrator role, and Jellyfin leaves their listings alone), every live
+/// Here, an MVC action filter on that endpoint alone (SessionController.GetSessions, put there by
+/// <see cref="Register"/>): for a user who isn't an administrator (administrators and API keys carry the Administrator
+/// role, and Jellyfin leaves their listings alone), every live
 /// TranscodingInfo whose type isn't none is noted before the action; after it, the answer's entries holding a noted
 /// one get a copy of it as Jellyfin left it (none, as Jellyfin means them to see), and once the last listing in flight
 /// is past that, the noted type is put back on those same objects where it is none, before any answer is written.
@@ -68,7 +69,7 @@ public sealed class SessionsHardwareFilter : IAsyncActionFilter
 
     /// <summary>Puts the filter on Jellyfin's GetSessions alone, so other actions don't pay for it.</summary>
     /// <param name="options">The MVC options, as the plugin's services configure them.</param>
-    public static void Register(MvcOptions options) => options.Conventions.Add(new OnAction(typeof(SessionsHardwareFilter), "Session", "GetSessions"));
+    public static void Register(MvcOptions options) => options.Conventions.Add(new OnAction<SessionsHardwareFilter>("Session", "GetSessions"));
 
     public Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {

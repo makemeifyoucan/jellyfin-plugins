@@ -82,7 +82,7 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
 
     /// <summary>Puts the filter on Jellyfin's AddVirtualFolder alone, so other actions don't pay for it.</summary>
     /// <param name="options">The MVC options, as the plugin's services configure them.</param>
-    public static void Register(MvcOptions options) => options.Conventions.Add(new OnAction(typeof(LibraryAddScanFilter), "LibraryStructure", "AddVirtualFolder"));
+    public static void Register(MvcOptions options) => options.Conventions.Add(new OnAction<LibraryAddScanFilter>("LibraryStructure", "AddVirtualFolder"));
 
     public Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
