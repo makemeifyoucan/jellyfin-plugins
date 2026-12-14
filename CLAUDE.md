@@ -187,7 +187,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Every change: `./build.sh --plugin <Folder>` (a change to shared files: `./build.sh`).
 - A page or device script changed: the live check alone, per fix or once per batch.
 - Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then `/code-review <level>` on the
-  result. No release without a review of all it ships.
+  result. A batch of documents alone may take one fresh reviewer each round instead, with the round's level as its
+  effort. No release without a review of all it ships.
 - Review level, by round: round 1 `xhigh`, round 2 `high`, round 3 `medium`, any later round `high`, whatever the
   change (code, tests, tools or docs). Give the command its level each round: with none, it reuses the last one typed.
   `max` only when the user asks. A plugin's file sets no level.
