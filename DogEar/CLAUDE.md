@@ -62,11 +62,11 @@ in the commit.
 
 - Agent lanes split by file: one each for the C#, `player.js` and `audiobooks.js` has worked. Two lanes in one file: no,
   except `audiobooks.js`, split by part (the owner's decision, 2026-12-12, an exception to the root's "lanes only where
-  files don't overlap"): one lane in its playback part and one in its UI part may run at once (the two share little,
-  and a rewrite of one, like the start object, would otherwise hold up the other for weeks). Each lane changes only its
-  own part: its sections, its lines of the file's map (each part has its own), its entries in
-  `tests/organization.json`, its tests in its own section of `audiobooks.test.js`, and the fields of the shared `state`
-  only its part uses (the start object's `planned` and `pauseNext` are the playback lane's). Neither changes a field
-  both parts use, the start-up part, or a budget. The conversation cherry-picks both, then runs the whole suite, the
-  size budgets and the start-up check on the result: two lanes can each fit a budget and miss it together. `player.js`
-  and each C# file stay one lane.
+  files don't overlap"): one lane in its playback part and one in its UI part may run at once (the two share little, and
+  a rewrite of one, like the start object, would otherwise hold up the other for weeks). Each lane changes only its own
+  part: its sections, its lines of the file's map (each part has its own), its entries in `tests/organization.json`, its
+  tests in its own section of `audiobooks.test.js`, and the fields of the shared `state` only its part uses (the start
+  record `planned`, its kept Pause and watch included, is the playback lane's). Neither changes a field both parts use,
+  the start-up part, or a budget. The conversation cherry-picks both, then runs the whole suite, the size budgets and
+  the start-up check on the result: two lanes can each fit a budget and miss it together. `player.js` and each C# file
+  stay one lane.
