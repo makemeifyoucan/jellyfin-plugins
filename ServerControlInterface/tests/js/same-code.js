@@ -5,26 +5,14 @@
 // Prints a JSON array, one entry for each pair: { strip, code, tokens }.
 // - strip: null when the served script is what tools/check-served.js's strip() makes of the source, byte for byte (the
 //   rule build.sh checks every plugin's shipped scripts with), else its first line that differs.
-// - code: null when the served script has the source's tokens (acorn's), with a line break between the same neighbours,
-//   so automatic semicolons fall alike; else the first difference, or why either doesn't tokenize.
+// - code: null when the served script has the source's tokens (acorn's, compared by their text), with a line break
+//   before each where the source has one, so automatic semicolons fall alike (check-served.js's sameCode()); else the
+//   first difference, or why either doesn't tokenize.
 // - tokens: the source's token count (0 when it doesn't tokenize).
-// Exits 0 having compared every pair, whatever they found; 2 when it can't (a file missing).
+// Exits 0 having compared every pair, whatever they found; non-zero when it can't (a file missing, a bad call).
 const fs = require('fs');
-const acorn = require('acorn');
-const { strip } = require('../../../tools/check-served');
-
-// Each token as text: its kind, its value, and whether a line break (in the gap or a comment in it) parts it from the
-// token before.
-function tokens(text) {
-    const out = [];
-    let end = 0;
-    for (const t of acorn.tokenizer(text, { ecmaVersion: 'latest' })) {
-        const broken = out.length > 0 && /[\n\r\u2028\u2029]/.test(text.slice(end, t.start));
-        out.push(`${broken ? '\u21b5 ' : ''}${t.type.label} ${JSON.stringify(t.value === undefined ? null : t.value)}`);
-        end = t.end;
-    }
-    return out;
-}
+// The checks build.sh runs on every plugin's scripts, so this suite's are theirs.
+const { strip, read, sameCode } = require('../../../tools/check-served');
 
 // The served script's first line that isn't strip()'s, or null when the two are the same bytes.
 function stripDiffers(source, served) {
@@ -43,22 +31,13 @@ function stripDiffers(source, served) {
     return `line ${i + 1} is ${shown(a[i])} from strip(), ${shown(b[i])} served`;
 }
 
-// The first token where the served script stops being the source's code, or null.
-function codeDiffers(a, b) {
-    const at = a.findIndex((t, i) => t !== b[i]);
-    if (at === -1 && a.length === b.length) {
-        return null;
-    }
-    const i = at === -1 ? Math.min(a.length, b.length) : at;
-    return `differ at token ${i}: ${a[i]} | ${b[i]}`;
-}
-
 function compare(source, served) {
     let code, count = 0;
     try {
-        const a = tokens(source);
+        const a = read(source).tokens;
         count = a.length;
-        code = codeDiffers(a, tokens(served));
+        const differs = sameCode(a, read(served).tokens);
+        code = differs && differs.text;
     } catch (e) {
         if (!(e instanceof SyntaxError)) {
             throw e;
