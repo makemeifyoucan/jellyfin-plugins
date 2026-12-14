@@ -663,7 +663,7 @@ var droppedLines = sourceLines.Skip(headerLines).Count(Dropped);
 Check("0.15 api: the script is sent as fixes.js less its header, whole-line comments, blank lines and indentation", text == FixesController.StripComments(source) && inOrder && onlyComments && sentLines.Length == sourceLines.Length - headerLines - droppedLines && !sentLines.Any(Dropped) && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
 Check("0.15 api: a comment's text inside a line of code stays (only whole lines go)", FixesController.StripComments("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n") == "var a = 1; // kept\nvar b = '//not a comment';" && FixesController.StripComments("/* one line */ var a;\n// gone\nvar b;") == "/* one line */ var a;\nvar b;");
 Check("0.17.1 api: indentation and blank lines go, every other line break stays", FixesController.StripComments("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n") == "if (a) {\nb()\n(c)\n}");
-// ...and it still parses: node --check, where node is installed (the jsdom tests run on node).
+// ...and it still parses: node --check (the suite needs node: the jsdom tests and tools/check-served.js run on it).
 var sentFile = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.sent.js");
 File.WriteAllText(sentFile, text);
 var nodeCheck = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
@@ -676,7 +676,7 @@ try
 }
 catch (System.ComponentModel.Win32Exception)
 {
-    Console.WriteLine("SKIP 0.15 api: the script as sent parses (node isn't installed)");
+    Check("0.15 api: the script as sent parses (node --check)", false, "node isn't installed");
 }
 
 if (node is not null)
@@ -685,6 +685,98 @@ if (node is not null)
     node.WaitForExit();
     Check("0.15 api: the script as sent parses (node --check)", node.ExitCode == 0, nodeErrors);
 }
+
+// Every build checks the shipped scripts against strip() in tools/check-served.js, a JavaScript copy of StripComments:
+// both give the same text, on fixes.js and on the edges of the rule, or the build goes on checking a rule the server no
+// longer follows. So StripComments and strip() change in one branch (tools/ is the All plugins conversation's, so the
+// user says which conversation makes it): a branch that changes either alone fails here.
+var stripCases = new[]
+{
+    source,
+    string.Empty,
+    "/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n",
+    "/* one line */ var a;\n// gone\nvar b;",
+    "// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n",
+    "  /* indented header */  \r\nvar a;",
+    "/* header\n */ var a;\nvar b;",
+    "/* never closed\nvar a;",
+    "var a; /* not a header */\nvar b;",
+    "var a;\n  /* a comment on its own line */\nvar b;\n/* over\n  lines */ var c;",
+    "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
+};
+var (strippedByTool, stripError) = StripByCheckServed(stripCases);
+Check("api: tools/check-served.js's strip() runs", stripError is null, stripError);
+for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
+{
+    var name = i == 0 ? "fixes.js" : $"case {i}";
+    var (got, expected) = (strippedByTool[i], FixesController.StripComments(stripCases[i]));
+    Check($"api: tools/check-served.js's strip() gives what StripComments does ({name})", got == expected, Math.Max(got.Length, expected.Length) > 200 ? $"{got.Length} chars, StripComments {expected.Length}; first difference at {got.Zip(expected).TakeWhile(p => p.First == p.Second).Count()}" : $"got {System.Text.Json.JsonSerializer.Serialize(got)}, StripComments {System.Text.Json.JsonSerializer.Serialize(expected)}");
+}
+
+// Each text as tools/check-served.js's strip() leaves it, through node (as JSON both ways, so no character is lost on
+// the way); or why it couldn't run. The tool is in the repository holding the suite's build folder, the first folder up
+// with a build.sh (the build maps source paths, so CallerFilePath can't; and a worktree inside another checkout must not
+// reach that checkout's copy).
+(string[]? Texts, string? Error) StripByCheckServed(string[] texts)
+{
+    var up = new DirectoryInfo(AppContext.BaseDirectory);
+    while (up is not null && !File.Exists(Path.Combine(up.FullName, "build.sh")))
+    {
+        up = up.Parent;
+    }
+
+    var tool = up is null ? null : Path.Combine(up.FullName, "tools", "check-served.js");
+    if (tool is null || !File.Exists(tool))
+    {
+        return (null, $"tools/check-served.js not found in the repository holding {AppContext.BaseDirectory}");
+    }
+
+    var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8 };
+    start.ArgumentList.Add("-e");
+    start.ArgumentList.Add("const { strip } = require(process.argv[1]); process.stdout.write(JSON.stringify(JSON.parse(require('fs').readFileSync(0, 'utf8')).map(s => strip(s))));");
+    start.ArgumentList.Add(tool);
+    try
+    {
+        using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
+        var errors = run.StandardError.ReadToEndAsync();
+        var outputRead = run.StandardOutput.ReadToEndAsync();
+        try
+        {
+            run.StandardInput.Write(System.Text.Json.JsonSerializer.Serialize(texts));
+            run.StandardInput.Close();
+        }
+        catch (IOException)
+        {
+            // node ended before reading it all (the tool failed to load): its exit code and output say why
+        }
+
+        if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
+        {
+            run.Kill(true);
+            return (null, "node didn't end within a minute");
+        }
+
+        var output = outputRead.Result;
+        if (run.ExitCode != 0)
+        {
+            return (null, $"node exited {run.ExitCode}: {(output + errors.Result).Trim()}");
+        }
+
+        var stripped = System.Text.Json.JsonSerializer.Deserialize<string?[]>(output);
+        return stripped?.Length == texts.Length && stripped.All(t => t is not null)
+            ? (Array.ConvertAll(stripped, t => t ?? string.Empty), null)
+            : (null, $"strip() gave {output.Length} chars that aren't one string per text: {output[..Math.Min(output.Length, 200)]}");
+    }
+    catch (System.ComponentModel.Win32Exception ex)
+    {
+        return (null, "node didn't run: " + ex.Message);
+    }
+    catch (System.Text.Json.JsonException ex)
+    {
+        return (null, "node's output isn't JSON: " + ex.Message);
+    }
+}
+
 Check("0.14 api: status names each fix from the catalogue", status.Single(x => x.Id == "bitrate-cap").Name == "Auto quality capped far too low (Android, away from home)" && status.All(x => !string.IsNullOrEmpty(x.Name)));
 Check("0.14: the catalogue, the switches and the log list the same fixes", FixCatalog.All.Count == new PluginConfiguration().EnabledFixes().Count && FixCatalog.All.All(f => new FixLog(NullLogger<FixLog>.Instance).Record(f.Id, "d", "c", null, t0)) && FixCatalog.All.Select(f => f.Id).Distinct().Count() == FixCatalog.All.Count);
 

@@ -1,7 +1,7 @@
 # The build lock (CLAUDE.md *The lock*): builds, test suites, live checks and timing measurements take turns through
-# <the repository's git folder>/build.lock, shared by every worktree. Sourced by build.sh, tools/dev-check.sh and
-# tools/live-server.sh, so a conversation can't take turns on another file by mistake (one kept an old /tmp lock, and
-# its builds ran beside everyone else's unnoticed).
+# <the repository's git folder>/build.lock, shared by every worktree. Sourced by build.sh, tools/dev-check.sh,
+# tools/live-server.sh and ServerControlInterface/tools/live-two-copies.sh, so a conversation can't take turns on
+# another file by mistake (one kept an old /tmp lock, and its builds ran beside everyone else's unnoticed).
 #
 #   build_lock_path DIR           the lock's path for the repository DIR is in; nothing outside a git repository, or
 #                                 when the lock file can't be opened.
