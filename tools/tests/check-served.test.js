@@ -69,6 +69,7 @@ const same = (a, b) => sameCode(read(a).tokens, read(b).tokens);
 check('same code: the same tokens and breaks, whatever the spaces and comments',
     same('a\n  b // c\n/* d */ e', 'a\nb\ne') === null);
 check('same code: a break in a comment between two tokens counts as one', same('a /*\n*/ b', 'a\nb') === null);
+check('same code: a lone \\r ends a line as \\n does', same('a\rb', 'a\nb') === null && same('a\rb', 'a b') !== null);
 const lost = same('return\nx', 'return x');
 check('same code: a line break lost is named',
     lost && lost.line === 2 && lost.text.includes('token 2 is after a line break, "x"'), lost);
@@ -113,9 +114,13 @@ check('command: no folder: the usage, exit 2', usage.status === 2 && usage.stder
 const alone = path.join(scratch, 'alone', 'tools', 'check-served.js');
 fs.mkdirSync(path.dirname(alone), { recursive: true });
 fs.copyFileSync(tool, alone);
+// It loads acorn through check-organization.js, so that goes too.
+fs.copyFileSync(path.join(__dirname, '..', 'check-organization.js'),
+    path.join(path.dirname(alone), 'check-organization.js'));
 const bare = spawnSync(process.execPath, [alone, 'nowhere'],
     { cwd: scratch, encoding: 'utf8', env: { ...process.env, NODE_PATH: '', HOME: scratch } });
-check('acorn missing: can\'t check, says to run npm ci', bare.status === 2 && bare.stderr.includes('npm ci'), bare.stderr);
+check('acorn missing: can\'t check, says to run npm ci, naming this tool', bare.status === 2
+    && bare.stderr.includes('npm ci') && bare.stderr.startsWith('check-served.js needs acorn'), bare.stderr);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -41,8 +41,10 @@ function loadAcorn() {
     try {
         return require('acorn');
     } catch (e) {
-        console.error('check-organization.js needs acorn (package.json): run npm ci in the repository root (./build.sh'
-            + ' does, unless offline with --refdir)');
+        // Named as run: check-served.js loads acorn through this file too.
+        const tool = path.basename(require.main ? require.main.filename : __filename);
+        console.error(`${tool} needs acorn (package.json): run npm ci in the repository root (./build.sh does, unless`
+            + ' offline with --refdir)');
         process.exit(2);
     }
 }
@@ -488,4 +490,4 @@ if (require.main === module) {
     }
     process.exit(code);
 }
-module.exports = { check, scripts };
+module.exports = { acorn, check, scripts };

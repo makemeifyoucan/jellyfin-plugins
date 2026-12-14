@@ -11,8 +11,8 @@
 // all-strip-comments-served); a plugin that strips another way changes strip() below first.
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them):
-// - Spans: no token (a string, a template literal's text, a regular expression) holds a line break, and no comment but
-//   the one the script opens with spans lines. Each is named by the lines it spans.
+// - Spans: no token (a string, a template literal's text) holds a line break, and no comment but the one the script
+//   opens with spans lines. Each is named by the lines it spans.
 // - Same code: the script as strip() leaves it has the source's tokens, each with the same text, and a line break
 //   before each one (in the gap or in a comment there) exactly where the source has one.
 // It prints each finding as <file>:<line>: <what>, and a line for the plugin: its scripts' sizes, whole and stripped.
@@ -22,24 +22,17 @@
 const fs = require('fs');
 const path = require('path');
 
-function loadAcorn() {
-    try {
-        return require('acorn');
-    } catch (e) {
-        console.error('check-served.js needs acorn (package.json): run npm ci in the repository root (./build.sh does,'
-            + ' unless offline with --refdir)');
-        process.exit(2);
-    }
-}
-const acorn = loadAcorn();
-const { scripts } = require('./check-organization');
+// acorn as check-organization.js loads it (exit 2, saying to run npm ci, when it is missing), and its list of scripts.
+const { acorn, scripts } = require('./check-organization');
 
 // ---------------------------------------------------------------- the plugins' strip
 
 // .NET's string.Trim() set (char.IsWhiteSpace): JavaScript's \s, less U+FEFF, plus U+0085.
 const WHITE = '[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
-const trimStart = s => s.replace(new RegExp(`^${WHITE}+`), '');
-const trimEnd = s => s.replace(new RegExp(`${WHITE}+$`), '');
+const LEADING = new RegExp(`^${WHITE}+`);
+const TRAILING = new RegExp(`${WHITE}+$`);
+const trimStart = s => s.replace(LEADING, '');
+const trimEnd = s => s.replace(TRAILING, '');
 const trim = s => trimEnd(trimStart(s));
 
 // The script as the plugins' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
@@ -59,36 +52,31 @@ function strip(src) {
 
 // ---------------------------------------------------------------- the checks
 
-// What JavaScript ends a line at.
-const LINE_BREAK = /[\n\r\u2028\u2029]/;
-
-// The tokens, each with its text, lines, and whether a line break parts it from the one before; and the comments.
+// The tokens, each with its text, lines, and whether a line break (in the gap, or in a comment there: acorn counts
+// every line JavaScript ends) parts it from the one before; and the comments.
 function read(src) {
     const comments = [];
     const tokens = [];
-    let end = 0;
     for (const t of acorn.tokenizer(src, { ecmaVersion: 'latest', locations: true, onComment: comments })) {
+        const before = tokens[tokens.length - 1];
         tokens.push({
             label: t.type.label,
             text: src.slice(t.start, t.end),
             from: t.loc.start.line,
             to: t.loc.end.line,
-            broken: tokens.length > 0 && LINE_BREAK.test(src.slice(end, t.start)),
+            broken: !!before && t.loc.start.line > before.to,
         });
-        end = t.end;
     }
     return { tokens, comments };
 }
-
-const KINDS = { string: 'a string continued over lines', template: 'a template literal over lines',
-    invalidTemplate: 'a template literal over lines', regexp: 'a regular expression over lines' };
 
 // Tokens and comments that span lines, the comment the script opens with aside.
 function spans(src, { tokens, comments }) {
     const found = [];
     for (const t of tokens) {
         if (t.from !== t.to) {
-            const kind = KINDS[t.label] || `a ${t.label} token over lines`;
+            // Only these can: a regular expression with a line break in it doesn't parse.
+            const kind = t.label === 'string' ? 'a string continued over lines' : 'a template literal over lines';
             found.push({ line: t.from, text: `${kind} (lines ${t.from}-${t.to})` });
         }
     }
@@ -123,19 +111,17 @@ function check(src) {
     const source = read(src);
     const stripped = strip(src);
     const findings = spans(src, source);
-    let served;
     try {
-        served = read(stripped).tokens;
+        const differs = sameCode(source.tokens, read(stripped).tokens);
+        if (differs) {
+            findings.push(differs);
+        }
     } catch (e) {
         if (!(e instanceof SyntaxError)) {
             throw e;
         }
         findings.push({ line: 1, text: `stripped, it doesn't parse: ${e.message} (at the stripped script's line`
             + ` ${e.loc && e.loc.line})` });
-    }
-    const differs = served && sameCode(source.tokens, served);
-    if (differs) {
-        findings.push(differs);
     }
     return { findings: findings.sort((a, b) => a.line - b.line), stripped };
 }
@@ -152,6 +138,7 @@ function main(args) {
         console.error(`no plugin folder ${folder} (one with a build.yaml)`);
         return 2;
     }
+    const bytes = s => Buffer.byteLength(s).toLocaleString('en-US');
     let found = 0;
     const sizes = [];
     for (const script of scripts(folder)) {
@@ -169,7 +156,6 @@ function main(args) {
         }
         result.findings.forEach(f => console.log(`${file}:${f.line}: ${f.text}`));
         found += result.findings.length;
-        const bytes = s => Buffer.byteLength(s).toLocaleString('en-US');
         sizes.push(`${path.posix.basename(script)} ${bytes(src)} B, ${bytes(result.stripped)} B stripped`);
     }
     const list = sizes.length ? sizes.join('; ') : 'no scripts';
