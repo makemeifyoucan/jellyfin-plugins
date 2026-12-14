@@ -2,8 +2,7 @@
 
 The repository's `CLAUDE.md` applies in full; its *Changing a plugin's code* says how every plugin's code is changed
 (one kind of change per commit, a fix's steps, proving a reorganization, organization, when to do what). This file adds
-DogEar's own parts, and names where it differs (`player.js`'s line budget; two lanes in `audiobooks.js`, *Reviews and
-agents*).
+DogEar's own parts, and names where it differs (`player.js`'s line budget; two lanes in `audiobooks.js`, *Agents*).
 
 ## A test on the old code
 
@@ -53,7 +52,7 @@ start-up. README *Build from source* gives the budgets. Run the start-up check l
 When one fails, make the change cheaper first. Raise a budget, or add a wrap to the list, only on purpose, and say why
 in the commit.
 
-## Reviews and agents
+## Agents
 
 - Agent lanes split by file: one each for the C#, `player.js` and `audiobooks.js` has worked. Two lanes in one file: no,
   except `audiobooks.js`, split by part (the owner's decision, 2026-12-12, an exception to the root's "lanes only where
