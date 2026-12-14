@@ -106,10 +106,11 @@ public sealed class ClientController : DogEarControllerBase
     /// that line; a block that stays keeps its own lines starting with //, one of which may hold its */), blank lines
     /// and the spaces around each line (its indentation); every line break of what is left stays, so automatic
     /// semicolons fall as written. A copy of Web Client Fixes' FixesController.StripComments (shipped code is never
-    /// shared): safe only while nothing else in a script spans lines, which tools/check-served.js checks in every
-    /// build, with a JavaScript copy of this rule the tests hold it to. tools/check-served.js fails every comment over
-    /// lines but a dropped opening block, so a kept block's // lines stay only so the result parses, and a later
-    /// comment's */ on a // line, which goes, never ships. Pure, for tests.
+    /// shared): safe only while nothing else in a script spans lines, which tools/check-served.js checks in every build
+    /// that runs the tests, with a JavaScript copy of this rule the tests hold it to. tools/check-served.js fails every
+    /// comment over lines but a dropped opening block, in a build that runs the tests (not ./build.sh --no-tests), so a
+    /// kept block's // lines stay only so the result parses, and a later comment's */ on a // line, which goes, fails
+    /// that build. Pure, for tests.
     /// </summary>
     public static string StripComments(string script)
     {
