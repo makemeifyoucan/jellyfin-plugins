@@ -2,13 +2,14 @@
 // node tools/check-served.js <Folder>. build.sh runs it for each plugin it builds and tests, after
 // tools/check-organization.js.
 //
-// Web Client Fixes (FixesController.StripComments) and Server Control Interface (PageScript.StripComments) send their
-// device script without the /* */ block it opens with, whole-line // comments, blank lines, and the white space around
-// each line, step for step as strip() below does (their tests compare the two, byte for byte). Every other line break
-// stays, so automatic semicolons fall as written. That is safe only while nothing else in the script spans lines: a
-// string continued with a \ at a line's end, a template literal over lines, or another /* */ comment over lines would
-// come out changed, or broken. The other plugins are held to it too, ready for the same step (Plugin TODOs
-// all-strip-comments-served); a plugin that strips another way changes strip() below first.
+// Web Client Fixes (FixesController.StripComments), Server Control Interface (PageScript.StripComments) and DogEar
+// (ClientController.StripComments) send their device scripts without the /* */ block each opens with, whole-line //
+// comments, blank lines, and the white space around each line, step for step as strip() below does (their tests compare
+// the two, byte for byte, so a change to the rule changes all four in one branch). Every other line break stays, so
+// automatic semicolons fall as written. That is safe only while nothing else in the script spans lines: a string
+// continued with a \ at a line's end, a template literal over lines, or another /* */ comment over lines would come out
+// changed, or broken. Home Load Probe is held to it too, ready for the same step (Plugin TODOs
+// hlp-strip-comments-served); a plugin that strips another way changes strip() below first.
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
 // order mark it starts with left out first (as the plugins' StreamReader does):
@@ -46,7 +47,7 @@ function strip(src) {
 }
 
 // The lines strip() keeps, trimmed, each with its line in the source. An opening block that stays keeps its lines
-// starting with //: one may hold its */.
+// starting with //: one may hold its */. A later comment over lines isn't spared the same way: spans() fails it anyway.
 function kept(src) {
     const lines = src.split('\n');
     const block = opening(lines);

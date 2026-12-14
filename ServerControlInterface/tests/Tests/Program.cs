@@ -150,7 +150,7 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
 foreach (var (name, input, expected) in headerCases)
 {
     var got = PageScript.StripComments(input);
-    Check($"strip: the opening block: {name}", got == expected, JsonSerializer.Serialize(got));
+    Check($"strip: the rule: {name}", got == expected, JsonSerializer.Serialize(got));
 }
 
 // strip() and StripComments on what sci.js may come to hold: every character of the Basic Multilingual Plane around a

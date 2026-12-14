@@ -506,7 +506,7 @@ var stripEdges = new[]
     ("foo();\n// a\r // b\u2028/* c */\u2029\nbaz();", "foo();\nbaz();"),
     ("/* a\n */ // x\r// y\u2028/* z */\nw;", "w;"),
 };
-Check("StripComments: a comment's text inside a line of code stays (only whole lines go); indentation and blank lines go, every other line break stays; the header goes whole, and only when nothing but comments follows its */",
+Check("StripComments: a comment's text inside a line of code stays (only whole lines go); indentation and blank lines go, every other line break stays; the header goes whole, and only when nothing but comments follows its */; a // line goes only after the header, and only when it holds only comments",
     stripEdges.All(c => ClientController.StripComments(c.Item1) == c.Item2), string.Join(" | ", stripEdges.Select(c => ClientController.StripComments(c.Item1))));
 
 // ...and against strip() in tools/check-served.js, a JavaScript copy of the plugins' StripComments, which every build

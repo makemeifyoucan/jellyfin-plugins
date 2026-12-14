@@ -94,6 +94,16 @@ check('...one whose line starting with // went, with its */: it doesn\'t parse s
 found = texts(`var s = "a${String.fromCharCode(0x2028)}b";\nvar a = 1; /*\n// x */\nvar b = 2;\n`);
 check('stripped, it doesn\'t parse: filed at the source line of its error, acorn\'s (line:column) left out',
     found.some(f => f === '2: stripped, it doesn\'t parse: Unterminated comment'), found);
+// The shapes the rule now strips as the same code: code after a terminator in a // line stays, and an opening block
+// followed by // comments that a terminator parts goes.
+for (const [end, name] of TERMINATORS) {
+    const code = findAll(`x;\n// note${end}bar();\nbaz();\n`);
+    check(`check(): a // line with code after a ${name}: nothing found, the code kept`,
+        code.findings.length === 0 && code.stripped === `x;\n// note${end}bar();\nbaz();`, code);
+    const block = findAll(`/* a\n */ // x${end}// y\nz;\n`);
+    check(`check(): an opening block followed by // comments a ${name} parts: nothing found, the block gone`,
+        block.findings.length === 0 && block.stripped === 'z;', block);
+}
 found = texts('/* a\n */ var x; /* b */\ny;\n');
 check('an opening block with code after its */ on a line ending in */: the rule keeps it, so it may not span lines',
     found.length === 1 && found[0].startsWith('1: a /* */ comment over lines (lines 1-2)'), found);

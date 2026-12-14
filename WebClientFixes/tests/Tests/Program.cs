@@ -651,7 +651,8 @@ var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();
 var sentLines = text.Split('\n');
 // fixes.js's header closes on a line of its own (checked below), where StripComments drops it whatever else it does.
 var headerLines = Array.FindIndex(sourceLines, l => l.Contains("*/", StringComparison.Ordinal)) + 1;
-bool Dropped(string l) => l.Length == 0 || l.StartsWith("//", StringComparison.Ordinal);
+// A // line holding a \r, U+2028 or U+2029 may hold code after it, which stays: counted as sent (fixes.js has none).
+bool Dropped(string l) => l.Length == 0 || (l.StartsWith("//", StringComparison.Ordinal) && l.IndexOfAny(['\r', '\u2028', '\u2029']) < 0);
 // 0.17.1: every line sent is a line of the source less its indentation, in order, and every line left out is a
 // whole-line comment, a blank line or the header.
 var at = 0;
@@ -700,7 +701,7 @@ var headerCases = new[]
 foreach (var (name, input, expected) in headerCases)
 {
     var got = FixesController.StripComments(input);
-    Check($"api: the header rule: {name}", got == expected, System.Text.Json.JsonSerializer.Serialize(got));
+    Check($"api: the strip rule: {name}", got == expected, System.Text.Json.JsonSerializer.Serialize(got));
 }
 Check("0.17.1 api: indentation and blank lines go, every other line break stays", FixesController.StripComments("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n") == "if (a) {\nb()\n(c)\n}");
 // ...and it still parses: node --check (the suite needs node: the jsdom tests and tools/check-served.js run on it).
