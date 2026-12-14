@@ -662,8 +662,18 @@ for (; at < sourceLines.Length; at++)
 var droppedLines = sourceLines.Skip(headerLines).Count(Dropped);
 Check("0.15 api: the script is sent as fixes.js less its header, whole-line comments, blank lines and indentation", text == FixesController.StripComments(source) && inOrder && onlyComments && sentLines.Length == sourceLines.Length - headerLines - droppedLines && !sentLines.Any(Dropped) && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
 Check("0.15 api: a comment's text inside a line of code stays (only whole lines go)", FixesController.StripComments("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n") == "var a = 1; // kept\nvar b = '//not a comment';" && FixesController.StripComments("/* one line */ var a;\n// gone\nvar b;") == "/* one line */ var a;\nvar b;");
-Check("api: the header goes only when nothing but white space follows its */ (code between it and a second comment stays)", FixesController.StripComments("/* map */ 'use strict'; /* note */\nvar a;") == "/* map */ 'use strict'; /* note */\nvar a;" && FixesController.StripComments("/* a\n */ init(); /* b */\nvar c;") == "/* a\n*/ init(); /* b */\nvar c;", FixesController.StripComments("/* a\n */ init(); /* b */\nvar c;"));
-Check("api: a header opening with /*/ isn't closed by its own /* (the block goes whole)", FixesController.StripComments("/*/\n still comment */\nvar a;") == "var a;" && FixesController.StripComments("/**/\nvar a;") == "var a;", FixesController.StripComments("/*/\n still comment */\nvar a;"));
+// The header goes only when nothing but white space follows its */, the first after its /*.
+foreach (var (name, input, expected) in new[]
+{
+    ("code between it and a second comment on its line stays", "/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
+    ("code between it and a second comment on its last line stays", "/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
+    ("/*/ doesn't close itself: the block goes whole", "/*/\n still comment */\nvar a;", "var a;"),
+    ("an empty block goes", "/**/\nvar a;", "var a;"),
+})
+{
+    var got = FixesController.StripComments(input);
+    Check($"api: the header rule: {name}", got == expected, System.Text.Json.JsonSerializer.Serialize(got));
+}
 Check("0.17.1 api: indentation and blank lines go, every other line break stays", FixesController.StripComments("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n") == "if (a) {\nb()\n(c)\n}");
 // ...and it still parses: node --check (the suite needs node: the jsdom tests and tools/check-served.js run on it).
 var sentFile = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.sent.js");

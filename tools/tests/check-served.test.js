@@ -28,13 +28,18 @@ check('strip: an opening block with code after it on its last line stays, its li
     strip('/* a\n */ var x;\n// y\nz;') === '/* a\n*/ var x;\nz;', strip('/* a\n */ var x;\n// y\nz;'));
 // The opening block goes only when nothing but white space follows its first */: a last line that also ends with
 // another comment keeps the code between the two.
-for (const src of ["/* map */ 'use strict'; /* note */\nvar a;", '/* a\n */ init(); /* b */\nvar c;']) {
+for (const [src, expected] of [
+    ["/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"],
+    ['/* a\n */ init(); /* b */\nvar c;', '/* a\n*/ init(); /* b */\nvar c;'],
+]) {
+    const got = strip(src);
     check(`strip: code between the opening block and a second comment on its last line stays (${JSON.stringify(src)})`,
-        strip(src) === src.split('\n').map(l => l.trim()).join('\n'), strip(src));
+        got === expected, got);
 }
-check('strip: the opening /* doesn\'t count as its own close (/*/ opens a block)',
-    strip('/*/\n still comment */\nvar a;') === 'var a;', strip('/*/\n still comment */\nvar a;'));
-check('strip: an empty opening block goes', strip('/**/\nvar a;') === 'var a;', strip('/**/\nvar a;'));
+const slashStar = strip('/*/\n still comment */\nvar a;');
+check('strip: the opening /* doesn\'t count as its own close (/*/ opens a block)', slashStar === 'var a;', slashStar);
+const empty = strip('/**/\nvar a;');
+check('strip: an empty opening block goes', empty === 'var a;', empty);
 check('strip: a block that isn\'t on the first line stays', strip('x;\n/* a */\ny;') === 'x;\n/* a */\ny;');
 const windows = strip('var a;\r\n  // b\r\nc();');
 check('strip: Windows line ends', windows === 'var a;\nc();', windows);
