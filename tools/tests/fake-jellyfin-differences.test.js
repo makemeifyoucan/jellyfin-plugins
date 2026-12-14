@@ -459,12 +459,30 @@ async function changingReadsTheStateFirst() {
         { reads, failed: t.pm.failedPlays });
 }
 
+// ---- currentMediaSource and playMethod answer for the player given
+
+// playbackmanager.js 747-770: as currentItem (734-745): no player given throws; a player that can tell
+// (player.currentMediaSource, player.playMethod) is asked; else its player data's streamInfo.
+async function mediaSourceOfThePlayerGiven() {
+    const name = 'currentMediaSource and playMethod: ';
+    const t = setup();
+    check(name + 'with no player given, they throw', thrown(() => t.pm.currentMediaSource()) === 'player cannot be null'
+        && thrown(() => t.pm.playMethod()) === 'player cannot be null');
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    const source = t.pm.currentMediaSource(t.player), method = t.pm.playMethod(t.player);
+    check(name + "the stand-in's, for the stand-in", !!source && source.Id === 'b1' && method === 'DirectPlay', { source: source && source.Id, method });
+    check(name + "nothing, for Jellyfin's player, which holds nothing", t.pm.currentMediaSource(t.own) == null && t.pm.playMethod(t.own) == null);
+    const telling = { currentMediaSource: () => ({ Id: 'told' }), playMethod: () => 'Transcode', streamInfo: { mediaSource: { Id: 'data' }, playMethod: 'DirectPlay' } };
+    check(name + 'a player that can tell is asked', (t.pm.currentMediaSource(telling) || {}).Id === 'told' && t.pm.playMethod(telling) === 'Transcode');
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
     pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
     failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
-    changingReadsTheStateFirst];
+    changingReadsTheStateFirst, mediaSourceOfThePlayerGiven];
 
 run(async () => {
     for (const section of SECTIONS) {

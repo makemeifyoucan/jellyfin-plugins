@@ -56,8 +56,8 @@
  * (state.NextMediaType and NextItem set before its 'playbackstop' events; with nothing next, the player that stopped
  * is no longer current only if it was, or none was: removeCurrentPlayer), onPlaybackError with
  * enablePlaybackRetryWithTranscoding, changeStream/changeStreamToUrl/setSrcIntoPlayer (the new stream's
- * resetSubtitleOffset false), getCurrentTicks, currentItem (the item of the player given, Jellyfin's own included; with
- * none given it throws). options.videoPlayer stands for the Android app's own video player: it
+ * resetSubtitleOffset false), getCurrentTicks, currentItem, currentMediaSource and playMethod (the player given's,
+ * Jellyfin's own included; with none given they throw). options.videoPlayer stands for the Android app's own video player: it
  * takes Video items (after onPlaybackChanging has stopped this one, its 'stopped' unbound) and, managing its own
  * playlist, never becomes current (records: videoPlays). options.jellyfinPlayer stands for Jellyfin's own player in a
  * browser (pm.jellyfinPlayer): it takes the items this one doesn't (a song, a video), becomes current as one plays,
@@ -1372,19 +1372,23 @@ function makePlaybackManager(window, player, options) {
         return source && source.RunTimeTicks ? source.RunTimeTicks : (player.duration() || 0) * 10000;
     };
     pm.getPlayerState = () => getPlayerState();
-    // jellyfin-web's (playbackmanager.js 734-745): the item of the player given, asked of the player when it can tell
-    // (player.currentItem), else from its player data; with no player given it throws.
-    pm.currentItem = function (p) {
-        if (!p) {
-            throw new Error('player cannot be null');
-        }
-        if (p.currentItem) {
-            return p.currentItem();
-        }
-        return p.streamInfo ? p.streamInfo.item : null;
-    };
-    pm.currentMediaSource = () => (player.streamInfo ? player.streamInfo.mediaSource : null);
-    pm.playMethod = () => (player.streamInfo ? player.streamInfo.playMethod : null);
+    // jellyfin-web's (playbackmanager.js 734-770): the item, media source or play method of the player given, asked of
+    // the player when it can tell (player.currentItem, currentMediaSource, playMethod), else from its player data; with
+    // no player given it throws.
+    function ofPlayer(name, key) {
+        return function (p) {
+            if (!p) {
+                throw new Error('player cannot be null');
+            }
+            if (p[name]) {
+                return p[name]();
+            }
+            return p.streamInfo ? p.streamInfo[key] : null;
+        };
+    }
+    pm.currentItem = ofPlayer('currentItem', 'item');
+    pm.currentMediaSource = ofPlayer('currentMediaSource', 'mediaSource');
+    pm.playMethod = ofPlayer('playMethod', 'playMethod');
     pm.getCurrentPlayer = () => current;
     pm.isPlaying = () => !!current && current.currentSrc() != null;
     // jellyfin-web's (playbackmanager.js 4088-4118): the player given, or the current one when none is (a default
