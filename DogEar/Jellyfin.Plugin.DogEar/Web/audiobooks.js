@@ -771,9 +771,9 @@
 
     // A start on its way that the listener's Stop or the book's end overtook (bookId: only a start of that book): over
     // at once. Its plan, should the server answer afterwards, isn't played (playBook): one not answered yet (no file
-    // known) is dropped after planPending's 20 s too (the book's end waits that long for it: creditsEnd). A play of it already on its way
-    // to the player doesn't play either: the player refuses one a Stop overtook, and stopDropped stops one no Stop
-    // reached. Timed by both clocks: performance.now, which a clock set back doesn't move, and Date.now, which moves on
+    // known) is dropped after planPending's 20 s too (the book's end waits that long for it: creditsEnd). A play of it
+    // already on its way to the player doesn't play either: the player refuses one a Stop overtook, and stopDropped
+    // stops one no Stop reached. Timed by both clocks: performance.now, which a clock set back doesn't move, and Date.now, which moves on
     // while a phone sleeps (performance.now stands still then). dropped is well above 0 by any Stop, as playBook's
     // overtaken reads it as a flag.
     function dropPlan(bookId) {
@@ -1705,23 +1705,20 @@
         if (overtaken()) {
             return; // a newer start was asked for meanwhile, or a Stop or the book's end overtook this one
         }
-        if (plan && !plan.Error && plan.ItemIds) {
-            planned.file = normId(plan.ItemIds[plan.StartIndex || 0]);
-            planned.same = planned.file === playingId();
-        } else {
+        if (!plan || plan.Error || !plan.ItemIds) {
             planned.at = 0; // nothing to wait for: where the player is counts again
             tickSoon();
-        }
-        if (plan && plan.Error) {
-            toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.' : 'Could not start playback: ' + plan.Error);
-            diag('play error', plan.Error);
-            sendDiagnostics('play error: ' + plan.Error);
+            if (plan && plan.Error) {
+                toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.' : 'Could not start playback: ' + plan.Error);
+                diag('play error', plan.Error);
+                sendDiagnostics('play error: ' + plan.Error);
+            } else {
+                toast('Could not start playback'); // an answer with no files (DogEar's server always names them)
+            }
             return;
         }
-        if (!plan || !plan.ItemIds) {
-            toast('Could not start playback'); // an answer with no files (DogEar's server always names them)
-            return;
-        }
+        planned.file = normId(plan.ItemIds[plan.StartIndex || 0]);
+        planned.same = planned.file === playingId();
         plan.pressedAt = start.pressedAt;
         diag('plan', { ms: Date.now() - start.pressedAt });
         if (pm) {
@@ -2762,9 +2759,9 @@
     // book's other files not queued there: a song after one of its files) the press is jellyfin-web's own. A start on
     // its way, or the device controlled from here, has no queue here to keep to.
     function inQueueOrder(pm, next) {
-        var at = currentChapter().Index, c = chapters()[next ? at + 1 : prevTarget()];
-        var file = state.detail.Files[c.FileIndex], first = !next && at === 0;
-        if (!audioEl() || planPending() || !file || (c.FileIndex === place().file && !first)) {
+        var index = currentChapter().Index, first = !next && index === 0;
+        var c = chapters()[next ? index + 1 : prevTarget()], file = state.detail.Files[c.FileIndex];
+        if (!audioEl() || planPending() || !file || (!first && c.FileIndex === place().file)) {
             return Promise.resolve(true);
         }
         return queueOf(pm).then(function (q) {

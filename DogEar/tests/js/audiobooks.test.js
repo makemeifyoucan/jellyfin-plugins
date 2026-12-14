@@ -8999,7 +8999,7 @@ run(async () => {
     // on: the book ends once the start's answer has come and it has put the song back (or, with no answer, as with no
     // start), and Jellyfin's queue goes on to the song, not the next book of the series.
     const answered = how => (plan, q) => how === 'never' ? new Promise(() => {})
-        : wait(how === 'after 25 s' ? 25000 : 1500).then(() => how === 'fails' ? Promise.reject(new Error('offline')) : atChapter(SPLIT)(plan, q));
+        : wait(how === 'after 21 s' ? 21000 : 1500).then(() => how === 'fails' ? Promise.reject(new Error('offline')) : atChapter(SPLIT)(plan, q));
     const creditsBeforeAnswer = async (how, opts = {}) => {
         const t = await queuedDuring({ routes: Object.assign({ __play: answered(how) }, SPLIT_ROUTES), file: SPLIT_IDS[0], at: 60 });
         await openQueue(t.w);
@@ -9816,18 +9816,19 @@ run(async () => {
         t.doc.querySelector('.abp-player [data-act="play"]').click();
         await wait(500);
         t.pm.previousTrack();
-        await wait(2000);
         const a = t.hub.element();
+        await waitFor(() => a.currentTime < 2, 3000);
+        await wait(300);
         check('a book alone in the queue, paused 30 s into its first chapter: Jellyfin\'s Previous starts it again, paused', playingItem(t) === MULTI_IDS[0]
             && a.currentTime < 2 && a.paused, { item: playingItem(t), t: a.currentTime, paused: a.paused });
         t.w.close();
     }
     {
-        // Next into skipped end credits while a start's answer is on its way; it comes 25 s on, after the book has ended
+        // Next into skipped end credits while a start's answer is on its way; it comes 21 s on, after the book has ended
         // (20 s at most) and the song queued after it plays: the start isn't played (found: it replaced the song).
-        const t = await creditsBeforeAnswer('after 25 s');
-        await waitFor(() => songPlays(t), 25000);
-        await wait(8000);
+        const t = await creditsBeforeAnswer('after 21 s');
+        await waitFor(() => songPlays(t), 21000);
+        await wait(4000);
         check('Next into skipped end credits, the start\'s answer coming after the book ended into the song: the song plays on, the start not played',
             songOnly(t) && !SPLIT_IDS.includes(playingItem(t)), Object.assign({ item: playingItem(t) }, queueNow(t)));
         t.w.close();
