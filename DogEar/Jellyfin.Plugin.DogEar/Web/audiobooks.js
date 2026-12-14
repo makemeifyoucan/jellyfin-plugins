@@ -73,7 +73,8 @@
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
-        resolveFailed: null    // {id, at}: the playing file whose book couldn't be loaded (retryResolve)
+        resolveFailed: null    // {id, at, detail}: the playing file whose book couldn't be loaded (retryResolve), and a
+                               // newer answer for that book (loadDetail)
     };
     var resolveCache = {};     // itemId -> bookId | false
     var detailCache = {};      // bookId -> {t, detail}
@@ -360,8 +361,13 @@
             return out.got && out.got.k > k;
         };
         var p = out.p = api.get('Books/' + bookId).then(function (d) {
+            var failed = state.resolveFailed;
             if (newest()) {
                 cache[bookId] = { t: Date.now(), detail: d };
+                if (failed && resolveCache[failed.id] === bookId) {
+                    failed.detail = d; // a look whose request for this book failed takes it now (look), not the cache:
+                    tickSoon(); // Jellyfin's UserDataChanged empties that while requests are on their way
+                }
             }
             if (!later()) {
                 out.got = { k: k, d: d };
@@ -622,8 +628,9 @@
             return;
         }
 
+        // A failed look-up is tried again 5 s on, or at once with a newer answer for its book (loadDetail).
         var failed = state.resolveFailed;
-        if (failed && (failed.id !== id || !notYet(failed.at + 5000))) {
+        if (failed && (failed.id !== id || !notYet(failed.at + 5000) || failed.detail)) {
             state.resolveFailed = null;
             if (failed.id === id && state.itemId === id && !state.detail) {
                 state.itemId = null; // resolved again just below
@@ -633,7 +640,7 @@
         if (id !== state.itemId) {
             state.itemId = id;
             if (fileIndexOf(id) < 0) {
-                resolveNewFile(id);
+                resolveNewFile(id, failed && failed.id === id && failed.detail);
                 return;
             }
             applySavedRate();
@@ -668,7 +675,8 @@
 
     // A different book (or a file of no book DogEar knows) started (look): the last book's speed and voice boost stay
     // until this one's are known (applySavedRate, applySavedBoost), plain if it turns out to be none.
-    function resolveNewFile(id) {
+    // known: the book's details, a newer answer after this file's look-up failed (a forced request would ask again).
+    function resolveNewFile(id, known) {
         state.playing = false;
         state.pickedBook = null;
         state.resolving = true;
@@ -682,7 +690,7 @@
                 }
                 return;
             }
-            return loadDetail(bookId, true).then(function (d) {
+            return (known ? Promise.resolve(known) : loadDetail(bookId, true)).then(function (d) {
                 if (state.itemId === id) {
                     state.detail = d;
                     state.fileIndex = Math.max(0, fileIndexOf(id));

@@ -1107,7 +1107,8 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             // 23. The playing book's details when look's request for them fails while a newer one is on its way
             // (dogear-detail-fail-no-book, fix 6): Live Book's page open, its file played through Jellyfin, look's
             // request failing at 300 ms, and Favorite pressed on the page 100 ms in (the page's own request, answered at
-            // 1.5 s). The player should have the book as that answer comes, not when look asks again 5 s after the failure.
+            // 1.5 s; Jellyfin's UserDataChanged for the favourite empties DogEar's cache of details meanwhile). The player
+            // has the book as that answer comes, not when look asks again 5 s after the failure.
             {
                 const live = q.ended;
                 await freshPage();
@@ -1125,7 +1126,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                     const info = document.querySelector('.nowPlayingBar .nowPlayingBarInfoContainer');
                     return info && info.title === tip;
                 }, BAR_TIP, 15000).then(() => (Date.now() - t) / 1000, () => null);
-                xfail('look\'s request for the playing book\'s details failing while a newer one is on its way: the book shown as that one answers',
+                check('look\'s request for the playing book\'s details failing while a newer one is on its way: the book shown as that one answers',
                     shown !== null && shown < 4, { shown, requests: held.asked() });
                 await held.off();
                 await tap('.abp-book [data-act="favorite"]').catch(() => {}); // as found

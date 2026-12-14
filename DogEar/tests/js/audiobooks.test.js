@@ -9290,6 +9290,90 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- fix 6: look's request for the playing book's details failing while a newer one is on its way
+    // (dogear-detail-fail-no-book). The player's request fails at 300 ms; the book page's, opened 100 ms on, answers at
+    // 1.5 s: the player shows the book as that answer comes, from it (no further request), not 5 s after the failure.
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(500);
+        const getJSON = w.ApiClient.getJSON;
+        let n = 0;
+        w.ApiClient.getJSON = url => {
+            const r = getJSON(url);
+            if (!/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname)) {
+                return r;
+            }
+            return ++n === 1 ? wait(300).then(() => Promise.reject(Object.assign(new Error('503'), { status: 503 })))
+                : n === 2 ? r.then(x => wait(1500).then(() => x)) : r;
+        };
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(100);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(1700);
+        await openQueue(w);
+        const title = doc.querySelector('.abp-player .abp-title'), shown = title && title.textContent;
+        await wait(6000);
+        check('the player\'s request for the playing book\'s details failing while the page\'s is on its way: the book shown as that one answers, with no further request',
+            shown === 'Project Hail Mary' && n === 2 && doc.querySelectorAll('.abp-player .abp-chapter-list [data-chapter]').length === 3, { shown, n });
+        w.close();
+    }
+
+    {
+        // ...the page's request never answering: look asks again 5 s after the failure, as before (it never waits on a
+        // newer request: the hang 5bc4d28 removed).
+        const { w, doc } = await setup('#/home');
+        await wait(500);
+        const getJSON = w.ApiClient.getJSON;
+        let n = 0;
+        w.ApiClient.getJSON = url => {
+            const r = getJSON(url);
+            if (!/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname)) {
+                return r;
+            }
+            return ++n === 1 ? wait(300).then(() => Promise.reject(Object.assign(new Error('503'), { status: 503 }))) : n === 2 ? new Promise(() => {}) : r;
+        };
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(100);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(7000);
+        await openQueue(w);
+        const title = doc.querySelector('.abp-player .abp-title');
+        check('...the page\'s request never answering: the player asks again 5 s on and shows the book', !!title && title.textContent === 'Project Hail Mary' && n === 3,
+            { n, title: title && title.textContent });
+        w.close();
+    }
+
+    {
+        // ...and Jellyfin's UserDataChanged while the page's request is on its way (as a favourite or a progress report
+        // brings it), which empties the cache of details: the book still shown as that answer comes, with no further
+        // request (found live: the answer went to the emptied copy, and look waited the 5 s).
+        const subs = [];
+        const { w, doc } = await setup('#/home', { __api: () => ({ subscribe: (types, fn) => { subs.push({ types, fn }); return () => {}; } }) });
+        await wait(500);
+        const getJSON = w.ApiClient.getJSON;
+        let n = 0;
+        w.ApiClient.getJSON = url => {
+            const r = getJSON(url);
+            if (!/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname)) {
+                return r;
+            }
+            return ++n === 1 ? wait(300).then(() => Promise.reject(Object.assign(new Error('503'), { status: 503 })))
+                : n === 2 ? r.then(x => wait(1500).then(() => x)) : r;
+        };
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(100);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(500);
+        subs.filter(x => x.types.includes('UserDataChanged')).forEach(x => x.fn({ MessageType: 'UserDataChanged', Data: {} }));
+        await wait(1200);
+        await openQueue(w);
+        const title = doc.querySelector('.abp-player .abp-title'), shown = title && title.textContent;
+        await wait(6000);
+        check('...a UserDataChanged message while the page\'s request is on its way: still shown as it answers, with no further request',
+            subs.length > 0 && shown === 'Project Hail Mary' && n === 2, { subs: subs.length, shown, n });
+        w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
