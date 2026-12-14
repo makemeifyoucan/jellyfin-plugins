@@ -47,7 +47,9 @@ on an older commit, use a worktree at that commit (`git worktree add <dir> <comm
   Jellyfin sends against the same number. Comments cost devices nothing, so write them where they help. The stripping
   is safe only while no string, template literal or block comment (but the opening one) spans lines: the C# suite runs
   `tests/js/same-code.js` (acorn) to check that what is sent is the source's code, token for token, with the same line
-  breaks. History: 22 KB, then 24 and 25 KB for the whole-plugin reviews' fixes, as Jellyfin compressed the whole
+  breaks, and that `PageScript.StripComments` gives the bytes `strip()` in `tools/check-served.js` does, on sci.js and
+  on edge cases (build.sh checks every plugin's scripts with that `strip()`): a change to the rule changes `strip()`
+  first. History: 22 KB, then 24 and 25 KB for the whole-plugin reviews' fixes, as Jellyfin compressed the whole
   file; lowered to 18 KB, with the user, once it was stripped and compressed once (25.0 KB to 12.9 KB).
 - **Wraps:** XMLHttpRequest's `open` and `send`, `fetch`, `WebSocket`. The list is `WRAPS` in `tests/js/sci.test.js`.
   Every test window, as it closes, fails on any other change to window, document, history, navigator, console, JSON,

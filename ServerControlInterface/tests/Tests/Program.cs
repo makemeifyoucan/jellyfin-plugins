@@ -57,7 +57,9 @@ var stripped = Encoding.UTF8.GetString(served.Plain);
 Check("script: served stripped", stripped == PageScript.StripComments(source) && stripped.Length < source.Length * 2 / 3);
 Check("script: its Brotli and gzip decode to it", IndexPage.Unbrotli(served.Brotli) == stripped && IndexPage.Gunzip(served.Gzip) == stripped);
 
-// The same code: acorn finds the source's tokens in it, with a line break between the same neighbours.
+// The same code: acorn finds the source's tokens in it, with a line break between the same neighbours. And the same
+// bytes as tools/check-served.js's strip(), the rule build.sh checks every plugin's shipped scripts with: a change
+// to StripComments changes strip() first.
 // tests/js/same-code.js, found from the suite's build folder up (the build maps source paths, so CallerFilePath can't).
 var sameCodeScript = Path.Combine(AppContext.BaseDirectory, "js", "same-code.js");
 for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !File.Exists(sameCodeScript); up = up.Parent)
@@ -65,28 +67,40 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
     sameCodeScript = Path.Combine(up.FullName, "js", "same-code.js");
 }
 
-(bool Ok, string Output) SameCode(string a, string b)
+// For each pair, from same-code.js: where the served script isn't strip()'s (Strip) and where it stops being the
+// source's code (Code), each null when nowhere, and the source's token count. Null, with why, when node can't say.
+(List<(string? Strip, string? Code, int Tokens)>? Results, string Output) SameCode(params (string Source, string Served)[] pairs)
 {
     var dir = Directory.CreateTempSubdirectory("sci-same-code-").FullName;
     try
     {
-        File.WriteAllText(Path.Combine(dir, "source.js"), a);
-        File.WriteAllText(Path.Combine(dir, "served.js"), b);
         var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var arg in new[] { sameCodeScript, Path.Combine(dir, "source.js"), Path.Combine(dir, "served.js") })
+        start.ArgumentList.Add(sameCodeScript);
+        for (var i = 0; i < pairs.Length; i++)
         {
-            start.ArgumentList.Add(arg);
+            foreach (var (name, text) in new[] { ($"source{i}.js", pairs[i].Source), ($"served{i}.js", pairs[i].Served) })
+            {
+                File.WriteAllText(Path.Combine(dir, name), text);
+                start.ArgumentList.Add(Path.Combine(dir, name));
+            }
         }
 
         using var node = System.Diagnostics.Process.Start(start)!;
         var errors = node.StandardError.ReadToEndAsync();
-        var output = node.StandardOutput.ReadToEnd() + errors.Result;
+        var output = (node.StandardOutput.ReadToEnd() + errors.Result).Trim();
         node.WaitForExit();
-        return (node.ExitCode == 0, output.Trim());
+        if (node.ExitCode != 0)
+        {
+            return (null, output);
+        }
+
+        using var answer = JsonDocument.Parse(output);
+        string? Text(JsonElement e, string name) => e.GetProperty(name).ValueKind == JsonValueKind.Null ? null : e.GetProperty(name).GetString();
+        return (answer.RootElement.EnumerateArray().Select(e => (Text(e, "strip"), Text(e, "code"), e.GetProperty("tokens").GetInt32())).ToList(), output);
     }
-    catch (System.ComponentModel.Win32Exception ex)
+    catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or JsonException or InvalidOperationException or KeyNotFoundException)
     {
-        return (false, "node didn't run: " + ex.Message);
+        return (null, "same-code.js didn't answer: " + ex.Message);
     }
     finally
     {
@@ -94,9 +108,24 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
     }
 }
 
-var sameCode = SameCode(source, stripped);
-Check("script: the source's code (" + sameCode.Output + ")", sameCode.Ok, sameCode.Output);
-Check("script: a change of code is caught", !SameCode("return\nx;", "return x;").Ok && !SameCode("a;\nb;", "a;\nb;\nc;").Ok);
+var sameCode = SameCode((source, stripped));
+var sciJs = sameCode.Results?[0];
+Check($"script: the source's code ({sciJs?.Tokens} tokens)", sciJs is { Code: null }, sciJs?.Code ?? sameCode.Output);
+Check("script: strip() in tools/check-served.js gives the same bytes", sciJs is { Strip: null }, sciJs?.Strip ?? sameCode.Output);
+var changed = SameCode(("return\nx;", "return x;"), ("a;\nb;", "a;\nb;\nc;"));
+Check("script: a change of code is caught", changed.Results is { Count: 2 } c && c.All(r => r.Code is not null), changed.Output);
+
+// strip() and StripComments on what sci.js may come to hold: .NET's white space (char.IsWhiteSpace, which JavaScript's
+// \s doesn't match alike: U+0085 is one, U+FEFF isn't), an opening block that isn't one, Windows line ends.
+string[] edges =
+{
+    "", "/* x */", "/* x */ y;", "  /* a\n b */\n c;", "/* never closed\nx;", "a;\n/* not the opening one\n */\nb;",
+    "/* a */\n/* b */\nc;", "\u00a0\u2003x;\u3000\n\u0085y;\u0085\n\u2028z;\u2029\n\u200bw;", "a;\n\ufeffb;\ufeff",
+    "\v\fv;\v\f", "\r\n\r\n// c\r\n\r", "x; // tail\n   //only\n\t/\n", "/*\n * map\n */\n'use strict';\n    // why\n\n    var a = 1; // kept\n",
+};
+var edgeResults = SameCode(edges.Select(e => (e, PageScript.StripComments(e))).ToArray());
+var edgeDiffers = edgeResults.Results?.Select((r, i) => r.Strip is null ? null : $"{JsonSerializer.Serialize(edges[i])}: {r.Strip}").FirstOrDefault(d => d is not null);
+Check("strip: tools/check-served.js's strip() gives the same bytes on edge cases", edgeResults.Results is not null && edgeDiffers is null, edgeDiffers ?? edgeResults.Output);
 
 Check("strip: the opening block, // lines, blank lines and indentation go; code and its trailing comments stay",
     PageScript.StripComments("/*\n * map\n */\n'use strict';\n    // why\n\n    var a = 1; // kept\n\tif (a) {\n        b('// in a string');\n    }\n")
