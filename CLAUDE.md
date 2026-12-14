@@ -187,8 +187,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Every change: `./build.sh --plugin <Folder>` (a change to shared files: `./build.sh`).
 - A page or device script changed: the live check alone, per fix or once per batch.
 - Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then `/code-review <level>` on the
-  result. A batch of documents alone may take one fresh reviewer each round instead, with the round's level as its
-  effort. No release without a review of all it ships.
+  result. A batch of documents alone may take one fresh reviewer each round instead of `/code-review`, with the
+  round's level as its effort; its review is still a batch's review. No release without a review of all it ships.
 - Review level, by round: round 1 `xhigh`, round 2 `high`, round 3 `medium`, any later round `high`, whatever the
   change (code, tests, tools or docs). Give the command its level each round: with none, it reuses the last one typed.
   `max` only when the user asks. A plugin's file sets no level.
@@ -203,12 +203,12 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   none) and fix it yourself, nits included. Name any that proved wrong. One that isn't yours to fix (another plugin's,
   or the shared files' in a plugin's conversation) goes in an item in Plugin TODOs (*One plugin per conversation*) and
   then counts as a nit does below; once an open item holds it, a later round doesn't file or count it again. One that
-  needs the user's decision is put to the user, and the next round waits for the answer when the answer could change
-  what that round reads.
+  needs the user's decision is put to the user, and the next round waits for the answer. The change made on the answer
+  is one of the review's fixes; when the review has ended, it gets a review of its own.
 - Another round, up to the third, unless the last one's confirmed findings were nits or none: the review has then
-  ended. A code review's third or later round that found more than nits: fix it and stop, and the user decides what
+  ended. A batch's third or later round that found more than nits: fix it and stop, and the user decides what
   follows. A later round runs only when the user asks, or after a `/simplify` of the last round's fixes that changed
-  something (below).
+  something; that round follows its own rule (below), whatever its number.
 - When a round's fixes change 50 lines or more (added plus removed), `/simplify` those fixes alone before the next
   round. The last round's too, however the review ended: what `/simplify` changes there, and any bug it fixes, gets
   one more round at `high`, whatever its number. That round is the review's last, with no further `/simplify`: fix
