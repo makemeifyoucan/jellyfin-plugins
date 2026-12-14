@@ -3,16 +3,12 @@
 // tools/check-organization.js.
 //
 // Web Client Fixes (FixesController.StripComments) and Server Control Interface (PageScript.StripComments) send their
-// device script without the /* */ block it opens with, whole-line // comments, blank lines, and
-// the white space around each line. Web Client Fixes follows strip() below step for step (its tests compare the two).
-// Server Control Interface still drops the block only when the first line holding */ ends with */, and every line
-// starting with //, so it differs on a block whose last line holds more than its */ or whose first line is /*/, and on
-// a line starting with // that a \r, U+2028 or U+2029 ends before code; sci.js has none of them (Plugin TODOs
-// sci-strip-rule-edges). Every other line break stays, so automatic semicolons fall as written. That is safe only while
-// nothing else in the script spans lines: a string continued with a \ at a line's end, a template literal over lines,
-// or another /* */ comment over lines would come out changed, or broken. The other plugins are held to it too, ready
-// for the same step (Plugin TODOs all-strip-comments-served); a plugin that strips another way changes strip() below
-// first.
+// device script without the /* */ block it opens with, whole-line // comments, blank lines, and the white space around
+// each line, step for step as strip() below does (their tests compare the two, byte for byte). Every other line break
+// stays, so automatic semicolons fall as written. That is safe only while nothing else in the script spans lines: a
+// string continued with a \ at a line's end, a template literal over lines, or another /* */ comment over lines would
+// come out changed, or broken. The other plugins are held to it too, ready for the same step (Plugin TODOs
+// all-strip-comments-served); a plugin that strips another way changes strip() below first.
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
 // order mark it starts with left out first (as the plugins' StreamReader does):
@@ -41,7 +37,7 @@ const trimStart = s => s.replace(LEADING, '');
 const trimEnd = s => s.replace(TRAILING, '');
 const trim = s => trimEnd(trimStart(s));
 
-// The script as Web Client Fixes' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
+// The script as the plugins' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
 // when the script's first line starts with /* and nothing but white space and comments follows the block's */ on its
 // line; each line is trimmed; the empty ones go, and so do those after the opening block that hold only comments and
 // start with //; the rest are joined with \n.
