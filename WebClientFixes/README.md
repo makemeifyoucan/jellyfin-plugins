@@ -628,8 +628,8 @@ counts the libraries whose scan was asked for, each for the device that added it
 
 ## Build and test
 
-A build that strips `fixes.js` needs Node.js: one from a clean `obj/`, or after a change to `fixes.js`, `tools/strip.js`,
-`tools/strip-scripts.targets` or the csproj.
+A build that strips `fixes.js` needs Node.js: the first in a configuration (or after a clean), and one after a change to
+`fixes.js`, `tools/strip.js`, `tools/strip-scripts.targets` or the csproj.
 
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release                       # NuGet Jellyfin.Controller 12.*
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls   # offline
