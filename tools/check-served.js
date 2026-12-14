@@ -28,7 +28,7 @@ const path = require('path');
 // acorn as check-organization.js loads it (exit 2, saying to run npm ci, when it is missing), and its list of scripts.
 const { acorn, scripts } = require('./check-organization');
 // The strip, after acorn: a copy of the tool without npm ci's packages stops above, as it says.
-const { strip, kept, opening } = require('./strip');
+const { strip, kept, opening, withoutBom } = require('./strip');
 
 // ---------------------------------------------------------------- the checks
 
@@ -113,9 +113,8 @@ function sameCode(source, served) {
 // Every finding for a script, by line, and its stripped text. Throws acorn's SyntaxError when the source doesn't
 // tokenize; a stripped script that doesn't is a finding.
 function check(whole) {
-    // A UTF-8 byte order mark goes before the strip: the build's strip drops it, and so does a plugin reading the
-    // script as text (a StreamReader).
-    const src = whole.replace(/^\uFEFF/, '');
+    // As the build's strip takes it, and a plugin reading the script as text (a StreamReader).
+    const src = withoutBom(whole);
     const source = read(src);
     const stripped = strip(src);
     const findings = spans(src, source);

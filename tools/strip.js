@@ -72,9 +72,15 @@ function onlyComments(rest) {
     }
 }
 
-module.exports = { strip, kept, opening };
+// A script's text as the strip takes it: a UTF-8 byte order mark it starts with left out, as a .NET StreamReader also
+// drops one.
+function withoutBom(text) {
+    return text.replace(/^\uFEFF/, '');
+}
 
-// node tools/strip.js <in> <out>: writes strip() of <in> to <out>, a byte order mark it starts with left out first. The
+module.exports = { strip, kept, opening, withoutBom };
+
+// node tools/strip.js <in> <out>: writes strip() of <in> to <out>, withoutBom() first. The
 // build runs it for each script marked Strip="true" (tools/strip-scripts.targets). It writes a temporary file beside
 // <out> and renames it, so a run cut short leaves no partial <out> for a later build to take as up to date.
 if (require.main === module) {
@@ -86,6 +92,6 @@ if (require.main === module) {
     }
     const [input, output] = args;
     const partial = `${output}.partial`;
-    fs.writeFileSync(partial, strip(fs.readFileSync(input, 'utf8').replace(/^﻿/, '')));
+    fs.writeFileSync(partial, strip(withoutBom(fs.readFileSync(input, 'utf8'))));
     fs.renameSync(partial, output);
 }

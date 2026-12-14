@@ -7,30 +7,31 @@
        (MSB3073, the node command's exit code 127) rather than embed a script with its comments.
 
        After the SDK's CreateManifestResourceNames has named each resource (ManifestResourceName and LogicalName),
-       _StripScripts writes each marked script to obj/<configuration>/<framework>/stripped/<its manifest name>, which
-       the compiler already requires to be unique in the assembly. It runs again only when a marked script, strip.js or
-       this file changes. _StrippedScripts then swaps each marked item for its stripped file, keeping every metadata
+       _ScriptsToStrip lists the marked scripts, each with its stripped file: obj/<configuration>/<framework>/stripped/
+       <its manifest name>, which the compiler already requires to be unique in the assembly. _StripScripts writes them,
+       again only when a marked script, strip.js or this file changes. _StrippedScripts then swaps each marked item for its stripped file, keeping every metadata
        value, so the DLL holds it under its usual name (last in its list of resources); _GenerateCompileInputs passes
        the swapped items to the compiler, which takes the stripped files as inputs. -->
-  <Target Name="_StripScripts" AfterTargets="CreateManifestResourceNames"
-          Condition="'@(EmbeddedResource->WithMetadataValue('Strip', 'true'))' != ''"
-          Inputs="@(EmbeddedResource->WithMetadataValue('Strip', 'true'));$(MSBuildThisFileDirectory)strip.js;$(MSBuildThisFileFullPath)"
-          Outputs="@(EmbeddedResource->WithMetadataValue('Strip', 'true')->'$(IntermediateOutputPath)stripped/%(ManifestResourceName)')">
+  <Target Name="_ScriptsToStrip" AfterTargets="CreateManifestResourceNames">
     <ItemGroup>
-      <_ScriptToStrip Include="@(EmbeddedResource->WithMetadataValue('Strip', 'true'))" />
+      <_ScriptToStrip Include="@(EmbeddedResource->WithMetadataValue('Strip', 'true'))"
+                      Stripped="$(IntermediateOutputPath)stripped/%(ManifestResourceName)" />
     </ItemGroup>
+  </Target>
+  <Target Name="_StripScripts" AfterTargets="_ScriptsToStrip" Condition="'@(_ScriptToStrip)' != ''"
+          Inputs="@(_ScriptToStrip);$(MSBuildThisFileDirectory)strip.js;$(MSBuildThisFileFullPath)"
+          Outputs="@(_ScriptToStrip->'%(Stripped)')">
     <MakeDir Directories="$(IntermediateOutputPath)stripped" />
-    <Exec Command="node &quot;$(MSBuildThisFileDirectory)strip.js&quot; &quot;%(_ScriptToStrip.FullPath)&quot; &quot;$(IntermediateOutputPath)stripped/%(_ScriptToStrip.ManifestResourceName)&quot;"
+    <Exec Command="node &quot;$(MSBuildThisFileDirectory)strip.js&quot; &quot;%(_ScriptToStrip.FullPath)&quot; &quot;%(_ScriptToStrip.Stripped)&quot;"
           StandardOutputImportance="low" />
   </Target>
-  <Target Name="_StrippedScripts" AfterTargets="_StripScripts" DependsOnTargets="_StripScripts"
-          Condition="'@(EmbeddedResource->WithMetadataValue('Strip', 'true'))' != ''">
+  <!-- Runs even when _StripScripts is up to date and skipped. -->
+  <Target Name="_StrippedScripts" AfterTargets="_StripScripts">
     <ItemGroup>
-      <_StrippedScript Include="@(EmbeddedResource->WithMetadataValue('Strip', 'true'))" />
-      <EmbeddedResource Remove="@(_StrippedScript)" />
-      <EmbeddedResource Include="@(_StrippedScript->'$(IntermediateOutputPath)stripped/%(ManifestResourceName)')" />
+      <EmbeddedResource Remove="@(_ScriptToStrip)" />
+      <EmbeddedResource Include="@(_ScriptToStrip->'%(Stripped)')" />
       <!-- So dotnet clean removes them, and an incremental build keeps them. -->
-      <FileWrites Include="@(_StrippedScript->'$(IntermediateOutputPath)stripped/%(ManifestResourceName)')" />
+      <FileWrites Include="@(_ScriptToStrip->'%(Stripped)')" />
     </ItemGroup>
   </Target>
 </Project>

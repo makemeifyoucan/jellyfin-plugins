@@ -91,11 +91,9 @@ if [ $DLL = 1 ]; then
             # shellcheck disable=SC2086
             git archive "$2" $(git ls-tree --name-only "$2" $ROOTFILES) "$SRC" | tar -x -C "$TMP/$1"
         else
-            for f in $ROOTFILES; do
-                [ -f "$f" ] || continue
-                mkdir -p "$TMP/$1/$(dirname "$f")" && cp "$f" "$TMP/$1/$f"
-            done
-            tar -c --exclude=bin --exclude=obj "$SRC" | tar -x -C "$TMP/$1"
+            # shellcheck disable=SC2046
+            tar -c --exclude=bin --exclude=obj $(for f in $ROOTFILES; do [ -f "$f" ] && echo "$f"; done) "$SRC" \
+                | tar -x -C "$TMP/$1"
         fi
     }
     build() {

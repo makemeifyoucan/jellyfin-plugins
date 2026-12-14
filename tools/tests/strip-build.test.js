@@ -73,7 +73,7 @@ foreach (var name in assembly.GetManifestResourceNames())
     Console.WriteLine(name + " " + Convert.ToBase64String(copy.ToArray()));
 }
 `);
-const A = '﻿/*\n * The map.\n */\n(function () {\n    // why\n    var a = 1; // kept\n\n\tif (a) {\n        b();\n    }\n})();\n';
+const A = '\uFEFF/*\n * The map.\n */\n(function () {\n    // why\n    var a = 1; // kept\n\n\tif (a) {\n        b();\n    }\n})();\n';
 const B = '// b\nvar b = 2;\n';
 const C = '/* a style sheet */\n  body { color: red; }\n';
 fs.writeFileSync(path.join(web, 'a.js'), A);
@@ -83,11 +83,14 @@ fs.writeFileSync(path.join(web, 'c.css'), C);
 const out = path.join(project, 'out');
 const stripped = path.join(project, 'obj', 'Release', 'net10.0', 'stripped');
 const strippedA = path.join(stripped, 'Jellyfin.Plugin.P.Web.a.js');
+const [NAME_A, NAME_B, NAME_C] = ['a.js', 'b.js', 'c.css'].map((f) => `Jellyfin.Plugin.P.Web.${f}`);
 function dotnet(args, env = process.env) {
     const r = spawnSync(DOTNET, args, { cwd: project, env, encoding: 'utf8', maxBuffer: 1 << 24 });
     return { status: r.status, output: (r.stdout || '') + (r.stderr || '') };
 }
-const build = (env) => dotnet(['build', '-c', 'Release', '-nologo', '-v', 'quiet', '-o', out], env);
+// The first build restores; the project takes no package, so the others needn't.
+const build = (env, restore = false) => dotnet(['build', '-c', 'Release', '-nologo', '-v', 'quiet', '-o', out,
+    ...(restore ? [] : ['--no-restore'])], env);
 function resources() {
     const r = dotnet([path.join(out, 'P.dll')]);
     return Object.fromEntries(r.output.trim().split('\n').filter(Boolean)
@@ -95,14 +98,14 @@ function resources() {
 }
 const mtime = (file) => (fs.existsSync(file) ? fs.statSync(file).mtimeMs : null);
 
-let r = build();
+let r = build(process.env, true);
 check('a first build passes', r.status === 0, r.output.slice(-2000));
 let got = resources();
 check('two marked scripts: each embedded as strip() gives it, its byte order mark left out, under its usual name',
-    got['Jellyfin.Plugin.P.Web.a.js'] === strip(A.slice(1)) && got['Jellyfin.Plugin.P.Web.b.js'] === strip(B), got);
-check('...each stripped, not as written', got['Jellyfin.Plugin.P.Web.a.js'] !== undefined
-    && !got['Jellyfin.Plugin.P.Web.a.js'].includes('// why') && got['Jellyfin.Plugin.P.Web.b.js'] === 'var b = 2;', got);
-check('an unmarked resource beside them: byte for byte', got['Jellyfin.Plugin.P.Web.c.css'] === C, got);
+    got[NAME_A] === strip(A.slice(1)) && got[NAME_B] === strip(B), got);
+check('...each stripped, not as written', got[NAME_A] !== undefined
+    && !got[NAME_A].includes('// why') && got[NAME_B] === 'var b = 2;', got);
+check('an unmarked resource beside them: byte for byte', got[NAME_C] === C, got);
 check('no other resource', Object.keys(got).length === 3, Object.keys(got));
 
 // Nothing changed: the strip step is skipped (its file isn't written again), the files and resources stay stripped.
@@ -111,7 +114,7 @@ r = build();
 check('a build with nothing changed: the stripped file kept, not written again', r.status === 0 && first !== null
     && mtime(strippedA) === first, { status: r.status, first, now: mtime(strippedA) });
 got = resources();
-check('...and the resource still stripped', got['Jellyfin.Plugin.P.Web.a.js'] === strip(A.slice(1)), got);
+check('...and the resource still stripped', got[NAME_A] === strip(A.slice(1)), got);
 
 // An edit to a marked script: the next build embeds it, stripped.
 const A2 = A.replace('var a = 1;', 'var a = 3;');
@@ -119,7 +122,7 @@ fs.writeFileSync(path.join(web, 'a.js'), A2);
 r = build();
 got = resources();
 check('an edit to a marked script: the next build embeds the new text, stripped', r.status === 0
-    && got['Jellyfin.Plugin.P.Web.a.js'] === strip(A2.slice(1)), got);
+    && got[NAME_A] === strip(A2.slice(1)), got);
 
 // An edit to strip.js: the next build strips again.
 const before = mtime(strippedA);
@@ -138,7 +141,7 @@ const nodeDirs = pathDirs.filter((d) => which('node', [d]));
 if (nodeDirs.some((d) => which('sh', [d]) || d === dotnetDir)) {
     console.log(`strip-build: node shares a folder with sh or dotnet (${nodeDirs.join(', ')}): the build without node not checked`);
 } else {
-    fs.rmSync(path.join(project, 'obj'), { recursive: true, force: true });
+    fs.rmSync(path.join(project, 'obj', 'Release'), { recursive: true, force: true });
     fs.rmSync(out, { recursive: true, force: true });
     r = build({ ...process.env, PATH: pathDirs.filter((d) => !nodeDirs.includes(d)).join(path.delimiter) });
     check('without node: the build fails with MSB3073 for the node command, which exited with code 127', r.status !== 0
