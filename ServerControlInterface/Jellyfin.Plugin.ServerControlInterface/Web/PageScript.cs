@@ -29,7 +29,7 @@ public static class PageScript
     /// where no string, template or other comment spans lines, as in sci.js: the tests check that the result has the
     /// source's tokens with the same line breaks between them, and that it is what strip() in tools/check-served.js
     /// makes of it. tools/check-served.js fails every comment over lines but a dropped opening block, in a build that
-    /// runs the tests (not ./build.sh --no-tests), so a kept block's // lines stay only so the result parses, and a
+    /// runs the tests (./build.sh without --no-tests), so a kept block's // lines stay only so the result parses, and a
     /// later comment's */ on a // line, which goes, fails that build. Pure.
     /// </summary>
     public static string StripComments(string script)

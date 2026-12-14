@@ -108,9 +108,9 @@ public sealed class ClientController : DogEarControllerBase
     /// semicolons fall as written. A copy of Web Client Fixes' FixesController.StripComments (shipped code is never
     /// shared): safe only while nothing else in a script spans lines, which tools/check-served.js checks in every build
     /// that runs the tests, with a JavaScript copy of this rule the tests hold it to. tools/check-served.js fails every
-    /// comment over lines but a dropped opening block, in a build that runs the tests (not ./build.sh --no-tests), so a
-    /// kept block's // lines stay only so the result parses, and a later comment's */ on a // line, which goes, fails
-    /// that build. Pure, for tests.
+    /// comment over lines but a dropped opening block, in a build that runs the tests (./build.sh without --no-tests),
+    /// so a kept block's // lines stay only so the result parses, and a later comment's */ on a // line, which goes,
+    /// fails that build. Pure, for tests.
     /// </summary>
     public static string StripComments(string script)
     {

@@ -159,7 +159,7 @@ function getPage(headers, where = '/web/') {
         differsAt++;
     }
     check(`script: stripped (${Buffer.byteLength(script.page)} of ${Buffer.byteLength(source)} bytes), as check-served.js expects`,
-        script.page === expected, `first difference at character ${differsAt}: served ${JSON.stringify(script.page.slice(differsAt, differsAt + 80))}, `
+        script.page === expected, `first difference on stripped line ${expected.slice(0, differsAt).split('\n').length}: served ${JSON.stringify(script.page.slice(differsAt, differsAt + 80))}, `
         + `strip() ${JSON.stringify(expected.slice(differsAt, differsAt + 80))}`);
     const gzScript = await getPage({ 'Accept-Encoding': 'gzip' }, '/ServerControlInterface/sci.js?v=' + version);
     check('script: the same in gzip', gzScript.headers['content-encoding'] === 'gzip' && gzScript.page === script.page, gzScript.headers['content-encoding']);

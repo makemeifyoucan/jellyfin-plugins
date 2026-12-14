@@ -76,8 +76,8 @@ public sealed class FixesController : ControllerBase
     /// and the spaces around each line (its indentation, a quarter of its size); every line break of what is left
     /// stays, so automatic semicolons fall as written. fixes.js is ES5 with no line continuations, so no string spans
     /// lines and none of that is inside one. tools/check-served.js fails every comment over lines but a dropped opening
-    /// block, in a build that runs the tests (not ./build.sh --no-tests), so a kept block's // lines stay only so the
-    /// result parses, and a later comment's */ on a // line, which goes, fails that build. Pure, for tests.
+    /// block, in a build that runs the tests (./build.sh without --no-tests), so a kept block's // lines stay only so
+    /// the result parses, and a later comment's */ on a // line, which goes, fails that build. Pure, for tests.
     /// </summary>
     public static string StripComments(string script)
     {
