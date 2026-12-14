@@ -39,6 +39,11 @@ for (const [what, src, expected] of [
         `it stays when a // comment after its */ ends at a ${name} before code`, `/* a */ // x${end}y;\nz;`,
         `/* a */ // x${end}y;\nz;`]),
     ['it goes with a // comment after its */ and a Windows line end', '/* a\r\n */ // b\r\nx;', 'x;'],
+    ...[['\r', '\\r'], ['\u2028', 'U+2028'], ['\u2029', 'U+2029']].map(([end, name]) => [
+        `it goes when a // comment after its */ ends at a ${name} before another comment`,
+        `/* a\n */ // x${end}// y${end}/* z */\nw;`, 'w;']),
+    ['it keeps its own lines starting with //, which may hold its */', '/* a\n// b */ code(); /* c */\n// d\nx();',
+        '/* a\n// b */ code(); /* c */\nx();'],
 ]) {
     const got = strip(src);
     check(`strip: the opening block: ${what}`, got === expected, got);
@@ -48,6 +53,14 @@ check('strip: the opening /* doesn\'t count as its own close (/*/ opens a block)
 const empty = strip('/**/\nvar a;');
 check('strip: an empty opening block goes', empty === 'var a;', empty);
 check('strip: a block that isn\'t on the first line stays', strip('x;\n/* a */\ny;') === 'x;\n/* a */\ny;');
+// A // comment ends at a \r, U+2028 or U+2029 too: a line starting with one goes only when the rest holds only comments.
+for (const [end, name] of [['\r', '\\r'], ['\u2028', 'U+2028'], ['\u2029', 'U+2029']]) {
+    const code = strip(`foo();\n  // note${end}bar();\nbaz();`);
+    check(`strip: a line starting with // stays when code follows a ${name} in it`,
+        code === `foo();\n// note${end}bar();\nbaz();`, code);
+    const comments = strip(`foo();\n// a${end} // b${end}/* c */${end}\nbaz();`);
+    check(`strip: ...and goes when only comments do`, comments === 'foo();\nbaz();', comments);
+}
 const windows = strip('var a;\r\n  // b\r\nc();');
 check('strip: Windows line ends', windows === 'var a;\nc();', windows);
 const nbsp = String.fromCharCode(0xa0), bom = String.fromCharCode(0xfeff), nel = String.fromCharCode(0x85);
