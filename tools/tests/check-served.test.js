@@ -26,6 +26,15 @@ const breaks = strip('// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n');
 check('strip: every other line break stays', breaks === 'if (a) {\nb()\n(c)\n}', breaks);
 check('strip: an opening block with code after it on its last line stays, its lines trimmed',
     strip('/* a\n */ var x;\n// y\nz;') === '/* a\n*/ var x;\nz;', strip('/* a\n */ var x;\n// y\nz;'));
+// The opening block goes only when nothing but white space follows its first */: a last line that also ends with
+// another comment keeps the code between the two.
+for (const src of ["/* map */ 'use strict'; /* note */\nvar a;", '/* a\n */ init(); /* b */\nvar c;']) {
+    check(`strip: code between the opening block and a second comment on its last line stays (${JSON.stringify(src)})`,
+        strip(src) === src.split('\n').map(l => l.trim()).join('\n'), strip(src));
+}
+check('strip: the opening /* doesn\'t count as its own close (/*/ opens a block)',
+    strip('/*/\n still comment */\nvar a;') === 'var a;', strip('/*/\n still comment */\nvar a;'));
+check('strip: an empty opening block goes', strip('/**/\nvar a;') === 'var a;', strip('/**/\nvar a;'));
 check('strip: a block that isn\'t on the first line stays', strip('x;\n/* a */\ny;') === 'x;\n/* a */\ny;');
 const windows = strip('var a;\r\n  // b\r\nc();');
 check('strip: Windows line ends', windows === 'var a;\nc();', windows);
@@ -59,18 +68,17 @@ found = texts(`var s = "a${String.fromCharCode(0x2028)}b";\nvar a = 1; /*\n// x 
 check('stripped, it doesn\'t parse: filed at the source line of its error, acorn\'s (line:column) left out',
     found.some(f => f === '2: stripped, it doesn\'t parse: Unterminated comment'), found);
 found = texts('/* a\n */ var x; /* b */\ny;\n');
-check('an opening block with code after its */ on a line ending in */: the rule takes the code with it',
-    found.length === 1
-    && found[0].startsWith('2: stripped, it isn\'t the same code: token 1 is "var" in the source and "y"'), found);
-found = texts('/*/ x\n */\ny;\n');
-check('an opening block whose first line holds a */ not at its end: the rule keeps it, so it may not span lines',
+check('an opening block with code after its */ on a line ending in */: the rule keeps it, so it may not span lines',
     found.length === 1 && found[0].startsWith('1: a /* */ comment over lines (lines 1-2)'), found);
+found = texts('/*/ x\n */\ny;\n');
+check('an opening block whose first line is /*/: its /* isn\'t its */, so the block goes whole', found.length === 0
+    && findAll('/*/ x\n */\ny;\n').stripped === 'y;', found);
 found = texts('\n/*\n * map\n */\nx;\n');
 check('a block after a blank first line isn\'t the opening one (the rule keeps it)', found.length === 1
     && found[0].startsWith('2: a /* */ comment over lines (lines 2-4)'), found);
-found = texts(bom + '/* a\n*/ x = 1; /* c */\ny();\n');
-check('a byte order mark first is left out, as the plugins\' StreamReader does: then as without it',
-    found.length === 1 && found[0].includes('"x"'), found);
+found = texts(bom + '/* a\n */\ny();\n');
+check('a byte order mark first is left out, as the plugins\' StreamReader does: then as without it (the block goes)',
+    found.length === 0, found);
 check('...and the stripped script has none', findAll(bom + MAP + 'x;\n').stripped === 'x;');
 found = texts(`var s = "a${String.fromCharCode(0x2028)}b";\nvar t = \`c ${'$'}{\n  d\n} e\`;\n`);
 check('a U+2028 in a string, and a template literal\'s ${ } part over lines: served as they are, nothing found',

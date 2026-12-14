@@ -38,8 +38,8 @@ const trimEnd = s => s.replace(TRAILING, '');
 const trim = s => trimEnd(trimStart(s));
 
 // The script as the plugins' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
-// when the script's first line starts with /* and the first line holding */ ends with it; each line is trimmed; the
-// empty ones and those starting with // go; the rest are joined with \n.
+// when the script's first line starts with /* and nothing but white space follows the block's */ on its line; each line
+// is trimmed; the empty ones and those starting with // go; the rest are joined with \n.
 function strip(src) {
     return kept(src).map(k => k.text).join('\n');
 }
@@ -53,13 +53,19 @@ function kept(src) {
 }
 
 // How many lines the opening /* */ block takes, which strip() drops: none when the first line doesn't start with /*,
-// or when the first line holding */ doesn't end with it.
+// when the block never closes, or when anything but white space follows its */ on that line (code, or code and another
+// comment: the line ending with */ doesn't say the block's own */ is last). Its */ is the first one after the /*.
 function headerLines(lines) {
     if (!trimStart(lines[0]).startsWith('/*')) {
         return 0;
     }
-    const close = lines.findIndex(l => l.includes('*/'));
-    return close >= 0 && trimEnd(lines[close]).endsWith('*/') ? close + 1 : 0;
+    for (let i = 0, from = lines[0].indexOf('/*') + 2; i < lines.length; i++, from = 0) {
+        const close = lines[i].indexOf('*/', from);
+        if (close >= 0) {
+            return trim(lines[i].slice(close + 2)).length === 0 ? i + 1 : 0;
+        }
+    }
+    return 0;
 }
 
 // ---------------------------------------------------------------- the checks
