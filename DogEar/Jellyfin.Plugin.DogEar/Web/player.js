@@ -989,6 +989,37 @@
             };
         }
 
+        // Jellyfin's own player, stopped for a book after a song, stays current with nothing loaded until the book's
+        // start is reported (`playbackmanager.js` 12.4 lines 3627-3635, 3366). A play refused here, or stopped as its
+        // file loads, never is, and every later play then throws there (3617): that player is let go, as
+        // removeCurrentPlayer would (945-950). Only Jellyfin's own audio player (DogEar/CLAUDE.md: the one exception
+        // to touching only DogEar's players), local and holding nothing: jellyfin-web's (htmlaudioplayer) or the
+        // desktop app's mpv one (jellyfin-desktop native/mpvAudioPlayer.js line 47); its video player and readers are
+        // local players too.
+        function leftBehind(pm) {
+            try {
+                var cur = pm && pm._currentPlayer, audio = cur && (cur.id === 'htmlaudioplayer' || cur.id === 'mpvaudioplayer');
+                return audio && cur.isLocalPlayer && !pm.currentItem(cur) ? cur : null;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function letGoOther(pm) {
+            var cur = leftBehind(pm);
+            if (!cur) {
+                return;
+            }
+            pm._currentPlayer = null;
+            if (typeof pm.setActivePlayer === 'function') {
+                pm.setActivePlayer('localplayer');
+            }
+            log('let go of a player left with nothing loaded', cur.id);
+            try {
+                events.trigger(pm, 'playerchange', [null, null, cur]);
+            } catch (e) { /* a listener's failure stays out of the Stop and the play() that led here */ }
+        }
+
         // ---- the sound path's sleep (Android)
 
         // Android suspends a Web Audio context whenever something else takes the audio (a call, a video in the app's own
@@ -1486,37 +1517,6 @@
             }
             letGoOther(watchedPm); // no start will be reported to replace it
             return new Promise(noop);
-        }
-
-        // Jellyfin's own player, stopped for a book after a song, stays current with nothing loaded until the book's
-        // start is reported (`playbackmanager.js` 12.4 lines 3627-3635, 3366). A play refused here, or stopped as its
-        // file loads, never is, and every later play then throws there (3617): that player is let go, as
-        // removeCurrentPlayer would (945-950). Only Jellyfin's own audio player (DogEar/CLAUDE.md: the one exception
-        // to touching only DogEar's players), local and holding nothing: jellyfin-web's (htmlaudioplayer) or the
-        // desktop app's mpv one (jellyfin-desktop native/mpvAudioPlayer.js line 47); its video player and readers are
-        // local players too.
-        function leftBehind(pm) {
-            try {
-                var cur = pm && pm._currentPlayer, audio = cur && (cur.id === 'htmlaudioplayer' || cur.id === 'mpvaudioplayer');
-                return audio && cur.isLocalPlayer && !pm.currentItem(cur) ? cur : null;
-            } catch (e) {
-                return null;
-            }
-        }
-
-        function letGoOther(pm) {
-            var cur = leftBehind(pm);
-            if (!cur) {
-                return;
-            }
-            pm._currentPlayer = null;
-            if (typeof pm.setActivePlayer === 'function') {
-                pm.setActivePlayer('localplayer');
-            }
-            log('let go of a player left with nothing loaded', cur.id);
-            try {
-                events.trigger(pm, 'playerchange', [null, null, cur]);
-            } catch (e) { /* a listener's failure stays out of the Stop and the play() that led here */ }
         }
 
         // playbackManager.stop is shared (another plugin may hook it too): it goes on to the stop it found, once the
