@@ -58,20 +58,22 @@ build_lock_key() {
 # daemonized, is named too: it still holds the lock). When the path finds none (a holder whose descriptors this user
 # can't read, another user's or root's under sudo; one that opened the lock by another path, or by a path with a tab or
 # a newline; a find without -printf), /proc/locks, which anyone can read, names the flock(1) that took it, where its
-# device matches stat's.
+# device matches stat's. Only flock(1) is named there: a program that took it through flock(2) itself isn't.
 build_lock_holders() {
     local path fd pid held=' ' key
     [ -e "$1" ] || return 0
     path=$(readlink -f "$1")
-    # Every process's descriptors in one find (a readlink for each would start thousands of processes on a desktop),
-    # compared with the path exactly (find's -lname takes a pattern). The pids are a string, not an array: bash before
-    # 4.4 takes an empty array for an unset one under set -u, as the scripts that source this run.
+    # Every process's descriptors in one find (a readlink for each would start thousands of processes on a desktop;
+    # xargs splits the folders where there are too many for one command line), compared with the path exactly (find's
+    # -lname takes a pattern). The pids are a string, not an array: bash before 4.4 takes an empty array for an unset
+    # one under set -u, as the scripts that source this run.
     while IFS= read -r fd; do
         pid=${fd#/proc/}
         pid=${pid%%/*}
         # A process with two descriptors of the lock is named once.
         if [[ $held != *" $pid "* ]] && build_lock_fd_locked "$fd"; then held+="$pid "; fi
-    done < <(find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%l\t%p\n' 2>/dev/null |
+    done < <(printf '%s\0' /proc/[0-9]*/fd |
+        xargs -0 sh -c 'exec find "$@" -mindepth 1 -maxdepth 1 -printf "%l\t%p\n"' sh 2>/dev/null |
         LOCK_PATH="$path" awk -F '\t' '$1 == ENVIRON["LOCK_PATH"] { print $2 }')
     if [ "$held" != ' ' ]; then
         for pid in $held; do
@@ -104,15 +106,16 @@ build_lock_held() {
 }
 
 build_lock_take() {
-    local lock=$1 pid cwd named=
+    local lock=$1 pid cmd cwd named=
     shift
     build_lock_held "$lock" && return 0
     if ! flock -n -o "$lock" true 2>/dev/null; then
         for pid in $(build_lock_holders "$lock"); do
-            # A holder that has exited since is left out.
-            cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || continue
-            echo "waiting for the build lock ($lock), held by pid $pid in $cwd:" \
-                "$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline")" >&2
+            # A holder that has exited since is left out. Another user's folder can't be read: it isn't named.
+            cmd=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline")
+            [ -n "$cmd" ] || continue
+            cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || true
+            echo "waiting for the build lock ($lock), held by pid $pid${cwd:+ in $cwd}: $cmd" >&2
             named=1
         done
         [ -n "$named" ] || echo "waiting for the build lock ($lock)" >&2

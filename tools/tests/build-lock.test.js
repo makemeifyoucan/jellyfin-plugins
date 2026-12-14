@@ -53,7 +53,7 @@ const LOCK = path.join(repo, '.git', 'build.lock');
 const helper = path.join(repo, 'tools', 'build-lock.sh');
 function bash(script, opts = {}) {
     const r = spawnSync('bash', ['-c', `. "${helper}"; ${script}`], { cwd: opts.cwd || repo, encoding: 'utf8',
-        env: { ...env, ...opts.env }, timeout: 20000 });
+        env: { ...env, ...opts.env }, timeout: opts.timeout || 20000 });
     return { status: r.status, out: (r.stdout || '').trim(), err: r.stderr || '' };
 }
 function run(args, opts = {}) {
@@ -123,29 +123,37 @@ r = bash(`${taken}build_lock_holders() { :; }; build_lock_take "${LOCK}" true`);
 check('take, no holder found: says it waits, without one', r.err === `waiting for the build lock (${LOCK})\n`, r);
 // A shell that took it through a descriptor (/proc/locks names the flock(1) that took it, long gone), with a second
 // descriptor of it and children that share both: the shell alone is named, once, with its folder and command. It ends
-// with wait, so bash stays their parent (it would exec a last sleep), and holds the lock longer than the wait for its
-// children may take.
-h = hold('bash', ['-c', `exec 9>>"${LOCK}"; flock 9; exec 3>&9; sleep 2.5 & sleep 2.5 & wait`], { cwd: scratch });
+// with wait, so bash stays their parent (it would exec a last sleep). It holds the lock well past the check, however
+// slow the start: the waiter is stopped once it has said who holds it, then the holder's whole group.
+h = hold('bash', ['-c', `exec 9>>"${LOCK}"; flock 9; exec 3>&9; sleep 20 & sleep 20 & wait`],
+    { cwd: scratch, detached: true });
 const children = () => (spawnSync('pgrep', ['-P', String(h.pid)], { encoding: 'utf8' }).stdout || '').split('\n')
     .filter(Boolean).length;
 for (let i = 0; i < 200 && children() < 2; i++) sleepMs(10);
 const shared = children() >= 2;
-// build_lock_take returns once every descriptor sharing the lock is closed: the next check starts with it free.
-r = bash(`build_lock_take "${LOCK}" true`);
+r = bash(`build_lock_take "${LOCK}" true`, { timeout: 1500 });
+process.kill(-h.pid, 'SIGKILL');
+for (let i = 0; i < 200 && spawnSync('flock', ['-n', LOCK, 'true']).status !== 0; i++) sleepMs(10);
 check('take, held by a shell\'s two descriptors: names the shell alone, once, with its folder and command',
     shared && namedCount(r) === 1 && r.err.includes(`held by pid ${h.pid} in ${scratch}: bash -c exec 9>>`) &&
     !r.err.includes('No such file'), { shared, ...r });
-// When the path finds none (another user's holder, root's under sudo, a find without -printf: a stand-in find), the
+// When the path finds none (another user's holder, root's under sudo, a find without -printf: a stand-in xargs), the
 // holder is found through /proc/locks, where its device matches stat's (not on btrfs subvolumes or overlayfs).
 // Where this folder is on one of those, /proc/locks names nobody either, and the bare waiting line is expected.
 h = holdFor(1500);
 const key = bash(`build_lock_key "${LOCK}"`).out;
 const keyed = fs.readFileSync('/proc/locks', 'utf8').split('\n').some((l) => l.trim().split(/\s+/)[5] === key);
-r = bash(`find() { :; }; build_lock_take "${LOCK}" true`);
+r = bash(`xargs() { :; }; build_lock_take "${LOCK}" true`);
 check('take, none found by path: names the holder /proc/locks names', keyed
     ? waited(r) && r.err.includes(`held by pid ${h.pid} in `) : r.err === `waiting for the build lock (${LOCK})\n`,
 { keyed, ...r });
 h.kill('SIGKILL');
+// Another user's holder (root's under sudo, say) is named with its command, without the folder this user can't read:
+// a stand-in readlink can't read it either.
+r = bash(`${taken}build_lock_held() { return 1; }; build_lock_holders() { echo ${process.pid}; }; ` +
+    `readlink() { return 1; }; build_lock_take "${LOCK}" true`);
+check('take, a holder whose folder can\'t be read: named with its command', r.err.startsWith(
+    `waiting for the build lock (${LOCK}), held by pid ${process.pid}: ${process.argv0}`), r);
 // A holder gone between the lookup and the message is left out, and with nobody left, nobody is named.
 r = bash(`${taken}build_lock_holders() { echo 999999999; }; build_lock_take "${LOCK}" true`);
 check('take, a holder gone since: not named', r.err === `waiting for the build lock (${LOCK})\n`, r);
