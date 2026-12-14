@@ -5,6 +5,7 @@
 //   unmarked; the unmarked one byte for byte.
 // - An edit to a marked script, or to strip.js, strips again; a build with nothing changed doesn't, and keeps the
 //   stripped files and the stripped resources; dotnet clean removes the stripped files.
+// - A warning node prints on stderr while stripping doesn't fail the build.
 // - From a clean obj/, without node on the path, the build fails with MSB3073 for the node command (exit code 127)
 //   rather than embed a script with its comments.
 // - A marked resource that isn't a .js file, or two marked resources that share a manifest name, stop the build, and
@@ -141,6 +142,15 @@ r = build();
 check('an edit to strip.js: the next build strips again', r.status === 0 && mtime(strippedA) !== before,
     { status: r.status, before, now: mtime(strippedA) });
 
+// A warning node prints on stderr while stripping (here from a module preloaded through NODE_OPTIONS) leaves the build
+// alone: only strip.js's own errors fail it.
+fs.writeFileSync(path.join(scratch, 'warn.js'), "process.emitWarning('a warning');\n");
+fs.appendFileSync(path.join(web, 'a.js'), '// warned\n');
+const unwarned = mtime(strippedA);
+r = build({ ...process.env, NODE_OPTIONS: `--require ${path.join(scratch, 'warn.js')}` });
+check('a warning from node while stripping: the build passes, and strips', r.status === 0 && mtime(strippedA) !== unwarned,
+    r.output.slice(-2000));
+
 // An edit to the project file (a mark moved from one script to another of its name): the next build strips again.
 const unedited = mtime(strippedA);
 fs.appendFileSync(csproj, '\n');
@@ -191,9 +201,9 @@ for (const [what, items, says] of [
         new RegExp(`^${['Web.c\\.css', 'Web.d\\.JS', '\\.\\..outside\\.js', '\\.\\..P\u200b.e\\.js'].map((name) => `(?=.*marks .*${name})`).join('')}`
             + '.*, which isn\'t a \\.js file in the project\'s folder', 'm')],
     ['a language\'s copy beside its script', ['<EmbeddedResource Include="Web\\a.de.js" Strip="true" />'],
-        /marks more than one resource named Jellyfin\.Plugin\.P\.Web\.a\.js \(case ignored\):/],
+        /marks more than one resource named Jellyfin\.Plugin\.P\.Web\.a\.js \(names compared ignoring case\):/],
     // What strip.js says shows at build.sh's verbosity (quiet), which hides what a command prints but its errors.
-    ['a script in UTF-16', ['<EmbeddedResource Include="Web\\u.js" Strip="true" />'], /error.*Web.u\.js isn't UTF-8/],
+    ['a script in UTF-16', ['<EmbeddedResource Include="Web\\u.js" Strip="true" />'], /Web.u\.js : error : isn't UTF-8/],
 ]) {
     fs.writeFileSync(csproj, marked.replace('  </ItemGroup>', `${items.map((i) => `    ${i}\n`).join('')}  </ItemGroup>`));
     r = build();

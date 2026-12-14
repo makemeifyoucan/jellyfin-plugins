@@ -34,15 +34,15 @@
     <Error Condition="'@(_StripUnchecked)' != ''"
            Text="Strip=&quot;true&quot; marks @(_StripUnchecked, ', '), which isn't a .js file in the project's folder: only those are stripped, as tools/check-served.js checks no other" />
     <Error Condition="'@(_StripShared)' != ''"
-           Text="Strip=&quot;true&quot; marks more than one resource named @(_StripShared, ', ') (case ignored): their stripped file would be one" />
+           Text="Strip=&quot;true&quot; marks more than one resource named @(_StripShared, ', ') (names compared ignoring case): their stripped file would be one" />
   </Target>
   <Target Name="_StripScripts" AfterTargets="_ScriptsToStrip" Condition="'@(_ScriptToStrip)' != ''"
           Inputs="@(_ScriptToStrip);$(MSBuildThisFileDirectory)strip.js;$(MSBuildThisFileFullPath);$(MSBuildProjectFullPath)"
           Outputs="@(_ScriptToStrip->'%(Stripped)')">
     <MakeDir Directories="$(_StrippedDir)" />
-    <!-- The paths go through the environment, not the command line, which sh would read ($ and ` in a path). What
-         strip.js prints on stderr is an error, so it shows at build.sh's verbosity (quiet). -->
-    <Exec StandardOutputImportance="low" LogStandardErrorAsError="true" WorkingDirectory="$(MSBuildThisFileDirectory)" Command="node strip.js"
+    <!-- The paths go through the environment, not the command line, which sh would read ($ and ` in a path). strip.js
+         prints its errors in MSBuild's form, so they show at build.sh's verbosity (quiet). -->
+    <Exec StandardOutputImportance="low" WorkingDirectory="$(MSBuildThisFileDirectory)" Command="node strip.js"
           EnvironmentVariables="STRIP_IN=%(_ScriptToStrip.FullPath);STRIP_OUT=%(_ScriptToStrip.Stripped)" />
   </Target>
   <!-- Runs even when _StripScripts is up to date and skipped. The marked items go by their mark, not by their file: an
