@@ -1000,7 +1000,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             // (dogear-credits-before-answer, fix 1): Long Book's second file taken for end credits (its chapter's title as
             // DogEar's credits pattern), Multi Book's first file queued after Long Book's first as it plays, a bookmark
             // in the first file tapped on Long Book's page with the Play request held 3 s, and DogEar's Next at once.
-            // The book should end there and the queued file follow it once the start has put the queue back.
+            // The book ends there and the queued file follows it once the start has put the queue back.
             {
                 const last = await page.evaluate(async id => (await window.ApiClient.getJSON(window.ApiClient.getUrl('Audiobooks/Books/' + id))).Chapters.pop().Title, BOOK);
                 await setSettings({ CreditsPattern: '^' + last.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', SkipCredits: true });
@@ -1019,7 +1019,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await tap('.abp-player [data-act="next"]');
                 const queuedPlays = await playingItem(q.queued.file).then(() => true, () => false);
                 const ends = finishes.filter(f => f.s >= from);
-                xfail('Next into skipped end credits while a start waits for the server\'s answer: the book ends, and the file queued after it plays',
+                check('Next into skipped end credits while a start waits for the server\'s answer: the book ends, and the file queued after it plays',
                     queuedPlays && ends.length === 1, { queuedPlays, ends, n: await look() });
                 await held.off();
                 await stopAndSettle().catch(() => {});

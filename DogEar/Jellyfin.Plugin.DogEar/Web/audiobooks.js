@@ -1383,20 +1383,32 @@
     // device's). A start DogEar asked for that is on its way (planPending) replaces Jellyfin's queue with its book's
     // files: the queue is read once that start has put back what was queued with the book (queueBack, startLocally,
     // which checks that the queue holds the book: meanwhile no file plays), 8 s at most (a start that hasn't played by
-    // then is sent again: watchStart); with nothing to put back, the book ends at once. A newer start asked for
-    // meanwhile goes on instead (the book doesn't end; the book's details loaded afresh are still the book), and a Stop
-    // meanwhile ends the wait at once (the play it overtook is never answered): the book is only marked finished.
+    // then is sent again: watchStart); with nothing to put back, the book ends then. A start of this book on the local
+    // path with no answer yet keeps what is queued only once answered: its answer is waited for first (planned.answer,
+    // 20 s from its request at most, as planPending), then all is decided again; with an answer that failed or carried
+    // an error the queue is read as with no start. A start of another book replaces the queue: not waited for. A newer
+    // start asked for meanwhile goes on instead (the book doesn't end; the book's details loaded afresh are still the
+    // book), and a Stop meanwhile ends either wait at once (the play it overtook is never answered): the book is only
+    // marked finished.
     function creditsEnd(d) {
         if (state.endHandledFor === d.Book.Id) {
             return;
         }
-        var pending = planPending(), back = pending && state.planned.queueBack;
+        var pending = planPending(), planned = state.planned, back = pending && planned.queueBack, asked = Date.now();
+        if (pending && !back && planned.answer && planned.book === normId(d.Book.Id)) {
+            queueBackOrStop(planned.answer.then(null, function () {}), asked, planned.at + 20000).then(function () {
+                if (state.planned === planned && detailIs(d.Book.Id)) {
+                    return hub.lastStop() > asked ? bookEnded(true) : creditsEnd(d);
+                }
+            });
+            return;
+        }
         if (remoteOn() || (pending ? !back : fileIndexOf(playingId()) < 0)) {
             bookEnded();
             return;
         }
-        var pm = localPlayer(), planned = state.planned, asked = Date.now();
-        (back ? queueBackOrStop(back, asked) : Promise.resolve(true)).then(function (inQueue) {
+        var pm = localPlayer();
+        (back ? queueBackOrStop(back, asked, asked + START_MS) : Promise.resolve(true)).then(function (inQueue) {
             return inQueue ? queuedAfterBook() : null;
         }).then(function (entry) {
             if (!detailIs(d.Book.Id) || state.endHandledFor === d.Book.Id || state.planned !== planned) {
@@ -1413,11 +1425,10 @@
         });
     }
 
-    // creditsEnd's wait for a start's put-back (back: a promise of whether what was queued is in the queue again): false
-    // at a Stop since `asked`, or after 8 s.
-    function queueBackOrStop(back, asked) {
+    // creditsEnd's wait for a start's answer or put-back (back: a promise of whether what was queued is in the queue
+    // again): false at a Stop since `asked`, or at `until`.
+    function queueBackOrStop(back, asked, until) {
         return new Promise(function (resolve) {
-            var until = Date.now() + START_MS;
             var timer = setInterval(function () {
                 if (hub.lastStop() > asked || Date.now() >= until) {
                     clearInterval(timer);
@@ -1635,7 +1646,11 @@
         detail.catch(function () {});
         var start = { planned: planned, opts: opts, pm: pm, send: send, detail: detail, pressedAt: pressedAt,
             overtaken: overtaken };
-        return (pm ? send() : viaServer(send)).then(function (plan) {
+        var answer = pm ? send() : viaServer(send);
+        if (pm) {
+            planned.answer = answer; // the local path's: creditsEnd waits for it
+        }
+        return answer.then(function (plan) {
             return planAnswered(start, plan);
         }, function () {
             planned.at = 0;
@@ -1704,8 +1719,8 @@
     // stop on phones, a Stop between two files or while one loads) are worked around in player.js (see "Jellyfin's
     // bugs" there), which also wraps playbackManager's play, stop, nextTrack, previousTrack and setCurrentPlaylistItem.
     // planned: the start's (state.planned). What it keeps of Jellyfin's queue (queuedWithBook) goes back once it plays:
-    // planned.queueBack, a promise of whether it did, which the book's end at skipped end credits waits for meanwhile
-    // (creditsEnd).
+    // planned.queueBack, set at once, a promise of whether it did (falsy with nothing kept), which the book's end at
+    // skipped end credits waits for meanwhile (creditsEnd).
     function startLocally(pm, plan, planned) {
         var files = (plan.ItemIds || []).map(normId);
         var queued = queuedWithBook(pm, files); // read before the play replaces Jellyfin's queue
@@ -1714,20 +1729,16 @@
             if (r && r.catch) {
                 r.catch(function (e) { diag('local play failed', String(e && e.message || e)); });
             }
-            if (queued) {
-                queued.then(function (kept) {
-                    if (kept) {
-                        planned.queueBack = Promise.resolve(r).then(function () {
-                            return putBackQueued(pm, files, kept);
-                        }, function () {
-                            return false; // a failed play: told above
-                        }).then(null, function (e) {
-                            diag('queue not put back', String(e && e.message || e));
-                            return false;
-                        });
-                    }
+            planned.queueBack = Promise.resolve(queued).then(function (kept) {
+                return kept && Promise.resolve(r).then(function () {
+                    return putBackQueued(pm, files, kept);
+                }, function () {
+                    return false; // a failed play: told above
                 });
-            }
+            }).then(null, function (e) {
+                diag('queue not put back', String(e && e.message || e));
+                return false;
+            });
         } catch (e) {
             diag('local play failed', String(e && e.message || e));
         }

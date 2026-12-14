@@ -8993,6 +8993,73 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- fix 1: Next into skipped end credits before the server has answered a start within the book
+    // (dogear-credits-before-answer). A song queued after the book, a chapter picked in Part 2 with the server's answer
+    // held (answer: 'late' 1.5 s, 'fails' at 1.5 s, 'never'), then DogEar's Next into the skipped end credits 300 ms
+    // on: the book ends once the start's answer has come and it has put the song back (or, with no answer, as with no
+    // start), and Jellyfin's queue goes on to the song, not the next book of the series.
+    const answered = (how, ms = 1500) => (plan, q) => how === 'never' ? new Promise(() => {})
+        : wait(ms).then(() => how === 'fails' ? Promise.reject(new Error('offline')) : atChapter(SPLIT)(plan, q));
+    const creditsBeforeAnswer = async (how, opts = {}) => {
+        const t = await queuedDuring({ routes: Object.assign({ __play: answered(how) }, SPLIT_ROUTES), file: SPLIT_IDS[0], at: 60 });
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="1"]').click();
+        await wait(300);
+        if (opts.before) {
+            opts.before(t);
+        }
+        t.asked = Date.now();
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        return t;
+    };
+    const songOnly = t => songPlays(t) && finished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm);
+    for (const how of ['late', 'fails']) {
+        const t = await creditsBeforeAnswer(how);
+        await waitFor(() => songPlays(t) || nextStarted(t.calls) > 0, 5000);
+        await wait(300);
+        check(`a song queued after the book, a chapter picked in another file, then Next into the skipped end credits before the server has answered (${how === 'late' ? 'in 1.5 s' : 'failing at 1.5 s'}): Jellyfin's queue goes on to the song, the book finished (once), no next book, no Stop`,
+            songOnly(t), queueNow(t));
+        t.w.close();
+    }
+    {
+        // ...the book's details failing meanwhile (asked for alongside the start): the start's answer is what is waited for.
+        const getJSON = [];
+        const t = await creditsBeforeAnswer('late', { before: t => {
+            const real = t.w.ApiClient.getJSON;
+            getJSON.push(real);
+            t.w.ApiClient.getJSON = function (url) {
+                return /Audiobooks\/Books\/book5(\?|$)/.test(url) && Date.now() - t.asked < 3000 ? Promise.reject(new Error('offline')) : real.apply(this, arguments);
+            };
+        } });
+        await waitFor(() => songPlays(t) || nextStarted(t.calls) > 0, 5000);
+        await wait(300);
+        check('...the book\'s details failing meanwhile: still the song, the book finished (once), no next book', songOnly(t), queueNow(t));
+        t.w.close();
+    }
+    {
+        // ...a Stop during the wait for the answer: the wait is over at once, the book only finished, nothing starts.
+        const t = await creditsBeforeAnswer('late');
+        await wait(300);
+        t.pm.stop();
+        await waitFor(() => finished(t.calls) !== 0 || nextStarted(t.calls) > 0, 1000);
+        const soon = finished(t.calls) === 1;
+        await wait(3000);
+        check('...a Stop during the wait for the answer: the book finished (once) at once, no next book, no song, nothing playing',
+            soon && finished(t.calls) === 1 && !nextStarted(t.calls) && !t.pm.jellyfinPlays.length && !t.hub.item(), queueNow(t));
+        t.w.close();
+    }
+    {
+        // ...the answer never coming: 20 s from the start's request (planPending's bound), the book ends as with no start
+        // on its way, the song kept in Jellyfin's queue (no play replaced it).
+        const t = await creditsBeforeAnswer('never');
+        await wait(15000);
+        const early = finished(t.calls) === 0 && !nextStarted(t.calls) && !songPlays(t);
+        await waitFor(() => songPlays(t) || nextStarted(t.calls) > 0, 8000);
+        await wait(300);
+        check('...the answer never coming: nothing for 15 s, then the book finished (once) and the song, no next book', early && songOnly(t), Object.assign({ early }, queueNow(t)));
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
