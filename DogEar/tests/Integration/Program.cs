@@ -40,6 +40,12 @@ object? Common(MethodInfo m, object?[]? a)
 const string Root = "/media/Audiobooks";
 var libId = Guid.NewGuid();
 var collection = new CollectionFolder { Id = libId, Name = "Audiobooks", Path = "/config/root/default/Audiobooks" };
+// An uploaded cover: a PNG's signature, then the bytes given (a cover is kept only when it starts as an image does).
+MemoryStream Png(params byte[] rest) => new(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.Concat(rest).ToArray());
+// What jellyfin-web's ApiClient sends for a File given as a request's data: its properties as text, under the image type
+// the page named (jellyfin-apiclient 1.11.0, src/apiClient.js:103-110). DogEar kept it as the cover
+// (dogear-cover-upload-broken).
+var fileAsText = "name=cover.png&lastModified=1765630000000&size=70&type=image%2Fpng"u8.ToArray();
 AudioBook Ab(string path, long minutes, bool mixed = true, string? name = null) => new AudioBook
 {
     Id = Guid.NewGuid(), Path = path, RunTimeTicks = TimeSpan.FromMinutes(minutes).Ticks, IsInMixedFolder = mixed,
@@ -202,6 +208,7 @@ var overrides = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
 var index = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
 var store = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
 var savedImages = new List<string>(); // each image save, an address or a stream
+string? lastImageType = null; // the type the last image save gave Jellyfin (none with an address)
 var imageTokens = new List<CancellationToken>(); // the token each image save was given
 // While cutWhileWriting is set, the request is cut off while Jellyfin writes the image, whose copy honours the token it
 // was given (MediaBrowser.Providers/Manager/ImageSaver.cs:303).
@@ -260,6 +267,7 @@ var providers = Fake<IProviderManager>.Create((m, a) =>
 {
     if (m.Name != "SaveImage") { return Common(m, a); }
     savedImages.Add(a![1]?.ToString() ?? "stream");
+    lastImageType = a[2] as string;
     var imageToken = a[^1] is CancellationToken given ? given : default;
     lock (imageTokens) { imageTokens.Add(imageToken); }
     return a[1] is string address && a.Length == 5 ? JellyfinSavesAddress((BaseItem)a[0]!, address, imageToken) : WriteImage((BaseItem)a[0]!, a[1] as Stream, a[2] as string, imageToken);
@@ -566,7 +574,7 @@ svc.SetPosition(cur, user, TimeSpan.FromMinutes(25).Ticks);                // fi
 store.AddBookmark(user.Id, cur.Id, 2, TimeSpan.FromMinutes(4).Ticks, "Vin meets Kelsier", cur.Keys[2]);
 store.SaveSettings(user.Id, cur.Id, 1.75, 1.75, true, cur.KeyAt(0));
 await svc.EditAsync(cur, new EditRequest { Title = "The Final Empire", Author = "Brandon Sanderson", Series = "Mistborn", SeriesIndex = 1, Overview = "Edited description.", Narrators = new[] { "Michael Kramer" }, Genres = new[] { "Fantasy" } }, default);
-await svc.SaveCoverAsync(cur, new MemoryStream(new byte[] { 1, 2, 3 }), "image/png", default);
+await svc.SaveCoverAsync(cur, Png(1, 2, 3), default);
 var oldIds = cur.Files.Select(f => f.Id).ToList();
 var oldBookId = cur.Id;
 
@@ -596,8 +604,40 @@ Check("rename: second pass is a no-op", await renames.MigrateAsync() == 0);
 // ---------- covers: an empty upload changes nothing; Identify deletes the kept copy it replaces
 var coverCopy = overrides.Get(NewDir)!.CoverFile!;
 var copies = Directory.GetFiles(overrides.CoverDirectory).Length;
-Check("empty cover upload: refused, nothing kept", !await svc.SaveCoverAsync(renamed, new MemoryStream(), "image/png", default)
+Check("empty cover upload: refused, nothing kept", !await svc.SaveCoverAsync(renamed, new MemoryStream(), default)
     && Directory.GetFiles(overrides.CoverDirectory).Length == copies && overrides.Get(NewDir)!.CoverFile == coverCopy);
+// A body that doesn't start as an image does (a File's properties as text; a signature cut short; another RIFF file).
+var imagesBefore = savedImages.Count;
+var notImages = new[] { fileAsText, new byte[] { 0xFF, 0xD8 }, "RIFF\0\0\0\0WAVEfmt "u8.ToArray(), "GIF89"u8.ToArray() };
+var refusals = new List<bool>();
+foreach (var notImage in notImages)
+{
+    refusals.Add(!await svc.SaveCoverAsync(renamed, new MemoryStream(notImage), default));
+}
+
+Check("a cover upload that isn't an image: refused, nothing kept, Jellyfin not asked, the cover as it was",
+    refusals.All(r => r) && Directory.GetFiles(overrides.CoverDirectory).Length == copies && overrides.Get(NewDir)!.CoverFile == coverCopy && savedImages.Count == imagesBefore,
+    $"{string.Join(",", refusals)} copies {Directory.GetFiles(overrides.CoverDirectory).Length - copies} saves {savedImages.Count - imagesBefore}");
+// Its type is its bytes', whatever the request called it: the kept copy's name and the type Jellyfin is given.
+var kinds = new (byte[] Head, string Extension, string Mime)[]
+{
+    (new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 1, 2 }, ".jpg", "image/jpeg"),
+    (Png(1, 2).ToArray(), ".png", "image/png"),
+    ("GIF87a\u0001\u0002"u8.ToArray(), ".gif", "image/gif"),
+    ("GIF89a\u0001\u0002"u8.ToArray(), ".gif", "image/gif"),
+    ("RIFF\u0004\0\0\0WEBPVP8 "u8.ToArray(), ".webp", "image/webp"),
+};
+var kindsSeen = new List<string>();
+foreach (var (kindHead, _, _) in kinds)
+{
+    var kindKept = await svc.SaveCoverAsync(renamed, new MemoryStream(kindHead), default);
+    var kindFile = overrides.Get(NewDir)!.CoverFile!;
+    kindsSeen.Add($"{kindKept} {Path.GetExtension(kindFile)} {lastImageType} {File.ReadAllBytes(kindFile).AsSpan().SequenceEqual(kindHead)}");
+}
+
+Check("a cover upload: a JPEG, PNG, GIF or WebP is kept whole, named and handed to Jellyfin by its own type",
+    kindsSeen.SequenceEqual(kinds.Select(k => $"True {k.Extension} {k.Mime} True")), string.Join(" | ", kindsSeen));
+coverCopy = overrides.Get(NewDir)!.CoverFile!;
 svc.ForgetItemEdits(renamed, coverReplaced: true);
 Check("identify: the replaced cover's copy is deleted", !File.Exists(coverCopy) && overrides.Get(NewDir) is { CoverFile: null, Overview: null });
 
@@ -2213,7 +2253,7 @@ ResponseCache.Clear();
 var raceScan = coverProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
 await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
 index.Invalidate();
-await svc.SaveCoverAsync(index.GetBook(relisten.Id)!, new MemoryStream(new byte[] { 5, 6, 7 }), "image/png", default);
+await svc.SaveCoverAsync(index.GetBook(relisten.Id)!, Png(5, 6, 7), default);
 var raceUpload = overrides.Get(relisten.Key)?.CoverFile;
 imageHosts.Gate = null;
 raceGate.SetResult(); // the cover's host answers
@@ -2371,7 +2411,7 @@ ResponseCache.Clear();
 var fillScan = fillProc.FillMetadataAsync(index.GetBook(relisten.Id)!, false, default);
 await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
 index.Invalidate();
-await svc.SaveCoverAsync(index.GetBook(relisten.Id)!, new MemoryStream(new byte[] { 3, 4, 5 }), "image/png", default);
+await svc.SaveCoverAsync(index.GetBook(relisten.Id)!, Png(3, 4, 5), default);
 var (fillSaves, fillPeople) = (SavesOf(againFolder.Id), PeopleSavesOf(againFolder.Id));
 imageHosts.Gate = null;
 fillGate.SetResult(); // the match's cover answers
@@ -2418,7 +2458,7 @@ ResponseCache.Clear();
 var ghostEnds = new[]
 {
     await Gone(() => svc.EditAsync(ghostBook, new EditRequest { Title = "The Galaxy, and the Ground Within", Overview = "Edited after the rename." }, default)),
-    await Gone(() => svc.SaveCoverAsync(ghostBook, new MemoryStream(new byte[] { 1, 2 }), "image/png", default)),
+    await Gone(() => svc.SaveCoverAsync(ghostBook, Png(1, 2), default)),
     await Gone(() => coverProc.FillMetadataAsync(ghostBook, true, default)),
 };
 Check("a book removed since it was read: an edit, an upload and the scheduled scan write nothing back, and keep no record or copy",
@@ -3279,7 +3319,7 @@ Check("edit cut off at the people: the item saved whole, its fields locked, and 
 // the request off) and then the item
 var cutReapply = await CutOff(_ => svc.ReapplyAsync(cutBook, overrides.Get(cutBook.Key)!));
 Check("an edit put back after a rename: Jellyfin saves its people, then the item", cutReapply);
-var cutCover = await CutOff(ct => svc.SaveCoverAsync(cutBook, new MemoryStream(new byte[] { 1, 2, 3 }), "image/png", ct));
+var cutCover = await CutOff(ct => svc.SaveCoverAsync(cutBook, Png(1, 2, 3), ct));
 Check("cover upload cut off once Jellyfin has the image: the item saved, the cover kept with the book", cutCover && File.Exists(overrides.Get(cutBook.Key)?.CoverFile ?? ""), $"{cutCover} {overrides.Get(cutBook.Key)?.CoverFile}");
 var cutUrl = await CutOff(ct => svc.SaveCoverFromUrlAsync(cutBook, "https://example.org/dawn.jpg", ct));
 Check("cover from an address cut off once Jellyfin has it: the item saved, the address kept with the book", cutUrl && overrides.Get(cutBook.Key)?.CoverUrl == "https://example.org/dawn.jpg", $"{cutUrl} {overrides.Get(cutBook.Key)?.CoverUrl}");
@@ -3312,7 +3352,7 @@ using (var abandon = new CancellationTokenSource())
     var abandoned = svc.SaveCoverFromUrlAsync(cutBook, "https://slow.example.org/abandoned.jpg", abandon.Token);
     await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
     abandon.Cancel();
-    await svc.SaveCoverAsync(cutBook, new MemoryStream(new byte[] { 7, 8, 9 }), "image/png", default);
+    await svc.SaveCoverAsync(cutBook, Png(7, 8, 9), default);
     var abandonUpload = overrides.Get(cutBook.Key)?.CoverFile;
     imageHosts.Gate = null;
     abandonGate.SetResult(); // the slow host answers
@@ -3340,7 +3380,7 @@ Check("Identify cut off at the people: the match saved whole, the book's stored 
 // upload (Jellyfin.Api/Controllers/ImageController.cs:379), so the image is written whole and the item saved
 CancellationToken LastImageToken() { lock (imageTokens) { return imageTokens[^1]; } }
 cutWhileWriting = true;
-var cutWriting = await CutOff(ct => svc.SaveCoverAsync(cutBook, new MemoryStream(new byte[] { 4, 5, 6 }), "image/png", ct));
+var cutWriting = await CutOff(ct => svc.SaveCoverAsync(cutBook, Png(4, 5, 6), ct));
 var cutWritingToken = LastImageToken();
 var cutWritingCover = overrides.Get(cutBook.Key)?.CoverFile;
 var cutWritingCoverKept = File.Exists(cutWritingCover ?? "");
@@ -3364,7 +3404,7 @@ using (var abandonIdentify = new CancellationTokenSource())
     var abandonedId = abandonEdits.ApplyMetadata(cutBook.Id, new MatchRequest { Source = "OpenLibrary", Id = "OL7W" }, abandonIdentify.Token);
     await Task.WhenAny(imageHosts.Waiting.Task, Task.Delay(TimeSpan.FromSeconds(10)));
     abandonIdentify.Cancel();
-    await svc.SaveCoverAsync(cutBook, new MemoryStream(new byte[] { 7, 8, 9 }), "image/png", default);
+    await svc.SaveCoverAsync(cutBook, Png(7, 8, 9), default);
     var abandonIdUpload = overrides.Get(cutBook.Key)?.CoverFile;
     imageHosts.Gate = null;
     abandonIdGate.SetResult(); // the slow host answers
@@ -3385,6 +3425,34 @@ using (var abandonIdentify = new CancellationTokenSource())
         && savedImages.Count == abandonIdImages + 1 && overrides.Get(cutBook.Key)?.CoverFile is { } abandonIdKept && abandonIdKept == abandonIdUpload && File.Exists(abandonIdKept),
         $"{abandonIdEnd} raced {abandonIdRaced} {cutFile.Overview} {SavesOf(cutFile.Id) - abandonIdSaves} {savedImages.Count - abandonIdImages} {overrides.Get(cutBook.Key)?.CoverFile} {File.Exists(abandonIdUpload ?? "")}");
 }
+
+// ---------- the cover upload's endpoint: the request as the edit dialog sent it (a File through ApiClient.ajax) is
+// refused with what to send, and the cover stays; an image is saved whatever type the request names, or none (a
+// browser names a picked file by its extension: an image named cover.bin goes out as application/octet-stream)
+var uploadRequest = abandonEdits.ControllerContext.HttpContext.Request;
+async Task<Microsoft.AspNetCore.Mvc.ActionResult> Upload(string? contentType, byte[] body)
+{
+    (uploadRequest.ContentType, uploadRequest.Body) = (contentType, new MemoryStream(body));
+    var answer = await abandonEdits.UploadImage(cutBook.Id, default);
+    (uploadRequest.ContentType, uploadRequest.Body) = (null, Stream.Null);
+    return answer;
+}
+
+var uploadCover = overrides.Get(cutBook.Key)?.CoverFile;
+var uploadText = await Upload("image/png", fileAsText);
+Check("cover upload endpoint: a File's properties as text under an image type are refused (400, with what to send); the cover stays",
+    uploadText is Microsoft.AspNetCore.Mvc.BadRequestObjectResult { Value: "Send a JPEG, PNG, GIF or WebP image" } && overrides.Get(cutBook.Key)?.CoverFile == uploadCover,
+    $"{uploadText} {(uploadText as Microsoft.AspNetCore.Mvc.ObjectResult)?.Value} {overrides.Get(cutBook.Key)?.CoverFile == uploadCover}");
+var uploads = new List<string>();
+foreach (var uploadType in new[] { "image/jpeg; charset=binary", "application/octet-stream", null })
+{
+    var uploadBefore = overrides.Get(cutBook.Key)?.CoverFile;
+    lastImageType = null;
+    uploads.Add($"{(await Upload(uploadType, Png(4, 5, 6).ToArray())).GetType().Name} {lastImageType} {overrides.Get(cutBook.Key)?.CoverFile is { } uploadKept && uploadKept != uploadBefore}");
+}
+
+Check("cover upload endpoint: an image is saved (204) by its bytes' type, under another image's type, a type that isn't an image's, or none",
+    uploads.All(u => u == "NoContentResult image/png True"), string.Join(" | ", uploads));
 
 // ---------- a cover download that hits HttpClient's own timeout (a TaskCanceledException, nothing cancelled): the match
 // is saved without the cover, in Identify as in the scheduled scan, which goes on to the next book; the timeout is the
