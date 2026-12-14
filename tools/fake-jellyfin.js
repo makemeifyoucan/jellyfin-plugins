@@ -57,7 +57,8 @@
  * playlist, never becomes current (records: videoPlays). options.jellyfinPlayer stands for Jellyfin's own player in a
  * browser (pm.jellyfinPlayer): it takes the items this one doesn't (a song, a video), becomes current as one plays,
  * holds it until it ends (pm.jellyfinEnded()) or stops, and then names the next item as onPlaybackStopped does
- * (records: jellyfinPlays); its stop is over at once, and finds nothing to stop once the item has ended. An item marked
+ * (records: jellyfinPlays); its stop is over at once, and finds nothing to stop once the item has ended. It pauses and
+ * unpauses as its media element (pause, unpause, paused; its 'pause' and 'unpause' a turn later). An item marked
  * refused, for it, is refused by the server: playbackManager gives up on it (onPlaybackRejection, cancelPlayback). A
  * change of current player is announced (playerchange: [new player, target, previous player]) as
  * setCurrentPlayerInternal announces it: never for DogEar's own setting of _currentPlayer, which leaves the target
@@ -1048,8 +1049,10 @@ function makePlaybackManager(window, player, options) {
     const own = options.jellyfinPlayer ? {
         // streamInfo: its player data's (getPlayerData returns the player), the item only
         name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true, streamInfo: null, holds: false, listening: true,
+        isPaused: false, // its media element's paused
         play(item, onStarted) {
             own.streamInfo = { item };
+            own.isPaused = false;
             own.holds = true;
             pm.jellyfinPlays.push(item.Id);
             onStarted();
@@ -1065,6 +1068,18 @@ function makePlaybackManager(window, player, options) {
                 }
             }
             return window.Promise.resolve();
+        },
+        // htmlAudioPlayer/plugin.js (12.4) 487-513: pause() and unpause() are its element's pause() and play(), whose
+        // 'pause' and 'play' events it passes on as 'pause' and 'unpause' (355-361), a turn later; paused() is the
+        // element's.
+        pause() { own.setPaused(true); },
+        unpause() { own.setPaused(false); },
+        paused: () => own.isPaused,
+        setPaused(paused) {
+            if (own.isPaused !== paused) {
+                own.isPaused = paused;
+                window.setTimeout(() => Events.trigger(own, paused ? 'pause' : 'unpause'), 0);
+            }
         },
         // onPlaybackStopped, for this player
         stopped() {

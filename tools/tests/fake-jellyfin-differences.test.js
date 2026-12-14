@@ -142,9 +142,39 @@ async function stopRemovesOnlyTheCurrentPlayer() {
     check(name + "the current player's: none is current", t.pm.getCurrentPlayer() === null && changes.length === 1 && changes[0] === null, changes);
 }
 
+// ---- Jellyfin's player pauses
+
+// playbackmanager.js 4100-4116: paused, pause and unpause call the player's own, so the fake's Jellyfin player needs
+// them (htmlAudioPlayer/plugin.js 487-513: its element's; 'pause' and 'unpause' passed on, 355-361).
+async function jellyfinPlayerPauses() {
+    const name = "Jellyfin's player current: ";
+    const t = setup();
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    const heard = [];
+    t.Events.on(t.own, 'pause', () => heard.push('pause'));
+    t.Events.on(t.own, 'unpause', () => heard.push('unpause'));
+    let paused = [];
+    const error = thrown(() => {
+        paused.push(t.pm.paused());
+        t.pm.pause();
+        paused.push(t.pm.paused());
+    });
+    await turns();
+    check(name + "pause pauses it ('pause' heard)", !error && paused.join() === 'false,true' && heard.join() === 'pause', { error, paused, heard });
+    paused = [];
+    const again = thrown(() => {
+        t.pm.unpause();
+        paused.push(t.pm.paused());
+    });
+    await turns();
+    check(name + "unpause plays it ('unpause' heard)", !again && paused.join() === 'false' && heard.join() === 'pause,unpause', { again, paused, heard });
+    check(name + 'the stand-in untouched', t.player.isPaused === false);
+}
+
 // ---- the run
 
-const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer];
+const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses];
 
 run(async () => {
     for (const section of SECTIONS) {
