@@ -6786,8 +6786,8 @@
     // now-playing bar, Shift+N, a media key or headset, the Android app's notification, Up Next's Start Now, Previous,
     // a remote control). The Still Watching plugin (plugins/stillWatching/plugin.ts, a preplay interceptor) starts its
     // session over only for a play's first item (isFirstItem) or once the question is answered; when the session has
-    // lasted the set time and the set number of episodes has played (by default 90 min and 3), it asks before every
-    // episode. playbackManager's nextTrack and previousTrack call playInternal with the previous media source, so
+    // lasted the set time and the set number of episodes has played or the user has been idle that long (by default
+    // 90 min and 3), it asks before every episode. playbackManager's nextTrack and previousTrack call playInternal with the previous media source, so
     // isFirstItem is false (`playOptions.isFirstItem || !prevSource`) for the user's Next as for the automatic advance
     // at an episode's end, which is the same nextTrack: the plugin can't tell them apart. A pick from the queue
     // (setCurrentPlaylistItem) passes no source, so it starts a session already.
