@@ -1503,7 +1503,7 @@
             }
             pm._currentPlayer = null;
             if (typeof pm.setActivePlayer === 'function') {
-                pm.setActivePlayer('localplayer'); // clears its target, announces nothing (805-811)
+                pm.setActivePlayer('localplayer');
             }
             log('let go of a player left with nothing loaded', cur.id);
             try {
@@ -1539,7 +1539,7 @@
                 var letGoStop = (!player || player === self) && letGoUnderWay(pm);
                 stopAsked = !player || player === pm._currentPlayer || letGoStop ? endChange() : false;
                 var cur = pm._currentPlayer;
-                var toSelf = letGoStop || ((cur ? (!player || player === cur) && afterOther && !!leftBehind(pm) : !player) && !!opts && !errorsLive && overtaken(opts));
+                var toSelf = letGoStop || ((!player || player === cur) && (!cur || afterOther && leftBehind(pm)) && !!opts && !errorsLive && overtaken(opts));
                 try {
                     return toSelf ? stop.call(this, self) : stop.apply(this, arguments);
                 } finally {
@@ -1653,7 +1653,7 @@
                 if (typeof fn === 'function') {
                     pm[name] = function (player) {
                         var cur = pm._currentPlayer, m = moveUnderWay();
-                        if ((cur ? (!player || player === cur) && leftBehind(pm) : !player) && (opts ? !errorsLive && (!cur || afterOther) : m && m.mine && !m.stopped)) {
+                        if ((!player || player === cur) && (!cur || (!opts || afterOther) && leftBehind(pm)) && (opts ? !errorsLive : m && m.mine && !m.stopped)) {
                             return self[name !== 'playPause' ? name : self.paused() ? 'unpause' : 'pause']();
                         }
                         return fn.apply(this, arguments);

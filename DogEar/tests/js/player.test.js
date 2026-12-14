@@ -3782,7 +3782,7 @@ run(async () => {
     const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
     const who = t => (!t.pm.getCurrentPlayer() ? null : t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer ? 'jellyfin'
         : t.pm.getCurrentPlayer() === t.player ? 'dogear' : 'other');
-    const heldFile = id => (url, itemId) => (itemId === id ? null : undefined); // that file loads until media.metadata
+    const heldFile = (...ids) => (url, itemId) => (ids.includes(itemId) ? null : undefined); // those files load until media.metadata
     // This player's 'pause', 'unpause' and 'stopped' from here on.
     const ownEvents = t => {
         const list = [];
@@ -3809,6 +3809,15 @@ run(async () => {
             p.currentItem = () => song('v1');
         }
         return p;
+    };
+    // A second play begun while a book's file loads after a song: jellyfin-web 12.4 may lose it (throw or reject).
+    const playLost = (t, item) => {
+        try {
+            const p = t.pm.play({ items: [item] });
+            if (p && p.catch) {
+                p.catch(() => {});
+            }
+        } catch (e) { /* lost, as jellyfin-web loses it */ }
     };
     const calls = [['pause()', pm => pm.pause()], ['unpause()', pm => pm.unpause()], ['playPause()', pm => pm.playPause()]];
     for (const named of [false, true]) {
@@ -4016,12 +4025,7 @@ run(async () => {
             await turns();
             const loading = t.hub.item() === B && who(t) === 'jellyfin' && !t.pm.currentItem(t.pm.jellyfinPlayer);
             const events = ownEvents(t);
-            try {
-                const p = t.pm.play({ items: [second === 'a song' ? song('s9') : C] });
-                if (p && p.catch) {
-                    p.catch(() => {});
-                }
-            } catch (e) { /* lost, as jellyfin-web loses it */ }
+            playLost(t, second === 'a song' ? song('s9') : C);
             await turns();
             await call(t.pm);
             await turns();
@@ -4167,10 +4171,9 @@ run(async () => {
     // naming none or it stops nothing there, and the book plays when its file comes (dogear-stop-after-other-player).
     // The Stop goes to this player then (its play() arrived with that player left behind: afterOther), which stops the
     // book and lets that player go.
-    const slowB2 = (url, id) => (id === 'b2' ? null : undefined); // b2's file stays loading until media.metadata
     for (const how of ['naming no player', 'naming Jellyfin\'s player (the bar\'s)']) {
         const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20);
-        const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: slowB2 });
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
         const starts = [];
         t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
         await t.pm.play({ items: [A] });
@@ -4206,7 +4209,7 @@ run(async () => {
         // The same at once after the book was sought (DogEar's seek, a change of stream asked before its element can
         // seek): without the fix the Stop was lost, the seek dropped, and the book played from its start.
         const A = book('a1', 30), B = book('b2', 20), C = book('c3', 10);
-        const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: slowB2 });
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
         await t.pm.play({ items: [A] });
         await turns();
         await t.pm.stop();
@@ -4242,7 +4245,7 @@ run(async () => {
             // ends: wcf-second-play-during-change-lost), its profile on its way, and Stop at once: the loading book is
             // stopped. A song then plays when its profile comes; a book is ended by the Stop too.
             const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), g = gatedProfile(item => !!item && (item.Id === 's9' || item.Id === 'c3'));
-            const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: (url, id) => (id === 'b2' || id === 'c3' ? null : undefined), profile: g.profile });
+            const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2', 'c3'), profile: g.profile });
             await t.pm.play({ items: [A] });
             await turns();
             await t.pm.stop();
@@ -4252,12 +4255,7 @@ run(async () => {
             await turns();
             const loading = t.hub.item() === B && who(t) === 'jellyfin' && !t.pm.jellyfinPlayer.item;
             const events = ownEvents(t);
-            try {
-                const p = t.pm.play({ items: [second === 'a song' ? song('s9') : C] });
-                if (p && p.catch) {
-                    p.catch(() => {});
-                }
-            } catch (e) { /* as jellyfin-web may */ }
+            playLost(t, second === 'a song' ? song('s9') : C);
             await (how === 'naming no player' ? t.pm.stop() : t.pm.stop(t.pm.jellyfinPlayer));
             const atOnce = { events: events.slice(), src: t.el().getAttribute('src') !== null, item: t.hub.item() && t.hub.item().Id };
             await turns();
@@ -4286,7 +4284,7 @@ run(async () => {
     }
     for (const { after, window, how } of pauseCases) {
         const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
-        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true }, durationOf: slowB2 });
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
         const starts = [];
         t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
         await t.pm.play({ items: [A] });
@@ -4384,7 +4382,7 @@ run(async () => {
         // The page's first start: this player watches playbackManager from its first play() on, so a Pause before that
         // play() arrives is still lost (a limit); one while the file loads is taken.
         const B = book('b2', 20), g = gatedNext('b2');
-        const t = await setup({ items: { b2: B }, profile: g.profile, durationOf: slowB2 });
+        const t = await setup({ items: { b2: B }, profile: g.profile, durationOf: heldFile('b2') });
         t.pm.play({ items: [B] });
         await turns();
         if (window === 'while the file loads') {
@@ -4409,7 +4407,7 @@ run(async () => {
             // wcf-second-play-during-change-lost), then a Pause: while that play is on its way, or once it has ended.
             const A = book('a1', 30), B = book('b2', 20), C = book('c3', 10);
             const g = gatedProfile(item => !ended && !!item && (item.Id === 's9' || item.Id === 'c3'));
-            const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: (url, id) => (id === 'b2' || id === 'c3' ? null : undefined), profile: g.profile });
+            const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2', 'c3'), profile: g.profile });
             await t.pm.play({ items: [A] });
             await turns();
             await t.pm.stop();
@@ -4419,12 +4417,7 @@ run(async () => {
             await turns();
             const loading = t.hub.item() === B && who(t) === 'jellyfin' && !t.pm.jellyfinPlayer.item;
             const events = ownEvents(t), n0 = t.pm.reports.length;
-            try {
-                const p = t.pm.play({ items: [second === 'a song' ? song('s9') : C] });
-                if (p && p.catch) {
-                    p.catch(() => {});
-                }
-            } catch (e) { /* as jellyfin-web may */ }
+            playLost(t, second === 'a song' ? song('s9') : C);
             if (ended) {
                 await turns();
             }

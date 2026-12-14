@@ -854,10 +854,10 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                     await songPlays();
                 }
                 const held = await holdOn(at === 'info' ? infoOf(f1) : fileOf(f1));
-                const from = now(), logFrom = playerLog.length;
+                const from = now();
                 await start([f1]);
                 const ready = at === 'file' ? await loading() : await soon(held.asked) && (!afterSong || await leftBehind());
-                return { held, from, logFrom, ready, before: await state() };
+                return { held, from, ready, before: await state() };
             };
 
             // Fix A: a Stop before the book's play() arrives, after a song. DogEar's player doesn't play the book, and
@@ -913,10 +913,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             // player's: a Stop goes to it, and DogEar's book isn't stopped.
             {
                 const c = await bookComes(false, 'file');
-                await page.evaluate(async ids => {
-                    const c = window.ApiClient, items = await Promise.all(ids.map(id => c.getItem(c.getCurrentUserId(), id)));
-                    await window.__dogearPlayer.deps.playbackManager.play({ items });
-                }, songs.slice(1)).catch(() => {});
+                await start(songs.slice(1));
                 await songPlays();
                 const second = await holdOn(infoOf(songs[2]));
                 await call('nextTrack', false);
