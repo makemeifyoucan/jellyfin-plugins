@@ -23,9 +23,10 @@ public static class PageScript
 
     /// <summary>
     /// The script without the lines whose first non-blank characters are //, the /* ... */ block it opens with (when
-    /// nothing follows it on its last line), blank lines and the spaces around each line. Every other line break stays,
-    /// so automatic semicolons fall as written. Safe only where no string, template or other comment spans lines, as in
-    /// sci.js: the tests check that the result has the source's tokens with the same line breaks between them. Pure.
+    /// nothing but white space and comments follows its */ on that line), blank lines and the spaces around each line.
+    /// Every other line break stays, so automatic semicolons fall as written. Safe only where no string, template or other
+    /// comment spans lines, as in sci.js: the tests check that the result has the source's tokens with the same line
+    /// breaks between them, and that it is what strip() in tools/check-served.js makes of it. Pure.
     /// </summary>
     public static string StripComments(string script)
     {
@@ -33,8 +34,9 @@ public static class PageScript
         return string.Join('\n', lines.Skip(HeaderLines(lines)).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("//", StringComparison.Ordinal)));
     }
 
-    // How many lines the opening /* ... */ block takes: none when the script doesn't open with one, or when something
-    // follows its */ on that line.
+    // How many lines the opening /* ... */ block takes: none when the script doesn't open with one, when it never closes,
+    // or when anything but white space and comments follows its */ on that line (a line ending with */ may hold code
+    // between the block's own and a second comment). The block's */ is the first after its /*, so "/*/" doesn't close it.
     private static int HeaderLines(string[] lines)
     {
         if (!lines[0].TrimStart().StartsWith("/*", StringComparison.Ordinal))
@@ -42,8 +44,45 @@ public static class PageScript
             return 0;
         }
 
-        var last = Array.FindIndex(lines, l => l.Contains("*/", StringComparison.Ordinal));
-        return last >= 0 && lines[last].TrimEnd().EndsWith("*/", StringComparison.Ordinal) ? last + 1 : 0;
+        for (int i = 0, from = lines[0].IndexOf("/*", StringComparison.Ordinal) + 2; i < lines.Length; i++, from = 0)
+        {
+            var close = lines[i].IndexOf("*/", from, StringComparison.Ordinal);
+            if (close >= 0)
+            {
+                return OnlyComments(lines[i][(close + 2)..]) ? i + 1 : 0;
+            }
+        }
+
+        return 0;
+    }
+
+    // Whether the rest of a line is only white space and comments: /* */ ones that close on it, and a // one at its end.
+    // JavaScript also ends a // comment at a \r, U+2028 or U+2029, which the split at \n leaves inside the line: what
+    // follows one is taken for code, even a comment, and keeps the header: a cost, never a change, since a kept header
+    // over lines fails the build's check-served (one at the line's end, as in a Windows line end, is only white space).
+    private static bool OnlyComments(string rest)
+    {
+        while (true)
+        {
+            rest = rest.TrimStart();
+            if (rest.Length == 0)
+            {
+                return true;
+            }
+
+            if (rest.StartsWith("//", StringComparison.Ordinal))
+            {
+                return rest.TrimEnd().IndexOfAny(['\r', '\u2028', '\u2029']) < 0;
+            }
+
+            var close = rest.StartsWith("/*", StringComparison.Ordinal) ? rest.IndexOf("*/", 2, StringComparison.Ordinal) : -1;
+            if (close < 0)
+            {
+                return false;
+            }
+
+            rest = rest[(close + 2)..];
+        }
     }
 
     private static Prepared? Prepare()
