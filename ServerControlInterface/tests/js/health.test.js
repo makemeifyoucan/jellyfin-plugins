@@ -14,7 +14,12 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 // as an error of the window opened last (its case's 'no errors' checks), and the check at the end counts them all.
 const unhandled = [];
 let errorsNow = null;
-const { check, run } = checks({ onRejection: e => { unhandled.push(String(e)); if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); } } });
+const { check, run } = checks({
+    onRejection: (e, after) => {
+        unhandled.push(`${(e && e.stack) || e} (after "${after}")`);
+        if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); }
+    },
+});
 const iso = ms => new Date(ms).toISOString();
 const G = 1073741824;
 const now = Date.now();

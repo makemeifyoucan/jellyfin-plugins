@@ -15,7 +15,12 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 // the check at the end counts them all.
 const unhandled = [];
 let errorsNow = null;
-const { check, run } = checks({ onRejection: e => { unhandled.push(String(e)); if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); } } });
+const { check, run } = checks({
+    onRejection: (e, after) => {
+        unhandled.push(`${(e && e.stack) || e} (after "${after}")`);
+        if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); }
+    },
+});
 
 const now = Date.now();
 const iso = ms => new Date(ms).toISOString();
