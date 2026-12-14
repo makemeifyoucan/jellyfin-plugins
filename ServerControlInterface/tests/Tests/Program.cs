@@ -44,18 +44,70 @@ Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButt
 // apps, gzip for the rest, plain for a device that takes neither. The budget is on Brotli; every build prints all three.
 // Raise it only on purpose, and say why in the commit (the root CLAUDE.md, Scripts every device loads).
 const double ScriptBudgetKb = 18;
-var plugin = typeof(Jellyfin.Plugin.ServerControlInterface.Plugin);
-string source;
-using (var resource = plugin.Assembly.GetManifestResourceStream(plugin.Namespace + ".Web.sci.js")!)
-using (var reader = new StreamReader(resource))
-{
-    source = reader.ReadToEnd();
-}
+// sci.js as written, from the repository, and its path.
+var repo = RepoRoot();
+var sourceFile = repo is null ? null : Path.Combine(repo, "ServerControlInterface", "Jellyfin.Plugin.ServerControlInterface", "Web", "sci.js");
+var source = sourceFile is not null && File.Exists(sourceFile) ? File.ReadAllText(sourceFile) : string.Empty;
+Check("script: Web/sci.js read from the repository holding the suite", source.Length > 0, sourceFile ?? $"no build.sh above {AppContext.BaseDirectory}");
 
 var served = PageScript.Get()!;
 var stripped = Encoding.UTF8.GetString(served.Plain);
 Check("script: served stripped", stripped == PageScript.StripComments(source) && stripped.Length < source.Length * 2 / 3);
 Check("script: its Brotli and gzip decode to it", IndexPage.Unbrotli(served.Brotli) == stripped && IndexPage.Gunzip(served.Gzip) == stripped);
+// Devices get node tools/strip.js's output on Web/sci.js, byte for byte (the plain copy, which the check above holds
+// the compressed ones to).
+var stripRun = Directory.CreateTempSubdirectory("sci-strip-");
+var toolOut = Path.Combine(stripRun.FullName, "sci.stripped.js");
+var (stripExit, stripErrors) = repo is null || sourceFile is null ? (null, "no repository")
+    : RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = sourceFile, ["STRIP_OUT"] = toolOut });
+var toolStripped = stripExit == 0 ? File.ReadAllBytes(toolOut) : null;
+Check("script: sci.js is sent as tools/strip.js leaves it, byte for byte", toolStripped is not null && served.Plain.AsSpan().SequenceEqual(toolStripped),
+    toolStripped is null ? $"tools/strip.js: exit {stripExit}, {stripErrors}"
+    : $"{served.Plain.Length} bytes sent, {toolStripped.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin ServerControlInterface builds it)");
+stripRun.Delete(true);
+
+// The repository holding the suite's build folder: the first folder up with a build.sh (the build maps source paths, so
+// CallerFilePath can't; and a worktree inside another checkout must not reach that checkout's copy). Null when none.
+string? RepoRoot()
+{
+    var up = new DirectoryInfo(AppContext.BaseDirectory);
+    while (up is not null && !File.Exists(Path.Combine(up.FullName, "build.sh")))
+    {
+        up = up.Parent;
+    }
+
+    return up?.FullName;
+}
+
+// node with these arguments and environment: its exit code (null when it didn't run or end within a minute) and what it
+// printed on stderr, or why.
+(int? Exit, string Errors) RunNode(string[] args, Dictionary<string, string>? env = null)
+{
+    var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+    foreach (var (name, value) in env ?? [])
+    {
+        start.Environment[name] = value;
+    }
+
+    try
+    {
+        using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
+        // Both read asynchronously, so the timeout below holds while node hangs with its streams open.
+        var errors = run.StandardError.ReadToEndAsync();
+        _ = run.StandardOutput.ReadToEndAsync();
+        if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
+        {
+            run.Kill(true);
+            return (null, "node didn't end within a minute");
+        }
+
+        return (run.ExitCode, errors.Result.Trim());
+    }
+    catch (System.ComponentModel.Win32Exception ex)
+    {
+        return (null, "node didn't run: " + ex.Message);
+    }
+}
 
 // The same code: acorn finds the source's tokens in it, with a line break between the same neighbours. And the same
 // bytes as tools/check-served.js's strip(), the rule build.sh checks every plugin's shipped scripts with: a change
