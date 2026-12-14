@@ -1400,7 +1400,7 @@ function makePlaybackManager(window, player, options) {
     pm.getPlayerState = () => getPlayerState();
     // jellyfin-web's (playbackmanager.js 734-770): the item, media source or play method of the player given, asked of
     // the player when it can tell (player.currentItem, currentMediaSource, playMethod), else from its player data; with
-    // no player given it throws.
+    // no player given, or one with no name that can't tell, it throws.
     function ofPlayer(name, key) {
         return function (p) {
             if (!p) {
@@ -1408,6 +1408,9 @@ function makePlaybackManager(window, player, options) {
             }
             if (p[name]) {
                 return p[name]();
+            }
+            if (!p.name) { // getPlayerData (2163-2179) keeps a player's data by its name
+                throw new Error('player name cannot be null');
             }
             return p.streamInfo ? p.streamInfo[key] : null;
         };

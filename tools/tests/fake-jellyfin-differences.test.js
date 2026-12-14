@@ -72,7 +72,7 @@ function setup(options) {
 // ---- currentItem answers for the player given
 
 // playbackmanager.js 734-745: no player given throws; a player that can tell (player.currentItem) is asked; else its
-// player data's streamInfo (getPlayerData, 2163-2179, returns the player itself).
+// player data's streamInfo (getPlayerData, 2163-2179, returns the player itself; a player with no name throws there).
 async function currentItemOfThePlayerGiven() {
     const name = 'currentItem: ';
     const t = setup();
@@ -87,6 +87,7 @@ async function currentItemOfThePlayerGiven() {
     check(name + 'nothing, for the stand-in, stopped for the song', t.pm.currentItem(t.player) === null);
     const telling = { name: 'Telling', currentItem: () => ({ Id: 'told' }), streamInfo: { item: { Id: 'data' } } };
     check(name + 'a player with its own currentItem is asked', (t.pm.currentItem(telling) || {}).Id === 'told');
+    check(name + 'a player with no name that cannot tell throws', thrown(() => t.pm.currentItem({ streamInfo: { item: { Id: 'data' } } })) === 'player name cannot be null');
 }
 
 // ---- onPlaybackChanging reads the current player's item first, whichever player it is
