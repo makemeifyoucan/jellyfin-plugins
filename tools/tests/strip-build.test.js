@@ -174,14 +174,19 @@ check('without node: the build fails with MSB3073 for the node command, which ex
 // outside the project's folder: one build, whose error names all three), and two resources of one manifest name (a
 // language's copy is named as the script it translates).
 const marked = fs.readFileSync(csproj, 'utf8');
-for (const [file, text] of [[path.join(web, 'a.de.js'), A], [path.join(web, 'd.JS'), B], [path.join(scratch, 'outside.js'), B]]) {
+// A sibling folder whose name is the project's and a zero-width space, which a comparison by culture can ignore.
+const sibling = `${project}\u200b`;
+fs.mkdirSync(sibling);
+for (const [file, text] of [[path.join(web, 'a.de.js'), A], [path.join(web, 'd.JS'), B], [path.join(scratch, 'outside.js'), B],
+    [path.join(sibling, 'e.js'), B]]) {
     fs.writeFileSync(file, text);
 }
 for (const [what, items, says] of [
-    ['a style sheet, a script named .JS and a script outside the project\'s folder', ['<EmbeddedResource Update="Web\\c.css" Strip="true" />',
-        '<EmbeddedResource Include="Web\\d.JS" Strip="true" />', '<EmbeddedResource Include="..\\outside.js" Strip="true" />'],
+    ['a style sheet, a script named .JS and two scripts outside the project\'s folder', ['<EmbeddedResource Update="Web\\c.css" Strip="true" />',
+        '<EmbeddedResource Include="Web\\d.JS" Strip="true" />', '<EmbeddedResource Include="..\\outside.js" Strip="true" />',
+        '<EmbeddedResource Include="..\\P\u200b\\e.js" Strip="true" />'],
         // In any order (MSBuild's batches set it).
-        /^(?=.*marks .*Web.c\.css)(?=.*marks .*Web.d\.JS)(?=.*marks .*\.\..outside\.js).*, which isn't a \.js file in the project's folder/m],
+        /^(?=.*marks .*Web.c\.css)(?=.*marks .*Web.d\.JS)(?=.*marks .*\.\..outside\.js)(?=.*marks .*\.\..P\u200b.e\.js).*, which isn't a \.js file in the project's folder/m],
     ['a language\'s copy beside its script', ['<EmbeddedResource Include="Web\\a.de.js" Strip="true" />'],
         /marks more than one resource named Jellyfin\.Plugin\.P\.Web\.a\.js:/],
 ]) {
@@ -194,10 +199,15 @@ fs.writeFileSync(csproj, marked);
 // The repository's own Directory.Build.targets imports the step: a project in a scratch folder under its obj/
 // (ignored by git), where its Directory.Build files apply, runs the step's first target alone (no build; a target it
 // lacks is MSB4057).
-const ROOT = path.join(__dirname, '..', '..');
-fs.mkdirSync(path.join(ROOT, 'obj'), { recursive: true });
-const inRepo = fs.mkdtempSync(path.join(ROOT, 'obj', 'strip-build-test-'));
-process.on('exit', () => fs.rmSync(inRepo, { recursive: true, force: true }));
+const rootObj = path.join(__dirname, '..', '..', 'obj');
+const madeRootObj = !fs.existsSync(rootObj);
+fs.mkdirSync(rootObj, { recursive: true });
+const inRepo = fs.mkdtempSync(path.join(rootObj, 'strip-build-test-'));
+process.on('exit', () => {
+    fs.rmSync(inRepo, { recursive: true, force: true });
+    // The repository's obj/ too, when this made it and nothing else is in it.
+    if (madeRootObj && fs.readdirSync(rootObj).length === 0) fs.rmdirSync(rootObj);
+});
 const plugin = path.join(inRepo, 'Jellyfin.Plugin.Strip', 'Jellyfin.Plugin.Strip.csproj');
 fs.mkdirSync(path.dirname(plugin));
 fs.writeFileSync(plugin, '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n');

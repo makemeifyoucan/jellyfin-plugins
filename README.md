@@ -56,10 +56,15 @@ lines and the white space around each line: `tools/strip.js`): nothing else in i
 literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and stripped).
 A script marked `Strip="true"` in its project is stripped by the build (`tools/strip-scripts.targets`, from
 `Directory.Build.targets`, which stops on a marked file that isn't a `.js` in the project's folder, or on two of one
-manifest name); any other is sent as its plugin's server sends it, which may strip it in its own code by the same rule
-or send it whole. A build without the tests (`./build.sh --no-tests`, a plain `dotnet build`) strips without that
-check, and still needs Node.js: without it the build fails (`MSB3073`, the `node` command's exit code 127) rather than
-embed a script with its comments. The stripped copies are in the project's `obj/<configuration>/net10.0/stripped/`.
+manifest name; mark only a plugin's own scripts, in its `Jellyfin.Plugin.*/` folder outside `bin/`, `obj/` and
+`node_modules/`, which `check-served.js` checks), and its server sends the resource as it is: stripped a second time, a
+script can lose more (`/* a */`, then `/* b */` on the next line, loses `/* b */` too). Any other is sent as its
+plugin's server sends it, which may strip it in its own code by the same rule or send it whole. A build without the
+tests (`./build.sh --no-tests`, a plain `dotnet build`) strips without that check. A build that has to strip (from a
+clean `obj/`, or after a change to a marked script, `tools/strip.js`, `tools/strip-scripts.targets` or the project file)
+needs Node.js: without it the build fails (`MSB3073`; on Linux, the `node` command's exit code 127) rather than embed a
+script with its comments. The stripped copies are in the project's `$(IntermediateOutputPath)stripped/`
+(`obj/<configuration>/net10.0/stripped/`, or with a runtime identifier's folder after `net10.0/`).
 A compiler, analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build,
 `build.sh`'s or a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one,
 a plain `dotnet build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no

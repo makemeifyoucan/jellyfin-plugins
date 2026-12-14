@@ -84,7 +84,8 @@ for (const [what, src, expected] of [
     const got = strip(src);
     check(`strip: ${what}`, got === expected, got);
 }
-// ...and those they only compared with strip() are pinned at what it gives on them today.
+// ...and those they only compared with strip() are pinned at what it gives on them today (an unclosed opening block
+// twice: two plugins' suites each held one).
 const pinned = [
     ['', ''],
     ['  /* indented header */  \r\nvar a;', 'var a;'],
