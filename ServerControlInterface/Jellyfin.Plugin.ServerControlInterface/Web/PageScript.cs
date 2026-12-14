@@ -24,12 +24,12 @@ public static class PageScript
     /// <summary>
     /// The script without its whole-line comments (lines whose first non-blank characters are // and that hold only
     /// comments), the /* ... */ block it opens with (when nothing but white space and comments follows its */ on that
-    /// line; a block that stays keeps its own lines starting with //, one of which may hold its */, though such a block
-    /// over lines fails tools/check-served.js), blank lines and the spaces around each line. Every other line break
-    /// stays, so automatic semicolons fall as written. Safe only where no string, template or other comment spans
-    /// lines, as in sci.js: the tests check that the result has the source's tokens with the same line breaks between
-    /// them, and that it is what strip() in tools/check-served.js makes of it. A later comment over lines loses a */ on
-    /// a line starting with //: tools/check-served.js fails such a script. Pure.
+    /// line; a block that stays keeps its own lines starting with //, one of which may hold its */), blank lines and
+    /// the spaces around each line. Every other line break stays, so automatic semicolons fall as written. Safe only
+    /// where no string, template or other comment spans lines, as in sci.js: the tests check that the result has the
+    /// source's tokens with the same line breaks between them, and that it is what strip() in tools/check-served.js
+    /// makes of it. tools/check-served.js fails every comment over lines but a dropped opening block, so a kept block's
+    /// // lines stay only so the result parses, and a later comment's */ on a // line, which goes, never ships. Pure.
     /// </summary>
     public static string StripComments(string script)
     {

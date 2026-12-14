@@ -47,8 +47,8 @@ function strip(src) {
 }
 
 // The lines strip() keeps, trimmed, each with its line in the source. An opening block that stays keeps its lines
-// starting with //: one may hold its */, so the stripped text still parses (spans() fails such a block over lines
-// anyway). A later comment over lines isn't spared the same way: spans() fails it too.
+// starting with //: one may hold its */, so the stripped text still parses. spans() fails every comment over lines but
+// a dropped opening block, a kept one included.
 function kept(src) {
     const lines = src.split('\n');
     const block = opening(lines);
