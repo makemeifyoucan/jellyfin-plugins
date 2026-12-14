@@ -31,12 +31,12 @@ Web Client Fixes' own parts.
 - **Its ledger entry** (root *The bug ledger*): `chosen` while the fix is under way; a `web-<slug>` entry is folded
   into `fix-<id>`.
 
-The changelog line gives the script's size as devices get it (stripped by `StripComments` in `Api/FixesController.cs`,
-then Brotli), to the nearest KB: the server tests print it on every build.
+The changelog line gives the script's size as devices get it (stripped by the build, `Strip="true"` in the csproj, then
+Brotli), to the nearest KB: the server tests print it on every build.
 
 ## Web Client Fixes' code
 
-- `Web/fixes.js` is one script on purpose: each device makes one cached request, and the server strips its comments.
+- `Web/fixes.js` is one script on purpose: each device makes one cached request, and the build strips its comments.
   Its header gives the layout: set-up; shared helpers; one section per fix in the settings page's order, each ending
   with `FIXES['<id>']`; the start. Keep the header in step with the sections (README points to it rather than listing
   them). `tests/js/fixes.test.js` has a section per fix in the same order, which a set-up check holds it to, and the
