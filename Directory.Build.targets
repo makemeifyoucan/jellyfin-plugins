@@ -86,6 +86,9 @@
       <Reference Remove="@(_JellyfinRefDllMissing)" />
     </ItemGroup>
   </Target>
+  <!-- Device scripts marked Strip="true" are embedded without their comments, by tools/strip.js (every project; one
+       that marks none is untouched). -->
+  <Import Project="$(MSBuildThisFileDirectory)tools/strip-scripts.targets" />
   <!-- Every project: the SDK writes bin/…/<project>.deps.json again only when the project files or the NuGet assets
        change (GenerateBuildDependencyFile's Inputs), not when a Reference comes or goes, and .NET loads only what
        deps.json lists. A test suite that references a sibling plugin only when its DLL exists (-p:DogEarDll=none with

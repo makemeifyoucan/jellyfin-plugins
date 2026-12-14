@@ -2,17 +2,17 @@
 // node tools/check-served.js <Folder>. build.sh runs it for each plugin it builds and tests, after
 // tools/check-organization.js.
 //
-// Web Client Fixes (FixesController.StripComments), Server Control Interface (PageScript.StripComments) and DogEar
-// (ClientController.StripComments) send their device scripts without the /* */ block each opens with, whole-line //
-// comments, blank lines, and the white space around each line, step for step as strip() below does (their tests compare
-// the two, byte for byte, so a branch that changes the rule fails them unless it changes all four). Every other line
-// break stays, so automatic semicolons fall as written. That is safe only while nothing else in the script spans lines:
-// a string continued with a \ at a line's end, a template literal over lines, or another /* */ comment over lines would
-// come out changed, or broken. Home Load Probe is held to it too, ready for the same step (Plugin TODOs
-// hlp-strip-comments-served); a plugin that strips another way changes strip() below first.
+// A plugin's device scripts may reach devices without the /* */ block each opens with, whole-line // comments, blank
+// lines, and the white space around each line, by the rule of strip() in tools/strip.js: a script marked
+// Strip="true" in its project is stripped by the build (tools/strip-scripts.targets); any other is sent as its
+// plugin's server sends it, which may strip it in its own code by the same rule (a test of the plugin's holds that
+// code to strip(), byte for byte) or send it whole. Every plugin's scripts are held to the rule either way. Every other
+// line break stays, so automatic semicolons fall as written. That is safe only while nothing else in the script spans
+// lines: a string continued with a \ at a line's end, a template literal over lines, or another /* */ comment over
+// lines would come out changed, or broken.
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
-// order mark it starts with left out first (as the plugins' StreamReader does):
+// order mark it starts with left out first (as the build's strip does, and a plugin reading the script as text):
 // - Spans: no token (a string, a template literal's text; its ${ } parts may span lines) holds a \n, and no comment
 //   does but the /* */ block the script opens with, in the lines strip() drops. Each is named by its lines.
 // - Same code: the script as strip() leaves it has the source's tokens, each with the same text, and a line break
@@ -27,7 +27,7 @@ const path = require('path');
 
 // acorn as check-organization.js loads it (exit 2, saying to run npm ci, when it is missing), and its list of scripts.
 const { acorn, scripts } = require('./check-organization');
-// The plugins' strip, after acorn: a copy of the tool without npm ci's packages stops above, as it says.
+// The strip, after acorn: a copy of the tool without npm ci's packages stops above, as it says.
 const { strip, kept, opening } = require('./strip');
 
 // ---------------------------------------------------------------- the checks
@@ -76,7 +76,7 @@ function lineFinder(src) {
 function spans(src, { tokens, comments }) {
     const found = [];
     for (const t of tokens) {
-        // At \n, where the plugins split the script: a U+2028 in a string is served as it is. Only strings and template
+        // At \n, where the strip splits the script: a U+2028 in a string is served as it is. Only strings and template
         // literals' text can hold one (a regular expression with a line break in it doesn't parse).
         if (t.text.includes('\n')) {
             const kind = t.label === 'string' ? 'a string continued over lines' : 'a template literal over lines';
@@ -113,7 +113,8 @@ function sameCode(source, served) {
 // Every finding for a script, by line, and its stripped text. Throws acorn's SyntaxError when the source doesn't
 // tokenize; a stripped script that doesn't is a finding.
 function check(whole) {
-    // The plugins read the script through a StreamReader, which drops a UTF-8 byte order mark before StripComments.
+    // A UTF-8 byte order mark goes before the strip: the build's strip drops it, and so does a plugin reading the
+    // script as text (a StreamReader).
     const src = whole.replace(/^\uFEFF/, '');
     const source = read(src);
     const stripped = strip(src);

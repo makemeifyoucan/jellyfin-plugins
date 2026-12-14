@@ -1,10 +1,13 @@
-// The rule the plugins' device scripts are served by, without their comments: strip() and the helpers
-// tools/check-served.js's checks share with it (kept(), opening()). It needs no npm package.
+// The rule a plugin's device scripts reach devices by, without their comments: strip() and the helpers
+// tools/check-served.js's checks share with it (kept(), opening()). The build runs it on every script marked
+// Strip="true" (tools/strip-scripts.targets: the command at the end), so it needs no npm package: ./build.sh
+// --no-tests installs none.
 'use strict';
 
-// ---------------------------------------------------------------- the plugins' strip
+// ---------------------------------------------------------------- the rule
 
-// .NET's string.Trim() set (char.IsWhiteSpace): JavaScript's \s, less U+FEFF, plus U+0085.
+// .NET's string.Trim() set (char.IsWhiteSpace): JavaScript's \s, less U+FEFF, plus U+0085. The rule began in the
+// plugins' C#, and a plugin that strips in its own code still trims with it.
 const WHITE = '[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
 const LEADING = new RegExp(`^${WHITE}+`);
 const TRAILING = new RegExp(`${WHITE}+$`);
@@ -12,7 +15,7 @@ const trimStart = s => s.replace(LEADING, '');
 const trimEnd = s => s.replace(TRAILING, '');
 const trim = s => trimEnd(trimStart(s));
 
-// The script as the plugins' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
+// The script without its comments, step for step: split at \n; the opening /* */ block's lines go
 // when the script's first line starts with /* and nothing but white space and comments follows the block's */ on its
 // line; each line is trimmed; the empty ones go, and so do those after the opening block that hold only comments and
 // start with //; the rest are joined with \n.
@@ -70,3 +73,19 @@ function onlyComments(rest) {
 }
 
 module.exports = { strip, kept, opening };
+
+// node tools/strip.js <in> <out>: writes strip() of <in> to <out>, a byte order mark it starts with left out first. The
+// build runs it for each script marked Strip="true" (tools/strip-scripts.targets). It writes a temporary file beside
+// <out> and renames it, so a run cut short leaves no partial <out> for a later build to take as up to date.
+if (require.main === module) {
+    const fs = require('fs');
+    const args = process.argv.slice(2);
+    if (args.length !== 2) {
+        console.error('usage: node tools/strip.js <in> <out>');
+        process.exit(2);
+    }
+    const [input, output] = args;
+    const partial = `${output}.partial`;
+    fs.writeFileSync(partial, strip(fs.readFileSync(input, 'utf8').replace(/^﻿/, '')));
+    fs.renameSync(partial, output);
+}

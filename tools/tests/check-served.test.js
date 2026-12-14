@@ -17,7 +17,7 @@ function check(name, ok, detail) {
 }
 const texts = src => findAll(src).findings.map(f => `${f.line}: ${f.text}`);
 
-// ---- strip(): the plugins' rule, on Web Client Fixes' and Server Control Interface's own examples ----
+// ---- strip(): the rule, on the plugins' own examples ----
 
 const header = strip('/*\n * header\n */\nvar a = 1; // kept\n    // gone\n\n    var b = \'//not a comment\';\n');
 check('strip: the opening block, whole-line comments, blank lines and indentation go; a // inside a line stays',
@@ -160,7 +160,7 @@ found = texts('\n/*\n * map\n */\nx;\n');
 check('a block after a blank first line isn\'t the opening one (the rule keeps it)', found.length === 1
     && found[0].startsWith('2: a /* */ comment over lines (lines 2-4)'), found);
 found = texts(bom + '/* a\n */\ny();\n');
-check('a byte order mark first is left out, as the plugins\' StreamReader does: then as without it (the block goes)',
+check('a byte order mark first is left out, as the build\'s strip does: then as without it (the block goes)',
     found.length === 0, found);
 check('...and the stripped script has none', findAll(bom + MAP + 'x;\n').stripped === 'x;');
 found = texts(`var s = "a${String.fromCharCode(0x2028)}b";\nvar t = \`c ${'$'}{\n  d\n} e\`;\n`);

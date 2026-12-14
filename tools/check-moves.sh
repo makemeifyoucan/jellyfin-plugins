@@ -82,15 +82,19 @@ if [ $CS = 1 ]; then
 fi
 
 if [ $DLL = 1 ]; then
-    # The repository's root build files, those a version has (Directory.Build.targets and .editorconfig came later).
-    ROOTFILES="Directory.Build.props Directory.Build.targets .editorconfig"
+    # The repository's build files outside the plugin, those a version has (Directory.Build.targets and .editorconfig
+    # came later, and the strip step in tools/ after them), each at its path in the repository.
+    ROOTFILES="Directory.Build.props Directory.Build.targets .editorconfig tools/strip.js tools/strip-scripts.targets"
     tree() {   # the sources of one version, laid out as in the repository, so the root build files apply
         mkdir -p "$TMP/$1"
         if [ -n "$2" ]; then
             # shellcheck disable=SC2086
             git archive "$2" $(git ls-tree --name-only "$2" $ROOTFILES) "$SRC" | tar -x -C "$TMP/$1"
         else
-            for f in $ROOTFILES; do [ -f "$f" ] && cp "$f" "$TMP/$1/"; done
+            for f in $ROOTFILES; do
+                [ -f "$f" ] || continue
+                mkdir -p "$TMP/$1/$(dirname "$f")" && cp "$f" "$TMP/$1/$f"
+            done
             tar -c --exclude=bin --exclude=obj "$SRC" | tar -x -C "$TMP/$1"
         fi
     }
