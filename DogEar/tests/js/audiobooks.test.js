@@ -9895,6 +9895,31 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- whole-plugin review after R2, round 3 (medium): what its findings showed
+    {
+        // A stopped book's pick, then Play, the page hidden while the server's answer is on its way, and the server
+        // refusing it: once the page shows again, Play resumes at the server's place (found: at the pick, which the
+        // hide should have let go, Will's rule; the start on its way had kept it).
+        let asks = 0;
+        const t = await stoppedBook({ __play: plan => (++asks === 1 ? wait(2000).then(REFUSED) : plan) });
+        const stopped = sliderAt(t);
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(100);
+        setHidden(t.doc, true);
+        await wait(3000);
+        setHidden(t.doc, false);
+        await wait(1200);
+        const shown = sliderAt(t);
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(1500);
+        const q = t.plays('book1')[1];
+        check('a stopped book picked, Play, the page hidden, the server refusing: shown again at the place it stopped, and Play there resumes at the server\'s place',
+            asks === 2 && shown === stopped && !!q && ticksOf(q) === null && !q.fromStart, { asks, stopped, shown, q });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

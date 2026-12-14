@@ -1642,6 +1642,7 @@
         // picked on its player since (seekBook). Any start takes the pick; it is let go once the start is placed
         // (planAnswered) or the book plays (look), so a Play again after one that failed still starts there.
         var here = detailIs(bookId);
+        dropPick(true);
         var pick = state.pickedBook;
         if (pick && pick.id === normId(bookId) && here && opts.chapterIndex == null && opts.bookPositionTicks == null && !opts.fromStart) {
             opts = { bookPositionTicks: fileStart(state.fileIndex) + state.pos };
@@ -2117,10 +2118,17 @@
 
     // A place picked on a stopped book is the listener's choice of the moment: it lapses as the page is hidden, so Play
     // there later resumes at the place the server keeps, which another device may have moved on meanwhile.
-    // The player shows the place it had before the pick again.
-    function dropPick() {
+    // The player shows the place it had before the pick again. A start on its way when the page hides has taken the
+    // pick, and keeps it if it fails (playBook): marked lapsed, it is let go by the next Play or the page shown again
+    // (lapsed true: only a pick so marked).
+    function dropPick(lapsed) {
         var p = state.pickedBook;
-        if (p && !planPending()) { // a start on its way has taken it
+        if (!p || (lapsed && !p.lapsed)) {
+            return;
+        }
+        if (planPending()) {
+            p.lapsed = true;
+        } else {
             state.pickedBook = null;
             if (detailIs(p.id)) {
                 state.fileIndex = p.file;
@@ -7470,6 +7478,7 @@
             dropPick();
             return;
         }
+        dropPick(true);
         if (secondTimer) {
             return;
         }
