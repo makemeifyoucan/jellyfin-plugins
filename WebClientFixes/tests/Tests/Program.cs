@@ -568,6 +568,19 @@ Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjec
 Check("0.10 api: a check accepted", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "clean" }) is NoContentResult && S(apiRetirement, "stale-player").Clean == 1);
 Check("0.10 api: unknown fix or result, or none -> 400", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "great" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport { Fix = "x", Result = "clean" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport()) is BadRequestResult);
 Controller(log2).Checked(new CheckedReport { Fix = "wake-audio", Result = "bug", Detail = "the audio output was still suspended 1.5 s after play" });
+// A fix made on the server alone counts and checks itself: a device's report of it (any signed-in user can post one)
+// could retire it, or count for it, so none is taken.
+string ServerOnlyState() => $"{S(apiRetirement, "sessions-hardware").Clean} {S(apiRetirement, "library-add-scan").Mode} {Count3("sessions-hardware")} {Count3("app-script-cache")} {log2.Status().Single(x => x.Id == "playing-favorite").Count}";
+var serverOnlyBefore = ServerOnlyState();
+Check("api: a fix made on the server alone: a device's check, step-in or step-ins of it -> 400, nothing recorded",
+    Controller(log2).Checked(new CheckedReport { Fix = "sessions-hardware", Result = "clean" }) is BadRequestResult
+    && Controller(log2).Checked(new CheckedReport { Fix = "library-add-scan", Result = "bug" }) is BadRequestResult
+    && Controller(log2).Applied(new AppliedReport { Fix = "playing-favorite" }) is BadRequestResult
+    && Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "app-script-cache" } }) is BadRequestResult
+    && Controller(log2).Checked(new CheckedReport { Fix = "playing-favorite", Result = "clean" }) is BadRequestResult
+    && ServerOnlyState() == serverOnlyBefore, $"{serverOnlyBefore} -> {ServerOnlyState()}");
+var staleBefore = Count3("stale-player");
+Check("api: a step-ins report naming a fix made on the server alone and a device's: 400, the device's still counted", Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "stale-player" } }) is BadRequestResult && Count3("stale-player") == staleBefore + 1 && Count3("sessions-hardware") == 0, $"{Count3("stale-player") - staleBefore}");
 Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-audio").Reason!.Contains("on Test Phone: the audio output was still suspended", StringComparison.Ordinal), S(apiRetirement, "wake-audio").Reason);
 var status = (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2).Status().Result!).Value!;
 var spStatus = status.Single(x => x.Id == "stale-player");
@@ -613,6 +626,7 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
 var serverOnly = new[] { "playing-favorite", "app-script-cache", "sessions-hardware", "library-add-scan" };
+Check("catalogue: the fixes made on the server alone are those marked OnServer", string.Join(",", FixCatalog.All.Where(f => f.OnServer).Select(f => f.Id).Order(StringComparer.Ordinal)) == string.Join(",", serverOnly.Order(StringComparer.Ordinal)));
 var scriptFixes = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"^    FIXES\['([a-z-]+)'\] = ", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Groups[1].Value));
 Check("catalogue: fixes.js has every fix once, in catalogue order, but those on the server alone", scriptFixes == string.Join(",", AllIds.Split(',').Except(serverOnly)), scriptFixes);
 // The size guard: every device downloads the script once a version and reads all of it on every page load, every fix
@@ -635,12 +649,14 @@ var pageRows = string.Join(",", System.Text.RegularExpressions.Regex.Matches(con
 Check("0.18 catalogue: the settings page has a row for every fix, in catalogue order, its id beside its own switch", pageRows == string.Join(",", FixCatalog.All.Select(f => f.Id + "=" + switchOf.GetValueOrDefault(f.Id, "?"))), pageRows);
 var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();
 var sentLines = text.Split('\n');
+// fixes.js's header closes on a line of its own (checked below), where StripComments drops it whatever else it does.
 var headerLines = Array.FindIndex(sourceLines, l => l.Contains("*/", StringComparison.Ordinal)) + 1;
 bool Dropped(string l) => l.Length == 0 || l.StartsWith("//", StringComparison.Ordinal);
 // 0.17.1: every line sent is a line of the source less its indentation, in order, and every line left out is a
 // whole-line comment, a blank line or the header.
 var at = 0;
 var inOrder = sourceLines[0].StartsWith("/*", StringComparison.Ordinal) && headerLines > 1;
+Check("api: fixes.js's header closes on a line of its own (where the 0.15 test counts it)", headerLines > 0 && sourceLines[headerLines - 1] == "*/", headerLines > 0 ? sourceLines[headerLines - 1] : "no */");
 var onlyComments = true;
 foreach (var line in sentLines)
 {
@@ -662,6 +678,25 @@ for (; at < sourceLines.Length; at++)
 var droppedLines = sourceLines.Skip(headerLines).Count(Dropped);
 Check("0.15 api: the script is sent as fixes.js less its header, whole-line comments, blank lines and indentation", text == FixesController.StripComments(source) && inOrder && onlyComments && sentLines.Length == sourceLines.Length - headerLines - droppedLines && !sentLines.Any(Dropped) && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
 Check("0.15 api: a comment's text inside a line of code stays (only whole lines go)", FixesController.StripComments("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n") == "var a = 1; // kept\nvar b = '//not a comment';" && FixesController.StripComments("/* one line */ var a;\n// gone\nvar b;") == "/* one line */ var a;\nvar b;");
+// The header goes only when nothing but white space and comments follows its */, the first after its /*.
+var headerCases = new[]
+{
+    ("code between it and a second comment on its line stays", "/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
+    ("code between it and a second comment on its last line stays", "/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
+    ("/*/ doesn't close itself: the block goes whole", "/*/\n still comment */\nvar a;", "var a;"),
+    ("an empty block goes", "/**/\nvar a;", "var a;"),
+    ("it goes with comments after its */", "/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
+    ("it stays when a comment after its */ goes on over lines", "/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
+    ("it stays when a // comment after its */ ends at a \\r before code", "/* a */ // x\ry;\nz;", "/* a */ // x\ry;\nz;"),
+    ("it stays when a // comment after its */ ends at a U+2028 before code", "/* a */ // x\u2028y;\nz;", "/* a */ // x\u2028y;\nz;"),
+    ("it stays when a // comment after its */ ends at a U+2029 before code", "/* a */ // x\u2029y;\nz;", "/* a */ // x\u2029y;\nz;"),
+    ("it goes with a // comment after its */ and a Windows line end", "/* a\r\n */ // b\r\nx;", "x;"),
+};
+foreach (var (name, input, expected) in headerCases)
+{
+    var got = FixesController.StripComments(input);
+    Check($"api: the header rule: {name}", got == expected, System.Text.Json.JsonSerializer.Serialize(got));
+}
 Check("0.17.1 api: indentation and blank lines go, every other line break stays", FixesController.StripComments("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n") == "if (a) {\nb()\n(c)\n}");
 // ...and it still parses: node --check (the suite needs node: the jsdom tests and tools/check-served.js run on it).
 var sentFile = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.sent.js");
@@ -690,8 +725,8 @@ if (node is not null)
 // both give the same text, on fixes.js and on the edges of the rule, or the build goes on checking a rule the server no
 // longer follows. So StripComments and strip() change in one branch (tools/ is the All plugins conversation's, so the
 // user says which conversation makes it): a branch that changes either alone fails here.
-var stripCases = new[]
-{
+string[] stripCases =
+[
     source,
     string.Empty,
     "/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n",
@@ -703,7 +738,9 @@ var stripCases = new[]
     "var a; /* not a header */\nvar b;",
     "var a;\n  /* a comment on its own line */\nvar b;\n/* over\n  lines */ var c;",
     "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
-};
+    "/* a */ /* b *//\nx;",
+    .. headerCases.Select(c => c.Item2),
+];
 var (strippedByTool, stripError) = StripByCheckServed(stripCases);
 Check("api: tools/check-served.js's strip() runs", stripError is null, stripError);
 for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
@@ -1196,7 +1233,7 @@ using (var parentalHttp = new HttpClient())
 await parentalApp.StopAsync();
 
 // ---------------- sessions-hardware on the server: a non-administrator's GET /Sessions clears a transcode's type for all
-// Jellyfin 12.4's SessionController.GetSessions (SessionManager.cs 2161-2170), as HwSessionController below does it:
+// Jellyfin 12.4's SessionController.GetSessions (SessionManager.cs 2161-2170), as SessionController below does it:
 // for a user who isn't an administrator, their own sessions' live TranscodingInfo set to none (fixed: a Jellyfin that
 // hides it on a copy), then answered with DTOs holding those same objects (ToSessionInfoDto), written as JSON once the
 // action is done. hold: the action waits, after the clearing, until released; slow: the answer waits before it is written.
@@ -1232,7 +1269,7 @@ var (hwApp, hwBase) = await TestHost(
         services.AddSingleton(hwManager);
         services.AddSingleton(hwWorld);
         services.AddSingleton<SessionsHardwareFilter>(); // as PluginServiceRegistrator registers it
-        services.Configure<MvcOptions>(o => o.Filters.AddService<SessionsHardwareFilter>());
+        services.Configure<MvcOptions>(SessionsHardwareFilter.Register);
         services.AddControllers(o => o.Filters.Add(new HwSlowAnswer(hwWorld))).AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
         services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
     },
@@ -2333,6 +2370,16 @@ var copyPaths = PathsIn(copiesDir);
 var settingsFile = SettingsIn(copiesDir);
 var settingsSaved = File.ReadAllText(settingsFile);
 var copyServer = Fake<MediaBrowser.Controller.IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersion" ? new Version(12, 4, 0) : null);
+
+// The plugin's own registration puts each server fix's filter on its action (the tests above register them by hand).
+var registered = new ServiceCollection();
+new PluginServiceRegistrator().RegisterServices(registered, copyServer);
+using (var registeredServices = registered.BuildServiceProvider())
+{
+    var onActions = string.Join(",", registeredServices.GetRequiredService<IOptions<MvcOptions>>().Value.Conventions.Select(c => c.GetType())
+        .Where(t => t.Name.StartsWith("OnAction", StringComparison.Ordinal)).Select(t => t.GetGenericArguments()[0].Name).Order(StringComparer.Ordinal));
+    Check("server fixes: the plugin's registration puts sessions-hardware's and library-add-scan's filters on their actions", onActions == "LibraryAddScanFilter,SessionsHardwareFilter", onActions);
+}
 var jellyfinSerializer = new JellyfinXmlSerializer(); // one for the server, as Jellyfin has
 Type In(System.Reflection.Assembly copy, Type type) => copy.GetType(type.FullName!, true)!;
 object LoggerFor(Type category, List<string> lines) => Activator.CreateInstance(typeof(Lines<>).MakeGenericType(category), lines)!;
@@ -2627,7 +2674,7 @@ public sealed class HwWorld
 
 // As Jellyfin 12.4's SessionController.GetSessions with SessionManager.GetSessions (2161-2170) and ToSessionInfoDto: a
 // user who isn't an administrator gets their own sessions, their live TranscodingInfo set to none first (fixed: a
-// Jellyfin that leaves it), in DTOs holding the same objects. Named as Jellyfin's, which the filter goes by.
+// Jellyfin that leaves it), in DTOs holding the same objects. Named as Jellyfin's, which the filter's convention (Web/OnAction.cs) goes by.
 public sealed class SessionController : ControllerBase
 {
     private readonly HwWorld _world;

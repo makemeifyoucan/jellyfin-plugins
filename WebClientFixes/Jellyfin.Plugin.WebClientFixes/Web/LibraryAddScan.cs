@@ -12,7 +12,6 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.IO;
 using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.ApplicationModels;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Logging;
 
@@ -83,7 +82,7 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
 
     /// <summary>Puts the filter on Jellyfin's AddVirtualFolder alone, so other actions don't pay for it.</summary>
     /// <param name="options">The MVC options, as the plugin's services configure them.</param>
-    public static void Register(MvcOptions options) => options.Conventions.Add(new OnAddVirtualFolder());
+    public static void Register(MvcOptions options) => options.Conventions.Add(new OnAction<LibraryAddScanFilter>("LibraryStructure", "AddVirtualFolder"));
 
     public Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
@@ -359,17 +358,5 @@ public sealed class LibraryAddScanFilter : IAsyncActionFilter, IDisposable
         public bool Situation { get; set; }
 
         public IReadOnlyList<string>? Paths { get; set; }
-    }
-
-    // Jellyfin's LibraryStructureController.AddVirtualFolder (POST /Library/VirtualFolders) gets the filter, nothing else.
-    private sealed class OnAddVirtualFolder : IApplicationModelConvention
-    {
-        public void Apply(ApplicationModel application)
-        {
-            foreach (var action in application.Controllers.Where(c => c.ControllerName == "LibraryStructure").SelectMany(c => c.Actions).Where(a => a.ActionName == "AddVirtualFolder"))
-            {
-                action.Filters.Add(new ServiceFilterAttribute(typeof(LibraryAddScanFilter)));
-            }
-        }
     }
 }

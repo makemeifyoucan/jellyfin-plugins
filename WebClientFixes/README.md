@@ -435,7 +435,11 @@ subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a devic
 page reloads); the device and app names come from its sign-in. A report waits for that sign-in however long it takes (a
 fix may step in on the sign-in page); one the server didn't take (restarting, or out of reach) goes again a minute later,
 a count with the next report and a check's result up to ten times; an answer of 4xx is final (the server still counts
-the fixes it knows in a report it refuses for one it doesn't). For a fix switched off, a page loaded before the switch
+the fixes it knows in a report it refuses for one it doesn't). A report of a fix made on the server alone
+(`app-script-cache`, `sessions-hardware`, `library-add-scan`, `playing-favorite`: `OnServer` in the catalogue) is
+refused with 400 and recorded nowhere: those count and check themselves, and today's script sends none, so it could only
+be forged (or come from a page still running a script up to 0.17.0, which checked playing-favorite on the device: refused
+on purpose). For a fix switched off, a page loaded before the switch
 still runs it: its steps still count, but the server takes no check result for it. The settings page reads `GET /WebClientFixes/Status`
 (each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) into
 the row whose `data-fix` is the fix's id, and turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins
@@ -537,17 +541,17 @@ left over (a proxy Jellyfin doesn't know, whose address every request through it
 server restart, an app's start counts from its next start (the app signs in just after the script request).
 
 `sessions-hardware` works there alone too (`Web/SessionsHardware.cs`, an MVC action filter, not a startup filter; no
-section in `fixes.js`). It is on every MVC action, and while its switch is on (read at each) costs a look at the action:
-Jellyfin's `SessionController.GetSessions` (`GET /Sessions`), for a user who isn't an administrator (an administrator's
-or an API key's listing clears nothing), notes under a lock every live session's `TranscodingInfo` whose type isn't
-`none`, with that type, before the action runs. Once the action has answered, the answer's sessions that hold a noted
-object get a copy of it (Jellyfin's `none` with them, as Jellyfin means it for that user); then, once the last such
-listing in flight has answered, the noted type is put back on the live objects where it is `none`, before any answer is
-written, so a slow client doesn't keep it `none` for everyone. Jellyfin brings a new `TranscodingInfo` with each
-progress report, so a noted one never turns `none` on purpose. While the action runs (a few ms), the dashboard or
-another plugin can still read `none`. A device's listings that cleared a type count in *Stepped in* once a minute
-(jellyfin-web asks at each opening of its cast menu), and it records its checks itself, with the device from the
-listing's sign-in.
+section in `fixes.js`), which an MVC convention puts on Jellyfin's `SessionController.GetSessions` (`GET /Sessions`)
+alone, so no other action pays for it (`Web/OnAction.cs`, shared with `library-add-scan`). With its switch on, for a
+user who isn't an administrator (an administrator's or an API key's listing clears nothing), notes under a lock every
+live session's `TranscodingInfo` whose type isn't `none`, with that type, before the action runs. Once the action has
+answered, the answer's sessions that hold a noted object get a copy of it (Jellyfin's `none` with them, as Jellyfin
+means it for that user); then, once the last such listing in flight has answered, the noted type is put back on the live
+objects where it is `none`, before any answer is written, so a slow client doesn't keep it `none` for everyone. Jellyfin
+brings a new `TranscodingInfo` with each progress report, so a noted one never turns `none` on purpose. While the action
+runs (a few ms), the dashboard or another plugin can still read `none`. A device's listings that cleared a type count in
+*Stepped in* once a minute (jellyfin-web asks at each opening of its cast menu), and it records its checks itself, with
+the device from the listing's sign-in.
 
 `library-add-scan` works there alone too (`Web/LibraryAddScan.cs`, an MVC action filter that an MVC convention puts on
 Jellyfin's `LibraryStructureController.AddVirtualFolder` alone, so no other action pays for it). With
@@ -573,7 +577,8 @@ counts the libraries whose scan was asked for, each for the device that added it
    and note the file, function and line. Search jellyfin-web's issues for an existing report.
 2. **Write the fix in `Web/fixes.js`** as its own section, in its group (the settings page's order, as in `Fixes.cs`).
    A fix only the server can make goes in `Web/` instead, as a class of its own registered in `PluginServiceRegistrator`
-   that counts its steps and records its checks itself (`playing-favorite`'s `PlayingFavorite.cs`). In a section:
+   that counts its steps and records its checks itself (`playing-favorite`'s `PlayingFavorite.cs`), and its catalogue
+   entry gets `OnServer: true` (devices' reports of it are refused). In a section:
    - a comment with the symptom, the cause (file and function), and the issue link if one exists
    - a short id such as `queue-shuffle`, and at the end of the section `FIXES['<id>'] = function () { ... }`, which
      installs the fix's hooks (it runs once at start-up when the fix is on: switched on, checked or watched); install
