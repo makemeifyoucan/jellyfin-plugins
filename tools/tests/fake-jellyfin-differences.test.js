@@ -176,16 +176,22 @@ async function jellyfinPlayerPauses() {
 
 // playbackmanager.js 4088-4118: the player given, or the current one when the argument is undefined (a default
 // parameter: a null reaches nobody); playPause calls the player's own playPause when it has one (4090-4092), else
-// this.unpause or this.pause with that player.
+// this.unpause or this.pause with that player. Jellyfin's player has played a song first: before its first play it has
+// no media element, and pauses nothing (htmlAudioPlayer/plugin.js 487-513; "Jellyfin's player before its first play").
 async function pauseReachesThePlayerGiven() {
     const name = 'the stand-in current, ';
     const t = setup();
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
     await t.pm.play({ items: [book('b1')] });
     await turns();
+    const ready = t.pm.getCurrentPlayer() === t.player && t.own.paused() === true;
+    t.pm.unpause(t.own);
+    check(name + "unpause(Jellyfin's player, stopped for the book): that player plays", ready && !t.own.paused() && t.pm.paused(t.own) === false && !t.player.isPaused,
+        { ready, own: t.own.paused() });
     t.pm.pause(t.own);
     check(name + "pause(Jellyfin's player): that player pauses, not the stand-in", t.own.paused() && !t.player.isPaused && t.pm.paused(t.own) === true);
     t.pm.unpause(t.own);
-    check(name + "unpause(Jellyfin's player): that player plays", !t.own.paused() && t.pm.paused(t.own) === false);
     t.pm.pause(null);
     check(name + 'pause(null): no player pauses', !t.player.isPaused && !t.own.paused());
     t.pm.playPause(t.own);
@@ -506,12 +512,121 @@ async function isPlayingWithJellyfinsPlayer() {
     check(name + "a player's own isPlaying is asked", t.pm.isPlaying({ isPlaying: () => 'its own', currentSrc: () => null }) === 'its own');
 }
 
+// ---- Jellyfin's player before its first play
+
+// htmlAudioPlayer/plugin.js (12.4): its media element is made by its first play (createMediaElement, 106 and 275-300);
+// until then pause() and unpause() do nothing and paused() is false (487-513: each only with an element).
+async function neverPlayedPausesNothing() {
+    const name = "Jellyfin's player before its first play: ";
+    const t = setup();
+    const heard = [];
+    t.Events.on(t.own, 'pause', () => heard.push('pause'));
+    t.Events.on(t.own, 'unpause', () => heard.push('unpause'));
+    t.pm.pause(t.own);
+    const afterPause = t.own.paused();
+    await turns();
+    check(name + 'pause does nothing, paused() false', afterPause === false && t.pm.paused(t.own) === false && !heard.length, { afterPause, heard });
+    t.pm.unpause(t.own);
+    t.pm.playPause(t.own);
+    await turns();
+    check(name + 'unpause and playPause do nothing either', t.own.paused() === false && !heard.length, heard);
+}
+
+// ---- Jellyfin's player destroyed when playback leaves it
+
+// htmlAudioPlayer/plugin.js (12.4) 236-268: stop(destroyPlayer) pauses its element and runs onEndedInternal, then, with
+// destroyPlayer, destroy (270-273: its element's events unbound). onPlaybackChanging (playbackmanager.js 3614-3631)
+// stops it with false when the new item goes to it again, else with true; playbackManager's stop (4066-4077) calls
+// stop(true, true).
+async function leavingDestroysJellyfinsPlayer() {
+    const name = "Jellyfin's player, playback moving on: ";
+    const t = setup();
+    const heard = [];
+    t.Events.on(t.own, 'unpause', () => heard.push('unpause'));
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    await t.pm.play({ items: [song('s2')] });
+    await turns();
+    check(name + 'to its own next item: stopped, not destroyed', t.own.destroys === 0 && t.pm.jellyfinPlays.join() === 's1,s2', { destroys: t.own.destroys, plays: t.pm.jellyfinPlays });
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    check(name + "to the stand-in's book: destroyed", t.own.destroys === 1 && t.pm.getCurrentPlayer() === t.player, t.own.destroys);
+    let n = heard.length;
+    t.pm.unpause(t.own);
+    await turns();
+    check(name + "to the stand-in's book: its element's events unbound, an unpause heard by none", heard.length === n, heard.slice(n));
+    await t.pm.play({ items: [song('s3')] });
+    await turns();
+    await t.pm.stop();
+    await turns();
+    n = heard.length;
+    t.pm.unpause(t.own);
+    await turns();
+    check(name + "playbackManager's stop: destroyed, an unpause heard by none", heard.length === n, heard.slice(n));
+}
+
+// ---- a stop after destroy is reported
+
+// htmlAudioPlayer/plugin.js (12.4) 236-243: stop() needs only its element and its _currentSrc, which destroy (270-273)
+// keeps; so a stop after destroy runs onEndedInternal (htmlMediaHelper.js 342-361), which triggers 'stopped' on the
+// player itself (Events.trigger, not an element event: destroy's unbinding doesn't touch it), heard by playbackManager
+// (bindStopped, playbackmanager.js 3652-3657), then clears _currentSrc.
+async function stopAfterDestroyIsReported() {
+    const name = "Jellyfin's player destroyed, then stopped: ";
+    const t = setup();
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    t.own.destroy();
+    const stops = t.pm.stops.length;
+    await t.pm.stop();
+    await turns();
+    check(name + "the stop reported (a 'playbackstop' with nothing next), none current", t.pm.stops.length === stops + 1 && t.pm.stops[stops].player === t.own
+        && t.pm.stops[stops].nextItem === null && t.pm.getCurrentPlayer() === null, { stops: t.pm.stops.length - stops, current: t.pm.getCurrentPlayer() });
+    check(name + 'its source cleared', t.own.currentSrc() === null && t.pm.isPlaying(t.own) === false, t.own.currentSrc());
+}
+
+// ---- a play's 'unpause' comes a turn later
+
+// htmlAudioPlayer/plugin.js (12.4) 202-213: a play sets the src, then calls its element's play(); the element fires
+// 'play' as a queued task (the HTML spec's play()), which it passes on as 'unpause' (355-357), so after the play's call
+// and before the play resolves (playbackmanager.js 2770-2773: then 'playbackstart'). A load before that task (a stop's
+// resetSrc, htmlMediaHelper.js 188-192) drops it.
+async function playUnpausesATurnLater() {
+    const name = "Jellyfin's player, a play: ";
+    const t = setup();
+    const heard = [];
+    let inside = false;
+    const play = t.own.play;
+    t.own.play = function () {
+        inside = true;
+        try {
+            return play.apply(this, arguments);
+        } finally {
+            inside = false;
+        }
+    };
+    t.Events.on(t.own, 'unpause', () => heard.push(inside ? 'unpause inside the play' : 'unpause'));
+    t.Events.on(t.pm, 'playbackstart', () => heard.push('playbackstart'));
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    check(name + "'unpause' after the play's call, before 'playbackstart'", heard.join() === 'unpause,playbackstart', heard);
+    const u = setup();
+    const dropped = [];
+    u.Events.on(u.own, 'unpause', () => dropped.push('unpause'));
+    u.own.play(song('s2'), () => {});
+    const atOnce = dropped.length;
+    u.own.stop();
+    await turns();
+    check(name + "stopped at once: its 'unpause' dropped by the stop's load", atOnce === 0 && !dropped.length, { atOnce, dropped });
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
     pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
     failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
-    changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer];
+    changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
+    leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, playUnpausesATurnLater];
 
 run(async () => {
     for (const section of SECTIONS) {

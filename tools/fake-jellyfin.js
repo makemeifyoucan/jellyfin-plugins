@@ -60,13 +60,17 @@
  * Jellyfin's own included; with none given they throw). options.videoPlayer stands for the Android app's own video player: it
  * takes Video items (after onPlaybackChanging has stopped this one, its 'stopped' unbound) and, managing its own
  * playlist, never becomes current (records: videoPlays). options.jellyfinPlayer stands for Jellyfin's own player in a
- * browser (pm.jellyfinPlayer): it takes the items this one doesn't (a song, a video), becomes current as one plays,
- * holds it until it ends (pm.jellyfinEnded()) or stops, and then names the next item as onPlaybackStopped does
- * (records: jellyfinPlays); its stop is over at once, and finds nothing to stop once the item has ended. It pauses and
- * unpauses as its media element (pause, unpause, paused; its 'pause' and 'unpause' a turn later); a play gives
- * 'unpause' at once, before 'playbackstart'; a stop, an end and destroy leave it paused, an end's 'pause' at once, a
- * stop's and destroy's none (its src reset drops it); after destroy (its element's events unbound) no 'pause', no
- * 'unpause' and no end reach anyone until its next play. Its currentSrc() is an address for the item while it plays
+ * browser (pm.jellyfinPlayer): it takes the items this one doesn't (a song, a video), becomes current as one plays
+ * (a turn after its play's call, as its play resolves), holds it until it ends (pm.jellyfinEnded()) or stops, and then
+ * names the next item as onPlaybackStopped does (records: jellyfinPlays); its stop is over at once, finds nothing to
+ * stop once its source is gone (a stop, an end), and with destroyPlayer destroys it (playbackManager's stop, and
+ * onPlaybackChanging when the new item goes to another player). Before its first play it has no media element: pause
+ * and unpause do nothing, paused() is false. Then it pauses and unpauses as its media element (pause, unpause, paused;
+ * its 'pause' and 'unpause' a turn later); a play gives 'unpause' a turn later too, before 'playbackstart' (a stop
+ * before then drops it); a stop, an end and destroy leave it paused, an end's 'pause' at once, a stop's and destroy's
+ * none (its src reset drops it); after destroy (its element's events unbound) no 'pause', no 'unpause' and no end
+ * reach anyone until its next play, but a stop is still reported (its source kept; 'stopped' is triggered on the
+ * player, not its element). Its currentSrc() is an address for the item while it plays
  * (the fake asks no PlaybackInfo for it), null once it stops or ends, kept by destroy, as 12.4's. An item marked
  * refused, for it, is refused by the server: playbackManager gives up on it (onPlaybackRejection, cancelPlayback: the
  * current player, whichever it is, destroyed and no longer current, as for an item no player takes; records:
@@ -883,12 +887,13 @@ function makePlaybackManager(window, player, options) {
     function playAfterBitrateDetect(item, playOptions, onStarted) {
         const startPosition = playOptions.startPositionTicks;
         const mine = takes(item, playOptions);
+        const video = !mine && options.videoPlayer && item.MediaType === 'Video';
         let promise = window.Promise.resolve();
         if (current) {
             playNextAfterEnded = false;
-            promise = onPlaybackChanging(item, mine);
+            promise = onPlaybackChanging(item, mine ? player : (video ? options.videoPlayer : own));
         }
-        if (!mine && options.videoPlayer && item.MediaType === 'Video') {
+        if (video) {
             // the Android app's own video player: it manages its own playlist, so it never becomes current
             return promise.then(() => {
                 onStarted();
@@ -897,12 +902,18 @@ function makePlaybackManager(window, player, options) {
         }
         if (!mine && own) {
             // the device profile asked for its play too (a test can hold it, as for this player's); an item the server
-            // refuses (refused) goes to onPlaybackRejection
+            // refuses (refused) goes to onPlaybackRejection. Once its play resolves (12.4 lines 2770-2773): the queue set,
+            // it current, 'playbackstart'.
             return window.Promise.all([promise, player.getDeviceProfile(item)]).then(() => {
                 if (item.refused) {
                     throw new Error('refused by the server');
                 }
-                own.play(item, onStarted);
+                return own.play(item);
+            }).then(() => {
+                onStarted();
+                setCurrent(own);
+                playNextAfterEnded = true;
+                Events.trigger(pm, 'playbackstart', [own, {}]);
             });
         }
         if (!mine) {
@@ -942,14 +953,15 @@ function makePlaybackManager(window, player, options) {
     // jellyfin-web's (playbackmanager.js 3614-3650) reads currentItem(activePlayer).ServerId first (3617), whichever
     // player is current: one left current with nothing loaded throws there, before anything stops.
     // getPlayerState(activePlayer) comes first (3615), here only for this player (the fake's Jellyfin player gives {}).
-    function onPlaybackChanging(newItem, samePlayer) {
+    // The current player is stopped with false when the new item goes to it again, else with true (3626-3631).
+    function onPlaybackChanging(newItem, newPlayer) {
         const state = current === own ? {} : getPlayerState();
         void pm.currentItem(current).ServerId;
         if (current === own) {
-            return own.changing(newItem);
+            return own.changing(newItem, newPlayer === own);
         }
         Events.off(player, 'stopped', onPlaybackStopped);
-        return player.stop(!samePlayer).then(() => {
+        return player.stop(newPlayer !== player).then(() => {
             player.streamInfo = null;
             Events.off(player, 'stopped', onPlaybackStopped);
             Events.on(player, 'stopped', onPlaybackStopped);
@@ -1103,46 +1115,52 @@ function makePlaybackManager(window, player, options) {
     const own = options.jellyfinPlayer ? {
         // streamInfo: its player data's (getPlayerData returns the player), the item only
         name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true, streamInfo: null, holds: false, listening: true,
-        isPaused: false, // its media element's paused (false before its first play, with no element yet: plugin.js 506-513)
+        element: false, // its media element: made by its first play (createMediaElement, plugin.js 106, 275-300), then kept
+        isPaused: true, // its media element's paused (a new element's is true)
         bound: false, // its element's events bound: play binds them (111-114), destroy unbinds them (270-273)
         loads: 0, // its element's loads: one drops the element's events still queued, as a media element's load does
         src: undefined, // its _currentSrc (currentSrc(), 406-408): set as it plays, null once stopped or ended
         destroys: 0,
         // htmlAudioPlayer/plugin.js (12.4) 101-213: the src set (a load, which leaves the element paused), then its
-        // element's play(), whose 'play' is passed on as 'unpause' (355-357) before the play resolves, so before
-        // playbackManager's 'playbackstart'.
-        play(item, onStarted) {
+        // element's play(): its 'play', a turn later, passed on as 'unpause' (355-357), dropped by a load before it; the
+        // play resolves after it (here a turn later still), so before playbackManager's 'playbackstart'.
+        play(item) {
             own.streamInfo = { item };
             own.src = base + 'Audio/' + item.Id + '/stream.' + (item.Container || 'mp3') + '?Static=true';
             own.holds = true;
+            own.element = true;
             own.bound = true;
             own.loads++;
-            own.isPaused = false;
-            Events.trigger(own, 'unpause');
+            own.isPaused = true;
+            own.setPaused(false);
             pm.jellyfinPlays.push(item.Id);
-            onStarted();
-            setCurrent(own);
-            playNextAfterEnded = true;
-            Events.trigger(pm, 'playbackstart', [own, {}]);
+            return new window.Promise(resolve => window.setTimeout(resolve, 0));
         },
-        stop() {
-            if (own.holds) {
+        // htmlAudioPlayer/plugin.js (12.4) 236-268: only with its element and its _currentSrc (destroy keeps it): the
+        // element paused, onEndedInternal ('stopped', heard by playbackManager unless onPlaybackChanging unbound it),
+        // then, with destroyPlayer, destroy. playbackManager's stop calls stop(true, true) (4066-4077). Over at once (no
+        // fade: a TV's, supportsFade 47-51).
+        stop(destroyPlayer) {
+            if (own.element && own.src) {
                 own.unload();
                 if (own.listening) {
                     own.stopped();
                 }
+                if (destroyPlayer) {
+                    own.destroy();
+                }
             }
             return window.Promise.resolve();
         },
-        // htmlAudioPlayer/plugin.js (12.4) 487-513: pause() and unpause() are its element's pause() and play(), whose
-        // 'pause' and 'play' events it passes on as 'pause' and 'unpause' (355-361), a turn later; paused() is the
-        // element's.
+        // htmlAudioPlayer/plugin.js (12.4) 487-513: with its element (none before its first play: they do nothing and
+        // paused() is false), pause() and unpause() are its element's pause() and play(), whose 'pause' and 'play'
+        // events it passes on as 'pause' and 'unpause' (355-361), a turn later; paused() is the element's.
         currentSrc: () => own.src,
         pause() { own.setPaused(true); },
         unpause() { own.setPaused(false); },
-        paused: () => own.isPaused,
+        paused: () => own.element && own.isPaused,
         setPaused(paused) {
-            if (own.isPaused !== paused) {
+            if (own.element && own.isPaused !== paused) {
                 own.isPaused = paused;
                 const load = own.loads;
                 window.setTimeout(() => {
@@ -1160,8 +1178,9 @@ function makePlaybackManager(window, player, options) {
             own.isPaused = true;
             own.loads++;
         },
-        // htmlAudioPlayer/plugin.js (12.4) 270-273: its element's events unbound and its source reset (paused, nothing
-        // queued fires), so it plays on no more and reports no stop, nor an end, until its next play (records: destroys).
+        // htmlAudioPlayer/plugin.js (12.4) 270-273: its element's events unbound and its src reset (paused, nothing
+        // queued fires), its _currentSrc kept: no end reaches it until its next play, but a stop is still reported (its
+        // 'stopped' is triggered on the player, not the element). Records: destroys.
         destroy() {
             own.destroys++;
             own.bound = false;
@@ -1192,10 +1211,10 @@ function makePlaybackManager(window, player, options) {
                 }
             });
         },
-        // onPlaybackChanging, for this player
-        changing(newItem) {
+        // onPlaybackChanging, for this player: destroyed unless the new item is its own too
+        changing(newItem, samePlayer) {
             own.listening = false;
-            return own.stop(true).then(() => {
+            return own.stop(!samePlayer).then(() => {
                 own.streamInfo = null;
                 own.listening = true;
                 const info = { player: own, state: {}, nextItem: newItem, nextMediaType: newItem.MediaType };
