@@ -780,8 +780,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         // (`playbackmanager.js` 4066, 4088-4118): none while the book comes from idle, or Jellyfin's own audio player
         // after a song, stopped for the book with nothing loaded (3627) and current until the book's start (3366). The
         // book's PlaybackInfo (before its play() reaches DogEar) or its file (after) is held here. Each case on a fresh
-        // page, after a play of DogEar's (its player watches playbackManager from its first play on a page). Checks
-        // marked xfail are the bugs as they show today: each fix's commit makes its own a plain check.
+        // page, after a play of DogEar's (its player watches playbackManager from its first play on a page).
         {
             const songs = await page.evaluate(async () => {
                 const c = window.ApiClient;
@@ -860,12 +859,6 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 const ready = at === 'file' ? await loading() : await soon(held.asked) && (!afterSong || await leftBehind());
                 return { held, from, logFrom, ready, before: await state() };
             };
-            const xcheck = (name, ok, detail) => {
-                // A bug as it shows today: its fix's commit turns this into a plain check. Passing here, it no longer shows
-                // live (or the fix is in): a failure, to be looked at.
-                console.log(`${ok ? 'XPASS' : 'xfail'} ${name}${detail !== undefined ? '  ' + JSON.stringify(detail) : ''}`);
-                if (ok) { failed++; }
-            };
 
             // Fix A: a Stop before the book's play() arrives, after a song. DogEar's player doesn't play the book, and
             // lets go of Jellyfin's player, left current with nothing loaded: the next play works.
@@ -912,7 +905,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await call('unpause', false);
                 const plays = await playingItem(f1).then(() => true, () => false);
                 await stopAndSettle().catch(() => {});
-                xcheck(`${afterSong ? 'a song, then a book' : 'a book from idle'}, ${m}()${named ? ' naming the current player' : ''} ${at === 'info' ? 'before its play() arrives' : 'while its file loads'}: the book comes paused, and Play plays it`,
+                check(`${afterSong ? 'a song, then a book' : 'a book from idle'}, ${m}()${named ? ' naming the current player' : ''} ${at === 'info' ? 'before its play() arrives' : 'while its file loads'}: the book comes paused, and Play plays it`,
                     c.ready && after.player === 'dogearplayer' && after.el && after.el.src && after.el.paused && plays, { c: { ready: c.ready, before: c.before }, after, plays });
             }
             // Not a fix: decision 5's state. A book's file loads from idle, three songs play, and the next one's PlaybackInfo

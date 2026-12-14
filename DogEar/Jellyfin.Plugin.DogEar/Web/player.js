@@ -17,8 +17,8 @@
  * It also works around the bugs of Jellyfin's (jellyfin-web's, the apps') that reach books in it (see "Jellyfin's bugs"),
  * for this player and its element only: Jellyfin's own players are the Web Client Fixes plugin's to repair, and the two
  * never look for each other. Where both hook the same shared object (playbackManager's play, nextTrack, previousTrack,
- * setCurrentPlaylistItem, stop and seek, Events.trigger), each hook goes on to the one it found, and acts only for its
- * own player.
+ * setCurrentPlaylistItem, stop, seek, pause, unpause and playPause, Events.trigger), each hook goes on to the one it
+ * found, and acts only for its own player.
  *
  * window.__dogearPlayer is how audiobooks.js reaches it (see "for DogEar", at the end of the player), and how the
  * player reaches DogEar: through the hooks audiobooks.js sets on it (hub.log, hub.rewindSeconds, hub.ended,
@@ -34,8 +34,8 @@
  *   Jellyfin's bugs     the sound path's sleep (Android) · the Android app's audio output ·
  *                       a book started without a tap · a leftover player after a video · changes of item ·
  *                       a stop between two items · a stop during a stream change · a pause between two files ·
- *                       a failing 'playbackstop' listener · the TV remote's Pause key · KDE Plasma's media controls ·
- *                       set up as the player is made
+ *                       a pause as a file comes · a failing 'playbackstop' listener · the TV remote's Pause key ·
+ *                       KDE Plasma's media controls · set up as the player is made
  *   for DogEar          what audiobooks.js asks of the player, then hub.ready
  *   registration        (the name jellyfin-web asks for, on window) when jellyfin-web leaves it out
  *   the device profile  appHost's, for the files this player plays (getDeviceProfile)
@@ -610,6 +610,10 @@
         };
 
         self.getDeviceProfile = function (item, options) {
+            var m = !options && !opts && self.canPlayItem(item) && moveUnderWay();
+            if (m) {
+                m.mine = true; // a start's profile: its file is on its way here (see "a pause as a file comes")
+            }
             if (options && opts) {
                 changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry });
                 // a live note stays until superseded: its stream can come after 20 newer notes (a slow server)
@@ -1300,6 +1304,7 @@
             watchedPm = pm;
             watchStop(pm);
             watchMoves(pm);
+            watchPause(pm);
             var play = pm.play;
             pm.play = function () {
                 if (!changeUnderWay()) {
@@ -1634,6 +1639,27 @@
             startPaused = change ? startPaused || kept() : kept();
             pauseNext = change && pauseNext;
             return startPaused;
+        }
+
+        // ---- a pause as a file comes
+
+        // Jellyfin's Pause and Play go to the player named or the current one (`playbackmanager.js` 12.4 lines
+        // 4088-4118). While this player's file is on its way, none is current, or Jellyfin's own is with nothing loaded
+        // (leftBehind), and the Pause is lost. It goes to this player then: kept as between two files before play()
+        // arrives (once the move's profile was asked here), the element paused while the file loads.
+        function watchPause(pm) {
+            ['pause', 'unpause', 'playPause'].forEach(function (name) {
+                var fn = pm[name];
+                if (typeof fn === 'function') {
+                    pm[name] = function (player) {
+                        var cur = pm._currentPlayer, m = moveUnderWay();
+                        if ((cur ? (!player || player === cur) && leftBehind(pm) : !player) && (opts ? !errorsLive && (!cur || afterOther) : m && m.mine && !m.stopped)) {
+                            return self[name !== 'playPause' ? name : self.paused() ? 'unpause' : 'pause']();
+                        }
+                        return fn.apply(this, arguments);
+                    };
+                }
+            });
         }
 
         // ---- a failing 'playbackstop' listener (Now Playing on phones)
