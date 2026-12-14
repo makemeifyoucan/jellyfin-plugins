@@ -63,26 +63,28 @@ build_lock_holders() {
     local path fd pid held=' ' key
     [ -e "$1" ] || return 0
     path=$(readlink -f "$1")
-    # Every process's descriptors in one find (a readlink for each would start thousands of processes on a desktop;
-    # xargs splits the folders where there are too many for one command line), compared with the path exactly (find's
-    # -lname takes a pattern). The pids are a string, not an array: bash before 4.4 takes an empty array for an unset
-    # one under set -u, as the scripts that source this run.
+    # Every process's descriptors in one find (a readlink for each would start thousands of processes on a desktop),
+    # compared with the path exactly (find's -lname takes a pattern). With too many processes for one command line, it
+    # finds none, and /proc/locks is asked. The pids are a string, not an array: bash before 4.4 takes an empty array
+    # for an unset one under set -u, as the scripts that source this run.
     while IFS= read -r fd; do
         pid=${fd#/proc/}
         pid=${pid%%/*}
         # A process with two descriptors of the lock is named once.
         if [[ $held != *" $pid "* ]] && build_lock_fd_locked "$fd"; then held+="$pid "; fi
-    done < <(printf '%s\0' /proc/[0-9]*/fd |
-        xargs -0 sh -c 'exec find "$@" -mindepth 1 -maxdepth 1 -printf "%l\t%p\n"' sh 2>/dev/null |
+    done < <(find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%l\t%p\n' 2>/dev/null |
         LOCK_PATH="$path" awk -F '\t' '$1 == ENVIRON["LOCK_PATH"] { print $2 }')
     if [ "$held" != ' ' ]; then
         for pid in $held; do
             [[ $held == *" $(build_lock_ppid "$pid") "* ]] || echo "$pid"
         done
     elif key=$(build_lock_key "$1"); then
-        # Only a flock(1) still running: the one a shell ran to take it has exited, and its pid may be another's since.
-        for pid in $(awk -v key="$key" '$2 == "FLOCK" && $3 == "ADVISORY" && $6 == key { print $5 }' /proc/locks \
-            2>/dev/null); do
+        # Only a flock(1) still running, and listed for no other lock nor waiting for one: the one a shell ran to take
+        # it has exited, and its pid may be another's since, another flock(1)'s even (a waiter's "-> FLOCK" line names
+        # its pid a field later).
+        for pid in $(awk -v key="$key" '$2 == "FLOCK" && $3 == "ADVISORY" && $6 == key { held[$5] = 1; next }
+            $2 == "->" { other[$6] = 1; next } { other[$5] = 1 }
+            END { for (pid in held) if (!(pid in other)) print pid }' /proc/locks 2>/dev/null); do
             if [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = flock ]; then echo "$pid"; fi
         done
     fi
@@ -111,9 +113,11 @@ build_lock_take() {
     build_lock_held "$lock" && return 0
     if ! flock -n -o "$lock" true 2>/dev/null; then
         for pid in $(build_lock_holders "$lock"); do
-            # A holder that has exited since is left out. Another user's folder can't be read: it isn't named.
-            cmd=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline")
-            [ -n "$cmd" ] || continue
+            # A holder that has exited since is left out (not its children, if build_lock_holders left them out for it:
+            # the message then names nobody, and the wait is the same). Another user's folder can't be read: it isn't
+            # named. Each read may fail, under the set -e of the scripts that source this.
+            [ -d "/proc/$pid" ] || continue
+            cmd=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline") || continue
             cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || true
             echo "waiting for the build lock ($lock), held by pid $pid${cwd:+ in $cwd}: $cmd" >&2
             named=1

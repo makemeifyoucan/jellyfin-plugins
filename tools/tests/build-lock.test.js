@@ -51,9 +51,10 @@ git('commit', '-qm', 'scripts');
 const LOCK = path.join(repo, '.git', 'build.lock');
 
 const helper = path.join(repo, 'tools', 'build-lock.sh');
+// The helper's functions, under the shell options of the scripts that source it.
 function bash(script, opts = {}) {
-    const r = spawnSync('bash', ['-c', `. "${helper}"; ${script}`], { cwd: opts.cwd || repo, encoding: 'utf8',
-        env: { ...env, ...opts.env }, timeout: opts.timeout || 20000 });
+    const r = spawnSync('bash', ['-c', `set -euo pipefail; . "${helper}"; ${script}`], { cwd: opts.cwd || repo, encoding: 'utf8',
+        env: { ...env, ...opts.env }, timeout: 20000 });
     return { status: r.status, out: (r.stdout || '').trim(), err: r.stderr || '' };
 }
 function run(args, opts = {}) {
@@ -113,8 +114,9 @@ check('held: not by a parent whose flock -n was refused', r.out.trim() === 'free
 h.kill('SIGKILL');
 // The waiting message names the holder: flock(1), under flock -o.
 h = holdFor(1500);
-r = bash(`build_lock_take "${LOCK}" true`);
-check('take: names the holder, flock(1) under flock -o', waited(r) && r.err.includes(`held by pid ${h.pid} in `), r);
+// By its path alone: no /proc/locks key to fall back on.
+r = bash(`build_lock_key() { return 1; }; build_lock_take "${LOCK}" true`);
+check('take: names the holder by its path, flock(1) under flock -o', waited(r) && r.err.includes(`held by pid ${h.pid} in `), r);
 h.kill('SIGKILL');
 // With no holder to name (another user's, say): it says it waits, without one. A stand-in flock -n finds the lock taken
 // (exec runs the real one, on a lock that is free).
@@ -131,19 +133,28 @@ const children = () => (spawnSync('pgrep', ['-P', String(h.pid)], { encoding: 'u
     .filter(Boolean).length;
 for (let i = 0; i < 200 && children() < 2; i++) sleepMs(10);
 const shared = children() >= 2;
-r = bash(`build_lock_take "${LOCK}" true`, { timeout: 1500 });
+// The waiter runs on its own, its messages to a file, and is stopped once it has said who holds it (or after 10 s).
+const errFile = path.join(scratch, 'waiter.err');
+const w = spawn('bash', ['-c', `set -euo pipefail; . "${helper}"; build_lock_take "${LOCK}" true`],
+    { cwd: repo, env, stdio: ['ignore', 'ignore', fs.openSync(errFile, 'w')] });
+holders.push(w);
+const said = () => fs.readFileSync(errFile, 'utf8');
+for (let i = 0; i < 1000 && !said().endsWith('\n'); i++) sleepMs(10);
+sleepMs(200); // any second holder's line
+r = { err: said() };
+w.kill('SIGKILL');
 process.kill(-h.pid, 'SIGKILL');
 for (let i = 0; i < 200 && spawnSync('flock', ['-n', LOCK, 'true']).status !== 0; i++) sleepMs(10);
 check('take, held by a shell\'s two descriptors: names the shell alone, once, with its folder and command',
     shared && namedCount(r) === 1 && r.err.includes(`held by pid ${h.pid} in ${scratch}: bash -c exec 9>>`) &&
     !r.err.includes('No such file'), { shared, ...r });
-// When the path finds none (another user's holder, root's under sudo, a find without -printf: a stand-in xargs), the
+// When the path finds none (another user's holder, root's under sudo, a find without -printf: a stand-in find), the
 // holder is found through /proc/locks, where its device matches stat's (not on btrfs subvolumes or overlayfs).
 // Where this folder is on one of those, /proc/locks names nobody either, and the bare waiting line is expected.
 h = holdFor(1500);
 const key = bash(`build_lock_key "${LOCK}"`).out;
 const keyed = fs.readFileSync('/proc/locks', 'utf8').split('\n').some((l) => l.trim().split(/\s+/)[5] === key);
-r = bash(`xargs() { :; }; build_lock_take "${LOCK}" true`);
+r = bash(`find() { :; }; build_lock_take "${LOCK}" true`);
 check('take, none found by path: names the holder /proc/locks names', keyed
     ? waited(r) && r.err.includes(`held by pid ${h.pid} in `) : r.err === `waiting for the build lock (${LOCK})\n`,
 { keyed, ...r });
