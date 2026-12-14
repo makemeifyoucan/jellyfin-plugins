@@ -14,7 +14,7 @@ The plugin's C# is the folder of <Folder>/Jellyfin.Plugin.*/*.csproj (its tests'
 3. The same order of serialized members in each type declared in one file: System.Text.Json and XmlSerializer follow
    declaration order (public properties, expression-bodied ones included, and public fields). A type split over several
    files has no order the code can rely on, so only its set of members is compared; a stored shape must stay in one file.
-4. The same order of static field initializers in each file of a type (they run in that order), and no initializer
+4. The same order of static field and property initializers in each file of a type (they run in that order), and no initializer
    naming a static field, property or method of the same type declared in another of its files (across files the
    compiler picks the order, and a method can read a static that hasn't been set yet).
 
@@ -34,11 +34,14 @@ TYPE = re.compile(r'^(?:\[.*\]\s*)?(?:(?:public|internal|private|protected|file|
 TYPE_EXPR = r'(?:\((?:[^()]|\([^()]*\))*\)|[\w<>\[\],?.\s])+?'
 MEMBER = re.compile(r'^(?:\[.*?\]\s*)*public\s+(?!(?:static|const|class|record|struct|interface|enum|delegate|event)\b)'
                     + TYPE_EXPR + r'\s(\w+)\s*(\{|=>|=(?!>)|;)')
-STATIC_INIT = re.compile(r'^(?:(?:public|internal|private|protected)\s+)?(?:static\s+readonly|readonly\s+static|static)\s+'
-                         r'(?!class|record|struct)' + TYPE_EXPR
+# A static's modifiers: any of these, before and after static (private protected, static readonly, static volatile).
+MODIFIERS = r'(?:(?:public|internal|private|protected|new|readonly|volatile|unsafe|extern|override|virtual|abstract|sealed|async|partial)\s+)*'
+STATIC_INIT = re.compile(r'^' + MODIFIERS + r'static\s+' + MODIFIERS + r'(?!class|record|struct)' + TYPE_EXPR
                          + r'\s(\w+)\s*(?:\{\s*get;\s*(?:(?:\w+\s+)?(?:set|init);\s*)?\}\s*)?=(?!>)(.*)$')
-STATIC_NAME = re.compile(r'\bstatic\b(?!\s+(?:class|record|struct))[^=(;{]*?\s(\w+)\s*(?:\{|=>|=|;)')
-STATIC_METHOD = re.compile(r'\bstatic\b(?!\s+(?:class|record|struct))[^=;{]*?\s(\w+)\s*(?:<[^>]*>)?\s*\(')
+# A static member's name, where the line declares one (its attributes and modifiers first: a static lambda's isn't).
+ATTRIBUTES = r'^(?:\[[^\]]*\]\s*)*' + MODIFIERS
+STATIC_NAME = re.compile(ATTRIBUTES + r'static\b(?!\s+(?:class|record|struct))[^=(;{]*?\s(\w+)\s*(?:\{|=>|=|;)')
+STATIC_METHOD = re.compile(ATTRIBUTES + r'static\b(?!\s+(?:class|record|struct))[^=;{]*?\s(\w+)\s*(?:<[^>]*>)?\s*\(')
 SETTABLE = re.compile(r'\b(?:set|init)\s*;')
 # A string literal's start: its prefixes ($ interpolated, @ verbatim) and its run of quotes (three or more: a raw string).
 STRING_START = re.compile(r'([$@]*)("+)')
@@ -74,6 +77,8 @@ def code_end(line, i, hole=False, out=None):
         if line.startswith('/*', i):
             end = line.find('*/', i + 2)
             if end < 0:
+                if out is not None and not hole:
+                    out.append('/*')   # line_codes reads the next line as in the comment
                 break
             i = end + 2
             if out is not None:
@@ -132,12 +137,6 @@ def string_end(line, m, out=None):
     return None
 
 
-def spans_lines(line):
-    """Whether a string literal on this line goes on to the next (a raw or verbatim string over several lines, or an
-    interpolated string's hole)."""
-    return '"' in line and code_end(line, 0) is None
-
-
 def code_of(text):
     """A line's code: its string and char literals as "", a comment as a space (one to the line's end dropped)."""
     out = []
@@ -145,12 +144,30 @@ def code_of(text):
     return ''.join(out)
 
 
-def parentheses_open(line):
-    """How many parentheses a line's code leaves open (its literals and comments aside)."""
-    if '(' not in line and ')' not in line:
-        return 0
-    code = code_of(line)
-    return code.count('(') - code.count(')')
+def line_codes(lines):
+    """Each line's code (code_of's), a /* */ comment carried on from line to line; None for a line whose string literal
+    goes on to the next."""
+    codes, comment = [], False
+    for line in lines:
+        if comment:
+            end = line.find('*/')
+            if end < 0:
+                codes.append('')
+                continue
+            line = line[end + 2:]
+        if not any(c in line for c in '"\'/'):
+            code, comment = line, False
+        else:
+            out = []
+            if code_end(line, 0, out=out) is None:
+                codes.append(None)
+                comment = False
+                continue
+            code = ''.join(out)
+            comment = code.endswith('/*')
+            code = code[:-2] if comment else code
+        codes.append(code)
+    return codes
 
 
 def statement_ends(code):
@@ -165,14 +182,14 @@ def statement_ends(code):
     return False
 
 
-def header(lines, i):
+def header(lines, codes, i):
     """A type header and the lines it continues on while its parentheses are open: (text, index of its last line)."""
     text, j = lines[i].strip(), i
-    depth = parentheses_open(text)
+    depth = codes[i].count('(') - codes[i].count(')')
     while depth > 0 and j + 1 < len(lines):
         j += 1
         text += ' ' + lines[j].strip()
-        depth += parentheses_open(lines[j])
+        depth += (codes[j] or '').count('(') - (codes[j] or '').count(')')
     return text, j
 
 
@@ -182,10 +199,17 @@ def header_words(text):
     m = re.match(r'([^(]*\b(?:class|record|struct)\s+\w+(?:<[^>]*>)?\s*)\(', text)
     if m:
         depth, k = 0, m.end() - 1
-        for k in range(m.end() - 1, len(text)):
+        while k < len(text):   # to the ) that closes the list, past its default values' literals
+            if text[k] in '$@"' and (s := STRING_START.match(text, k)):
+                k = string_end(text, s) or len(text)
+                continue
+            if text[k] == "'" and (s := CHAR.match(text, k)):
+                k = s.end()
+                continue
             depth += {'(': 1, ')': -1}.get(text[k], 0)
             if depth == 0:
                 break
+            k += 1
         params = re.sub(r'\(\s+', '(', re.sub(r'\s+\)', ')', re.sub(r'\s+', ' ', text[m.end() - 1:k + 1])))
         words = text[:m.end() - 1] + ' ' + text[k + 1:]
     found = set(re.findall(r'[\w<>.?\[\]]+|:', words)) - {'partial'}
@@ -201,6 +225,7 @@ def scan(files):
     names = collections.defaultdict(lambda: collections.defaultdict(set))       # type -> static name -> its files
     for path, src in files.items():
         namespace, stack, lines, block = '', [], src.split('\n'), None   # stack: (indent, name, key, kind)
+        codes = line_codes([line.strip() for line in lines])
 
         def flush():
             nonlocal block
@@ -215,7 +240,7 @@ def scan(files):
             line = raw.strip()
             if not line or line.startswith('//'):
                 continue
-            if spans_lines(line):
+            if codes[i] is None:
                 raise CantCheck(f'{path}:{i + 1}: a string literal spans lines')
             indent = len(raw) - len(raw.lstrip(' '))
             if line in ('{', '}', '};') and (not stack or indent <= stack[-1][0]):
@@ -236,7 +261,9 @@ def scan(files):
             m = TYPE.match(line)
             if m and (not stack or (indent == stack[-1][0] + 4 and stack[-1][3] != 'enum')):
                 flush()
-                text, skip_to = header(lines, i)
+                text, skip_to = header(lines, codes, i)
+                if None in codes[i:skip_to + 1]:
+                    raise CantCheck(f'{path}:{codes.index(None, i) + 1}: a string literal spans lines')
                 key = '.'.join([namespace] + [s[1] for s in stack] + [m.group(2)])
                 decls[key] |= header_words(text)
                 stack.append((indent, m.group(2), key, m.group(1).split()[-1]))
@@ -262,27 +289,35 @@ def scan(files):
             key = top[2]
             if MEMBER.match(line):
                 members[key][path].append(re.sub(r'\s+', ' ', line))
-            code = code_of(line)   # the regexes below read no literal or comment
-            s = STATIC_NAME.search(code) or STATIC_METHOD.search(code)
-            if s and 'const ' not in code:
-                names[key][s.group(1)].add(path)   # an overloaded method can be declared in several files
-            s = STATIC_INIT.match(code)
-            if s:
-                init, j = s.group(2), i
-                while not statement_ends(init) and j + 1 < len(lines):   # an initializer over several lines
-                    j += 1
-                    init += ' ' + code_of(lines[j].strip())
-                statics[key][path].append((s.group(1), init))
+            read_statics(codes, i, names[key], statics[key][path], path)
         flush()
     return blocks, decls, members, statics, names
 
 
-def names_in(text, name, type_name):
-    """Whether an initializer's code (its literals blanked: code_of) names a static of its own type: alone, or after
-    the type's name, however qualified (not after another object's dot)."""
+def read_statics(codes, i, names, inits, path):
+    """A member line's static: its name into names (name -> files), its initializer's code, read on over the lines it
+    continues on, into inits."""
+    code = codes[i]   # the patterns read no literal or comment
+    s = STATIC_NAME.search(code) or STATIC_METHOD.search(code)
+    if s and 'const ' not in code:
+        names[s.group(1)].add(path)   # an overloaded method can be declared in several files
+    s = STATIC_INIT.match(code)
+    if s:
+        init, j = s.group(2), i
+        while not statement_ends(init) and j + 1 < len(codes):   # an initializer over several lines
+            j += 1
+            init += ' ' + (codes[j] or '')
+        inits.append((s.group(1), init))
+
+
+def names_in(text, name, key):
+    """Whether an initializer's code (its literals blanked: code_of) names a static of its own type (key, its full
+    name): alone, or after the type's name, as far qualified as it likes (not after another object's dot)."""
+    parts = key.split('.')
+    names = '|'.join(r'\s*\.\s*'.join(map(re.escape, parts[k:])) for k in range(len(parts)))
     for m in re.finditer(rf'\b{re.escape(name)}\b', text):
         before = text[:m.start()].rstrip()
-        if not before.endswith('.') or re.search(rf'(?<!\w){re.escape(type_name)}\s*\.$', before):
+        if not before.endswith('.') or re.search(rf'(?<![\w.:])(?:global\s*::\s*)?(?:{names})\s*\.$', before):
             return True
     return False
 
@@ -376,7 +411,7 @@ def main():
             for name, init in inits:
                 for other, files in b[4].get(key, {}).items():
                     elsewhere = sorted(files - {path})
-                    if elsewhere and other != name and names_in(init, other, key.rsplit('.', 1)[-1]):
+                    if elsewhere and other != name and names_in(init, other, key):
                         problems += 1
                         print(f'DIFFERENT {key}.{name} ({path}) names {other}, a static declared in '
                               f'{", ".join(elsewhere)}: across partial files the compiler picks which initializer runs '

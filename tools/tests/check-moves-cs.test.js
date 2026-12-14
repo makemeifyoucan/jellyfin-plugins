@@ -18,13 +18,16 @@ if (spawnSync('python3', ['--version']).status !== 0) {
 }
 const { check, run } = checks();
 
-// One of the tool's functions on each line, through the tool itself (its file name isn't a module name, so loaded by
-// path): their results, or Python's error.
+// One of the tool's readings of each line, through the tool itself (its file name isn't a module name, so loaded by
+// path): their results, or Python's error. spans_lines: whether a string literal on the line goes on to the next.
+// names_in: whether the line's code names P.Names' static B.
+const READ = { spans_lines: 'cm.line_codes([l])[0] is None', code_of: 'cm.code_of(l)',
+    names_in: 'cm.names_in(cm.code_of(l), "B", "P.Names")' };
 function each(fn, lines) {
     const load = 'import importlib.util, json, sys\n'
         + 'spec = importlib.util.spec_from_file_location("cm", sys.argv[1])\n'
         + 'cm = importlib.util.module_from_spec(spec); spec.loader.exec_module(cm)\n'
-        + `print(json.dumps([cm.${fn}(l) for l in json.load(sys.stdin)]))`;
+        + `print(json.dumps([${READ[fn]} for l in json.load(sys.stdin)]))`;
     const r = spawnSync('python3', ['-I', '-B', '-c', load, path.join(TOOLS, 'check-moves-cs.py')],
         { input: JSON.stringify(lines), encoding: 'utf8' });
     return r.status === 0 ? JSON.parse(r.stdout) : r.stderr;
@@ -90,6 +93,19 @@ table('code_of', [
     ['$"{d:yyyy//MM}" + B', ' d"" + B'],
 ]);
 
+// ---- names_in: a static of the type's own, alone or through its type's name ----
+
+table('names_in', [
+    ['B + 1', true],
+    ['Names.B', true],
+    ['P.Names.B', true],
+    ['global::P.Names.B', true],
+    ['Other.Names.B', false],                             // another type of the same name
+    ['obj.Names.B', false],
+    ['x.B', false],
+    ['"B"', false],
+]);
+
 // ---- check-moves.sh on a scratch repository: a plugin whose C# holds such a line ----
 
 const repo = path.join(scratch, 'repo');
@@ -101,7 +117,12 @@ for (const f of ['check-moves.sh', 'check-moves-cs.py', 'check-moves.js']) {
     fs.chmodSync(path.join(repo, 'tools', f), 0o755);
 }
 fs.writeFileSync(path.join(src, 'Jellyfin.Plugin.P.csproj'), '<Project Sdk="Microsoft.NET.Sdk" />\n');
-const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: repo, encoding: 'utf8' });
+// git, and the tool, find only the scratch repository (a hook's GIT_DIR or GIT_INDEX_FILE names another), and a
+// commit needs no signing.
+const env = { ...process.env, GIT_CEILING_DIRECTORIES: scratch };
+for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) delete env[k];
+const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false',
+    ...args], { cwd: repo, env, encoding: 'utf8' });
 // A one-line verbatim regex with doubled quotes, as in SCI's HealthRules.cs.
 const REGEX = '""""[^""]*""|\\d+';
 const rules = (regex, multi) => [
@@ -121,12 +142,13 @@ function commit(files) {
     for (const [name, lines] of Object.entries(Array.isArray(files) ? { 'Rules.cs': files } : files)) {
         fs.writeFileSync(path.join(src, name), lines.join('\n'));
     }
-    git('add', '-A');
-    git('commit', '-q', '-m', 'x');
+    for (const r of [git('add', '-A'), git('commit', '-q', '-m', 'x')]) {
+        if (r.status !== 0) { throw new Error('git: ' + r.stderr); }
+    }
     return git('rev-parse', 'HEAD').stdout.trim();
 }
 const movesSh = (base, head) => spawnSync(path.join(repo, 'tools', 'check-moves.sh'), ['--plugin', 'P', base, head],
-    { cwd: repo, encoding: 'utf8' });
+    { cwd: repo, env, encoding: 'utf8' });
 
 run(async () => {
     git('init', '-q');
@@ -163,9 +185,17 @@ run(async () => {
             ['    private static readonly string Hint = "const x";'], 'Hint'],
         ['as an overload in another file', ['    private static int Parse(string x) => 0;',
             '    private static readonly int A = Parse(1);'], ['    private static int Parse(int x) => x;'], 'Parse'],
+        ['after a comment over two lines', ['    private static readonly string A = /* see', '        https://x */ B;']],
+        ['with two modifiers before static and one after', ['    private new static volatile string A = B;']],
         // A comment that reads like a static's declaration declares nothing: C stays in A's file alone.
         ['declared in a comment there', ['    private static readonly string C = "c";',
             '    private static readonly string A = C;'], ['    private static int D; // static C;'], null],
+        // B named only in a comment over two lines.
+        ['in a comment over two lines', ['    private static readonly string C = "c";',
+            '    private static readonly string A = /* not', '        B */ C;'], b, null],
+        // A static lambda's parameter is no static of its type.
+        ['as a static lambda\'s parameter', ['    private static readonly Func<int, int> A = x => x * 2;'],
+            ['    public Func<int, int> F = static x => x + 1;'], null],
     ];
     const one = {}, split = {};
     cases.forEach(([, a, moved = b], n) => {
@@ -180,6 +210,13 @@ run(async () => {
         check(name ? `check-moves.sh: an initializer naming ${name} ${what}, ${name} moved to another partial file: named`
             : `check-moves.sh: an initializer naming a static ${what}: not named`, said === !!name, r.stdout);
     });
+
+    // A ) in a positional record's default string closes nothing: its parameters' order is still compared.
+    const params = (xy) => ['namespace P;', '', `public record S(string Close = ")", ${xy});`, ''];
+    const xy = commit({ 'S.cs': params('int X, int Y') });
+    r = movesSh(xy, commit({ 'S.cs': params('int Y, int X') }));
+    check('check-moves.sh: a record\'s parameters reordered after a default string holding ")": exit 1, its header named',
+        r.status === 1 && /DIFFERENT type header of P\.S:/.test(r.stdout), r.stdout + r.stderr);
 
     // A ( in a positional record's default string opens nothing: the record's members are still compared one by one.
     const record = (op) => ['namespace P;', '', 'public record R(string Open = "(")', '{',
