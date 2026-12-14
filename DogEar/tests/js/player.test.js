@@ -3810,8 +3810,11 @@ run(async () => {
         }
         return p;
     };
-    // A second play begun while a book's file loads after a song: jellyfin-web 12.4 may lose it (throw or reject).
+    // A second play begun while a book's file loads after a song: jellyfin-web 12.4 may lose it (throw or reject). It
+    // comes a moment after the book's play, as on any device: the window's clock is frozen otherwise, and a play
+    // settling in the same millisecond as the book's change would end that change, which no device does.
     const playLost = (t, item) => {
+        t.clock(5);
         try {
             const p = t.pm.play({ items: [item] });
             if (p && p.catch) {
@@ -4011,32 +4014,6 @@ run(async () => {
         }
     }
 
-    // A second play begun while a book's file loads after a song is lost by jellyfin-web
-    // (wcf-second-play-during-change-lost). A Stop once it has ended still reaches the book: the book's change was
-    // asked a moment before that play settled, so it stands (the window's clock moved on: with both in the same
-    // millisecond the play's settling would end it, which only a frozen test clock gives).
-    for (const second of ['a song', 'a book']) {
-        for (const [how, call] of songCalls.slice(0, 2)) {
-            const B = book('b2', 20), C = book('c3', 10);
-            const t = await setup({ items: { w0: book('w0', 30), b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
-            await watched(t);
-            await t.pm.play({ items: [song('s1')] });
-            await turns();
-            t.pm.play({ items: [B] });
-            await turns();
-            const loading = t.hub.item() === B && who(t) === 'jellyfin' && !t.pm.currentItem(t.pm.jellyfinPlayer);
-            const events = ownEvents(t);
-            t.clock(5);
-            playLost(t, second === 'a song' ? song('s9') : C);
-            await turns();
-            await call(t.pm);
-            await turns();
-            check(`a book loads after a song, ${second} begun meanwhile and ended, then ${how}: the book stopped, no player current`,
-                loading && events.join() === 'stopped' && t.el().getAttribute('src') === null && t.hub.item() === null && who(t) === null,
-                { loading, events, cur: who(t), item: t.hub.item() && t.hub.item().Id });
-            done(t, 'stop: after a second play ended');
-        }
-    }
     {
         // A book's file loads after a song, the book is sought (DogEar's seek, a change of stream asked of this player
         // before its element can seek) and Pause comes at once: the book plays from the place sought once its file comes
@@ -4241,41 +4218,52 @@ run(async () => {
         check('...: then a book and a song each play', bookNext && t.pm.jellyfinPlays.join() === 's1,s7' && who(t) === 'jellyfin', { bookNext, jellyfinPlays: t.pm.jellyfinPlays });
         done(t, 'stop: at once after a seek of a loading book');
     }
+    const secondPlayStops = [];
     for (const second of ['a song', 'a book']) {
-        for (const how of ['naming no player', 'naming Jellyfin\'s player']) {
-            // A second play begun while the book's file loads after a song (jellyfin-web 12.4 loses it until the change
-            // ends: wcf-second-play-during-change-lost), its profile on its way, and Stop at once: the loading book is
-            // stopped. A song then plays when its profile comes; a book is ended by the Stop too.
-            const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), g = gatedProfile(item => !!item && (item.Id === 's9' || item.Id === 'c3'));
-            const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2', 'c3'), profile: g.profile });
-            await t.pm.play({ items: [A] });
-            await turns();
-            await t.pm.stop();
-            t.pm.play({ items: [song('s1')] });
-            await turns();
-            t.pm.play({ items: [B] });
-            await turns();
-            const loading = t.hub.item() === B && who(t) === 'jellyfin' && !t.pm.jellyfinPlayer.item;
-            const events = ownEvents(t);
-            playLost(t, second === 'a song' ? song('s9') : C);
-            await (how === 'naming no player' ? t.pm.stop() : t.pm.stop(t.pm.jellyfinPlayer));
-            const atOnce = { events: events.slice(), src: t.el().getAttribute('src') !== null, item: t.hub.item() && t.hub.item().Id };
-            await turns();
-            g.release();
-            await turns();
-            const later = second === 'a song' ? t.pm.jellyfinPlays.join() === 's1,s9' && who(t) === 'jellyfin' : who(t) === null && t.hub.item() === null && t.pm.jellyfinPlays.join() === 's1';
-            check(`a song, then a book, ${second} played while its file loads, Stop ${how} at once: the book stopped, ${second === 'a song' ? 'the song then plays' : 'nothing plays'}`,
-                loading && atOnce.events.join() === 'stopped' && !atOnce.src && atOnce.item === null && later && reportsOf(t, 'start', 'b2').length === 0,
-                { loading, atOnce, cur: who(t), item: t.hub.item() && t.hub.item().Id, jellyfinPlays: t.pm.jellyfinPlays });
-            done(t, 'stop: a second play while a book loads after a song');
+        for (const ended of [false, true]) {
+            for (const how of ['naming no player', 'naming Jellyfin\'s player']) {
+                secondPlayStops.push({ second, ended, how });
+            }
         }
+    }
+    for (const { second, ended, how } of secondPlayStops) {
+        // A second play begun while the book's file loads after a song (jellyfin-web 12.4 loses it until the change ends:
+        // wcf-second-play-during-change-lost), then Stop: at once, its profile on its way, or once it has ended. The
+        // loading book is stopped. A song on its way then plays when its profile comes; a book is ended by the Stop too.
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), g = gatedProfile(item => !ended && !!item && (item.Id === 's9' || item.Id === 'c3'));
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2', 'c3'), profile: g.profile });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        t.pm.play({ items: [song('s1')] });
+        await turns();
+        t.pm.play({ items: [B] });
+        await turns();
+        const loading = t.hub.item() === B && who(t) === 'jellyfin' && !t.pm.jellyfinPlayer.item;
+        const events = ownEvents(t);
+        playLost(t, second === 'a song' ? song('s9') : C);
+        if (ended) {
+            await turns();
+        }
+        await (how === 'naming no player' ? t.pm.stop() : t.pm.stop(t.pm.jellyfinPlayer));
+        const atOnce = { events: events.slice(), src: t.el().getAttribute('src') !== null, item: t.hub.item() && t.hub.item().Id };
+        await turns();
+        g.release();
+        await turns();
+        const songNext = second === 'a song' && !ended;
+        const later = songNext ? t.pm.jellyfinPlays.join() === 's1,s9' && who(t) === 'jellyfin' : who(t) === null && t.hub.item() === null && t.pm.jellyfinPlays.join() === 's1';
+        check(`a song, then a book, ${second} played while its file loads${ended ? ' and ended' : ''}, Stop ${how}${ended ? '' : ' at once'}: the book stopped, ${songNext ? 'the song then plays' : 'nothing plays'}`,
+            loading && atOnce.events.join() === 'stopped' && !atOnce.src && atOnce.item === null && later && reportsOf(t, 'start', 'b2').length === 0,
+            { loading, atOnce, cur: who(t), item: t.hub.item() && t.hub.item().Id, jellyfinPlays: t.pm.jellyfinPlays });
+        done(t, 'stop: a second play while a book loads after a song');
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a Pause as a book's file comes
     // Jellyfin's Pause and Play go to the player named or the current one (4088-4118): none while a book comes from idle,
     // or Jellyfin's player left with nothing loaded after a song, so the Pause is lost and the book plays
-    // (dogear-pause-while-loading). It goes to this player then: kept before play() arrives (once the start's profile
-    // was asked here: the move's mark), the element paused while the file loads.
+    // (dogear-pause-while-loading). It is passed on naming this player then, through any wrapper set before DogEar's
+    // (another plugin's): kept before play() arrives (once the start's profile was asked here: the move's mark), the
+    // element paused while the file loads.
     const pauseCases = [];
     for (const after of ['idle', 'a song']) {
         for (const window of ['before play() arrives', 'while the file loads']) {
@@ -4287,8 +4275,15 @@ run(async () => {
     for (const { after, window, how } of pauseCases) {
         const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
         const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
-        const starts = [];
+        const starts = [], under = [];
         t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
+        ['pause', 'unpause'].forEach(name => {
+            const fn = t.pm[name];
+            t.pm[name] = function (player) {
+                under.push(name + ':' + (player === t.player ? 'dogear' : 'other'));
+                return fn.apply(this, arguments);
+            };
+        });
         await t.pm.play({ items: [A] });
         await turns();
         await t.pm.stop();
@@ -4303,6 +4298,7 @@ run(async () => {
             await turns();
         }
         const onItsWay = who(t) === (after === 'a song' ? 'jellyfin' : null) && (window === 'while the file loads' ? t.hub.item() === B && t.el().readyState === 0 : t.hub.item() === null);
+        under.length = 0;
         if (how === 'pause()') {
             t.pm.pause();
         } else if (how === 'playPause()') {
@@ -4313,16 +4309,17 @@ run(async () => {
             t.pm.pause(null);
         }
         await turns();
+        const beneath = under.join();
         g.release();
         await turns();
         if (t.el().getAttribute('src') !== null && t.el().readyState === 0) {
             t.media.metadata(t.el(), 1200);
         }
         await turns();
-        check(`after ${after}, a book's ${how} ${window}: the book starts paused, current and reported once`,
-            onItsWay && t.hub.item() === B && t.el().paused === true && who(t) === 'dogear' && reportsOf(t, 'start', 'b2').length === 1
+        check(`after ${after}, a book's ${how} ${window}: passed on naming this player, the book starts paused, current and reported once`,
+            onItsWay && beneath === 'pause:dogear' && t.hub.item() === B && t.el().paused === true && who(t) === 'dogear' && reportsOf(t, 'start', 'b2').length === 1
             && t.player.paused() === true && !t.pm.jellyfinPlayer.pauses,
-            { onItsWay, item: t.hub.item() && t.hub.item().Id, paused: t.el().paused, current: who(t), startReports: reportsOf(t, 'start', 'b2').length, starts, jellyfinPauses: t.pm.jellyfinPlayer.pauses });
+            { onItsWay, beneath, item: t.hub.item() && t.hub.item().Id, paused: t.el().paused, current: who(t), startReports: reportsOf(t, 'start', 'b2').length, starts, jellyfinPauses: t.pm.jellyfinPlayer.pauses });
         t.pm.playPause();
         await turns();
         check('...: Play then plays it', t.el().paused === false && t.player.paused() === false, { paused: t.el().paused });
@@ -4402,33 +4399,6 @@ run(async () => {
         check(`the page's first start, a Pause ${window}: ${taken ? 'the book starts paused' : 'lost, the book plays (a limit)'}`,
             t.el().paused === taken && who(t) === 'dogear' && reportsOf(t, 'start', 'b2').length === 1, { paused: t.el().paused, current: who(t) });
         done(t, 'pause: the page\'s first start');
-    }
-    for (const [how, call] of [['pause()', pm => pm.pause()], ['playPause()', pm => pm.playPause()]]) {
-        // A wrapper set on playbackManager before DogEar's (another plugin's): a Pause taken for this player is passed on
-        // through it, naming this player, as every hook on a shared function passes the call on.
-        const B = book('b2', 20);
-        const t = await setup({ items: { w0: book('w0', 30), b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
-        const under = [];
-        ['pause', 'unpause'].forEach(name => {
-            const fn = t.pm[name];
-            t.pm[name] = function (player) {
-                under.push(name + ':' + (player === t.player ? 'dogear' : player ? player.id : 'none'));
-                return fn.apply(this, arguments);
-            };
-        });
-        await watched(t);
-        await t.pm.play({ items: [song('s1')] });
-        await turns();
-        t.pm.play({ items: [B] });
-        await turns();
-        under.length = 0;
-        call(t.pm);
-        await turns();
-        t.media.metadata(t.el(), 1200);
-        await turns();
-        check(`a wrapper beneath DogEar's: a book loads after a song, ${how}: passed on through it naming this player, and the book starts paused`,
-            under.join() === 'pause:dogear' && t.el().paused === true && who(t) === 'dogear', { under, paused: t.el().paused, cur: who(t) });
-        done(t, 'pause: passed on through a wrapper beneath');
     }
     for (const second of ['a song', 'a book']) {
         for (const ended of [false, true]) {

@@ -16,9 +16,9 @@
  *
  * It also works around the bugs of Jellyfin's (jellyfin-web's, the apps') that reach books in it (see "Jellyfin's bugs"),
  * for this player and its element only (one exception: leftBehind): Jellyfin's own players are the Web Client Fixes
- * plugin's to repair, and the two never look for each other. Where both hook the same shared object (playbackManager's play, nextTrack, previousTrack,
- * setCurrentPlaylistItem, stop, seek, pause, unpause and playPause, Events.trigger), each hook goes on to the one it
- * found, and acts only for its own player.
+ * plugin's to repair, and the two never look for each other. Where both hook the same shared object (playbackManager's
+ * play, nextTrack, previousTrack, setCurrentPlaylistItem, stop, seek, pause, unpause and playPause, Events.trigger),
+ * each hook goes on to the one it found, and acts only for its own player.
  *
  * window.__dogearPlayer is how audiobooks.js reaches it (see "for DogEar", at the end of the player), and how the
  * player reaches DogEar: through the hooks audiobooks.js sets on it (hub.log, hub.rewindSeconds, hub.ended,
@@ -624,7 +624,7 @@
             return Promise.resolve(base).then(deviceProfile);
         };
 
-        function fileAsked() { // a file's play(), not a change of its stream
+        function fileAsked() {
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
             supersede(seeksMade, true);
             startAskedAt = Date.now();
@@ -1658,8 +1658,8 @@
                 if (typeof fn === 'function') {
                     pm[name] = function (player) {
                         var cur = pm._currentPlayer, m = moveUnderWay();
-                        var toSelf = (!player || player === cur) && (!cur || (!opts || afterOther) && leftBehind(pm)) && (opts ? !errorsLive : m && m.mine && !m.stopped);
-                        return fn.apply(this, toSelf ? [self] : arguments);
+                        return fn.apply(this, (!player || player === cur) && (!cur || (!opts || afterOther) && leftBehind(pm))
+                            && (opts ? !errorsLive : m && m.mine && !m.stopped) ? [self] : arguments);
                     };
                 }
             });
