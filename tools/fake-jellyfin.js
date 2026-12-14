@@ -60,7 +60,8 @@
  * (records: jellyfinPlays); its stop is over at once, and finds nothing to stop once the item has ended. It pauses and
  * unpauses as its media element (pause, unpause, paused; its 'pause' and 'unpause' a turn later). An item marked
  * refused, for it, is refused by the server: playbackManager gives up on it (onPlaybackRejection, cancelPlayback: the
- * current player, whichever it is, destroyed and no longer current; records: pm.jellyfinPlayer.destroys). A
+ * current player, whichever it is, destroyed and no longer current, as for an item no player takes; records:
+ * pm.jellyfinPlayer.destroys). A
  * change of current player is announced (playerchange: [new player, target, previous player]) as
  * setCurrentPlayerInternal announces it: never for DogEar's own setting of _currentPlayer, which leaves the target
  * held, nor to a player whose target is the one held; setActivePlayer('localplayer') with none current, or another
@@ -815,7 +816,8 @@ function makePlaybackManager(window, player, options) {
         Events.trigger(pm, 'playbackstart', [player, state]);
         streamInfo.started = true;
     }
-    // cancelPlayback (playbackmanager.js 2419-2428): the current player, whichever it is, destroyed and removed.
+    // cancelPlayback (playbackmanager.js 2419-2428): the current player, whichever it is, destroyed and removed. For a
+    // refused play (onPlaybackRejection) and for an item no player takes (playAfterBitrateDetect, 2650-2657).
     function cancelPlayback() {
         const p = current;
         if (p) {
@@ -861,9 +863,7 @@ function makePlaybackManager(window, player, options) {
         }
         if (!mine) {
             return promise.then(() => {
-                if (current) {
-                    setCurrent(null);
-                }
+                cancelPlayback();
                 pm.messages.push('ErrorPlayerNotFound');
             });
         }

@@ -225,10 +225,25 @@ async function rejectionDestroysTheCurrentPlayer() {
         t.own.destroys === 1 && t.player.destroys === 1 && t.pm.getCurrentPlayer() === null, { own: t.own.destroys, standIn: t.player.destroys });
 }
 
+// playbackmanager.js 2650-2657: an item no player takes ends in cancelPlayback too (2652), before the message.
+async function noPlayerCancelsPlayback() {
+    const name = 'an item no player takes, the stand-in current: ';
+    const t = setup({ jellyfinPlayer: false });
+    const cancelled = [];
+    t.Events.on(t.pm, 'playbackcancelled', () => cancelled.push(t.pm.getCurrentPlayer()));
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    check(name + 'the stand-in is destroyed, and none is current', t.player.destroys === 1 && t.pm.getCurrentPlayer() === null, t.player.destroys);
+    check(name + "'playbackcancelled', then the message", cancelled.length === 1 && cancelled[0] === null && t.pm.messages.join() === 'ErrorPlayerNotFound',
+        { cancelled: cancelled.length, messages: t.pm.messages });
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
-    pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer];
+    pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback];
 
 run(async () => {
     for (const section of SECTIONS) {
