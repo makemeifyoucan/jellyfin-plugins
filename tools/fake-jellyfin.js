@@ -937,12 +937,11 @@ function makePlaybackManager(window, player, options) {
     // jellyfin-web's (playbackmanager.js 3614-3650) reads currentItem(activePlayer).ServerId first (3617), whichever
     // player is current: one left current with nothing loaded throws there, before anything stops.
     function onPlaybackChanging(newItem, samePlayer) {
+        void pm.currentItem(current).ServerId;
         if (current === own) {
-            void pm.currentItem(own).ServerId;
             return own.changing(newItem);
         }
         const state = getPlayerState();
-        const serverId = pm.currentItem(current).ServerId;
         Events.off(player, 'stopped', onPlaybackStopped);
         return player.stop(!samePlayer).then(() => {
             player.streamInfo = null;
@@ -1343,25 +1342,20 @@ function makePlaybackManager(window, player, options) {
     // parameter: a null given reaches no player); playPause asks the player's own playPause when it has one, else goes
     // on to unpause or pause, through the object (a wrapper on either sees it). Own properties, as DogEar's wrap check
     // watches only those.
-    const givenOrCurrent = p => (p === undefined ? current : p);
-    pm.paused = function (p) {
-        p = givenOrCurrent(p);
+    pm.paused = function (p = current) {
         return p ? p.paused() : undefined;
     };
-    pm.pause = function (p) {
-        p = givenOrCurrent(p);
+    pm.pause = function (p = current) {
         if (p) {
             p.pause();
         }
     };
-    pm.unpause = function (p) {
-        p = givenOrCurrent(p);
+    pm.unpause = function (p = current) {
         if (p) {
             p.unpause();
         }
     };
-    pm.playPause = function (p) {
-        p = givenOrCurrent(p);
+    pm.playPause = function (p = current) {
         if (!p) {
             return undefined;
         }
