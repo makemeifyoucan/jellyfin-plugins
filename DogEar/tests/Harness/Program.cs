@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Text;
 using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Metadata;
@@ -467,63 +468,48 @@ byte[] Embedded(string name)
     return copy.ToArray();
 }
 
-// A file as DogEar sends it: a script without its comments (ClientController.StripComments, a byte order mark left
-// out as its StreamReader does), a style sheet as it is.
-byte[] AsSent(string name)
+// A script's source as the server reads it: one byte order mark left out, as its StreamReader does.
+string Source(string name)
 {
-    if (!name.EndsWith(".js", StringComparison.Ordinal))
-    {
-        return Embedded(name);
-    }
-
-    using var reader = new StreamReader(new MemoryStream(Embedded(name)), System.Text.Encoding.UTF8);
-    return new System.Text.UTF8Encoding(false).GetBytes(ClientController.StripComments(reader.ReadToEnd()));
+    var text = Encoding.UTF8.GetString(Embedded(name));
+    return text.StartsWith('\ufeff') ? text[1..] : text;
 }
 
-// The scripts go out without their comments (dogear-strip-comments-served, as Web Client Fixes' since its 0.15.0):
-// the source less its opening /* */ block, whole-line // comments and blank lines, each line trimmed, in order.
-foreach (var name in new[] { "player.js", "audiobooks.js" })
-{
-    var source = System.Text.Encoding.UTF8.GetString(Embedded(name)).TrimStart('\ufeff');
-    var sentText = System.Text.Encoding.UTF8.GetString(AsSent(name));
-    var sentLines = sentText.Split('\n');
-    var sourceLines = source.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("//", StringComparison.Ordinal)).ToArray();
-    var header = source.StartsWith("/*", StringComparison.Ordinal) ? source[..(source.IndexOf("*/", StringComparison.Ordinal) + 2)].Split('\n').Length : 0;
-    Check($"{name}: sent without its comments: its header, whole-line comments, blank lines and indentation gone, every other line in order",
-        sentLines.All(l => l.Length > 0 && l == l.Trim() && !l.StartsWith("//", StringComparison.Ordinal)) && sentLines.Length == sourceLines.Length - header
-        && sentLines.SequenceEqual(sourceLines.Skip(header)) && sentText.Length * 3 < source.Length * 2,
-        $"{sentLines.Length} of {source.Split('\n').Length} lines, {sentText.Length} of {source.Length} chars");
-}
+// A file as DogEar sends it: a script without its comments (ClientController.StripComments), a style sheet as it is.
+byte[] AsSent(string name) => name.EndsWith(".js", StringComparison.Ordinal) ? Encoding.UTF8.GetBytes(ClientController.StripComments(Source(name))) : Embedded(name);
 
-Check("StripComments: a comment's text inside a line of code stays (only whole lines go)",
-    ClientController.StripComments("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n") == "var a = 1; // kept\nvar b = '//not a comment';"
-    && ClientController.StripComments("/* one line */ var a;\n// gone\nvar b;") == "/* one line */ var a;\nvar b;");
-Check("StripComments: indentation and blank lines go, every other line break stays", ClientController.StripComments("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n") == "if (a) {\nb()\n(c)\n}");
-
-// Every build checks the shipped scripts against strip() in tools/check-served.js, a JavaScript copy of the plugins'
-// StripComments: both must give the same text, on DogEar's scripts and on the edges of the rule (Web Client Fixes'
-// cases), or the build goes on checking a rule the server no longer follows. So StripComments and strip() change in
-// one branch (tools/ is the All plugins conversation's): a branch that changes either alone fails here.
-var stripCases = new[]
+// The scripts go out without their comments (dogear-strip-comments-served, as Web Client Fixes' since its 0.15.0).
+// StripComments on the edges of its rule, each case with what it gives...
+var stripEdges = new[]
 {
-    System.Text.Encoding.UTF8.GetString(Embedded("player.js")).TrimStart('\ufeff'),
-    System.Text.Encoding.UTF8.GetString(Embedded("audiobooks.js")).TrimStart('\ufeff'),
+    ("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n", "var a = 1; // kept\nvar b = '//not a comment';"),
+    ("/* one line */ var a;\n// gone\nvar b;", "/* one line */ var a;\nvar b;"),
+    ("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n", "if (a) {\nb()\n(c)\n}"),
+};
+Check("StripComments: a comment's text inside a line of code stays (only whole lines go); indentation and blank lines go, every other line break stays",
+    stripEdges.All(c => ClientController.StripComments(c.Item1) == c.Item2), string.Join(" | ", stripEdges.Select(c => ClientController.StripComments(c.Item1))));
+
+// ...and against strip() in tools/check-served.js, a JavaScript copy of the plugins' StripComments, which every build
+// holds the shipped scripts to (the same code stripped): both must give the same text, on DogEar's scripts and on the
+// edges of the rule (Web Client Fixes' cases), or the build goes on checking a rule the server no longer follows. So
+// StripComments and strip() change in one branch (tools/ is the All plugins conversation's): a branch that changes
+// either alone fails here.
+var scripts = new[] { "player.js", "audiobooks.js" };
+var stripCases = scripts.Select(Source).Concat(stripEdges.Select(c => c.Item1)).Concat(new[]
+{
     string.Empty,
-    "/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n",
-    "/* one line */ var a;\n// gone\nvar b;",
-    "// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n",
     "  /* indented header */  \r\nvar a;",
     "/* header\n */ var a;\nvar b;",
     "/* never closed\nvar a;",
     "var a; /* not a header */\nvar b;",
     "var a;\n  /* a comment on its own line */\nvar b;\n/* over\n  lines */ var c;",
     "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
-};
+}).ToArray();
 var (strippedByTool, stripError) = StripByCheckServed(stripCases);
 Check("tools/check-served.js's strip() runs", stripError is null, stripError);
 for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
 {
-    var name = i == 0 ? "player.js" : i == 1 ? "audiobooks.js" : $"case {i - 1}";
+    var name = i < scripts.Length ? scripts[i] : $"case {i - scripts.Length + 1}";
     var (got, expected) = (strippedByTool[i], ClientController.StripComments(stripCases[i]));
     Check($"tools/check-served.js's strip() gives what StripComments does ({name})", got == expected,
         Math.Max(got.Length, expected.Length) > 200 ? $"{got.Length} chars, StripComments {expected.Length}; first difference at {got.Zip(expected).TakeWhile(p => p.First == p.Second).Count()}"
@@ -691,7 +677,7 @@ return fail == 0 ? 0 : 1;
         return (null, $"tools/check-served.js not found in the repository holding {AppContext.BaseDirectory}");
     }
 
-    var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, StandardInputEncoding = new System.Text.UTF8Encoding(false), StandardOutputEncoding = System.Text.Encoding.UTF8 };
+    var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8 };
     start.ArgumentList.Add("-e");
     start.ArgumentList.Add("const { strip } = require(process.argv[1]); process.stdout.write(JSON.stringify(JSON.parse(require('fs').readFileSync(0, 'utf8')).map(s => strip(s))));");
     start.ArgumentList.Add(tool);

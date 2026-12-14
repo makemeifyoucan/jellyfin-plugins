@@ -190,7 +190,7 @@ public sealed class ClientController : DogEarControllerBase
             if (name.EndsWith(".js", StringComparison.Ordinal))
             {
                 using var reader = new StreamReader(stream, Encoding.UTF8); // a byte order mark, if any, left out
-                bytes = new UTF8Encoding(false).GetBytes(StripComments(reader.ReadToEnd()));
+                bytes = Encoding.UTF8.GetBytes(StripComments(reader.ReadToEnd()));
             }
             else
             {
