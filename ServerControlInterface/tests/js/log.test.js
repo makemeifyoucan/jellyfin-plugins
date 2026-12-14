@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
-const { checks } = require('../../../tools/checks');
+const { pageChecks } = require('./rejections');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/logPage.html'), 'utf8');
 // The page script, which styles its corner card's classes for the whole document, the dashboard's pages included.
@@ -13,18 +13,7 @@ const sciJs = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.Server
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const until = async (ok, ms = 2000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) { await wait(5); } };
-// jsdom fires no unhandledrejection on the window: a promise the page leaves rejected reaches this process. Each counts
-// as an error of the window opened last (its case's 'no errors' checks), and the check at the end counts them all. One
-// Node reports after main has returned is a FAIL of its own (tools/checks.js).
-const unhandled = [];
-let errorsNow = null;
-const { check, run } = checks({
-    onRejection: (e, after) => {
-        // The stack of the first only: a page that rejects on every tick would make the closing check's FAIL line huge.
-        unhandled.push(`${String((unhandled.length === 0 && e && e.stack) || e)} (after "${after}")`);
-        if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); }
-    },
-});
+const { check, run, watch, allCounted } = pageChecks();
 const ymd = d => d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
 const today = 'log_' + ymd(new Date()) + '.log';
 const yesterday = 'log_' + ymd(new Date(Date.now() - 86400000)) + '.log';
@@ -84,7 +73,7 @@ async function open(server) {
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
     w.ApiClient = { getUrl: p => 'http://srv/' + p, getJSON: url => server.answer(url).then(x => JSON.parse(JSON.stringify(x))) };
     const errors = [];
-    errorsNow = errors;
+    watch(errors);
     w.addEventListener('error', e => errors.push(e.message));
     for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
     const pageEl = w.document.querySelector('#SciLogPage');
@@ -857,6 +846,5 @@ run(async () => {
         check('server error: says so, spinner gone', /Couldn't list the log files/.test(doc.querySelector('#sciEntries .sciError').textContent) && shown.loading === 0 && errors.length === 0);
         close();
     }
-    await wait(150);
-    check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
+    await allCounted();
 });

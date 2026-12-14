@@ -5,23 +5,12 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
-const { checks } = require('../../../tools/checks');
+const { pageChecks } = require('./rejections');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/configPage.html'), 'utf8');
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
-// jsdom fires no unhandledrejection on the window: a promise the page leaves rejected (a request whose failure it doesn't
-// handle) reaches this process. Each counts as an error of the window opened last (its case's 'no errors' checks), and
-// the check at the end counts them all. One Node reports after main has returned is a FAIL of its own (tools/checks.js).
-const unhandled = [];
-let errorsNow = null;
-const { check, run } = checks({
-    onRejection: (e, after) => {
-        // The stack of the first only: a page that rejects on every tick would make the closing check's FAIL line huge.
-        unhandled.push(`${String((unhandled.length === 0 && e && e.stack) || e)} (after "${after}")`);
-        if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); }
-    },
-});
+const { check, run, watch, allCounted } = pageChecks();
 
 const now = Date.now();
 const iso = ms => new Date(ms).toISOString();
@@ -108,7 +97,7 @@ async function open(status, opts = {}) {
     }
     w.confirm = () => { shown.asked = (shown.asked || 0) + 1; return !!opts.confirm; };
     const errors = [];
-    errorsNow = errors;
+    watch(errors);
     w.addEventListener('error', e => errors.push(e.message));
     for (const s of w.document.querySelectorAll('script')) {
         w.eval(s.textContent);
@@ -503,11 +492,10 @@ run(async () => {
     }
     {
         const { doc, shown, errors } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: true });
-        const before = unhandled.length;
         doc.querySelector('#sciRestart').click();
         await wait(20);
         check('Restart… without the page script, the request failing: says so', shown.alerts.length === 1 && /didn't restart/.test(shown.alerts[0]) &&
-            unhandled.length === before && errors.length === 0, shown.alerts.join(' | ') + unhandled.slice(before).join(' | '));
+            errors.length === 0, shown.alerts.join(' | ') + ' / ' + errors.join(' | '));
     }
     {
         // A restart already under way, or Jellyfin shutting down: the server's 409 is said as that, not as a failure.
@@ -638,6 +626,5 @@ run(async () => {
             doc.querySelector('#sciMaintOff').classList.contains('hide'));
     }
 
-    await wait(150);
-    check('no request failed unhandled', unhandled.length === 0, unhandled.join(' | '));
+    await allCounted();
 });

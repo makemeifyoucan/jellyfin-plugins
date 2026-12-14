@@ -5,24 +5,13 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
-const { checks } = require('../../../tools/checks');
+const { pageChecks } = require('./rejections');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/sessionsPage.html'), 'utf8');
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const until = async (ok, ms = 2000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) { await wait(5); } };
-// jsdom fires no unhandledrejection on the window: a promise the page leaves rejected reaches this process. Each counts
-// as an error of the window opened last (its case's 'no errors' checks), and the check at the end counts them all. One
-// Node reports after main has returned is a FAIL of its own (tools/checks.js).
-const unhandled = [];
-let errorsNow = null;
-const { check, run } = checks({
-    onRejection: (e, after) => {
-        // The stack of the first only: a page that rejects on every tick would make the closing check's FAIL line huge.
-        unhandled.push(`${String((unhandled.length === 0 && e && e.stack) || e)} (after "${after}")`);
-        if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); }
-    },
-});
+const { check, run, watch, allCounted } = pageChecks();
 const iso = ms => new Date(ms).toISOString();
 const T = 10000000; // ticks per second
 
@@ -68,7 +57,7 @@ async function open(answers, opts = {}) {
         }
     };
     const errors = [];
-    errorsNow = errors;
+    watch(errors);
     w.addEventListener('error', e => errors.push(e.message));
     for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
     w.document.querySelector('#SciSessionsPage').dispatchEvent(new w.Event('pageshow'));
@@ -518,6 +507,5 @@ run(async () => {
         check('server error: says so', /Couldn't load the sessions/.test(doc.querySelector('#sciPlaying .sciError').textContent) && shown.loading === 0 && errors.length === 0);
         close();
     }
-    await wait(150);
-    check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
+    await allCounted();
 });
