@@ -70,43 +70,46 @@ public sealed class FixesController : ControllerBase
     public static bool AcceptsBrotli(string acceptEncoding) => Accepts(acceptEncoding, "br", false);
 
     /// <summary>
-    /// The script as sent: without its whole-line comments (lines whose first non-blank characters are //), the /* ... */
-    /// block it opens with (when nothing but white space and comments follows its */ on that line), blank lines and the spaces around
-    /// each line (its indentation, a quarter of its size); every line break of what is left stays, so automatic semicolons
-    /// are as written. fixes.js is ES5 with no line continuations, so no string spans lines and none of that is inside
-    /// one. Pure, for tests.
+    /// The script as sent: without its whole-line comments (lines whose first non-blank characters are // and that hold
+    /// only comments), the /* ... */ block it opens with (when nothing but white space and comments follows its */ on that
+    /// line; a block that stays keeps its own lines starting with //, one of which may hold its */), blank lines and the
+    /// spaces around each line (its indentation, a quarter of its size); every line break of what is left stays, so
+    /// automatic semicolons are as written. fixes.js is ES5 with no line continuations, so no string spans lines and none
+    /// of that is inside one. Pure, for tests.
     /// </summary>
     public static string StripComments(string script)
     {
         var lines = script.Split('\n');
-        return string.Join('\n', lines.Skip(HeaderLines(lines)).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("//", StringComparison.Ordinal)));
+        var (blockLines, dropped) = OpeningBlock(lines);
+        var from = dropped ? blockLines : 0;
+        return string.Join('\n', lines.Skip(from).Select((l, i) => (Text: l.Trim(), Index: from + i))
+            .Where(l => l.Text.Length > 0 && !(l.Index >= blockLines && l.Text.StartsWith("//", StringComparison.Ordinal) && OnlyComments(l.Text)))
+            .Select(l => l.Text));
     }
 
-    // How many lines the opening /* ... */ block takes: none when the script doesn't open with one, when it never closes,
-    // or when anything but white space and comments follows its */ on that line (a line ending with */ may hold code
-    // between the block's own and a second comment). The block's */ is the first after its /*, so "/*/" doesn't close it.
-    private static int HeaderLines(string[] lines)
+    // The opening /* ... */ block: how many lines it takes (none when the script doesn't open with one or it never closes),
+    // and whether it goes: only when nothing but white space and comments follows its */ on that line (a line ending with
+    // */ may hold code between the block's own and a second comment). Its */ is the first after its /*, so "/*/" doesn't
+    // close it.
+    private static (int Lines, bool Dropped) OpeningBlock(string[] lines)
     {
-        if (!lines[0].TrimStart().StartsWith("/*", StringComparison.Ordinal))
+        if (lines[0].TrimStart().StartsWith("/*", StringComparison.Ordinal))
         {
-            return 0;
-        }
-
-        for (int i = 0, from = lines[0].IndexOf("/*", StringComparison.Ordinal) + 2; i < lines.Length; i++, from = 0)
-        {
-            var close = lines[i].IndexOf("*/", from, StringComparison.Ordinal);
-            if (close >= 0)
+            for (int i = 0, from = lines[0].IndexOf("/*", StringComparison.Ordinal) + 2; i < lines.Length; i++, from = 0)
             {
-                return OnlyComments(lines[i][(close + 2)..]) ? i + 1 : 0;
+                var close = lines[i].IndexOf("*/", from, StringComparison.Ordinal);
+                if (close >= 0)
+                {
+                    return (i + 1, OnlyComments(lines[i][(close + 2)..]));
+                }
             }
         }
 
-        return 0;
+        return (0, false);
     }
 
-    // Whether the rest of a line is only white space and comments: /* */ ones that close on it, and a // one at its end.
-    // JavaScript also ends a // comment at a \r, U+2028 or U+2029, which the split at \n leaves inside the line: what
-    // follows one is code (one at the line's end, as in a Windows line end, is only white space).
+    // Whether the rest of a line is only white space and comments: /* */ ones that close on it, and // ones. JavaScript
+    // ends a // comment at a \r, U+2028 or U+2029 too, which the split at \n leaves inside the line: the rest goes on after it.
     private static bool OnlyComments(string rest)
     {
         while (true)
@@ -119,7 +122,14 @@ public sealed class FixesController : ControllerBase
 
             if (rest.StartsWith("//", StringComparison.Ordinal))
             {
-                return rest.TrimEnd().IndexOfAny(['\r', '\u2028', '\u2029']) < 0;
+                var end = rest.IndexOfAny(['\r', '\u2028', '\u2029']);
+                if (end < 0)
+                {
+                    return true;
+                }
+
+                rest = rest[(end + 1)..];
+                continue;
             }
 
             var close = rest.StartsWith("/*", StringComparison.Ordinal) ? rest.IndexOf("*/", 2, StringComparison.Ordinal) : -1;

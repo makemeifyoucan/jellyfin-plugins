@@ -678,7 +678,8 @@ for (; at < sourceLines.Length; at++)
 var droppedLines = sourceLines.Skip(headerLines).Count(Dropped);
 Check("0.15 api: the script is sent as fixes.js less its header, whole-line comments, blank lines and indentation", text == FixesController.StripComments(source) && inOrder && onlyComments && sentLines.Length == sourceLines.Length - headerLines - droppedLines && !sentLines.Any(Dropped) && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
 Check("0.15 api: a comment's text inside a line of code stays (only whole lines go)", FixesController.StripComments("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n") == "var a = 1; // kept\nvar b = '//not a comment';" && FixesController.StripComments("/* one line */ var a;\n// gone\nvar b;") == "/* one line */ var a;\nvar b;");
-// The header goes only when nothing but white space and comments follows its */, the first after its /*.
+// The header goes only when nothing but white space and comments follows its */, the first after its /*. A line starting
+// with // goes only after the header, and only when it holds only comments (a \r, U+2028 or U+2029 ends one).
 var headerCases = new[]
 {
     ("code between it and a second comment on its line stays", "/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
@@ -691,6 +692,14 @@ var headerCases = new[]
     ("it stays when a // comment after its */ ends at a U+2028 before code", "/* a */ // x\u2028y;\nz;", "/* a */ // x\u2028y;\nz;"),
     ("it stays when a // comment after its */ ends at a U+2029 before code", "/* a */ // x\u2029y;\nz;", "/* a */ // x\u2029y;\nz;"),
     ("it goes with a // comment after its */ and a Windows line end", "/* a\r\n */ // b\r\nx;", "x;"),
+    ("it goes when a // comment after its */ ends at a \\r before another comment", "/* a\n */ // x\r// y\r/* z */\nw;", "w;"),
+    ("it goes when a // comment after its */ ends at a U+2028 before another comment", "/* a\n */ // x\u2028// y\u2028/* z */\nw;", "w;"),
+    ("it goes when a // comment after its */ ends at a U+2029 before another comment", "/* a\n */ // x\u2029// y\u2029/* z */\nw;", "w;"),
+    ("it keeps its own lines starting with //, which may hold its */", "/* a\n// b */ code(); /* c */\n// d\nx();", "/* a\n// b */ code(); /* c */\nx();"),
+    ("a line starting with // stays when code follows a \\r in it", "foo();\n  // note\rbar();\nbaz();", "foo();\n// note\rbar();\nbaz();"),
+    ("a line starting with // stays when code follows a U+2028 in it", "foo();\n  // note\u2028bar();\nbaz();", "foo();\n// note\u2028bar();\nbaz();"),
+    ("a line starting with // stays when code follows a U+2029 in it", "foo();\n  // note\u2029bar();\nbaz();", "foo();\n// note\u2029bar();\nbaz();"),
+    ("a line starting with // goes when only comments follow a terminator in it", "foo();\n// a\r // b\u2028/* c */\u2029\nbaz();", "foo();\nbaz();"),
 };
 foreach (var (name, input, expected) in headerCases)
 {
