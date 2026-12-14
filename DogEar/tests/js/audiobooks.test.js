@@ -9221,6 +9221,75 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- fix 5: a start of another book whose play fails before it reaches the player
+    // (dogear-failed-start-shows-new-book). Book 1 playing at 12:00; book 2 started from its page; Jellyfin's play of
+    // book 2's files (the server's answer 1.5 s on) rejects, its item lookup failing in an outage, once, so the start
+    // watch's retry plays it, or twice, so book 1 plays on: DogEar shows book 1 again as that play fails, and a skip
+    // moves book 1 from its own place (it showed book 2 at 0:00 and sought book 1 to 0:30).
+    const failingStart = async rejects => {
+        const t = await setup('#/home', { ['Audiobooks/Locate/' + BOOK2_PAGE]: { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' },
+            __play: placedPlay });
+        t.a = await addAudio(t.w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60);
+        await wait(1300);
+        const play = t.pm.play;
+        t.rejected = 0;
+        t.pm.play = function (o) {
+            if (o && o.ids && o.ids.some(id => MULTI_IDS.includes(id)) && t.rejected < rejects) {
+                t.rejected++;
+                return Promise.reject(new Error('item lookup failed'));
+            }
+            return play.apply(this, arguments);
+        };
+        t.w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
+        await wait(800);
+        t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        return t;
+    };
+    const playerTitle = t => (t.doc.querySelector('.abp-player .abp-title') || {}).textContent;
+    {
+        const t = await failingStart(2);
+        await wait(300);
+        await openQueue(t.w);
+        await wait(300);
+        const during = playerTitle(t);
+        await wait(2000);
+        const failed = playerTitle(t);
+        await wait(18000);
+        const shown = playerTitle(t), at = t.a.currentTime;
+        t.doc.querySelector('.abp-player [data-act="fwd"]').click();
+        await wait(1500);
+        check('a start of another book whose play fails twice: the book playing shown as that play fails, and after (it stays shown while the server answers)',
+            t.rejected === 2 && during === 'Project Hail Mary' && failed === 'Project Hail Mary' && shown === 'Project Hail Mary'
+            && t.hub.item().Id === 'aaaa1111aaaa1111aaaa1111aaaa1111', { rejected: t.rejected, during, failed, shown, item: t.hub.item() && t.hub.item().Id });
+        check('...and a skip forward moves it on from its own place', t.hub.item().Id === 'aaaa1111aaaa1111aaaa1111aaaa1111' && near(t.hub.element().currentTime, at + 30, 3) && !t.hub.element().paused,
+            { at, t: t.hub.element().currentTime });
+        t.w.close();
+    }
+    {
+        const t = await failingStart(1);
+        await waitFor(() => !!t.hub.item() && MULTI_IDS.includes(t.hub.item().Id), 15000);
+        await openQueue(t.w);
+        await wait(1500);
+        check('a start of another book whose play fails once: the start watch\'s retry plays it, and it is shown', t.rejected === 1 && playerTitle(t) === 'The Final Empire'
+            && t.hub.item().Id === multiFiles[0].ItemId, { rejected: t.rejected, shown: playerTitle(t), item: t.hub.item() && t.hub.item().Id });
+        t.w.close();
+    }
+    {
+        // A skip while the server's answer for that start is awaited moves the book shown, the one playing; then the
+        // start fails, and that book plays on from there, shown.
+        const t = await failingStart(2);
+        await wait(300);
+        await openQueue(t.w);
+        await wait(200);
+        t.doc.querySelector('.abp-player [data-act="fwd"]').click();
+        await wait(20000);
+        check('a start of another book awaiting the server, a skip forward, then its play fails twice: the book playing moved 30 s on, shown, no start of its own',
+            playerTitle(t) === 'Project Hail Mary' && t.hub.item().Id === 'aaaa1111aaaa1111aaaa1111aaaa1111' && near(t.hub.element().currentTime, 12 * 60 + 30, 2)
+            && posted(t.calls, 'Audiobooks/Books/book2/Play').length === 1 && !posted(t.calls, 'Audiobooks/Books/book1/Play').length,
+            { shown: playerTitle(t), item: t.hub.item() && t.hub.item().Id, t: t.hub.element().currentTime });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

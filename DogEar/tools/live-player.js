@@ -19,11 +19,11 @@
 // Next). Then a video for Jellyfin's own video player, picked while the book plays: refused by the server, or stopped
 // (naming no player, or DogEar's) as it loads; and a start of DogEar's in Long Book's second file with another book's
 // file queued after it. Last, a Stop or a Pause while a book's file comes, from idle or after a song (Music's Test
-// Album, from tools/live-media.py --sets books,music). Then five of R2's bugs in audiobooks.js's starts, as xfail cases
-// until their fixes: Next into skipped end credits and opening credits picked, each while a start of DogEar's is on its
-// way; a book ended into a song, then DogEar's skips and Play; look's failed request for the playing book's details
-// while a newer one is on its way; and Jellyfin's Pause between two files. Puts the books and DogEar's settings back as
-// found; the songs it played stay marked played.
+// Album, from tools/live-media.py --sets books,music). Then six of R2's bugs in audiobooks.js's starts, each an xfail
+// case until its fix: Next into skipped end credits and opening credits picked, each while a start of DogEar's is on
+// its way; a book ended into a song, then DogEar's skips and Play; look's failed request for the playing book's details
+// while a newer one is on its way; Jellyfin's Pause between two files; and a start of another book whose play fails.
+// Puts the books and DogEar's settings back as found; the songs it played stay marked played.
 const fs = require('fs');
 const { chromium } = require('playwright');
 
@@ -943,8 +943,8 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             }
         }
 
-        // 20 to 24. R2's bugs in audiobooks.js's playback part, before their fixes (the R2 plan's commit 4): each case
-        // prints the bug as it shows today as an xfail, and each fix's commit turns its own case into plain checks. Each
+        // 20 to 25. R2's bugs in audiobooks.js's playback part (the R2 plan's commit 4, and 25 with fix 5): a case still
+        // before its fix prints the bug as an xfail, and each fix's commit turns its own case into plain checks. Each
         // on a fresh page, after a play of Jellyfin's (DogEar's player watches playbackManager from its first play).
         {
             const freshPage = async () => {
@@ -1160,6 +1160,35 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await wait(2000);
                 await stopAndSettle().catch(() => {});
                 await unbookmark(BOOK, bm);
+            }
+
+            // 25. A start of another book whose play fails before it reaches the player (dogear-failed-start-shows-new-book,
+            // fix 5): Long Book plays at 20 s, Multi Book's Play pressed on its page, and jellyfin-web's look-up of its
+            // files for the play (Users/{id}/Items?Ids=...) failing both times (the start and the start watch's retry).
+            // Long Book plays on: DogEar's player shows it again as the play fails, and a skip forward moves it on from
+            // its own place.
+            {
+                const other = q.queued;
+                await noProgress([BOOK, other.id]);
+                await freshPage();
+                await playFile(f1, 20);
+                await playingItem(f1);
+                await openBookPage(other.id);
+                const failing = await holding(new RegExp('/Items\\?.*Ids=[^&]*' + norm(other.file), 'i'), () => ({ ms: 0, fail: true }));
+                await tap('.abp-book [data-act="resume"]');
+                await wait(500);
+                await openPlayer();
+                await wait(12000);
+                const shown = await page.evaluate(() => (document.querySelector('.abp-player .abp-title') || {}).textContent);
+                const at = await element();
+                await tap('.abp-player [data-act="fwd"]');
+                await wait(1500);
+                const after = await element(), n = await look();
+                check('a start of another book whose play fails twice: the book playing is shown, and a skip moves it on from its own place',
+                    failing.count() >= 2 && shown === TITLE && n.item === f1 && !!at && !!after && near(after.t, at.t + 31.5, 4),
+                    { failed: failing.count(), shown, at, after, item: n.item });
+                await failing.off();
+                await stopAndSettle().catch(() => {});
             }
         }
         check('no script errors', errors.length === 0, errors);

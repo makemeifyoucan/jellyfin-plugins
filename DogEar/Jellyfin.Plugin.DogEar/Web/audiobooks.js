@@ -652,6 +652,10 @@
             render();
             return;
         }
+        if (fileIndexOf(id) < 0 && state.planned.book === normId(state.detail.Book.Id)) {
+            resolveNewFile(id); // the start that showed this book never played (Jellyfin's play failed): the file is another's
+            return;
+        }
         if (seekLandedInPlan) {
             seekLandedInPlan = false;
             sleepJumped(); // where the start has brought the player, a seek that landed on its way included (onSeeked)
@@ -1741,7 +1745,10 @@
         try {
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
             if (r && r.catch) {
-                r.catch(function (e) { diag('local play failed', String(e && e.message || e)); });
+                r.catch(function (e) {
+                    diag('local play failed', String(e && e.message || e));
+                    tickSoon(); // what plays is still the old file: look sees it (another book's: shown again)
+                });
             }
             planned.queueBack = Promise.resolve(queued).then(function (kept) {
                 return kept && Promise.resolve(r).then(function () {
