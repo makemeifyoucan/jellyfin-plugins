@@ -28,7 +28,7 @@
   <ItemGroup>
     <None Remove="Configuration\configPage.html;Web\fixes.js" />
     <EmbeddedResource Include="Configuration\configPage.html" />
-    <EmbeddedResource Include="Web\fixes.js" />
+    <EmbeddedResource Include="Web\fixes.js" Strip="true" />
   </ItemGroup>
 
 </Project>

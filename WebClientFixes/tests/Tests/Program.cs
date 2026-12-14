@@ -653,22 +653,14 @@ var pageRows = string.Join(",", System.Text.RegularExpressions.Regex.Matches(con
 Check("0.18 catalogue: the settings page has a row for every fix, in catalogue order, its id beside its own switch", pageRows == string.Join(",", FixCatalog.All.Select(f => f.Id + "=" + switchOf.GetValueOrDefault(f.Id, "?"))), pageRows);
 var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();
 var sentLines = text.Split('\n');
-// fixes.js's header closes on a line of its own (checked below), where StripComments drops it whatever else it does.
-var headerLines = Array.FindIndex(sourceLines, l => l.Contains("*/", StringComparison.Ordinal)) + 1;
-// A // line goes only when it holds only comments: a \r, U+2028 or U+2029 in it may end its comment before code, which
-// stays. StripComments decides, on the line alone after a line of code.
-bool Dropped(string l) => l.Length == 0 || (l.StartsWith("//", StringComparison.Ordinal) && FixesController.StripComments("x;\n" + l) == "x;");
-// 0.17.1: every line sent is a line of the source less its indentation, in order, and every line left out is a
-// whole-line comment, a blank line or the header.
+// 0.17.1: every line sent is a line of the source less its indentation, in order. Which lines go is tools/strip.js's
+// rule, whose bytes the server's are held to below.
 var at = 0;
-var inOrder = sourceLines[0].StartsWith("/*", StringComparison.Ordinal) && headerLines > 1;
-Check("api: fixes.js's header closes on a line of its own (where the 0.15 test counts it)", headerLines > 0 && sourceLines[headerLines - 1] == "*/", headerLines > 0 ? sourceLines[headerLines - 1] : "no */");
-var onlyComments = true;
+var inOrder = true;
 foreach (var line in sentLines)
 {
     while (at < sourceLines.Length && sourceLines[at] != line)
     {
-        onlyComments &= at < headerLines || Dropped(sourceLines[at]);
         at++;
     }
 
@@ -676,40 +668,8 @@ foreach (var line in sentLines)
     at++;
 }
 
-for (; at < sourceLines.Length; at++)
-{
-    onlyComments &= Dropped(sourceLines[at]);
-}
-
-var droppedLines = sourceLines.Skip(headerLines).Count(Dropped);
-Check("0.15 api: the script is sent as fixes.js less its header, whole-line comments, blank lines and indentation", text == FixesController.StripComments(source) && inOrder && onlyComments && sentLines.Length == sourceLines.Length - headerLines - droppedLines && !sentLines.Any(Dropped) && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
-Check("0.15 api: a comment's text inside a line of code stays (only whole lines go)", FixesController.StripComments("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n") == "var a = 1; // kept\nvar b = '//not a comment';" && FixesController.StripComments("/* one line */ var a;\n// gone\nvar b;") == "/* one line */ var a;\nvar b;");
-// The header goes only when nothing but white space and comments follows its */, the first after its /*. A line starting
-// with // goes only after the header, and only when it holds only comments (a \r, U+2028 or U+2029 ends one).
-var headerCases = new[]
-{
-    ("code between it and a second comment on its line stays", "/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
-    ("code between it and a second comment on its last line stays", "/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
-    ("/*/ doesn't close itself: the block goes whole", "/*/\n still comment */\nvar a;", "var a;"),
-    ("an empty block goes", "/**/\nvar a;", "var a;"),
-    ("it goes with comments after its */", "/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
-    ("it stays when a comment after its */ goes on over lines", "/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
-    ("it goes with a // comment after its */ and a Windows line end", "/* a\r\n */ // b\r\nx;", "x;"),
-    ("it keeps its own lines starting with //, which may hold its */", "/* a\n// b */ code(); /* c */\n// d\nx();", "/* a\n// b */ code(); /* c */\nx();"),
-}.Concat(new[] { ("\r", "\\r"), ("\u2028", "U+2028"), ("\u2029", "U+2029") }.SelectMany(t => new[]
-{
-    ($"it stays when a // comment after its */ ends at a {t.Item2} before code", $"/* a */ // x{t.Item1}y;\nz;", $"/* a */ // x{t.Item1}y;\nz;"),
-    ($"it goes when a // comment after its */ ends at a {t.Item2} before another comment", $"/* a\n */ // x{t.Item1}// y{t.Item1}/* z */\nw;", "w;"),
-    ($"a line starting with // stays when code follows a {t.Item2} in it", $"foo();\n  // note{t.Item1}bar();\nbaz();", $"foo();\n// note{t.Item1}bar();\nbaz();"),
-    ($"a line starting with // goes when only comments follow a {t.Item2} in it", $"foo();\n// a{t.Item1} // b{t.Item1}/* c */{t.Item1}\nbaz();", "foo();\nbaz();"),
-})).ToArray();
-foreach (var (name, input, expected) in headerCases)
-{
-    var got = FixesController.StripComments(input);
-    Check($"api: the strip rule: {name}", got == expected, System.Text.Json.JsonSerializer.Serialize(got));
-}
-Check("0.17.1 api: indentation and blank lines go, every other line break stays", FixesController.StripComments("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n") == "if (a) {\nb()\n(c)\n}");
-// ...and it still parses: node --check (the suite needs node: the jsdom tests and tools/check-served.js run on it).
+Check("0.15 api: the script is sent as lines of fixes.js in order, without their indentation, at under half its size", inOrder && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}");
+// ...and it still parses: node --check (the suite needs node: tools/strip.js runs on it below).
 var sentFile = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.sent.js");
 File.WriteAllText(sentFile, text);
 var nodeCheck = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
@@ -774,91 +734,6 @@ string? RepoRoot()
     catch (System.ComponentModel.Win32Exception ex)
     {
         return (null, "node didn't run: " + ex.Message);
-    }
-}
-
-// Every build checks the shipped scripts against strip() in tools/check-served.js, a JavaScript copy of StripComments:
-// both give the same text, on fixes.js and on the edges of the rule, or the build goes on checking a rule the server no
-// longer follows. So StripComments and strip() change in one branch (tools/ is the All plugins conversation's, so the
-// user says which conversation makes it): a branch that changes either alone fails here.
-string[] stripCases =
-[
-    source,
-    string.Empty,
-    "/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n",
-    "/* one line */ var a;\n// gone\nvar b;",
-    "// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n",
-    "  /* indented header */  \r\nvar a;",
-    "/* header\n */ var a;\nvar b;",
-    "/* never closed\nvar a;",
-    "var a; /* not a header */\nvar b;",
-    "var a;\n  /* a comment on its own line */\nvar b;\n/* over\n  lines */ var c;",
-    "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
-    "/* a */ /* b *//\nx;",
-    .. headerCases.Select(c => c.Item2),
-];
-var (strippedByTool, stripError) = StripByCheckServed(stripCases);
-Check("api: tools/check-served.js's strip() runs", stripError is null, stripError);
-for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
-{
-    var name = i == 0 ? "fixes.js" : $"case {i}";
-    var (got, expected) = (strippedByTool[i], FixesController.StripComments(stripCases[i]));
-    Check($"api: tools/check-served.js's strip() gives what StripComments does ({name})", got == expected, Math.Max(got.Length, expected.Length) > 200 ? $"{got.Length} chars, StripComments {expected.Length}; first difference at {got.Zip(expected).TakeWhile(p => p.First == p.Second).Count()}" : $"got {System.Text.Json.JsonSerializer.Serialize(got)}, StripComments {System.Text.Json.JsonSerializer.Serialize(expected)}");
-}
-
-// Each text as tools/check-served.js's strip() leaves it, through node (as JSON both ways, so no character is lost on
-// the way); or why it couldn't run. The tool is in the repository holding the suite (RepoRoot).
-(string[]? Texts, string? Error) StripByCheckServed(string[] texts)
-{
-    var tool = repo is null ? null : Path.Combine(repo, "tools", "check-served.js");
-    if (tool is null || !File.Exists(tool))
-    {
-        return (null, $"tools/check-served.js not found in the repository holding {AppContext.BaseDirectory}");
-    }
-
-    var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8 };
-    start.ArgumentList.Add("-e");
-    start.ArgumentList.Add("const { strip } = require(process.argv[1]); process.stdout.write(JSON.stringify(JSON.parse(require('fs').readFileSync(0, 'utf8')).map(s => strip(s))));");
-    start.ArgumentList.Add(tool);
-    try
-    {
-        using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
-        var errors = run.StandardError.ReadToEndAsync();
-        var outputRead = run.StandardOutput.ReadToEndAsync();
-        try
-        {
-            run.StandardInput.Write(System.Text.Json.JsonSerializer.Serialize(texts));
-            run.StandardInput.Close();
-        }
-        catch (IOException)
-        {
-            // node ended before reading it all (the tool failed to load): its exit code and output say why
-        }
-
-        if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
-        {
-            run.Kill(true);
-            return (null, "node didn't end within a minute");
-        }
-
-        var output = outputRead.Result;
-        if (run.ExitCode != 0)
-        {
-            return (null, $"node exited {run.ExitCode}: {(output + errors.Result).Trim()}");
-        }
-
-        var stripped = System.Text.Json.JsonSerializer.Deserialize<string?[]>(output);
-        return stripped?.Length == texts.Length && stripped.All(t => t is not null)
-            ? (Array.ConvertAll(stripped, t => t ?? string.Empty), null)
-            : (null, $"strip() gave {output.Length} chars that aren't one string per text: {output[..Math.Min(output.Length, 200)]}");
-    }
-    catch (System.ComponentModel.Win32Exception ex)
-    {
-        return (null, "node didn't run: " + ex.Message);
-    }
-    catch (System.Text.Json.JsonException ex)
-    {
-        return (null, "node's output isn't JSON: " + ex.Message);
     }
 }
 

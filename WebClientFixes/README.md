@@ -404,8 +404,9 @@ While any fix is on, the server adds one script tag to jellyfin-web's `index.htm
 jellyfin-web's own scripts: `<script defer src="../WebClientFixes/fixes.js?v=<version>" data-f="<fixes on>"
 data-c="<being checked>" data-w="<being watched>">` (`data-c` and `data-w` only when there are any). The URL carries
 only the plugin version, so each device keeps one cached copy of the script per version, whatever the switches. The
-server reads it once, without its whole-line comments, blank lines and indentation (163 KB of `fixes.js`'s 390; every
-other line break stays, so the script runs as written), compresses it once, at start-up, and sends it Brotli-compressed
+build embeds it without its opening comment, whole-line comments, blank lines and indentation (`Strip="true"` in the
+csproj: `tools/strip-scripts.targets`; 163 KB of `fixes.js`'s 390; every other line break stays, so the script runs as
+written); the server reads and compresses it once, at start-up, and sends it Brotli-compressed
 (about 39 KB) to devices that accept `br`, which every current browser and WebView does, else gzipped (about 46 KB). The edited page goes out as Jellyfin sends it without the plugin: compressed by Jellyfin's own response
 compression as the device's `Accept-Encoding` asks (the plugin takes the header off to read the plain page and puts it
 back before writing the edited one; about 1.6 KB with Brotli, 2 KB gzipped, instead of 5.8 KB). Like Jellyfin's own
@@ -452,8 +453,8 @@ helpers, then one section per fix in the same order, each ending with `FIXES['<i
 hooks; the comment that opens it maps the sections. `evidence` sends what a check saw: a clean pass at most once an hour
 per fix (the server counts no more), anything else once a page; the bug also brings a watched fix back on this device
 (`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that Jellyfin handles the bug) has the fix
-stand down on this page as the server retires it. Comments are for people: the server drops whole-line ones before
-sending the script, so they cost devices nothing. `Retirement/` holds the checks after upgrades, `Api/` the endpoints
+stand down on this page as the server retires it. Comments are for people: the build drops whole-line ones from the
+script devices get, so they cost devices nothing. `Retirement/` holds the checks after upgrades, `Api/` the endpoints
 and the counts, `Web/` the page injection and the fixes' parts on the server.
 
 Three shared helpers reach jellyfin-web's insides without polling. `withPlaybackManager` takes `playbackManager` from
@@ -627,10 +628,10 @@ counts the libraries whose scan was asked for, each for the device that added it
 
 ## Build and test
 
-    dotnet build Jellyfin.Plugin.WebClientFixes -c Release                       # NuGet Jellyfin.Controller 12.*
+    dotnet build Jellyfin.Plugin.WebClientFixes -c Release                       # NuGet Jellyfin.Controller 12.*; needs node (it strips fixes.js)
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls   # offline
-    (cd .. && npm ci)                           # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests; acorn, which the server tests' check against tools/check-served.js needs)
-    cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=… -p:ProbeDll=…]   # needs node, and npm ci first
+    (cd .. && npm ci)                           # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests)
+    cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=… -p:ProbeDll=…]   # needs node
     node tests/js/fixes.test.js                 # on the shared virtual clock, in up to 4 processes (one a core; tests/js/parts.js); WCF_PARTS=1: one process; VCLOCK_OFF=1: real time, for a timing question (over an hour: blocks wait out the hourly clean pass; a loaded machine can run timers out of order)
     # the start-up check, from the repository root, inside the build lock with a live server (README at the repository root):
     flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \

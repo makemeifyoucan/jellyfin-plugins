@@ -6,7 +6,6 @@ using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Security.Claims;
-using System.Text;
 using Jellyfin.Plugin.WebClientFixes.Retirement;
 using MediaBrowser.Common.Api;
 using Microsoft.AspNetCore.Authorization;
@@ -31,9 +30,9 @@ public sealed class FixesController : ControllerBase
 
     /// <summary>
     /// The device-side script. Asked for with ?v=&lt;version&gt;, so a copy never changes (the fixes it runs come in the
-    /// script tag's data attributes, not the URL). Read once, as <see cref="StripComments"/> leaves it, and compressed once
-    /// (at start-up: <see cref="PrepareScript"/>); sent Brotli-compressed where the device takes br, else gzipped where it
-    /// takes gzip.
+    /// script tag's data attributes, not the URL). Embedded as the build strips it (marked Strip="true":
+    /// tools/strip-scripts.targets), read once and compressed once (at start-up: <see cref="PrepareScript"/>); sent
+    /// Brotli-compressed where the device takes br, else gzipped where it takes gzip.
     /// </summary>
     [HttpGet("fixes.js")]
     [AllowAnonymous]
@@ -68,78 +67,6 @@ public sealed class FixesController : ControllerBase
 
     /// <summary>Whether an Accept-Encoding header takes Brotli by name (not refused with q=0); "*" is left to gzip, which every device decodes. Pure, for tests.</summary>
     public static bool AcceptsBrotli(string acceptEncoding) => Accepts(acceptEncoding, "br", false);
-
-    /// <summary>
-    /// The script as sent: without its whole-line comments (lines whose first non-blank characters are // and that hold
-    /// only comments), the /* ... */ block it opens with (when nothing but white space and comments follows its */ on
-    /// that line; a block that stays keeps its own lines starting with //, one of which may hold its */), blank lines
-    /// and the spaces around each line (its indentation, a quarter of its size); every line break of what is left
-    /// stays, so automatic semicolons fall as written. fixes.js is ES5 with no line continuations, so no string spans
-    /// lines and none of that is inside one. tools/check-served.js fails every comment over lines but a dropped opening
-    /// block, in a build that runs the tests (./build.sh without --no-tests), so a kept block's // lines stay only so
-    /// the result parses, and a later comment's */ on a // line, which goes, fails that build. Pure, for tests.
-    /// </summary>
-    public static string StripComments(string script)
-    {
-        var lines = script.Split('\n');
-        var (blockLines, dropped) = OpeningBlock(lines);
-        return string.Join('\n', lines.Skip(dropped).Select((l, i) => (Text: l.Trim(), Index: dropped + i))
-            .Where(l => l.Text.Length > 0 && !(l.Index >= blockLines && l.Text.StartsWith("//", StringComparison.Ordinal) && OnlyComments(l.Text)))
-            .Select(l => l.Text));
-    }
-
-    // The opening /* ... */ block: how many lines it takes (none when the script doesn't open with one or it never closes),
-    // and how many of them go: all of them when nothing but white space and comments follows its */ on that line, else
-    // none (a line ending with */ may hold code between the block's own and a second comment). Its */ is the first after
-    // its /*, so "/*/" doesn't close it.
-    private static (int Lines, int Dropped) OpeningBlock(string[] lines)
-    {
-        if (!lines[0].TrimStart().StartsWith("/*", StringComparison.Ordinal))
-        {
-            return (0, 0);
-        }
-
-        for (int i = 0, from = lines[0].IndexOf("/*", StringComparison.Ordinal) + 2; i < lines.Length; i++, from = 0)
-        {
-            var close = lines[i].IndexOf("*/", from, StringComparison.Ordinal);
-            if (close >= 0)
-            {
-                return (i + 1, OnlyComments(lines[i][(close + 2)..]) ? i + 1 : 0);
-            }
-        }
-
-        return (0, 0);
-    }
-
-    // Whether the rest of a line is only white space and comments: /* */ ones that close on it, and // ones. JavaScript
-    // ends a // comment at a \r, U+2028 or U+2029 too, which the split at \n leaves inside the line: the rest goes on
-    // after it.
-    private static bool OnlyComments(string rest)
-    {
-        while (true)
-        {
-            rest = rest.TrimStart();
-            if (rest.Length == 0)
-            {
-                return true;
-            }
-
-            if (rest.StartsWith("//", StringComparison.Ordinal))
-            {
-                var end = rest.IndexOfAny(['\r', '\u2028', '\u2029']);
-                rest = end < 0 ? string.Empty : rest[(end + 1)..];
-                continue;
-            }
-
-            var close = rest.StartsWith("/*", StringComparison.Ordinal) ? rest.IndexOf("*/", 2, StringComparison.Ordinal) : -1;
-            if (close < 0)
-            {
-                return false;
-            }
-
-            rest = rest[(close + 2)..];
-        }
-    }
 
     // The coding's q, else (with star) "*"'s, wherever each is in the header: taken unless it is 0 or neither is there.
     private static bool Accepts(string acceptEncoding, string coding, bool star)
@@ -190,8 +117,9 @@ public sealed class FixesController : ControllerBase
             return null;
         }
 
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-        var plain = Encoding.UTF8.GetBytes(StripComments(reader.ReadToEnd()));
+        using var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        var plain = copy.ToArray();
         return new ScriptBytes(
             plain,
             Compress(plain, s => new GZipStream(s, CompressionLevel.SmallestSize, true)),
