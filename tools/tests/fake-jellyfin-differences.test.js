@@ -1,0 +1,103 @@
+'use strict';
+// tools/fake-jellyfin.js where it once differed from jellyfin-web 12.4: each section pins one such place to 12.4's
+// behaviour, citing the lines of src/components/playback/playbackmanager.js (v12.4) it follows, with a small stand-in
+// for DogEar's player (DogEar's own suites test DogEar's player on the fake).
+// npm ci (once, at the repository root), then: node tools/tests/fake-jellyfin-differences.test.js
+// FAKE_JELLYFIN=<file>: another copy of the fake (the one before a fix, to see the fix's test fail on it).
+// A new section: a function of its own under a "// ---- " header, added to SECTIONS at the end.
+// First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
+const virtualClock = require('../virtual-clock');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+const { checks } = require('../checks');
+const { makePlaybackManager, eventsOf } = require(process.env.FAKE_JELLYFIN ? path.resolve(process.env.FAKE_JELLYFIN) : '../fake-jellyfin');
+
+// A passing check is progress for the clock (tools/checks.js says why).
+const { check, run } = checks({ onPass: () => virtualClock.progress() });
+
+// ---- shared helpers
+
+// Lets the fake's server round trips and queued events run: each turn is one setTimeout(0).
+const turns = async (n = 20) => { for (let i = 0; i < n; i++) { await new Promise(r => setTimeout(r, 0)); } };
+// What f throws (its message), or null.
+function thrown(f) {
+    try {
+        f();
+        return null;
+    } catch (e) {
+        return String((e && e.message) || e);
+    }
+}
+const book = id => ({ Id: id, Name: 'Book ' + id, Type: 'AudioBook', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 36000000000, Container: 'm4b', AudioCodec: 'aac' });
+const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 1800000000, Container: 'mp3', AudioCodec: 'mp3' });
+
+// DogEar's player, as far as playbackManager sees it: it plays books (AudioBook items) only, so a song goes to the
+// fake's Jellyfin player (options.jellyfinPlayer). Its stop reports 'stopped', as an HTML player's does.
+function standIn(window, Events) {
+    const p = {
+        name: 'Stand-in Audio Player', id: 'standinplayer', isLocalPlayer: true, isPaused: false, destroys: 0, stops: 0,
+        canPlayMediaType: type => type === 'Audio',
+        canPlayItem: item => item.Type === 'AudioBook',
+        getDeviceProfile: () => window.Promise.resolve({ DirectPlayProfiles: [{ Type: 'Audio' }] }),
+        play: () => { p.isPaused = false; return window.Promise.resolve(); },
+        stop() {
+            p.stops++;
+            Events.trigger(p, 'stopped');
+            return window.Promise.resolve();
+        },
+        destroy() { p.destroys++; },
+        currentSrc: () => (p.streamInfo ? p.streamInfo.url : null),
+        currentTime: () => 0,
+        duration: () => 3600,
+        getVolume: () => 1,
+        isMuted: () => false,
+        paused: () => p.isPaused,
+        pause() { p.isPaused = true; },
+        unpause() { p.isPaused = false; }
+    };
+    return p;
+}
+
+// A page with the fake's playbackManager, the stand-in attached and Jellyfin's own player beside it.
+function setup(options) {
+    const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
+    const window = dom.window;
+    const Events = eventsOf(window);
+    const player = standIn(window, Events);
+    const pm = makePlaybackManager(window, player, Object.assign({ errorDelay: 0, jellyfinPlayer: true }, options));
+    return { window, Events, player, pm, own: pm.jellyfinPlayer };
+}
+
+// ---- currentItem answers for the player given
+
+// playbackmanager.js 734-745: no player given throws; a player that can tell (player.currentItem) is asked; else its
+// player data's streamInfo (getPlayerData, 2163-2179, returns the player itself).
+async function currentItemOfThePlayerGiven() {
+    const name = 'currentItem: ';
+    const t = setup();
+    check(name + 'with no player given, it throws', thrown(() => t.pm.currentItem()) === 'player cannot be null');
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    check(name + "the stand-in's book, for the stand-in", (t.pm.currentItem(t.player) || {}).Id === 'b1');
+    check(name + "nothing, for Jellyfin's player, which holds nothing", t.pm.currentItem(t.own) === null);
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    check(name + "the song, for Jellyfin's player playing it", (t.pm.currentItem(t.own) || {}).Id === 's1', t.pm.jellyfinPlays);
+    check(name + 'nothing, for the stand-in, stopped for the song', t.pm.currentItem(t.player) === null);
+    const telling = { name: 'Telling', currentItem: () => ({ Id: 'told' }), streamInfo: { item: { Id: 'data' } } };
+    check(name + 'a player with its own currentItem is asked', (t.pm.currentItem(telling) || {}).Id === 'told');
+}
+
+// ---- the run
+
+const SECTIONS = [currentItemOfThePlayerGiven];
+
+run(async () => {
+    for (const section of SECTIONS) {
+        try {
+            await section();
+        } catch (e) {
+            check(section.name + ' runs to its end', false, (e && e.stack) || e);
+        }
+    }
+});

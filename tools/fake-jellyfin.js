@@ -49,7 +49,8 @@
  * nothing loaded; playInternal's last catch swallows it, as jellyfin-web's does: nothing plays), onPlaybackStopped
  * (state.NextMediaType and NextItem set before its 'playbackstop' events), onPlaybackError with
  * enablePlaybackRetryWithTranscoding, changeStream/changeStreamToUrl/setSrcIntoPlayer (the new stream's
- * resetSubtitleOffset false), getCurrentTicks. options.videoPlayer stands for the Android app's own video player: it
+ * resetSubtitleOffset false), getCurrentTicks, currentItem (the item of the player given, Jellyfin's own included; with
+ * none given it throws). options.videoPlayer stands for the Android app's own video player: it
  * takes Video items (after onPlaybackChanging has stopped this one, its 'stopped' unbound) and, managing its own
  * playlist, never becomes current (records: videoPlays). options.jellyfinPlayer stands for Jellyfin's own player in a
  * browser (pm.jellyfinPlayer): it takes the items this one doesn't (a song, a video), becomes current as one plays,
@@ -1033,9 +1034,10 @@ function makePlaybackManager(window, player, options) {
     };
     // ---- Jellyfin's own player (options.jellyfinPlayer)
     const own = options.jellyfinPlayer ? {
-        name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true, item: null, holds: false, listening: true,
+        // streamInfo: its player data's (getPlayerData returns the player), the item only
+        name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true, streamInfo: null, holds: false, listening: true,
         play(item, onStarted) {
-            own.item = item;
+            own.streamInfo = { item };
             own.holds = true;
             pm.jellyfinPlays.push(item.Id);
             onStarted();
@@ -1062,7 +1064,7 @@ function makePlaybackManager(window, player, options) {
             pm.stops.push(info);
             Events.trigger(pm, 'playbackstop', [info]);
             if (!nextItem) {
-                own.item = null;
+                own.streamInfo = null;
                 setCurrent(null);
                 return;
             }
@@ -1079,7 +1081,7 @@ function makePlaybackManager(window, player, options) {
         changing(newItem) {
             own.listening = false;
             return own.stop(true).then(() => {
-                own.item = null;
+                own.streamInfo = null;
                 own.listening = true;
                 const info = { player: own, state: {}, nextItem: newItem, nextMediaType: newItem.MediaType };
                 pm.stops.push(info);
@@ -1238,7 +1240,17 @@ function makePlaybackManager(window, player, options) {
         return source && source.RunTimeTicks ? source.RunTimeTicks : (player.duration() || 0) * 10000;
     };
     pm.getPlayerState = () => getPlayerState();
-    pm.currentItem = () => (player.streamInfo ? player.streamInfo.item : null);
+    // jellyfin-web's (playbackmanager.js 734-745): the item of the player given, asked of the player when it can tell
+    // (player.currentItem), else from its player data; with no player given it throws.
+    pm.currentItem = function (p) {
+        if (!p) {
+            throw new Error('player cannot be null');
+        }
+        if (p.currentItem) {
+            return p.currentItem();
+        }
+        return p.streamInfo ? p.streamInfo.item : null;
+    };
     pm.currentMediaSource = () => (player.streamInfo ? player.streamInfo.mediaSource : null);
     pm.playMethod = () => (player.streamInfo ? player.streamInfo.playMethod : null);
     pm.getCurrentPlayer = () => current;
