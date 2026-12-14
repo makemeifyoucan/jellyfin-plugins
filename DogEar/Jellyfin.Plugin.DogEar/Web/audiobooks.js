@@ -2001,14 +2001,15 @@
         }
     }
 
-    // A seek or a chapter that starts the book again (seekBook, goChapter). inFile: in the file a start on its way goes
-    // to, a start only because that start's stream doesn't play yet, so a Pause kept for it holds for this one, as a
-    // seek keeps a Pause (seekInFile). Into another file it is a start of its own, which plays (pauseAsTapped).
+    // A seek or a chapter that starts the book again (seekBook, goChapter). A paused book stays paused, in the file or
+    // into another (Will's rule, 14 Dec): the Pause kept for a start on its way, or the book's own, holds for this one,
+    // its stream paused as it comes (holdPause, pauseAsTapped). inFile: in the file a start on its way goes to, whose
+    // stream the player may already hold paused. A stopped book's move plays (state.playing is false).
     function startMove(opts, inFile) {
-        var kept = state.planned.pause;
+        var kept = state.planned.pause || (state.playing && state.paused && { held: true }), was = state.planned;
         playBook(state.detail.Book.Id, opts);
-        if (inFile && kept) {
-            state.planned.pause = kept;
+        if (kept && state.planned !== was) {
+            state.planned.pause = { held: inFile && kept.held };
         }
     }
 
@@ -2597,6 +2598,13 @@
         return !!(state.playing && state.detail && state.detail.HasEmbeddedChapters);
     }
 
+    // A paused book's Next and Previous are DogEar's chapter moves in any book, so they keep the Pause across files
+    // (startMove). Not Next at its last chapter: Jellyfin's own goes on through its queue, as after the book's end.
+    function pausedChapterNav(next) {
+        var c = state.playing && state.detail && (state.paused || state.planned.pause) && currentChapter();
+        return !!c && (!next || !!chapters()[c.Index + 1]);
+    }
+
     // Jellyfin's playbackManager, hooked once: its playback events, and next and previous (the lock screen and the
     // notification on Android, media keys and the now-playing bar everywhere) jumping chapters.
     function hookPlayer() {
@@ -2635,8 +2643,9 @@
             }
             pm[name] = function () {
                 prevPress = false;
-                if (chapterNavActive() && (audioEl() || remoteOn() || planPending())) {
-                    return name === 'nextTrack' ? nextChapter() : prevChapter();
+                var next = name === 'nextTrack';
+                if ((chapterNavActive() || pausedChapterNav(next)) && (audioEl() || remoteOn() || planPending())) {
+                    return next ? nextChapter() : prevChapter();
                 }
                 return orig.apply(pm, arguments);
             };
