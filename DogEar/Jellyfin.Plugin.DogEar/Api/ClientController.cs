@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Text;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Controller.Library;
@@ -99,6 +100,70 @@ public sealed class ClientController : DogEarControllerBase
     /// </summary>
     public static bool AcceptsGzip(string acceptEncoding) => Quality(acceptEncoding, "gzip", true) > 0;
 
+    /// <summary>
+    /// A script as sent: without its whole-line comments (lines whose first non-blank characters are //), the /* ... */
+    /// block it opens with (when nothing but white space and comments follows its */ on that line), blank lines and the
+    /// spaces around each line (its indentation); every line break of what is left stays, so automatic semicolons fall
+    /// as written. A copy of Web Client Fixes' FixesController.StripComments (shipped code is never shared): safe only
+    /// while nothing else in a script spans lines, which tools/check-served.js checks in every build, with a JavaScript
+    /// copy of this rule the tests hold it to. Pure, for tests.
+    /// </summary>
+    public static string StripComments(string script)
+    {
+        var lines = script.Split('\n');
+        return string.Join('\n', lines.Skip(HeaderLines(lines)).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("//", StringComparison.Ordinal)));
+    }
+
+    // How many lines the opening /* ... */ block takes: none when the script doesn't open with one, when it never closes,
+    // or when anything but white space and comments follows its */ on that line (a line ending with */ may hold code
+    // between the block's own and a second comment). The block's */ is the first after its /*, so "/*/" doesn't close it.
+    private static int HeaderLines(string[] lines)
+    {
+        if (!lines[0].TrimStart().StartsWith("/*", StringComparison.Ordinal))
+        {
+            return 0;
+        }
+
+        for (int i = 0, from = lines[0].IndexOf("/*", StringComparison.Ordinal) + 2; i < lines.Length; i++, from = 0)
+        {
+            var close = lines[i].IndexOf("*/", from, StringComparison.Ordinal);
+            if (close >= 0)
+            {
+                return OnlyComments(lines[i][(close + 2)..]) ? i + 1 : 0;
+            }
+        }
+
+        return 0;
+    }
+
+    // Whether the rest of a line is only white space and comments: /* */ ones that close on it, and a // one at its end.
+    // JavaScript also ends a // comment at a \r, U+2028 or U+2029, which the split at \n leaves inside the line: what
+    // follows one is code (one at the line's end, as in a Windows line end, is only white space).
+    private static bool OnlyComments(string rest)
+    {
+        while (true)
+        {
+            rest = rest.TrimStart();
+            if (rest.Length == 0)
+            {
+                return true;
+            }
+
+            if (rest.StartsWith("//", StringComparison.Ordinal))
+            {
+                return rest.TrimEnd().IndexOfAny(['\r', '\u2028', '\u2029']) < 0;
+            }
+
+            var close = rest.StartsWith("/*", StringComparison.Ordinal) ? rest.IndexOf("*/", 2, StringComparison.Ordinal) : -1;
+            if (close < 0)
+            {
+                return false;
+            }
+
+            rest = rest[(close + 2)..];
+        }
+    }
+
     // Compressed here, as the device asks. Jellyfin's own response compression (12.4 registers ASP.NET's with its
     // defaults) compresses at its fastest, and over HTTPS only jellyfin-web's files (its static files middleware asks
     // for it), never a controller's answer, so a device on HTTPS downloaded both scripts whole (420 KB) each version.
@@ -129,7 +194,7 @@ public sealed class ClientController : DogEarControllerBase
             return File(file.Gzip, contentType);
         }
 
-        return File(WebFile.Open(name)!, contentType);
+        return File(file.Plain, contentType);
     }
 
     // The coding's q where the header names it, else (with orAny) "*"'s; 0 with neither, or an unreadable header.
@@ -145,29 +210,36 @@ public sealed class ClientController : DogEarControllerBase
         return match is null ? 0 : match.Quality ?? 1;
     }
 
-    // Each file read and compressed once, the first time it is asked for (a request meanwhile waits for that one), and
-    // the two compressed copies kept for as long as the server runs: about 220 KB in all. The file as it is, which only
-    // a device that takes neither coding gets, is read from the plugin's assembly each time.
+    // Each file read, its comments stripped (the scripts) and compressed once, the first time it is asked for (a request
+    // meanwhile waits for that one), and the three copies kept for as long as the server runs: about 440 KB in all.
     private static readonly ConcurrentDictionary<string, Lazy<WebFile?>> Files = new(StringComparer.Ordinal);
 
-    // An embedded web file with Brotli and gzip at their smallest (Brotli's quality 11: audiobooks.js comes to about
-    // two thirds of what Jellyfin's Brotli at its fastest made of it).
-    private sealed record WebFile(byte[] Brotli, byte[] Gzip)
+    // An embedded web file as sent (a script without its comments: about two fifths less to download), and with
+    // Brotli and gzip at their smallest (Brotli's quality 11: audiobooks.js came to about two thirds of what Jellyfin's
+    // Brotli at its fastest made of it).
+    private sealed record WebFile(byte[] Plain, byte[] Brotli, byte[] Gzip)
     {
-        public static Stream? Open(string name)
-            => typeof(Plugin).Assembly.GetManifestResourceStream(typeof(Plugin).Namespace + ".Web." + name);
-
         public static WebFile? Load(string name)
         {
-            using var stream = Open(name);
+            using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(typeof(Plugin).Namespace + ".Web." + name);
             if (stream is null)
             {
                 return null;
             }
 
-            var bytes = new byte[stream.Length];
-            stream.ReadExactly(bytes);
-            return new WebFile(Compress(bytes, true), Compress(bytes, false));
+            byte[] bytes;
+            if (name.EndsWith(".js", StringComparison.Ordinal))
+            {
+                using var reader = new StreamReader(stream, Encoding.UTF8); // a byte order mark, if any, left out
+                bytes = Encoding.UTF8.GetBytes(StripComments(reader.ReadToEnd()));
+            }
+            else
+            {
+                bytes = new byte[stream.Length];
+                stream.ReadExactly(bytes);
+            }
+
+            return new WebFile(bytes, Compress(bytes, true), Compress(bytes, false));
         }
 
         private static byte[] Compress(byte[] bytes, bool brotli)
