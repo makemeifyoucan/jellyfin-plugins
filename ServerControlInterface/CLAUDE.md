@@ -25,9 +25,9 @@ Server Control Interface's own parts.
 
 The JS tests read the scripts from the plugin's folder, and the C# tests build against the plugin. To run a new test
 on an older commit, use a worktree at that commit (`git worktree add <dir> <commit>`, then
-`ln -s <main checkout>/node_modules <dir>/node_modules`), copy only the test file into it, and run the test there. The
-C# suite's `tests/Tests/Program.cs` takes `tests/js/same-code.js` with it, and needs `tools/check-served.js` (from
-164873e on).
+`ln -s <main checkout>/node_modules <dir>/node_modules`), copy the test file into it, with every file it loads that the
+old commit lacks or has older (the C# suite's `Program.cs` loads `tests/js/same-code.js`, which loads
+`tools/check-served.js`), and run the test there.
 
 ## Its code
 

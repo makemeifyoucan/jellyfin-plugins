@@ -31,19 +31,22 @@ function stripDiffers(source, served) {
     return `line ${i + 1} of the stripped text is ${shown(a[i])} from strip(), ${shown(b[i])} served`;
 }
 
-function compare(source, served) {
-    const [a, b] = [['the source', source], ['served', served]].map(([which, text]) => {
-        try {
-            return read(text).tokens;
-        } catch (e) {
-            if (!(e instanceof SyntaxError)) {
-                throw e;
-            }
-            return `${which}, it doesn't tokenize: ${e.message}`;
+// The script's tokens, or why it doesn't tokenize.
+function tokensOf(which, text) {
+    try {
+        return { tokens: read(text).tokens };
+    } catch (e) {
+        if (!(e instanceof SyntaxError)) {
+            throw e;
         }
-    });
-    const failed = [a, b].find(t => typeof t === 'string');
-    const differs = failed ? null : sameCode(a, b);
+        return { error: `${which}, it doesn't tokenize: ${e.message}` };
+    }
+}
+
+function compare(source, served) {
+    const a = tokensOf('the source', source), b = tokensOf('served', served);
+    const failed = a.error || b.error;
+    const differs = failed ? null : sameCode(a.tokens, b.tokens);
     return { strip: stripDiffers(source, served), code: failed || (differs && differs.text) };
 }
 
