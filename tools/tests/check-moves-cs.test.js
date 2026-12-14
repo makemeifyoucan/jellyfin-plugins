@@ -1,5 +1,6 @@
 // tools/check-moves-cs.py's reading of string literals (spans_lines, code_of), and check-moves.sh on a made-up plugin
-// in a scratch repository: members moved and changed, a type header, and static initializers across partial files. Needs Python 3 and git: without Python it says so and passes. Run: node tools/tests/check-moves-cs.test.js
+// in a scratch repository: members moved and changed, a type header, and static initializers across partial files.
+// Needs Python 3 and git: without Python it says so and passes. Run: node tools/tests/check-moves-cs.test.js
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -146,37 +147,39 @@ run(async () => {
         r.status === 2 && /Rules\.cs:5: a string literal spans lines/.test(r.stderr), r.stdout + r.stderr);
 
     // A static initializer that names a static now declared in another file of its partial type: across files the
-    // compiler picks which runs first. Each case: what is in the one file, then what goes to Names.B.cs.
-    const partial = (body) => ['namespace P;', '', 'public static partial class Names', '{', ...body, '}', ''];
+    // compiler picks which runs first. Each case is its own type Names<n>: what is in its one file, then what goes to
+    // Names<n>.B.cs; all cases are moved in one commit.
+    const partial = (n, body) => ['namespace P;', '', `public static partial class Names${n}`, '{', ...body, '}', ''];
     const b = ['    private static readonly string B = "b";'];
-    for (const [what, a, moved = b, name = 'B'] of [
+    const cases = [
         ['after a quote in a char literal', ['    private static readonly string A = \'"\' + B + \'"\';']],
         ['after a ; in a string, on its next line', ['    private static readonly string A = "a;" +', '        B;']],
         ['after a ; in a lambda\'s body', ['    private static readonly Lazy<string> A = new(() =>', '    {',
             '        var x = "a";', '        return x + B;', '    });']],
-        ['through its namespace', ['    private static readonly string A = P.Names.B;']],
+        ['through its namespace', ['    private static readonly string A = P.Names3.B;']],
         ['in a static property\'s initializer', ['    private static string A { get; } = B;']],
         ['in a raw interpolated string\'s hole', ['    private static readonly string A = $"""{B}""";']],
         ['whose string holds "const "', ['    private static readonly string A = Hint;'],
             ['    private static readonly string Hint = "const x";'], 'Hint'],
         ['as an overload in another file', ['    private static int Parse(string x) => 0;',
             '    private static readonly int A = Parse(1);'], ['    private static int Parse(int x) => x;'], 'Parse'],
-    ]) {
-        const one = commit({ 'Names.cs': partial([...moved, ...a]) });
-        const split = commit({ 'Names.cs': partial(a), 'Names.B.cs': partial(moved) });
-        r = movesSh(one, split);
-        check(`check-moves.sh: an initializer naming ${name} ${what}, ${name} moved to another partial file: exit 1`,
-            r.status === 1 && new RegExp(`DIFFERENT P\\.Names\\.A \\(P/Jellyfin\\.Plugin\\.P/Names\\.cs\\) names ${name},`
-                + ' a static declared in P/Jellyfin\\.Plugin\\.P/Names\\.B\\.cs:').test(r.stdout), r.stdout + r.stderr);
-    }
-    // A comment that reads like a static's declaration declares nothing.
-    const one = commit({ 'Names.cs': partial(['    private static readonly string C = "c";',
-        '    private static readonly string A = C;']), 'Names.B.cs': partial(['    private static int D; // static C;']) });
-    const moved2 = commit({ 'Names.cs': partial(['    private static readonly string A = C;',
-        '    private static readonly string C = "c";']), 'Names.B.cs': partial(['    private static int D; // static C;']) });
-    r = movesSh(one, moved2);
-    check('check-moves.sh: "// static C;" in another partial file: C still declared in A\'s file alone',
-        !/names C/.test(r.stdout), r.stdout + r.stderr);
+        // A comment that reads like a static's declaration declares nothing: C stays in A's file alone.
+        ['declared in a comment there', ['    private static readonly string C = "c";',
+            '    private static readonly string A = C;'], ['    private static int D; // static C;'], null],
+    ];
+    const one = {}, split = {};
+    cases.forEach(([, a, moved = b], n) => {
+        one[`Names${n}.cs`] = partial(n, [...moved, ...a]);
+        Object.assign(split, { [`Names${n}.cs`]: partial(n, a), [`Names${n}.B.cs`]: partial(n, moved) });
+    });
+    r = movesSh(commit(one), commit(split));
+    check('check-moves.sh: statics moved to other partial files: exit 1', r.status === 1, r.stdout + r.stderr);
+    cases.forEach(([what, , , name = 'B'], n) => {
+        const said = new RegExp(`DIFFERENT P\\.Names${n}\\.A \\(P/Jellyfin\\.Plugin\\.P/Names${n}\\.cs\\) names `
+            + `${name || '\\w+'}, a static declared in P/Jellyfin\\.Plugin\\.P/Names${n}\\.B\\.cs:`).test(r.stdout);
+        check(name ? `check-moves.sh: an initializer naming ${name} ${what}, ${name} moved to another partial file: named`
+            : `check-moves.sh: an initializer naming a static ${what}: not named`, said === !!name, r.stdout);
+    });
 
     // A ( in a positional record's default string opens nothing: the record's members are still compared one by one.
     const record = (op) => ['namespace P;', '', 'public record R(string Open = "(")', '{',

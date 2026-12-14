@@ -88,7 +88,7 @@ def code_end(line, i, hole=False, out=None):
                 return None
             if out is not None:
                 out.append('""')
-        elif hole and depth == 0 and (c == '}' or c == ':' and line[i - 1] != ':' and not line.startswith('::', i)):
+        elif hole and depth == 0 and (c == '}' or c == ':' and '::' not in line[i - 1:i + 2]):
             return i + 1
         else:
             depth += c in '([{'
@@ -118,7 +118,7 @@ def string_end(line, m, out=None):
         elif c == '\\' and not verbatim and not raw:
             i += 2
         elif c == '{' and dollars:
-            n = len(line) - i - len(line[i:].lstrip('{'))   # the run of braces
+            n = len(line[i:]) - len(line[i:].lstrip('{'))   # the run of braces
             if n < dollars:
                 i += n
                 continue
@@ -147,6 +147,8 @@ def code_of(text):
 
 def parentheses_open(line):
     """How many parentheses a line's code leaves open (its literals and comments aside)."""
+    if '(' not in line and ')' not in line:
+        return 0
     code = code_of(line)
     return code.count('(') - code.count(')')
 
@@ -165,11 +167,12 @@ def statement_ends(code):
 
 def header(lines, i):
     """A type header and the lines it continues on while its parentheses are open: (text, index of its last line)."""
-    text, j, depth = lines[i].strip(), i, parentheses_open(lines[i].strip())
+    text, j = lines[i].strip(), i
+    depth = parentheses_open(text)
     while depth > 0 and j + 1 < len(lines):
         j += 1
         text += ' ' + lines[j].strip()
-        depth += parentheses_open(lines[j].strip())
+        depth += parentheses_open(lines[j])
     return text, j
 
 
@@ -259,13 +262,13 @@ def scan(files):
             key = top[2]
             if MEMBER.match(line):
                 members[key][path].append(re.sub(r'\s+', ' ', line))
-            code = code_of(line) if 'static' in line else ''
+            code = code_of(line)   # the regexes below read no literal or comment
             s = STATIC_NAME.search(code) or STATIC_METHOD.search(code)
             if s and 'const ' not in code:
                 names[key][s.group(1)].add(path)   # an overloaded method can be declared in several files
-            s = STATIC_INIT.match(line)
+            s = STATIC_INIT.match(code)
             if s:
-                init, j = code_of(s.group(2)), i
+                init, j = s.group(2), i
                 while not statement_ends(init) and j + 1 < len(lines):   # an initializer over several lines
                     j += 1
                     init += ' ' + code_of(lines[j].strip())
@@ -376,9 +379,8 @@ def main():
                     if elsewhere and other != name and names_in(init, other, key.rsplit('.', 1)[-1]):
                         problems += 1
                         print(f'DIFFERENT {key}.{name} ({path}) names {other}, a static declared in '
-                              f'{", ".join(elsewhere)}: across '
-                              'partial files the compiler picks which initializer runs first (and a method can read a '
-                              'static not set yet)')
+                              f'{", ".join(elsewhere)}: across partial files the compiler picks which initializer runs '
+                              'first (and a method can read a static not set yet)')
 
     count = lambda s: sum(len(v) for t in s.values() for v in t.values())
     print(('DIFFERENT' if problems else 'OK') + f': C# of {SRC} ({sum(sum(c.values()) for c in b[0].values())} members, '
