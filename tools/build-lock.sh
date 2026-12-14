@@ -14,7 +14,8 @@
 #   build_lock_enter DIR ARGS...  a script's first step: the whole script under the lock of the repository DIR is in
 #                                 (run again through flock with ARGS, by its path as called); nothing outside git
 #
-# Linux only (flock(1) and /proc, as in the cloud environment): without flock, nothing is locked.
+# Linux only (flock(1) and /proc, as in the cloud environment): without flock, nothing is locked. The waiting message
+# finds the holder with a find that has -printf (GNU find, or bfs as in the cloud environment).
 
 build_lock_path() {
     local git
@@ -45,9 +46,9 @@ build_lock_ppid() {
 # itself, under `flock -o`), found by the lock's path, as build_lock_held finds it. Not through /proc/locks: its device
 # and inode differ from stat's on btrfs subvolumes and overlayfs, and when a shell took the lock (`exec 9>LOCK;
 # flock 9`) it names the flock(1) that took it, long gone (its pid maybe another process's since). The shell's children
-# share its descriptor: only the topmost holder is named. Not found, so not named: a holder whose descriptors this user
-# can't read (another user's, or root's under sudo), and one that opened the lock by another path (another mount
-# namespace or bind mount).
+# share its descriptor: only the topmost holder is named (a child whose parent has exited is named too: it still holds
+# the lock). Not found, so not named: a holder whose descriptors this user can't read (another user's, or root's under
+# sudo), and one that opened the lock by another path (another mount namespace or bind mount).
 build_lock_holders() {
     local path fd pid held=' '
     [ -e "$1" ] || return 0

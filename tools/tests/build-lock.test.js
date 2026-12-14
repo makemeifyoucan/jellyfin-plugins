@@ -129,11 +129,12 @@ h = hold('bash', ['-c', `exec 9>>"${LOCK}"; flock 9; exec 3>&9; sleep 2.5 & slee
 const children = () => (spawnSync('pgrep', ['-P', String(h.pid)], { encoding: 'utf8' }).stdout || '').split('\n')
     .filter(Boolean).length;
 for (let i = 0; i < 200 && children() < 2; i++) sleepMs(10);
+const shared = children() >= 2;
 // build_lock_take returns once every descriptor sharing the lock is closed: the next check starts with it free.
 r = bash(`build_lock_take "${LOCK}" true`);
 check('take, held by a shell\'s two descriptors: names the shell alone, once, with its folder and command',
-    namedCount(r) === 1 && r.err.includes(`held by pid ${h.pid} in ${scratch}: bash -c exec 9>>`) &&
-    !r.err.includes('No such file'), r);
+    shared && namedCount(r) === 1 && r.err.includes(`held by pid ${h.pid} in ${scratch}: bash -c exec 9>>`) &&
+    !r.err.includes('No such file'), { shared, ...r });
 // A holder gone between the lookup and the message is left out, and with nobody left, nobody is named.
 r = bash(`${taken}build_lock_holders() { echo 999999999; }; build_lock_take "${LOCK}" true`);
 check('take, a holder gone since: not named', r.err === `waiting for the build lock (${LOCK})\n`, r);
