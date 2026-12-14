@@ -71,24 +71,37 @@ public sealed class FixesController : ControllerBase
 
     /// <summary>
     /// The script as sent: without its whole-line comments (lines whose first non-blank characters are //), the /* ... */
-    /// block it opens with, blank lines and the spaces around each line (its indentation, a quarter of its size); every
-    /// line break of what is left stays, so automatic semicolons are as written. fixes.js is ES5 with no line
-    /// continuations, so no string spans lines and none of that is inside one. Pure, for tests.
+    /// block it opens with (when nothing but white space follows its */ on that line), blank lines and the spaces around
+    /// each line (its indentation, a quarter of its size); every line break of what is left stays, so automatic semicolons
+    /// are as written. fixes.js is ES5 with no line continuations, so no string spans lines and none of that is inside
+    /// one. Pure, for tests.
     /// </summary>
     public static string StripComments(string script)
     {
         var lines = script.Split('\n');
-        var from = 0;
-        if (lines[0].TrimStart().StartsWith("/*", StringComparison.Ordinal))
+        return string.Join('\n', lines.Skip(HeaderLines(lines)).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("//", StringComparison.Ordinal)));
+    }
+
+    // How many lines the opening /* ... */ block takes: none when the script doesn't open with one, when it never closes,
+    // or when anything but white space follows its */ on that line (a line ending with */ may hold code and a second
+    // comment after the block's own). The block's */ is the first after its /*, so "/*/" doesn't close it.
+    private static int HeaderLines(string[] lines)
+    {
+        if (!lines[0].TrimStart().StartsWith("/*", StringComparison.Ordinal))
         {
-            var close = Array.FindIndex(lines, l => l.Contains("*/", StringComparison.Ordinal));
-            if (close >= 0 && lines[close].TrimEnd().EndsWith("*/", StringComparison.Ordinal))
+            return 0;
+        }
+
+        for (int i = 0, from = lines[0].IndexOf("/*", StringComparison.Ordinal) + 2; i < lines.Length; i++, from = 0)
+        {
+            var close = lines[i].IndexOf("*/", from, StringComparison.Ordinal);
+            if (close >= 0)
             {
-                from = close + 1; // nothing after the block on its last line
+                return lines[i][(close + 2)..].Trim().Length == 0 ? i + 1 : 0;
             }
         }
 
-        return string.Join('\n', lines.Skip(from).Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("//", StringComparison.Ordinal)));
+        return 0;
     }
 
     // The coding's q, else (with star) "*"'s, wherever each is in the header: taken unless it is 0 or neither is there.
