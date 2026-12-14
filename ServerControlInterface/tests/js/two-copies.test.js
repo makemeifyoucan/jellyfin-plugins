@@ -1,6 +1,7 @@
 // tools/live-two-copies.sh takes the build lock itself (the root's CLAUDE.md, The lock), as build.sh does: run bare, it
 // waits with a message while another conversation holds the lock, then goes on; under an outer `flock -o` it doesn't
-// wait for itself. Either way tools/live-server.sh then starts under the lock instead of refusing.
+// wait for itself. Either way tools/live-server.sh then starts under the lock instead of refusing. And a CDPATH naming a
+// folder with its own ServerControlInterface/tools (a decoy one in scratch) doesn't move the script out of its checkout.
 // Copies of the scripts run in a made-up git repository, with a stand-in pgrep (no live server is stopped) and curl
 // (nothing is downloaded), and no zip in artifacts/, so live-server.sh stops at "missing" once it is past the lock; the
 // lock they take is that repository's, never this one's, and the live folder is a scratch one.
@@ -37,7 +38,9 @@ const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0
 
 // The environment: git finds only the made-up repository, no lock is named from outside, the live folder is scratch.
 const env = { ...process.env, GIT_CEILING_DIRECTORIES: scratch, JELLYFIN_LIVE_DIR: path.join(scratch, 'live') };
-for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'JELLYFIN_PLUGINS_BUILD_LOCK', 'JELLYFIN_LIVE_PLUGINS']) {
+// No CDPATH from the caller's shell: build-lock.sh's cd misses the lock under one (all-lock-path-cdpath).
+for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'JELLYFIN_PLUGINS_BUILD_LOCK', 'JELLYFIN_LIVE_PLUGINS',
+    'CDPATH']) {
     delete env[k];
 }
 const bin = path.join(scratch, 'bin');
