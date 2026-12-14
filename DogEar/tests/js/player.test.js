@@ -4106,6 +4106,31 @@ run(async () => {
         check('...: and a song after it', t.pm.jellyfinPlays.join() === 's1,s2' && who(t) === 'jellyfin', t.pm.jellyfinPlays);
         done(t, 'stop: a song, then a book, before its play()');
     }
+    for (const next of ['a song', 'another book']) {
+        // The Stop lets Jellyfin's player go at once: a play picked before the refused play() arrives plays.
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        t.pm.play({ items: [B] });
+        await turns();
+        const before = who(t) === 'jellyfin' && t.hub.item() === null;
+        await t.pm.stop();
+        const letGo = who(t) === null;
+        await t.pm.play({ items: [next === 'a song' ? song('s2') : C] });
+        await turns();
+        g.release();
+        await turns();
+        const plays = next === 'a song' ? t.pm.jellyfinPlays.join() === 's1,s2' && who(t) === 'jellyfin'
+            : t.hub.item() === C && t.el().paused === false && who(t) === 'dogear';
+        check(`a song, then a book, Stop before its play() arrives, then ${next} picked before that play() comes: it plays`,
+            before && letGo && plays && t.pm.failedPlays.length === 0 && reportsOf(t, 'start', 'b2').length === 0,
+            { before, letGo, current: who(t), jellyfin: t.pm.jellyfinPlays, item: t.hub.item() && t.hub.item().Id, failed: t.pm.failedPlays });
+        done(t, 'stop: a song, then a book, then ' + next + ' before its play()');
+    }
     for (const when of ['before nextTrack', 'with its PlaybackInfo on its way']) {
         // A song ends with a book queued after it, and Stop comes as the book is next.
         const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), g = gatedNext('b2');
@@ -4625,6 +4650,57 @@ run(async () => {
         check('pause key: between two files of a book, kept: the next file starts paused', kept && t.hub.item() === A2 && el.paused === true
             && t.player.paused() === true, { kept, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused });
         done(t, 'pause key between files');
+    }
+    for (const after of ['idle', 'a song']) {
+        // A book's file on its way (before its play() arrives), from idle or after a song: the key is taken here as
+        // jellyfin-web's own Pause is then (see "a pause as a file comes"), and the book starts paused.
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        if (after === 'a song') {
+            await t.pm.play({ items: [song('s1')] });
+            await turns();
+        }
+        t.pm.play({ items: [B] });
+        await turns();
+        const onItsWay = t.hub.item() === null && who(t) === (after === 'a song' ? 'jellyfin' : null);
+        pauseKey(t.w, { code: '' });
+        await turns();
+        g.release();
+        await turns();
+        t.media.metadata(t.el(), 1200);
+        await turns();
+        check(`pause key: a book's file on its way after ${after}: the book starts paused`, onItsWay && t.hub.item() === B && t.el().paused === true
+            && t.player.paused() === true && logged(t, 'pause key').length === 1 && !t.pm.jellyfinPlayer.pauses,
+            { onItsWay, item: t.hub.item() && t.hub.item().Id, paused: t.el().paused, keys: logged(t, 'pause key').length });
+        done(t, 'pause key as a book comes');
+    }
+    for (const [id, mine] of [['htmlvideoplayer', false], ['mpvaudioplayer', true]]) {
+        // Only Jellyfin's own audio player is taken for left behind (DogEar/CLAUDE.md), jellyfin-web's or the desktop
+        // app's (mpv): another local player of Jellyfin's left current with nothing loaded (its video player, a reader)
+        // keeps the Pause named for it.
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        t.pm.jellyfinPlayer.id = id;
+        t.pm.play({ items: [B] });
+        await turns();
+        const onItsWay = t.hub.item() === null && who(t) === 'jellyfin';
+        t.pm.pause();
+        await turns();
+        const kept = t.player.paused();
+        g.release();
+        await turns();
+        check(mine ? 'the desktop app\'s audio player (mpv) left with nothing loaded: a Pause naming none is taken here'
+            : 'another local player of Jellyfin\'s left with nothing loaded: a Pause naming none goes to it, not taken here',
+        onItsWay && kept === mine, { id, onItsWay, kept });
+        done(t, 'pause: only Jellyfin\'s audio players, ' + id);
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: KDE Plasma's media controls
