@@ -220,6 +220,27 @@ public sealed class ClientController : DogEarControllerBase
         return match is null ? 0 : match.Quality ?? 1;
     }
 
+    // An embedded web file's bytes as sent, before compression: a script without its comments, anything else as it is;
+    // null for a name the plugin doesn't hold. Public for the Harness, whose size budgets measure what this returns.
+    public static byte[]? AsSent(string name)
+    {
+        using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(typeof(Plugin).Namespace + ".Web." + name);
+        if (stream is null)
+        {
+            return null;
+        }
+
+        if (name.EndsWith(".js", StringComparison.Ordinal))
+        {
+            using var reader = new StreamReader(stream, Encoding.UTF8); // a byte order mark, if any, left out
+            return Encoding.UTF8.GetBytes(StripComments(reader.ReadToEnd()));
+        }
+
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        return bytes;
+    }
+
     // Each file read, its comments stripped (the scripts) and compressed once, the first time it is asked for (a request
     // meanwhile waits for that one), and the three copies kept for as long as the server runs: about 440 KB in all.
     private static readonly ConcurrentDictionary<string, Lazy<WebFile?>> Files = new(StringComparer.Ordinal);
@@ -231,25 +252,8 @@ public sealed class ClientController : DogEarControllerBase
     {
         public static WebFile? Load(string name)
         {
-            using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(typeof(Plugin).Namespace + ".Web." + name);
-            if (stream is null)
-            {
-                return null;
-            }
-
-            byte[] bytes;
-            if (name.EndsWith(".js", StringComparison.Ordinal))
-            {
-                using var reader = new StreamReader(stream, Encoding.UTF8); // a byte order mark, if any, left out
-                bytes = Encoding.UTF8.GetBytes(StripComments(reader.ReadToEnd()));
-            }
-            else
-            {
-                bytes = new byte[stream.Length];
-                stream.ReadExactly(bytes);
-            }
-
-            return new WebFile(bytes, Compress(bytes, true), Compress(bytes, false));
+            var bytes = AsSent(name);
+            return bytes is null ? null : new WebFile(bytes, Compress(bytes, true), Compress(bytes, false));
         }
 
         private static byte[] Compress(byte[] bytes, bool brotli)

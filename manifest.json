@@ -460,6 +460,14 @@
     "guid": "cbf53e64-2d62-4883-9b0c-d1e8e0991e94",
     "versions": [
       {
+        "version": "0.3.2.0",
+        "changelog": "the Server log page, while following, moves on to a new day's file, or to the next part of a full one, within a few seconds (it took up to 30), and no longer lists every log file twice a minute to find it: each follow names the newest server log, and a follow that brings nothing new draws nothing. The script devices get has its comments stripped by the same rule as the repository's own check, on its rarer edges too; what devices get doesn't change.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/servercontrolinterface-0.3.2.0/servercontrolinterface_0.3.2.0.zip",
+        "checksum": "89ba34ead88b51d5071e4bfeb48f3a14",
+        "timestamp": "2026-12-14T13:09:07Z"
+      },
+      {
         "version": "0.3.1.0",
         "changelog": "lighter still. The Server log page, while following, lists the log files every 30 seconds instead of every 2 (a new day's file is taken up within 30 seconds of midnight), and Show older and turning Follow off keep the rows shown, so an open Details stays open. After a change made from the page or from the dashboard's corner card, the settings page uses the state the card has just read instead of asking the server again. Server health scans the log as it reads it, rather than holding it all in memory, and no longer leaves a 10-second timer behind each look.",
         "targetAbi": "12.0.0.0",
