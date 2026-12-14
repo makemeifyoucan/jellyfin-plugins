@@ -121,12 +121,13 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 **One kind of change per commit:**
 - **Reorganize:** moves, comments, layout. Nothing else. Prove it with `tools/check-moves.sh --plugin <Folder> <base>`,
   not by reading. Read what the tool lists as not checked or new. CSS, HTML, a moved shell script or a script split into
-  a new file take a `medium` review; a reorganize the tool checks in full needs none. Every suite keeps its pass count.
+  a new file take a review (*When to do what*); a reorganize the tool checks in full needs none. Every suite keeps its
+  pass count.
 - **Simplify:** the same behaviour from different code, never inside a reorganize commit. A test pinning the path goes
   first and still passes after. A bug it finds is a fix, in its own commit. A redesign it suggests becomes an item.
 - **Fix:** the steps below.
-- **Feature:** a plan in an item (problem, Jellyfin code it relies on, commits, tests, live checks, review level,
-  effort range), agreed by the user before the first commit. Stop and report when the effort passes twice its top.
+- **Feature:** a plan in an item (problem, Jellyfin code it relies on, commits, tests, live checks, effort range),
+  agreed by the user before the first commit. Stop and report when the effort passes twice its top.
 - **Review fixes:** one commit per review. Each behaviour change has a test that fails on the reviewed code, or the
   probe that showed it, named in the message. A new behaviour the review leads to gets a commit of its own.
 - **Release:** version and changelog, then the manifest (README *Releasing*).
@@ -186,13 +187,13 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - A page or device script changed: the live check alone, per fix or once per batch.
 - Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then `/code-review` on the result.
   No release without a review of all it ships.
-- Review level: `high`. `xhigh` for a wrapper of a jellyfin-web or browser function, the playback path, stored data's
-  shape, server code on every request, code before jellyfin-web's own, and a plugin's first release. `medium` for
-  tests, tools or docs alone. `max` only when the user asks.
-- Confirm each finding (a failing test or a probe) and fix it yourself. Name any you skip.
-- Another round while the last one found a bug. After a third round, fix and stop: the user decides.
-- The whole plugin (`/code-review <level> <Folder>/`, one run per lane over 2,000 lines) before its first release,
-  after a batch over 1,000 lines, and when the user asks.
+- Review level, by round (the owner's rule, 2026-12-14): round 1 `xhigh`, round 2 `high`, round 3 `medium`, whatever
+  the change: code, tests, tools or docs. Name the level when the round starts. `max` only when the user asks. The
+  kind of change no longer sets a level, and neither do the `xhigh` parts a plugin's file lists.
+- Confirm each finding (a failing test or a probe) and fix it yourself, nits included. Name any that proved wrong.
+- Another round unless the last one found nothing but nits. After a third round, fix and stop: the user decides.
+- The whole plugin (`/code-review <level> <Folder>/` at the round's level, one run per lane over 2,000 lines) before
+  its first release, after a batch over 1,000 lines, and when the user asks.
 - Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file. A
   first release and a batch over 1,000 lines reorganize before the next version commit. Reorganize only when no other
   open branch changes the same files, and never between a version commit and its manifest. When another open branch that
