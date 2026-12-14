@@ -302,10 +302,40 @@ async function emptySrcLoadsNothing() {
     }
 }
 
+// ---- a play that always fails ends in 'playbackerror'
+
+// playbackmanager.js 3496-3532: onPlaybackError retries (changeStream) while the stream's URL lacks
+// allowvideostreamcopy=false or allowaudiostreamcopy=false (enablePlaybackRetryWithTranscoding, 3484-3487): the first
+// retry asks AllowVideoStreamCopy false (a local item: tryVideoStreamCopy false, 3514-3523), the second both false
+// (3522), and getPlaybackInfo sends them (470-475). 12.4's server (Jellyfin.Api/Controllers/MediaInfoController.cs
+// 164-165: null is true; Jellyfin.Api/Helpers/MediaInfoHelper.cs 327-335) ends the transcode URL with
+// &allowVideoStreamCopy=false and &allowAudioStreamCopy=false. So the play and two retries, then 'playbackerror'.
+async function failingPlayGivesUp() {
+    const name = 'a play whose every source fails: ';
+    const t = setup();
+    const failing = () => t.window.Promise.reject(new t.window.DOMException('no supported source', 'NotSupportedError'));
+    t.player.play = failing;
+    const heard = [];
+    t.Events.on(t.pm, 'playbackerror', (e, type) => heard.push(type));
+    await t.pm.play({ items: [book('b1')] });
+    await turns(80);
+    const urls = t.pm.streamInfos.map(si => si.url);
+    t.player.play = () => t.window.Promise.resolve(); // the parent's fake retries without end: let it end
+    const ends = urls.map(u => (/[?&]TranscodeReasons=[^&]*(.*)$/.exec(u) || [])[1]);
+    check(name + 'it plays three times: direct, then two transcodes', urls.length === 3 && /\/stream\.m4b\?Static=true/.test(urls[0])
+        && !/TranscodeReasons/.test(urls[0]), urls);
+    check(name + 'the first retry\'s URL ends with allowVideoStreamCopy=false, the second\'s with both',
+        ends[1] === '&allowVideoStreamCopy=false' && ends[2] === '&allowVideoStreamCopy=false&allowAudioStreamCopy=false', urls);
+    check(name + "then 'playbackerror', once, and the error shown", heard.join() === 'MEDIA_NOT_SUPPORTED'
+        && t.pm.errors.map(e => e.retried).join() === 'true,true,false' && t.pm.messages.includes('PlaybackError.MEDIA_NOT_SUPPORTED'),
+        { heard, errors: t.pm.errors, messages: t.pm.messages });
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
-    pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing];
+    pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
+    failingPlayGivesUp];
 
 run(async () => {
     for (const section of SECTIONS) {

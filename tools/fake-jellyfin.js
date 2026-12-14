@@ -92,7 +92,9 @@
  * AudioCodec, else a transcode with the profile's first Streaming audio TranscodingProfile (HLS included, as the server
  * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
  * 'Transcode', or {method, copyTimestamps}), and play({method}) decides for one call. A retry (EnableDirectPlay false)
- * always transcodes, unless the item says SupportsTranscoding: false. Items: {Id, Name, Type, MediaType, ServerId,
+ * always transcodes, unless the item says SupportsTranscoding: false; AllowVideoStreamCopy and AllowAudioStreamCopy
+ * false (a change of stream's params) end its URL with allowVideoStreamCopy=false and allowAudioStreamCopy=false, as
+ * 12.4's server does, so a play that always fails is retried twice, then ends in 'playbackerror'. Items: {Id, Name, Type, MediaType, ServerId,
  * RunTimeTicks, Container, AudioCodec, IsRemote, Path, SupportsTranscoding}: a remote source (IsRemote) with an http
  * Path that direct-plays starts from that address, another origin (createStreamInfo's enableDirectPlay); without one,
  * or in a change of stream, from the server's.
@@ -744,7 +746,10 @@ function makePlaybackManager(window, player, options) {
             const query = 'DeviceId=dev1&MediaSourceId=' + id + '&PlaySessionId=ps' + (++sessions) + '&api_key=token&AudioCodec='
                 + (tp.AudioCodec || tc) + '&TranscodingContainer=' + tc + '&TranscodingProtocol=' + protocol
                 + '&StartTimeTicks=' + (q.startTicks || 0) + (answer.copyTimestamps ? '&CopyTimestamps=true' : '')
-                + '&TranscodeReasons=ContainerNotSupported';
+                + '&TranscodeReasons=ContainerNotSupported'
+                // MediaInfoHelper.cs (12.4) 327-335: added after the URL when the request says so (null is true)
+                + (q.allowVideoStreamCopy === false ? '&allowVideoStreamCopy=false' : '')
+                + (q.allowAudioStreamCopy === false ? '&allowAudioStreamCopy=false' : '');
             source.TranscodingUrl = '/Audio/' + id + (protocol === 'hls' ? '/main.m3u8?' : '/stream.' + tc + '?') + query;
             source.TranscodingSubProtocol = protocol;
             source.TranscodingContainer = tc;
@@ -1026,7 +1031,8 @@ function makePlaybackManager(window, player, options) {
             if (ticks) {
                 ticks = parseInt(ticks, 10);
             }
-            const source = playbackInfo(item, profile, { startTicks: ticks, enableDirectPlay: params.EnableDirectPlay });
+            const source = playbackInfo(item, profile, { startTicks: ticks, enableDirectPlay: params.EnableDirectPlay,
+                allowVideoStreamCopy: params.AllowVideoStreamCopy, allowAudioStreamCopy: params.AllowAudioStreamCopy });
             const streamInfo = createStreamInfo(item, source, ticks);
             streamInfo.resetSubtitleOffset = false;
             record.streamInfo = streamInfo;
