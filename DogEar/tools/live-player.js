@@ -1059,8 +1059,8 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             // 22. A stopped book's skips, then Play (dogear-stopped-book-controls, fix 4): Live Book plays its last
             // seconds with its player open and a song queued after it. The book ends and Jellyfin plays the song, so
             // Now Playing stays (jellyfin-web 12.4 goes back at a stop with nothing next: remotecontrol.js 565-568).
-            // DogEar's skip back twice, then its Play. The song should be neither sought nor stopped by the skips, and
-            // Play should start the book where they put it.
+            // DogEar's skip forward twice (from the finished book's start), then its Play. The song is neither sought
+            // nor stopped by the skips, and Play starts the book where they put it.
             {
                 const live = q.ended;
                 const song = await page.evaluate(async () => {
@@ -1080,16 +1080,17 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                     return it && it.Id === id && o && !o.paused && o.currentTime > 2;
                 }, song, 30000);
                 const songAt = () => page.evaluate(() => { const o = document.querySelector('audio.mediaPlayerAudio'); return o ? +o.currentTime.toFixed(1) : null; });
-                const open = await page.isVisible('.abp-player [data-act="back"]');
+                const open = await page.isVisible('.abp-player [data-act="fwd"]');
+                const step = open ? +(await page.getAttribute('.abp-player [data-act="fwd"]', 'title')).replace(/\D/g, '') : 0;
                 const before = await songAt();
                 if (open) {
-                    await tap('.abp-player [data-act="back"]');
+                    await tap('.abp-player [data-act="fwd"]');
                     await wait(300);
-                    await tap('.abp-player [data-act="back"]');
+                    await tap('.abp-player [data-act="fwd"]');
                 }
                 await wait(700);
                 const after = await songAt();
-                const sought = after === null || after < before;
+                const sought = after === null || Math.abs(after - before) > 3; // 1 s of play
                 const from = now();
                 if (open) {
                     await tap('.abp-player [data-act="play"]');
@@ -1098,8 +1099,8 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 const asked = bookPlays.filter(x => x.s >= from).map(x => x.url.replace(/^.*\/Play/, ''));
                 const m = /bookPositionTicks=(\d+)/i.exec(asked[0] || '');
                 const startsAt = m ? +m[1] / 1e7 : null;
-                xfail('a book ended into a song, DogEar\'s skip back twice, then Play: the song isn\'t sought, and the book starts where the skips put it',
-                    open && !sought && startsAt !== null && startsAt < live.rt - 5, { open, song: [before, after], asked, startsAt });
+                check('a book ended into a song, DogEar\'s skip forward twice, then Play: the song isn\'t sought, and the book starts where the skips put it',
+                    open && !sought && near(startsAt, 2 * step, 3), { open, step, song: [before, after], asked, startsAt });
                 await stopAndSettle().catch(() => {});
             }
 

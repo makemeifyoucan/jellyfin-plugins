@@ -9095,6 +9095,132 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- fix 4: the player page of a stopped book (dogear-stopped-book-controls). Book 1 at 12:00 with its
+    // player open, then Stop (DogEar's): the page stays. Its skips and the slider pick where Play starts the book; they
+    // and Stop send nothing to Jellyfin (it may play something else), and Play's request carries the place picked.
+    const stoppedBook = async (extra = {}, file = 'aaaa1111aaaa1111aaaa1111aaaa1111', at = 12 * 60) => {
+        const t = await setup('#/home', extra);
+        t.a = await addAudio(t.w, file, at);
+        await wait(1300);
+        await openQueue(t.w);
+        t.player = () => t.doc.querySelector('.abp-player');
+        t.player().querySelector('[data-act="stop"]').click();
+        await waitFor(() => !t.hub.item(), 3000);
+        await wait(500);
+        let seeks = 0;
+        const seek = t.pm.seek;
+        t.pm.seek = function () { seeks++; return seek.apply(this, arguments); };
+        t.sent = () => ({ seeks: seeks + t.pm.nativeSeeks.length + t.pm.msSeeks.length, stops: t.pm.stopCalls, control: t.calls.filter(c => c.path === 'Audiobooks/Control').length });
+        t.before = t.sent();
+        t.plays = id => t.calls.filter(c => c.path === 'Audiobooks/Books/' + id + '/Play').map(c => c.query || {});
+        return t;
+    };
+    const ticksOf = q => q && q.bookPositionTicks != null ? Number(q.bookPositionTicks) / TICKS : null;
+    const near = (a, b, slack) => typeof a === 'number' && Math.abs(a - b) <= slack;
+    {
+        const t = await stoppedBook();
+        const open = !!t.player();
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        const slider = t.player().querySelector('input[type="range"]');
+        const shown = slider && Number(slider.value);
+        t.player().querySelector('[data-act="stop"]').click();
+        await wait(300);
+        const sent = t.sent();
+        check('a stopped book\'s player: two skips forward and Stop send nothing to Jellyfin (no seek, no Stop, no Control request)', open
+            && sent.seeks === t.before.seeks && sent.stops === t.before.stops && sent.control === t.before.control, { open, before: t.before, sent });
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(1500);
+        const q = t.plays('book1')[0];
+        check('...then Play: the book starts 60 s on from where it stopped (the two skips added up)', near(ticksOf(q), 13 * 60, 2) && !q.fromStart, { q, shown });
+        t.w.close();
+    }
+    {
+        // The player's slider, after a render: the place shown and Play's place are where it was dragged.
+        const t = await stoppedBook();
+        const slider = t.player().querySelector('input[type="range"]');
+        slider.value = String(Number(slider.max || 1000) / 2);
+        slider.dispatchEvent(new t.w.Event('change'));
+        await wait(1200);
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(1500);
+        const q = t.plays('book1')[0], sent = t.sent();
+        check('a stopped book\'s player: the slider dragged, then Play: nothing sent meanwhile, and the book starts where it was dragged',
+            ticksOf(q) !== null && Math.abs(ticksOf(q) - 12 * 60) > 30 && sent.seeks === t.before.seeks && sent.control === t.before.control, { q, sent });
+        t.w.close();
+    }
+    {
+        // Into another file of book 2 (three files of 5:00): a skip back from 0:10 into Part 1, then the book page's Play.
+        const t = await stoppedBook({ __play: placedPlay, ['Audiobooks/Locate/' + BOOK2_PAGE]: { LibraryId: 'abc00000000000000000000000000001', BookId: 'book2', Author: 'Brandon Sanderson' } },
+            multiFiles[1].ItemId, 10);
+        t.player().querySelector('[data-act="back"]').click();
+        await wait(300);
+        const sent = t.sent(), early = t.plays('book2').length;
+        t.w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
+        await wait(800);
+        const play = t.doc.querySelector('.abp-book [data-act="resume"]');
+        if (play) {
+            play.click();
+        }
+        await waitFor(() => !!t.hub.item(), 4000);
+        await wait(500);
+        const q = t.plays('book2')[0];
+        check('a stopped book\'s player: a skip back into another file, then the book page\'s Play: nothing sent, and the book starts at the place picked, in Part 1',
+            !!play && !early && sent.seeks === t.before.seeks && sent.control === t.before.control && near(ticksOf(q), 5 * 60 + 10 - 30, 2)
+            && t.hub.item().Id === multiFiles[0].ItemId, { play: !!play, early, sent, q, item: t.hub.item() && t.hub.item().Id });
+        t.w.close();
+    }
+    {
+        // Play from beginning (the book page's) after a skip: the book's start, not the place picked.
+        const t = await stoppedBook({ __play: plan => wait(1500).then(() => plan) });
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        t.doc.querySelector('.abp-book [data-act="restart"]').click();
+        await wait(50);
+        t.doc.querySelector('.abp-confirm [data-id="ok"]').click();
+        await waitFor(() => !!t.hub.item(), 4000);
+        await wait(500);
+        const q = t.plays('book1')[0];
+        check('a stopped book, a skip, then Play from beginning: from the book\'s start, not the place picked', q && q.fromStart === 'true' && q.bookPositionTicks == null
+            && t.hub.element().currentTime < 2, { q, t: t.hub.element() && t.hub.element().currentTime });
+        t.w.close();
+    }
+    for (const [how, at, press] of [['skip forward into the skipped end credits, then Play', 27 * 60 + 50, ['fwd', 'play']], ['Next into the skipped end credits', 15 * 60, ['next']]]) {
+        // The credits book: a place in its skipped end credits is kept like any other, and Play starts it there, where
+        // it ends at once (the listener picked a place past its end); Next into them ends the book, as before the fix.
+        const t = await stoppedBook(Object.assign({}, CRED_ROUTES, { __play: (plan, q) => Object.assign(plan, { StartPositionTicks: Number(q.bookPositionTicks || 0) }) }), CRED, at);
+        const finishedBefore = finished(t.calls);
+        for (const act of press) {
+            t.player().querySelector('[data-act="' + act + '"]').click();
+            await wait(act === 'play' ? 3000 : 300);
+        }
+        await wait(1500);
+        const q = t.plays('book5')[0];
+        check(`a stopped credits book, ${how}: the book finished (once)${press.length > 1 ? ', started at the place picked' : ''}`, finishedBefore === 0 && finished(t.calls) === 1
+            && (press.length === 1 || near(ticksOf(q), 28 * 60 + 20, 2)), { finished: finished(t.calls), q, next: nextStarted(t.calls) });
+        t.w.close();
+    }
+    {
+        // A song playing in Jellyfin's own player after the book stopped: the skips don't seek it, Stop doesn't stop it.
+        const t = await stoppedBook({ __pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [t.itemFor(SONG)] });
+        await waitFor(() => t.pm.jellyfinPlays.join() === SONG, 3000);
+        await wait(300);
+        t.before = t.sent();
+        t.player().querySelector('[data-act="back"]').click();
+        await wait(300);
+        t.player().querySelector('[data-act="stop"]').click();
+        await wait(300);
+        const sent = t.sent();
+        check('a stopped book\'s player while a song plays in Jellyfin\'s player: its skip back and Stop leave the song alone',
+            t.pm.jellyfinPlays.join() === SONG && sent.seeks === t.before.seeks && sent.stops === t.before.stops && sent.control === t.before.control, { sent, before: t.before });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

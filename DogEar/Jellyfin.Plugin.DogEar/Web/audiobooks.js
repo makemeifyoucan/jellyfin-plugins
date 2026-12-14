@@ -69,6 +69,7 @@
         planned: { at: 0 },    // the last start playBook asked for, its record (planPending, keepPause, watchStart)
         resolving: false,      // the playing file's book is being loaded
         creditsAllowed: null,  // {book, index}: a credits chapter the listener picked on purpose (creditsPick)
+        pickedBook: null,      // the stopped book whose place (fileIndex, pos) was picked since its stop (stoppedHere)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
@@ -665,6 +666,7 @@
     // until this one's are known (applySavedRate, applySavedBoost), plain if it turns out to be none.
     function resolveNewFile(id) {
         state.playing = false;
+        state.pickedBook = null;
         state.resolving = true;
         resolveItem(id).then(function (bookId) {
             if (!bookId) {
@@ -1602,6 +1604,13 @@
 
     function playBook(bookId, opts) {
         opts = opts || {};
+        // A Play of a stopped book with no place of its own (DogEar's button, the book page's Play) starts at the place
+        // picked on its player since (seekBook). Any start takes the pick.
+        if (state.pickedBook === normId(bookId) && detailIs(bookId) && opts.chapterIndex == null && opts.bookPositionTicks == null
+            && !opts.fromStart) {
+            opts = { bookPositionTicks: fileStart(state.fileIndex) + state.pos };
+        }
+        state.pickedBook = null;
         if (remoteDogEar()) {
             // DogEar on the device controlled from here starts it, as it would from its own player, and reports it.
             var to = remote, name = to.name || 'the other device', asked = to.asked = normId(bookId);
@@ -1621,7 +1630,8 @@
         // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
         var chosen = detailIs(bookId) && opts.chapterIndex != null && state.detail.Chapters[opts.chapterIndex];
         var there = chosen ? { file: chosen.FileIndex, pos: chosen.StartTicks }
-            : detailIs(bookId) && opts.bookPositionTicks != null ? placeAt(opts.bookPositionTicks) : null;
+            : detailIs(bookId) && opts.bookPositionTicks != null ? placeAt(opts.bookPositionTicks)
+                : detailIs(bookId) && opts.fromStart ? { file: 0, pos: 0 } : null;
         if (there) {
             state.fileIndex = there.file;
             state.pos = there.pos;
@@ -2001,6 +2011,14 @@
             remoteDo('seek', { n: targetBookTicks }, { pos: targetBookTicks });
             return;
         }
+        if (stoppedHere()) {
+            var to = placeAt(targetBookTicks); // where Play starts it (playBook), in skipped end credits too
+            state.fileIndex = to.file;
+            state.pos = to.pos;
+            state.pickedBook = normId(state.detail.Book.Id);
+            render();
+            return;
+        }
         // While a start is on its way with its place known (planPlaced) the place is where it goes, not the old stream
         // still playing: a seek then is a new start, as one into another file is.
         var at = place(), start = fileStart(at.file);
@@ -2014,6 +2032,14 @@
         } else {
             startMove({ bookPositionTicks: targetBookTicks }, inFile);
         }
+    }
+
+    // The book shown is stopped on this device: not playing, no change under way, Jellyfin's player this device's (none
+    // counts), and no device controlled from here. Its player page's slider and skips then pick where Play starts it,
+    // and Stop sends nothing: Jellyfin's player holds no file of the book (it may play a song: not DogEar's to move).
+    // Jellyfin's Cast to a receiver without DogEar isn't here: those reach the cast book, as before.
+    function stoppedHere() {
+        return !!state.detail && !state.playing && !switching() && playingHere() && !remoteDogEar();
     }
 
     // A seek or a chapter that starts the book again (seekBook, goChapter). A paused book stays paused, in the file or
@@ -2190,10 +2216,13 @@
             remoteDo('stop');
             return;
         }
+        var idle = stoppedHere(); // read before dropPlan ends a start on its way
         clearSleep();
         state.planned.watch = null; // the listener stopped it: no start-up retry
         dropPlan();
-        askStop();
+        if (!idle) {
+            askStop();
+        }
         refreshShelfSoon();
     }
 
@@ -3331,6 +3360,7 @@
             to.loading = null;
             if (remote === to && to.last && String(to.last.book) === id) {
                 state.detail = d;
+                state.pickedBook = null;
                 showRemote();
             }
         }, function () {
