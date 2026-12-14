@@ -349,11 +349,122 @@ async function hlsTranscodeUrl() {
         && si.mimeType === 'application/x-mpegURL' && si.playMethod === 'Transcode', { url: si.url, mimeType: si.mimeType });
 }
 
+// ---- Jellyfin's player is paused once stopped, ended or destroyed
+
+// htmlAudioPlayer/plugin.js (12.4): its stop (236-268) pauses its element, then onEndedInternal (htmlMediaHelper.js
+// 342-361) resets its src (resetSrc, 188-192), whose load drops the queued 'pause'; an end fires the element's 'pause'
+// (passed on, 359-361) in the task of its 'ended', then onEndedInternal; destroy (270-273) unbinds the element's events
+// and resets its src. paused() is the element's (506-513). A play's src load leaves the element paused, and its play()
+// fires 'play', passed on as 'unpause' (355-357), whatever it was before.
+async function jellyfinPlayerPausedWhenOver() {
+    const name = "Jellyfin's player: ";
+    const t = setup();
+    const heard = [];
+    t.Events.on(t.own, 'pause', () => heard.push('pause'));
+    t.Events.on(t.own, 'unpause', () => heard.push('unpause'));
+    t.Events.on(t.pm, 'playbackstart', () => heard.push('playbackstart'));
+    const since = n => heard.slice(n).join();
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    check(name + "a play: 'unpause', before 'playbackstart'", since(0) === 'unpause,playbackstart' && t.own.paused() === false, heard);
+    let n = heard.length;
+    t.pm.pause(t.own);
+    await turns();
+    n = heard.length;
+    await t.pm.play({ items: [song('s2')] });
+    await turns();
+    check(name + "a play while it is paused: 'unpause' (the stop for it gives no 'pause')", since(n) === 'unpause,playbackstart' && t.own.paused() === false, heard.slice(n));
+    n = heard.length;
+    await t.pm.stop();
+    await turns();
+    check(name + "stopped: paused, no 'pause'", t.pm.paused(t.own) === true && since(n) === '', heard.slice(n));
+    await t.pm.play({ items: [song('s3')] });
+    await turns();
+    n = heard.length;
+    t.pm.jellyfinEnded();
+    const atOnce = since(n);
+    await turns();
+    check(name + "ended: paused, its 'pause' at once", t.pm.paused(t.own) === true && atOnce === 'pause' && since(n) === 'pause', heard.slice(n));
+    await t.pm.play({ items: [song('s4')] });
+    await turns();
+    n = heard.length;
+    t.own.destroy();
+    await turns();
+    check(name + "destroyed: paused, no 'pause'", t.pm.paused(t.own) === true && since(n) === '', heard.slice(n));
+    t.pm.unpause(t.own);
+    await turns();
+    check(name + "destroyed: its element's events unbound, an unpause heard by none", since(n) === '', heard.slice(n));
+}
+
+// ---- a destroyed Jellyfin's player reports no end
+
+// htmlAudioPlayer/plugin.js (12.4) 270-273: destroy unbinds its element's events and resets its src, so no end reaches
+// it (onEnded, 320-322) until its next play binds them again (111-114).
+async function destroyedReportsNoEnd() {
+    const name = "Jellyfin's player destroyed: ";
+    const t = setup();
+    await t.pm.play({ items: [song('s1'), song('s2')] });
+    await turns();
+    t.own.destroy();
+    const stops = t.pm.stops.length;
+    t.pm.jellyfinEnded();
+    await turns();
+    check(name + 'an end reports no stop, the queue kept', t.pm.stops.length === stops && t.pm.playlist.length === 2 && t.pm.jellyfinPlays.join() === 's1',
+        { stops: t.pm.stops.length - stops, playlist: t.pm.playlist.length, plays: t.pm.jellyfinPlays });
+    await t.pm.play({ items: [song('s3')] });
+    await turns();
+    const again = t.pm.stops.length;
+    t.pm.jellyfinEnded();
+    await turns();
+    check(name + 'after its next play, an end reports its stop', t.pm.stops.length === again + 1 && t.pm.getCurrentPlayer() === null, t.pm.stops.length - again);
+}
+
+// ---- a play with another device's player current is that player's
+
+// playbackmanager.js 2115-2126 (an async function): with a player current that isn't local, enableRemotePlayers false
+// throws 'Remote players are disabled'; otherwise the play is the current player's play(options). Nothing local plays.
+async function playWithARemotePlayer() {
+    const name = "a play, another device's player current: ";
+    const t = setup();
+    const asked = [];
+    const remote = { name: 'Remote', id: 'remote', isLocalPlayer: false, play: o => { asked.push(o); return t.window.Promise.resolve('sent'); } };
+    t.pm.setActivePlayer(remote, { id: 'sessB', deviceName: 'B', supportedCommands: [] });
+    const o = { items: [book('b1')] };
+    const answer = await t.pm.play(o);
+    await turns();
+    check(name + 'its play() is given the options, and answers', asked.length === 1 && asked[0] === o && answer === 'sent', { asked: asked.length, answer });
+    check(name + 'nothing plays here, nothing fails', !t.pm.streamInfos.length && !t.pm.jellyfinPlays.length && !t.pm.failedPlays.length
+        && t.pm.getCurrentPlayer() === remote, { streams: t.pm.streamInfos.length, failed: t.pm.failedPlays });
+    const why = p => p.then(() => null, e => String((e && e.message) || e));
+    const disabled = await why(t.pm.play({ items: [book('b2')], enableRemotePlayers: false }));
+    check(name + "enableRemotePlayers false: rejected, 'Remote players are disabled'", disabled === 'Remote players are disabled' && asked.length === 1, disabled);
+    delete remote.play;
+    const none = await why(t.pm.play({ items: [book('b3')] }));
+    check(name + 'a player without play(): rejected', !!none && !t.pm.streamInfos.length && !t.pm.failedPlays.length, { none, failed: t.pm.failedPlays });
+}
+
+// ---- onPlaybackChanging reads the player's state before its item
+
+// playbackmanager.js 3614-3617: getPlayerState(activePlayer) first, then currentItem(activePlayer).ServerId, which
+// throws for a player current with nothing loaded: the state is read all the same.
+async function changingReadsTheStateFirst() {
+    const name = 'onPlaybackChanging, the stand-in current with nothing loaded: ';
+    const t = setup();
+    let reads = 0;
+    t.player.getVolume = () => { reads++; return 1; };
+    t.pm.setActivePlayer(t.player);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    check(name + 'its state read, then the throw (swallowed)', reads === 1 && t.pm.failedPlays.length === 1 && !t.pm.streamInfos.length,
+        { reads, failed: t.pm.failedPlays });
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
     pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
-    failingPlayGivesUp, hlsTranscodeUrl];
+    failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
+    changingReadsTheStateFirst];
 
 run(async () => {
     for (const section of SECTIONS) {
