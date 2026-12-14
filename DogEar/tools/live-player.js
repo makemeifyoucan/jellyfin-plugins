@@ -743,8 +743,8 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         // (played in Jellyfin), Multi Book's first file is queued after it (Add to queue), and a chapter of the second
         // file picked on DogEar's player (standing in for Now Playing) starts it: a new play of the book's files, which
         // jellyfin-web makes its whole queue. The queued file goes back after the book's files, and plays at its end.
-        // Jellyfin's queue is set to repeat all first: that play's new queue resets it (playqueuemanager.js 42), and DogEar
-        // puts it back (dogear-repeat-mode-kept).
+        // Jellyfin's queue is set to repeat all first: that play's new queue resets it (`playqueuemanager.js:42` at 12.4),
+        // and DogEar puts it back (dogear-repeat-mode-kept).
         {
             const from = now();
             const chapter = await page.evaluate(async ids => {

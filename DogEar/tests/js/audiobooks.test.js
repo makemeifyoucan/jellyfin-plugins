@@ -9537,6 +9537,160 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- review round 1 (xhigh) of R2's batch: what its findings showed
+    {
+        // Book 2 playing from a start of DogEar's (a chapter picked in Part 3); its details since list no Part 3 (its
+        // files changed on the server while that file plays), installed by a favourite: look resolves the file once,
+        // not again at every look (found: a forced request for the book each time).
+        const t = await setup('#/home', { __play: atChapter(multi) });
+        await addAudio(t.w, MULTI_IDS[0], 60);
+        await wait(1300);
+        await openQueue(t.w);
+        pickChapter(t, 2);
+        await waitFor(() => playingItem(t) === MULTI_IDS[2], 4000);
+        await wait(1000);
+        t.routes['Audiobooks/Books/book2'] = Object.assign({}, multi, { Files: multiFiles.slice(0, 2), Chapters: multi.Chapters.slice(0, 2) });
+        const gets = () => t.calls.filter(c => c.path === 'Audiobooks/Books/book2' && c.type !== 'POST').length, from = gets();
+        t.doc.querySelector('.abp-player [data-act="favorite"]').click();
+        await wait(10000);
+        check('a start\'s book whose details since list no longer the file playing: no request for them at every look', gets() - from <= 2 && playingItem(t) === MULTI_IDS[2],
+            { requests: gets() - from });
+        t.w.close();
+    }
+    {
+        // Book 1 ends into book 2's first file, queued after it, and DogEar's player looks up that file's book (its
+        // details held): Stop on the player page still stops it (found: Stop sent nothing, book 1 shown as stopped).
+        const t = await setup('#/home');
+        const a = await addAudio(t.w, A1, 30 * 60 - 20);
+        await wait(1300);
+        await t.pm.queue({ items: [t.itemFor(MULTI_IDS[0])] });
+        await openQueue(t.w);
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => /\/Audiobooks\/Books\/book2$/.test(new URL(url).pathname) ? new Promise(() => {}) : getJSON(url);
+        await playToEnd(t.w, a);
+        await waitFor(() => playingItem(t) === MULTI_IDS[0], 4000);
+        await wait(500);
+        const stops = t.pm.stopCalls;
+        t.doc.querySelector('.abp-player [data-act="stop"]').click();
+        await wait(1500);
+        check('a book ending into another book\'s file whose details are being looked up: Stop stops it', t.pm.stopCalls > stops && !t.hub.item(),
+            { stops: t.pm.stopCalls - stops, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // Book 1 paused, then book 2 started from its page; its details shown before its file plays, a skip forward
+        // there: book 2 plays (found: book 1's Pause carried over into book 2's start).
+        const t = await setup('#/home', Object.assign({ __play: placedPlay, __pm: { delay: 2500 } }, BOOK2_LOCATE));
+        const a = await addAudio(t.w, A1, 12 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        const paused = a.paused;
+        t.w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
+        await wait(800);
+        t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        await wait(1700);
+        await openQueue(t.w);
+        const shown = playerTitle(t), before = playingItem(t);
+        t.doc.querySelector('.abp-player [data-act="fwd"]').click();
+        await waitFor(() => MULTI_IDS.includes(playingItem(t)), 10000);
+        await wait(1500);
+        check('a book paused, another started, then a skip in it before its file plays: that book plays', paused && shown === 'The Final Empire' && before === A1
+            && MULTI_IDS.includes(playingItem(t)) && !t.hub.element().paused, { paused, shown, before, item: playingItem(t), elementPaused: t.hub.element().paused });
+        t.w.close();
+    }
+    {
+        // A file of book 2 alone in Jellyfin's queue with a song after it, paused: Jellyfin's Next goes on to the song, as
+        // while it plays (found: DogEar's start of Part 2, the song moved after the whole book).
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true }, __play: atChapter(multi) });
+        await t.pm.play({ items: [t.itemFor(MULTI_IDS[0]), t.itemFor(SONG)], startPositionTicks: 60 * TICKS });
+        await turns();
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.pm.nextTrack();
+        await waitFor(() => songPlays(t), 4000);
+        await wait(500);
+        check('a book\'s file paused in a queue with a song after it: Jellyfin\'s Next plays the song, no start of DogEar\'s', songPlays(t)
+            && !posted(t.calls, 'Audiobooks/Books/book2/Play').length, { song: t.pm.jellyfinPlays, starts: posted(t.calls, 'Audiobooks/Books/book2/Play').length });
+        t.w.close();
+    }
+    {
+        // A stopped book's Play while a song plays in Jellyfin's player, then a skip forward before the server answers:
+        // the song isn't sought, and the book starts 30 s on from its place (found: the song sought, the skip lost).
+        const t = await stoppedBook({ __pm: { jellyfinPlayer: true }, __play: plan => wait(1500).then(() => plan) });
+        await t.pm.play({ items: [t.itemFor(SONG)] });
+        await waitFor(() => songPlays(t), 3000);
+        await wait(300);
+        t.before = t.sent();
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(300);
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        const sent = t.sent();
+        await waitFor(() => playingItem(t) === A1, 6000);
+        await wait(1000);
+        const q = t.plays('book1').pop();
+        check('a stopped book\'s Play while a song plays in Jellyfin\'s player, then a skip before the server answers: the song not sought, the book from 30 s on',
+            sent.seeks === t.before.seeks && playingItem(t) === A1 && near(ticksOf(q), 12 * 60 + 30, 2), { sent, before: t.before, q });
+        t.w.close();
+    }
+
+    {
+        // Will's rule (14 Dec): a place picked on a stopped book lapses as the page is hidden (the phone locked, the tab
+        // left): Play then resumes at the place the server keeps, and the player shows where the book stopped again.
+        const t = await stoppedBook();
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        setHidden(t.doc, true);
+        await wait(1000);
+        setHidden(t.doc, false);
+        await wait(1200);
+        const label = t.player().querySelector('.abp-pos, .abp-time, .abp-elapsed');
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(1500);
+        const q = t.plays('book1')[0];
+        check('a stopped book, a skip forward, then the page hidden and shown again: Play resumes at the server\'s place, not the place picked',
+            !!q && ticksOf(q) === null && !q.fromStart, { q, shown: label && label.textContent });
+        t.w.close();
+    }
+
+    {
+        // Book 1 playing; book 2 started from its page, its details shown, then book 5's Play from its page refused by
+        // the server before book 2's play fails (twice): book 1 shown again (found: book 2 stayed shown, the newest
+        // start being book 5's).
+        const t = await setup('#/home', Object.assign({
+            'Audiobooks/Locate/fedc0000000000000000000000000005': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book5', Author: 'J. Doe' },
+            __play: (plan, q) => plan.BookId === 'book5' ? REFUSED() : placedPlay(plan, q)
+        }, BOOK2_LOCATE, CRED_ROUTES));
+        await addAudio(t.w, A1, 12 * 60);
+        await wait(1300);
+        const play = t.pm.play;
+        let rejected = 0;
+        t.pm.play = function (o) {
+            if (o && o.ids && o.ids.some(id => MULTI_IDS.includes(id))) {
+                rejected++;
+                return wait(2000).then(() => Promise.reject(new Error('item lookup failed')));
+            }
+            return play.apply(this, arguments);
+        };
+        t.w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
+        await wait(800);
+        t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        await wait(1700); // book 2's details shown, its play on its way
+        t.w.location.hash = '#/details?id=fedc0000000000000000000000000005&serverId=srv1';
+        await wait(300);
+        t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        await wait(20000);
+        await openQueue(t.w);
+        await wait(500);
+        check('book 2\'s start shown, book 5\'s refused, then book 2\'s play failing: book 1, still playing, shown again', rejected >= 1 && playerTitle(t) === 'Project Hail Mary'
+            && playingItem(t) === A1, { rejected, shown: playerTitle(t), item: playingItem(t) });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

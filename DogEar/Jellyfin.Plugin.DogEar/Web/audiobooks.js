@@ -69,7 +69,8 @@
         planned: { at: 0 },    // the last start playBook asked for, its record (planPending, keepPause, watchStart)
         resolving: false,      // the playing file's book is being loaded
         creditsAllowed: null,  // {book, index}: a credits chapter the listener picked on purpose (creditsPick)
-        pickedBook: null,      // the stopped book whose place (fileIndex, pos) was picked since its stop (stoppedHere)
+        pickedBook: null,      // {id, file, pos}: the stopped book whose place was picked since its stop, and its place before
+                               // (stoppedHere, dropPick)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
@@ -542,6 +543,16 @@
 
     var MEDIA_ERRORS = { 1: 'aborted', 2: 'network', 3: 'decode', 4: 'source not supported' };
 
+    // Events jellyfin-web's Events fires on DogEar's player (not on its element: onPlayer).
+    function onPlayerEvents(player, types, fn) {
+        var events = jellyfin('events') || window.Events;
+        if (events) {
+            types.forEach(function (type) {
+                events.on(player, type, fn);
+            });
+        }
+    }
+
     // The player's audio element. Its events are caught at the document (media events don't bubble, but capture sees
     // them), so handlers can be added before the player has made its element. Handlers run in the order added; one that
     // throws doesn't stop the others (its error is still reported, as a listener's would be).
@@ -666,8 +677,11 @@
             render();
             return;
         }
-        if (fileIndexOf(id) < 0 && state.planned.book === normId(state.detail.Book.Id)) {
-            resolveNewFile(id); // the start that showed this book never played (Jellyfin's play failed): the file is another's
+        // A book shown whose file isn't the one playing: a start that showed it never played (Jellyfin's play failed),
+        // so the file is another book's. Not where the file was found to be this book's (details since without it), nor
+        // the book of the device controlled from here.
+        if (fileIndexOf(id) < 0 && !remoteDogEar() && normId(resolveCache[id]) !== normId(state.detail.Book.Id)) {
+            resolveNewFile(id);
             return;
         }
         if (seekLandedInPlan) {
@@ -1389,16 +1403,6 @@
         });
     }
 
-    // Events jellyfin-web's Events fires on DogEar's player (not its element's).
-    function onPlayerEvents(player, types, fn) {
-        var events = jellyfin('events') || window.Events;
-        if (events) {
-            types.forEach(function (type) {
-                events.on(player, type, fn);
-            });
-        }
-    }
-
     // The book's end at its skipped end credits: their start reached (checkCreditsAndUpNext), Next into them
     // (nextChapter), a seek into them in another file (seekBook). An item queued after the book (queuedAfterBook)
     // follows it, as at the end of its last file (hookPlaybackEvents): the book is only marked finished, and the queue
@@ -1629,7 +1633,8 @@
         // A Play of a stopped book with no place of its own (DogEar's button, the book page's Play) starts at the place
         // picked on its player since (seekBook). Any start takes the pick.
         var here = detailIs(bookId);
-        if (state.pickedBook === normId(bookId) && here && opts.chapterIndex == null && opts.bookPositionTicks == null && !opts.fromStart) {
+        var pick = state.pickedBook;
+        if (pick && pick.id === normId(bookId) && here && opts.chapterIndex == null && opts.bookPositionTicks == null && !opts.fromStart) {
             opts = { bookPositionTicks: fileStart(state.fileIndex) + state.pos };
         }
         state.pickedBook = null;
@@ -1760,7 +1765,7 @@
     function startLocally(pm, plan, planned) {
         var files = (plan.ItemIds || []).map(normId);
         var queued = queuedWithBook(pm, files); // read before the play replaces Jellyfin's queue
-        // Its new queue resets the repeat mode too (playqueuemanager.js 42, setPlaylist): read now, put back below.
+        // Its new queue resets the repeat mode too (`playqueuemanager.js:42` at 12.4, setPlaylist): read now, put back below.
         var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode();
         try {
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
@@ -1828,7 +1833,7 @@
 
     // A start within the book keeps the repeat mode (Repeat all, Repeat one) that its play reset, once the play has settled
     // (jellyfin-web resets it in the play's own callback, which runs before, whether the player's play went or failed:
-    // playbackmanager.js 2369-2373, 2770-2777): only while the queue still holds the book and the mode is still the
+    // `playbackmanager.js` 2369-2373 and 2770-2777 at 12.4): only while the queue still holds the book and the mode is still the
     // reset's RepeatNone, whatever happened since, so a newer start's own put-back leaves the mode already back. A mode
     // set during the stream's load is lost (dogear-repeat-set-during-start-lost).
     function putBackRepeat(pm, files, mode) {
@@ -2053,9 +2058,9 @@
         }
         if (stoppedHere()) {
             var to = placeAt(targetBookTicks); // where Play starts it (playBook), in skipped end credits too
+            state.pickedBook = state.pickedBook || { id: normId(state.detail.Book.Id), file: state.fileIndex, pos: state.pos };
             state.fileIndex = to.file;
             state.pos = to.pos;
-            state.pickedBook = normId(state.detail.Book.Id);
             render();
             return;
         }
@@ -2064,7 +2069,9 @@
         var at = place(), start = fileStart(at.file);
         var f = state.detail.Files[at.file], credits = skippedCreditsStart(state.detail);
         var inFile = !!f && targetBookTicks >= start && targetBookTicks < start + f.RuntimeTicks;
-        if (inFile && !planPlaced()) {
+        // A start of the book on its way to Jellyfin's player here, which holds another item meanwhile (a song after the
+        // book's end): a seek is a new start too, not that item's.
+        if (inFile && !planPlaced() && (audioEl() || !planPending() || !playingHere())) {
             seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
         } else if (credits >= 0 && targetBookTicks >= credits) {
             // Skipped end credits in another file: a start there would play them until the first look.
@@ -2074,12 +2081,35 @@
         }
     }
 
-    // The book shown is stopped on this device: not playing, no change under way, Jellyfin's player this device's (none
+    // The book shown is stopped on this device: not playing, DogEar's player holding no file (none being looked up), no
+    // change under way (Jellyfin's to an item after the book's end included), Jellyfin's player this device's (none
     // counts), and no device controlled from here. Its player page's slider and skips then pick where Play starts it,
     // and Stop sends nothing: Jellyfin's player holds no file of the book (it may play a song: not DogEar's to move).
     // Jellyfin's Cast to a receiver without DogEar isn't here: those reach the cast book, as before.
     function stoppedHere() {
-        return !!state.detail && !state.playing && !switching() && playingHere() && !remoteDogEar();
+        return !!state.detail && !state.playing && !state.resolving && !playingId() && !switching() && !changing() && playingHere()
+            && !remoteDogEar();
+    }
+
+    // The book's own Pause: it plays here, paused, with no start on its way (state.paused is then the old file's, and a
+    // start asked for since plays unless its Pause was kept for it: state.planned.pause).
+    function ownPause() {
+        return state.playing && state.paused && !planPending();
+    }
+
+    // A place picked on a stopped book is the listener's choice of the moment: it lapses as the page is hidden (Will, 14
+    // Dec), so Play there later resumes at the place the server keeps, which another device may have moved on meanwhile.
+    // The player shows the place it had before the pick again.
+    function dropPick() {
+        var p = state.pickedBook;
+        if (p) {
+            state.pickedBook = null;
+            if (detailIs(p.id)) {
+                state.fileIndex = p.file;
+                state.pos = p.pos;
+                render();
+            }
+        }
     }
 
     // A seek or a chapter that starts the book again (seekBook, goChapter). A paused book stays paused, in the file or
@@ -2087,7 +2117,7 @@
     // its stream paused as it comes (holdPause, pauseAsTapped). inFile: in the file a start on its way goes to, whose
     // stream the player may already hold paused. A stopped book's move plays (state.playing is false).
     function startMove(opts, inFile) {
-        var kept = state.planned.pause || (state.playing && state.paused && { held: true }), was = state.planned;
+        var kept = state.planned.pause || (ownPause() && { held: true }), was = state.planned;
         playBook(state.detail.Book.Id, opts);
         if (kept && state.planned !== was) {
             state.planned.pause = { held: inFile && kept.held };
@@ -2239,14 +2269,22 @@
     }
 
     function prevChapter() {
+        var c = prevTarget();
+        if (c) {
+            goChapter(c.Index);
+        }
+    }
+
+    // Where Previous goes: the chapter's start, or the chapter before once near its start.
+    function prevTarget() {
         var c = currentChapter();
         if (!c) {
-            return;
+            return null;
         }
         var into = bookPos() - c.BookStartTicks;
         // 0 turns the restart off: Previous always goes to the chapter before (the first chapter restarts).
         var threshold = (cfg && cfg.PreviousChapterThresholdSeconds != null ? cfg.PreviousChapterThresholdSeconds : 5) * TICKS;
-        goChapter(threshold > 0 && into > threshold ? c.Index : Math.max(0, c.Index - 1));
+        return threshold > 0 && into > threshold ? c : chapters()[Math.max(0, c.Index - 1)];
     }
 
     function nextChapter() {
@@ -2703,8 +2741,24 @@
     // A paused book's Next and Previous are DogEar's chapter moves in any book, so they keep the Pause across files
     // (startMove). Not Next at its last chapter: Jellyfin's own goes on through its queue, as after the book's end.
     function pausedChapterNav(next) {
-        var c = state.playing && state.detail && (state.paused || state.planned.pause) && currentChapter();
+        var c = state.playing && state.detail && (ownPause() || state.planned.pause) && currentChapter();
         return !!c && (!next || !!chapters()[c.Index + 1]);
+    }
+
+    // Whether a paused book's Next or Previous (pausedChapterNav) keeps to Jellyfin's queue, as the same press while it
+    // plays would: the chapter it goes to is in the file playing, or in the queue's entry beside it (after it for Next).
+    // Otherwise (the book's other files not queued there: a song after one of its files) the press is jellyfin-web's
+    // own. A start on its way, or the device controlled from here, has no queue here to keep to.
+    function inQueueOrder(pm, next) {
+        var c = next ? chapters()[currentChapter().Index + 1] : prevTarget();
+        var file = state.detail.Files[c.FileIndex];
+        if (!audioEl() || planPending() || c.FileIndex === place().file || !file) {
+            return Promise.resolve(true);
+        }
+        return queueOf(pm).then(function (q) {
+            var beside = q && q.list[q.at + (next ? 1 : -1)];
+            return !q || (!!beside && normId(beside.Id) === normId(file.ItemId));
+        });
     }
 
     // Jellyfin's playbackManager, hooked once: its playback events, and next and previous (the lock screen and the
@@ -2745,11 +2799,19 @@
             }
             pm[name] = function () {
                 prevPress = false;
-                var next = name === 'nextTrack';
-                if ((chapterNavActive() || pausedChapterNav(next)) && (audioEl() || remoteOn() || planPending())) {
-                    return next ? nextChapter() : prevChapter();
+                var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
+                if (!(audioEl() || remoteOn() || planPending())) {
+                    return orig.apply(pm, args);
                 }
-                return orig.apply(pm, arguments);
+                if (chapterNavActive()) {
+                    return move();
+                }
+                if (pausedChapterNav(next)) {
+                    return inQueueOrder(pm, next).then(function (ours) {
+                        return ours ? move() : orig.apply(pm, args);
+                    });
+                }
+                return orig.apply(pm, args);
             };
         });
     }
@@ -7380,6 +7442,7 @@
     var caughtUp = false; // shown again since the last pagehide (which comes before every stay in the browser's cache)
     function onVisibility() {
         if (document.hidden) {
+            dropPick();
             clearInterval(secondTimer);
             secondTimer = null;
             pageWatcher.disconnect();
