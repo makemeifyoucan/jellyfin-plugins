@@ -108,26 +108,36 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
             return (null, $"same-code.js's answer doesn't read ({ex.Message}): {shown}");
         }
     }
-    catch (System.ComponentModel.Win32Exception ex)
+    catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
     {
-        return (null, "node didn't run: " + ex.Message);
+        return (null, "node didn't run on the pairs: " + ex.Message);
     }
     finally
     {
-        Directory.Delete(dir, true);
+        try
+        {
+            Directory.Delete(dir, true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A temp folder left behind fails no check.
+        }
     }
 }
 
 // strip() and StripComments on what sci.js may come to hold: every character of the Basic Multilingual Plane around a
 // line of code, so each that one trims and the other keeps shows (.NET's Trim takes char.IsWhiteSpace, which
-// JavaScript's \s doesn't match alike); an opening block that isn't one; Windows line ends. \n splits lines, and a lone
-// surrogate isn't text.
+// JavaScript's \s doesn't match alike); the opening block's own trims (TrimStart before /*, TrimEnd after */), with
+// white space .NET trims and characters it doesn't (U+200B, U+FEFF, U+180E); an opening block that isn't one; Windows
+// line ends. \n splits lines, and a lone surrogate isn't text.
 var bmp = Enumerable.Range(0, 0x10000).Select(c => (char)c).Where(c => c != '\n' && !char.IsSurrogate(c));
+var aroundHeader = new[] { 0xA0, 0x85, 0x1680, 0x3000, 0x200B, 0xFEFF, 0x180E }.Select(c => $"{(char)c}/* x */{(char)c}\ny;");
 string[] edges =
-{
+[
     "", "/* x */", "/* x */ y;", "  /* a\n b */\n c;", "/* never closed\nx;", "a;\n/* not the opening one\n */\nb;",
     "/* a */\n/* b */\nc;", string.Join('\n', bmp.Select(c => $"{c}x;{c}")), "\r\n\r\n// c\r\n\r", "x; // tail\n   //only\n\t/\n",
-};
+    .. aroundHeader,
+];
 
 // One node run: sci.js, two changes of code, then the edge cases.
 var compared = SameCode(new[] { (source, stripped), ("return\nx;", "return x;"), ("a;\nb;", "a;\nb;\nc;") }
@@ -135,7 +145,8 @@ var compared = SameCode(new[] { (source, stripped), ("return\nx;", "return x;"),
 var sciJs = compared.Results?[0];
 Check("script: the source's code", sciJs is { Code: null }, sciJs?.Code ?? compared.Output);
 Check("script: strip() in tools/check-served.js gives the same bytes", sciJs is { Strip: null }, sciJs?.Strip ?? compared.Output);
-Check("script: a change of code is caught", compared.Results?.Skip(1).Take(2).All(r => r.Code is not null) == true, compared.Output);
+Check("script: a change of code is caught", compared.Results?.Skip(1).Take(2)
+    .All(r => r.Code?.StartsWith("stripped, it isn't the same code", StringComparison.Ordinal) == true) == true, compared.Output);
 var edgeDiffers = compared.Results?.Skip(3).Select((r, i) => r.Strip is null ? null : $"edge case {i + 1}, {r.Strip}")
     .FirstOrDefault(d => d is not null);
 Check("strip: tools/check-served.js's strip() gives the same bytes on edge cases", compared.Results is not null && edgeDiffers is null, edgeDiffers ?? compared.Output);

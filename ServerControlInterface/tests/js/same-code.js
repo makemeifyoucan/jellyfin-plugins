@@ -43,6 +43,7 @@ function tokensOf(which, text) {
     }
 }
 
+// The source as StripComments got it: a byte order mark the plugin's StreamReader drops is already gone.
 function compare(source, served) {
     const a = tokensOf('the source', source), b = tokensOf('served', served);
     const failed = a.error || b.error;
