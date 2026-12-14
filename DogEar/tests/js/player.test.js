@@ -31,7 +31,7 @@ function book(id, minutes, extra) {
     return Object.assign({ Id: id, Name: 'File ' + id, Type: 'AudioBook', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: minutes * MIN, Container: 'm4b', AudioCodec: 'aac' }, extra || {});
 }
 const isStatic = url => /[?&]Static=true/.test(url);
-const idOf = url => (/\/Audio\/([^/]+)\//.exec(url) || [])[1];
+const idOf = url => (/\/Audio\/([^/]+)\//i.exec(url) || [])[1];
 // A remote source's own site (another origin than the page's, http://srv): give it to an IsRemote item's Path.
 const REMOTE_SITE = 'https://books.example.com/';
 
@@ -1849,7 +1849,7 @@ run(async () => {
         const t = await setup({ items: { r1: R, t1: T }, pm: { answer: item => (item.Id === 't1' ? 'Transcode' : null) } });
         await t.pm.play({ items: [T] });
         await turns();
-        check('boost (a remote source the server transcodes): CORS kept', t.el().getAttribute('src').indexOf('http://srv/Audio/t1/') === 0
+        check('boost (a remote source the server transcodes): CORS kept', /^http:\/\/srv\/audio\/t1\//i.test(t.el().getAttribute('src'))
             && t.el().getAttribute('crossorigin') === 'anonymous', t.el().getAttribute('crossorigin'));
         await t.pm.play({ items: [R] });
         await turns();

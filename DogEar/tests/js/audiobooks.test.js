@@ -7262,7 +7262,7 @@ run(async () => {
     // next: Jellyfin's item, or the id of one (a song unless it is a book's file).
     const SONG = 'ffff0000ffff0000ffff0000ffff0000';
     const queuedAfterBook = async (next, opts = {}) => {
-        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: Object.assign({}, CFG16, PLAY_CREDITS) }));
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __cfg: Object.assign({}, CFG16, PLAY_CREDITS), __pm: { jellyfinPlayer: true } }));
         t.pmOptions.videoPlayer = !!opts.videoPlayer;
         t.pmOptions.nextEpisodeAutoPlay = !opts.noAutoPlay;
         t.next = typeof next === 'string' ? t.itemFor(next) : next;
