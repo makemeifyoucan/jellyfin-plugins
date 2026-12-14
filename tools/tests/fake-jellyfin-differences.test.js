@@ -144,7 +144,7 @@ async function stopRemovesOnlyTheCurrentPlayer() {
 
 // ---- Jellyfin's player pauses
 
-// playbackmanager.js 4100-4116: paused, pause and unpause call the player's own, so the fake's Jellyfin player needs
+// playbackmanager.js 4102-4118: paused, pause and unpause call the player's own, so the fake's Jellyfin player needs
 // them (htmlAudioPlayer/plugin.js 487-513: its element's; 'pause' and 'unpause' passed on, 355-361).
 async function jellyfinPlayerPauses() {
     const name = "Jellyfin's player current: ";
@@ -174,7 +174,7 @@ async function jellyfinPlayerPauses() {
 
 // ---- pause, unpause and playPause reach the player given
 
-// playbackmanager.js 4088-4116: the player given, or the current one when the argument is undefined (a default
+// playbackmanager.js 4088-4118: the player given, or the current one when the argument is undefined (a default
 // parameter: a null reaches nobody); playPause calls the player's own playPause when it has one (4090-4092), else
 // this.unpause or this.pause with that player.
 async function pauseReachesThePlayerGiven() {

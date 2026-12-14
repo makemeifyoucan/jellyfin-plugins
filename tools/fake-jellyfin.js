@@ -639,8 +639,9 @@ function makePlaybackManager(window, player, options) {
             setCurrent(null);
         }
     }
-    // jellyfin-web's (playbackmanager.js 796-857): 'localplayer' with a local player current does nothing; with none, or
-    // another device's, no player is current (and no target is held); trySetActivePlayer('localplayer') does nothing.
+    // jellyfin-web's (playbackmanager.js setActivePlayer 805-825, trySetActivePlayer 827-866): 'localplayer' with a local
+    // player current does nothing; with none, or another device's, no player is current (and no target is held);
+    // trySetActivePlayer('localplayer') does nothing.
     // A player, or its name among options.remotePlayers (none by that name: 'null player'), becomes current with its
     // target: at once with setActivePlayer, a turn later with trySetActivePlayer (its pairing: a session's resolves at
     // once; autocast.js and the cast menu use it, with the player's name). A local player needs no target given.
@@ -871,7 +872,7 @@ function makePlaybackManager(window, player, options) {
             const profile = r[1];
             pm.profiles.push(profile);
             const source = playbackInfo(item, profile, { startTicks: startPosition, method: playOptions.method });
-            // getOptimalMediaSource's supportsDirectPlay (12.4 lines 507-518 and 599-620; only for a start, not a change
+            // getOptimalMediaSource's supportsDirectPlay (12.4 lines 508-545 and 610-630; only for a start, not a change
             // of stream): a remote source at an http address, direct-playable, plays from that address (a browser's
             // appHost has RemoteVideo, and its host answers here).
             source.enableDirectPlay = source.SupportsDirectPlay && source.Protocol === 'Http' && /^https?:/.test(source.Path);
@@ -1161,8 +1162,8 @@ function makePlaybackManager(window, player, options) {
         return later().then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));
     };
     // What jellyfin-web queues for the items given, by the first one's type (translateItemsForPlayback,
-    // `playbackmanager.js:1815`): a lone Episode, the series' episodes from it on (getEpisodePlaybackPromise, 2068); a
-    // Photo, its folder's (getNonItemTypePromise, 1931); each a new item. Otherwise the items themselves.
+    // `playbackmanager.js:1824`): a lone Episode, the series' episodes from it on (getEpisodePlaybackPromise, 2056); a
+    // Photo, its folder's (getNonItemTypePromise, 1928); each a new item. Otherwise the items themselves.
     function translated(items) {
         const first = items[0] || {}, fresh = ids => ids.map(id => {
             const item = Object.assign({}, (options.library || {})[id]);
@@ -1253,7 +1254,8 @@ function makePlaybackManager(window, player, options) {
         }
         return Promise.resolve();
     };
-    // jellyfin-web's seek with no player named and none current throws (changeStream, canPlayerSeek: 12.4 line 1679).
+    // jellyfin-web's seek with no player named and none current throws (changeStream, canPlayerSeek: 12.4 lines
+    // 1686-1710, the throw at 1687-1689).
     pm.seek = function (ticks, p) {
         if (!(p || current)) {
             throw new Error('player cannot be null');
@@ -1298,7 +1300,7 @@ function makePlaybackManager(window, player, options) {
     pm.playMethod = () => (player.streamInfo ? player.streamInfo.playMethod : null);
     pm.getCurrentPlayer = () => current;
     pm.isPlaying = () => !!current && current.currentSrc() != null;
-    // jellyfin-web's (playbackmanager.js 4088-4116): the player given, or the current one when none is (a default
+    // jellyfin-web's (playbackmanager.js 4088-4118): the player given, or the current one when none is (a default
     // parameter: a null given reaches no player); playPause asks the player's own playPause when it has one, else goes
     // on to unpause or pause, through the object (a wrapper on either sees it). Own properties, as DogEar's wrap check
     // watches only those.
