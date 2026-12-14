@@ -632,39 +632,7 @@
         if (id !== state.itemId) {
             state.itemId = id;
             if (fileIndexOf(id) < 0) {
-                // A different book (or a file of no book DogEar knows) started: the last book's speed and voice boost
-                // stay until this one's are known (applySavedRate, applySavedBoost), plain if it turns out to be none.
-                state.playing = false;
-                state.resolving = true;
-                resolveItem(id).then(function (bookId) {
-                    if (!bookId) {
-                        state.detail = null;
-                        plainSound();
-                        clearSleep(); // a book's timer, not this one's
-                        if (bookId === null) {
-                            retryResolve(id);
-                        }
-                        return;
-                    }
-                    return loadDetail(bookId, true).then(function (d) {
-                        if (state.itemId === id) {
-                            state.detail = d;
-                            state.fileIndex = Math.max(0, fileIndexOf(id));
-                            state.pos = 0; // not the last book's place, should the player let go of the file unread
-                            state.playing = true;
-                            applySavedRate();
-                            applySavedBoost();
-                        }
-                    });
-                }).catch(function (err) {
-                    state.detail = null;
-                    if (!notFound(err)) {
-                        retryResolve(id);
-                    }
-                }).then(function () {
-                    state.resolving = false;
-                    tick(); // show the real position straight away
-                });
+                resolveNewFile(id);
                 return;
             }
             applySavedRate();
@@ -691,6 +659,42 @@
         checkSleep();
         checkCreditsAndUpNext();
         render();
+    }
+
+    // A different book (or a file of no book DogEar knows) started (look): the last book's speed and voice boost stay
+    // until this one's are known (applySavedRate, applySavedBoost), plain if it turns out to be none.
+    function resolveNewFile(id) {
+        state.playing = false;
+        state.resolving = true;
+        resolveItem(id).then(function (bookId) {
+            if (!bookId) {
+                state.detail = null;
+                plainSound();
+                clearSleep(); // a book's timer, not this one's
+                if (bookId === null) {
+                    retryResolve(id);
+                }
+                return;
+            }
+            return loadDetail(bookId, true).then(function (d) {
+                if (state.itemId === id) {
+                    state.detail = d;
+                    state.fileIndex = Math.max(0, fileIndexOf(id));
+                    state.pos = 0; // not the last book's place, should the player let go of the file unread
+                    state.playing = true;
+                    applySavedRate();
+                    applySavedBoost();
+                }
+            });
+        }).catch(function (err) {
+            state.detail = null;
+            if (!notFound(err)) {
+                retryResolve(id);
+            }
+        }).then(function () {
+            state.resolving = false;
+            tick(); // show the real position straight away
+        });
     }
 
     // Paused or playing (look, keepPause): the sleep timer stands still while paused, and bedtime's starts on play.
@@ -1629,61 +1633,70 @@
         // The book's details don't depend on the Play request (it changes nothing they show): asked for alongside it.
         var detail = loadDetail(bookId, true);
         detail.catch(function () {});
+        var start = { planned: planned, opts: opts, pm: pm, send: send, detail: detail, pressedAt: pressedAt,
+            overtaken: overtaken };
         return (pm ? send() : viaServer(send)).then(function (plan) {
-            if (overtaken()) {
-                return; // a newer start was asked for meanwhile, or a Stop or the book's end overtook this one
-            }
-            if (plan && !plan.Error && plan.ItemIds) {
-                planned.file = normId(plan.ItemIds[plan.StartIndex || 0]);
-                planned.same = planned.file === playingId();
-            } else {
-                planned.at = 0; // nothing to wait for: where the player is counts again
-                tickSoon();
-            }
-            if (plan && plan.Error) {
-                toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.' : 'Could not start playback: ' + plan.Error);
-                diag('play error', plan.Error);
-                sendDiagnostics('play error: ' + plan.Error);
-                return;
-            }
-            plan.pressedAt = pressedAt;
-            diag('plan', { ms: Date.now() - pressedAt });
-            if (pm) {
-                startLocally(pm, plan, planned);
-            }
-            // A retry (the first attempt never started) asks again with the same options, "from the beginning" too:
-            // the server clears the place only once the book really starts.
-            watchStart(plan, {
-                tried: false,
-                run: function () {
-                    if (pm) {
-                        startLocally(pm, plan, planned);
-                        return Promise.resolve();
-                    }
-                    return viaServer(send).catch(function () {});
-                }
-            });
-            return detail.then(function (d) {
-                if (overtaken()) {
-                    return; // a newer start was asked for meanwhile (the place and the sleep timer are its own), or a Stop
-                }
-                state.detail = d;
-                state.fileIndex = plan.StartIndex || 0;
-                state.pos = plan.StartPositionTicks || 0;
-                planned.placed = true;
-                var picked = opts.chapterIndex != null && d.Chapters[opts.chapterIndex];
-                state.creditsAllowed = picked && picked.IsCredits ? { book: d.Book.Id, index: picked.Index } : null;
-                if (opts.chapterIndex != null) {
-                    retargetSleep(); // a chapter picked
-                } else {
-                    sleepJumped(); // a start at another place (a seek across files, a bookmark)
-                }
-                render();
-            });
+            return planAnswered(start, plan);
         }, function () {
             planned.at = 0;
             tickSoon();
             toast('Could not start playback');
+        });
+    }
+
+    // The server's answer to a start playBook asked for (start: its record planned, opts, the local player pm or none,
+    // send, the book's details on their way, pressedAt, overtaken): played here, or the error told.
+    function planAnswered(start, plan) {
+        var planned = start.planned, opts = start.opts, pm = start.pm, overtaken = start.overtaken;
+        if (overtaken()) {
+            return; // a newer start was asked for meanwhile, or a Stop or the book's end overtook this one
+        }
+        if (plan && !plan.Error && plan.ItemIds) {
+            planned.file = normId(plan.ItemIds[plan.StartIndex || 0]);
+            planned.same = planned.file === playingId();
+        } else {
+            planned.at = 0; // nothing to wait for: where the player is counts again
+            tickSoon();
+        }
+        if (plan && plan.Error) {
+            toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.' : 'Could not start playback: ' + plan.Error);
+            diag('play error', plan.Error);
+            sendDiagnostics('play error: ' + plan.Error);
+            return;
+        }
+        plan.pressedAt = start.pressedAt;
+        diag('plan', { ms: Date.now() - start.pressedAt });
+        if (pm) {
+            startLocally(pm, plan, planned);
+        }
+        // A retry (the first attempt never started) asks again with the same options, "from the beginning" too: the
+        // server clears the place only once the book really starts.
+        watchStart(plan, {
+            tried: false,
+            run: function () {
+                if (pm) {
+                    startLocally(pm, plan, planned);
+                    return Promise.resolve();
+                }
+                return viaServer(start.send).catch(function () {});
+            }
+        });
+        return start.detail.then(function (d) {
+            if (overtaken()) {
+                return; // a newer start was asked for meanwhile (the place and the sleep timer are its own), or a Stop
+            }
+            state.detail = d;
+            state.fileIndex = plan.StartIndex || 0;
+            state.pos = plan.StartPositionTicks || 0;
+            planned.placed = true;
+            var picked = opts.chapterIndex != null && d.Chapters[opts.chapterIndex];
+            state.creditsAllowed = picked && picked.IsCredits ? { book: d.Book.Id, index: picked.Index } : null;
+            if (opts.chapterIndex != null) {
+                retargetSleep(); // a chapter picked
+            } else {
+                sleepJumped(); // a start at another place (a seek across files, a bookmark)
+            }
+            render();
         });
     }
 
