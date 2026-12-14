@@ -38,7 +38,8 @@ function standIn(window, Events) {
         name: 'Stand-in Audio Player', id: 'standinplayer', isLocalPlayer: true, isPaused: false, destroys: 0, stops: 0,
         canPlayMediaType: type => type === 'Audio',
         canPlayItem: item => item.Type === 'AudioBook',
-        getDeviceProfile: () => window.Promise.resolve({ DirectPlayProfiles: [{ Type: 'Audio' }] }),
+        gate: null, // a promise, to hold every play's device profile (the fake asks this player's for every play) until it settles
+        getDeviceProfile: () => (p.gate || window.Promise.resolve()).then(() => ({ DirectPlayProfiles: [{ Type: 'Audio' }] })),
         play: () => { p.isPaused = false; return window.Promise.resolve(); },
         stop() {
             p.stops++;
@@ -88,9 +89,37 @@ async function currentItemOfThePlayerGiven() {
     check(name + 'a player with its own currentItem is asked', (t.pm.currentItem(telling) || {}).Id === 'told');
 }
 
+// ---- onPlaybackChanging reads the current player's item first, whichever player it is
+
+// playbackmanager.js 3614-3617: onPlaybackChanging reads currentItem(activePlayer).ServerId before it stops anything.
+// Jellyfin's player stopped for a book stays current with nothing loaded until the book starts (onPlaybackStarted); a
+// second play in that time throws there, synchronously in playAfterBitrateDetect (2643-2646), so not in
+// onPlaybackRejection's catch (2409-2410) but in playInternal's last one, which swallows it (2412-2416): nothing plays.
+async function changingReadsTheCurrentItem() {
+    const name = "onPlaybackChanging, Jellyfin's player current with nothing loaded: ";
+    const t = setup();
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    let open;
+    t.player.gate = new t.window.Promise(resolve => { open = resolve; });
+    t.pm.play({ items: [book('b1')] });
+    await turns();
+    check(name + "(Jellyfin's player stopped for the book, still current, holds nothing)",
+        t.pm.getCurrentPlayer() === t.own && t.pm.currentItem(t.own) === null && t.pm.stops.length === 1, t.pm.stops.length);
+    const stops = t.pm.stops.length;
+    t.pm.play({ items: [song('s2')] });
+    await turns();
+    check(name + 'a second play throws, swallowed', t.pm.failedPlays.length === 1 && t.pm.failedPlays[0].itemId === 's2', t.pm.failedPlays);
+    check(name + 'and stops nothing', t.pm.stops.length === stops, t.pm.stops.length);
+    open();
+    await turns();
+    check(name + 'the song never plays', t.pm.jellyfinPlays.join() === 's1', t.pm.jellyfinPlays);
+    check(name + 'the book plays', t.pm.getCurrentPlayer() === t.player && (t.pm.currentItem(t.player) || {}).Id === 'b1');
+}
+
 // ---- the run
 
-const SECTIONS = [currentItemOfThePlayerGiven];
+const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem];
 
 run(async () => {
     for (const section of SECTIONS) {

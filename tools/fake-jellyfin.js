@@ -45,8 +45,9 @@
  * wiring as initMediaPlayer, player data kept on the player (getPlayerData returns the player: streamInfo,
  * isChangingStream), _currentPlayer (made when a player first becomes current, as jellyfin-web makes it: a fresh page
  * has none; then null or the player), play/playInternal/playAfterBitrateDetect/createStreamInfo,
- * onPlaybackChanging (reading currentItem(activePlayer).ServerId first, which throws for a player left current with
- * nothing loaded; playInternal's last catch swallows it, as jellyfin-web's does: nothing plays), onPlaybackStopped
+ * onPlaybackChanging (reading currentItem(activePlayer).ServerId first, whichever player is current, Jellyfin's own
+ * too, which throws for a player left current with nothing loaded; playInternal's last catch swallows it, as
+ * jellyfin-web's does: nothing plays), onPlaybackStopped
  * (state.NextMediaType and NextItem set before its 'playbackstop' events), onPlaybackError with
  * enablePlaybackRetryWithTranscoding, changeStream/changeStreamToUrl/setSrcIntoPlayer (the new stream's
  * resetSubtitleOffset false), getCurrentTicks, currentItem (the item of the player given, Jellyfin's own included; with
@@ -876,12 +877,15 @@ function makePlaybackManager(window, player, options) {
         return later().then(() => playAfterBitrateDetect(item, playOptions, onStarted).catch(onPlaybackRejection))
             .catch(e => { pm.failedPlays.push({ itemId: item.Id, error: String(e && (e.message || e)) }); });
     }
+    // jellyfin-web's (playbackmanager.js 3614-3650) reads currentItem(activePlayer).ServerId first (3617), whichever
+    // player is current: one left current with nothing loaded throws there, before anything stops.
     function onPlaybackChanging(newItem, samePlayer) {
         if (current === own) {
+            void pm.currentItem(own).ServerId;
             return own.changing(newItem);
         }
         const state = getPlayerState();
-        const serverId = pm.currentItem(current).ServerId; // throws for a player left current with nothing loaded
+        const serverId = pm.currentItem(current).ServerId;
         Events.off(player, 'stopped', onPlaybackStopped);
         return player.stop(!samePlayer).then(() => {
             player.streamInfo = null;
