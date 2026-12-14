@@ -51,9 +51,20 @@ offline, with `--refdir`, it keeps what is installed, which must then hold acorn
 of the repository's own tools (`tools/tests/`), and checks each plugin's shipped `.js` files against the organization
 rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A plugin's
 `tests/organization.json` lists what it still carries (`{}` when nothing); a plugin without it fails. Each script must
-also stay the same code when the plugin's server sends it without its comments (the opening `/* */` block, whole-line
-`//` comments, blank lines and the white space around each line): nothing else in it spans lines, no string or template
+also stay the same code when sent without its comments (the opening `/* */` block, whole-line `//` comments, blank
+lines and the white space around each line: `tools/strip.js`): nothing else in it spans lines, no string or template
 literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and stripped).
+A script marked `Strip="true"` in its project is stripped by the build (`tools/strip-scripts.targets`, from
+`Directory.Build.targets`), which stops on a marked file that isn't a `.js` in the project's folder, or on two of one
+manifest name. Mark only a plugin's own scripts, files (not links) in its `Jellyfin.Plugin.*/` folder outside `bin/`,
+`obj/` and `node_modules/`: those are what `check-served.js` checks. Its server sends the resource as it is: stripped a
+second time, a script can lose more (`/* a */`, then `/* b */` on the next line, loses `/* b */` too). Any other script
+is sent as its plugin's server sends it, which may strip it in its own code by the same rule or send it whole. A build
+without the tests (`./build.sh --no-tests`, a plain `dotnet build`) strips without that check. A build whose strip step
+isn't up to date (from a clean `obj/`, or after a change to one of the inputs `tools/strip-scripts.targets` lists) needs
+Node.js: without it the build fails (`MSB3073`; on Linux, the `node` command's exit code 127) rather than embed a script
+with its comments. The stripped copies are in the project's `obj/<configuration>/net10.0/[<runtime
+identifier>/]stripped/`.
 A compiler, analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build,
 `build.sh`'s or a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one,
 a plain `dotnet build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no
@@ -212,7 +223,9 @@ from `tools/checks.js` (`const { check, run } = require('../../../tools/checks')
 ... })`): each FAIL detail on its line, a stray promise rejection or a run that stops early as a FAIL naming where
 (`onPass` and `onRejection` are in its header). A suite of a script that plays media can take the browser's media
 elements and jellyfin-web 12.4's playbackManager from `tools/fake-jellyfin.js` (its header says how). `build.sh` and
-`tools/package.py` find it by its `build.yaml`. Add
+`tools/package.py` find it by its `build.yaml`. Device scripts it sends without their comments are marked
+`Strip="true"` in its project (`<EmbeddedResource Include="Web\x.js" Strip="true" />`), and it sends the resource as
+it is: the build strips them, with no copy of the rule in the plugin. Add
 the project to the solution with `dotnet sln jellyfin-plugins.sln add <Folder>/Jellyfin.Plugin.<Name>` and a row to
 the table above. Its settings page follows *Settings pages* below, with a jsdom test of it in `tests/js/page.test.js`
 (it loads and saves the settings).

@@ -82,6 +82,9 @@ as its last line, and exits non-zero on a failure.
   also hits books in DogEar's player or pages. A patch every plugin needs gets an item for each, plus an `all-` item.
   The copy names the parts specific to its own players or pages; the other conversation adapts it rather than pasting
   it, or compares it with its own fix and takes what it missed.
+- The build's own steps in `tools/` (`Directory.Build.targets` and what it imports) aren't shipped code, though they
+  shape what ships. One strips device scripts: a plugin that starts stripping its scripts' comments marks them
+  `Strip="true"` in its project (`tools/strip-scripts.targets`) rather than writing its own copy of the rule.
 - When your plugin conflicts with Web Client Fixes, Web Client Fixes changes: add a `wcf-` item.
 
 ## Each plugin alone
@@ -182,10 +185,12 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   with a table of handlers.
 - Code on every DOM change, `timeupdate`, timer tick or request returns at once when its feature is off or the page
   isn't its own. It reads no layout before that. A timer does nothing while the page is hidden.
-- A plugin's server may send its scripts without their comments and the white space around each line, so nothing but
-  a script's opening `/* */` comment spans lines: no string or template literal text, and no other comment.
-  `tools/check-served.js <Folder>` checks it in every build that runs the tests.
-- Over 500 lines: a test enforces its size as the server sends it (stripped where it strips, then compressed) and its
+- A plugin's scripts may reach devices without their comments and the white space around each line: stripped by the
+  build when marked `Strip="true"` (and then sent as they are, never stripped again), or by the plugin's own server code
+  by the same rule (`tools/strip.js`). So nothing but a script's opening `/* */` comment spans lines: no string or
+  template literal text, and no other comment. `tools/check-served.js <Folder>` checks it in every build that runs the
+  tests.
+- Over 500 lines: a test enforces its size as devices get it (stripped where it is, then compressed) and its
   list of wraps. Over 2,000 lines: also its start-up time (`tools/live-start.js`). Raise a budget only on purpose, and
   say why in the commit.
 - Server code on every request returns after one check when its feature is off.

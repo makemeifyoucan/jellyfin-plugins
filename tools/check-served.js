@@ -2,17 +2,17 @@
 // node tools/check-served.js <Folder>. build.sh runs it for each plugin it builds and tests, after
 // tools/check-organization.js.
 //
-// Web Client Fixes (FixesController.StripComments), Server Control Interface (PageScript.StripComments) and DogEar
-// (ClientController.StripComments) send their device scripts without the /* */ block each opens with, whole-line //
-// comments, blank lines, and the white space around each line, step for step as strip() below does (their tests compare
-// the two, byte for byte, so a branch that changes the rule fails them unless it changes all four). Every other line
-// break stays, so automatic semicolons fall as written. That is safe only while nothing else in the script spans lines:
-// a string continued with a \ at a line's end, a template literal over lines, or another /* */ comment over lines would
-// come out changed, or broken. Home Load Probe is held to it too, ready for the same step (Plugin TODOs
-// hlp-strip-comments-served); a plugin that strips another way changes strip() below first.
+// A plugin's device scripts may reach devices without the /* */ block each opens with, whole-line // comments, blank
+// lines, and the white space around each line, by the rule of strip() in tools/strip.js: a script marked
+// Strip="true" in its project is stripped by the build (tools/strip-scripts.targets); any other is sent as its
+// plugin's server sends it, which may strip it in its own code by the same rule (a test of the plugin's holds that
+// code to strip(), byte for byte) or send it whole. Every plugin's scripts are held to the rule either way. Every other
+// line break stays, so automatic semicolons fall as written. That is safe only while nothing else in the script spans
+// lines: a string continued with a \ at a line's end, a template literal over lines, or another /* */ comment over
+// lines would come out changed, or broken.
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
-// order mark it starts with left out first (as the plugins' StreamReader does):
+// order mark it starts with left out first (as the build's strip does, and a plugin reading the script as text):
 // - Spans: no token (a string, a template literal's text; its ${ } parts may span lines) holds a \n, and no comment
 //   does but the /* */ block the script opens with, in the lines strip() drops. Each is named by its lines.
 // - Same code: the script as strip() leaves it has the source's tokens, each with the same text, and a line break
@@ -27,73 +27,8 @@ const path = require('path');
 
 // acorn as check-organization.js loads it (exit 2, saying to run npm ci, when it is missing), and its list of scripts.
 const { acorn, scripts } = require('./check-organization');
-
-// ---------------------------------------------------------------- the plugins' strip
-
-// .NET's string.Trim() set (char.IsWhiteSpace): JavaScript's \s, less U+FEFF, plus U+0085.
-const WHITE = '[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
-const LEADING = new RegExp(`^${WHITE}+`);
-const TRAILING = new RegExp(`${WHITE}+$`);
-const trimStart = s => s.replace(LEADING, '');
-const trimEnd = s => s.replace(TRAILING, '');
-const trim = s => trimEnd(trimStart(s));
-
-// The script as the plugins' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
-// when the script's first line starts with /* and nothing but white space and comments follows the block's */ on its
-// line; each line is trimmed; the empty ones go, and so do those after the opening block that hold only comments and
-// start with //; the rest are joined with \n.
-function strip(src) {
-    return kept(src).map(k => k.text).join('\n');
-}
-
-// The lines strip() keeps, trimmed, each with its line in the source. An opening block that stays keeps its lines
-// starting with //: one may hold its */, so the stripped text still parses. spans() fails every comment over lines but
-// a dropped opening block, a kept one included.
-function kept(src) {
-    const lines = src.split('\n');
-    const block = opening(lines);
-    return lines.slice(block.dropped).map((l, i) => ({ text: trim(l), line: block.dropped + i + 1 }))
-        .filter(k => k.text.length > 0 && !(k.line > block.lines && k.text.startsWith('//') && onlyComments(k.text)));
-}
-
-// The opening /* */ block: how many lines it takes (none when the first line doesn't start with /* or the block never
-// closes), and how many of them strip() drops: all of them when nothing but white space and comments follows its */ on
-// that line, else none (a line ending with */ may hold code between the block's own and a second comment). Its */ is
-// the first one after the /*.
-function opening(lines) {
-    if (!trimStart(lines[0]).startsWith('/*')) {
-        return { lines: 0, dropped: 0 };
-    }
-    for (let i = 0, from = lines[0].indexOf('/*') + 2; i < lines.length; i++, from = 0) {
-        const close = lines[i].indexOf('*/', from);
-        if (close >= 0) {
-            return { lines: i + 1, dropped: onlyComments(lines[i].slice(close + 2)) ? i + 1 : 0 };
-        }
-    }
-    return { lines: 0, dropped: 0 };
-}
-
-// Whether the rest of a line is only white space and comments: /* */ ones that close on it, and // ones. JavaScript
-// ends a // comment at a \r, U+2028 or U+2029 too, which the split at \n leaves inside the line: the rest goes on
-// after it.
-function onlyComments(rest) {
-    for (;;) {
-        rest = trimStart(rest);
-        if (rest.length === 0) {
-            return true;
-        }
-        if (rest.startsWith('//')) {
-            const end = rest.search(/[\r\u2028\u2029]/);
-            rest = end < 0 ? '' : rest.slice(end + 1);
-            continue;
-        }
-        const close = rest.startsWith('/*') ? rest.indexOf('*/', 2) : -1;
-        if (close < 0) {
-            return false;
-        }
-        rest = rest.slice(close + 2);
-    }
-}
+// The strip, after acorn: a copy of the tool without npm ci's packages stops above, as it says.
+const { strip, kept, opening, withoutBom } = require('./strip');
 
 // ---------------------------------------------------------------- the checks
 
@@ -141,7 +76,7 @@ function lineFinder(src) {
 function spans(src, { tokens, comments }) {
     const found = [];
     for (const t of tokens) {
-        // At \n, where the plugins split the script: a U+2028 in a string is served as it is. Only strings and template
+        // At \n, where the strip splits the script: a U+2028 in a string is served as it is. Only strings and template
         // literals' text can hold one (a regular expression with a line break in it doesn't parse).
         if (t.text.includes('\n')) {
             const kind = t.label === 'string' ? 'a string continued over lines' : 'a template literal over lines';
@@ -178,8 +113,8 @@ function sameCode(source, served) {
 // Every finding for a script, by line, and its stripped text. Throws acorn's SyntaxError when the source doesn't
 // tokenize; a stripped script that doesn't is a finding.
 function check(whole) {
-    // The plugins read the script through a StreamReader, which drops a UTF-8 byte order mark before StripComments.
-    const src = whole.replace(/^\uFEFF/, '');
+    // As the build's strip takes it, and a plugin reading the script as text (a StreamReader).
+    const src = withoutBom(whole);
     const source = read(src);
     const stripped = strip(src);
     const findings = spans(src, source);
