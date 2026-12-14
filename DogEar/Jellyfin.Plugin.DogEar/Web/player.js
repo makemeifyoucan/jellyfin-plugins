@@ -1490,8 +1490,8 @@
 
         // Jellyfin's own player, stopped for a book after a song, stays current with nothing loaded until the book's
         // start is reported (`playbackmanager.js` 12.4 lines 3627-3635, 3366). A play refused here, or stopped as its
-        // file loads, never is, and every later play then throws there (3617, 945-950): that player is let go, as
-        // removeCurrentPlayer would. Only Jellyfin's own audio player (DogEar/CLAUDE.md: the one exception to touching
+        // file loads, never is, and every later play then throws there (3617): that player is let go, as
+        // removeCurrentPlayer would (945-950). Only Jellyfin's own audio player (DogEar/CLAUDE.md: the one exception to touching
         // only DogEar's players), local and holding nothing: jellyfin-web's (htmlaudioplayer) or the desktop app's mpv
         // one (jellyfin-desktop native/mpvAudioPlayer.js line 47); its video player and readers are local players too.
         var AUDIO_PLAYERS = { htmlaudioplayer: true, mpvaudioplayer: true };
@@ -1534,7 +1534,9 @@
         // stop on a page change (themeMediaPlayer.js stopIfPlaying) names none too and can't be told apart: it counts
         // as a Stop, since a Stop lost would play the book after the listener stopped it.
         // The same while this player's file loads after a song: a Stop naming none, or Jellyfin's player left current
-        // (leftBehind), would find nothing to stop there. It goes to this player, and that player is let go. Not for the
+        // (leftBehind), would find nothing to stop there. It goes to this player, and that player is let go; before the
+        // file's play() arrives (its move noted as this player's), that player is let go at the Stop, so a play picked
+        // before the refused play() comes doesn't throw there (3617). Not for the
         // page's first book, nor once its move is over 15 s old: no move is known then (playbackManager is watched from
         // this player's first play() on, and a move is forgotten after PLAY_SETTLES), and the Stop is lost (a limit,
         // dogear-stop-while-loading-limits).
@@ -1547,7 +1549,7 @@
                 named = (info && info.nextItem) || null;
             });
             pm.stop = function (player) {
-                var letGoStop = (!player || player === self) && letGoUnderWay(pm);
+                var m = moveUnderWay(), letGoStop = (!player || player === self) && letGoUnderWay(pm);
                 stopAsked = !player || player === pm._currentPlayer || letGoStop ? endChange() : false;
                 var cur = pm._currentPlayer;
                 var toSelf = letGoStop || ((!player || player === cur) && (!cur || afterOther && leftBehind(pm)) && !!opts && !errorsLive && overtaken(opts));
@@ -1555,7 +1557,7 @@
                     return toSelf ? stop.call(this, self) : stop.apply(this, arguments);
                 } finally {
                     stopAsked = false;
-                    if (toSelf) {
+                    if (toSelf || (m && m.mine && m.stopped && !opts)) { // its play() refused when it comes: let go now
                         letGoOther(pm);
                     }
                 }

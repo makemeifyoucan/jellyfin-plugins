@@ -475,8 +475,9 @@ string Source(string name)
     return text.StartsWith('\ufeff') ? text[1..] : text;
 }
 
-// A file as DogEar sends it: a script without its comments (ClientController.StripComments), a style sheet as it is.
-byte[] AsSent(string name) => name.EndsWith(".js", StringComparison.Ordinal) ? Encoding.UTF8.GetBytes(ClientController.StripComments(Source(name))) : Embedded(name);
+// A file as DogEar sends it, from the server's own code (ClientController.AsSent, which its responses compress): a
+// script without its comments, a style sheet as it is.
+byte[] AsSent(string name) => ClientController.AsSent(name) ?? throw new InvalidOperationException("no web file " + name);
 
 // The scripts go out without their comments (dogear-strip-comments-served, as Web Client Fixes' since its 0.15.0).
 // StripComments on the edges of its rule, each case with what it gives...

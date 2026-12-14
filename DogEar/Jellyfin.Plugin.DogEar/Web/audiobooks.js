@@ -7015,7 +7015,7 @@
 
     // Jellyfin's sign-in without a reload (a sign-in, a session restored once the server answers, another user or
     // server): this user's settings are asked for at once, a hidden page too. jellyfin-web sends it from its own promise
-    // of the sign-in, which an error here would break (jellyfin-apiclient's connectionManager.js in jellyfin-web 12.4, onLocalUserSignIn 203-213).
+    // of the sign-in, which an error here would break (jellyfin-web 12.4's src/lib/jellyfin-apiclient/connectionManager.js, onLocalUserSignIn 203-213).
     function hookSignIn() {
         var sc = jellyfin('ServerConnections'), events = jellyfin('events');
         if (!sc || !events || sc.__abpSignIn) {

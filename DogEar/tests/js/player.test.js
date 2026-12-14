@@ -4106,6 +4106,31 @@ run(async () => {
         check('...: and a song after it', t.pm.jellyfinPlays.join() === 's1,s2' && who(t) === 'jellyfin', t.pm.jellyfinPlays);
         done(t, 'stop: a song, then a book, before its play()');
     }
+    for (const next of ['a song', 'another book']) {
+        // The Stop lets Jellyfin's player go at once: a play picked before the refused play() arrives plays.
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        t.pm.play({ items: [B] });
+        await turns();
+        const before = who(t) === 'jellyfin' && t.hub.item() === null;
+        await t.pm.stop();
+        const letGo = who(t) === null;
+        await t.pm.play({ items: [next === 'a song' ? song('s2') : C] });
+        await turns();
+        g.release();
+        await turns();
+        const plays = next === 'a song' ? t.pm.jellyfinPlays.join() === 's1,s2' && who(t) === 'jellyfin'
+            : t.hub.item() === C && t.el().paused === false && who(t) === 'dogear';
+        check(`a song, then a book, Stop before its play() arrives, then ${next} picked before that play() comes: it plays`,
+            before && letGo && plays && t.pm.failedPlays.length === 0 && reportsOf(t, 'start', 'b2').length === 0,
+            { before, letGo, current: who(t), jellyfin: t.pm.jellyfinPlays, item: t.hub.item() && t.hub.item().Id, failed: t.pm.failedPlays });
+        done(t, 'stop: a song, then a book, then ' + next + ' before its play()');
+    }
     for (const when of ['before nextTrack', 'with its PlaybackInfo on its way']) {
         // A song ends with a book queued after it, and Stop comes as the book is next.
         const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), g = gatedNext('b2');
