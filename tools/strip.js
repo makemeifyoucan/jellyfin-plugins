@@ -93,10 +93,12 @@ if (require.main === module) {
         process.exit(2);
     }
     const bytes = fs.readFileSync(input);
+    // Leaves out a leading byte order mark, as withoutBom() does. Made outside the try: only decode() says the bytes
+    // aren't UTF-8.
+    const decoder = new TextDecoder('utf-8', { fatal: true });
     let text;
     try {
-        // Leaves out a leading byte order mark, as withoutBom() does.
-        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        text = decoder.decode(bytes);
     } catch {
         console.error(`${input} isn't UTF-8: save it as UTF-8 to strip it`);
         process.exit(1);
