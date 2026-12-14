@@ -68,7 +68,4 @@ on an older commit, use a worktree at that commit (`git worktree add <dir> <comm
 
 ## Reviews and agents
 
-- `xhigh` (the root's rules): sci.js's top level (its wraps and listeners run before jellyfin-web's own scripts),
-  `Web/ScriptInjection.cs` and `Maintenance/MaintenanceStartupFilter.cs` (on every request), and the plugin's first
-  release.
 - Agent lanes split by file: the C#, `Web/sci.js`, and the pages (`Configuration/*.html`). Two lanes in one file: no.
