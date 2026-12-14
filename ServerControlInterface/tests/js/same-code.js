@@ -2,13 +2,12 @@
 // Whether a script as PageScript.StripComments serves it is what tools/check-served.js expects: the C# suite runs it on
 // sci.js and on edge cases.
 //   node ServerControlInterface/tests/js/same-code.js <source.js> <served.js> [<source.js> <served.js> ...]
-// Prints a JSON array, one entry for each pair: { strip, code, tokens }.
+// Prints a JSON array, one entry for each pair: { strip, code }.
 // - strip: null when the served script is what tools/check-served.js's strip() makes of the source, byte for byte (the
 //   rule build.sh checks every plugin's shipped scripts with), else its first line that differs.
 // - code: null when the served script has the source's tokens (acorn's, compared by their text), with a line break
 //   before each where the source has one, so automatic semicolons fall alike (check-served.js's sameCode()); else the
 //   first difference, or why either doesn't tokenize.
-// - tokens: the source's token count (0 when it doesn't tokenize).
 // Exits 0 having compared every pair, whatever they found; non-zero when it can't (a file missing, a bad call).
 const fs = require('fs');
 // The checks build.sh runs on every plugin's scripts, so this suite's are theirs.
@@ -32,11 +31,9 @@ function stripDiffers(source, served) {
 }
 
 function compare(source, served) {
-    let code, count = 0;
+    let code;
     try {
-        const a = read(source).tokens;
-        count = a.length;
-        const differs = sameCode(a, read(served).tokens);
+        const differs = sameCode(read(source).tokens, read(served).tokens);
         code = differs && differs.text;
     } catch (e) {
         if (!(e instanceof SyntaxError)) {
@@ -44,7 +41,7 @@ function compare(source, served) {
         }
         code = `doesn't tokenize: ${e.message}`;
     }
-    return { strip: stripDiffers(source, served), code, tokens: count };
+    return { strip: stripDiffers(source, served), code };
 }
 
 const files = process.argv.slice(2);
