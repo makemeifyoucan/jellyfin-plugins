@@ -125,7 +125,8 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
     }
 }
 
-// The opening block goes only when nothing but white space and comments follows its */, the first after its /*: the
+// The opening block goes only when nothing but white space and comments follows its */, the first after its /*; a line
+// starting with // goes only after it, and only when it holds only comments (a \r, U+2028 or U+2029 ends one): the
 // same rule as strip() in tools/check-served.js (and Web Client Fixes' StripComments).
 (string Name, string Source, string Stripped)[] headerCases =
 [
@@ -136,15 +137,20 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
     ("an empty block goes", "/**/\nvar a;", "var a;"),
     ("it goes with comments after its */", "/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
     ("it stays when a comment after its */ goes on over lines", "/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
-    ("it stays when a // comment after its */ ends at a \\r before code", "/* a */ // x\ry;\nz;", "/* a */ // x\ry;\nz;"),
-    ("it stays when a // comment after its */ ends at a U+2028 before code", "/* a */ // x\u2028y;\nz;", "/* a */ // x\u2028y;\nz;"),
-    ("it stays when a // comment after its */ ends at a U+2029 before code", "/* a */ // x\u2029y;\nz;", "/* a */ // x\u2029y;\nz;"),
     ("it goes with a // comment after its */ and a Windows line end", "/* a\r\n */ // b\r\nx;", "x;"),
+    ("it keeps its own lines starting with //, which may hold its */", "/* a\n// b */ code(); /* c */\n// d\nx();", "/* a\n// b */ code(); /* c */\nx();"),
+    .. new[] { ("\r", "\\r"), ("\u2028", "U+2028"), ("\u2029", "U+2029") }.SelectMany(t => new (string, string, string)[]
+    {
+        ($"it stays when a // comment after its */ ends at a {t.Item2} before code", $"/* a */ // x{t.Item1}y;\nz;", $"/* a */ // x{t.Item1}y;\nz;"),
+        ($"it goes when a // comment after its */ ends at a {t.Item2} before another comment", $"/* a\n */ // x{t.Item1}// y{t.Item1}/* z */\nw;", "w;"),
+        ($"a line starting with // stays when code follows a {t.Item2} in it", $"foo();\n  // note{t.Item1}bar();\nbaz();", $"foo();\n// note{t.Item1}bar();\nbaz();"),
+        ($"a line starting with // goes when only comments follow a {t.Item2} in it", $"foo();\n// a{t.Item1} // b{t.Item1}/* c */{t.Item1}\nbaz();", "foo();\nbaz();"),
+    }),
 ];
 foreach (var (name, input, expected) in headerCases)
 {
     var got = PageScript.StripComments(input);
-    Check($"strip: the opening block: {name}", got == expected, JsonSerializer.Serialize(got));
+    Check($"strip: the rule: {name}", got == expected, JsonSerializer.Serialize(got));
 }
 
 // strip() and StripComments on what sci.js may come to hold: every character of the Basic Multilingual Plane around a

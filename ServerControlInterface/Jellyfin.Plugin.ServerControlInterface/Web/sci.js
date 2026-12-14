@@ -44,9 +44,10 @@
         return;
     }
 
-    // This runs before jellyfin-web's polyfills (src/lib/legacy/index.ts), on every engine jellyfin-web supports (its
-    // browserslist has Chrome 27, 38 and 47; webOS 3 TVs run Chrome 38): nothing here needs URL's searchParams (Chrome
-    // 51), Object.assign (45) or Element.closest (41), and nothing at load fetch (42) or Promise (32).
+    // This runs before jellyfin-web's polyfills (12.4's src/lib/legacy/index.ts), on every engine jellyfin-web supports
+    // (its browserslist has Chrome 27, 38 and 47, 12.4's package.json:151-153; webOS 3 TVs run Chrome 38): nothing here
+    // needs URL's searchParams (Chrome 51), Object.assign (45) or Element.closest (41), and nothing at load fetch (42)
+    // or Promise (32).
     var script = document.currentScript;
     var src = (script && script.src) || '';
     var query = (src || location.href).split('#')[0];
@@ -79,7 +80,8 @@
     var OUR_TITLE = /^[↻✓⚠] /; // the tab's title while it follows a restart
 
     var prevFetch = window.fetch;
-    // An engine without fetch gets jellyfin-web's (whatwg-fetch, src/lib/legacy/index.ts:8) after this script: not wrapped.
+    // An engine without fetch gets jellyfin-web's (whatwg-fetch, 12.4's src/lib/legacy/index.ts:8) after this script:
+    // not wrapped.
     function nativeFetch(url, init) {
         return (prevFetch || window.fetch).call(window, url, init);
     }
@@ -220,8 +222,8 @@
         } catch (e) { /* private mode: not kept */ }
     }
 
-    // jellyfin-web's admin routes (src/apps/dashboard/routes/routes.tsx:12), not such a word in another page's name or
-    // query.
+    // jellyfin-web's admin routes (12.4's src/apps/dashboard/routes/routes.tsx:12), not such a word in another page's
+    // name or query.
     function onAdminPage() {
         return /^#!?\/(dashboard|metadata|configurationpage)\b/i.test(location.hash);
     }
@@ -939,7 +941,8 @@
         showMaintenance();
     }
 
-    // jellyfin-web's sign-in routes (src/apps/modern/routes/legacyRoutes/public.ts:12, :19), not such a word elsewhere.
+    // jellyfin-web's sign-in routes (12.4's src/apps/modern/routes/legacyRoutes/public.ts:12, :19), not such a word
+    // elsewhere.
     function onSignInPage() {
         return /^#!?\/(login|selectserver)\b/i.test(location.hash);
     }
@@ -964,8 +967,8 @@
                 closeMaintenance();
                 try {
                     sessionStorage.removeItem(MAINT_RETURN);
-                    // jellyfin-web goes there itself only for its ApiClient's refusals (src/components/router/
-                    // appRouter.js:206); a refused @jellyfin/sdk request leaves it where it was.
+                    // jellyfin-web goes there itself only for its ApiClient's refusals (12.4's
+                    // src/components/router/appRouter.js:206); a refused @jellyfin/sdk request leaves it where it was.
                     if (!onSignInPage()) {
                         var c = client(), to = 'login?serverid=' + (c && c.serverId ? c.serverId() : '');
                         if (window.Dashboard && Dashboard.navigate) {
@@ -1983,9 +1986,9 @@
         });
     }
 
-    // Again on each page and sign-in: jellyfin-web's router (createHashRouter, src/RootAppRouter.tsx:22) moves with
-    // pushState, which fires neither hashchange nor popstate, but each page sends requests. Once a move: going back
-    // fires both.
+    // Again on each page and sign-in: jellyfin-web's router (createHashRouter, 12.4's src/RootAppRouter.tsx:22) moves
+    // with pushState, which fires neither hashchange nor popstate, but each page sends requests. Once a move: going
+    // back fires both.
     function moved() {
         if (location.href !== seenHref || token() !== seenToken) {
             prepare();
