@@ -13,10 +13,15 @@
  * installFakeMedia(window) patches window.HTMLMediaElement.prototype (state per element in a WeakMap), following the
  * HTML spec's media element where a player can tell the difference:
  * - Setting src (the property or setAttribute) runs the load algorithm, as load() does: the element's queued events are
- *   dropped (a queued 'pause' never fires), 'emptied' if it had a source, position 0, playbackRate back to
- *   defaultPlaybackRate, then 'loadstart' and, once the duration is known, 'durationchange', 'loadedmetadata',
- *   'loadeddata', 'canplay' ('playing' too if play() was called), 'canplaythrough'. removeAttribute('src') alone loads
- *   nothing, as in browsers: load() after it does.
+ *   dropped (a queued 'pause' never fires), 'abort' if it was loading or loaded, 'emptied' if it had a source, position
+ *   0, playbackRate back to defaultPlaybackRate, then 'loadstart' and, once the duration is known, 'durationchange',
+ *   'loadedmetadata', 'loadeddata', 'canplay' ('playing' too if play() was called), 'canplaythrough'.
+ *   removeAttribute('src') alone loads nothing, as in browsers: load() after it does. An empty src fetches nothing:
+ *   networkState NETWORK_NO_SOURCE, then, a task later, 'loadstart' and an 'error' (code 4, MEDIA_ERR_SRC_NOT_SUPPORTED)
+ *   if the attribute is still there, else networkState NETWORK_EMPTY and nothing more (jellyfin-web's resetSrc: src = ''
+ *   then removeAttribute('src') gives 'abort', 'emptied', 'timeupdate', as in Chromium). For a non-empty src the
+ *   resource selection reads the attribute at once, not a task later as browsers do (a removeAttribute('src') right after
+ *   such a src still loads it here).
  * - The duration comes from media.durations (an object or a function, by URL without its #fragment; NaN and Infinity
  *   allowed), else media.defaultDuration; when neither knows, the load waits for media.metadata(el, seconds[, hold]);
  *   with hold it stops there (HAVE_METADATA, no data, so play() stays pending) until media.data(el).
@@ -262,6 +267,9 @@ function installFakeMedia(window) {
     function load(el) {
         const s = st(el);
         s.gen++;
+        if (s.networkState === LOADING || s.networkState === IDLE) {
+            queueFire(el, 'abort');
+        }
         if (s.networkState !== EMPTY) {
             queueFire(el, 'emptied');
             s.readyState = 0;
@@ -287,6 +295,11 @@ function installFakeMedia(window) {
             s.networkState = EMPTY;
             return;
         }
+        if (attr === '') {
+            s.networkState = NO_SOURCE;
+            queue(el, () => selectEmpty(el));
+            return;
+        }
         s.url = new window.URL(attr, el.ownerDocument.baseURI).href;
         s.networkState = LOADING;
         media.loads.push({ el, url: s.url });
@@ -301,6 +314,21 @@ function installFakeMedia(window) {
         if (duration !== undefined) {
             queue(el, () => gotMetadata(el, duration));
         }
+    }
+
+    // The resource selection for an empty src, after its "await a stable state" (Chromium: a task later, its load
+    // timer). The attribute gone by then (jellyfin-web's resetSrc, htmlMediaHelper.js 188-192: src = '' then
+    // removeAttribute('src')): nothing to select, nothing fires. Still there: 'loadstart', then the failure with the
+    // attribute (MEDIA_ERR_SRC_NOT_SUPPORTED, 'error'), nothing fetched.
+    function selectEmpty(el) {
+        const s = st(el);
+        if (el.getAttribute('src') === null) {
+            s.networkState = EMPTY;
+            return;
+        }
+        s.networkState = LOADING;
+        queueFire(el, 'loadstart');
+        queue(el, () => failSource(el, 4));
     }
 
     function gotMetadata(el, duration, hold) {

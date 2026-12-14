@@ -10,7 +10,7 @@ const virtualClock = require('../virtual-clock');
 const path = require('path');
 const { JSDOM } = require('jsdom');
 const { checks } = require('../checks');
-const { makePlaybackManager, eventsOf } = require(process.env.FAKE_JELLYFIN ? path.resolve(process.env.FAKE_JELLYFIN) : '../fake-jellyfin');
+const { makePlaybackManager, eventsOf, installFakeMedia } = require(process.env.FAKE_JELLYFIN ? path.resolve(process.env.FAKE_JELLYFIN) : '../fake-jellyfin');
 
 // A passing check is progress for the clock (tools/checks.js says why).
 const { check, run } = checks({ onPass: () => virtualClock.progress() });
@@ -240,10 +240,72 @@ async function noPlayerCancelsPlayback() {
         { cancelled: cancelled.length, messages: t.pm.messages });
 }
 
+// ---- an empty src loads nothing
+
+// An <audio> of the fake's, playing 5 s into a source; events() and fetched() tell what happens to it next.
+async function playingElement() {
+    const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
+    const media = installFakeMedia(dom.window);
+    media.defaultDuration = 600;
+    const el = dom.window.document.createElement('audio');
+    dom.window.document.body.appendChild(el);
+    el.src = 'http://srv/Audio/s1/stream.mp3';
+    el.play();
+    await turns();
+    media.advance(el, 5);
+    const from = media.log.length, loads = media.loads.length;
+    return {
+        media, el, loads,
+        events: () => media.log.slice(from).filter(e => e.el === el).map(e => e.type),
+        fetched: () => media.loads.slice(loads).map(l => l.url)
+    };
+}
+
+// The fake's media element, not playbackManager: jellyfin-web's players stop by pausing the element, then resetSrc
+// (src/components/htmlMediaHelper.js 188-192: src = '', then removeAttribute('src')). The HTML spec's load algorithm
+// ('abort' for an element loading or loaded, 'emptied', 'timeupdate' when the position moves), then its resource
+// selection after a stable state: an empty src fails with the attribute (error code 4, MEDIA_ERR_SRC_NOT_SUPPORTED,
+// 'error', nothing fetched); a src removed before then selects nothing (NETWORK_EMPTY). Chromium 158 does the same.
+async function emptySrcLoadsNothing() {
+    const name = 'an empty src, on a playing element: ';
+    const alone = await playingElement();
+    check(name + '(it plays)', !alone.el.paused && alone.el.readyState === 4 && alone.el.currentTime === 5);
+    alone.el.src = '';
+    const atOnce = alone.el.networkState;
+    await turns();
+    check(name + "src = '' alone: 'abort', 'emptied', 'timeupdate', then 'loadstart' and 'error'",
+        alone.events().join() === 'abort,emptied,timeupdate,loadstart,error', alone.events());
+    check(name + "src = '' alone: NETWORK_NO_SOURCE at once and after, error code 4, nothing fetched, nothing loaded",
+        atOnce === 3 && alone.el.networkState === 3 && (alone.el.error || {}).code === 4 && !alone.fetched().length
+        && alone.el.readyState === 0 && alone.el.paused && isNaN(alone.el.duration),
+        { atOnce, networkState: alone.el.networkState, error: alone.el.error, fetched: alone.fetched(), readyState: alone.el.readyState });
+    const reset = await playingElement();
+    reset.el.src = '';
+    const before = reset.el.networkState;
+    reset.el.removeAttribute('src');
+    await turns();
+    check(name + "src = '' then removeAttribute('src'): 'abort', 'emptied', 'timeupdate', and nothing more",
+        reset.events().join() === 'abort,emptied,timeupdate', reset.events());
+    check(name + "src = '' then removeAttribute('src'): NETWORK_NO_SOURCE, then NETWORK_EMPTY, no error, nothing fetched",
+        before === 3 && reset.el.networkState === 0 && reset.el.error === null && !reset.fetched().length && reset.el.readyState === 0,
+        { before, networkState: reset.el.networkState, error: reset.el.error, fetched: reset.fetched() });
+    for (const [label, t] of [["src = ''", alone], ["src = '' then removeAttribute('src')", reset]]) {
+        const from = t.events().length;
+        t.el.src = 'http://srv/Audio/s2/stream.mp3';
+        let played = false;
+        t.el.play().then(() => { played = true; }, () => {});
+        await turns();
+        const later = t.events().slice(from);
+        check(name + 'after ' + label + ', a real src loads and plays',
+            t.fetched().join() === 'http://srv/Audio/s2/stream.mp3' && played && t.el.readyState === 4 && t.el.error === null
+            && later.includes('loadstart') && later.includes('loadedmetadata') && later.includes('playing'), { fetched: t.fetched(), played, later });
+    }
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
-    pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback];
+    pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing];
 
 run(async () => {
     for (const section of SECTIONS) {
