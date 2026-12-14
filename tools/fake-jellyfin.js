@@ -59,7 +59,8 @@
  * holds it until it ends (pm.jellyfinEnded()) or stops, and then names the next item as onPlaybackStopped does
  * (records: jellyfinPlays); its stop is over at once, and finds nothing to stop once the item has ended. It pauses and
  * unpauses as its media element (pause, unpause, paused; its 'pause' and 'unpause' a turn later). An item marked
- * refused, for it, is refused by the server: playbackManager gives up on it (onPlaybackRejection, cancelPlayback). A
+ * refused, for it, is refused by the server: playbackManager gives up on it (onPlaybackRejection, cancelPlayback: the
+ * current player, whichever it is, destroyed and no longer current; records: pm.jellyfinPlayer.destroys). A
  * change of current player is announced (playerchange: [new player, target, previous player]) as
  * setCurrentPlayerInternal announces it: never for DogEar's own setting of _currentPlayer, which leaves the target
  * held, nor to a player whose target is the one held; setActivePlayer('localplayer') with none current, or another
@@ -814,13 +815,19 @@ function makePlaybackManager(window, player, options) {
         Events.trigger(pm, 'playbackstart', [player, state]);
         streamInfo.started = true;
     }
-    function onPlaybackRejection(e) {
-        pm.messages.push('ErrorDefault');
-        if (current) {
-            player.destroy();
-            setCurrent(null);
+    // cancelPlayback (playbackmanager.js 2419-2428): the current player, whichever it is, destroyed and removed.
+    function cancelPlayback() {
+        const p = current;
+        if (p) {
+            p.destroy();
+            removeCurrentPlayer(p);
         }
         Events.trigger(pm, 'playbackcancelled');
+    }
+    // onPlaybackRejection (2436-2452): cancelPlayback, then the message.
+    function onPlaybackRejection(e) {
+        cancelPlayback();
+        pm.messages.push('ErrorDefault');
         return window.Promise.reject(e);
     }
     // getPlayer: this player, if it takes the item (else, in jellyfin-web, another player would)
@@ -1052,6 +1059,7 @@ function makePlaybackManager(window, player, options) {
         // streamInfo: its player data's (getPlayerData returns the player), the item only
         name: 'Html Audio Player', id: 'htmlaudioplayer', isLocalPlayer: true, streamInfo: null, holds: false, listening: true,
         isPaused: false, // its media element's paused
+        destroys: 0,
         play(item, onStarted) {
             own.streamInfo = { item };
             own.isPaused = false;
@@ -1082,6 +1090,12 @@ function makePlaybackManager(window, player, options) {
                 own.isPaused = paused;
                 window.setTimeout(() => Events.trigger(own, paused ? 'pause' : 'unpause'), 0);
             }
+        },
+        // htmlAudioPlayer/plugin.js (12.4) 270-273: its element's events unbound and its source reset, so it plays on no
+        // more and reports no stop (records: destroys).
+        destroy() {
+            own.destroys++;
+            own.holds = false;
         },
         // onPlaybackStopped, for this player
         stopped() {

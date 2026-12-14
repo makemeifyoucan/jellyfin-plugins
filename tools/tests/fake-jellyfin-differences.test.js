@@ -200,10 +200,35 @@ async function pauseReachesThePlayerGiven() {
     check(name + "playPause(a player with its own playPause): its own is called", own === 1 && answer === 'its own' && asked.length === 1, { own, answer, asked });
 }
 
+// ---- a refused play destroys the current player
+
+// playbackmanager.js 2436-2452: onPlaybackRejection calls cancelPlayback (2419-2428), which destroys the current
+// player, whichever it is, and removes it (removeCurrentPlayer, 945-951), then announces 'playbackcancelled'.
+async function rejectionDestroysTheCurrentPlayer() {
+    const name = 'a play the server refuses, ';
+    const t = setup();
+    const cancelled = [];
+    t.Events.on(t.pm, 'playbackcancelled', () => cancelled.push(t.pm.getCurrentPlayer()));
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    await t.pm.play({ items: [Object.assign(song('s2'), { refused: true })] });
+    await turns();
+    check(name + "Jellyfin's player current: it is destroyed, not the stand-in, and none is current",
+        t.own.destroys === 1 && t.player.destroys === 0 && t.pm.getCurrentPlayer() === null, { own: t.own.destroys, standIn: t.player.destroys });
+    check(name + "Jellyfin's player current: 'playbackcancelled' after it is removed, the message shown",
+        cancelled.length === 1 && cancelled[0] === null && t.pm.messages.includes('ErrorDefault'), { cancelled: cancelled.length, messages: t.pm.messages });
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    await t.pm.play({ items: [Object.assign(song('s3'), { refused: true })] });
+    await turns();
+    check(name + 'the stand-in current: it is destroyed, and none is current',
+        t.own.destroys === 1 && t.player.destroys === 1 && t.pm.getCurrentPlayer() === null, { own: t.own.destroys, standIn: t.player.destroys });
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
-    pauseReachesThePlayerGiven];
+    pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer];
 
 run(async () => {
     for (const section of SECTIONS) {
