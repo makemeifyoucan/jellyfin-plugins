@@ -172,9 +172,38 @@ async function jellyfinPlayerPauses() {
     check(name + 'the stand-in untouched', t.player.isPaused === false);
 }
 
+// ---- pause, unpause and playPause reach the player given
+
+// playbackmanager.js 4088-4116: the player given, or the current one when the argument is undefined (a default
+// parameter: a null reaches nobody); playPause calls the player's own playPause when it has one (4090-4092), else
+// this.unpause or this.pause with that player.
+async function pauseReachesThePlayerGiven() {
+    const name = 'the stand-in current, ';
+    const t = setup();
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    t.pm.pause(t.own);
+    check(name + "pause(Jellyfin's player): that player pauses, not the stand-in", t.own.paused() && !t.player.isPaused && t.pm.paused(t.own) === true);
+    t.pm.unpause(t.own);
+    check(name + "unpause(Jellyfin's player): that player plays", !t.own.paused() && t.pm.paused(t.own) === false);
+    t.pm.pause(null);
+    check(name + 'pause(null): no player pauses', !t.player.isPaused && !t.own.paused());
+    t.pm.playPause(t.own);
+    check(name + "playPause(Jellyfin's player): that player pauses, not the stand-in", t.own.paused() && !t.player.isPaused);
+    const asked = [];
+    t.pm.pause = function (p) { asked.push(p && p.id); };
+    t.pm.playPause();
+    check(name + "playPause(): pause asked, through the object, for the stand-in", asked.join() === 'standinplayer', asked);
+    let own = 0;
+    const toggling = { id: 'toggling', paused: () => false, pause() {}, unpause() {}, playPause() { own++; return 'its own'; } };
+    const answer = t.pm.playPause(toggling);
+    check(name + "playPause(a player with its own playPause): its own is called", own === 1 && answer === 'its own' && asked.length === 1, { own, answer, asked });
+}
+
 // ---- the run
 
-const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses];
+const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
+    pauseReachesThePlayerGiven];
 
 run(async () => {
     for (const section of SECTIONS) {

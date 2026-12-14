@@ -67,7 +67,9 @@
  * trySetActivePlayer (a turn later), given its player (an object with isLocalPlayer false, or the name of one in
  * options.remotePlayers, as autocast.js and the cast menu give it) and its target ({id, deviceName, supportedCommands});
  * getPlayerInfo gives them back as
- * jellyfin-web does. Only those, getCurrentPlayer and the events: the rest of this fake works on its one local player.
+ * jellyfin-web does. Only those, getCurrentPlayer, currentItem, paused, pause, unpause and playPause (the player given,
+ * or the current one when none is: a null given reaches none; playPause asks the player's own playPause first) and the
+ * events: the rest of this fake works on its one local player.
  * options.nextEpisodeAutoPlay false: the user's EnableNextEpisodeAutoPlay off (onPlaybackStopped goes on to a Video
  * only with it on). Like jellyfin-web's, nextTrack, previousTrack and setCurrentPlaylistItem (by the entry's
  * PlaylistItemId, given as the queue is set) return nothing. The queue (records: playlist, index) is
@@ -1282,10 +1284,37 @@ function makePlaybackManager(window, player, options) {
     pm.playMethod = () => (player.streamInfo ? player.streamInfo.playMethod : null);
     pm.getCurrentPlayer = () => current;
     pm.isPlaying = () => !!current && current.currentSrc() != null;
-    pm.paused = () => (current ? current.paused() : undefined);
-    pm.pause = () => { if (current) { current.pause(); } };
-    pm.unpause = () => { if (current) { current.unpause(); } };
-    pm.playPause = () => (current ? (current.paused() ? pm.unpause() : pm.pause()) : undefined);
+    // jellyfin-web's (playbackmanager.js 4088-4116): the player given, or the current one when none is (a default
+    // parameter: a null given reaches no player); playPause asks the player's own playPause when it has one, else goes
+    // on to unpause or pause, through the object (a wrapper on either sees it). Own properties, as DogEar's wrap check
+    // watches only those.
+    const givenOrCurrent = p => (p === undefined ? current : p);
+    pm.paused = function (p) {
+        p = givenOrCurrent(p);
+        return p ? p.paused() : undefined;
+    };
+    pm.pause = function (p) {
+        p = givenOrCurrent(p);
+        if (p) {
+            p.pause();
+        }
+    };
+    pm.unpause = function (p) {
+        p = givenOrCurrent(p);
+        if (p) {
+            p.unpause();
+        }
+    };
+    pm.playPause = function (p) {
+        p = givenOrCurrent(p);
+        if (!p) {
+            return undefined;
+        }
+        if (p.playPause) {
+            return p.playPause();
+        }
+        return p.paused() ? pm.unpause(p) : pm.pause(p);
+    };
     pm.setPlaybackRate = function (value) {
         if (current && current.setPlaybackRate) {
             current.setPlaybackRate(value);
