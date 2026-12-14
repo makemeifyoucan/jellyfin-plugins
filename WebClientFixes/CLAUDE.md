@@ -52,13 +52,6 @@ real Jellyfin) and its wraps, each function once and the fixes in each chain cou
 *Build and test* has the details. When one fails, make the change cheaper first. A new wrap, or a fix joining a chain,
 in the recorded list raises that budget: only on purpose, and say why in the commit.
 
-## Review levels
-
-On top of the root `CLAUDE.md`'s list, these take an `xhigh` review: `keepMarks` and the shared hooks (`chainMethod`,
-`beforeMethod`, `afterMethod`, `onPlay`, `onTrigger`, `wrapFetch`, `onInvalidate`, `onXhrOpen`, `wrapGetter`), the fixes
-on the playback path (`stale-player`, `stream-*`, `next-stop`, `early-tracks`, `wake-audio`, `audio-*`), the reports and
-their counts (`report`, `FixLog`, `applied.json`), and the server's index injection and request filters (`Web/`).
-
 ## When to do what
 
 - **When a live check is due** (root *When to do what*), inside the lock with Web Client Fixes alone (root *The lock*):

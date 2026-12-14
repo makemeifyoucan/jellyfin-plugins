@@ -4,13 +4,12 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
+const { checks } = require('../../../tools/checks');
 
 const HTML = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.WebClientFixes/Configuration/configPage.html'), 'utf8');
 const wait = ms => new Promise(r => setTimeout(r, ms));
-let pass = 0, fail = 0;
-function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL ' + name + (detail !== undefined ? ' ' + detail : '')); }
-}
+// A promise rejected with nothing to catch it is a FAIL and the run goes on; a run that stops early says where.
+const { check, run } = checks();
 
 // What a check needs comes from the server (CleanNeeded, DaysNeeded, DevicesNeeded): not 5, 2 and 2 here, to show the
 // page reads them.
@@ -53,7 +52,7 @@ async function open(status, config) {
     return s;
 }
 
-(async () => {
+run(async () => {
     {
         const s = await open('ok', 'ok');
         check('page: switches show the stored settings (missing ones on)', s.q('FixStalePlayer').checked && !s.q('FixNowPlayingStop').checked && s.q('FixPauseKey').checked && s.q('AutoRetire').checked);
@@ -74,7 +73,7 @@ async function open(status, config) {
         check('0.15 page: each value cell names its column (shown on phones)', [...rows[1].querySelectorAll('.wcfLabel')].map(l => l.textContent).join() === 'State,Stepped in,Last');
         check('0.15 page: Last gives the time, then the device and app, then the detail', /<span class="wcfLabel secondaryText">Last<\/span>[^<]+<br><small[^>]*>Living room · Jellyfin for webOS<\/small><br><small[^>]*>keyCode 19<\/small>/.test(rows[1].innerHTML), rows[1].innerHTML);
         // Every fix's switch (AutoRetire, which governs them all, is the page's one other checkbox).
-        const SWITCHES = ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixShuffleOrder', 'FixLibraryFlash', 'FixRandomSort', 'FixAppLinks', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixKdeMediaKeys', 'FixEpisodeEnd', 'FixPlayingFavorite', 'FixAudioFade', 'FixUserPolicy', 'FixTvHeader', 'FixTvGuideScroll', 'FixServerName', 'FixParentalRefusal', 'FixCastRejoin', 'FixAppScriptCache', 'FixCastRepair', 'FixUiLanguage', 'FixAudioRoute', 'FixHomeEmpty', 'FixAppNotification', 'FixStillWatching', 'FixDashboardLive', 'FixStreamSpeed', 'FixStreamStop', 'FixStreamEarly', 'FixNextStop', 'FixEarlyTracks', 'FixKeepSignIn', 'FixMoviePosters', 'FixQueueSpace', 'FixSessionsHardware'];
+        const SWITCHES = ['FixStalePlayer', 'FixNowPlayingStop', 'WakeAudio', 'FixNativeSubtitles', 'FixPauseKey', 'FixBitrateCap', 'FixSubtitleOffset', 'FixDashboardPages', 'FixHomeRefresh', 'FixAppFullscreen', 'FixHomeRows', 'FixShuffleOrder', 'FixLibraryFlash', 'FixRandomSort', 'FixAppLinks', 'FixStreamPosition', 'FixAppAutoplay', 'FixAppBitrate', 'FixMouseCursor', 'FixLetterBar', 'FixCardOverlay', 'FixKdeMediaKeys', 'FixEpisodeEnd', 'FixPlayingFavorite', 'FixAudioFade', 'FixUserPolicy', 'FixTvHeader', 'FixTvGuideScroll', 'FixServerName', 'FixParentalRefusal', 'FixCastRejoin', 'FixAppScriptCache', 'FixCastRepair', 'FixUiLanguage', 'FixAudioRoute', 'FixHomeEmpty', 'FixAppNotification', 'FixStillWatching', 'FixDashboardLive', 'FixStreamSpeed', 'FixStreamStop', 'FixStreamEarly', 'FixNextStop', 'FixEarlyTracks', 'FixKeepSignIn', 'FixMoviePosters', 'FixQueueSpace', 'FixSessionsHardware', 'FixLibraryAddScan'];
         check('0.15 page: every switch the script loads is on the page once, under a heading', SWITCHES.every(id => s.w.document.querySelectorAll('#' + id).length === 1 && s.q(id).closest('.wcfGroup').querySelector('h4')));
         // AutoRetire governs every fix: at the top, above the table, not a row of it.
         check('0.18 page: Turn off fixes Jellyfin no longer needs is at the top, above the fixes, not in their table', s.q('WebClientFixesForm').querySelector('input[type="checkbox"]') === s.q('AutoRetire') && !s.q('AutoRetire').closest('table'));
@@ -94,7 +93,7 @@ async function open(status, config) {
                 row.querySelector('.fieldDescription.checkboxFieldDescription') && row.querySelector('details.wcfMore > summary.button-link') &&
                 (issues.length ? issues.every(issue => row.querySelector('details a.button-link[target="_blank"][rel="noopener"][href="https://github.com/jellyfin/' + issue + '"]')) : !row.querySelector('details a'));
         };
-        // The switches from later in 0.15 on: heading and issues (user-policy, audio-route, app-script-cache, app-notification, home-empty, stream-speed, stream-stop, stream-early, next-stop, early-tracks, audio-fade, queue-space and sessions-hardware weren't reported to Jellyfin:
+        // The switches from later in 0.15 on: heading and issues (user-policy, audio-route, app-script-cache, app-notification, home-empty, stream-speed, stream-stop, stream-early, next-stop, early-tracks, audio-fade, queue-space, sessions-hardware and library-add-scan weren't reported to Jellyfin:
         // no link; stream-speed names jellyfin-android #1023, the app's own player's report, unlinked). Their order on the page is the catalogue's (the server tests check it).
         const ROWS = {
             FixAudioRoute: ['Android', []], FixAppAutoplay: ['Android', ['jellyfin-android/issues/2259']], FixAppBitrate: ['Android', ['jellyfin-android/issues/2227']], FixCastRejoin: ['Android', ['jellyfin-android/issues/459']],
@@ -102,7 +101,7 @@ async function open(status, config) {
             FixMouseCursor: ['Phones', ['jellyfin-web/issues/8716']], FixHomeEmpty: ['Phones', []], FixTvHeader: ['TVs', ['jellyfin-web/issues/8868']], FixTvGuideScroll: ['TVs', ['jellyfin-web/issues/5705']],
             FixLetterBar: ['Computers', ['jellyfin-web/issues/8562']], FixCardOverlay: ['Computers', ['jellyfin-web/issues/8542']],
             FixKdeMediaKeys: ['Computers', ['jellyfin-web/issues/5208', 'jellyfin-web/issues/5087']], FixEpisodeEnd: ['Computers', ['jellyfin-desktop/issues/634']], FixQueueSpace: ['Computers', []],
-            FixPlayingFavorite: ['Every device', ['jellyfin/issues/14981']], FixAudioFade: ['Every device', []], FixStillWatching: ['Every device', ['jellyfin-web/issues/8492']], FixUserPolicy: ['Every device', []], FixDashboardLive: ['Every device', ['jellyfin-web/issues/7561']], FixSessionsHardware: ['Every device', []], FixStreamSpeed: ['Every device', []], FixStreamStop: ['Every device', []], FixStreamEarly: ['Every device', []], FixNextStop: ['Every device', []], FixEarlyTracks: ['Every device', []], FixServerName: ['Every device', ['jellyfin-web/issues/8753']],
+            FixPlayingFavorite: ['Every device', ['jellyfin/issues/14981']], FixAudioFade: ['Every device', []], FixStillWatching: ['Every device', ['jellyfin-web/issues/8492']], FixUserPolicy: ['Every device', []], FixDashboardLive: ['Every device', ['jellyfin-web/issues/7561']], FixSessionsHardware: ['Every device', []], FixLibraryAddScan: ['Every device', []], FixStreamSpeed: ['Every device', []], FixStreamStop: ['Every device', []], FixStreamEarly: ['Every device', []], FixNextStop: ['Every device', []], FixEarlyTracks: ['Every device', []], FixServerName: ['Every device', ['jellyfin-web/issues/8753']],
             FixUiLanguage: ['Every device', ['jellyfin/issues/18516', 'jellyfin-web/issues/8708']], FixMoviePosters: ['Every device', ['jellyfin-web/issues/8485']], FixCastRepair: ['Every device', ['jellyfin-android/issues/1842', 'jellyfin-web/issues/35']],
             FixParentalRefusal: ['Every device', ['jellyfin/issues/17740', 'jellyfin-web/issues/4447']], FixKeepSignIn: ['Every device', ['jellyfin-web/issues/8905']],
             FixLibraryFlash: ['Every device', ['jellyfin-web/issues/8489']], FixRandomSort: ['Every device', ['jellyfin-web/issues/8892']]
@@ -185,7 +184,4 @@ async function open(status, config) {
         check('0.11 page: settings that didn\'t load aren\'t saved over (they\'d all read as off)', s.saved.length === 0 && s.alerts.length === 1, s.alerts.join());
         s.w.close();
     }
-
-    console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(fail ? 1 : 0);
-})().catch(e => { console.error(e); process.exit(2); });
+});
