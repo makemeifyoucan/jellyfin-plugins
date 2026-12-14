@@ -19,9 +19,9 @@ const texts = src => findAll(src).findings.map(f => `${f.line}: ${f.text}`);
 
 // ---- strip(): the plugins' rule, on Web Client Fixes' and Server Control Interface's own examples ----
 
+const header = strip('/*\n * header\n */\nvar a = 1; // kept\n    // gone\n\n    var b = \'//not a comment\';\n');
 check('strip: the opening block, whole-line comments, blank lines and indentation go; a // inside a line stays',
-    strip('/*\n * header\n */\nvar a = 1; // kept\n    // gone\n\n    var b = \'//not a comment\';\n')
-        === 'var a = 1; // kept\nvar b = \'//not a comment\';', strip('/*\n * header\n */\nvar a = 1; // kept\n'));
+    header === 'var a = 1; // kept\nvar b = \'//not a comment\';', header);
 const breaks = strip('// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n');
 check('strip: every other line break stays', breaks === 'if (a) {\nb()\n(c)\n}', breaks);
 check('strip: an opening block with code after it on its last line stays, its lines trimmed',
@@ -56,8 +56,19 @@ found = texts('var a = 1; /*\n// x */ var b = 2;\n');
 check('...one whose line starting with // went, with its */: it doesn\'t parse stripped', found.length === 2
     && found.some(f => f.startsWith('1: stripped, it doesn\'t parse')), found);
 found = texts('/* a\n */ var x; /* b */\ny;\n');
-check('an opening block that the rule takes with the code after its */: not the same code', found.length === 1
-    && found[0].startsWith('2: stripped, it isn\'t the same code: token 1 is "var" in the source and "y"'), found);
+check('an opening block with code after its */: it spans lines, and the rule takes the code with it', found.length === 2
+    && found[0].startsWith('1: a /* */ comment over lines (lines 1-2)')
+    && found[1].startsWith('2: stripped, it isn\'t the same code: token 1 is "var" in the source and "y"'), found);
+found = texts('\n/*\n * map\n */\nx;\n');
+check('a block after a blank first line isn\'t the opening one (the rule keeps it)', found.length === 1
+    && found[0].startsWith('2: a /* */ comment over lines (lines 2-4)'), found);
+found = texts(String.fromCharCode(0xfeff) + '/* a\n*/ x = 1; /* c */\ny();\n');
+check('a byte order mark first is left out, as the plugins\' StreamReader does: then as without it',
+    found.length === 2 && found[0].startsWith('1: a /* */ comment over lines') && found[1].includes('"x"'), found);
+check('...and the stripped script has none', findAll(String.fromCharCode(0xfeff) + MAP + 'x;\n').stripped === 'x;');
+found = texts(`var s = "a${String.fromCharCode(0x2028)}b";\nvar t = \`c ${'$'}{\n  d\n} e\`;\n`);
+check('a U+2028 in a string, and a template literal\'s ${ } part over lines: served as they are, nothing found',
+    found.length === 0, found);
 check('a script that doesn\'t parse throws acorn\'s SyntaxError', (() => {
     try { findAll('var a = \'open\n'); } catch (e) { return e instanceof SyntaxError; }
     return false;

@@ -1,8 +1,7 @@
 // build.sh's test runs, on a copy of build.sh in a made-up repository: a plugin with stand-in suites, and stand-ins
 // for dotnet, tools/npm-install.sh, tools/check-organization.js, tools/check-served.js and tools/package.py, each of
-// which logs its call. A
-// failing suite shows its FAIL lines (or, with none, the end of its output) and names its kept log; the suites after
-// it still run; the build exits 1 before packaging. Run: node tools/tests/build.test.js
+// which logs its call. A failing suite shows its FAIL lines (or, with none, the end of its output) and names its kept
+// log; the suites after it still run; the build exits 1 before packaging. Run: node tools/tests/build.test.js
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -51,7 +50,8 @@ function repo(suites) {
     // The served check fails with FAKE_SERVED_FAIL set, as on a script with a string over lines.
     write(path.join(dir, 'tools', 'check-served.js'),
         `require('fs').appendFileSync(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'served\\n');\n`
-        + 'if (process.env.FAKE_SERVED_FAIL) { console.log("x.js:2: a template literal over lines"); process.exit(1); }\n');
+        + 'if (process.env.FAKE_SERVED_FAIL) {\n'
+        + '    console.log("x.js:2: a template literal over lines");\n    process.exit(1);\n}\n');
     write(path.join(dir, 'tools', 'package.py'),
         `open(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'a').write('package\\n')\n`);
     write(path.join(dir, 'Fake', 'Jellyfin.Plugin.Fake', 'Fake.csproj'), '');

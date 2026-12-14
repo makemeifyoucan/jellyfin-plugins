@@ -11,8 +11,9 @@
 // all-strip-comments-served); a plugin that strips another way changes strip() below first.
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them):
-// - Spans: no token (a string, a template literal's text) holds a line break, and no comment but the one the script
-//   opens with spans lines. Each is named by the lines it spans.
+// - Spans: no token (a string, a template literal's text; its ${ } parts may span lines) holds a \n, and no comment
+//   does but the /* */ block the script opens with, alone on its first and last lines. Each is named by its lines.
+// A byte order mark the script starts with is left out first, as the plugins' StreamReader does.
 // - Same code: the script as strip() leaves it has the source's tokens, each with the same text, and a line break
 //   before each one (in the gap or in a comment there) exactly where the source has one.
 // It prints each finding as <file>:<line>: <what>, and a line for the plugin: its scripts' sizes, whole and stripped.
@@ -74,20 +75,28 @@ function read(src) {
 function spans(src, { tokens, comments }) {
     const found = [];
     for (const t of tokens) {
-        if (t.from !== t.to) {
-            // Only these can: a regular expression with a line break in it doesn't parse.
+        // At \n, where the plugins split the script: a U+2028 in a string is served as it is. Only strings and template
+        // literals' text can hold one (a regular expression with a line break in it doesn't parse).
+        if (t.text.includes('\n')) {
             const kind = t.label === 'string' ? 'a string continued over lines' : 'a template literal over lines';
             found.push({ line: t.from, text: `${kind} (lines ${t.from}-${t.to})` });
         }
     }
-    const opening = comments.length && comments[0].type === 'Block' && !src.slice(0, comments[0].start).trim();
     comments.forEach((c, i) => {
-        if (c.loc.start.line !== c.loc.end.line && !(i === 0 && opening)) {
+        if (src.slice(c.start, c.end).includes('\n') && !(i === 0 && opening(src, c))) {
             found.push({ line: c.loc.start.line, text: `a /* */ comment over lines (lines ${c.loc.start.line}-`
-                + `${c.loc.end.line}): only the one the script opens with may span lines` });
+                + `${c.loc.end.line}): only the one the script opens with, alone on its first and last lines, may` });
         }
     });
     return found;
+}
+
+// Whether the script's first comment is the block strip() drops: on the first line, with only white space before it,
+// and nothing but white space after its */ (the first */ of the script) on its last line.
+function opening(src, c) {
+    const lastLineEnd = src.indexOf('\n', c.end);
+    return c.type === 'Block' && !src.slice(0, c.start).includes('\n') && !trimStart(src.slice(0, c.start))
+        && !trimEnd(src.slice(c.end, lastLineEnd < 0 ? src.length : lastLineEnd));
 }
 
 // The first token where the stripped script stops being the source's code, as a finding; null when none.
@@ -107,7 +116,9 @@ function sameCode(source, served) {
 
 // Every finding for a script, by line, and its stripped text. Throws acorn's SyntaxError when the source doesn't
 // tokenize; a stripped script that doesn't is a finding.
-function check(src) {
+function check(whole) {
+    // The plugins read the script through a StreamReader, which drops a UTF-8 byte order mark before StripComments.
+    const src = whole.replace(/^\uFEFF/, '');
     const source = read(src);
     const stripped = strip(src);
     const findings = spans(src, source);
