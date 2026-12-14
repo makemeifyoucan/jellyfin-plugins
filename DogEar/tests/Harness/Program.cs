@@ -485,8 +485,13 @@ var stripEdges = new[]
     ("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n", "var a = 1; // kept\nvar b = '//not a comment';"),
     ("/* one line */ var a;\n// gone\nvar b;", "/* one line */ var a;\nvar b;"),
     ("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n", "if (a) {\nb()\n(c)\n}"),
+    // The header goes only when nothing but white space follows its */, and its */ is the first after its /*.
+    ("/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
+    ("/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
+    ("/*/\n still comment */\nvar a;", "var a;"),
+    ("/**/\nvar a;", "var a;"),
 };
-Check("StripComments: a comment's text inside a line of code stays (only whole lines go); indentation and blank lines go, every other line break stays",
+Check("StripComments: a comment's text inside a line of code stays (only whole lines go); indentation and blank lines go, every other line break stays; the header goes whole, and only when nothing follows its */",
     stripEdges.All(c => ClientController.StripComments(c.Item1) == c.Item2), string.Join(" | ", stripEdges.Select(c => ClientController.StripComments(c.Item1))));
 
 // ...and against strip() in tools/check-served.js, a JavaScript copy of the plugins' StripComments, which every build
