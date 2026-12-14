@@ -568,6 +568,16 @@ Check("api: status lists the fixes", Controller(log2).Status().Result is OkObjec
 Check("0.10 api: a check accepted", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "clean" }) is NoContentResult && S(apiRetirement, "stale-player").Clean == 1);
 Check("0.10 api: unknown fix or result, or none -> 400", Controller(log2).Checked(new CheckedReport { Fix = "stale-player", Result = "great" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport { Fix = "x", Result = "clean" }) is BadRequestResult && Controller(log2).Checked(new CheckedReport()) is BadRequestResult);
 Controller(log2).Checked(new CheckedReport { Fix = "wake-audio", Result = "bug", Detail = "the audio output was still suspended 1.5 s after play" });
+// A fix made on the server alone counts and checks itself: a device's report of it (any signed-in user can post one)
+// could retire it, or count for it, so none is taken.
+string ServerOnlyState() => $"{S(apiRetirement, "sessions-hardware").Clean} {S(apiRetirement, "library-add-scan").Mode} {Count3("sessions-hardware")} {Count3("app-script-cache")} {log2.Status().Single(x => x.Id == "playing-favorite").Count}";
+var serverOnlyBefore = ServerOnlyState();
+Check("api: a fix made on the server alone: a device's check, step-in or step-ins of it -> 400, nothing recorded",
+    Controller(log2).Checked(new CheckedReport { Fix = "sessions-hardware", Result = "clean" }) is BadRequestResult
+    && Controller(log2).Checked(new CheckedReport { Fix = "library-add-scan", Result = "bug" }) is BadRequestResult
+    && Controller(log2).Applied(new AppliedReport { Fix = "playing-favorite" }) is BadRequestResult
+    && Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "app-script-cache" } }) is BadRequestResult
+    && ServerOnlyState() == serverOnlyBefore, $"{serverOnlyBefore} -> {ServerOnlyState()}");
 Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-audio").Reason!.Contains("on Test Phone: the audio output was still suspended", StringComparison.Ordinal), S(apiRetirement, "wake-audio").Reason);
 var status = (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2).Status().Result!).Value!;
 var spStatus = status.Single(x => x.Id == "stale-player");
@@ -613,6 +623,7 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
 var serverOnly = new[] { "playing-favorite", "app-script-cache", "sessions-hardware", "library-add-scan" };
+Check("catalogue: the fixes made on the server alone are those marked OnServer", string.Join(",", FixCatalog.All.Where(f => f.OnServer).Select(f => f.Id).Order(StringComparer.Ordinal)) == string.Join(",", serverOnly.Order(StringComparer.Ordinal)));
 var scriptFixes = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"^    FIXES\['([a-z-]+)'\] = ", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Groups[1].Value));
 Check("catalogue: fixes.js has every fix once, in catalogue order, but those on the server alone", scriptFixes == string.Join(",", AllIds.Split(',').Except(serverOnly)), scriptFixes);
 // The size guard: every device downloads the script once a version and reads all of it on every page load, every fix

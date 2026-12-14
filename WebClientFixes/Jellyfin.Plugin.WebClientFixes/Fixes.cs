@@ -20,7 +20,11 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// fixed does): what the look waits for, shown after "Waiting for" on the settings page while checking, and in the
 /// reason when a check runs out without it. Null for a fix checked by clean passes.
 /// </param>
-public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null, string? Waiting = null);
+/// <param name="OnServer">
+/// Made on the server alone (no section in Web/fixes.js): the server counts it and checks it itself, so no device's
+/// report of it is taken (any signed-in user can post one).
+/// </param>
+public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null, string? Waiting = null, bool OnServer = false);
 
 /// <summary>
 /// Every fix, in the order the device script and the settings page list them (Android, phones, TVs, computers, every
@@ -48,7 +52,7 @@ public static class FixCatalog
         new FixInfo("app-autoplay", "Video frozen at 0:00 when started without a tap (Android app)", "started a video the Android app held back until a tap (jellyfin-android #2259)", c => c.FixAppAutoplay, Evidence),
         new FixInfo("app-bitrate", "Auto quality held to 1.5 Mbps in the app's player (Android app)", "gave the Android app's player its own Auto instead of 1.5 Mbps (jellyfin-android #2227)", c => c.FixAppBitrate, Evidence),
         new FixInfo("cast-rejoin", "Casting controls gone soon after casting starts (Android app)", "kept the casting controls when the Android app reconnected to the Chromecast it was casting to (jellyfin-android #459)", c => c.FixCastRejoin, Evidence),
-        new FixInfo("app-script-cache", "Web client downloaded again at every start (Android app)", "let the Android app keep jellyfin-web's main script cached across starts, instead of downloading and compiling it again at each one", c => c.FixAppScriptCache, Evidence),
+        new FixInfo("app-script-cache", "Web client downloaded again at every start (Android app)", "let the Android app keep jellyfin-web's main script cached across starts, instead of downloading and compiling it again at each one", c => c.FixAppScriptCache, Evidence, OnServer: true),
         new FixInfo("app-notification", "Notification's progress off at other speeds (Android app)", "sent the Android app's notification its position and length at the playback speed, and again after a seek in the page", c => c.FixAppNotification, None),
         new FixInfo("nowplaying-stop", "Stuck now-playing bar (phones)", "kept Now Playing's failing stop handler from blocking Jellyfin's stop cleanup", c => c.FixNowPlayingStop, Evidence),
         new FixInfo("mouse-cursor", "Mouse pointer gone in the video player (phone layout)", "showed the mouse pointer again over the video player in the phone layout (jellyfin-web #8716)", c => c.FixMouseCursor, Evidence),
@@ -66,8 +70,8 @@ public static class FixCatalog
         new FixInfo("dashboard-pages", "Dashboard crash: r.map is not a function", "kept a plugin page list that wasn't a list from crashing the dashboard (jellyfin-web #8190)", c => c.FixDashboardPages, None),
         new FixInfo("user-policy", "Access and parental settings undone by Profile (dashboard)", "reloaded a user the dashboard kept from before an Access or Parental Control save (which saving Profile would have undone)", c => c.FixUserPolicy, Evidence),
         new FixInfo("dashboard-live", "Dashboard's Activity and Devices not updating", "took ended sessions off the dashboard's Devices, or fetched its Activity again after a new entry, which jellyfin-web leaves as they were (jellyfin-web #7561)", c => c.FixDashboardLive, Evidence),
-        new FixInfo("sessions-hardware", "Hardware acceleration gone from Sessions (dashboard)", "put back the hardware acceleration of a transcode, which a user who isn't an administrator had set to none for everyone by listing sessions", c => c.FixSessionsHardware, Evidence),
-        new FixInfo("library-add-scan", "New library left empty when added during a scan (dashboard)", "asked again for the scan of a library added during a library scan, which Jellyfin had dropped", c => c.FixLibraryAddScan, Evidence),
+        new FixInfo("sessions-hardware", "Hardware acceleration gone from Sessions (dashboard)", "put back the hardware acceleration of a transcode, which a user who isn't an administrator had set to none for everyone by listing sessions", c => c.FixSessionsHardware, Evidence, OnServer: true),
+        new FixInfo("library-add-scan", "New library left empty when added during a scan (dashboard)", "asked again for the scan of a library added during a library scan, which Jellyfin had dropped", c => c.FixLibraryAddScan, Evidence, OnServer: true),
         new FixInfo("home-rows", "Home rows not updated after watching", "fetched the home screen's rows fresh, which jellyfin-web 12.x kept cached after a watch-status change (jellyfin-web #8498)", c => c.FixHomeRows, Evidence),
         new FixInfo("shuffle-order", "Shuffle playing in order in filtered views", "shuffled a filtered view's queue, which jellyfin-web played in order (jellyfin-web #8617)", c => c.FixShuffleOrder, Evidence),
         new FixInfo("library-flash", "Library showing in Name order for a moment", "kept a library from showing its items in Name order before its saved sort and filters (jellyfin-web #8489)", c => c.FixLibraryFlash, Evidence),
@@ -78,7 +82,7 @@ public static class FixCatalog
         new FixInfo("stream-early", "A change made as playback starts forgotten", "kept the stream of a quality, audio or subtitle change (or a seek, or a retry) made before the first stream played, instead of going back to the first stream", c => c.FixStreamEarly, Evidence),
         new FixInfo("next-stop", "Stop ignored as the next song or episode starts", "carried out a Stop pressed while jellyfin-web moved on to the next item in the queue, instead of playing that item", c => c.FixNextStop, Evidence),
         new FixInfo("early-tracks", "Wrong audio or subtitles after a change as an item opens", "kept a change made as an item opened from asking for the previous item's audio and subtitle tracks", c => c.FixEarlyTracks, Evidence),
-        new FixInfo("playing-favorite", "Favourite undone while playing", "put back a favourite that the server's playback report undid (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence),
+        new FixInfo("playing-favorite", "Favourite undone while playing", "put back a favourite that the server's playback report undid (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence, OnServer: true),
         new FixInfo("audio-fade", "Music or book time stuck after picking another track quickly", "let Jellyfin's audio player report its time again (and put its volume back) after a stop cut its fade-out short", c => c.FixAudioFade, Evidence),
         new FixInfo("still-watching", "\"Are you still watching?\" after choosing the next episode", "started Still Watching's count over at an episode the user chose, instead of asking \"Are you still watching?\" (jellyfin-web #8492)", c => c.FixStillWatching, None),
         new FixInfo("server-name", "Server name gone after signing in again", "marked stale the empty answer jellyfin-web keeps for a request refused while signing out, so the server name is fetched again (jellyfin-web #8753)", c => c.FixServerName, Evidence),

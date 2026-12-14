@@ -194,19 +194,23 @@ public sealed class FixesController : ControllerBase
 
     // device and client: the session's sign-in's, not the report's.
     private bool Record(AppliedReport? report, string? device, string? client) =>
-        report is not null && !string.IsNullOrEmpty(report.Fix) && _log.Record(report.Fix, device, client, report.Detail, null, report.Count ?? 1);
+        report is { Fix: { Length: > 0 } fix } && FromDevice(fix) && _log.Record(fix, device, client, report.Detail, null, report.Count ?? 1);
+
+    // A fix a device may report: not one made on the server alone, which counts and checks itself (a report of it, from
+    // any signed-in user, could retire it or count it). Unknown ids are left to the log and retirement, which refuse them.
+    private static bool FromDevice(string fix) => FixCatalog.All.FirstOrDefault(f => f.Id == fix) is not { OnServer: true };
 
     /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule).</summary>
     [HttpPost("Checked")]
     [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult Checked([FromBody] CheckedReport report)
     {
-        if (report is null || string.IsNullOrEmpty(report.Fix) || string.IsNullOrEmpty(report.Result))
+        if (report is not { Fix: { Length: > 0 } fix, Result: { Length: > 0 } result } || !FromDevice(fix))
         {
             return BadRequest();
         }
 
-        var ok = _retirement.Record(report.Fix, report.Result, User.FindFirstValue(Claims.DeviceId), User.FindFirstValue(Claims.Device), report.Detail);
+        var ok = _retirement.Record(fix, result, User.FindFirstValue(Claims.DeviceId), User.FindFirstValue(Claims.Device), report.Detail);
         return ok ? NoContent() : BadRequest();
     }
 
