@@ -71,12 +71,12 @@ public sealed class FixesController : ControllerBase
 
     /// <summary>
     /// The script as sent: without its whole-line comments (lines whose first non-blank characters are // and that hold
-    /// only comments), the /* ... */ block it opens with (when nothing but white space and comments follows its */ on that
-    /// line; a block that stays keeps its own lines starting with //, one of which may hold its */), blank lines and the
-    /// spaces around each line (its indentation, a quarter of its size); every line break of what is left stays, so
-    /// automatic semicolons are as written. fixes.js is ES5 with no line continuations, so no string spans lines and none
-    /// of that is inside one. A later comment over lines loses a */ on a line starting with //: tools/check-served.js
-    /// fails such a script. Pure, for tests.
+    /// only comments), the /* ... */ block it opens with (when nothing but white space and comments follows its */ on
+    /// that line; a block that stays keeps its own lines starting with //, one of which may hold its */, though such a
+    /// block over lines fails tools/check-served.js), blank lines and the spaces around each line (its indentation, a
+    /// quarter of its size); every line break of what is left stays, so automatic semicolons are as written. fixes.js
+    /// is ES5 with no line continuations, so no string spans lines and none of that is inside one. A later comment over
+    /// lines loses a */ on a line starting with //: tools/check-served.js fails such a script. Pure, for tests.
     /// </summary>
     public static string StripComments(string script)
     {

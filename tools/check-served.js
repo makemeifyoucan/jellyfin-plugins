@@ -5,10 +5,10 @@
 // Web Client Fixes (FixesController.StripComments), Server Control Interface (PageScript.StripComments) and DogEar
 // (ClientController.StripComments) send their device scripts without the /* */ block each opens with, whole-line //
 // comments, blank lines, and the white space around each line, step for step as strip() below does (their tests compare
-// the two, byte for byte, so a change to the rule changes all four in one branch). Every other line break stays, so
-// automatic semicolons fall as written. That is safe only while nothing else in the script spans lines: a string
-// continued with a \ at a line's end, a template literal over lines, or another /* */ comment over lines would come out
-// changed, or broken. Home Load Probe is held to it too, ready for the same step (Plugin TODOs
+// the two, byte for byte, so a branch that changes the rule fails them unless it changes all four). Every other line
+// break stays, so automatic semicolons fall as written. That is safe only while nothing else in the script spans lines:
+// a string continued with a \ at a line's end, a template literal over lines, or another /* */ comment over lines would
+// come out changed, or broken. Home Load Probe is held to it too, ready for the same step (Plugin TODOs
 // hlp-strip-comments-served); a plugin that strips another way changes strip() below first.
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
@@ -47,7 +47,8 @@ function strip(src) {
 }
 
 // The lines strip() keeps, trimmed, each with its line in the source. An opening block that stays keeps its lines
-// starting with //: one may hold its */. A later comment over lines isn't spared the same way: spans() fails it anyway.
+// starting with //: one may hold its */, so the stripped text still parses (spans() fails such a block over lines
+// anyway). A later comment over lines isn't spared the same way: spans() fails it too.
 function kept(src) {
     const lines = src.split('\n');
     const block = opening(lines);
