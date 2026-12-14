@@ -5,20 +5,12 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
+const { pageChecks } = require('./rejections');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/configPage.html'), 'utf8');
 
-let pass = 0, fail = 0;
-function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
-}
 const wait = ms => new Promise(r => setTimeout(r, ms));
-// jsdom fires no unhandledrejection on the window: a promise the page leaves rejected (a request whose failure it doesn't
-// handle) reaches this process. Each counts as an error of the window opened last (its case's 'no errors' checks), and
-// the check at the end counts them all.
-const unhandled = [];
-let errorsNow = null;
-process.on('unhandledRejection', e => { unhandled.push(String(e)); if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); } });
+const { check, run, watch, allCounted } = pageChecks();
 
 const now = Date.now();
 const iso = ms => new Date(ms).toISOString();
@@ -104,9 +96,7 @@ async function open(status, opts = {}) {
         if (opts.knows) { w.ServerControlInterface.state = () => ({ admin: true, status: state.known }); }
     }
     w.confirm = () => { shown.asked = (shown.asked || 0) + 1; return !!opts.confirm; };
-    const errors = [];
-    errorsNow = errors;
-    w.addEventListener('error', e => errors.push(e.message));
+    const errors = watch(w);
     for (const s of w.document.querySelectorAll('script')) {
         w.eval(s.textContent);
     }
@@ -115,7 +105,7 @@ async function open(status, opts = {}) {
     return { w, doc: w.document, shown, errors, state };
 }
 
-(async () => {
+run(async () => {
     {
         const { doc, shown, errors } = await open(fullStatus, { withScript: true });
         check('settings: loaded, spinner gone', doc.querySelector('#ReplaceRestartButton').checked && !doc.querySelector('#ShowRestartCard').checked &&
@@ -500,11 +490,10 @@ async function open(status, opts = {}) {
     }
     {
         const { doc, shown, errors } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: true });
-        const before = unhandled.length;
         doc.querySelector('#sciRestart').click();
         await wait(20);
         check('Restart… without the page script, the request failing: says so', shown.alerts.length === 1 && /didn't restart/.test(shown.alerts[0]) &&
-            unhandled.length === before && errors.length === 0, shown.alerts.join(' | ') + unhandled.slice(before).join(' | '));
+            errors.length === 0, shown.alerts.join(' | ') + ' / ' + errors.join(' | '));
     }
     {
         // A restart already under way, or Jellyfin shutting down: the server's 409 is said as that, not as a failure.
@@ -635,7 +624,5 @@ async function open(status, opts = {}) {
             doc.querySelector('#sciMaintOff').classList.contains('hide'));
     }
 
-    check('no request failed unhandled', unhandled.length === 0, unhandled.join(' | '));
-    console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(fail ? 1 : 0);
-})().catch(e => { console.error(e); process.exit(2); });
+    await allCounted();
+});

@@ -12,6 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { checks } = require('../../../tools/checks');
 
 if (spawnSync('flock', ['--version']).error) {
     console.log('no flock(1) here: tools/build-lock.sh locks nothing, so there is nothing to check');
@@ -27,10 +28,7 @@ process.on('exit', () => {
     fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-let pass = 0, fail = 0;
-function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : JSON.stringify(detail)); }
-}
+const { check, run } = checks();
 const write = (file, text, mode) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text, { mode: mode || 0o644 });
@@ -56,7 +54,7 @@ for (const f of ['tools/build-lock.sh', 'tools/live-server.sh', SCRIPT, 'ServerC
 spawnSync('git', ['init', '-q'], { cwd: repo, env });
 const LOCK = path.join(repo, '.git', 'build.lock');
 
-function run(args) {
+function runIn(args) {
     const start = Date.now();
     const r = spawnSync(args[0], args.slice(1), { cwd: repo, encoding: 'utf8', env, timeout: 20000 });
     return { status: r.status, out: r.stdout, err: r.stderr, ms: Date.now() - start };
@@ -73,19 +71,18 @@ const waited = (r) => /waiting for the build lock \(.*build\.lock\), held by pid
 // Past the lock: live-server.sh went on to look for the plugin's zip, instead of refusing to start outside the lock.
 const started = (r) => /missing .*servercontrolinterface_.*\.zip/.test(r.err) && !r.err.includes('only under the build lock');
 
-let r = run(['bash', SCRIPT]);
-check('bare, with the lock free: takes it and starts the server under it', r.status === 1 && !waited(r) && started(r), r);
-holdFor(1500);
-// A holder that hasn't taken the lock yet (a loaded machine) would fail the next check against the script instead.
-check('setup: another process holds the lock', isHeld());
-r = run(['bash', SCRIPT]);
-check('bare, with the lock held: says who holds it, waits, then starts under it', r.status === 1 && waited(r) &&
-    r.ms >= 1000 && started(r), r);
-r = run(['flock', '-o', LOCK, 'bash', SCRIPT]);
-check('under an outer flock -o: doesn\'t wait for itself', r.status === 1 && !waited(r) && r.ms < 10000 && started(r), r);
-r = run(['flock', '-o', LOCK, 'bash', '-c', `bash ${SCRIPT}`]);
-check('under an outer flock -o bash -c: doesn\'t wait for itself', r.status === 1 && !waited(r) && r.ms < 10000 &&
-    started(r), r);
-
-console.log(`${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+run(async () => {
+    let r = runIn(['bash', SCRIPT]);
+    check('bare, with the lock free: takes it and starts the server under it', r.status === 1 && !waited(r) && started(r), r);
+    holdFor(1500);
+    // A holder that hasn't taken the lock yet (a loaded machine) would fail the next check against the script instead.
+    check('setup: another process holds the lock', isHeld());
+    r = runIn(['bash', SCRIPT]);
+    check('bare, with the lock held: says who holds it, waits, then starts under it', r.status === 1 && waited(r) &&
+        r.ms >= 1000 && started(r), r);
+    r = runIn(['flock', '-o', LOCK, 'bash', SCRIPT]);
+    check('under an outer flock -o: doesn\'t wait for itself', r.status === 1 && !waited(r) && r.ms < 10000 && started(r), r);
+    r = runIn(['flock', '-o', LOCK, 'bash', '-c', `bash ${SCRIPT}`]);
+    check('under an outer flock -o bash -c: doesn\'t wait for itself', r.status === 1 && !waited(r) && r.ms < 10000 &&
+        started(r), r);
+});
