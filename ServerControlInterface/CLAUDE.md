@@ -14,14 +14,12 @@ Server Control Interface's own parts.
   - `node ServerControlInterface/tools/live-restart.js <dir>`: a real restart from the dashboard;
   - `node ServerControlInterface/tools/live-maintenance.js <dir>`: maintenance mode with a real viewer;
   - sci.js's start-up, when sci.js changed (*Budgets*):
-
     ```bash
     node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js \
       --budget 25,10 --android
     ```
-
-    then the same command again after `node ServerControlInterface/tools/maintenance.js` (maintenance mode on while
-    it runs);
+    then the same command again as `node ServerControlInterface/tools/maintenance.js <the command>` (maintenance mode
+    on while it runs);
   - and `node tools/live-pages.js <dir>`.
 - `ServerControlInterface/tools/live-two-copies.sh` starts its own server with two copies of the plugin installed, so it
   takes the lock itself, as `build.sh` does (inside an outer `flock -o` it goes straight on):
