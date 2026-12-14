@@ -173,7 +173,7 @@ public sealed class ClientController : DogEarControllerBase
     // meanwhile waits for that one), and the three copies kept for as long as the server runs: about 440 KB in all.
     private static readonly ConcurrentDictionary<string, Lazy<WebFile?>> Files = new(StringComparer.Ordinal);
 
-    // An embedded web file as sent (a script without its comments: about half of what a device downloads), and with
+    // An embedded web file as sent (a script without its comments: about two fifths less to download), and with
     // Brotli and gzip at their smallest (Brotli's quality 11: audiobooks.js came to about two thirds of what Jellyfin's
     // Brotli at its fastest made of it).
     private sealed record WebFile(byte[] Plain, byte[] Brotli, byte[] Gzip)

@@ -595,22 +595,24 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     var sent = new Dictionary<string, (int Plain, int Brotli, int Gzip)>(); // each file's size, and as DogEar sends it
     foreach (var (name, type) in new[] { ("player.js", "application/javascript"), ("audiobooks.js", "application/javascript"), ("audiobooks.css", "text/css"), ("jellyfin-fallback.css", "text/css") })
     {
-        var whole = AsSent(name);
+        var asSent = AsSent(name);
         var path = $"/Audiobooks/Client/{name}?v=0.9.5.0";
         var asBrotli = await Served(path, "gzip, deflate, br, zstd");
         var asGzip = await Served(path, "gzip, deflate");
         var asIs = await Served(path, null);
         var asIdentity = await Served(path, "identity");
         // A length the server sent: once the body is read, HttpClient works one out itself where none came (chunked).
-        string Detail((HttpResponseMessage Resp, byte[] Raw) r) => $"{(int)r.Resp.StatusCode} [{Coding(r.Resp)}] vary [{r.Resp.Headers.Vary}] {(r.Resp.Headers.TransferEncodingChunked == true ? "chunked" : "length " + r.Resp.Content.Headers.ContentLength)}, {r.Raw.Length} B, the file {whole.Length} B";
-        bool Sent((HttpResponseMessage Resp, byte[] Raw) r, string coding) => r.Resp.StatusCode == HttpStatusCode.OK && Coding(r.Resp) == coding && Decoded(r.Resp, r.Raw).SequenceEqual(whole)
+        string Detail((HttpResponseMessage Resp, byte[] Raw) r) => $"{(int)r.Resp.StatusCode} [{Coding(r.Resp)}] vary [{r.Resp.Headers.Vary}] {(r.Resp.Headers.TransferEncodingChunked == true ? "chunked" : "length " + r.Resp.Content.Headers.ContentLength)}, {r.Raw.Length} B, the file {asSent.Length} B";
+        bool Sent((HttpResponseMessage Resp, byte[] Raw) r, string coding) => r.Resp.StatusCode == HttpStatusCode.OK && Coding(r.Resp) == coding && Decoded(r.Resp, r.Raw).SequenceEqual(asSent)
             && r.Resp.Headers.TransferEncodingChunked != true && r.Resp.Content.Headers.ContentLength == r.Raw.Length && VariesOnce(r.Resp) && r.Resp.Content.Headers.ContentType?.ToString() == type + "; charset=utf-8"
             && CacheOf(r.Resp).Contains("immutable", StringComparison.Ordinal);
+        // Under 35%: stripped code compresses less well than commented code (player.js 27% at 0.9.8.0's strip). How
+        // small Brotli gets against Jellyfin's own compression is the player's check below.
         Check($"{name}: Brotli where the device takes br, compressed once (by DogEar, at its smallest: Jellyfin's compression leaves it), the file inside, with its length, Vary, the type and charset, immutable",
-            Sent(asBrotli, "br") && asBrotli.Raw.Length * 10 < whole.Length * 3, Detail(asBrotli));
-        Check($"{name}: gzip where the device takes gzip and not br, compressed once, the file inside, with its length and Vary", Sent(asGzip, "gzip") && asGzip.Raw.Length < whole.Length / 2, Detail(asGzip));
+            Sent(asBrotli, "br") && asBrotli.Raw.Length * 20 < asSent.Length * 7, Detail(asBrotli));
+        Check($"{name}: gzip where the device takes gzip and not br, compressed once, the file inside, with its length and Vary", Sent(asGzip, "gzip") && asGzip.Raw.Length < asSent.Length / 2, Detail(asGzip));
         Check($"{name}: as it is where the device takes neither (no Accept-Encoding, or identity), with Vary", Sent(asIs, string.Empty) && Sent(asIdentity, string.Empty), Detail(asIs) + " / " + Detail(asIdentity));
-        sent[name] = (whole.Length, asBrotli.Raw.Length, asGzip.Raw.Length);
+        sent[name] = (asSent.Length, asBrotli.Raw.Length, asGzip.Raw.Length);
     }
 
     var refusedBr = await Served("/Audiobooks/Client/player.js", "br;q=0, gzip");
@@ -644,13 +646,13 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     // The size budget (root CLAUDE.md, "Scripts every device loads"): every device downloads both scripts once a
     // version and runs them on every page load, whether or not it plays a book. Held here as DogEar sends them: without
     // their comments, with Brotli, to every browser and WebView over HTTPS (over plain HTTP browsers ask for gzip only).
-    // Set on the stripped scripts at 0.9.8 (11 KB and 48 KB then), with room for the planned work. Raise a budget only
+    // Set when the scripts were first sent stripped, for 0.9.8.0 (11 KB and 48 KB then), with room for the planned work. Raise a budget only
     // on purpose, and say why in the commit. The sizes go to stderr, which build.sh shows (of the rest it shows only
     // the last line).
     foreach (var (name, budgetKb) in new[] { ("player.js", 14), ("audiobooks.js", 56) })
     {
         var (plain, brotli, gzip) = sent[name];
-        Console.Error.WriteLine($"{name}: {Math.Round(brotli / 1024.0)} KB with Brotli as DogEar sends it ({Math.Round(gzip / 1024.0)} KB with gzip, {Math.Round(plain / 1024.0)} KB as it is); budget {budgetKb} KB");
+        Console.Error.WriteLine($"{name}: {Math.Round(brotli / 1024.0)} KB with Brotli as DogEar sends it ({Math.Round(gzip / 1024.0)} KB with gzip, {Math.Round(plain / 1024.0)} KB stripped, uncompressed); budget {budgetKb} KB");
         Check($"size budget: {name} at most {budgetKb} KB with Brotli as DogEar sends it", brotli <= budgetKb * 1024, $"{brotli} bytes");
     }
 }
