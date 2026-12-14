@@ -18,11 +18,12 @@
 // taken for credits for the run), a Stop between Long Book's two files, and a Stop while its second file loads (after
 // Next). Then a video for Jellyfin's own video player, picked while the book plays: refused by the server, or stopped
 // (naming no player, or DogEar's) as it loads; and a start of DogEar's in Long Book's second file with another book's
-// file queued after it. Last, a Stop or a Pause while a book's file comes, from idle or after a song (Music's Test
-// Album, from tools/live-media.py --sets books,music). Then six of R2's bugs in audiobooks.js's starts, each an xfail
-// case until its fix: Next into skipped end credits and opening credits picked, each while a start of DogEar's is on
-// its way; a book ended into a song, then DogEar's skips and Play; look's failed request for the playing book's details
-// while a newer one is on its way; Jellyfin's Pause between two files; and a start of another book whose play fails.
+// file queued after it and Jellyfin's queue at repeat all. Last, a Stop or a Pause while a book's file comes, from idle
+// or after a song (Music's Test Album, from tools/live-media.py --sets books,music). Then six of R2's bugs in
+// audiobooks.js's starts, fixed: Next into skipped end credits and opening credits picked, each while a start of
+// DogEar's is on its way; a book ended into a song, then DogEar's skips and Play; look's failed request for the playing
+// book's details while a newer one is on its way; Jellyfin's Pause between two files; and a start of another book whose
+// play fails.
 // Puts the books and DogEar's settings back as found; the songs it played stay marked played.
 const fs = require('fs');
 const { chromium } = require('playwright');
@@ -35,12 +36,6 @@ let failed = 0;
 const check = (name, ok, detail) => {
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail !== undefined ? '  ' + JSON.stringify(detail) : ''}`);
     if (!ok) { failed++; }
-};
-// A known bug, before its fix: the bug showing prints xfail and passes; fixed is whether the case comes out as it should,
-// and an XPASS (the bug gone without its fix) counts as a failure. Each fix's commit turns its own case into a check.
-const xfail = (name, fixed, detail) => {
-    console.log(`${fixed ? 'XPASS' : 'xfail'} ${name}${detail !== undefined ? '  ' + JSON.stringify(detail) : ''}`);
-    if (fixed) { failed++; }
 };
 const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) <= slack;
 
@@ -947,9 +942,9 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             }
         }
 
-        // 20 to 25. R2's bugs in audiobooks.js's playback part (the R2 plan's commit 4, and 25 with fix 5): a case still
-        // before its fix prints the bug as an xfail, and each fix's commit turns its own case into plain checks. Each
-        // on a fresh page, after a play of Jellyfin's (DogEar's player watches playbackManager from its first play).
+        // 20 to 25. R2's bugs in audiobooks.js's playback part (the R2 plan's commit 4, and 25 with fix 5), each shown
+        // live before its fix (as an expected failure until that fix's commit) and checked since. Each on a fresh page,
+        // after a play of Jellyfin's (DogEar's player watches playbackManager from its first play).
         {
             const freshPage = async () => {
                 await page.goto(BASE + '#/home', { waitUntil: 'networkidle' });
@@ -1160,7 +1155,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                     const b = document.querySelector('.abp-player [data-act="play"]');
                     return b ? b.title : 'no player at ' + location.hash;
                 });
-                xfail('Jellyfin\'s Pause between two files: DogEar\'s button shows Play at once', between && held.count() > 0 && shown === 'Play', { between, shown, held: held.asked() });
+                check('Jellyfin\'s Pause between two files: DogEar\'s button shows Play at once', between && held.count() > 0 && shown === 'Play', { between, shown, held: held.asked() });
                 await held.off();
                 await wait(2000);
                 await stopAndSettle().catch(() => {});

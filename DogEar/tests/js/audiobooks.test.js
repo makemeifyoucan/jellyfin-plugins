@@ -9452,6 +9452,108 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- fix 8: Jellyfin's own Pause between two files (dogear-pause-between-button): the lock screen's, a
+    // headset's or Jellyfin's bar's (playbackManager.pause) while the book changes files reaches only the player, which
+    // keeps it for the next file: DogEar shows it at once (the button, the sleep timer standing still), not when the
+    // next file comes; Jellyfin's Play after it, still between the files, the same.
+    {
+        const { w, doc, calls, hub, media, deps, pm } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[0].ItemId, 4 * 60);
+        await wait(1300);
+        await openQueue(w);
+        await setSleep(doc, '30');
+        const release = gateNext(deps, multiFiles[1].ItemId);
+        media.finish(a);
+        await wait(300);
+        const between = !hub.item();
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        const label = () => doc.querySelector('.abp-player .abp-sleep-label').textContent;
+        pm.pause();
+        await wait(100);
+        const shown = button().title, sleepAt = label();
+        await wait(10000); // the next file 10 s in coming (inside the 15 s player.js gives a change)
+        check('Jellyfin\'s Pause between two files: DogEar shows Play at once', between && shown === 'Play' && button().title === 'Play', { between, shown, now: button().title });
+        release();
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[1].ItemId, 2000);
+        await wait(1000);
+        check('...the next file paused as it starts, no new start, and the sleep timer stood still from the Pause on', hub.item().Id === multiFiles[1].ItemId && hub.element().paused
+            && button().title === 'Play' && label() === sleepAt && !posted(calls, 'Audiobooks/Books/book2/Play').length,
+            { item: hub.item() && hub.item().Id, paused: hub.element().paused, title: button().title, sleepAt, label: label() });
+        w.close();
+    }
+    {
+        const { w, doc, calls, hub, media, deps, pm } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[0].ItemId, 4 * 60);
+        await wait(1300);
+        await openQueue(w);
+        const release = gateNext(deps, multiFiles[1].ItemId);
+        media.finish(a);
+        await wait(300);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        pm.pause();
+        await wait(100);
+        const paused = button().title;
+        pm.unpause();
+        await wait(100);
+        const shown = button().title;
+        release();
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[1].ItemId, 2000);
+        await wait(1000);
+        check('...Jellyfin\'s Pause then its Play, both between two files: DogEar shows Pause again at once, and the next file plays', paused === 'Play' && shown === 'Pause'
+            && hub.item().Id === multiFiles[1].ItemId && !hub.element().paused && button().title === 'Pause' && !posted(calls, 'Audiobooks/Books/book2/Play').length,
+            { paused, shown, item: hub.item() && hub.item().Id, elementPaused: hub.element().paused, title: button().title });
+        w.close();
+    }
+    {
+        // ...while a start of DogEar's is on its way (a chapter in another file picked, the player holding nothing once
+        // the old stream stopped for it): kept for that start, whose file is paused as it plays.
+        const { w, doc, calls, hub, pm } = await setup('#/home', { __play: placedPlay, __pm: { delay: 1000 } });
+        await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await waitFor(() => !hub.item(), 5000);
+        const between = !hub.item();
+        pm.pause();
+        await wait(100);
+        const shown = button().title;
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[2].ItemId, 6000);
+        await wait(12000); // past the start watch's 8 s: paused on purpose, not a start that failed to play
+        check('...Jellyfin\'s Pause while a start of DogEar\'s is on its way, the player holding nothing: Play shown at once, and the start\'s file paused as it plays',
+            between && shown === 'Play' && hub.item().Id === multiFiles[2].ItemId && hub.element().paused && button().title === 'Play'
+            && posted(calls, 'Audiobooks/Books/book2/Play').length === 1, { between, shown, item: hub.item() && hub.item().Id, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
+
+    {
+        // ...between two files of the old book while a start is on its way (a chapter tapped near the end of a file): the
+        // Pause kept for the start too, so its file, whose play the player's own kept Pause doesn't reach, is paused
+        // as it plays.
+        const slower = (plan, query) => new Promise(r => setTimeout(() => r(Object.assign(plan, { StartIndex: query.chapterIndex ? Number(query.chapterIndex) : 0 })), 2500));
+        const { w, doc, hub, deps, media, pm } = await setup('#/home', { __play: slower });
+        const a = await addAudio(w, multiFiles[0].ItemId, 290);
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        const release = gateNext(deps, multiFiles[1].ItemId);
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await wait(100);
+        media.finish(a);
+        await wait(300);
+        const between = !hub.item();
+        pm.pause();
+        await wait(100);
+        const shown = button().title;
+        release();
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[2].ItemId, 4000);
+        await wait(1000);
+        check('...Jellyfin\'s Pause between two files of the old book while a start is on its way: Play shown at once, and the start\'s file paused as it plays',
+            between && shown === 'Play' && hub.item().Id === multiFiles[2].ItemId && hub.element().paused && button().title === 'Play',
+            { between, shown, item: hub.item() && hub.item().Id, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

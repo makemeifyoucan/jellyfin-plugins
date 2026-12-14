@@ -480,6 +480,7 @@
             hookPlayer();
             safely('sign-in hook', hookSignIn); // called as jellyfin-web makes DogEar's player: a throw would undo it
             watchQueue(player);
+            watchPauseBetween(player);
             tickSoon();
         };
         if (hub.player) {
@@ -1376,17 +1377,21 @@
     // (upNextFree), at once while it counts down; otherwise when it would start. Hooked as the player is ready (it is
     // made once a page).
     function watchQueue(player) {
-        var events = jellyfin('events') || window.Events;
-        if (!events) {
-            return;
-        }
-        ['playlistitemadd', 'playlistitemremove', 'playlistitemmove', 'repeatmodechange',
-            'shufflequeuemodechange'].forEach(function (type) {
-            events.on(player, type, function () {
-                upNextQueue = null;
-                tickSoon();
-            });
+        onPlayerEvents(player, ['playlistitemadd', 'playlistitemremove', 'playlistitemmove', 'repeatmodechange',
+            'shufflequeuemodechange'], function () {
+            upNextQueue = null;
+            tickSoon();
         });
+    }
+
+    // Events jellyfin-web's Events fires on DogEar's player (not its element's).
+    function onPlayerEvents(player, types, fn) {
+        var events = jellyfin('events') || window.Events;
+        if (events) {
+            types.forEach(function (type) {
+                events.on(player, type, fn);
+            });
+        }
     }
 
     // The book's end at its skipped end credits: their start reached (checkCreditsAndUpNext), Next into them
@@ -2154,6 +2159,24 @@
         if (paused) {
             state.planned.watch = null; // paused on purpose: no start-up retry
         }
+    }
+
+    // Jellyfin's own Pause or Play between two files (its bar, the lock screen, a headset) reaches only the player, which
+    // keeps it for the next file and fires its pause or unpause event (player.js betweenFiles); no element event follows
+    // to wake look, so the button and the sleep timer would wait for the next file (dogear-pause-between-button). Taken
+    // here while no element holds a file and a change is under way, from the player's state (it fires pause on every
+    // element pause too, which look follows), and kept for a start of DogEar's on its way, as pauseBetween's.
+    function watchPauseBetween(player) {
+        onPlayerEvents(player, ['pause', 'unpause'], function () {
+            if (audioEl() || !switching()) {
+                return; // look follows the element
+            }
+            var paused = !!player.paused();
+            if (paused !== state.paused) {
+                (planPending() ? keepPause : setPaused)(paused);
+                render();
+            }
+        });
     }
 
     // While a start of DogEar's is on its way (look), the listener's last Pause or Play of the file playing meanwhile
