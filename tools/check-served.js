@@ -4,14 +4,12 @@
 //
 // Web Client Fixes (FixesController.StripComments) and Server Control Interface (PageScript.StripComments) send their
 // device script without the /* */ block it opens with, the lines whose first non-blank characters are //, blank lines,
-// and the white space around each line. Web Client Fixes drops the block when only white space and comments follow its
-// */ on that line, as strip() below does; Server Control Interface when the first line holding */ ends with */. The two
-// differ only on a block whose last line holds more than its */, or whose first line is /*/, and sci.js's closes on a
-// line of its own. Every other line break stays, so automatic semicolons fall as written. That is safe only while
-// nothing else in the script spans lines: a string continued with a \ at a line's end, a template literal over lines,
-// or another /* */ comment over lines would come out changed, or broken. The other plugins are held to it too, ready
-// for the same step (Plugin TODOs all-strip-comments-served); a plugin that strips another way changes strip() below
-// first.
+// and the white space around each line. Both drop the block only when nothing but white space and comments follows its
+// */ on that line, as strip() below does. Every other line break stays, so automatic semicolons fall as written. That
+// is safe only while nothing else in the script spans lines: a string continued with a \ at a line's end, a template
+// literal over lines, or another /* */ comment over lines would come out changed, or broken. The other plugins are held
+// to it too, ready for the same step (Plugin TODOs all-strip-comments-served); a plugin that strips another way changes
+// strip() below first.
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
 // order mark it starts with left out first (as the plugins' StreamReader does):
@@ -40,7 +38,7 @@ const trimStart = s => s.replace(LEADING, '');
 const trimEnd = s => s.replace(TRAILING, '');
 const trim = s => trimEnd(trimStart(s));
 
-// The script as Web Client Fixes' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
+// The script as the plugins' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
 // when the script's first line starts with /* and nothing but white space and comments follows the block's */ on its
 // line; each line is trimmed; the empty ones and those starting with // go; the rest are joined with \n.
 function strip(src) {
