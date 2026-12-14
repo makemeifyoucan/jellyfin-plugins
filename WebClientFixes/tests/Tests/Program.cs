@@ -577,7 +577,10 @@ Check("api: a fix made on the server alone: a device's check, step-in or step-in
     && Controller(log2).Checked(new CheckedReport { Fix = "library-add-scan", Result = "bug" }) is BadRequestResult
     && Controller(log2).Applied(new AppliedReport { Fix = "playing-favorite" }) is BadRequestResult
     && Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "app-script-cache" } }) is BadRequestResult
+    && Controller(log2).Checked(new CheckedReport { Fix = "playing-favorite", Result = "clean" }) is BadRequestResult
     && ServerOnlyState() == serverOnlyBefore, $"{serverOnlyBefore} -> {ServerOnlyState()}");
+var staleBefore = Count3("stale-player");
+Check("api: a step-ins report naming a fix made on the server alone and a device's: 400, the device's still counted", Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "stale-player" } }) is BadRequestResult && Count3("stale-player") == staleBefore + 1 && Count3("sessions-hardware") == 0, $"{Count3("stale-player") - staleBefore}");
 Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-audio").Reason!.Contains("on Test Phone: the audio output was still suspended", StringComparison.Ordinal), S(apiRetirement, "wake-audio").Reason);
 var status = (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2).Status().Result!).Value!;
 var spStatus = status.Single(x => x.Id == "stale-player");

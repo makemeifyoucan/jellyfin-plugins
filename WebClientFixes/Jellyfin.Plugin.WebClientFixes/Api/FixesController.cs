@@ -161,7 +161,7 @@ public sealed class FixesController : ControllerBase
 
     private sealed record ScriptBytes(byte[] Plain, byte[] Gzipped, byte[] Brotli);
 
-    /// <summary>A device reports that a fix stepped in.</summary>
+    /// <summary>A device reports that a fix stepped in (not one made on the server alone: <see cref="FixInfo.OnServer"/>, a 400).</summary>
     /// <remarks>Also from a user whose access schedule has ended: parental-refusal steps in for exactly them.</remarks>
     [HttpPost("Applied")]
     [Authorize(Policy = Policies.IgnoreParentalControl)]
@@ -200,7 +200,7 @@ public sealed class FixesController : ControllerBase
     // any signed-in user, could retire it or count it). Unknown ids are left to the log and retirement, which refuse them.
     private static bool FromDevice(string fix) => FixCatalog.Find(fix) is not { OnServer: true };
 
-    /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule).</summary>
+    /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule; not for a fix made on the server alone, a 400).</summary>
     [HttpPost("Checked")]
     [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult Checked([FromBody] CheckedReport report)

@@ -22,14 +22,15 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// </param>
 /// <param name="OnServer">
 /// Made on the server alone (no section in Web/fixes.js): the server counts it and checks it itself, so no device's
-/// report of it is taken (any signed-in user can post one).
+/// report of it is taken (any signed-in user can post one). playing-favorite had a web client part up to 0.17.0: a page
+/// still running that script has its reports of it refused too, on purpose.
 /// </param>
 public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null, string? Waiting = null, bool OnServer = false);
 
 /// <summary>
 /// Every fix, in the order the device script and the settings page list them (Android, phones, TVs, computers, every
 /// device). Adding one: a switch in
-/// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes.js (or, made on the server alone, a class in
+/// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes.js (or, made on the server alone, OnServer and a class in
 /// Web/, as playing-favorite's and app-script-cache's) and a checkbox in configPage.html.
 /// </summary>
 public static class FixCatalog
