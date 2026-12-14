@@ -24,11 +24,14 @@ public sealed partial class M4bCombiner
     // A change to _pending not on disk: see SavePending.
     private bool _pendingUnsaved;
 
-    // Returns the earlier migrations of the same files this one replaced, to put back if the change fails.
-    private List<PendingMigration> RecordMigration(Book book, IReadOnlyList<string> newPaths)
+    // The earlier migrations of the same files that this one replaces go with it (Replaced), saved in the same write:
+    // an undo, by the job or at the next start, puts them back (ForgetMigration). <paramref name="id"/> is on the job's
+    // record before this: an undo forgets that migration only, never an earlier one with the same new files.
+    private void RecordMigration(Book book, IReadOnlyList<string> newPaths, Guid id)
     {
         var m = new PendingMigration
         {
+            Id = id,
             NewPath = newPaths[0],
             NewPaths = newPaths.ToList(),
             OldBookId = book.Id,
@@ -66,6 +69,7 @@ public sealed partial class M4bCombiner
         lock (_pendingLock)
         {
             var replaced = _pending.Where(p => p.Paths.Any(newPaths.Contains)).ToList();
+            m.Replaced = replaced;
             _pending.RemoveAll(replaced.Contains);
             _pending.Add(m);
             if (!SavePending())
@@ -76,20 +80,23 @@ public sealed partial class M4bCombiner
                 _pending.AddRange(replaced);
                 throw new InvalidOperationException("DogEar couldn't save everyone's places for the new files (see the server log), so nothing was changed.");
             }
-
-            return replaced;
         }
     }
 
     // A change that failed after recording its migration: there will be no new files to move anything to. The earlier
-    // migrations it replaced (RecordMigration), if known, go back: their files are as they were.
-    private void ForgetMigration(IReadOnlyList<string> newPaths, IReadOnlyList<PendingMigration>? replaced = null)
+    // migrations it replaced go back: their files are as they were.
+    // A record written before migrations had an Id names none (empty): it forgets the migration to exactly its new
+    // files, as before. That can't tell its own from an earlier one to the same files when the server was killed
+    // before the new one was saved: a case left from releases without the Id, gone once their records are.
+    private void ForgetMigration(Guid id, IReadOnlyList<string> newPaths)
     {
         lock (_pendingLock)
         {
-            if (_pending.RemoveAll(p => p.Paths.SequenceEqual(newPaths)) > 0 || replaced is { Count: > 0 })
+            var forgotten = _pending.Where(p => id == Guid.Empty ? p.Paths.SequenceEqual(newPaths) : p.Id == id).ToList();
+            if (forgotten.Count > 0)
             {
-                _pending.AddRange((replaced ?? Array.Empty<PendingMigration>()).Where(r => !_pending.Contains(r)));
+                _pending.RemoveAll(forgotten.Contains);
+                _pending.AddRange(forgotten.SelectMany(p => p.Replaced));
                 SavePending();
             }
         }
@@ -300,6 +307,12 @@ public sealed partial class M4bCombiner
         public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
 
         public List<PendingPosition> Positions { get; set; } = new();
+
+        /// <summary>Gets or sets the migration's id, also on its job's record (empty in entries written before there was one).</summary>
+        public Guid Id { get; set; }
+
+        /// <summary>Gets or sets the earlier migrations of the same files this one replaced: they come back if its change is undone.</summary>
+        public List<PendingMigration> Replaced { get; set; } = new();
 
         public List<PendingBookmark> Bookmarks { get; set; } = new();
 
