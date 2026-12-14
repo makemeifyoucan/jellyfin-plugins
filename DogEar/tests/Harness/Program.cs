@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Text;
 using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Metadata;
@@ -467,7 +468,81 @@ byte[] Embedded(string name)
     return copy.ToArray();
 }
 
-var player = Embedded("player.js"); // the bytes of DogEar's player, also those of a file of Jellyfin's own and of an API answer
+// A script's source as the server reads it: one byte order mark left out, as its StreamReader does.
+string Source(string name)
+{
+    var text = Encoding.UTF8.GetString(Embedded(name));
+    return text.StartsWith('\ufeff') ? text[1..] : text;
+}
+
+// A file as DogEar sends it: a script without its comments (ClientController.StripComments), a style sheet as it is.
+byte[] AsSent(string name) => name.EndsWith(".js", StringComparison.Ordinal) ? Encoding.UTF8.GetBytes(ClientController.StripComments(Source(name))) : Embedded(name);
+
+// The scripts go out without their comments (dogear-strip-comments-served, as Web Client Fixes' since its 0.15.0).
+// StripComments on the edges of its rule, each case with what it gives...
+var stripEdges = new[]
+{
+    ("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n", "var a = 1; // kept\nvar b = '//not a comment';"),
+    ("/* one line */ var a;\n// gone\nvar b;", "/* one line */ var a;\nvar b;"),
+    ("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n", "if (a) {\nb()\n(c)\n}"),
+    // The header (Web Client Fixes' header cases): it goes only when nothing but white space and comments follows its
+    // */, and its */ is the first after its /*.
+    ("/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
+    ("/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
+    ("/*/\n still comment */\nvar a;", "var a;"),
+    ("/**/\nvar a;", "var a;"),
+    ("/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
+    ("/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
+    ("/* a */ // x\ry;\nz;", "/* a */ // x\ry;\nz;"),
+    ("/* a */ // x\u2028y;\nz;", "/* a */ // x\u2028y;\nz;"),
+    ("/* a */ // x\u2029y;\nz;", "/* a */ // x\u2029y;\nz;"),
+    ("/* a\r\n */ // b\r\nx;", "x;"),
+};
+Check("StripComments: a comment's text inside a line of code stays (only whole lines go); indentation and blank lines go, every other line break stays; the header goes whole, and only when nothing but comments follows its */",
+    stripEdges.All(c => ClientController.StripComments(c.Item1) == c.Item2), string.Join(" | ", stripEdges.Select(c => ClientController.StripComments(c.Item1))));
+
+// ...and against strip() in tools/check-served.js, a JavaScript copy of the plugins' StripComments, which every build
+// holds the shipped scripts to (the same code stripped): both must give the same text, on DogEar's scripts and on the
+// edges of the rule (Web Client Fixes' cases), or the build goes on checking a rule the server no longer follows. So
+// StripComments and strip() change in one branch (tools/ is the All plugins conversation's): a branch that changes
+// either alone fails here.
+var scripts = new[] { "player.js", "audiobooks.js" };
+var stripCases = scripts.Select(Source).Concat(stripEdges.Select(c => c.Item1)).Concat(new[]
+{
+    string.Empty,
+    "  /* indented header */  \r\nvar a;",
+    "/* header\n */ var a;\nvar b;",
+    "/* never closed\nvar a;",
+    "var a; /* not a header */\nvar b;",
+    "var a;\n  /* a comment on its own line */\nvar b;\n/* over\n  lines */ var c;",
+    "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
+    "/* a */ /* b *//\nx;",
+}).ToArray();
+// Every run of up to three of these after a header's */, on a header of one line and of two: hand-picked cases miss
+// what the next change of the rule turns on, these find where DogEar's copy and strip() part (the white space is
+// where .NET's trimming and JavaScript's differ). Web Client Fixes' suite runs only its own cases
+// (wcf-strip-generated-headers).
+var afterClose = new[] { string.Empty, " ", "\t", "\u00a0", "\u0085", "\ufeff", "/* x */", "/* x", "// x", "\r", "\u2028", "\u2029", "y;", "*/", "/" };
+var tails = afterClose.SelectMany(x => afterClose.SelectMany(y => afterClose.Select(z => x + y + z))).Distinct();
+var generated = tails.SelectMany(t => new[] { $"/* a */{t}\nz;", $"/* a\n */{t}\nz;" }).ToArray();
+var (strippedByTool, stripError) = StripByCheckServed(stripCases.Concat(generated).ToArray());
+Check("tools/check-served.js's strip() runs", stripError is null, stripError);
+if (strippedByTool is not null)
+{
+    var differing = generated.Select((c, i) => (Input: c, Got: strippedByTool[stripCases.Length + i], Expected: ClientController.StripComments(c))).Where(c => c.Got != c.Expected).ToArray();
+    Check($"tools/check-served.js's strip() gives what StripComments does (all {generated.Length} headers followed by up to three of white space, comments, code and line ends)",
+        differing.Length == 0, differing.Length == 0 ? null : $"{differing.Length} differ, first {System.Text.Json.JsonSerializer.Serialize(differing[0])}");
+}
+for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
+{
+    var name = i < scripts.Length ? scripts[i] : $"case {i - scripts.Length + 1}";
+    var (got, expected) = (strippedByTool[i], ClientController.StripComments(stripCases[i]));
+    Check($"tools/check-served.js's strip() gives what StripComments does ({name})", got == expected,
+        Math.Max(got.Length, expected.Length) > 200 ? $"{got.Length} chars, StripComments {expected.Length}; first difference at {got.Zip(expected).TakeWhile(p => p.First == p.Second).Count()}"
+            : $"got {System.Text.Json.JsonSerializer.Serialize(got)}, StripComments {System.Text.Json.JsonSerializer.Serialize(expected)}");
+}
+
+var player = AsSent("player.js"); // DogEar's player as sent, also the bytes of a file of Jellyfin's own and of an API answer
 File.WriteAllBytes(Path.Combine(clientWeb, "main.js"), player); // a file of Jellyfin's own, the size of DogEar's player
 var clientBuilder = WebApplication.CreateBuilder();
 clientBuilder.Logging.ClearProviders();
@@ -546,22 +621,24 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     var sent = new Dictionary<string, (int Plain, int Brotli, int Gzip)>(); // each file's size, and as DogEar sends it
     foreach (var (name, type) in new[] { ("player.js", "application/javascript"), ("audiobooks.js", "application/javascript"), ("audiobooks.css", "text/css"), ("jellyfin-fallback.css", "text/css") })
     {
-        var whole = Embedded(name);
+        var asSent = AsSent(name);
         var path = $"/Audiobooks/Client/{name}?v=0.9.5.0";
         var asBrotli = await Served(path, "gzip, deflate, br, zstd");
         var asGzip = await Served(path, "gzip, deflate");
         var asIs = await Served(path, null);
         var asIdentity = await Served(path, "identity");
         // A length the server sent: once the body is read, HttpClient works one out itself where none came (chunked).
-        string Detail((HttpResponseMessage Resp, byte[] Raw) r) => $"{(int)r.Resp.StatusCode} [{Coding(r.Resp)}] vary [{r.Resp.Headers.Vary}] {(r.Resp.Headers.TransferEncodingChunked == true ? "chunked" : "length " + r.Resp.Content.Headers.ContentLength)}, {r.Raw.Length} B, the file {whole.Length} B";
-        bool Sent((HttpResponseMessage Resp, byte[] Raw) r, string coding) => r.Resp.StatusCode == HttpStatusCode.OK && Coding(r.Resp) == coding && Decoded(r.Resp, r.Raw).SequenceEqual(whole)
+        string Detail((HttpResponseMessage Resp, byte[] Raw) r) => $"{(int)r.Resp.StatusCode} [{Coding(r.Resp)}] vary [{r.Resp.Headers.Vary}] {(r.Resp.Headers.TransferEncodingChunked == true ? "chunked" : "length " + r.Resp.Content.Headers.ContentLength)}, {r.Raw.Length} B, the file {asSent.Length} B";
+        bool Sent((HttpResponseMessage Resp, byte[] Raw) r, string coding) => r.Resp.StatusCode == HttpStatusCode.OK && Coding(r.Resp) == coding && Decoded(r.Resp, r.Raw).SequenceEqual(asSent)
             && r.Resp.Headers.TransferEncodingChunked != true && r.Resp.Content.Headers.ContentLength == r.Raw.Length && VariesOnce(r.Resp) && r.Resp.Content.Headers.ContentType?.ToString() == type + "; charset=utf-8"
             && CacheOf(r.Resp).Contains("immutable", StringComparison.Ordinal);
+        // Under 35%: stripped code compresses less well than commented code (player.js 27% at 0.9.8.0's strip). How
+        // small Brotli gets against Jellyfin's own compression is the player's check below.
         Check($"{name}: Brotli where the device takes br, compressed once (by DogEar, at its smallest: Jellyfin's compression leaves it), the file inside, with its length, Vary, the type and charset, immutable",
-            Sent(asBrotli, "br") && asBrotli.Raw.Length * 10 < whole.Length * 3, Detail(asBrotli));
-        Check($"{name}: gzip where the device takes gzip and not br, compressed once, the file inside, with its length and Vary", Sent(asGzip, "gzip") && asGzip.Raw.Length < whole.Length / 2, Detail(asGzip));
+            Sent(asBrotli, "br") && asBrotli.Raw.Length * 20 < asSent.Length * 7, Detail(asBrotli));
+        Check($"{name}: gzip where the device takes gzip and not br, compressed once, the file inside, with its length and Vary", Sent(asGzip, "gzip") && asGzip.Raw.Length < asSent.Length / 2, Detail(asGzip));
         Check($"{name}: as it is where the device takes neither (no Accept-Encoding, or identity), with Vary", Sent(asIs, string.Empty) && Sent(asIdentity, string.Empty), Detail(asIs) + " / " + Detail(asIdentity));
-        sent[name] = (whole.Length, asBrotli.Raw.Length, asGzip.Raw.Length);
+        sent[name] = (asSent.Length, asBrotli.Raw.Length, asGzip.Raw.Length);
     }
 
     var refusedBr = await Served("/Audiobooks/Client/player.js", "br;q=0, gzip");
@@ -585,7 +662,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     Check("over HTTPS Jellyfin's compression sends an API answer whole (its web files it compresses: StaticFileOptions' default), and DogEar's scripts still go out with Brotli",
         Coding(apiAnswer.Resp) == "br" && Coding(apiAnswerHttps.Resp) == string.Empty && apiAnswerHttps.Raw.SequenceEqual(player)
         && Coding(jellyfinsOwn.Resp) == "br" && Coding(jellyfinsOwnHttps.Resp) == "br"
-        && Coding(overHttps.Resp) == "br" && Decoded(overHttps.Resp, overHttps.Raw).SequenceEqual(Embedded("audiobooks.js")) && overHttps.Raw.Length == sent["audiobooks.js"].Brotli,
+        && Coding(overHttps.Resp) == "br" && Decoded(overHttps.Resp, overHttps.Raw).SequenceEqual(AsSent("audiobooks.js")) && overHttps.Raw.Length == sent["audiobooks.js"].Brotli,
         $"an API answer [{Coding(apiAnswer.Resp)}] then over HTTPS [{Coding(apiAnswerHttps.Resp)}]; a web file [{Coding(jellyfinsOwn.Resp)}] then [{Coding(jellyfinsOwnHttps.Resp)}]; DogEar's over HTTPS [{Coding(overHttps.Resp)}] {overHttps.Raw.Length} B");
     Check("DogEar's Brotli of the player is at least a fifth smaller than Jellyfin's of the same bytes",
         sent["player.js"].Brotli * 5 < jellyfinsOwn.Raw.Length * 4, $"{sent["player.js"].Brotli} B vs Jellyfin's {jellyfinsOwn.Raw.Length} B");
@@ -593,14 +670,15 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     Check("HEAD as before: the routes take GET only", head.Resp.StatusCode == HttpStatusCode.MethodNotAllowed && head.Raw.Length == 0, $"{(int)head.Resp.StatusCode} {head.Raw.Length} B");
 
     // The size budget (root CLAUDE.md, "Scripts every device loads"): every device downloads both scripts once a
-    // version and runs them on every page load, whether or not it plays a book. Held here as DogEar sends them with
-    // Brotli, to every browser and WebView over HTTPS (over plain HTTP browsers ask for gzip only). Raise a budget only
+    // version and runs them on every page load, whether or not it plays a book. Held here as DogEar sends them: without
+    // their comments, with Brotli, to every browser and WebView over HTTPS (over plain HTTP browsers ask for gzip only).
+    // Set when the scripts were first sent stripped, for 0.9.8.0 (11 KB and 48 KB then), with room for the planned work. Raise a budget only
     // on purpose, and say why in the commit. The sizes go to stderr, which build.sh shows (of the rest it shows only
     // the last line).
-    foreach (var (name, budgetKb) in new[] { ("player.js", 24), ("audiobooks.js", 77) })
+    foreach (var (name, budgetKb) in new[] { ("player.js", 14), ("audiobooks.js", 56) })
     {
         var (plain, brotli, gzip) = sent[name];
-        Console.Error.WriteLine($"{name}: {Math.Round(brotli / 1024.0)} KB with Brotli as DogEar sends it ({Math.Round(gzip / 1024.0)} KB with gzip, {Math.Round(plain / 1024.0)} KB as it is); budget {budgetKb} KB");
+        Console.Error.WriteLine($"{name}: {Math.Round(brotli / 1024.0)} KB with Brotli as DogEar sends it ({Math.Round(gzip / 1024.0)} KB with gzip, {Math.Round(plain / 1024.0)} KB stripped, uncompressed); budget {budgetKb} KB");
         Check($"size budget: {name} at most {budgetKb} KB with Brotli as DogEar sends it", brotli <= budgetKb * 1024, $"{brotli} bytes");
     }
 }
@@ -608,6 +686,70 @@ await clientApp.StopAsync();
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
+
+// Each text as tools/check-served.js's strip() leaves it, through node (as JSON both ways, so no character is lost on
+// the way); or why it couldn't run. The tool is in the repository holding the suite's build folder, the first folder up
+// with a build.sh (the build maps source paths, so CallerFilePath can't; and a worktree inside another checkout must not
+// reach that checkout's copy).
+(string[]? Texts, string? Error) StripByCheckServed(string[] texts)
+{
+    var up = new DirectoryInfo(AppContext.BaseDirectory);
+    while (up is not null && !File.Exists(Path.Combine(up.FullName, "build.sh")))
+    {
+        up = up.Parent;
+    }
+
+    var tool = up is null ? null : Path.Combine(up.FullName, "tools", "check-served.js");
+    if (tool is null || !File.Exists(tool))
+    {
+        return (null, $"tools/check-served.js not found in the repository holding {AppContext.BaseDirectory}");
+    }
+
+    var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8 };
+    start.ArgumentList.Add("-e");
+    start.ArgumentList.Add("const { strip } = require(process.argv[1]); process.stdout.write(JSON.stringify(JSON.parse(require('fs').readFileSync(0, 'utf8')).map(s => strip(s))));");
+    start.ArgumentList.Add(tool);
+    try
+    {
+        using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
+        var errors = run.StandardError.ReadToEndAsync();
+        var outputRead = run.StandardOutput.ReadToEndAsync();
+        try
+        {
+            run.StandardInput.Write(System.Text.Json.JsonSerializer.Serialize(texts));
+            run.StandardInput.Close();
+        }
+        catch (IOException)
+        {
+            // node ended before reading it all (the tool failed to load): its exit code and output say why
+        }
+
+        if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
+        {
+            run.Kill(true);
+            return (null, "node didn't end within a minute");
+        }
+
+        var output = outputRead.Result;
+        if (run.ExitCode != 0)
+        {
+            return (null, $"node exited {run.ExitCode}: {(output + errors.Result).Trim()}");
+        }
+
+        var stripped = System.Text.Json.JsonSerializer.Deserialize<string?[]>(output);
+        return stripped?.Length == texts.Length && stripped.All(t => t is not null)
+            ? (Array.ConvertAll(stripped, t => t ?? string.Empty), null)
+            : (null, $"strip() gave {output.Length} chars that aren't one string per text: {output[..Math.Min(output.Length, 200)]}");
+    }
+    catch (System.ComponentModel.Win32Exception ex)
+    {
+        return (null, "node didn't run: " + ex.Message);
+    }
+    catch (System.Text.Json.JsonException ex)
+    {
+        return (null, "node's output isn't JSON: " + ex.Message);
+    }
+}
 
 // Of the plugin's controllers, only ClientController: the others need Jellyfin's services.
 sealed class OnlyClientController : ControllerFeatureProvider
