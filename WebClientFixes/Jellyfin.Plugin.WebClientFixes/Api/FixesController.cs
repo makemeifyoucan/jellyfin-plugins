@@ -117,9 +117,8 @@ public sealed class FixesController : ControllerBase
             return null;
         }
 
-        using var copy = new MemoryStream();
-        stream.CopyTo(copy);
-        var plain = copy.ToArray();
+        var plain = new byte[stream.Length];
+        stream.ReadExactly(plain);
         return new ScriptBytes(
             plain,
             Compress(plain, s => new GZipStream(s, CompressionLevel.SmallestSize, true)),

@@ -669,33 +669,16 @@ foreach (var line in sentLines)
 }
 
 Check("0.15 api: the script is sent as lines of fixes.js in order, without their indentation, at under half its size", inOrder && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}");
-// ...and it still parses: node --check (the suite needs node: tools/strip.js runs on it below).
-var sentFile = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.sent.js");
-File.WriteAllText(sentFile, text);
-var nodeCheck = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
-nodeCheck.ArgumentList.Add("--check");
-nodeCheck.ArgumentList.Add(sentFile);
-System.Diagnostics.Process? node = null;
-try
-{
-    node = System.Diagnostics.Process.Start(nodeCheck);
-}
-catch (System.ComponentModel.Win32Exception)
-{
-    Check("0.15 api: the script as sent parses (node --check)", false, "node isn't installed");
-}
-
-if (node is not null)
-{
-    var nodeErrors = node.StandardError.ReadToEnd();
-    node.WaitForExit();
-    Check("0.15 api: the script as sent parses (node --check)", node.ExitCode == 0, nodeErrors);
-}
-
 // Devices get node tools/strip.js's output on Web/fixes.js, byte for byte (the server's copy before compression; the
 // checks above hold the compressed copies to it).
-var (toolStripped, toolError) = sourceFile is null ? (null, "no repository") : StripJs(sourceFile);
-Check("api: fixes.js is sent as tools/strip.js leaves it, byte for byte", script is not null && toolStripped is not null && script.FileContents.AsSpan().SequenceEqual(toolStripped), toolError ?? $"{script?.FileContents.Length} bytes sent, {toolStripped?.Length} from tools/strip.js");
+var stripped = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.stripped.js");
+var (stripExit, stripErrors) = repo is null || sourceFile is null ? (null, "no repository")
+    : RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = sourceFile, ["STRIP_OUT"] = stripped });
+var toolStripped = stripExit == 0 ? File.ReadAllBytes(stripped) : null;
+Check("api: fixes.js is sent as tools/strip.js leaves it, byte for byte", script is not null && toolStripped is not null && script.FileContents.AsSpan().SequenceEqual(toolStripped), toolStripped is null ? $"tools/strip.js: exit {stripExit}, {stripErrors}" : $"{script?.FileContents.Length} bytes sent, {toolStripped.Length} from tools/strip.js");
+// ...and it parses (node --check), for a run of this suite alone: build.sh's tools/check-served.js checks it too.
+var (checkExit, checkErrors) = toolStripped is null ? (null, "not stripped") : RunNode(["--check", stripped]);
+Check("0.15 api: the script as sent parses (node --check)", checkExit == 0, checkErrors);
 
 // The repository holding the suite's build folder: the first folder up with a build.sh (the build maps source paths, so
 // CallerFilePath can't; and a worktree inside another checkout must not reach that checkout's copy). Null when none.
@@ -710,14 +693,16 @@ string? RepoRoot()
     return up?.FullName;
 }
 
-// A file as node tools/strip.js writes it (STRIP_IN and STRIP_OUT, as the build runs it); or why it couldn't run.
-(byte[]? Bytes, string? Error) StripJs(string file)
+// node with these arguments and environment: its exit code (null when it didn't run or end within a minute) and what it
+// printed on stderr, or why.
+(int? Exit, string Errors) RunNode(string[] args, Dictionary<string, string>? env = null)
 {
-    var output = Path.Combine(Directory.CreateTempSubdirectory().FullName, "stripped.js");
-    var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-    start.ArgumentList.Add(Path.Combine(repo!, "tools", "strip.js")); // repo is set: the caller passes a file under it
-    start.Environment["STRIP_IN"] = file;
-    start.Environment["STRIP_OUT"] = output;
+    var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+    foreach (var (name, value) in env ?? [])
+    {
+        start.Environment[name] = value;
+    }
+
     try
     {
         using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
@@ -729,7 +714,7 @@ string? RepoRoot()
             return (null, "node didn't end within a minute");
         }
 
-        return run.ExitCode == 0 ? (File.ReadAllBytes(output), null) : (null, $"node exited {run.ExitCode}: {errors.Result.Trim()}");
+        return (run.ExitCode, errors.Result.Trim());
     }
     catch (System.ComponentModel.Win32Exception ex)
     {
