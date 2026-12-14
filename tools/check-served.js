@@ -27,73 +27,8 @@ const path = require('path');
 
 // acorn as check-organization.js loads it (exit 2, saying to run npm ci, when it is missing), and its list of scripts.
 const { acorn, scripts } = require('./check-organization');
-
-// ---------------------------------------------------------------- the plugins' strip
-
-// .NET's string.Trim() set (char.IsWhiteSpace): JavaScript's \s, less U+FEFF, plus U+0085.
-const WHITE = '[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
-const LEADING = new RegExp(`^${WHITE}+`);
-const TRAILING = new RegExp(`${WHITE}+$`);
-const trimStart = s => s.replace(LEADING, '');
-const trimEnd = s => s.replace(TRAILING, '');
-const trim = s => trimEnd(trimStart(s));
-
-// The script as the plugins' StripComments leaves it, step for step: split at \n; the opening /* */ block's lines go
-// when the script's first line starts with /* and nothing but white space and comments follows the block's */ on its
-// line; each line is trimmed; the empty ones go, and so do those after the opening block that hold only comments and
-// start with //; the rest are joined with \n.
-function strip(src) {
-    return kept(src).map(k => k.text).join('\n');
-}
-
-// The lines strip() keeps, trimmed, each with its line in the source. An opening block that stays keeps its lines
-// starting with //: one may hold its */, so the stripped text still parses. spans() fails every comment over lines but
-// a dropped opening block, a kept one included.
-function kept(src) {
-    const lines = src.split('\n');
-    const block = opening(lines);
-    return lines.slice(block.dropped).map((l, i) => ({ text: trim(l), line: block.dropped + i + 1 }))
-        .filter(k => k.text.length > 0 && !(k.line > block.lines && k.text.startsWith('//') && onlyComments(k.text)));
-}
-
-// The opening /* */ block: how many lines it takes (none when the first line doesn't start with /* or the block never
-// closes), and how many of them strip() drops: all of them when nothing but white space and comments follows its */ on
-// that line, else none (a line ending with */ may hold code between the block's own and a second comment). Its */ is
-// the first one after the /*.
-function opening(lines) {
-    if (!trimStart(lines[0]).startsWith('/*')) {
-        return { lines: 0, dropped: 0 };
-    }
-    for (let i = 0, from = lines[0].indexOf('/*') + 2; i < lines.length; i++, from = 0) {
-        const close = lines[i].indexOf('*/', from);
-        if (close >= 0) {
-            return { lines: i + 1, dropped: onlyComments(lines[i].slice(close + 2)) ? i + 1 : 0 };
-        }
-    }
-    return { lines: 0, dropped: 0 };
-}
-
-// Whether the rest of a line is only white space and comments: /* */ ones that close on it, and // ones. JavaScript
-// ends a // comment at a \r, U+2028 or U+2029 too, which the split at \n leaves inside the line: the rest goes on
-// after it.
-function onlyComments(rest) {
-    for (;;) {
-        rest = trimStart(rest);
-        if (rest.length === 0) {
-            return true;
-        }
-        if (rest.startsWith('//')) {
-            const end = rest.search(/[\r\u2028\u2029]/);
-            rest = end < 0 ? '' : rest.slice(end + 1);
-            continue;
-        }
-        const close = rest.startsWith('/*') ? rest.indexOf('*/', 2) : -1;
-        if (close < 0) {
-            return false;
-        }
-        rest = rest.slice(close + 2);
-    }
-}
+// The plugins' strip, after acorn: a copy of the tool without npm ci's packages stops above, as it says.
+const { strip, kept, opening } = require('./strip');
 
 // ---------------------------------------------------------------- the checks
 
