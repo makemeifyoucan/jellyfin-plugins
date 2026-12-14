@@ -136,8 +136,8 @@ fs.copyFileSync(path.join(__dirname, '..', 'check-organization.js'),
     path.join(path.dirname(alone), 'check-organization.js'));
 const bare = spawnSync(process.execPath, [alone, 'nowhere'],
     { cwd: scratch, encoding: 'utf8', env: { ...process.env, NODE_PATH: '', HOME: scratch } });
-check('acorn missing: can\'t check, says to run npm ci, naming this tool', bare.status === 2
-    && bare.stderr.includes('npm ci') && bare.stderr.startsWith('check-served.js needs acorn'), bare.stderr);
+check('acorn missing: can\'t check, says to run npm ci', bare.status === 2 && bare.stderr.includes('npm ci'),
+    bare.stderr);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

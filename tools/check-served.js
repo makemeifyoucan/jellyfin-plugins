@@ -62,7 +62,7 @@ function headerLines(lines) {
 function read(src) {
     const comments = [];
     const tokens = [];
-    const lineOf = lines(src);
+    const lineOf = lineFinder(src);
     let lastLine = 0; // acorn's, for the line break before a token: it counts every line JavaScript ends
     for (const t of acorn.tokenizer(src, { ecmaVersion: 'latest', locations: true, onComment: comments })) {
         tokens.push({
@@ -74,11 +74,15 @@ function read(src) {
         });
         lastLine = t.loc.end.line;
     }
-    return { tokens, comments, lineOf };
+    for (const c of comments) {
+        c.from = lineOf(c.start);
+        c.to = lineOf(c.end);
+    }
+    return { tokens, comments };
 }
 
 // A position's line, counted at \n as an editor counts them (acorn also counts \r, U+2028 and U+2029).
-function lines(src) {
+function lineFinder(src) {
     const breaks = [];
     for (let i = src.indexOf('\n'); i >= 0; i = src.indexOf('\n', i + 1)) {
         breaks.push(i);
@@ -94,7 +98,7 @@ function lines(src) {
 }
 
 // Tokens and comments that span lines, the comment the script opens with aside.
-function spans(src, { tokens, comments, lineOf }) {
+function spans(src, { tokens, comments }) {
     const found = [];
     for (const t of tokens) {
         // At \n, where the plugins split the script: a U+2028 in a string is served as it is. Only strings and template
@@ -109,9 +113,8 @@ function spans(src, { tokens, comments, lineOf }) {
     const dropped = lines.slice(0, headerLines(lines)).join('\n').length;
     comments.forEach(c => {
         if (c.end > dropped && src.slice(c.start, c.end).includes('\n')) {
-            const from = lineOf(c.start), to = lineOf(c.end);
-            found.push({ line: from, text: `a /* */ comment over lines (lines ${from}-${to}): only the block the script`
-                + ' opens with, which the strip drops, may span lines' });
+            found.push({ line: c.from, text: `a /* */ comment over lines (lines ${c.from}-${c.to}): only the block the`
+                + ' script opens with, which the strip drops, may span lines' });
         }
     });
     return found;
@@ -150,7 +153,7 @@ function check(whole) {
             throw e;
         }
         findings.push({ line: 1, text: `stripped, it doesn't parse: ${e.message} (at the stripped script's line`
-            + ` ${e.loc && e.loc.line})` });
+            + ` ${lineFinder(stripped)(e.pos)})` });
     }
     return { findings: findings.sort((a, b) => a.line - b.line), stripped };
 }

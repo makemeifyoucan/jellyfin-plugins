@@ -41,10 +41,8 @@ function loadAcorn() {
     try {
         return require('acorn');
     } catch (e) {
-        // The tool run, when it is one beside this file (check-served.js loads acorn through it), else this one.
-        const beside = require.main && path.dirname(require.main.filename) === __dirname;
-        const tool = path.basename(beside ? require.main.filename : __filename);
-        console.error(`${tool} needs acorn (package.json): run npm ci in the repository root (./build.sh does, unless`
+        // No tool named: check-served.js loads acorn through this file too.
+        console.error('The tools need acorn (package.json): run npm ci in the repository root (./build.sh does, unless'
             + ' offline with --refdir)');
         process.exit(2);
     }
