@@ -82,7 +82,8 @@ module.exports = { strip, kept, opening, withoutBom };
 
 // node tools/strip.js <in> <out>: writes strip() of <in> to <out>, withoutBom() first. The
 // build runs it for each script marked Strip="true" (tools/strip-scripts.targets). It writes a temporary file beside
-// <out> and renames it, so a run cut short leaves no partial <out> for a later build to take as up to date.
+// <out>, named by its process, and renames it: a run cut short leaves no partial <out> for a later build to take as
+// up to date, and two runs at once don't share it.
 if (require.main === module) {
     const fs = require('fs');
     const args = process.argv.slice(2);
@@ -91,7 +92,7 @@ if (require.main === module) {
         process.exit(2);
     }
     const [input, output] = args;
-    const partial = `${output}.partial`;
+    const partial = `${output}.${process.pid}.partial`;
     fs.writeFileSync(partial, strip(withoutBom(fs.readFileSync(input, 'utf8'))));
     fs.renameSync(partial, output);
 }

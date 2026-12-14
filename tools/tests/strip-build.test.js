@@ -7,6 +7,9 @@
 //   stripped files and the stripped resources; dotnet clean removes the stripped files.
 // - From a clean obj/, without node on the path, the build fails with MSB3073 for the node command (exit code 127)
 //   rather than embed a script with its comments.
+// - A marked resource that isn't a .js file, or two marked resources that share a manifest name, stop the build.
+// - The repository's own Directory.Build.targets imports the step (a project evaluated in a scratch folder under its
+//   obj/).
 // Needs dotnet (skipped without it). Run: node tools/tests/strip-build.test.js
 'use strict';
 const fs = require('fs');
@@ -135,19 +138,53 @@ r = dotnet(['clean', '-c', 'Release', '-nologo', '-v', 'quiet', '-o', out]);
 check('dotnet clean: the stripped files go', r.status === 0 && (!fs.existsSync(stripped) || fs.readdirSync(stripped).length === 0),
     fs.existsSync(stripped) ? fs.readdirSync(stripped) : 'no folder');
 
-// From a clean obj/, without node: every folder on the path but those holding node. MSBuild runs Exec through sh, so
-// sh stays: the check is skipped where node shares a folder with sh or dotnet.
+// From a clean obj/, without node: every folder on the path but those holding node, and a folder of links to the sh
+// those held (MSBuild runs Exec through sh, found on the path).
 const nodeDirs = pathDirs.filter((d) => which('node', [d]));
-if (nodeDirs.some((d) => which('sh', [d]) || d === dotnetDir)) {
-    console.log(`strip-build: node shares a folder with sh or dotnet (${nodeDirs.join(', ')}): the build without node not checked`);
-} else {
-    fs.rmSync(path.join(project, 'obj', 'Release'), { recursive: true, force: true });
-    fs.rmSync(out, { recursive: true, force: true });
-    r = build({ ...process.env, PATH: pathDirs.filter((d) => !nodeDirs.includes(d)).join(path.delimiter) });
-    check('without node: the build fails with MSB3073 for the node command, which exited with code 127', r.status !== 0
-        && r.output.split('\n').some((l) => l.includes('MSB3073') && l.includes('node ') && l.includes('exited with code 127'))
-        && !fs.existsSync(path.join(out, 'P.dll')), r.output.slice(-2000));
+const links = path.join(scratch, 'links');
+fs.mkdirSync(links);
+const sh = which('sh', nodeDirs);
+if (sh) fs.symlinkSync(path.join(sh, 'sh'), path.join(links, 'sh'));
+fs.rmSync(path.join(project, 'obj', 'Release'), { recursive: true, force: true });
+fs.rmSync(out, { recursive: true, force: true });
+r = build({ ...process.env, PATH: [links, ...pathDirs.filter((d) => !nodeDirs.includes(d))].join(path.delimiter) });
+check('without node: the build fails with MSB3073 for the node command, which exited with code 127', r.status !== 0
+    && r.output.split('\n').some((l) => l.includes('MSB3073') && l.includes('node ') && l.includes('exited with code 127'))
+    && !fs.existsSync(path.join(out, 'P.dll')), r.output.slice(-2000));
+
+// What may not be marked: a resource that isn't a script, and two that share a manifest name (a language's copy is
+// named as the script it translates).
+const csproj = path.join(project, 'P.csproj');
+const marked = fs.readFileSync(csproj, 'utf8');
+for (const [what, item, says] of [
+    ['a style sheet', '<EmbeddedResource Update="Web\\c.css" Strip="true" />', /marks Web.c\.css, which isn't a \.js file/],
+    ['a language\'s copy beside its script', '<EmbeddedResource Include="Web\\a.de.js" Strip="true" />',
+        /marks resources that share a manifest name \(.*Jellyfin\.Plugin\.P\.Web\.a\.js.*Jellyfin\.Plugin\.P\.Web\.a\.js/],
+]) {
+    fs.writeFileSync(path.join(web, 'a.de.js'), A);
+    fs.writeFileSync(csproj, marked.replace('  </ItemGroup>', `    ${item}\n  </ItemGroup>`));
+    r = build();
+    check(`marked, ${what}: the build stops, naming it`, r.status !== 0 && says.test(r.output), r.output.slice(-2000));
 }
+fs.writeFileSync(csproj, marked);
+fs.rmSync(path.join(web, 'a.de.js'));
+
+// The repository's own Directory.Build.targets imports the step: a project in a scratch folder under its obj/
+// (ignored by git), importing its Directory.Build files, runs the step's first target alone (no build; a target it
+// lacks is MSB4057).
+const ROOT = path.join(__dirname, '..', '..');
+fs.mkdirSync(path.join(ROOT, 'obj'), { recursive: true });
+const inRepo = fs.mkdtempSync(path.join(ROOT, 'obj', 'strip-build-test-'));
+process.on('exit', () => fs.rmSync(inRepo, { recursive: true, force: true }));
+for (const file of ['Directory.Build.props', 'Directory.Build.targets']) {
+    fs.writeFileSync(path.join(inRepo, file), `<Project><Import Project="${path.join(ROOT, file)}" /></Project>\n`);
+}
+const plugin = path.join(inRepo, 'Jellyfin.Plugin.Strip', 'Jellyfin.Plugin.Strip.csproj');
+fs.mkdirSync(path.dirname(plugin));
+fs.writeFileSync(plugin, '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n');
+r = spawnSync(DOTNET, ['msbuild', plugin, '-nologo', '-v:q', '-t:_ScriptsToStrip'], { encoding: 'utf8' });
+check('the repository\'s Directory.Build.targets imports tools/strip-scripts.targets', r.status === 0,
+    (r.stdout || '') + (r.stderr || ''));
 
 console.log(`strip-build: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -8,22 +8,33 @@
 
        After the SDK's CreateManifestResourceNames has named each resource (ManifestResourceName and LogicalName),
        _ScriptsToStrip lists the marked scripts, each with its stripped file: obj/<configuration>/<framework>/stripped/
-       <its manifest name>, which the compiler already requires to be unique in the assembly. _StripScripts writes them,
-       again only when a marked script, strip.js or this file changes. _StrippedScripts then swaps each marked item for its stripped file, keeping every metadata
-       value, so the DLL holds it under its usual name (last in its list of resources); _GenerateCompileInputs passes
-       the swapped items to the compiler, which takes the stripped files as inputs. -->
+       <its manifest name>. It stops the build when a marked resource isn't a .js file (tools/check-served.js checks
+       only those) or when two share a manifest name, which the compiler doesn't forbid (a language's copy, x.de.js, is
+       named as x.js is, and LogicalName may differ): their stripped file would be one. _StripScripts writes the files,
+       again only when a marked script, strip.js or this file changes. _StrippedScripts then swaps each marked item for
+       its stripped file, keeping every metadata value, so the DLL holds it under its usual name (last in its list of
+       resources); _GenerateCompileInputs passes the swapped items to the compiler, which takes the stripped files as
+       inputs. -->
   <Target Name="_ScriptsToStrip" AfterTargets="CreateManifestResourceNames">
     <ItemGroup>
       <_ScriptToStrip Include="@(EmbeddedResource->WithMetadataValue('Strip', 'true'))"
                       Stripped="$(IntermediateOutputPath)stripped/%(ManifestResourceName)" />
+      <_StripNotScript Include="@(_ScriptToStrip)" Condition="'%(Extension)' != '.js'" />
     </ItemGroup>
+    <RemoveDuplicates Inputs="@(_ScriptToStrip->'%(Stripped)')">
+      <Output TaskParameter="Filtered" ItemName="_StrippedOnce" />
+    </RemoveDuplicates>
+    <Error Condition="'@(_StripNotScript)' != ''"
+           Text="Strip=&quot;true&quot; marks @(_StripNotScript, ', '), which isn't a .js file: only scripts are stripped" />
+    <Error Condition="'@(_StrippedOnce->Count())' != '@(_ScriptToStrip->Count())'"
+           Text="Strip=&quot;true&quot; marks resources that share a manifest name (@(_ScriptToStrip->'%(ManifestResourceName)', ', ')): their stripped file would be one" />
   </Target>
   <Target Name="_StripScripts" AfterTargets="_ScriptsToStrip" Condition="'@(_ScriptToStrip)' != ''"
           Inputs="@(_ScriptToStrip);$(MSBuildThisFileDirectory)strip.js;$(MSBuildThisFileFullPath)"
           Outputs="@(_ScriptToStrip->'%(Stripped)')">
     <MakeDir Directories="$(IntermediateOutputPath)stripped" />
-    <Exec Command="node &quot;$(MSBuildThisFileDirectory)strip.js&quot; &quot;%(_ScriptToStrip.FullPath)&quot; &quot;%(_ScriptToStrip.Stripped)&quot;"
-          StandardOutputImportance="low" />
+    <Exec StandardOutputImportance="low"
+          Command="node &quot;$(MSBuildThisFileDirectory)strip.js&quot; &quot;%(_ScriptToStrip.FullPath)&quot; &quot;%(_ScriptToStrip.Stripped)&quot;" />
   </Target>
   <!-- Runs even when _StripScripts is up to date and skipped. -->
   <Target Name="_StrippedScripts" AfterTargets="_StripScripts">

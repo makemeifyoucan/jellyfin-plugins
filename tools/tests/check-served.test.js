@@ -78,8 +78,8 @@ for (const [what, src, expected] of [
         '/*\n * map\n */\n\'use strict\';\n    // why\n\n    var a = 1; // kept\n\tif (a) {\n        b(\'// in a string\');\n    }\n',
         '\'use strict\';\nvar a = 1; // kept\nif (a) {\nb(\'// in a string\');\n}'],
     ['a line starting with // goes when only comments follow a mix of \\r, U+2028 and U+2029',
-        'foo();\n// a\r // b /* c */ \nbaz();', 'foo();\nbaz();'],
-    ['the opening block goes when // comments a mix of \\r and U+2028 parts follow it', '/* a\n */ // x\r// y /* z */\nw;', 'w;'],
+        'foo();\n// a\r // b\u2028/* c */\u2029\nbaz();', 'foo();\nbaz();'],
+    ['the opening block goes when // comments a mix of \\r and U+2028 parts follow it', '/* a\n */ // x\r// y\u2028/* z */\nw;', 'w;'],
 ]) {
     const got = strip(src);
     check(`strip: ${what}`, got === expected, got);
