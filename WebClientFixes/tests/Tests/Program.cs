@@ -663,7 +663,7 @@ var droppedLines = sourceLines.Skip(headerLines).Count(Dropped);
 Check("0.15 api: the script is sent as fixes.js less its header, whole-line comments, blank lines and indentation", text == FixesController.StripComments(source) && inOrder && onlyComments && sentLines.Length == sourceLines.Length - headerLines - droppedLines && !sentLines.Any(Dropped) && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
 Check("0.15 api: a comment's text inside a line of code stays (only whole lines go)", FixesController.StripComments("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n") == "var a = 1; // kept\nvar b = '//not a comment';" && FixesController.StripComments("/* one line */ var a;\n// gone\nvar b;") == "/* one line */ var a;\nvar b;");
 Check("0.17.1 api: indentation and blank lines go, every other line break stays", FixesController.StripComments("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n") == "if (a) {\nb()\n(c)\n}");
-// ...and it still parses: node --check, where node is installed (the jsdom tests run on node).
+// ...and it still parses: node --check (the suite needs node: the jsdom tests and tools/check-served.js run on it).
 var sentFile = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.sent.js");
 File.WriteAllText(sentFile, text);
 var nodeCheck = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
@@ -676,7 +676,7 @@ try
 }
 catch (System.ComponentModel.Win32Exception)
 {
-    Console.WriteLine("SKIP 0.15 api: the script as sent parses (node isn't installed)");
+    Check("0.15 api: the script as sent parses (node --check)", false, "node isn't installed");
 }
 
 if (node is not null)
@@ -710,7 +710,7 @@ for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
 {
     var name = i == 0 ? "fixes.js" : $"case {i}";
     var (got, expected) = (strippedByTool[i], FixesController.StripComments(stripCases[i]));
-    Check($"api: tools/check-served.js's strip() gives what StripComments does ({name})", got == expected, got.Length > 200 ? $"{got.Length} chars, StripComments {expected.Length}; first difference at {got.Zip(expected).TakeWhile(p => p.First == p.Second).Count()}" : $"got {System.Text.Json.JsonSerializer.Serialize(got)}, StripComments {System.Text.Json.JsonSerializer.Serialize(expected)}");
+    Check($"api: tools/check-served.js's strip() gives what StripComments does ({name})", got == expected, Math.Max(got.Length, expected.Length) > 200 ? $"{got.Length} chars, StripComments {expected.Length}; first difference at {got.Zip(expected).TakeWhile(p => p.First == p.Second).Count()}" : $"got {System.Text.Json.JsonSerializer.Serialize(got)}, StripComments {System.Text.Json.JsonSerializer.Serialize(expected)}");
 }
 
 // Each text as tools/check-served.js's strip() leaves it, through node (as JSON both ways, so no character is lost on
@@ -750,8 +750,13 @@ for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
             // node ended before reading it all (the tool failed to load): its exit code and output say why
         }
 
+        if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
+        {
+            run.Kill(true);
+            return (null, "node didn't end within a minute");
+        }
+
         var output = outputRead.Result;
-        run.WaitForExit();
         if (run.ExitCode != 0)
         {
             return (null, $"node exited {run.ExitCode}: {(output + errors.Result).Trim()}");

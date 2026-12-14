@@ -624,7 +624,7 @@ counts the libraries whose scan was asked for, each for the device that added it
 
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release                       # NuGet Jellyfin.Controller 12.*
     dotnet build Jellyfin.Plugin.WebClientFixes -c Release -p:JellyfinRefDir=/path/to/jellyfin/dlls   # offline
-    npm ci                                      # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests; acorn, which the server tests' check against tools/check-served.js needs)
+    (cd .. && npm ci)                           # at the repository root, and again when package.json changes (jsdom and TanStack Query for the browser tests; acorn, which the server tests' check against tools/check-served.js needs)
     cd tests/Tests && dotnet run -c Release [-p:JellyfinRefDir=/path/to/jellyfin/dlls] [-p:DogEarDll=… -p:ProbeDll=…]   # needs node, and npm ci first
     node tests/js/fixes.test.js                 # on the shared virtual clock, in up to 4 processes (one a core; tests/js/parts.js); WCF_PARTS=1: one process; VCLOCK_OFF=1: real time, for a timing question (over an hour: blocks wait out the hourly clean pass; a loaded machine can run timers out of order)
     # the start-up check, from the repository root, inside the build lock with a live server (README at the repository root):
