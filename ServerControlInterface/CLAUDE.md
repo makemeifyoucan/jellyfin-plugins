@@ -57,9 +57,9 @@ there.
   tools/strip.js` makes of `Web/sci.js`, and runs `tests/js/same-code.js` (acorn) to check that they are the source's
   code, token for token, with the same line breaks (build.sh checks every plugin's scripts with the same rule, in
   `tools/check-served.js`). A change to the rule is a change to `tools/strip.js`, through an `all-` item for the All
-  plugins conversation (`tools/` is theirs). History: 22 KB, then 24 and
-  25 KB for the whole-plugin reviews' fixes, as Jellyfin compressed the whole file; lowered to 18 KB, with the user,
-  once it was stripped and compressed once (25.0 KB to 12.9 KB).
+  plugins conversation (`tools/` is theirs). History: 22 KB, then 24 and 25 KB for the whole-plugin reviews' fixes, as
+  Jellyfin compressed the whole file; lowered to 18 KB, with the user, once it was stripped and compressed once (25.0 KB
+  to 12.9 KB).
 - **Wraps:** XMLHttpRequest's `open` and `send`, `fetch`, `WebSocket`. The list is `WRAPS` in `tests/js/sci.test.js`.
   Every test window, as it closes, fails on any other change to window, document, history, navigator, console, JSON,
   the shared prototypes (`surfacesOf` lists them) or jellyfin-web's ApiClient (a value, a getter, a setter or a flag,

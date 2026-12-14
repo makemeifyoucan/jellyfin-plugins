@@ -41,8 +41,8 @@ Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButt
 // ---------------- The page script as devices get it (PageScript)
 // Every device that opens Jellyfin downloads sci.js once a version (then caches it for a year), stripped of its comments
 // and indentation by the build (Strip="true"), then compressed once by PageScript at the smallest size, Brotli for
-// browsers and the apps, gzip for the rest, plain for a device that takes neither. The budget is on Brotli; every build prints all three.
-// Raise it only on purpose, and say why in the commit (the root CLAUDE.md, Scripts every device loads).
+// browsers and the apps, gzip for the rest, plain for a device that takes neither. The budget is on Brotli; every build
+// prints all three. Raise it only on purpose, and say why in the commit (the root CLAUDE.md, Scripts every device loads).
 const double ScriptBudgetKb = 18;
 // sci.js as written, from the repository, and its path.
 var repo = RepoRoot();
@@ -50,21 +50,59 @@ var sourceFile = repo is null ? null : Path.Combine(repo, "ServerControlInterfac
 var source = sourceFile is not null && File.Exists(sourceFile) ? File.ReadAllText(sourceFile) : string.Empty;
 Check("script: Web/sci.js read from the repository holding the suite", source.Length > 0, sourceFile ?? $"no build.sh above {AppContext.BaseDirectory}");
 
-var served = PageScript.Get()!;
+// The checks below need the script: a plugin built without it (the build's strip step lost or renamed the resource)
+// fails here, and the suite stops with its count.
+var served = PageScript.Get();
+Check("script: sci.js is in the plugin's resources", served is not null);
+if (served is null)
+{
+    Console.WriteLine($"\n{pass} passed, {fail} failed · the checks after the script's didn't run");
+    return 1;
+}
+
 var stripped = Encoding.UTF8.GetString(served.Plain);
 Check("script: served at under two thirds of its size, stripped", stripped.Length < source.Length * 2 / 3, $"{stripped.Length} of {source.Length} chars");
 Check("script: its Brotli and gzip decode to it", IndexPage.Unbrotli(served.Brotli) == stripped && IndexPage.Gunzip(served.Gzip) == stripped);
 // Devices get node tools/strip.js's output on Web/sci.js, byte for byte (the plain copy, which the check above holds
 // the compressed ones to).
-var stripRun = Directory.CreateTempSubdirectory("sci-strip-");
-var toolOut = Path.Combine(stripRun.FullName, "sci.stripped.js");
-var (stripExit, _, stripErrors) = repo is null || sourceFile is null ? (null, string.Empty, "no repository")
-    : RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = sourceFile, ["STRIP_OUT"] = toolOut });
-var toolStripped = stripExit == 0 ? File.ReadAllBytes(toolOut) : null;
+byte[]? toolStripped = null;
+var stripFailed = "no repository holding the suite";
+if (repo is not null && sourceFile is not null)
+{
+    var stripRun = Directory.CreateTempSubdirectory("sci-strip-").FullName;
+    try
+    {
+        var toolOut = Path.Combine(stripRun, "sci.stripped.js");
+        var (exit, _, errors) = RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = sourceFile, ["STRIP_OUT"] = toolOut });
+        stripFailed = $"tools/strip.js: exit {exit?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"}, {errors}";
+        toolStripped = exit == 0 ? File.ReadAllBytes(toolOut) : null;
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        stripFailed = "tools/strip.js's output didn't read: " + ex.Message;
+    }
+    finally
+    {
+        DeleteTemp(stripRun);
+    }
+}
+
 Check("script: sci.js is sent as tools/strip.js leaves it, byte for byte", toolStripped is not null && served.Plain.AsSpan().SequenceEqual(toolStripped),
-    toolStripped is null ? $"tools/strip.js: exit {stripExit}, {stripErrors}"
+    toolStripped is null ? stripFailed
     : $"{served.Plain.Length} bytes sent, {toolStripped.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin ServerControlInterface builds it)");
-stripRun.Delete(true);
+
+// Deletes a temp folder; one left behind fails no check.
+void DeleteTemp(string dir)
+{
+    try
+    {
+        Directory.Delete(dir, true);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        // Left behind.
+    }
+}
 
 // The repository holding the suite's build folder: the first folder up with a build.sh (the build maps source paths, so
 // CallerFilePath can't; and a worktree inside another checkout must not reach that checkout's copy). Null when none.
@@ -79,8 +117,8 @@ string? RepoRoot()
     return up?.FullName;
 }
 
-// node with these arguments and environment: its exit code (null when it didn't run or end within a minute), what it
-// printed on stdout, and on stderr, or why.
+// node with these arguments and environment: its exit code (null when it didn't run, or it or a process it started kept
+// its output open past a minute), what it printed on stdout, and on stderr, or why.
 (int? Exit, string Output, string Errors) RunNode(string[] args, Dictionary<string, string>? env = null)
 {
     var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
@@ -92,13 +130,16 @@ string? RepoRoot()
     try
     {
         using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
-        // Both read asynchronously, so the timeout below holds while node hangs with its streams open.
+        // Both read asynchronously, so the timeout below holds while node hangs with its streams open, and the reads
+        // share it: a process node started can hold them open after node ends.
         var errors = run.StandardError.ReadToEndAsync();
         var output = run.StandardOutput.ReadToEndAsync();
-        if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var limit = TimeSpan.FromMinutes(1);
+        if (!run.WaitForExit(limit) || !Task.WaitAll([output, errors], TimeSpan.FromTicks(Math.Max(0, (limit - clock.Elapsed).Ticks))))
         {
             run.Kill(true);
-            return (null, string.Empty, "node didn't end within a minute");
+            return (null, string.Empty, "node, or a process it started, didn't end within a minute");
         }
 
         return (run.ExitCode, output.Result, errors.Result.Trim());
@@ -111,16 +152,20 @@ string? RepoRoot()
 
 // The same code: acorn finds the source's tokens in what is sent, with a line break between the same neighbours, so
 // the stripping is safe (no string, template literal or comment but the opening one spans lines).
-var sameCodeScript = Path.Combine(repo ?? string.Empty, "ServerControlInterface", "tests", "js", "same-code.js");
 
 // For each pair, from same-code.js: where the served script stops being the source's code, null when nowhere. Null, with
 // why, when node can't say.
 (List<string?>? Results, string Output) SameCode(params (string Source, string Served)[] pairs)
 {
+    if (repo is null)
+    {
+        return (null, "no repository holding the suite");
+    }
+
     var dir = Directory.CreateTempSubdirectory("sci-same-code-").FullName;
     try
     {
-        var args = new List<string> { sameCodeScript };
+        var args = new List<string> { Path.Combine(repo, "ServerControlInterface", "tests", "js", "same-code.js") };
         for (var i = 0; i < pairs.Length; i++)
         {
             foreach (var (name, text) in new[] { ($"source{i}.js", pairs[i].Source), ($"served{i}.js", pairs[i].Served) })
@@ -155,14 +200,7 @@ var sameCodeScript = Path.Combine(repo ?? string.Empty, "ServerControlInterface"
     }
     finally
     {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // A temp folder left behind fails no check.
-        }
+        DeleteTemp(dir);
     }
 }
 
