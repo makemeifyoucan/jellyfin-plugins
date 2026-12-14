@@ -30,8 +30,9 @@ Server Control Interface's own parts.
 The JS tests read the scripts from the plugin's folder, and the C# tests build against the plugin. To run a new test
 on an older commit, use a worktree at that commit (`git worktree add <dir> <commit>`, then
 `ln -s <main checkout>/node_modules <dir>/node_modules`), copy the test file into it, with every file it loads that the
-old commit lacks or has older (the C# suite's `Program.cs` loads `tests/js/same-code.js`, which loads
-`tools/check-served.js`, which loads `tools/check-organization.js`), and run the test there.
+old commit lacks or has older (the C# suite's `Program.cs` runs `tools/strip.js` and loads `tests/js/same-code.js`,
+which loads `tools/check-served.js`, which loads `tools/check-organization.js` and `tools/strip.js`), and run the test
+there.
 
 ## Its code
 
@@ -48,14 +49,15 @@ old commit lacks or has older (the C# suite's `Program.cs` loads `tests/js/same-
 ## Budgets (sci.js, loaded by every device)
 
 - **Size:** 18 KB as devices get it: the bytes `Web/PageScript.cs` sends, stripped of whole-line comments and
-  indentation, then Brotli at its smallest, compressed once (`ScriptBudgetKb` in `tests/Tests/Program.cs`). Every build
-  prints the size on the C# suite's last line, and `ServerControlInterface/tools/live-pages.js` checks the bytes a real
-  Jellyfin sends against the same number. Comments cost devices nothing, so write them where they help. The stripping
-  is safe only while no string, template literal or block comment (but the opening one) spans lines: the C# suite runs
-  `tests/js/same-code.js` (acorn) to check that what is sent is the source's code, token for token, with the same line
-  breaks, and that `PageScript.StripComments` gives the bytes `strip()` in `tools/check-served.js` does, on sci.js and
-  on edge cases (build.sh checks every plugin's scripts with that `strip()`). A change to the rule changes `strip()`
-  first, through an `all-` item for the All plugins conversation (`tools/` is theirs). History: 22 KB, then 24 and
+  indentation by the build (`Strip="true"` in the project: `tools/strip.js`), then Brotli at its smallest, compressed
+  once (`ScriptBudgetKb` in `tests/Tests/Program.cs`). Every build prints the size on the C# suite's last line, and
+  `ServerControlInterface/tools/live-pages.js` checks the bytes a real Jellyfin sends against the same number. Comments
+  cost devices nothing, so write them where they help. The stripping is safe only while no string, template literal or
+  block comment (but the opening one) spans lines: the C# suite checks that the bytes sent are what `node
+  tools/strip.js` makes of `Web/sci.js`, and runs `tests/js/same-code.js` (acorn) to check that they are the source's
+  code, token for token, with the same line breaks (build.sh checks every plugin's scripts with the same rule, in
+  `tools/check-served.js`). A change to the rule is a change to `tools/strip.js`, through an `all-` item for the All
+  plugins conversation (`tools/` is theirs). History: 22 KB, then 24 and
   25 KB for the whole-plugin reviews' fixes, as Jellyfin compressed the whole file; lowered to 18 KB, with the user,
   once it was stripped and compressed once (25.0 KB to 12.9 KB).
 - **Wraps:** XMLHttpRequest's `open` and `send`, `fetch`, `WebSocket`. The list is `WRAPS` in `tests/js/sci.test.js`.

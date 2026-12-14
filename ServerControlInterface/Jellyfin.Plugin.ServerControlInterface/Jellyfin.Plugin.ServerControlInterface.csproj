@@ -35,7 +35,7 @@
     <EmbeddedResource Include="Configuration\sessionsPage.html" />
     <EmbeddedResource Include="Configuration\healthPage.html" />
     <EmbeddedResource Include="Configuration\logPage.html" />
-    <EmbeddedResource Include="Web\sci.js" />
+    <EmbeddedResource Include="Web\sci.js" Strip="true" />
   </ItemGroup>
 
 </Project>

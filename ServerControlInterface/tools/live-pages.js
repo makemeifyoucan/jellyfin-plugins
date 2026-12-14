@@ -148,10 +148,10 @@ function getPage(headers, where = '/web/') {
     check(`script: Brotli, ${script.raw.length} bytes sent for ${Buffer.byteLength(script.page)}, cached for a year`, script.status === 200
         && script.headers['content-encoding'] === 'br' && script.raw.length <= budgetKb * 1024 && /immutable/.test(script.headers['cache-control'] || '')
         && /Accept-Encoding/i.test(script.headers.vary || ''), `${script.status} ${script.headers['content-encoding']} ${script.headers['cache-control']} ${script.headers.vary}`);
-    // Stripped and compressed once by the plugin (PageScript), not by Jellyfin: check-served.js's strip() of the source
-    // (the rule the build holds PageScript.StripComments to; the StreamReader drops a byte order mark first, as check()
-    // does), the same in gzip. strip() rather than check(), which throws on a source acorn can't read: here before the
-    // try below, that would skip its clean-up.
+    // Stripped by the build (tools/strip.js, as sci.js is marked Strip="true") and compressed once by the plugin
+    // (PageScript), not by Jellyfin: strip() of the source (check-served.js exports tools/strip.js's; a byte order mark
+    // goes first, as tools/strip.js drops it), the same in gzip. strip() rather than check(), which throws on a source
+    // acorn can't read: here before the try below, that would skip its clean-up.
     const source = fs.readFileSync(path.join(__dirname, '../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
     const expected = strip(source.replace(/^\uFEFF/, ''));
     let differsAt = 0;

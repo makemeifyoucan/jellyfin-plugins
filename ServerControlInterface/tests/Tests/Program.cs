@@ -52,7 +52,7 @@ Check("script: Web/sci.js read from the repository holding the suite", source.Le
 
 var served = PageScript.Get()!;
 var stripped = Encoding.UTF8.GetString(served.Plain);
-Check("script: served stripped", stripped == PageScript.StripComments(source) && stripped.Length < source.Length * 2 / 3);
+Check("script: served at under two thirds of its size, stripped", stripped.Length < source.Length * 2 / 3, $"{stripped.Length} of {source.Length} chars");
 Check("script: its Brotli and gzip decode to it", IndexPage.Unbrotli(served.Brotli) == stripped && IndexPage.Gunzip(served.Gzip) == stripped);
 // Devices get node tools/strip.js's output on Web/sci.js, byte for byte (the plain copy, which the check above holds
 // the compressed ones to).
@@ -109,19 +109,13 @@ string? RepoRoot()
     }
 }
 
-// The same code: acorn finds the source's tokens in it, with a line break between the same neighbours. And the same
-// bytes as tools/check-served.js's strip(), the rule build.sh checks every plugin's shipped scripts with: a change
-// to StripComments changes strip() first.
-// tests/js/same-code.js, found from the suite's build folder up (the build maps source paths, so CallerFilePath can't).
-var sameCodeScript = Path.Combine(AppContext.BaseDirectory, "js", "same-code.js");
-for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !File.Exists(sameCodeScript); up = up.Parent)
-{
-    sameCodeScript = Path.Combine(up.FullName, "js", "same-code.js");
-}
+// The same code: acorn finds the source's tokens in what is sent, with a line break between the same neighbours, so
+// the stripping is safe (no string, template literal or comment but the opening one spans lines).
+var sameCodeScript = Path.Combine(repo ?? string.Empty, "ServerControlInterface", "tests", "js", "same-code.js");
 
-// For each pair, from same-code.js: where the served script isn't strip()'s (Strip) and where it stops being the
-// source's code (Code), each null when nowhere. Null, with why, when node can't say.
-(List<(string? Strip, string? Code)>? Results, string Output) SameCode(params (string Source, string Served)[] pairs)
+// For each pair, from same-code.js: where the served script stops being the source's code, null when nowhere. Null, with
+// why, when node can't say.
+(List<string?>? Results, string Output) SameCode(params (string Source, string Served)[] pairs)
 {
     var dir = Directory.CreateTempSubdirectory("sci-same-code-").FullName;
     try
@@ -152,10 +146,10 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
         try
         {
             using var answer = JsonDocument.Parse(output);
-            var results = answer.RootElement.EnumerateArray().Select(e => (e.GetProperty("strip").GetString(), e.GetProperty("code").GetString())).ToList();
+            var results = answer.RootElement.EnumerateArray().Select(e => e.GetString()).ToList();
             return results.Count == pairs.Length ? (results, shown) : (null, $"{results.Count} answers for {pairs.Length} pairs: {shown}");
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return (null, $"same-code.js's answer doesn't read ({ex.Message}): {shown}");
         }
@@ -177,65 +171,11 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
     }
 }
 
-// The opening block goes only when nothing but white space and comments follows its */, the first after its /*; a line
-// starting with // goes only after it, and only when it holds only comments (a \r, U+2028 or U+2029 ends one): the
-// same rule as strip() in tools/check-served.js (and Web Client Fixes' StripComments).
-(string Name, string Source, string Stripped)[] headerCases =
-[
-    ("code between it and a second comment on its line stays", "/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
-    ("code after it on its last line stays", "/* a\n */ var x;\n// y\nz;", "/* a\n*/ var x;\nz;"),
-    ("code between it and a second comment on its last line stays", "/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
-    ("/*/ doesn't close itself: the block goes whole", "/*/\n still comment */\nvar a;", "var a;"),
-    ("an empty block goes", "/**/\nvar a;", "var a;"),
-    ("it goes with comments after its */", "/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
-    ("it stays when a comment after its */ goes on over lines", "/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
-    ("it goes with a // comment after its */ and a Windows line end", "/* a\r\n */ // b\r\nx;", "x;"),
-    ("it keeps its own lines starting with //, which may hold its */", "/* a\n// b */ code(); /* c */\n// d\nx();", "/* a\n// b */ code(); /* c */\nx();"),
-    .. new[] { ("\r", "\\r"), ("\u2028", "U+2028"), ("\u2029", "U+2029") }.SelectMany(t => new (string, string, string)[]
-    {
-        ($"it stays when a // comment after its */ ends at a {t.Item2} before code", $"/* a */ // x{t.Item1}y;\nz;", $"/* a */ // x{t.Item1}y;\nz;"),
-        ($"it goes when a // comment after its */ ends at a {t.Item2} before another comment", $"/* a\n */ // x{t.Item1}// y{t.Item1}/* z */\nw;", "w;"),
-        ($"a line starting with // stays when code follows a {t.Item2} in it", $"foo();\n  // note{t.Item1}bar();\nbaz();", $"foo();\n// note{t.Item1}bar();\nbaz();"),
-        ($"a line starting with // goes when only comments follow a {t.Item2} in it", $"foo();\n// a{t.Item1} // b{t.Item1}/* c */{t.Item1}\nbaz();", "foo();\nbaz();"),
-    }),
-];
-foreach (var (name, input, expected) in headerCases)
-{
-    var got = PageScript.StripComments(input);
-    Check($"strip: the rule: {name}", got == expected, JsonSerializer.Serialize(got));
-}
-
-// strip() and StripComments on what sci.js may come to hold: every character of the Basic Multilingual Plane around a
-// line of code, so each that one trims and the other keeps shows (.NET's Trim takes char.IsWhiteSpace, which
-// JavaScript's \s doesn't match alike); the opening block's own trims (TrimStart before its /* and after its */), with
-// white space .NET trims and characters it doesn't (U+200B, U+FEFF, U+180E); an opening block that isn't one; a comment
-// after the block that is followed by a /; the header rule's cases (above); Windows line ends. \n splits lines, and a
-// lone surrogate isn't text.
-var bmp = Enumerable.Range(0, 0x10000).Select(c => (char)c).Where(c => c != '\n' && !char.IsSurrogate(c));
-var aroundHeader = new[] { 0xA0, 0x85, 0x1680, 0x3000, 0x200B, 0xFEFF, 0x180E }.Select(c => $"{(char)c}/* x */{(char)c}\ny;");
-string[] edges =
-[
-    "", "/* x */", "/* x */ y;", "  /* a\n b */\n c;", "/* never closed\nx;", "a;\n/* not the opening one\n */\nb;",
-    "/* a */\n/* b */\nc;", string.Join('\n', bmp.Select(c => $"{c}x;{c}")), "\r\n\r\n// c\r\n\r", "x; // tail\n   //only\n\t/\n",
-    "/* a */ /* b *//\nx;", .. aroundHeader, .. headerCases.Select(c => c.Source),
-];
-
-// One node run: sci.js, two changes of code, then the edge cases.
-var compared = SameCode(new[] { (source, stripped), ("return\nx;", "return x;"), ("a;\nb;", "a;\nb;\nc;") }
-    .Concat(edges.Select(e => (e, PageScript.StripComments(e)))).ToArray());
-var sciJs = compared.Results?[0];
-Check("script: the source's code", sciJs is { Code: null }, sciJs?.Code ?? compared.Output);
-Check("script: strip() in tools/check-served.js gives the same bytes", sciJs is { Strip: null }, sciJs?.Strip ?? compared.Output);
-Check("script: a change of code is caught", compared.Results?.Skip(1).Take(2)
-    .All(r => r.Code?.StartsWith("stripped, it isn't the same code", StringComparison.Ordinal) == true) == true, compared.Output);
-var edgeDiffers = compared.Results?.Skip(3).Select((r, i) => r.Strip is null ? null : $"edge case {i + 1}, {r.Strip}")
-    .FirstOrDefault(d => d is not null);
-Check("strip: tools/check-served.js's strip() gives the same bytes on edge cases", compared.Results is not null && edgeDiffers is null, edgeDiffers ?? compared.Output);
-
-Check("strip: the opening block, // lines, blank lines and indentation go; code and its trailing comments stay",
-    PageScript.StripComments("/*\n * map\n */\n'use strict';\n    // why\n\n    var a = 1; // kept\n\tif (a) {\n        b('// in a string');\n    }\n")
-    == "'use strict';\nvar a = 1; // kept\nif (a) {\nb('// in a string');\n}");
-Check("strip: without an opening block, and with Windows line ends", PageScript.StripComments("var a;\r\n  // b\r\nc();") == "var a;\nc();");
+// One node run: sci.js, then two changes of code.
+var compared = SameCode((source, stripped), ("return\nx;", "return x;"), ("a;\nb;", "a;\nb;\nc;"));
+Check("script: the source's code", compared.Results is [null, ..], compared.Results?[0] ?? compared.Output);
+Check("script: a change of code is caught", compared.Results?.Skip(1)
+    .All(r => r?.StartsWith("stripped, it isn't the same code", StringComparison.Ordinal) == true) == true, compared.Output);
 
 string? Coding(params string[] acceptEncoding) => served.For(acceptEncoding).Encoding;
 Check("coding: Brotli where named, in any case", Coding("gzip, deflate, br, zstd") == "br" && Coding("BR") == "br" && Coding("gzip", "br") == "br");
