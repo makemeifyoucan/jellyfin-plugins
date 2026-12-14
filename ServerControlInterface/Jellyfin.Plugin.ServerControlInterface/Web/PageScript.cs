@@ -58,7 +58,8 @@ public static class PageScript
 
     // Whether the rest of a line is only white space and comments: /* */ ones that close on it, and a // one at its end.
     // JavaScript also ends a // comment at a \r, U+2028 or U+2029, which the split at \n leaves inside the line: what
-    // follows one is code (one at the line's end, as in a Windows line end, is only white space).
+    // follows one is taken for code, even a comment, and keeps the header: a cost, never a change, since a kept header
+    // over lines fails the build's check-served (one at the line's end, as in a Windows line end, is only white space).
     private static bool OnlyComments(string rest)
     {
         while (true)

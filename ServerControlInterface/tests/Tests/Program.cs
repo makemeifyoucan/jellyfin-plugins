@@ -149,9 +149,10 @@ foreach (var (name, input, expected) in headerCases)
 
 // strip() and StripComments on what sci.js may come to hold: every character of the Basic Multilingual Plane around a
 // line of code, so each that one trims and the other keeps shows (.NET's Trim takes char.IsWhiteSpace, which
-// JavaScript's \s doesn't match alike); the opening block's own trims (TrimStart before /*, TrimEnd after */), with
-// white space .NET trims and characters it doesn't (U+200B, U+FEFF, U+180E); an opening block that isn't one; Windows
-// line ends. \n splits lines, and a lone surrogate isn't text.
+// JavaScript's \s doesn't match alike); the opening block's own trims (TrimStart before its /* and after its */), with
+// white space .NET trims and characters it doesn't (U+200B, U+FEFF, U+180E); an opening block that isn't one; a comment
+// after the block that is followed by a /; the header rule's cases (above); Windows line ends. \n splits lines, and a
+// lone surrogate isn't text.
 var bmp = Enumerable.Range(0, 0x10000).Select(c => (char)c).Where(c => c != '\n' && !char.IsSurrogate(c));
 var aroundHeader = new[] { 0xA0, 0x85, 0x1680, 0x3000, 0x200B, 0xFEFF, 0x180E }.Select(c => $"{(char)c}/* x */{(char)c}\ny;");
 string[] edges =
