@@ -89,8 +89,9 @@ install, stops it before it downloads or stops anything); it lists the plugins t
 the build lock (`tools/build-lock.sh`), taken around the whole check, which stops the server however it ends:
 `flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c
 'trap "./tools/live-server.sh stop" EXIT; ./tools/live-server.sh && ...'` (the main checkout's `.git`, from a worktree
-too). Outside it, the script refuses and prints that command. `build.sh` and `dev-check.sh` take the lock themselves,
-waiting while another build or check holds it.
+too). Outside it, the script refuses and prints that command. `build.sh`, `dev-check.sh` and
+`ServerControlInterface/tools/live-two-copies.sh` take the lock themselves (`build_lock_enter`), waiting while another
+build or check holds it.
 `live-pages.js` signs in, opens the settings page of each of this repository's plugins the server lists, saves
 screenshots and fails on a page that doesn't open, a script error, or a plugin listed but not active.
 `live-start.js` times a device script's start (its evaluation on the main thread, from a Chromium trace with the CPU

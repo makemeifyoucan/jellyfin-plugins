@@ -97,7 +97,8 @@ as its last line, and exits non-zero on a failure.
   `build.lock` in the main checkout's git folder (`tools/build-lock.sh`; every worktree shares it). Name it with
   `$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock`, never an absolute path: the
   checkout's folder differs between environments, and a worktree's `.git` is a file.
-- `./build.sh` and `tools/dev-check.sh` take it themselves, and say who holds it while they wait.
+- A script whose first step is `build_lock_enter` (`tools/build-lock.sh`) takes it itself, and says who holds it while
+  it waits: `./build.sh`, `tools/dev-check.sh` and `ServerControlInterface/tools/live-two-copies.sh`.
 - Anything else goes inside
   `flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c '…'`, run from
   the repository. Always `-o`.
