@@ -12,7 +12,7 @@
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them):
 // - Spans: no token (a string, a template literal's text; its ${ } parts may span lines) holds a \n, and no comment
-//   does but the /* */ block the script opens with, alone on its first and last lines. Each is named by its lines.
+//   does but the /* */ block the script opens with, in the lines strip() drops. Each is named by its lines.
 // A byte order mark the script starts with is left out first, as the plugins' StreamReader does.
 // - Same code: the script as strip() leaves it has the source's tokens, each with the same text, and a line break
 //   before each one (in the gap or in a comment there) exactly where the source has one.
@@ -41,14 +41,17 @@ const trim = s => trimEnd(trimStart(s));
 // empty ones and those starting with // go; the rest are joined with \n.
 function strip(src) {
     const lines = src.split('\n');
-    let from = 0;
-    if (trimStart(lines[0]).startsWith('/*')) {
-        const close = lines.findIndex(l => l.includes('*/'));
-        if (close >= 0 && trimEnd(lines[close]).endsWith('*/')) {
-            from = close + 1;
-        }
+    return lines.slice(headerLines(lines)).map(trim).filter(l => l.length > 0 && !l.startsWith('//')).join('\n');
+}
+
+// How many lines the opening /* */ block takes, which strip() drops: none when the first line doesn't start with /*,
+// or when the first line holding */ doesn't end with it.
+function headerLines(lines) {
+    if (!trimStart(lines[0]).startsWith('/*')) {
+        return 0;
     }
-    return lines.slice(from).map(trim).filter(l => l.length > 0 && !l.startsWith('//')).join('\n');
+    const close = lines.findIndex(l => l.includes('*/'));
+    return close >= 0 && trimEnd(lines[close]).endsWith('*/') ? close + 1 : 0;
 }
 
 // ---------------------------------------------------------------- the checks
@@ -82,21 +85,16 @@ function spans(src, { tokens, comments }) {
             found.push({ line: t.from, text: `${kind} (lines ${t.from}-${t.to})` });
         }
     }
-    comments.forEach((c, i) => {
-        if (src.slice(c.start, c.end).includes('\n') && !(i === 0 && opening(src, c))) {
+    // The comment the lines strip() drops hold whole: the opening block.
+    const lines = src.split('\n');
+    const dropped = lines.slice(0, headerLines(lines)).join('\n').length;
+    comments.forEach(c => {
+        if (c.end > dropped && src.slice(c.start, c.end).includes('\n')) {
             found.push({ line: c.loc.start.line, text: `a /* */ comment over lines (lines ${c.loc.start.line}-`
-                + `${c.loc.end.line}): only the one the script opens with, alone on its first and last lines, may` });
+                + `${c.loc.end.line}): only the block the script opens with, which the strip drops, may span lines` });
         }
     });
     return found;
-}
-
-// Whether the script's first comment is the block strip() drops: on the first line, with only white space before it,
-// and nothing but white space after its */ (the first */ of the script) on its last line.
-function opening(src, c) {
-    const lastLineEnd = src.indexOf('\n', c.end);
-    return c.type === 'Block' && !src.slice(0, c.start).includes('\n') && !trimStart(src.slice(0, c.start))
-        && !trimEnd(src.slice(c.end, lastLineEnd < 0 ? src.length : lastLineEnd));
 }
 
 // The first token where the stripped script stops being the source's code, as a finding; null when none.

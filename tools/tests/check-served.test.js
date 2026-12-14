@@ -51,21 +51,24 @@ check('...its text after a ${ } part too',
     found.some(f => f.startsWith('1: a template literal over lines (lines 1-2)')), found);
 found = texts('var a = 1;\n/*\n * later\n */\nvar b = 2;\n');
 check('a /* */ comment over lines past the opening one', found.length === 1
-    && found[0].startsWith('2: a /* */ comment over lines (lines 2-4): only the one the script opens with'), found);
+    && found[0].startsWith('2: a /* */ comment over lines (lines 2-4): only the block the script opens with'), found);
 found = texts('var a = 1; /*\n// x */ var b = 2;\n');
 check('...one whose line starting with // went, with its */: it doesn\'t parse stripped', found.length === 2
     && found.some(f => f.startsWith('1: stripped, it doesn\'t parse')), found);
 found = texts('/* a\n */ var x; /* b */\ny;\n');
-check('an opening block with code after its */: it spans lines, and the rule takes the code with it', found.length === 2
-    && found[0].startsWith('1: a /* */ comment over lines (lines 1-2)')
-    && found[1].startsWith('2: stripped, it isn\'t the same code: token 1 is "var" in the source and "y"'), found);
+check('an opening block with code after its */ on a line ending in */: the rule takes the code with it',
+    found.length === 1
+    && found[0].startsWith('2: stripped, it isn\'t the same code: token 1 is "var" in the source and "y"'), found);
+found = texts('/*/ x\n */\ny;\n');
+check('an opening block whose first line holds a */ not at its end: the rule keeps it, so it may not span lines',
+    found.length === 1 && found[0].startsWith('1: a /* */ comment over lines (lines 1-2)'), found);
 found = texts('\n/*\n * map\n */\nx;\n');
 check('a block after a blank first line isn\'t the opening one (the rule keeps it)', found.length === 1
     && found[0].startsWith('2: a /* */ comment over lines (lines 2-4)'), found);
-found = texts(String.fromCharCode(0xfeff) + '/* a\n*/ x = 1; /* c */\ny();\n');
+found = texts(bom + '/* a\n*/ x = 1; /* c */\ny();\n');
 check('a byte order mark first is left out, as the plugins\' StreamReader does: then as without it',
-    found.length === 2 && found[0].startsWith('1: a /* */ comment over lines') && found[1].includes('"x"'), found);
-check('...and the stripped script has none', findAll(String.fromCharCode(0xfeff) + MAP + 'x;\n').stripped === 'x;');
+    found.length === 1 && found[0].includes('"x"'), found);
+check('...and the stripped script has none', findAll(bom + MAP + 'x;\n').stripped === 'x;');
 found = texts(`var s = "a${String.fromCharCode(0x2028)}b";\nvar t = \`c ${'$'}{\n  d\n} e\`;\n`);
 check('a U+2028 in a string, and a template literal\'s ${ } part over lines: served as they are, nothing found',
     found.length === 0, found);
