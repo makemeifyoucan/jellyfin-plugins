@@ -1,31 +1,63 @@
 'use strict';
-// Whether two scripts are the same code: the same tokens (acorn's), with a line break between the same neighbours, so
-// automatic semicolons fall alike. The C# suite runs it on sci.js and the script devices get (PageScript.StripComments).
-//   node ServerControlInterface/tests/js/same-code.js <source.js> <served.js>
-// Prints "same: <n> tokens" and exits 0, or prints the first difference and exits 1.
+// Whether a script as PageScript.StripComments serves it is what tools/check-served.js expects: the C# suite runs it on
+// sci.js and on edge cases.
+//   node ServerControlInterface/tests/js/same-code.js <source.js> <served.js> [<source.js> <served.js> ...]
+// Prints a JSON array, one entry for each pair: { strip, code }.
+// - strip: null when the served script is what tools/check-served.js's strip() makes of the source, byte for byte (the
+//   rule build.sh checks every plugin's shipped scripts with), else its first line that differs, counted in the
+//   stripped text.
+// - code: null when the served script has the source's tokens (acorn's, compared by their text), with a line break
+//   before each where the source has one, so automatic semicolons fall alike (check-served.js's sameCode()); else the
+//   first difference, or why either doesn't tokenize.
+// Exits 0 having compared every pair, whatever they found; non-zero when it can't (a file missing, a bad call).
 const fs = require('fs');
-const acorn = require('acorn');
+// The checks build.sh runs on every plugin's scripts, so this suite's are theirs.
+const { strip, read, sameCode } = require('../../../tools/check-served');
 
-// Each token as text: its kind, its value, and whether a line break (in the gap or a comment in it) parts it from the
-// token before.
-function tokens(file) {
-    const text = fs.readFileSync(file, 'utf8');
-    const out = [];
-    let end = 0;
-    for (const t of acorn.tokenizer(text, { ecmaVersion: 'latest' })) {
-        const broken = out.length > 0 && /[\n\r\u2028\u2029]/.test(text.slice(end, t.start));
-        out.push(`${broken ? '\u21b5 ' : ''}${t.type.label} ${JSON.stringify(t.value === undefined ? null : t.value)}`);
-        end = t.end;
+// The served script's first line that isn't strip()'s, or null when the two are the same bytes.
+function stripDiffers(source, served) {
+    const expected = strip(source);
+    if (expected === served) {
+        return null;
     }
-    return out;
+    const a = expected.split('\n'), b = served.split('\n');
+    let i = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) {
+        i++;
+    }
+    // Every character outside printable ASCII escaped, so white space that differs shows.
+    const shown = l => (l === undefined ? 'nothing'
+        : JSON.stringify(l).replace(/[^\x20-\x7e]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
+    return `line ${i + 1} of the stripped text is ${shown(a[i])} from strip(), ${shown(b[i])} served`;
 }
 
-const [a, b] = process.argv.slice(2).map(tokens);
-const at = a.findIndex((t, i) => t !== b[i]);
-if (at === -1 && a.length === b.length) {
-    console.log(`same: ${a.length} tokens`);
-} else {
-    const i = at === -1 ? Math.min(a.length, b.length) : at;
-    console.log(`differ at token ${i}: ${a[i]} | ${b[i]}`);
-    process.exitCode = 1;
+// The script's tokens, or why it doesn't tokenize.
+function tokensOf(which, text) {
+    try {
+        return { tokens: read(text).tokens };
+    } catch (e) {
+        if (!(e instanceof SyntaxError)) {
+            throw e;
+        }
+        return { error: `${which}, it doesn't tokenize: ${e.message}` };
+    }
 }
+
+// The source as StripComments got it: a byte order mark the plugin's StreamReader drops is already gone.
+function compare(source, served) {
+    const a = tokensOf('the source', source), b = tokensOf('served', served);
+    const failed = a.error || b.error;
+    const differs = failed ? null : sameCode(a.tokens, b.tokens);
+    return { strip: stripDiffers(source, served), code: failed || (differs && differs.text) };
+}
+
+const files = process.argv.slice(2);
+if (files.length === 0 || files.length % 2 !== 0) {
+    console.error('usage: node same-code.js <source.js> <served.js> [<source.js> <served.js> ...]');
+    process.exit(2);
+}
+const results = [];
+for (let i = 0; i < files.length; i += 2) {
+    results.push(compare(fs.readFileSync(files[i], 'utf8'), fs.readFileSync(files[i + 1], 'utf8')));
+}
+console.log(JSON.stringify(results));
