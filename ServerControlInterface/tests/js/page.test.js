@@ -96,9 +96,7 @@ async function open(status, opts = {}) {
         if (opts.knows) { w.ServerControlInterface.state = () => ({ admin: true, status: state.known }); }
     }
     w.confirm = () => { shown.asked = (shown.asked || 0) + 1; return !!opts.confirm; };
-    const errors = [];
-    watch(errors);
-    w.addEventListener('error', e => errors.push(e.message));
+    const errors = watch(w);
     for (const s of w.document.querySelectorAll('script')) {
         w.eval(s.textContent);
     }

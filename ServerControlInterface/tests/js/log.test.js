@@ -72,9 +72,7 @@ async function open(server) {
     w.SCI_TEST_LOG_EVERY = 40;
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
     w.ApiClient = { getUrl: p => 'http://srv/' + p, getJSON: url => server.answer(url).then(x => JSON.parse(JSON.stringify(x))) };
-    const errors = [];
-    watch(errors);
-    w.addEventListener('error', e => errors.push(e.message));
+    const errors = watch(w);
     for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
     const pageEl = w.document.querySelector('#SciLogPage');
     pageEl.dispatchEvent(new w.Event('pageshow'));

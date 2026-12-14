@@ -57,9 +57,7 @@ async function open(answers) {
             return a instanceof Error ? Promise.reject(a) : Promise.resolve(JSON.parse(JSON.stringify(a)));
         }
     };
-    const errors = [];
-    watch(errors);
-    w.addEventListener('error', e => errors.push(e.message));
+    const errors = watch(w);
     for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
     w.document.querySelector('#SciHealthPage').dispatchEvent(new w.Event('pageshow'));
     await wait(50);

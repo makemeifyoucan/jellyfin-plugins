@@ -56,9 +56,7 @@ async function open(answers, opts = {}) {
             return opts.ajaxDelay ? wait(opts.ajaxDelay).then(answer) : answer();
         }
     };
-    const errors = [];
-    watch(errors);
-    w.addEventListener('error', e => errors.push(e.message));
+    const errors = watch(w);
     for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
     w.document.querySelector('#SciSessionsPage').dispatchEvent(new w.Event('pageshow'));
     await wait(50);
