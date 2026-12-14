@@ -688,7 +688,8 @@ if (node is not null)
 
 // Every build checks the shipped scripts against strip() in tools/check-served.js, a JavaScript copy of StripComments:
 // both give the same text, on fixes.js and on the edges of the rule, or the build goes on checking a rule the server no
-// longer follows. A change to StripComments changes strip() first (the All plugins conversation).
+// longer follows. So StripComments and strip() change in one branch (tools/ is the All plugins conversation's, so the
+// user says which conversation makes it): a branch that changes either alone fails here.
 var stripCases = new[]
 {
     source,
@@ -713,25 +714,27 @@ for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
 }
 
 // Each text as tools/check-served.js's strip() leaves it, through node (as JSON both ways, so no character is lost on
-// the way); or why it couldn't run. The tool is found from the suite's build folder up (the build maps source paths, so
-// CallerFilePath can't).
+// the way); or why it couldn't run. The tool is in the repository holding the suite's build folder, the first folder up
+// with a build.sh (the build maps source paths, so CallerFilePath can't; and a worktree inside another checkout must not
+// reach that checkout's copy).
 (string[]? Texts, string? Error) StripByCheckServed(string[] texts)
 {
     var up = new DirectoryInfo(AppContext.BaseDirectory);
-    while (up is not null && !File.Exists(Path.Combine(up.FullName, "tools", "check-served.js")))
+    while (up is not null && !File.Exists(Path.Combine(up.FullName, "build.sh")))
     {
         up = up.Parent;
     }
 
-    if (up is null)
+    var tool = up is null ? null : Path.Combine(up.FullName, "tools", "check-served.js");
+    if (tool is null || !File.Exists(tool))
     {
-        return (null, "tools/check-served.js not found above " + AppContext.BaseDirectory);
+        return (null, $"tools/check-served.js not found in the repository holding {AppContext.BaseDirectory}");
     }
 
     var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8 };
     start.ArgumentList.Add("-e");
-    start.ArgumentList.Add("const { strip } = require(process.argv[1]); process.stdout.write(JSON.stringify(JSON.parse(require('fs').readFileSync(0, 'utf8')).map(strip)));");
-    start.ArgumentList.Add(Path.Combine(up.FullName, "tools", "check-served.js"));
+    start.ArgumentList.Add("const { strip } = require(process.argv[1]); process.stdout.write(JSON.stringify(JSON.parse(require('fs').readFileSync(0, 'utf8')).map(s => strip(s))));");
+    start.ArgumentList.Add(tool);
     try
     {
         using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
@@ -749,13 +752,23 @@ for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
 
         var output = outputRead.Result;
         run.WaitForExit();
-        return run.ExitCode == 0
-            ? (System.Text.Json.JsonSerializer.Deserialize<string[]>(output), null)
-            : (null, $"node exited {run.ExitCode}: {(output + errors.Result).Trim()}");
+        if (run.ExitCode != 0)
+        {
+            return (null, $"node exited {run.ExitCode}: {(output + errors.Result).Trim()}");
+        }
+
+        var stripped = System.Text.Json.JsonSerializer.Deserialize<string?[]>(output);
+        return stripped?.Length == texts.Length && stripped.All(t => t is not null)
+            ? (Array.ConvertAll(stripped, t => t ?? string.Empty), null)
+            : (null, $"strip() gave {output.Length} chars that aren't one string per text: {output[..Math.Min(output.Length, 200)]}");
     }
     catch (System.ComponentModel.Win32Exception ex)
     {
         return (null, "node didn't run: " + ex.Message);
+    }
+    catch (System.Text.Json.JsonException ex)
+    {
+        return (null, "node's output isn't JSON: " + ex.Message);
     }
 }
 
