@@ -52,8 +52,9 @@ of the repository's own tools (`tools/tests/`), and checks each plugin's shipped
 rules in `CLAUDE.md` (maps, long sections, long functions: `tools/check-organization.js`). A plugin's
 `tests/organization.json` lists what it still carries (`{}` when nothing); a plugin without it fails. Each script must
 also stay the same code when the plugin's server sends it without its comments (the opening `/* */` block, whole-line
-`//` comments, blank lines and indentation): nothing else in it spans lines, no string or template literal text and
-no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and stripped). A compiler,
+`//` comments, blank lines and the white space around each line): nothing else in it spans lines, no string or
+template literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and
+stripped). A compiler,
 analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build, `build.sh`'s or
 a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one, a plain `dotnet
 build` of the plugin's project with `-p:TreatWarningsAsErrors=false` builds past it (`build.sh` takes no such switch).

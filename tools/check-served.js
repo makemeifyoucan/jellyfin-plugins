@@ -10,13 +10,14 @@
 // changed, or broken. The other plugins are held to it too, ready for the same step (Plugin TODOs
 // all-strip-comments-served); a plugin that strips another way changes strip() below first.
 //
-// For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them):
+// For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
+// order mark it starts with left out first (as the plugins' StreamReader does):
 // - Spans: no token (a string, a template literal's text; its ${ } parts may span lines) holds a \n, and no comment
 //   does but the /* */ block the script opens with, in the lines strip() drops. Each is named by its lines.
-// A byte order mark the script starts with is left out first, as the plugins' StreamReader does.
 // - Same code: the script as strip() leaves it has the source's tokens, each with the same text, and a line break
 //   before each one (in the gap or in a comment there) exactly where the source has one.
-// It prints each finding as <file>:<line>: <what>, and a line for the plugin: its scripts' sizes, whole and stripped.
+// It prints each finding as <file>:<line>: <what> (lines counted at \n, as editors do), and a line for the plugin:
+// its scripts' sizes, whole and stripped.
 // Exit 0: every script passes. Exit 1: a finding. Exit 2: can't check (no plugin folder, a script that doesn't parse,
 // the tool's own failure).
 'use strict';
@@ -61,21 +62,39 @@ function headerLines(lines) {
 function read(src) {
     const comments = [];
     const tokens = [];
+    const lineOf = lines(src);
+    let lastLine = 0; // acorn's, for the line break before a token: it counts every line JavaScript ends
     for (const t of acorn.tokenizer(src, { ecmaVersion: 'latest', locations: true, onComment: comments })) {
-        const before = tokens[tokens.length - 1];
         tokens.push({
             label: t.type.label,
             text: src.slice(t.start, t.end),
-            from: t.loc.start.line,
-            to: t.loc.end.line,
-            broken: !!before && t.loc.start.line > before.to,
+            from: lineOf(t.start),
+            to: lineOf(t.end),
+            broken: tokens.length > 0 && t.loc.start.line > lastLine,
         });
+        lastLine = t.loc.end.line;
     }
-    return { tokens, comments };
+    return { tokens, comments, lineOf };
+}
+
+// A position's line, counted at \n as an editor counts them (acorn also counts \r, U+2028 and U+2029).
+function lines(src) {
+    const breaks = [];
+    for (let i = src.indexOf('\n'); i >= 0; i = src.indexOf('\n', i + 1)) {
+        breaks.push(i);
+    }
+    return pos => {
+        let lo = 0, hi = breaks.length; // the number of \n before pos
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (breaks[mid] < pos) { lo = mid + 1; } else { hi = mid; }
+        }
+        return lo + 1;
+    };
 }
 
 // Tokens and comments that span lines, the comment the script opens with aside.
-function spans(src, { tokens, comments }) {
+function spans(src, { tokens, comments, lineOf }) {
     const found = [];
     for (const t of tokens) {
         // At \n, where the plugins split the script: a U+2028 in a string is served as it is. Only strings and template
@@ -90,8 +109,9 @@ function spans(src, { tokens, comments }) {
     const dropped = lines.slice(0, headerLines(lines)).join('\n').length;
     comments.forEach(c => {
         if (c.end > dropped && src.slice(c.start, c.end).includes('\n')) {
-            found.push({ line: c.loc.start.line, text: `a /* */ comment over lines (lines ${c.loc.start.line}-`
-                + `${c.loc.end.line}): only the block the script opens with, which the strip drops, may span lines` });
+            const from = lineOf(c.start), to = lineOf(c.end);
+            found.push({ line: from, text: `a /* */ comment over lines (lines ${from}-${to}): only the block the script`
+                + ' opens with, which the strip drops, may span lines' });
         }
     });
     return found;

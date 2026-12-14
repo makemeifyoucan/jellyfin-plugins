@@ -180,9 +180,9 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   with a table of handlers.
 - Code on every DOM change, `timeupdate`, timer tick or request returns at once when its feature is off or the page
   isn't its own. It reads no layout before that. A timer does nothing while the page is hidden.
-- A plugin's server may send its scripts without their comments and indentation, so nothing but a script's opening
-  `/* */` comment spans lines: no string or template literal text, and no other comment. `tools/check-served.js
-  <Folder>` checks it in every build that runs the tests.
+- A plugin's server may send its scripts without their comments and the white space around each line, so nothing but
+  a script's opening `/* */` comment spans lines: no string or template literal text, and no other comment.
+  `tools/check-served.js <Folder>` checks it in every build that runs the tests.
 - Over 500 lines: a test enforces its size as the server sends it (stripped where it strips, then compressed) and its
   list of wraps. Over 2,000 lines: also its start-up time (`tools/live-start.js`). Raise a budget only on purpose, and
   say why in the commit.

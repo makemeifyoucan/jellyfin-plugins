@@ -72,6 +72,9 @@ check('...and the stripped script has none', findAll(bom + MAP + 'x;\n').strippe
 found = texts(`var s = "a${String.fromCharCode(0x2028)}b";\nvar t = \`c ${'$'}{\n  d\n} e\`;\n`);
 check('a U+2028 in a string, and a template literal\'s ${ } part over lines: served as they are, nothing found',
     found.length === 0, found);
+found = texts(`var s = "a${String.fromCharCode(0x2028)}b";\r\nvar x = 1;\nvar t = \`a\nb\`;\n`);
+check('lines are counted at \\n, as editors do: a U+2028 before a finding doesn\'t move it',
+    found.length === 1 && found[0].startsWith('3: a template literal over lines (lines 3-4)'), found);
 check('a script that doesn\'t parse throws acorn\'s SyntaxError', (() => {
     try { findAll('var a = \'open\n'); } catch (e) { return e instanceof SyntaxError; }
     return false;
