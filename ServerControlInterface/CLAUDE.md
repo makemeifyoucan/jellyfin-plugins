@@ -57,7 +57,8 @@ on an older commit, use a worktree at that commit (`git worktree add <dir> <comm
   (the root's *Scripts every device loads*): 25 ms on first visits and 10 ms on reloads, the median with the CPU slowed
   four times, as a computer's browser and as the Android app. Run it with this plugin alone whenever sci.js changes, and
   with `--together` in the final check before a release:
-  `node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android`.
+  `node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js \
+  --budget 25,10 --android`.
   It loads the sign-in page with the settings as saved (by default every feature on). Run it twice: as it is, and with
   maintenance mode on (`node ServerControlInterface/tools/maintenance.js <the same command>`, which turns it on, runs
   the command, and turns it off however it ends), the slower path, where the page is served with `m=1` and sci.js
