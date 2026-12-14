@@ -109,7 +109,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 // assembly's as after any install (Emby.Server.Implementations/Plugins/PluginManager.cs:635-652), and
                 // the next start keeps the newest active copy and deletes the older one's folder (812-850). The
                 // dashboard's Plugins page shows only the copy that runs (one card per plugin, the first:
-                // jellyfin-web's pluginInfo.ts:8-25), so keeping the older version is done by hand.
+                // jellyfin-web 12.4's src/apps/dashboard/features/plugins/api/pluginInfo.ts:8-25), so keeping the
+                // older version is done by hand.
                 var own = OwnVersion();
                 var (newer, folder) = own >= running!.Version ? (own, Path.GetDirectoryName(AssemblyFilePath)) : (running.Version, running.Path);
                 _logger.LogWarning(

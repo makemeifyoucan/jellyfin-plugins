@@ -2568,8 +2568,8 @@ run(async () => {
             shown.join() === 'false,false,true,true', shown.join());
     }
     {
-        // The metadata manager is one of jellyfin-web's admin routes too (DASHBOARD_APP_PATHS, src/apps/dashboard/routes/
-        // routes.tsx:14).
+        // The metadata manager is one of jellyfin-web's admin routes too (DASHBOARD_APP_PATHS, 12.4's
+        // src/apps/dashboard/routes/routes.tsx:14).
         const server = makeServer();
         server.plan = { Mode: 'idle', By: 'admin' };
         const t = await open({ server, hash: '#/metadata' });

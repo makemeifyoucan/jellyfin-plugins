@@ -39,10 +39,11 @@ public sealed class SessionsService
 
     /// <summary>What Jellyfin converts for a stream: "Transcode" (the video), "AudioTranscode" (only the audio), or null (nothing, or no report yet).</summary>
     /// <remarks>
-    /// Jellyfin reports a part it doesn't copy as not direct, a part the file hasn't got too, with no codec then
+    /// Jellyfin 12.4 reports a part it doesn't copy as not direct, a part the file hasn't got too, with no codec then
     /// (<c>MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs:347-363</c>, <c>ActualOutputVideoCodec</c> in
-    /// <c>EncodingJobInfo.cs:420-454</c>): a song has no video to convert, as jellyfin-web's dashboard reads it
-    /// (<c>src/components/playback/playmethodhelper.js:6</c>). Only converting the video is heavy work.
+    /// <c>MediaBrowser.Controller/MediaEncoding/EncodingJobInfo.cs:420-454</c>): a song has no video to convert, as
+    /// jellyfin-web 12.4's dashboard reads it (<c>src/components/playback/playmethodhelper.js:6</c>). Only converting
+    /// the video is heavy work.
     /// </remarks>
     public static string? Conversion(TranscodingInfo? t) => t switch
     {
