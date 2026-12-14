@@ -55,8 +55,8 @@ also stay the same code when sent without its comments (the opening `/* */` bloc
 lines and the white space around each line: `tools/strip.js`): nothing else in it spans lines, no string or template
 literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and stripped).
 A script marked `Strip="true"` in its project is stripped by the build (`tools/strip-scripts.targets`, from
-`Directory.Build.targets`, which stops on a marked file that isn't a `.js`, or on two of one manifest name); any other is sent as its plugin's server sends it, which may strip it in its own code by
-the same rule or send it whole. A build that strips needs Node.js, `./build.sh --no-tests` and a plain `dotnet build`
+`Directory.Build.targets`, which stops on a marked file that isn't a `.js`, or on two of one manifest name); any other
+is sent as its plugin's server sends it, which may strip it in its own code by the same rule or send it whole. A build that strips needs Node.js, `./build.sh --no-tests` and a plain `dotnet build`
 included: without it the build fails (`MSB3073`, the `node` command's exit code 127) rather than embed a script with
 its comments. The stripped copies are in the project's `obj/<configuration>/net10.0/stripped/`.
 A compiler, analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build,

@@ -21,12 +21,9 @@
                       Stripped="$(IntermediateOutputPath)stripped/%(ManifestResourceName)" />
       <_StripNotScript Include="@(_ScriptToStrip)" Condition="'%(Extension)' != '.js'" />
     </ItemGroup>
-    <RemoveDuplicates Inputs="@(_ScriptToStrip->'%(Stripped)')">
-      <Output TaskParameter="Filtered" ItemName="_StrippedOnce" />
-    </RemoveDuplicates>
     <Error Condition="'@(_StripNotScript)' != ''"
            Text="Strip=&quot;true&quot; marks @(_StripNotScript, ', '), which isn't a .js file: only scripts are stripped" />
-    <Error Condition="'@(_StrippedOnce->Count())' != '@(_ScriptToStrip->Count())'"
+    <Error Condition="'@(_ScriptToStrip->'%(ManifestResourceName)'->Distinct()->Count())' != '@(_ScriptToStrip->Count())'"
            Text="Strip=&quot;true&quot; marks resources that share a manifest name (@(_ScriptToStrip->'%(ManifestResourceName)', ', ')): their stripped file would be one" />
   </Target>
   <Target Name="_StripScripts" AfterTargets="_ScriptsToStrip" Condition="'@(_ScriptToStrip)' != ''"
