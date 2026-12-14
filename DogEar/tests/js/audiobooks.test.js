@@ -9693,6 +9693,108 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- review round 2 (high) of R2's batch: what its findings showed
+    {
+        // A stopped book's skip (a pick), then the same book played by Jellyfin at 20:00 and stopped there, then a skip
+        // again and the page hidden: the place it stopped at the second time is shown (found: the first pick's place).
+        const t = await stoppedBook({ __pm: { jellyfinPlayer: true } });
+        const slider = () => Number(t.player().querySelector('input[type="range"]').value);
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        await addAudio(t.w, A1, 20 * 60);
+        await wait(1300);
+        t.player().querySelector('[data-act="stop"]').click();
+        await waitFor(() => !t.hub.item(), 3000);
+        await wait(500);
+        const stopped = slider();
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        const picked = slider();
+        setHidden(t.doc, true);
+        await wait(1000);
+        setHidden(t.doc, false);
+        await wait(1200);
+        const shown = slider();
+        check('a stopped book picked, played again by Jellyfin, stopped, picked again, then the page hidden: the place it last stopped at shown',
+            picked > stopped && shown === stopped, { stopped, picked, shown });
+        t.w.close();
+    }
+    {
+        // Book 1 playing; book 2 started from its page; Jellyfin's play of book 2's files rejects at once, and book 2's
+        // details answer 4 s later: book 1 stays shown (found: book 2 shown once its details came).
+        const t = await setup('#/home', Object.assign({ __play: placedPlay }, BOOK2_LOCATE));
+        await addAudio(t.w, A1, 12 * 60);
+        await wait(1300);
+        const play = t.pm.play;
+        let rejected = 0;
+        t.pm.play = function (o) {
+            if (o && o.ids && o.ids.some(id => MULTI_IDS.includes(id))) {
+                rejected++;
+                return Promise.reject(new Error('item lookup failed'));
+            }
+            return play.apply(this, arguments);
+        };
+        t.w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
+        await wait(800);
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => /\/Audiobooks\/Books\/book2$/.test(new URL(url).pathname) ? wait(4000).then(() => getJSON(url)) : getJSON(url);
+        t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        await wait(300);
+        await openQueue(t.w);
+        const shown = new Set();
+        for (let i = 0; i < 60; i++) {
+            await wait(100);
+            shown.add(playerTitle(t));
+        }
+        check('another book\'s start whose play fails at once, its details answering 4 s later: the book still playing stays shown', rejected >= 1
+            && !shown.has('The Final Empire') && playingItem(t) === A1, { rejected, shown: [...shown], item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // Book 1 ends into a song queued after it, Jellyfin's player taking 3 s to load it; a skip back on book 1's
+        // player meanwhile picks where Play starts it, and seeks nothing (found: the song loading was sought).
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [t.itemFor(A1), t.itemFor(SONG)], startPositionTicks: (30 * 60 - 20) * TICKS });
+        await turns();
+        const a = t.hub.element();
+        await wait(1300);
+        await openQueue(t.w);
+        const seeks = countCalls(t.pm, 'seek'), sent = () => seeks() + t.pm.nativeSeeks.length + t.pm.msSeeks.length, before = sent();
+        t.pmOptions.delay = 3000;
+        await playToEnd(t.w, a);
+        await wait(800);
+        const player = t.doc.querySelector('.abp-player'), slider = () => player && Number(player.querySelector('input[type="range"]').value);
+        const at = slider();
+        player.querySelector('[data-act="back"]').click();
+        await wait(300);
+        const picked = slider();
+        await waitFor(() => songPlays(t), 5000);
+        await wait(300);
+        check('a book ending into a song that takes 3 s to load, a skip on the book\'s player meanwhile: the place picked, nothing sought, the song plays',
+            !!player && picked < at && sent() === before && songPlays(t), { at, picked, seeks: sent() - before, song: songPlays(t) });
+        t.w.close();
+    }
+    {
+        // Next into skipped end credits while the answer of a start in the book is waited for; Jellyfin's play of it throws
+        // at once while Jellyfin's change looks under way: the book ends (found: the wait for the answer began again,
+        // forever, and nothing else ran).
+        const t = await creditsBeforeAnswer('late', { before: t => {
+            const play = t.pm.play;
+            t.pm.play = function (o) {
+                if (o && o.ids) {
+                    throw new Error('no player');
+                }
+                return play.apply(this, arguments);
+            };
+            t.hub.changing = () => Date.now() + 60000;
+        } });
+        await waitFor(() => finished(t.calls) > 0, 5000);
+        await wait(3000);
+        check('Next into skipped end credits awaiting a start\'s answer whose play throws, a change looking under way: the book finished (once)',
+            finished(t.calls) === 1, queueNow(t));
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
