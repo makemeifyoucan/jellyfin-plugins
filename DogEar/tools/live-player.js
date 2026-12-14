@@ -3,7 +3,7 @@
 //   ./build.sh --plugin DogEar
 //   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
 //     'trap "./tools/live-server.sh stop" EXIT; JELLYFIN_LIVE_PLUGINS=DogEar ./tools/live-server.sh &&
-//      ./tools/live-media.py --sets books && node DogEar/tools/live-player.js'
+//      ./tools/live-media.py --sets books,music && node DogEar/tools/live-player.js'
 // tools/live-media.py makes the Books library it reads (Live Author's Long Book, Multi Book and Live Book); run again,
 // it adds only what is missing. Without it a fresh server has no books and the set-up fails.
 // tools/live-server.sh starts a server only inside the build lock, held around the whole check (the repository's
@@ -18,7 +18,8 @@
 // taken for credits for the run), a Stop between Long Book's two files, and a Stop while its second file loads (after
 // Next). Then a video for Jellyfin's own video player, picked while the book plays: refused by the server, or stopped
 // (naming no player, or DogEar's) as it loads; and a start of DogEar's in Long Book's second file with another book's
-// file queued after it. Puts the books and DogEar's settings back as found.
+// file queued after it. Last, a Stop or a Pause while a book's file comes, from idle or after a song (Music's Test
+// Album, from tools/live-media.py --sets books,music). Puts the books and DogEar's settings back as found.
 const fs = require('fs');
 const { chromium } = require('playwright');
 
@@ -773,6 +774,174 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         }
 
         check('Jellyfin\'s own audio player never played', !(await look()).ownPlaying);
+
+        // 19. A Stop or a Pause while a book's file comes (dogear-stop-leaves-player-current, dogear-stop-after-other-player,
+        // dogear-pause-while-loading). jellyfin-web 12.4 sends each to the player named or the current one
+        // (`playbackmanager.js` 4066, 4088-4118): none while the book comes from idle, or Jellyfin's own audio player
+        // after a song, stopped for the book with nothing loaded (3627) and current until the book's start (3366). The
+        // book's PlaybackInfo (before its play() reaches DogEar) or its file (after) is held here. Each case on a fresh
+        // page, after a play of DogEar's (its player watches playbackManager from its first play on a page). Checks
+        // marked xfail are the bugs as they show today: each fix's commit makes its own a plain check.
+        {
+            const songs = await page.evaluate(async () => {
+                const c = window.ApiClient;
+                const r = await c.getItems(c.getCurrentUserId(), { IncludeItemTypes: 'Audio', Recursive: true, SortBy: 'IndexNumber', Fields: 'Album' });
+                return r.Items.filter(i => i.Album === 'Test Album').map(i => i.Id);
+            });
+            if (songs.length < 4) {
+                throw new Error('no Test Album: run tools/live-media.py --sets books,music first');
+            }
+            const fresh = async () => {
+                await page.goto(BASE + '#/home', { waitUntil: 'networkidle' });
+                await page.reload({ waitUntil: 'networkidle' });
+                await hookPage();
+                await page.evaluate(async id => {
+                    const c = window.ApiClient;
+                    await c.ajax({ type: 'DELETE', url: c.getUrl('Audiobooks/Books/' + id + '/Progress') }); // no saved place to resume
+                }, BOOK);
+                await playFile(f1, 20);
+                await playingItem(f1);
+                await stopAndSettle();
+            };
+            // Started without waiting for it: its PlaybackInfo or file may be held.
+            const start = ids => page.evaluate(async ids => {
+                const c = window.ApiClient, items = await Promise.all(ids.map(id => c.getItem(c.getCurrentUserId(), id)));
+                window.__dogearPlayer.deps.playbackManager.play({ items }).catch(() => {});
+            }, ids);
+            const songPlays = () => until(() => { const o = document.querySelector('audio.mediaPlayerAudio'); return o && !o.paused && o.currentTime > 0.3; }, null, 15000);
+            // A request held until released (then let through).
+            const holdOn = async re => {
+                let release, asked = false;
+                const gate = new Promise(r => { release = r; });
+                const h = async route => {
+                    asked = true;
+                    await gate;
+                    await route.continue().catch(() => {});
+                };
+                await page.route(re, h);
+                return { asked: () => asked, release: async () => { release(); await page.unroute(re, h); } };
+            };
+            const infoOf = id => new RegExp('/Items/' + norm(id) + '/PlaybackInfo', 'i');
+            const fileOf = id => new RegExp('/Audio/' + norm(id) + '/', 'i');
+            // playbackManager's own call, naming no player or the current one.
+            const call = (m, named) => page.evaluate(([m, named]) => {
+                const p = window.__dogearPlayer.deps.playbackManager, r = named ? p[m](p.getCurrentPlayer()) : p[m]();
+                if (r && r.catch) { r.catch(() => {}); }
+            }, [m, named]);
+            const state = () => page.evaluate(() => {
+                const p = window.__dogearPlayer.deps.playbackManager, cur = p.getCurrentPlayer(), a = document.querySelector('audio.dogearPlayerAudio');
+                let item = null;
+                try { item = cur && p.currentItem(cur); } catch (e) { item = 'threw'; }
+                return { player: cur ? cur.id : null, item: item && item.Id ? item.Id : item, el: a ? { src: !!a.getAttribute('src'), paused: a.paused, ready: a.readyState, t: +a.currentTime.toFixed(1) } : null };
+            });
+            const leftBehind = () => until(() => { const p = window.__dogearPlayer.deps.playbackManager, c = p.getCurrentPlayer(); return c && c.id === 'htmlaudioplayer' && !p.currentItem(c); }, null, 10000).then(() => true, () => false);
+            const loading = () => until(() => { const a = document.querySelector('audio.dogearPlayerAudio'); return a && a.getAttribute('src') && a.readyState === 0; }, null, 10000).then(() => true, () => false);
+            // A condition read here (not in the page), every 100 ms up to ms.
+            const soon = async (fn, ms) => {
+                for (const end = Date.now() + (ms || 10000); !fn() && Date.now() < end;) {
+                    await wait(100);
+                }
+                return !!fn();
+            };
+            const nextPlays = async () => {
+                await playFile(f1, 20).catch(() => {});
+                return playingItem(f1).then(() => true, () => false);
+            };
+            // A book's file after a song, or from idle; held at its PlaybackInfo ('info') or its file ('file').
+            const bookComes = async (afterSong, at) => {
+                await fresh();
+                if (afterSong) {
+                    await playFile(songs[0]);
+                    await songPlays();
+                }
+                const held = await holdOn(at === 'info' ? infoOf(f1) : fileOf(f1));
+                const from = now(), logFrom = playerLog.length;
+                await start([f1]);
+                const ready = at === 'file' ? await loading() : await soon(held.asked) && (!afterSong || await leftBehind());
+                return { held, from, logFrom, ready, before: await state() };
+            };
+            const xcheck = (name, ok, detail) => {
+                // A bug as it shows today: its fix's commit turns this into a plain check. Passing here, it no longer shows
+                // live (or the fix is in): a failure, to be looked at.
+                console.log(`${ok ? 'XPASS' : 'xfail'} ${name}${detail !== undefined ? '  ' + JSON.stringify(detail) : ''}`);
+                if (ok) { failed++; }
+            };
+
+            // Fix A: a Stop before the book's play() arrives, after a song. DogEar's player doesn't play the book, and
+            // lets go of Jellyfin's player, left current with nothing loaded: the next play works.
+            for (const named of [false, true]) {
+                const c = await bookComes(true, 'info');
+                await call('stop', named);
+                await wait(500);
+                await c.held.release();
+                await wait(4000);
+                const after = await state(), starts = reports.filter(r => r.kind === 'Start' && norm(r.item) === norm(f1) && r.s >= c.from);
+                const next = await nextPlays();
+                await stopAndSettle().catch(() => {});
+                xcheck(`a song, then a book, Stop ${named ? 'naming the current player' : 'naming none'} before the book's play() arrives: nothing plays, no player left current, the next play works`,
+                    c.ready && !after.player && !(after.el && after.el.src) && starts.length === 0 && next, { c: { ready: c.ready, before: c.before }, after, starts: starts.length, next });
+            }
+            // Fix B: a Stop while the book's file loads after a song, alone or at once after a seek of the book's: the
+            // book is stopped, and nothing plays.
+            for (const [how, seek] of [['Stop', false], ['Stop naming the current player', false], ['a seek, then Stop at once', true]]) {
+                const c = await bookComes(true, 'file');
+                if (seek) {
+                    await page.evaluate(() => window.__dogearPlayer.seek(60 * 1e7));
+                }
+                await call('stop', how === 'Stop naming the current player');
+                await wait(500);
+                await c.held.release();
+                await wait(5000);
+                const after = await state(), starts = reports.filter(r => r.kind === 'Start' && norm(r.item) === norm(f1) && r.s >= c.from);
+                const next = await nextPlays();
+                await stopAndSettle().catch(() => {});
+                xcheck(`a song, then a book, ${how} while its file loads: the book stopped, nothing plays, the next play works`,
+                    c.ready && !after.player && !(after.el && after.el.src && !after.el.paused) && starts.length === 0 && next,
+                    { c: { ready: c.ready, before: c.before }, after, starts: starts.length, next });
+            }
+            // Fix C: a Pause while the book comes (from idle, or after a song; before its play() arrives or as its file
+            // loads): the book comes paused, and Play plays it.
+            for (const [afterSong, at, m, named] of [[false, 'file', 'pause', false], [false, 'info', 'playPause', false],
+                [true, 'file', 'pause', false], [true, 'file', 'playPause', true], [true, 'info', 'pause', false]]) {
+                const c = await bookComes(afterSong, at);
+                await call(m, named);
+                await wait(500);
+                await c.held.release();
+                await wait(6000);
+                const after = await state();
+                await call('unpause', false);
+                const plays = await playingItem(f1).then(() => true, () => false);
+                await stopAndSettle().catch(() => {});
+                xcheck(`${afterSong ? 'a song, then a book' : 'a book from idle'}, ${m}()${named ? ' naming the current player' : ''} ${at === 'info' ? 'before its play() arrives' : 'while its file loads'}: the book comes paused, and Play plays it`,
+                    c.ready && after.player === 'dogearplayer' && after.el && after.el.src && after.el.paused && plays, { c: { ready: c.ready, before: c.before }, after, plays });
+            }
+            // Not a fix: decision 5's state. A book's file loads from idle, three songs play, and the next one's PlaybackInfo
+            // is held as Jellyfin's player moves to it (current, holding nothing, as after a song). That move is Jellyfin's
+            // player's: a Stop goes to it, and DogEar's book isn't stopped.
+            {
+                const c = await bookComes(false, 'file');
+                await page.evaluate(async ids => {
+                    const c = window.ApiClient, items = await Promise.all(ids.map(id => c.getItem(c.getCurrentUserId(), id)));
+                    await window.__dogearPlayer.deps.playbackManager.play({ items });
+                }, songs.slice(1)).catch(() => {});
+                await songPlays();
+                const second = await holdOn(infoOf(songs[2]));
+                await call('nextTrack', false);
+                await soon(second.asked);
+                const moving = await state();
+                const logAt = playerLog.length;
+                await call('stop', false);
+                await wait(500);
+                await second.release();
+                await c.held.release();
+                await wait(4000);
+                const after = await state(), lines = playerLog.slice(logAt);
+                await stopAndSettle().catch(() => {});
+                check('decision 5\'s state: a book loads from idle, a song moves to its next one, Stop: the song\'s player\'s, DogEar\'s book isn\'t stopped',
+                    c.ready && moving.player === 'htmlaudioplayer' && !lines.some(l => /^player stop between two items/.test(l)) && after.el && after.el.src,
+                    { ready: c.ready, moving, after, lines });
+            }
+        }
         check('no script errors', errors.length === 0, errors);
         check('no diagnostics sent (player loaded)', diagnostics.length === 0, diagnostics);
         const logged = fs.existsSync(SERVER_LOG) ? fs.readFileSync(SERVER_LOG, 'utf8').slice(logFrom).split('\n').filter(l => /\[(WRN|ERR|FTL)\]/.test(l) && /DogEar|Audiobooks/i.test(l)) : [];
