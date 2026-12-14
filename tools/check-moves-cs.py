@@ -39,6 +39,9 @@ STATIC_INIT = re.compile(r'^(?:(?:public|internal|private|protected)\s+)?(?:stat
 STATIC_NAME = re.compile(r'\bstatic\b(?!\s+(?:class|record|struct))[^=(;{]*?\s(\w+)\s*(?:\{|=>|=|;)')
 STATIC_METHOD = re.compile(r'\bstatic\b(?!\s+(?:class|record|struct))[^=;{]*?\s(\w+)\s*(?:<[^>]*>)?\s*\(')
 SETTABLE = re.compile(r'\b(?:set|init)\s*;')
+# A string literal's start: its prefixes ($ interpolated, @ verbatim) and its run of quotes (three or more: a raw string).
+STRING_START = re.compile(r'([$@]*)("+)')
+CHAR = re.compile(r"'(?:\\.[^']*|[^'\\])'")   # a char literal: '"', '\'', '\u0022'
 
 
 class CantCheck(Exception):
@@ -57,12 +60,66 @@ def sources(rev):
     return {n: git('show', f'{rev}:{n}') for n in names}
 
 
+def code_end(line, i, close=None):
+    """Where code from i ends: past the `close` that ends an interpolation's hole, or the line's length (a comment
+    ends it too). None when a string in it doesn't close on this line."""
+    depth = 0
+    while i < len(line):
+        c = line[i]
+        if line.startswith('//', i):
+            return len(line) if close is None else None
+        if line.startswith('/*', i):
+            end = line.find('*/', i + 2)
+            if end < 0:
+                return len(line) if close is None else None
+            i = end + 2
+        elif c == "'":
+            m = CHAR.match(line, i)
+            i = m.end() if m else i + 1
+        elif c in '$@"' and (m := STRING_START.match(line, i)) and m.group(2):
+            i = string_end(line, m)
+            if i is None:
+                return None
+        elif c == close and depth == 0:
+            return i + 1
+        else:
+            depth += {'{': 1, '}': -1}.get(c, 0) if close else 0
+            i += 1
+    return len(line) if close is None else None
+
+
+def string_end(line, m):
+    """Where the string literal m opens ends, or None when it goes on to the next line. A raw string ends at its own
+    run of quotes; a verbatim one at a quote not doubled; a regular one at a quote not escaped by a backslash. An
+    interpolated one's holes are code, which can hold strings of their own."""
+    prefix, quotes = m.group(1), len(m.group(2))
+    if quotes >= 3 and '@' not in prefix:
+        end = line.find('"' * quotes, m.end())
+        return None if end < 0 else end + quotes
+    verbatim, interpolated, i = '@' in prefix, '$' in prefix, m.start(2) + 1
+    while i < len(line):
+        c = line[i]
+        if c == '"':
+            if verbatim and line.startswith('""', i):
+                i += 2
+                continue
+            return i + 1
+        if c == '\\' and not verbatim:
+            i += 2
+        elif interpolated and c in '{}' and line.startswith(c * 2, i):
+            i += 2
+        elif interpolated and c == '{':
+            i = code_end(line, i + 1, '}')
+            if i is None:
+                return None
+        else:
+            i += 1
+    return None
+
+
 def spans_lines(line):
     """Whether a string literal on this line goes on to the next (a raw or verbatim string over several lines)."""
-    if '"""' in line:
-        return True
-    s = re.sub(r"'(?:\\.|[^'\\])'", '', line).replace('\\\\', '').replace('\\"', '').replace('""', '')
-    return s.count('"') % 2 == 1
+    return code_end(line, 0) is None
 
 
 def header(lines, i):
