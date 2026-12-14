@@ -52,8 +52,9 @@ const LOCK = path.join(repo, '.git', 'build.lock');
 
 const helper = path.join(repo, 'tools', 'build-lock.sh');
 // The helper's functions, under the shell options of the scripts that source it.
+const sourced = (script) => ['-c', `set -euo pipefail; . "${helper}"; ${script}`];
 function bash(script, opts = {}) {
-    const r = spawnSync('bash', ['-c', `set -euo pipefail; . "${helper}"; ${script}`], { cwd: opts.cwd || repo, encoding: 'utf8',
+    const r = spawnSync('bash', sourced(script), { cwd: opts.cwd || repo, encoding: 'utf8',
         env: { ...env, ...opts.env }, timeout: 20000 });
     return { status: r.status, out: (r.stdout || '').trim(), err: r.stderr || '' };
 }
@@ -133,15 +134,15 @@ const children = () => (spawnSync('pgrep', ['-P', String(h.pid)], { encoding: 'u
     .filter(Boolean).length;
 for (let i = 0; i < 200 && children() < 2; i++) sleepMs(10);
 const shared = children() >= 2;
-// The waiter runs on its own, its messages to a file, and is stopped once it has said who holds it (or after 10 s).
+// The waiter runs on its own, its messages to a file, and is stopped once it has said who holds it: when it has become
+// the flock(1) that waits (or after 10 s).
 const errFile = path.join(scratch, 'waiter.err');
-const w = spawn('bash', ['-c', `set -euo pipefail; . "${helper}"; build_lock_take "${LOCK}" true`],
+const w = spawn('bash', sourced(`build_lock_take "${LOCK}" true`),
     { cwd: repo, env, stdio: ['ignore', 'ignore', fs.openSync(errFile, 'w')] });
 holders.push(w);
-const said = () => fs.readFileSync(errFile, 'utf8');
-for (let i = 0; i < 1000 && !said().endsWith('\n'); i++) sleepMs(10);
-sleepMs(200); // any second holder's line
-r = { err: said() };
+const comm = () => { try { return fs.readFileSync(`/proc/${w.pid}/comm`, 'utf8').trim(); } catch { return ''; } };
+for (let i = 0; i < 1000 && comm() !== 'flock'; i++) sleepMs(10);
+r = { err: fs.readFileSync(errFile, 'utf8') };
 w.kill('SIGKILL');
 process.kill(-h.pid, 'SIGKILL');
 for (let i = 0; i < 200 && spawnSync('flock', ['-n', LOCK, 'true']).status !== 0; i++) sleepMs(10);

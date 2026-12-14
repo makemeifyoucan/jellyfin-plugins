@@ -60,7 +60,7 @@ build_lock_key() {
 # a newline; a find without -printf), /proc/locks, which anyone can read, names the flock(1) that took it, where its
 # device matches stat's. Only flock(1) is named there: a program that took it through flock(2) itself isn't.
 build_lock_holders() {
-    local path fd pid held=' ' key
+    local path fd pid held=' ' key comm
     [ -e "$1" ] || return 0
     path=$(readlink -f "$1")
     # Every process's descriptors in one find (a readlink for each would start thousands of processes on a desktop),
@@ -85,7 +85,7 @@ build_lock_holders() {
         for pid in $(awk -v key="$key" '$2 == "FLOCK" && $3 == "ADVISORY" && $6 == key { held[$5] = 1; next }
             $2 == "->" { other[$6] = 1; next } { other[$5] = 1 }
             END { for (pid in held) if (!(pid in other)) print pid }' /proc/locks 2>/dev/null); do
-            if [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = flock ]; then echo "$pid"; fi
+            if read -r comm 2>/dev/null < "/proc/$pid/comm" && [ "$comm" = flock ]; then echo "$pid"; fi
         done
     fi
 }
@@ -113,10 +113,8 @@ build_lock_take() {
     build_lock_held "$lock" && return 0
     if ! flock -n -o "$lock" true 2>/dev/null; then
         for pid in $(build_lock_holders "$lock"); do
-            # A holder that has exited since is left out (not its children, if build_lock_holders left them out for it:
-            # the message then names nobody, and the wait is the same). Another user's folder can't be read: it isn't
-            # named. Each read may fail, under the set -e of the scripts that source this.
-            [ -d "/proc/$pid" ] || continue
+            # A holder that has exited since is left out, and another user's folder isn't named. Each read may fail,
+            # under the set -e of the scripts that source this.
             cmd=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline") || continue
             cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || true
             echo "waiting for the build lock ($lock), held by pid $pid${cwd:+ in $cwd}: $cmd" >&2
