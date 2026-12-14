@@ -74,6 +74,12 @@ function hold(cmd, args, opts) {
     return h;
 }
 const holdFor = (ms) => hold('flock', ['-o', LOCK, 'sleep', String(ms / 1000)]);
+// Ends a holder (its whole group, for one spawned detached), and returns once the lock is free, so that the next
+// holder taken is the one a check expects.
+function release(h, group) {
+    try { process.kill(group ? -h.pid : h.pid, 'SIGKILL'); } catch { /* gone already */ }
+    for (let i = 0; i < 300 && spawnSync('flock', ['-n', LOCK, 'true']).status !== 0; i++) sleepMs(10);
+}
 // How many holders the waiting message names.
 const namedCount = (r) => (r.err.match(/held by pid/g) || []).length;
 const waited = (r) => /waiting for the build lock \(.*build\.lock\), held by pid \d+ in .*: flock -o .*sleep/.test(r.err);
@@ -102,7 +108,7 @@ check('held: two processes below the holder', r.out.trim() === 'held', r);
 let h = holdFor(5000);
 r = bash(`build_lock_held "${LOCK}" && echo held || echo free`);
 check('held: not by a process this one doesn\'t run under', r.out === 'free', r);
-h.kill('SIGKILL');
+release(h);
 // A shell that took it through a descriptor: /proc/locks names the flock(1) that took it, long gone.
 r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock 9; bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'`]);
 check('held: by a parent shell that took it through a descriptor', r.out.trim() === 'held', r);
@@ -112,13 +118,13 @@ check('held: not by a parent that has the file open but unlocked it', r.out.trim
 h = holdFor(1500);
 r = run(['bash', '-c', `exec 9>>"${LOCK}"; flock -n 9; bash -c '. "${helper}"; build_lock_held "${LOCK}" && echo held || echo free'`]);
 check('held: not by a parent whose flock -n was refused', r.out.trim() === 'free', r);
-h.kill('SIGKILL');
+release(h);
 // The waiting message names the holder: flock(1), under flock -o.
 h = holdFor(1500);
 // By its path alone: no /proc/locks key to fall back on.
 r = bash(`build_lock_key() { return 1; }; build_lock_take "${LOCK}" true`);
 check('take: names the holder by its path, flock(1) under flock -o', waited(r) && r.err.includes(`held by pid ${h.pid} in `), r);
-h.kill('SIGKILL');
+release(h);
 // With no holder to name (another user's, say): it says it waits, without one. A stand-in flock -n finds the lock taken
 // (exec runs the real one, on a lock that is free).
 const taken = 'flock() { return 1; }; ';
@@ -144,8 +150,7 @@ const comm = () => { try { return fs.readFileSync(`/proc/${w.pid}/comm`, 'utf8')
 for (let i = 0; i < 1000 && comm() !== 'flock'; i++) sleepMs(10);
 r = { err: fs.readFileSync(errFile, 'utf8') };
 w.kill('SIGKILL');
-process.kill(-h.pid, 'SIGKILL');
-for (let i = 0; i < 200 && spawnSync('flock', ['-n', LOCK, 'true']).status !== 0; i++) sleepMs(10);
+release(h, true);
 check('take, held by a shell\'s two descriptors: names the shell alone, once, with its folder and command',
     shared && namedCount(r) === 1 && r.err.includes(`held by pid ${h.pid} in ${scratch}: bash -c exec 9>>`) &&
     !r.err.includes('No such file'), { shared, ...r });
@@ -159,7 +164,7 @@ r = bash(`find() { :; }; build_lock_take "${LOCK}" true`);
 check('take, none found by path: names the holder /proc/locks names', keyed
     ? waited(r) && r.err.includes(`held by pid ${h.pid} in `) : r.err === `waiting for the build lock (${LOCK})\n`,
 { keyed, ...r });
-h.kill('SIGKILL');
+release(h);
 // Another user's holder (root's under sudo, say) is named with its command, without the folder this user can't read:
 // a stand-in readlink can't read it either.
 r = bash(`${taken}build_lock_held() { return 1; }; build_lock_holders() { echo ${process.pid}; }; ` +
@@ -183,7 +188,7 @@ check('build.sh: waits for another holder, saying who, then goes on', r.status =
 h = holdFor(1500);
 r = run(['bash', 'build.sh', '--plugin', 'Missing'], { env: { JELLYFIN_PLUGINS_BUILD_LOCK: path.join(scratch, 'other.lock') } });
 check('build.sh: JELLYFIN_PLUGINS_BUILD_LOCK\'s lock instead', r.status === 2 && !waited(r) && r.ms < 1000, r);
-h.kill('SIGKILL');
+release(h);
 r = underLock(['bash', 'build.sh', '--plugin', 'Missing']);
 check('build.sh: under an outer flock -o, doesn\'t wait for itself', r.status === 2 && !waited(r) &&
     r.err.includes('no plugin folder Missing'), r);

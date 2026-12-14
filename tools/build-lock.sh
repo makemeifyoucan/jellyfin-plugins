@@ -15,8 +15,8 @@
 #                                 (run again through flock with ARGS, by its path as called); nothing outside git
 #
 # Linux only (flock(1) and /proc, as in the cloud environment): without flock, nothing is locked. The waiting message
-# finds the holder best with a find that has -printf (GNU find, or bfs as in the cloud environment); without one, it
-# names it only through /proc/locks.
+# finds the holder best with a find that has -printf (GNU find, as in the cloud environment); without one, it names it
+# only through /proc/locks.
 
 build_lock_path() {
     local git
@@ -55,14 +55,17 @@ build_lock_key() {
 # device and inode differ from stat's on btrfs subvolumes and overlayfs, and when a shell took the lock (`exec 9>LOCK;
 # flock 9`) it names the flock(1) that took it, long gone (its pid maybe another process's since). The shell's children
 # share its descriptor: only the topmost holder is named (a child no longer under it, its parent gone or itself
-# daemonized, is named too: it still holds the lock). When the path finds none (a holder whose descriptors this user
+# daemonized, is named too: it still holds the lock; so is one under a process whose descriptors can't be read, such as
+# a setuid one, between it and the holder). A descriptor counts when its file is the lock's by device and inode too:
+# another container's or chroot's process may hold a file of its own at the same path. When the path finds none (a holder whose descriptors this user
 # can't read, another user's or root's under sudo; one that opened the lock by another path, or by a path with a tab or
 # a newline; a find without -printf), /proc/locks, which anyone can read, names the flock(1) that took it, where its
 # device matches stat's. Only flock(1) is named there: a program that took it through flock(2) itself isn't.
 build_lock_holders() {
-    local path fd pid held=' ' key comm
+    local path id fd pid held=' ' key comm
     [ -e "$1" ] || return 0
     path=$(readlink -f "$1")
+    id=$(stat -L -c '%d:%i' "$1")
     # Every process's descriptors in one find (a readlink for each would start thousands of processes on a desktop),
     # compared with the path exactly (find's -lname takes a pattern). With too many processes for one command line, it
     # finds none, and /proc/locks is asked. The pids are a string, not an array: bash before 4.4 takes an empty array
@@ -71,7 +74,8 @@ build_lock_holders() {
         pid=${fd#/proc/}
         pid=${pid%%/*}
         # A process with two descriptors of the lock is named once.
-        if [[ $held != *" $pid "* ]] && build_lock_fd_locked "$fd"; then held+="$pid "; fi
+        if [[ $held != *" $pid "* ]] && build_lock_fd_locked "$fd" &&
+            [ "$(stat -L -c '%d:%i' "$fd" 2>/dev/null)" = "$id" ]; then held+="$pid "; fi
     done < <(find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%l\t%p\n' 2>/dev/null |
         LOCK_PATH="$path" awk -F '\t' '$1 == ENVIRON["LOCK_PATH"] { print $2 }')
     if [ "$held" != ' ' ]; then
@@ -113,9 +117,10 @@ build_lock_take() {
     build_lock_held "$lock" && return 0
     if ! flock -n -o "$lock" true 2>/dev/null; then
         for pid in $(build_lock_holders "$lock"); do
-            # A holder that has exited since is left out, and another user's folder isn't named. Each read may fail,
-            # under the set -e of the scripts that source this.
+            # A holder that has exited since is left out (an exited one not yet reaped reads an empty command), and
+            # another user's folder isn't named. Each read may fail, under the set -e of the scripts that source this.
             cmd=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline") || continue
+            [ -n "$cmd" ] || continue
             cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || true
             echo "waiting for the build lock ($lock), held by pid $pid${cwd:+ in $cwd}: $cmd" >&2
             named=1
