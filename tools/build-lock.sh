@@ -54,10 +54,11 @@ build_lock_key() {
 # itself, under `flock -o`), found by the lock's path, as build_lock_held finds it. Not first through /proc/locks: its
 # device and inode differ from stat's on btrfs subvolumes and overlayfs, and when a shell took the lock (`exec 9>LOCK;
 # flock 9`) it names the flock(1) that took it, long gone (its pid maybe another process's since). The shell's children
-# share its descriptor: only the topmost holder is named (a child whose parent has exited is named too: it still holds
-# the lock). When the path finds none (a holder whose descriptors this user can't read, another user's or root's under
-# sudo; one that opened the lock by another path; a find without -printf), /proc/locks, which anyone can read, names
-# the process that took it where its device matches stat's.
+# share its descriptor: only the topmost holder is named (a child no longer under it, its parent gone or itself
+# daemonized, is named too: it still holds the lock). When the path finds none (a holder whose descriptors this user
+# can't read, another user's or root's under sudo; one that opened the lock by another path, or by a path with a tab or
+# a newline; a find without -printf), /proc/locks, which anyone can read, names the flock(1) that took it, where its
+# device matches stat's.
 build_lock_holders() {
     local path fd pid held=' ' key
     [ -e "$1" ] || return 0
@@ -77,7 +78,11 @@ build_lock_holders() {
             [[ $held == *" $(build_lock_ppid "$pid") "* ]] || echo "$pid"
         done
     elif key=$(build_lock_key "$1"); then
-        awk -v key="$key" '$2 == "FLOCK" && $3 == "ADVISORY" && $6 == key { print $5 }' /proc/locks 2>/dev/null
+        # Only a flock(1) still running: the one a shell ran to take it has exited, and its pid may be another's since.
+        for pid in $(awk -v key="$key" '$2 == "FLOCK" && $3 == "ADVISORY" && $6 == key { print $5 }' /proc/locks \
+            2>/dev/null); do
+            if [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = flock ]; then echo "$pid"; fi
+        done
     fi
 }
 

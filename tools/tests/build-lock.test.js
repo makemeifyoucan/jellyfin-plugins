@@ -137,10 +137,14 @@ check('take, held by a shell\'s two descriptors: names the shell alone, once, wi
     !r.err.includes('No such file'), { shared, ...r });
 // When the path finds none (another user's holder, root's under sudo, a find without -printf: a stand-in find), the
 // holder is found through /proc/locks, where its device matches stat's (not on btrfs subvolumes or overlayfs).
+// Where this folder is on one of those, /proc/locks names nobody either, and the bare waiting line is expected.
 h = holdFor(1500);
+const key = bash(`build_lock_key "${LOCK}"`).out;
+const keyed = fs.readFileSync('/proc/locks', 'utf8').split('\n').some((l) => l.trim().split(/\s+/)[5] === key);
 r = bash(`find() { :; }; build_lock_take "${LOCK}" true`);
-check('take, none found by path: names the holder /proc/locks names', waited(r) &&
-    r.err.includes(`held by pid ${h.pid} in `), r);
+check('take, none found by path: names the holder /proc/locks names', keyed
+    ? waited(r) && r.err.includes(`held by pid ${h.pid} in `) : r.err === `waiting for the build lock (${LOCK})\n`,
+{ keyed, ...r });
 h.kill('SIGKILL');
 // A holder gone between the lookup and the message is left out, and with nobody left, nobody is named.
 r = bash(`${taken}build_lock_holders() { echo 999999999; }; build_lock_take "${LOCK}" true`);
