@@ -6457,8 +6457,8 @@ run(async () => {
         r(Object.assign(plan, { StartIndex: i, StartPositionTicks: pos - i * 5 * MIN }));
     }, 1500));
     // A move made once jellyfin-web has the server's answer for the start on its way: it stops the old stream, then asks
-    // the server how to stream the start's, and the player holds nothing meanwhile (jellyfin-web playbackmanager.js 2664
-    // onPlaybackChanging, 3648 its stop, then 2788 player.play): a second or two here, each round trip taking one.
+    // the server how to stream the start's, and the player holds nothing meanwhile (jellyfin-web playbackmanager.js 2646
+    // onPlaybackChanging, 3627 its stop, then 2770 player.play): a second or two here, each round trip taking one.
     const holdingNothing = 'once the player holds nothing (the old stream stopped for the start\'s), ';
     const afterChapter = [
         ['a skip back out of the file it starts in', 'data-act="back"', 1, true],

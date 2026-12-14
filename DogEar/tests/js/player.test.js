@@ -1080,9 +1080,9 @@ run(async () => {
         check('direct, the element\'s own seek to the end: the next file plays', last(t.pm.streamInfos).item === B);
         done(t, 'seek: direct to the end');
     }
-    // The position jellyfin-web reads (currentTime, its getCurrentTicks: `playbackmanager.js`, 12.4 line 2295) is where a
+    // The position jellyfin-web reads (currentTime, its getCurrentTicks: `playbackmanager.js`, 12.4 line 2277) is where a
     // seek on its way goes too. Its fast-forward and rewind (the now-playing bar, the lock screen, the keyboard) go on
-    // from there with no player.fastForward (seekRelative, lines 3995-4016 and 1672).
+    // from there with no player.fastForward (seekRelative, lines 3974-3995 and 1681).
     {
         const A = book('a1', 30), g = gatedProfile();
         const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
@@ -1640,7 +1640,7 @@ run(async () => {
     }
     {
         // ... a play that fails before it stops anything (its items not fetched: playbackManager.play rejects,
-        // `playbackmanager.js` 12.4 lines 2152-2155) is under way until it fails, and no longer then.
+        // `playbackmanager.js` 12.4 lines 2134-2142) is under way until it fails, and no longer then.
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A } });
         await t.pm.play({ items: [A] });
@@ -1654,10 +1654,10 @@ run(async () => {
         done(t, 'changing, a play that fails');
     }
     for (const [settles, when] of [['fails', 'after'], ['fails', 'before'], ['opens an ebook', 'after']]) {
-        // A play asked of playbackManager by id (it fetches the items first: `playbackmanager.js` 12.4 lines 2152-2155) as
+        // A play asked of playbackManager by id (it fetches the items first: `playbackmanager.js` 12.4 lines 2134-2142) as
         // a file ends: that stop names the next file, and jellyfin-web goes on with nextTrack once it has the user
-        // (3601-3620; its checks held here). The play then fails before it stops anything, or settles with no event of
-        // its own (an ebook's reader: playOther, 2361-2363 and 2308-2316): it announced no change of item, and the
+        // (3580-3599; its checks held here). The play then fails before it stops anything, or settles with no event of
+        // its own (an ebook's reader: playOther, 2343-2345 and 2290-2298): it announced no change of item, and the
         // file's stays under way (DogEar hears no stop) until the next file plays. (An ebook opened before that Next
         // begins still ends the file's change: its play can't be told from one that announced it.)
         const A1 = book('a1', 30), A2 = book('a2', 30);
@@ -1705,7 +1705,7 @@ run(async () => {
     }
     {
         // ... or Next while the play is under way: its stop names the next file, which waits for the server, and Next
-        // again does nothing (jellyfin-web reads the item of a player that holds none: lines 3635-3638, 734-735). The play
+        // again does nothing (jellyfin-web reads the item of a player that holds none: lines 3614-3617, 743-744). The play
         // then fails: that first Next's change of item stays under way until its file plays.
         const A1 = book('a1', 30), A2 = book('a2', 30), A3 = book('a3', 30), g = gatedProfile(item => !!item && item.Id === 'a2');
         const t = await setup({ items: { a1: A1, a2: A2, a3: A3 }, profile: g.profile, pm: { delay: 50 } });
@@ -1843,7 +1843,7 @@ run(async () => {
     }
     {
         // A remote source the server streams (one the browser can't play as it is, or whose site needs headers: a
-        // transcode or the server's stream, `playbackmanager.js` 12.4 lines 599-620 and 2903-2924) comes from the page's
+        // transcode or the server's stream, `playbackmanager.js` 12.4 lines 610-630 and 2884-2905) comes from the page's
         // own origin: it keeps CORS, and the voice boost works on it.
         const R = book('r1', 30, { IsRemote: true }), T = book('t1', 30, { IsRemote: true, Path: REMOTE_SITE + 't1.m4b' });
         const t = await setup({ items: { r1: R, t1: T }, pm: { answer: item => (item.Id === 't1' ? 'Transcode' : null) } });
@@ -2490,8 +2490,8 @@ run(async () => {
     }
     {
         // Two plays from idle, both waiting for the device's profile, and a Stop; then the server refuses the first one
-        // (onPlaybackRejection, cancelPlayback's 'playbackcancelled': `playbackmanager.js` 12.4 lines 2425-2428 and
-        // 2437-2455). That older play's cancel doesn't free the move the Stop ended: the second, arriving, isn't played.
+        // (onPlaybackRejection, cancelPlayback's 'playbackcancelled': `playbackmanager.js` 12.4 lines 2407-2410 and
+        // 2419-2437). That older play's cancel doesn't free the move the Stop ended: the second, arriving, isn't played.
         const A0 = book('a0', 30), A = book('a1', 30), B = book('b2', 20);
         let refuseA, releaseB;
         const gA = new Promise((resolve, reject) => { refuseA = reject; }), gB = new Promise(resolve => { releaseB = resolve; });
@@ -2591,8 +2591,8 @@ run(async () => {
     }
     {
         // ... from idle (a book played and stopped earlier on the page): no player is current until the file's play()
-        // settles, so jellyfin-web's Stop would call nobody (`playbackmanager.js` stop, 12.4 line 4087; a player becomes
-        // current only as its start is reported, line 3387): the Stop goes to this player all the same.
+        // settles, so jellyfin-web's Stop would call nobody (`playbackmanager.js` stop, 12.4 line 4066; a player becomes
+        // current only as its start is reported, line 3366): the Stop goes to this player all the same.
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B }, durationOf: (url, id) => (id === 'b2' ? null : undefined) });
         const starts = [];
@@ -2815,7 +2815,7 @@ run(async () => {
     {
         // A seek's stream change that lands once the same file has started again after a Stop (the book played again,
         // its item fetched again): jellyfin-web builds the change from the item of the play it was asked under, and plays
-        // it whatever happened since (`playbackmanager.js` changeStream, setSrcIntoPlayer: 12.4 lines 1716, 1754, 1799).
+        // it whatever happened since (`playbackmanager.js` changeStream, setSrcIntoPlayer: 12.4 lines 1725, 1763, 1808).
         const A = book('a1', 60), g = gatedProfile();
         const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
         await t.pm.play({ items: [Object.assign({}, A)], startPositionTicks: 10 * MIN });
@@ -2980,7 +2980,7 @@ run(async () => {
     }
     {
         // A retry after an error (jellyfin-web's onPlaybackError: a transcode from where the player is, `playbackmanager.js`
-        // 12.4 lines 3534-3539) near the place of an older seek that landed, a newer one having landed since: it plays.
+        // 12.4 lines 3513-3518) near the place of an older seek that landed, a newer one having landed since: it plays.
         const A = book('a1', 60);
         const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
         await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
@@ -3034,7 +3034,7 @@ run(async () => {
     }
     {
         // A seek between two files (the now-playing bar's slider): jellyfin-web still holds the file that ended
-        // (onPlaybackStopped keeps it when an item is next, `playbackmanager.js` 12.4 lines 3605-3609) and builds the
+        // (onPlaybackStopped keeps it when an item is next, `playbackmanager.js` 12.4 lines 3584-3588) and builds the
         // stream change from it. Its stream, coming once the next file plays, isn't played.
         const A1 = book('a1', 30), A2 = book('a2', 30), g = gatedProfile((item, options) => !!options && item.Id === 'a1');
         const t = await setup({ items: { a1: A1, a2: A2 }, profile: g.profile });
@@ -3057,7 +3057,7 @@ run(async () => {
     {
         // A file whose direct play fails here, its retry (a transcode from 0) slow, and Next meanwhile; the next file's
         // direct play fails too. The first file's retry, coming first, isn't played in place of the next file (jellyfin-web
-        // builds it from the first file's item, `playbackmanager.js` 12.4 lines 1716 and 1754): the next file's retry is.
+        // builds it from the first file's item, `playbackmanager.js` 12.4 lines 1725 and 1763): the next file's retry is.
         const A1 = book('a1', 30), A2 = book('a2', 30), A3 = book('a3', 30);
         const g1 = gatedProfile((item, options) => !!options && item.Id === 'a1'), g2 = gatedProfile((item, options) => !!options && item.Id === 'a2');
         const t = await setup({ items: { a1: A1, a2: A2, a3: A3 }, profile: (item, options) => (item && item.Id === 'a2' ? g2 : g1).profile(item, options) });
@@ -3156,8 +3156,8 @@ run(async () => {
     {
         // Two starts of the same book in a row (a double tap on play: the items fetched twice), and a seek while the second
         // loads: the first play(), interrupted, resolves, and jellyfin-web holds the first one's stream as this player's
-        // (onPlaybackStarted, `playbackmanager.js` 12.4 lines 2788-2791 and 3387-3391), and builds the change from its
-        // item (line 1716). The change is asked under the start loaded: it plays.
+        // (onPlaybackStarted, `playbackmanager.js` 12.4 lines 2770-2773 and 3366-3370), and builds the change from its
+        // item (line 1725). The change is asked under the start loaded: it plays.
         const A = book('a1', 60);
         const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' }, durationOf: () => null });
         t.pm.play({ items: [Object.assign({}, A)], startPositionTicks: 10 * MIN });
@@ -3205,7 +3205,7 @@ run(async () => {
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a pause between two files
     // Jellyfin's own Pause between two files of a book (the now-playing bar, the lock screen, a headset: playPause reads
-    // paused() and calls pause(), `playbackmanager.js` 12.4 lines 4109-4133), the next file's PlaybackInfo on its way.
+    // paused() and calls pause(), `playbackmanager.js` 12.4 lines 4088-4112), the next file's PlaybackInfo on its way.
     async function pauseBetweenFiles() {
         const A1 = book('a1', 30), A2 = book('a2', 30), g = gatedNext('a2');
         const t = await setup({ items: { a1: A1, a2: A2 }, profile: g.profile });
@@ -3332,7 +3332,7 @@ run(async () => {
     }
     {
         // A Pause after Next, while jellyfin-web is still checking the network before it stops the file playing
-        // (playInternal: its interceptors and bitrate test, `playbackmanager.js` 12.4 lines 2403-2428): that file pauses,
+        // (playInternal: its interceptors and bitrate test, `playbackmanager.js` 12.4 lines 2385-2410): that file pauses,
         // and the next file starts paused.
         const A1 = book('a1', 30), A2 = book('a2', 30);
         const t = await setup({ items: { a1: A1, a2: A2 }, pm: { delay: 50 } });
@@ -3357,9 +3357,9 @@ run(async () => {
     }
     {
         // A Pause between two files, and the change of item over unseen: jellyfin-web never goes on (onPlaybackStopped's
-        // nextTrack waits for getCurrentUser, `playbackmanager.js` 12.4 lines 3618-3631). The Pause goes with the change,
+        // nextTrack waits for getCurrentUser, `playbackmanager.js` 12.4 lines 3597-3610). The Pause goes with the change,
         // and Next, later, plays the next file, with nothing reading paused() meanwhile (jellyfin-web's progress timer
-        // stopped at the stop, line 3562, and its bar reads it at its events).
+        // stopped at the stop, line 3541, and its bar reads it at its events).
         const A1 = book('a1', 30), A2 = book('a2', 30);
         const t = await setup({ items: { a1: A1, a2: A2 } });
         await t.pm.play({ items: [A1, A2] });
@@ -3516,7 +3516,7 @@ run(async () => {
     }
     // Next pressed again while the next file loads (its play() pending: jellyfin-web's queue moves only as it starts, so
     // that Next brings the same file), then Pause: the start that loads, interrupted, settles, and jellyfin-web reports it
-    // (onPlaybackStarted, `playbackmanager.js` 12.4 lines 2788-2796). That older start leaves the newer move be, and its
+    // (onPlaybackStarted, `playbackmanager.js` 12.4 lines 2770-2778). That older start leaves the newer move be, and its
     // Pause.
     async function pauseAfterNextWhileLoading(extra) {
         const A1 = book('a1', 30), A2 = book('a2', 30, extra);
@@ -3566,7 +3566,7 @@ run(async () => {
     }
     {
         // ... then that file fails for good (direct play, no transcode allowed: jellyfin-web fires 'playbackerror', which
-        // names no player, and stops, `playbackmanager.js` 12.4 lines 3505-3508 and 3550-3551) before Next stops it: that
+        // names no player, and stops, `playbackmanager.js` 12.4 lines 3484-3487 and 3529-3531) before Next stops it: that
         // error is the older start's too. Next goes on (the queue reset leaves its item be), and the file starts paused.
         const { t, el, A2, loading } = await pauseAfterNextWhileLoading({ SupportsTranscoding: false });
         const reported = reportsOf(t, 'start', 'a2').length === 1;
@@ -3585,7 +3585,7 @@ run(async () => {
         // ... a transcode, with a seek of the file loading asked before Next: its stream plays after Next (jellyfin-web
         // still checks the network for Next, held here: the queue's entry chosen as Next is pressed, played later),
         // cutting that start short, which jellyfin-web then reports. A stream change's play() reports no start
-        // (setSrcIntoPlayer, `playbackmanager.js` 12.4 lines 1800-1817), so that start is still older than Next, and
+        // (setSrcIntoPlayer, `playbackmanager.js` 12.4 lines 1808-1821), so that start is still older than Next, and
         // Pause, then the file Next brings, starts paused.
         const A1 = book('a1', 30), A2 = book('a2', 30), g = gatedProfile();
         const t = await setup({ items: { a1: A1, a2: A2 }, profile: g.profile, durationOf: (url, id) => (id === 'a2' ? null : undefined),
@@ -3673,7 +3673,7 @@ run(async () => {
     for (const then of ['Next, which DogEar makes a seek in that file', 'Previous, jellyfin-web\'s queue still at the file before']) {
         // Next while the next file loads, then a move that brings no file: DogEar's hook of nextTrack makes it a seek to a
         // chapter in the file loading (a new stream, its server slow here), or jellyfin-web's Previous does nothing (its
-        // queue moves only as a file starts: `playbackmanager.js` 12.4 lines 2387-2390, 3256-3275). That file's start,
+        // queue moves only as a file starts: `playbackmanager.js` 12.4 lines 2369-2372, 3235-3261). That file's start,
         // reported, is older than the move, but the change of item it lands was announced before the move began: over
         // as the file starts, not 15 s on (DogEar holds the media controls and its reports while a change is under way).
         const A1 = book('a1', 30), A2 = book('a2', 30), g = gatedProfile();
