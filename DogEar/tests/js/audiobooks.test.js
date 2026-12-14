@@ -9374,6 +9374,84 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- fix 7: the repeat mode kept through a start within the book (dogear-repeat-mode-kept). A start's
+    // play makes the book's files Jellyfin's new queue, and jellyfin-web's new queue is at Repeat off (playqueuemanager.js
+    // 42); the mode read as the start plays is put back once its play has settled, while the queue holds the book.
+    const repeatStart = async (opts = {}) => {
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true }, __play: opts.play || atChapter(multi) });
+        await addAudio(t.w, MULTI_IDS[0], 60);
+        await wait(300);
+        if (opts.song) {
+            await t.pm.queue({ items: [t.itemFor(SONG)] });
+        }
+        if (opts.mode) {
+            t.pm.setRepeatMode(opts.mode);
+        }
+        await openQueue(t.w);
+        return t;
+    };
+    const pickChapter = (t, i) => t.doc.querySelector(`.abp-player .abp-chapter-list [data-chapter="${i}"]`).click();
+    const repeatNow = t => Object.assign({ mode: t.pm.getRepeatMode() }, queueNow(t));
+    {
+        const t = await repeatStart({ mode: 'RepeatAll' });
+        pickChapter(t, 2);
+        await waitFor(() => playingItem(t) === MULTI_IDS[2]);
+        await wait(500);
+        check('repeat all, then a chapter picked in another file, nothing else queued: it plays there, still at repeat all', playingItem(t) === MULTI_IDS[2]
+            && t.pm.getRepeatMode() === 'RepeatAll', repeatNow(t));
+        t.w.close();
+    }
+    {
+        const t = await repeatStart({ mode: 'RepeatAll', song: true });
+        pickChapter(t, 2);
+        await waitFor(() => playingItem(t) === MULTI_IDS[2] && t.pm.playlist.length === 4);
+        await wait(500);
+        check('...the same with a song queued after the book: still at repeat all, and the song still after the book', playingItem(t) === MULTI_IDS[2]
+            && t.pm.getRepeatMode() === 'RepeatAll' && queueIds(t) === [...MULTI_IDS, SONG].join(), repeatNow(t));
+        t.w.close();
+    }
+    {
+        // Repeat one set while the server's answer for the start is awaited, before the start reads the mode: it stands.
+        const t = await repeatStart({ play: (plan, q) => wait(1000).then(() => atChapter(multi)(plan, q)) });
+        pickChapter(t, 2);
+        await wait(300);
+        t.pm.setRepeatMode('RepeatOne');
+        await waitFor(() => playingItem(t) === MULTI_IDS[2], 4000);
+        await wait(500);
+        check('...repeat one set while the server\'s answer is awaited: it plays there at repeat one', playingItem(t) === MULTI_IDS[2]
+            && t.pm.getRepeatMode() === 'RepeatOne', repeatNow(t));
+        t.w.close();
+    }
+    {
+        const t = await repeatStart({ mode: 'RepeatAll' });
+        pickChapter(t, 1);
+        pickChapter(t, 2);
+        await waitFor(() => playingItem(t) === MULTI_IDS[2], 4000);
+        await wait(1000);
+        check('...repeat all, two chapters in other files picked at once: the second plays, still at repeat all', playingItem(t) === MULTI_IDS[2]
+            && t.pm.getRepeatMode() === 'RepeatAll', repeatNow(t));
+        t.w.close();
+    }
+    {
+        // A song played through Jellyfin before the start's play has settled (its promise held 1.5 s once the book plays):
+        // that queue isn't the book's, and stays at Repeat off.
+        const t = await repeatStart({ mode: 'RepeatAll' });
+        const play = t.pm.play;
+        t.pm.play = function (o) {
+            const r = play.apply(this, arguments);
+            return o && o.ids && o.ids.includes(MULTI_IDS[0]) ? r.then(v => wait(1500).then(() => v)) : r;
+        };
+        pickChapter(t, 2);
+        await waitFor(() => playingItem(t) === MULTI_IDS[2], 4000);
+        const book = t.pm.getRepeatMode();
+        await play.call(t.pm, { items: [t.itemFor(SONG)] });
+        await waitFor(() => songPlays(t), 4000);
+        await wait(2000);
+        check('...repeat all, a chapter in another file, then a song played through Jellyfin before that play settles: the song plays at repeat off',
+            book === 'RepeatNone' && songPlays(t) && queueIds(t) === SONG && t.pm.getRepeatMode() === 'RepeatNone', Object.assign({ book }, repeatNow(t)));
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

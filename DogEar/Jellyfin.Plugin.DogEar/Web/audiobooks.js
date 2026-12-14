@@ -1750,6 +1750,8 @@
     function startLocally(pm, plan, planned) {
         var files = (plan.ItemIds || []).map(normId);
         var queued = queuedWithBook(pm, files); // read before the play replaces Jellyfin's queue
+        // Its new queue resets the repeat mode too (playqueuemanager.js 42, setPlaylist): read now, put back below.
+        var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode();
         try {
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
             if (r && r.catch) {
@@ -1759,10 +1761,12 @@
                 });
             }
             planned.queueBack = Promise.resolve(queued).then(function (kept) {
-                return kept && Promise.resolve(r).then(function () {
-                    return putBackQueued(pm, files, kept);
-                }, function () {
-                    return false; // a failed play: told above
+                var played = Promise.resolve(r).then(function () { return true; }, function () { return false; });
+                if (kept && repeat && repeat !== 'RepeatNone') {
+                    played.then(function () { return putBackRepeat(pm, files, repeat); }).then(null, function () {});
+                }
+                return kept && kept.length && played.then(function (ok) {
+                    return ok && putBackQueued(pm, files, kept); // not after a failed play: told above
                 });
             }).then(null, function (e) {
                 diag('queue not put back', String(e && e.message || e));
@@ -1788,7 +1792,7 @@
     // files): a start of another book, or one with nothing queued beside the book, replaces the queue as before. (On a
     // device controlled from here, the queue is that device's.)
     // files: the book's (normalized ids), as the start plays them. Resolves with [{entry, after: the index of the book's
-    // file it goes after, -1 before them}], or null.
+    // file it goes after, -1 before them}] (empty with nothing beside the book), or null when the queue doesn't hold it.
     function queuedWithBook(pm, files) {
         if (!playingHere() || typeof pm.queue !== 'function') {
             return null;
@@ -1810,7 +1814,20 @@
             kept.slice(tailFrom).forEach(function (k) {
                 k.after = files.length - 1; // after every file of the book in the queue: after the book
             });
-            return kept.length ? kept : null;
+            return kept;
+        });
+    }
+
+    // A start within the book keeps the repeat mode (Repeat all, Repeat one) that its play reset, once the play has settled
+    // (jellyfin-web resets it in the play's own callback, which runs before, whether the player's play went or failed:
+    // playbackmanager.js 2369-2373, 2770-2777): only while the queue still holds the book and the mode is still the
+    // reset's RepeatNone, whatever happened since, so a newer start's own put-back leaves the mode already back. A mode
+    // set during the stream's load is lost (dogear-repeat-set-during-start-lost).
+    function putBackRepeat(pm, files, mode) {
+        return queueOf(pm).then(function (q) {
+            if (holdsBook(q, files) && pm.getRepeatMode() === 'RepeatNone') {
+                pm.setRepeatMode(mode);
+            }
         });
     }
 

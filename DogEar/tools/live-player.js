@@ -748,6 +748,8 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
         // (played in Jellyfin), Multi Book's first file is queued after it (Add to queue), and a chapter of the second
         // file picked on DogEar's player (standing in for Now Playing) starts it: a new play of the book's files, which
         // jellyfin-web makes its whole queue. The queued file goes back after the book's files, and plays at its end.
+        // Jellyfin's queue is set to repeat all first: that play's new queue resets it (playqueuemanager.js 42), and DogEar
+        // puts it back (dogear-repeat-mode-kept).
         {
             const from = now();
             const chapter = await page.evaluate(async ids => {
@@ -758,9 +760,10 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             await playFile(f1, 20);
             await playingItem(f1);
             await queueFile(q.queued.file);
+            await page.evaluate(() => window.__dogearPlayer.deps.playbackManager.setRepeatMode('RepeatAll'));
             const queueNow = () => page.evaluate(async () => {
                 const pm = window.__dogearPlayer.deps.playbackManager;
-                return { ids: (await pm.getPlaylist()).map(e => e.Id), at: pm.getCurrentPlaylistIndex() };
+                return { ids: (await pm.getPlaylist()).map(e => e.Id), at: pm.getCurrentPlaylistIndex(), repeat: pm.getRepeatMode() };
             });
             const idsOf = list => list.map(norm).join();
             const before = await queueNow();
@@ -773,6 +776,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             const after = await queueNow();
             check('a book\'s file played on its own, a book queued after it, then a chapter of the book\'s second file picked in DogEar: the queued file still after the book\'s files',
                 idsOf(before.ids) === idsOf([f1, q.queued.file]) && idsOf(after.ids) === idsOf([f1, f2, q.queued.file]) && after.at === 1, { chapter, before, after });
+            check('...and Jellyfin\'s queue still at repeat all, as set before the pick', before.repeat === 'RepeatAll' && after.repeat === 'RepeatAll', { before, after });
             await pm('seek', (files[1].rt - 4) * 1e7);
             const queuedPlays = await playingItem(q.queued.file).then(() => true, () => false);
             const ends = finishes.filter(f => f.s >= from), ownPlays = bookPlays.filter(x => x.s >= from);
