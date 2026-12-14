@@ -121,8 +121,8 @@ A plugin's own `CLAUDE.md` adds only what is its own: its commands, layout, lane
 **One kind of change per commit:**
 - **Reorganize:** moves, comments, layout. Nothing else. Prove it with `tools/check-moves.sh --plugin <Folder> <base>`,
   not by reading. Read what the tool lists as not checked or new. CSS, HTML, a moved shell script or a script split into
-  a new file take a review (*When to do what*); a reorganize the tool checks in full needs none. Every suite keeps its
-  pass count.
+  a new file take a review, by rounds (*When to do what*); a reorganize the tool checks in full needs none. Every
+  suite keeps its pass count.
 - **Simplify:** the same behaviour from different code, never inside a reorganize commit. A test pinning the path goes
   first and still passes after. A bug it finds is a fix, in its own commit. A redesign it suggests becomes an item.
 - **Fix:** the steps below.
@@ -187,26 +187,30 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - A page or device script changed: the live check alone, per fix or once per batch.
 - Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then `/code-review <level>` on the
   result. No release without a review of all it ships.
-- Review level, by round: round 1 `xhigh`, round 2 `high`, round 3 `medium`, any later round of a code review `high`,
-  whatever the change (code, tests, tools or docs). Give the command its level each round: with none, it reuses the
-  last one typed. `max` only when the user asks. A plugin's file sets no level. Rounds count within one batch's
-  review: work added after it ended gets a review of its own, from round 1.
-- A plan's review is a fresh reviewer each round, with the round's level set on it, and takes the first three levels.
-  Its third round fails the plan when it finds an error; with none, fix what it found and go on.
+- Review level, by round: round 1 `xhigh`, round 2 `high`, round 3 `medium`, any later round of a batch's review
+  `high`, whatever the change (code, tests, tools or docs). Give the command its level each round: with none, it reuses
+  the last one typed. `max` only when the user asks. A plugin's file sets no level. Rounds count within one batch's
+  review. Work added after it ended gets a review of its own, from round 1; work added during it, other than the
+  review's fixes and their `/simplify`, starts it again from round 1.
+- A plan's review, or another document's outside a batch, runs when the user asks for it: a fresh reviewer each round,
+  with the round's level set as that reviewer's effort, three rounds at most and no `/simplify`. Its third round fails
+  the plan when it finds an error: report it to the user with the errors, unfixed; a rewritten plan gets a review of
+  its own, from round 1. With no error, fix what it found, and the review ends.
 - A review's finding is an error (a bug, or a statement that is wrong), a gap (something the change should say, decide
-  or test and doesn't) or a nit. A nit is neither an error nor a gap. Class each confirmed finding, and name the
-  classes in the round's commit message.
-- Confirm each finding (a failing test or a probe; a nit needs neither) and fix it yourself, nits included. One that
-  isn't yours to fix (another plugin's, or the shared files' in a plugin's conversation) goes in an item (*One plugin
-  per conversation*). One that needs the user's decision is put to the user, and the next round waits for the answer.
-  Name any that proved wrong.
-- Another round unless the last one's confirmed findings that were yours to fix were nits or none. After a code
-  review's third round, fix and stop: the user decides. A later round runs when the user asks, or after a `/simplify`
-  of the last round's fixes (next).
+  or test and doesn't) or a nit. A nit is neither an error nor a gap. Class each finding, and name the classes in the
+  round's commit message, or, where a round has no commit (a plan, a round with nothing to fix), in the item or the
+  report to the user.
+- Confirm each finding (a failing test or a probe; a nit needs neither) and fix it yourself, nits included. Name any
+  that proved wrong. One that isn't yours to fix (another plugin's, or the shared files' in a plugin's conversation)
+  goes in an item (*One plugin per conversation*). One that needs the user's decision is put to the user, and the next
+  round waits for the answer.
+- Another round unless the last one's confirmed findings were nits or none, up to the third. From a code review's
+  third round on, fix and stop after each round: the user decides. A later round runs only when the user asks, or after
+  a `/simplify` of the last round's fixes (the next bullet).
 - When a round's fixes change 50 lines or more, `/simplify` them before the next round. The last round's too: what
-  `/simplify` changes there gets one more round at `high`, and that round is the review's last: fix what it finds and
-  stop, and the user decides. What `/simplify` finds is not an error, a gap or a nit; a bug it finds is still a fix
-  (*Simplify*, above).
+  `/simplify` changes there, and any bug it fixes, gets one more round at `high`, whatever its number. That round is
+  the review's last: fix what it finds and stop, with no further `/simplify`, and the user decides. What `/simplify`
+  finds is not an error, a gap or a nit; a bug it finds is still a fix (*Simplify*, above).
 - The whole plugin (`/code-review <level> <Folder>/`, its own rounds from `xhigh`, one run per lane over 2,000 lines)
   before its first release, after a batch over 1,000 lines, and when the user asks.
 - Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file. A
