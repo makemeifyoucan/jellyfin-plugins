@@ -4626,6 +4626,55 @@ run(async () => {
             && t.player.paused() === true, { kept, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused });
         done(t, 'pause key between files');
     }
+    for (const after of ['idle', 'a song']) {
+        // A book's file on its way (before its play() arrives), from idle or after a song: the key is taken here as
+        // jellyfin-web's own Pause is then (see "a pause as a file comes"), and the book starts paused.
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        if (after === 'a song') {
+            await t.pm.play({ items: [song('s1')] });
+            await turns();
+        }
+        t.pm.play({ items: [B] });
+        await turns();
+        const onItsWay = t.hub.item() === null && who(t) === (after === 'a song' ? 'jellyfin' : null);
+        pauseKey(t.w, { code: '' });
+        await turns();
+        g.release();
+        await turns();
+        t.media.metadata(t.el(), 1200);
+        await turns();
+        check(`pause key: a book's file on its way after ${after}: the book starts paused`, onItsWay && t.hub.item() === B && t.el().paused === true
+            && t.player.paused() === true && logged(t, 'pause key').length === 1 && !t.pm.jellyfinPlayer.pauses,
+            { onItsWay, item: t.hub.item() && t.hub.item().Id, paused: t.el().paused, keys: logged(t, 'pause key').length });
+        done(t, 'pause key as a book comes');
+    }
+    {
+        // Only Jellyfin's own audio player is taken for left behind (DogEar/CLAUDE.md): another local player of
+        // Jellyfin's left current with nothing loaded (its video player, a reader) keeps the Pause named for it.
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        t.pm.jellyfinPlayer.id = 'htmlvideoplayer';
+        t.pm.play({ items: [B] });
+        await turns();
+        const onItsWay = t.hub.item() === null && who(t) === 'jellyfin';
+        t.pm.pause();
+        await turns();
+        const kept = t.player.paused();
+        g.release();
+        await turns();
+        check('another local player of Jellyfin\'s left with nothing loaded: a Pause naming none goes to it, not taken here', onItsWay && kept === false,
+            { onItsWay, kept });
+        done(t, 'pause: not for another of Jellyfin\'s players');
+    }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: KDE Plasma's media controls
     // The Plasma Browser Integration's page script, as it shims navigator.mediaSession (own setActionHandler, metadata
