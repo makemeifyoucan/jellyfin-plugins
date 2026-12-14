@@ -5,19 +5,16 @@
 const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
+const { checks } = require('../../../tools/checks');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/healthPage.html'), 'utf8');
 
-let pass = 0, fail = 0;
-function check(name, ok, detail) {
-    if (ok) { pass++; } else { fail++; console.log('FAIL', name, detail === undefined ? '' : detail); }
-}
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // jsdom fires no unhandledrejection on the window: a promise the page leaves rejected reaches this process. Each counts
 // as an error of the window opened last (its case's 'no errors' checks), and the check at the end counts them all.
 const unhandled = [];
 let errorsNow = null;
-process.on('unhandledRejection', e => { unhandled.push(String(e)); if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); } });
+const { check, run } = checks({ onRejection: e => { unhandled.push(String(e)); if (errorsNow) { errorsNow.push('unhandled: ' + String(e)); } } });
 const iso = ms => new Date(ms).toISOString();
 const G = 1073741824;
 const now = Date.now();
@@ -73,7 +70,7 @@ async function open(answers) {
     return { w, doc: w.document, shown, errors, close: () => setTimeout(() => w.close(), 80) };
 }
 
-(async () => {
+run(async () => {
     {
         const { doc, shown, errors, close } = await open([sick, fine]);
         check('asks the Health endpoint', /ServerControlInterface\/Health$/.test(shown.gets[0]));
@@ -192,6 +189,4 @@ async function open(answers) {
     }
     await wait(150);
     check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
-    console.log(`\n${pass} passed, ${fail} failed`);
-    process.exit(fail ? 1 : 0);
-})().catch(e => { console.error(e); process.exit(2); }); // a crash fails the suite: unhandledRejection is caught above
+});
