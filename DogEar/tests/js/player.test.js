@@ -4257,6 +4257,25 @@ run(async () => {
             { loading, atOnce, cur: who(t), item: t.hub.item() && t.hub.item().Id, jellyfinPlays: t.pm.jellyfinPlays });
         done(t, 'stop: a second play while a book loads after a song');
     }
+    {
+        // The page's first book, after a song: this player watches playbackManager from its first play() on, after that
+        // book's play was asked, so no move is known and a Stop while its file loads still goes to Jellyfin's empty
+        // player: lost, the book plays (a limit, as for the Pause before play() arrives).
+        const B = book('b2', 20);
+        const t = await setup({ items: { b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        t.pm.play({ items: [B] });
+        await turns();
+        const loading = t.hub.item() === B && who(t) === 'jellyfin' && !t.pm.jellyfinPlayer.item;
+        await t.pm.stop();
+        await turns();
+        t.media.metadata(t.el(), 1200);
+        await turns();
+        check('the page\'s first book after a song, Stop while its file loads: lost, the book plays (a limit)',
+            loading && t.hub.item() === B && t.el().paused === false && who(t) === 'dogear', { loading, item: t.hub.item() && t.hub.item().Id, paused: t.el().paused, cur: who(t) });
+        done(t, 'stop: the page\'s first book after a song');
+    }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a Pause as a book's file comes
     // Jellyfin's Pause and Play go to the player named or the current one (4088-4118): none while a book comes from idle,

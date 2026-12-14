@@ -19,7 +19,8 @@
 // Next). Then a video for Jellyfin's own video player, picked while the book plays: refused by the server, or stopped
 // (naming no player, or DogEar's) as it loads; and a start of DogEar's in Long Book's second file with another book's
 // file queued after it. Last, a Stop or a Pause while a book's file comes, from idle or after a song (Music's Test
-// Album, from tools/live-media.py --sets books,music). Puts the books and DogEar's settings back as found.
+// Album, from tools/live-media.py --sets books,music). Puts the books and DogEar's settings back as found; the songs
+// it played stay marked played.
 const fs = require('fs');
 const { chromium } = require('playwright');
 
@@ -794,13 +795,13 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await page.goto(BASE + '#/home', { waitUntil: 'networkidle' });
                 await page.reload({ waitUntil: 'networkidle' });
                 await hookPage();
+                await playFile(f1, 20);
+                await playingItem(f1);
+                await stopAndSettle();
                 await page.evaluate(async id => {
                     const c = window.ApiClient;
                     await c.ajax({ type: 'DELETE', url: c.getUrl('Audiobooks/Books/' + id + '/Progress') }); // no saved place to resume
                 }, BOOK);
-                await playFile(f1, 20);
-                await playingItem(f1);
-                await stopAndSettle();
             };
             // Started without waiting for it: its PlaybackInfo or file may be held.
             const start = ids => page.evaluate(async ids => {
@@ -889,7 +890,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 const next = await nextPlays();
                 await stopAndSettle().catch(() => {});
                 check(`a song, then a book, ${how} while its file loads: the book stopped, nothing plays, the next play works`,
-                    c.ready && !after.player && !(after.el && after.el.src && !after.el.paused) && starts.length === 0 && next,
+                    c.ready && !after.player && !(after.el && after.el.src) && starts.length === 0 && next,
                     { c: { ready: c.ready, before: c.before }, after, starts: starts.length, next });
             }
             // Fix C: a Pause while the book comes (from idle, or after a song; before its play() arrives or as its file
