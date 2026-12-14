@@ -15,8 +15,8 @@
  * the volume, smart rewind after a pause, and the voice boost's sound path.
  *
  * It also works around the bugs of Jellyfin's (jellyfin-web's, the apps') that reach books in it (see "Jellyfin's bugs"),
- * for this player and its element only: Jellyfin's own players are the Web Client Fixes plugin's to repair, and the two
- * never look for each other. Where both hook the same shared object (playbackManager's play, nextTrack, previousTrack,
+ * for this player and its element only (one exception: leftBehind): Jellyfin's own players are the Web Client Fixes
+ * plugin's to repair, and the two never look for each other. Where both hook the same shared object (playbackManager's play, nextTrack, previousTrack,
  * setCurrentPlaylistItem, stop, seek, pause, unpause and playPause, Events.trigger), each hook goes on to the one it
  * found, and acts only for its own player.
  *
@@ -624,6 +624,13 @@
             return Promise.resolve(base).then(deviceProfile);
         };
 
+        function fileAsked() { // a file's play(), not a change of its stream
+            seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
+            supersede(seeksMade, true);
+            startAskedAt = Date.now();
+            afterOther = !!leftBehind(watchedPm);
+        }
+
         self.play = function (streamInfo) {
             if (streamChange(streamInfo) && staleChange(streamInfo)) {
                 self.streamInfo = opts; // jellyfin-web set it before play(): given back, so it reports nothing for it
@@ -636,9 +643,7 @@
             watchPlaybackManager();
             watchSeeks();
             if (!streamChange(streamInfo)) {
-                seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands (below)
-                supersede(seeksMade, true);
-                startAskedAt = Date.now(); afterOther = !!leftBehind(watchedPm);
+                fileAsked();
             }
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
@@ -1645,18 +1650,16 @@
 
         // Jellyfin's Pause and Play go to the player named or the current one (`playbackmanager.js` 12.4 lines
         // 4088-4118). While this player's file is on its way, none is current, or Jellyfin's own is with nothing loaded
-        // (leftBehind), and the Pause is lost. It goes to this player then: kept as between two files before play()
-        // arrives (once the move's profile was asked here), the element paused while the file loads.
+        // (leftBehind), and the Pause is lost. It is passed on naming this player then: kept as between two files before
+        // play() arrives (once the move's profile was asked here), the element paused while the file loads.
         function watchPause(pm) {
             ['pause', 'unpause', 'playPause'].forEach(function (name) {
                 var fn = pm[name];
                 if (typeof fn === 'function') {
                     pm[name] = function (player) {
                         var cur = pm._currentPlayer, m = moveUnderWay();
-                        if ((!player || player === cur) && (!cur || (!opts || afterOther) && leftBehind(pm)) && (opts ? !errorsLive : m && m.mine && !m.stopped)) {
-                            return self[name !== 'playPause' ? name : self.paused() ? 'unpause' : 'pause']();
-                        }
-                        return fn.apply(this, arguments);
+                        var toSelf = (!player || player === cur) && (!cur || (!opts || afterOther) && leftBehind(pm)) && (opts ? !errorsLive : m && m.mine && !m.stopped);
+                        return fn.apply(this, toSelf ? [self] : arguments);
                     };
                 }
             });
