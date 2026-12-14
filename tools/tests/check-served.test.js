@@ -35,6 +35,10 @@ for (const [what, src, expected] of [
         '/* a\n*/ init(); /* b */\nvar c;'],
     ['it goes with comments after its */', '/*\n * map\n */ /* global ApiClient */ // end\nx;', 'x;'],
     ['it stays when a comment after its */ goes on over lines', '/* a\n */ /* b\n c */\nx;', '/* a\n*/ /* b\nc */\nx;'],
+    ...[['\r', '\\r'], ['\u2028', 'U+2028'], ['\u2029', 'U+2029']].map(([end, name]) => [
+        `it stays when a // comment after its */ ends at a ${name} before code`, `/* a */ // x${end}y;\nz;`,
+        `/* a */ // x${end}y;\nz;`]),
+    ['it goes with a // comment after its */ and a Windows line end', '/* a\r\n */ // b\r\nx;', 'x;'],
 ]) {
     const got = strip(src);
     check(`strip: the opening block: ${what}`, got === expected, got);

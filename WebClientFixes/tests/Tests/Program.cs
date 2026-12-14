@@ -673,6 +673,10 @@ var headerCases = new[]
     ("an empty block goes", "/**/\nvar a;", "var a;"),
     ("it goes with comments after its */", "/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
     ("it stays when a comment after its */ goes on over lines", "/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
+    ("it stays when a // comment after its */ ends at a \\r before code", "/* a */ // x\ry;\nz;", "/* a */ // x\ry;\nz;"),
+    ("it stays when a // comment after its */ ends at a U+2028 before code", "/* a */ // x\u2028y;\nz;", "/* a */ // x\u2028y;\nz;"),
+    ("it stays when a // comment after its */ ends at a U+2029 before code", "/* a */ // x\u2029y;\nz;", "/* a */ // x\u2029y;\nz;"),
+    ("it goes with a // comment after its */ and a Windows line end", "/* a\r\n */ // b\r\nx;", "x;"),
 };
 foreach (var (name, input, expected) in headerCases)
 {

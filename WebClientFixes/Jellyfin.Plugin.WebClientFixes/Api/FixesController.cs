@@ -105,14 +105,21 @@ public sealed class FixesController : ControllerBase
     }
 
     // Whether the rest of a line is only white space and comments: /* */ ones that close on it, and a // one at its end.
+    // JavaScript also ends a // comment at a \r, U+2028 or U+2029, which the split at \n leaves inside the line: what
+    // follows one is code (one at the line's end, as in a Windows line end, is only white space).
     private static bool OnlyComments(string rest)
     {
         while (true)
         {
             rest = rest.TrimStart();
-            if (rest.Length == 0 || rest.StartsWith("//", StringComparison.Ordinal))
+            if (rest.Length == 0)
             {
                 return true;
+            }
+
+            if (rest.StartsWith("//", StringComparison.Ordinal))
+            {
+                return rest.TrimEnd().IndexOfAny(['\r', '\u2028', '\u2029']) < 0;
             }
 
             var close = rest.StartsWith("/*", StringComparison.Ordinal) ? rest.IndexOf("*/", 2, StringComparison.Ordinal) : -1;

@@ -71,11 +71,16 @@ function headerLines(lines) {
 }
 
 // Whether the rest of a line is only white space and comments: /* */ ones that close on it, and a // one at its end.
+// JavaScript also ends a // comment at a \r, U+2028 or U+2029, which the split at \n leaves inside the line: what
+// follows one is code (one at the line's end, as in a Windows line end, is only white space).
 function onlyComments(rest) {
     for (;;) {
         rest = trimStart(rest);
-        if (rest.length === 0 || rest.startsWith('//')) {
+        if (rest.length === 0) {
             return true;
+        }
+        if (rest.startsWith('//')) {
+            return !/[\r\u2028\u2029]/.test(trimEnd(rest));
         }
         const close = rest.startsWith('/*') ? rest.indexOf('*/', 2) : -1;
         if (close < 0) {
