@@ -1,4 +1,4 @@
-// tools/check-moves-cs.py's reading of string literals (spans_lines, code_of), and check-moves.sh on a made-up plugin
+// tools/check-moves-cs.py's reading of string literals and comments (line_codes), and check-moves.sh on a made-up plugin
 // in a scratch repository: members moved and changed, a type header, and static initializers across partial files.
 // Needs Python 3 and git: without Python it says so and passes. Run: node tools/tests/check-moves-cs.test.js
 'use strict';
@@ -19,10 +19,10 @@ if (spawnSync('python3', ['--version']).status !== 0) {
 const { check, run } = checks();
 
 // One of the tool's readings of each line, through the tool itself (its file name isn't a module name, so loaded by
-// path): their results, or Python's error. spans_lines: whether a string literal on the line goes on to the next.
-// names_in: whether the line's code names P.Names' static B.
-const READ = { spans_lines: 'cm.line_codes([l])[0] is None', code_of: 'cm.code_of(l)',
-    names_in: 'cm.names_in(cm.code_of(l), "B", "P.Names")' };
+// path): their results, or Python's error. spans: whether a string literal on the line goes on to the next. code:
+// the line's code. names_in: whether the line's code names P.Names' static B.
+const READ = { spans: 'cm.line_codes([l])[0] is None', code: 'cm.line_codes([l])[0]',
+    names_in: 'cm.names_in(cm.line_codes([l])[0], "B", "P.Names")' };
 function each(fn, lines) {
     const load = 'import importlib.util, json, sys\n'
         + 'spec = importlib.util.spec_from_file_location("cm", sys.argv[1])\n'
@@ -38,9 +38,9 @@ function table(fn, cases) {
         Array.isArray(got) && got[i] === want, Array.isArray(got) ? got[i] : got));
 }
 
-// ---- spans_lines: which lines hold a string literal that goes on to the next ----
+// ---- spans: which lines hold a string literal that goes on to the next ----
 
-table('spans_lines', [
+table('spans', [
     // A verbatim string's doubled quotes are one quote each: three quotes in a row there open no raw string.
     ['var x = @"a""""b";', false],
     ['[GeneratedRegex(@"""[^""]*""|\'[^\']*\'|\\d+", RegexOptions.IgnoreCase)]', false],   // SCI's HealthRules.cs
@@ -79,9 +79,9 @@ table('spans_lines', [
     ['var s = $"{(', true],                           // a hole going on to the next line
 ]);
 
-// ---- code_of: an initializer's code, as the check of statics across partial files reads it ----
+// ---- code: an initializer's code, as the check of statics across partial files reads it ----
 
-table('code_of', [
+table('code', [
     ['\'"\' + Other + \'"\';', '"" + Other + "";'],     // a quote in a char literal opens no string
     ['@"C:\\" + Other;', '"" + Other;'],                // nor a backslash before a verbatim string's last quote
     ['"a;b" + Other', '"" + Other'],                      // a ; in a string ends nothing
@@ -211,18 +211,16 @@ run(async () => {
             : `check-moves.sh: an initializer naming a static ${what}: not named`, said === !!name, r.stdout);
     });
 
-    // A ) in a positional record's default string closes nothing: its parameters' order is still compared.
+    // Two records, changed in one commit. A ) in S's default string closes nothing: its parameters' order is still
+    // compared. A ( in R's opens nothing: its members are still compared one by one.
     const params = (xy) => ['namespace P;', '', `public record S(string Close = ")", ${xy});`, ''];
-    const xy = commit({ 'S.cs': params('int X, int Y') });
-    r = movesSh(xy, commit({ 'S.cs': params('int Y, int X') }));
-    check('check-moves.sh: a record\'s parameters reordered after a default string holding ")": exit 1, its header named',
-        r.status === 1 && /DIFFERENT type header of P\.S:/.test(r.stdout), r.stdout + r.stderr);
-
-    // A ( in a positional record's default string opens nothing: the record's members are still compared one by one.
     const record = (op) => ['namespace P;', '', 'public record R(string Open = "(")', '{',
         `    public int A => 1 ${op} 2;`, '', '    public int C() => (3);', '}', ''];
-    const plus = commit({ 'R.cs': record('+') });
-    r = movesSh(plus, commit({ 'R.cs': record('-') }));
-    check('check-moves.sh: a member changed in a record whose header holds "(": exit 1, the member named',
-        r.status === 1 && /DIFFERENT members of P\.R\b[\s\S]*public int A => 1 \+ 2;/.test(r.stdout), r.stdout + r.stderr);
+    r = movesSh(commit({ 'S.cs': params('int X, int Y'), 'R.cs': record('+') }),
+        commit({ 'S.cs': params('int Y, int X'), 'R.cs': record('-') }));
+    check('check-moves.sh: records changed: exit 1', r.status === 1, r.stdout + r.stderr);
+    check('check-moves.sh: a record\'s parameters reordered after a default string holding ")": its header named',
+        /DIFFERENT type header of P\.S:/.test(r.stdout), r.stdout);
+    check('check-moves.sh: a member changed in a record whose header holds "(": the member named',
+        /DIFFERENT members of P\.R\b[\s\S]*public int A => 1 \+ 2;/.test(r.stdout), r.stdout);
 });

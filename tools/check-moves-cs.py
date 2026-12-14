@@ -34,18 +34,18 @@ TYPE = re.compile(r'^(?:\[.*\]\s*)?(?:(?:public|internal|private|protected|file|
 TYPE_EXPR = r'(?:\((?:[^()]|\([^()]*\))*\)|[\w<>\[\],?.\s])+?'
 MEMBER = re.compile(r'^(?:\[.*?\]\s*)*public\s+(?!(?:static|const|class|record|struct|interface|enum|delegate|event)\b)'
                     + TYPE_EXPR + r'\s(\w+)\s*(\{|=>|=(?!>)|;)')
-# A static's modifiers: any of these, before and after static (private protected, static readonly, static volatile).
-MODIFIERS = r'(?:(?:public|internal|private|protected|new|readonly|volatile|unsafe|extern|override|virtual|abstract|sealed|async|partial)\s+)*'
-STATIC_INIT = re.compile(r'^' + MODIFIERS + r'static\s+' + MODIFIERS + r'(?!class|record|struct)' + TYPE_EXPR
+# A static member declared on a line: its modifiers before static (any words: private protected), static, then those
+# that can follow it (static readonly, static volatile). A static lambda's static comes after other text.
+STATIC_INIT = re.compile(r'^(?:\w+\s+)*static\s+(?:(?:readonly|volatile|new|unsafe)\s+)*(?!class|record|struct)' + TYPE_EXPR
                          + r'\s(\w+)\s*(?:\{\s*get;\s*(?:(?:\w+\s+)?(?:set|init);\s*)?\}\s*)?=(?!>)(.*)$')
-# A static member's name, where the line declares one (its attributes and modifiers first: a static lambda's isn't).
-ATTRIBUTES = r'^(?:\[[^\]]*\]\s*)*' + MODIFIERS
-STATIC_NAME = re.compile(ATTRIBUTES + r'static\b(?!\s+(?:class|record|struct))[^=(;{]*?\s(\w+)\s*(?:\{|=>|=|;)')
-STATIC_METHOD = re.compile(ATTRIBUTES + r'static\b(?!\s+(?:class|record|struct))[^=;{]*?\s(\w+)\s*(?:<[^>]*>)?\s*\(')
+STATIC = r'^(?:\[[^\]]*\]\s*)*(?:\w+\s+)*static\b(?!\s+(?:class|record|struct))'   # its attributes first
+STATIC_NAME = re.compile(STATIC + r'[^=(;{]*?\s(\w+)\s*(?:\{|=>|=|;)')
+STATIC_METHOD = re.compile(STATIC + r'[^=;{]*?\s(\w+)\s*(?:<[^>]*>)?\s*\(')
 SETTABLE = re.compile(r'\b(?:set|init)\s*;')
 # A string literal's start: its prefixes ($ interpolated, @ verbatim) and its run of quotes (three or more: a raw string).
 STRING_START = re.compile(r'([$@]*)("+)')
 CHAR = re.compile(r"'(?:\\.[^']*|[^'\\])'")   # a char literal: '"', '\'', '\u0022'
+LITERAL_OR_COMMENT = re.compile(r'["\'/]')   # a line with none of these is all code
 
 
 class CantCheck(Exception):
@@ -77,20 +77,16 @@ def code_end(line, i, hole=False, out=None):
         if line.startswith('/*', i):
             end = line.find('*/', i + 2)
             if end < 0:
-                if out is not None and not hole:
+                if out is not None:
                     out.append('/*')   # line_codes reads the next line as in the comment
                 break
             i = end + 2
             if out is not None:
                 out.append(' ')
-        elif c == "'" and (m := CHAR.match(line, i)):
-            i = m.end()
-            if out is not None:
-                out.append('""')
-        elif c in '$@"' and (m := STRING_START.match(line, i)):
-            i = string_end(line, m, out)
-            if i is None:
+        elif (end := literal_end(line, i, out)) != i:
+            if end is None:
                 return None
+            i = end
             if out is not None:
                 out.append('""')
         elif hole and depth == 0 and (c == '}' or c == ':' and '::' not in line[i - 1:i + 2]):
@@ -102,6 +98,16 @@ def code_end(line, i, hole=False, out=None):
             if out is not None:
                 out.append(c)
     return None if hole else len(line)
+
+
+def literal_end(line, i, out=None):
+    """Past the string or char literal that starts at i (None when it goes on to the next line), or i when none does.
+    out: as code_end's, for an interpolated string's holes."""
+    if line[i] == "'" and (m := CHAR.match(line, i)):
+        return m.end()
+    if line[i] in '$@"' and (m := STRING_START.match(line, i)):
+        return string_end(line, m, out)
+    return i
 
 
 def string_end(line, m, out=None):
@@ -137,16 +143,9 @@ def string_end(line, m, out=None):
     return None
 
 
-def code_of(text):
-    """A line's code: its string and char literals as "", a comment as a space (one to the line's end dropped)."""
-    out = []
-    code_end(text, 0, out=out)
-    return ''.join(out)
-
-
 def line_codes(lines):
-    """Each line's code (code_of's), a /* */ comment carried on from line to line; None for a line whose string literal
-    goes on to the next."""
+    """Each line's code (code_end's out: literals as "", comments as spaces), a /* */ comment carried on from line to
+    line; None for a line whose string literal goes on to the next."""
     codes, comment = [], False
     for line in lines:
         if comment:
@@ -155,7 +154,7 @@ def line_codes(lines):
                 codes.append('')
                 continue
             line = line[end + 2:]
-        if not any(c in line for c in '"\'/'):
+        if not LITERAL_OR_COMMENT.search(line):
             code, comment = line, False
         else:
             out = []
@@ -171,7 +170,7 @@ def line_codes(lines):
 
 
 def statement_ends(code):
-    """Whether code (code_of's) holds a ; outside its parentheses, brackets and braces: a lambda's body doesn't end
+    """Whether code (line_codes') holds a ; outside its parentheses, brackets and braces: a lambda's body doesn't end
     the statement it is in."""
     depth = 0
     for c in code:
@@ -183,13 +182,15 @@ def statement_ends(code):
 
 
 def header(lines, codes, i):
-    """A type header and the lines it continues on while its parentheses are open: (text, index of its last line)."""
-    text, j = lines[i].strip(), i
-    depth = codes[i].count('(') - codes[i].count(')')
-    while depth > 0 and j + 1 < len(lines):
+    """A type header and the lines it continues on while its parentheses are open: (text, index of its last line).
+    lines are stripped; a line of codes' that is None ends it (scan can't check it)."""
+    text, j = lines[i], i
+    opens = lambda code: code.count('(') - code.count(')')
+    depth = opens(codes[i])
+    while depth > 0 and j + 1 < len(lines) and codes[j] is not None:
         j += 1
-        text += ' ' + lines[j].strip()
-        depth += (codes[j] or '').count('(') - (codes[j] or '').count(')')
+        text += ' ' + lines[j]
+        depth += opens(codes[j] or '')
     return text, j
 
 
@@ -200,11 +201,8 @@ def header_words(text):
     if m:
         depth, k = 0, m.end() - 1
         while k < len(text):   # to the ) that closes the list, past its default values' literals
-            if text[k] in '$@"' and (s := STRING_START.match(text, k)):
-                k = string_end(text, s) or len(text)
-                continue
-            if text[k] == "'" and (s := CHAR.match(text, k)):
-                k = s.end()
+            if (end := literal_end(text, k)) != k:
+                k = end or len(text)
                 continue
             depth += {'(': 1, ')': -1}.get(text[k], 0)
             if depth == 0:
@@ -225,7 +223,8 @@ def scan(files):
     names = collections.defaultdict(lambda: collections.defaultdict(set))       # type -> static name -> its files
     for path, src in files.items():
         namespace, stack, lines, block = '', [], src.split('\n'), None   # stack: (indent, name, key, kind)
-        codes = line_codes([line.strip() for line in lines])
+        stripped = [line.strip() for line in lines]
+        codes = line_codes(stripped)
 
         def flush():
             nonlocal block
@@ -237,7 +236,7 @@ def scan(files):
         for i, raw in enumerate(lines):
             if i <= skip_to:
                 continue
-            line = raw.strip()
+            line = stripped[i]
             if not line or line.startswith('//'):
                 continue
             if codes[i] is None:
@@ -261,7 +260,7 @@ def scan(files):
             m = TYPE.match(line)
             if m and (not stack or (indent == stack[-1][0] + 4 and stack[-1][3] != 'enum')):
                 flush()
-                text, skip_to = header(lines, codes, i)
+                text, skip_to = header(stripped, codes, i)
                 if None in codes[i:skip_to + 1]:
                     raise CantCheck(f'{path}:{codes.index(None, i) + 1}: a string literal spans lines')
                 key = '.'.join([namespace] + [s[1] for s in stack] + [m.group(2)])
@@ -311,7 +310,7 @@ def read_statics(codes, i, names, inits, path):
 
 
 def names_in(text, name, key):
-    """Whether an initializer's code (its literals blanked: code_of) names a static of its own type (key, its full
+    """Whether an initializer's code (line_codes') names a static of its own type (key, its full
     name): alone, or after the type's name, as far qualified as it likes (not after another object's dot)."""
     parts = key.split('.')
     names = '|'.join(r'\s*\.\s*'.join(map(re.escape, parts[k:])) for k in range(len(parts)))
