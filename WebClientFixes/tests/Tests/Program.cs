@@ -685,6 +685,83 @@ if (node is not null)
     node.WaitForExit();
     Check("0.15 api: the script as sent parses (node --check)", node.ExitCode == 0, nodeErrors);
 }
+
+// Every build checks the shipped scripts against strip() in tools/check-served.js, a JavaScript copy of StripComments:
+// both give the same text, on fixes.js and on the edges of the rule, or the build goes on checking a rule the server no
+// longer follows. A change to StripComments changes strip() first (the All plugins conversation).
+var stripCases = new[]
+{
+    source,
+    string.Empty,
+    "/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n",
+    "/* one line */ var a;\n// gone\nvar b;",
+    "// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n",
+    "  /* indented header */  \r\nvar a;",
+    "/* header\n */ var a;\nvar b;",
+    "/* never closed\nvar a;",
+    "var a; /* not a header */\nvar b;",
+    "var a;\n  /* a comment on its own line */\nvar b;\n/* over\n  lines */ var c;",
+    "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
+};
+var strippedByTool = StripByCheckServed(stripCases);
+for (var i = 0; i < stripCases.Length; i++)
+{
+    var name = i == 0 ? "fixes.js" : $"case {i}";
+    var expected = FixesController.StripComments(stripCases[i]);
+    var got = strippedByTool.Error ?? strippedByTool.Texts[i];
+    Check($"api: tools/check-served.js's strip() gives what StripComments does ({name})", got == expected, got.Length > 200 ? $"{got.Length} chars, StripComments {expected.Length}; first difference at {got.Zip(expected).TakeWhile(p => p.First == p.Second).Count()}" : $"got {System.Text.Json.JsonSerializer.Serialize(got)}, StripComments {System.Text.Json.JsonSerializer.Serialize(expected)}");
+}
+
+// Each text as tools/check-served.js's strip() leaves it, through node; or why it couldn't run. The tool is found from
+// the suite's build folder up (the build maps source paths, so CallerFilePath can't).
+(string[] Texts, string? Error) StripByCheckServed(string[] texts)
+{
+    var tool = Path.Combine(AppContext.BaseDirectory, "tools", "check-served.js");
+    for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !File.Exists(tool); up = up.Parent)
+    {
+        tool = Path.Combine(up.FullName, "tools", "check-served.js");
+    }
+
+    if (!File.Exists(tool))
+    {
+        return (texts, "tools/check-served.js not found above " + AppContext.BaseDirectory);
+    }
+
+    var dir = Directory.CreateTempSubdirectory("wcf-strip-").FullName;
+    try
+    {
+        var files = texts.Select((t, i) => Path.Combine(dir, $"{i}.js")).ToArray();
+        for (var i = 0; i < texts.Length; i++)
+        {
+            File.WriteAllText(files[i], texts[i]); // UTF-8 with no byte order mark: strip() gets the text as it is
+        }
+
+        var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        start.ArgumentList.Add("-e");
+        start.ArgumentList.Add("const fs = require('fs'); const { strip } = require(process.argv[1]); for (const f of process.argv.slice(2)) { fs.writeFileSync(f + '.out', strip(fs.readFileSync(f, 'utf8'))); }");
+        start.ArgumentList.Add(tool);
+        foreach (var file in files)
+        {
+            start.ArgumentList.Add(file);
+        }
+
+        using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
+        var errors = run.StandardError.ReadToEndAsync();
+        var output = run.StandardOutput.ReadToEnd() + errors.Result;
+        run.WaitForExit();
+        return run.ExitCode == 0
+            ? (files.Select(f => File.ReadAllText(f + ".out")).ToArray(), null)
+            : (texts, $"node exited {run.ExitCode}: {output.Trim()}");
+    }
+    catch (System.ComponentModel.Win32Exception ex)
+    {
+        return (texts, "node didn't run: " + ex.Message);
+    }
+    finally
+    {
+        Directory.Delete(dir, true);
+    }
+}
 Check("0.14 api: status names each fix from the catalogue", status.Single(x => x.Id == "bitrate-cap").Name == "Auto quality capped far too low (Android, away from home)" && status.All(x => !string.IsNullOrEmpty(x.Name)));
 Check("0.14: the catalogue, the switches and the log list the same fixes", FixCatalog.All.Count == new PluginConfiguration().EnabledFixes().Count && FixCatalog.All.All(f => new FixLog(NullLogger<FixLog>.Instance).Record(f.Id, "d", "c", null, t0)) && FixCatalog.All.Select(f => f.Id).Distinct().Count() == FixCatalog.All.Count);
 
