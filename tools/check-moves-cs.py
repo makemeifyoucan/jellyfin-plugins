@@ -43,8 +43,9 @@ STATIC_INIT = re.compile(STATIC + r'\s+(?:(?:readonly|volatile|new|unsafe)\s+)*'
                          + r'\s(\w+)\s*(?:\{\s*get;\s*(?:(?:\w+\s+)?(?:set|init);\s*)?\}\s*)?=(?!>)(.*)$')
 STATIC_NAME = re.compile(STATIC + r'\s+' + TYPE_EXPR + r'\s(\w+)\s*(?:\{|=>|=|;)')
 STATIC_METHOD = re.compile(STATIC + r'[^=;{]*?\s(\w+)\s*(?:<[^>]*>)?\s*\(')
+NAMELESS = re.compile(r'\b(?:const|operator)\s')   # a constant or an operator: no static an initializer can read early
 SETTABLE = re.compile(r'\b(?:set|init)\s*;')
-# A string literal's start: its prefixes ($ interpolated, @ verbatim) and its run of quotes (three or more: a raw string).
+# A string literal's start: its prefixes ($ interpolated, @ verbatim) and its run of quotes (three or more: raw).
 STRING_START = re.compile(r'([$@]*)("+)')
 CHAR = re.compile(r"'(?:\\.[^']*|[^'\\])'")   # a char literal: '"', '\'', '\u0022'
 LITERAL_OR_COMMENT = re.compile(r'["\'/]')   # a line with none of these is all code
@@ -66,11 +67,11 @@ def sources(rev):
     return {n: git('show', f'{rev}:{n}') for n in names}
 
 
-def code_end(line, i, hole=False, out=None):
+def code_end(line, i, hole=False, out=None, keep=False):
     """Where code from i ends: the line's length (a comment ends it too), or, in an interpolated string's hole, past
     the } or the format's : that ends it. None when a string in it, or the hole, doesn't close on this line. out, when
-    given, gets the code read: each string or char literal as "" (an interpolated string's holes kept before it), a
-    comment as a space."""
+    given, gets the code read: each string or char literal as "" (an interpolated string's holes kept before it), or
+    as written with keep, a comment as a space."""
     depth = 0   # parentheses, brackets and braces open within a hole: a : or } there doesn't end it
     while i < len(line):
         c = line[i]
@@ -85,12 +86,12 @@ def code_end(line, i, hole=False, out=None):
             i = end + 2
             if out is not None:
                 out.append(' ')
-        elif (end := literal_end(line, i, out)) != i:
+        elif (end := literal_end(line, i, None if keep else out)) != i:
             if end is None:
                 return None
-            i = end
             if out is not None:
-                out.append('""')
+                out.append(line[i:end] if keep else '""')
+            i = end
         elif hole and depth == 0 and (c == '}' or c == ':' and '::' not in line[i - 1:i + 2]):
             return i + 1
         else:
@@ -145,9 +146,9 @@ def string_end(line, m, out=None):
     return None
 
 
-def line_codes(lines):
-    """Each line's code (code_end's out: literals as "", comments as spaces), a /* */ comment carried on from line to
-    line; None for a line whose string literal goes on to the next."""
+def line_codes(lines, keep=False):
+    """Each line's code (code_end's out: literals as "", or as written with keep, comments as spaces), a /* */ comment
+    carried on from line to line; None for a line whose string literal goes on to the next."""
     codes, comment = [], False
     for line in lines:
         if comment:
@@ -160,7 +161,7 @@ def line_codes(lines):
             code, comment = line, False
         else:
             out = []
-            if code_end(line, 0, out=out) is None:
+            if code_end(line, 0, out=out, keep=keep) is None:
                 codes.append(None)
                 comment = False
                 continue
@@ -183,38 +184,17 @@ def statement_ends(code):
     return False
 
 
-def without_comments(line):
-    """A line as written, its comments dropped (its literals kept)."""
-    out, i = [], 0
-    while i < len(line):
-        if line.startswith('//', i):
-            break
-        if line.startswith('/*', i):
-            end = line.find('*/', i + 2)
-            if end < 0:
-                break
-            out.append(' ')
-            i = end + 2
-            continue
-        end = literal_end(line, i)
-        end = len(line) if end is None else max(end, i + 1)
-        out.append(line[i:end])
-        i = end
-    return ''.join(out).rstrip()
-
-
 def header(lines, codes, i):
     """A type header and the lines it continues on while its parentheses are open: (text, index of its last line). The
     text keeps its literals but no comment. lines are stripped; a line of codes' that is None ends it (scan can't check
     it)."""
-    text, j = without_comments(lines[i]), i
+    j = i
     opens = lambda code: code.count('(') - code.count(')')
     depth = opens(codes[i])
     while depth > 0 and j + 1 < len(lines) and codes[j] is not None:
         j += 1
-        text += ' ' + without_comments(lines[j])
         depth += opens(codes[j] or '')
-    return text, j
+    return ' '.join(text or '' for text in line_codes(lines[i:j + 1], keep=True)), j
 
 
 def header_words(text):
@@ -318,10 +298,10 @@ def scan(files):
 
 def read_statics(codes, i, type_name, names, inits, path):
     """A member line's static: its name into names (name -> files), its initializer's code, read on over the lines it
-    continues on, into inits. A static constructor or an operator declares no name."""
+    continues on, into inits. A static constructor (named as its type) declares no name either."""
     code = codes[i]   # the patterns read no literal or comment
     s = STATIC_NAME.search(code) or STATIC_METHOD.search(code)
-    if s and 'const ' not in code and s.group(1) != type_name and not re.search(r'\boperator\b', code):
+    if s and s.group(1) != type_name and not NAMELESS.search(code):
         names[s.group(1)].add(path)   # an overloaded method can be declared in several files
     s = STATIC_INIT.match(code)
     if s:

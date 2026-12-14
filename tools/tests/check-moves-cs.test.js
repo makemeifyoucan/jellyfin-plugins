@@ -1,5 +1,5 @@
-// tools/check-moves-cs.py's reading of string literals and comments (line_codes), and check-moves.sh on a made-up plugin
-// in a scratch repository: members moved and changed, a type header, and static initializers across partial files.
+// tools/check-moves-cs.py's reading of literals and comments (line_codes), and check-moves.sh on a made-up plugin in
+// a scratch repository: members moved and changed, a type header, and static initializers across partial files.
 // Needs Python 3 and git: without Python it says so and passes. Run: node tools/tests/check-moves-cs.test.js
 'use strict';
 const fs = require('fs');
@@ -132,7 +132,8 @@ const rules = (regex, multi) => [
     '',
     'public static partial class Rules',
     '{',
-    ...(multi ? ['    public static string A() => """', '        text', '        """;'] : ['    public static string A() => "a";']),
+    ...(multi ? ['    public static string A() => """', '        text', '        """;']
+        : ['    public static string A() => "a";']),
     '',
     `    [GeneratedRegex(@"${regex}")]`,
     '    private static partial Regex Variable();',
@@ -188,7 +189,8 @@ run(async () => {
             ['    private static readonly string Hint = "const x";'], 'Hint'],
         ['as an overload in another file', ['    private static int Parse(string x) => 0;',
             '    private static readonly int A = Parse(1);'], ['    private static int Parse(int x) => x;'], 'Parse'],
-        ['after a comment over two lines', ['    private static readonly string A = /* see', '        https://x */ B;']],
+        ['after a comment over two lines',
+            ['    private static readonly string A = /* see', '        https://x */ B;']],
         ['with two modifiers before static and one after', ['    private new static volatile string A = B;']],
         // A comment that reads like a static's declaration declares nothing: C stays in A's file alone.
         ['declared in a comment there', ['    private static readonly string C = "c";',
@@ -201,13 +203,16 @@ run(async () => {
             ['    public Func<int, int> F = static x => x + 1;'], null],
         ['a method whose attribute holds a ]', ['    private static readonly int A = M();'],
             ['    [Attr(typeof(int[]))] private static int M() => 1;'], 'M'],
-        ['on the line a comment over two lines closes', ['    /* note', '    end */ private static readonly string A = B;']],
+        ['on the line a comment over two lines closes',
+            ['    /* note', '    end */ private static readonly string A = B;']],
         ['with an attribute', ['    [ThreadStatic] private static string A = B;']],
-        ['after a #region whose text holds /*', ['    #region Paths /* and globs', '    private static readonly string A = B;',
-            '    #endregion']],
-        ['of a tuple type', ['    private static readonly int A = T.X;'], ['    private static (int X, int Y) T = (1, 2);'], 'T'],
+        ['after a #region whose text holds /*',
+            ['    #region Paths /* and globs', '    private static readonly string A = B;', '    #endregion']],
+        ['of a tuple type', ['    private static readonly int A = T.X;'],
+            ['    private static (int X, int Y) T = (1, 2);'], 'T'],
         // A static constructor and a conversion operator declare no static named after the type.
-        ['through its type\'s name', ['    private static readonly int A = TYPE.Other;', '    private static readonly int Other = 1;'],
+        ['through its type\'s name', ['    private static readonly int A = TYPE.Other;',
+            '    private static readonly int Other = 1;'],
             ['    static TYPE() { }', '    public static implicit operator TYPE(int b) => null;'], null],
     ];
     const one = {}, split = {};
@@ -220,7 +225,8 @@ run(async () => {
     cases.forEach(([what, , , name = 'B'], n) => {
         const said = new RegExp(`DIFFERENT P\\.Names${n}\\.A \\(P/Jellyfin\\.Plugin\\.P/Names${n}\\.cs\\) names `
             + `${name || '\\w+'}, a static declared in P/Jellyfin\\.Plugin\\.P/Names${n}\\.B\\.cs:`).test(r.stdout);
-        check(name ? `check-moves.sh: an initializer naming ${name} ${what}, ${name} moved to another partial file: named`
+        check(name ? `check-moves.sh: an initializer naming ${name} ${what}, ${name} moved to another partial file: `
+            + 'named'
             : `check-moves.sh: an initializer naming a static ${what}: not named`, said === !!name, r.stdout);
     });
 
@@ -231,9 +237,10 @@ run(async () => {
     const commented = (xy) => ['namespace P;', '', 'public record T(', '    string A, // see x)', `    ${xy});`, ''];
     const record = (op) => ['namespace P;', '', 'public record R(string Open = "(")', '{',
         `    public int A => 1 ${op} 2;`, '', '    public int C() => (3);', '}', ''];
-    const old = { 'Old.cs': partial('Old', ['    private static readonly string A = B;']), 'Old.B.cs': partial('Old', b) };
-    r = movesSh(commit({ 'S.cs': params('int X, int Y'), 'T.cs': commented('int X, int Y'), 'R.cs': record('+'), ...old }),
-        commit({ 'S.cs': params('int Y, int X'), 'T.cs': commented('int Y, int X'), 'R.cs': record('-'), ...old }));
+    const old = { 'Old.cs': partial('Old', ['    private static readonly string A = B;']),
+        'Old.B.cs': partial('Old', b) };
+    const files = (xy, op) => ({ 'S.cs': params(xy), 'T.cs': commented(xy), 'R.cs': record(op), ...old });
+    r = movesSh(commit(files('int X, int Y', '+')), commit(files('int Y, int X', '-')));
     check('check-moves.sh: records changed: exit 1', r.status === 1, r.stdout + r.stderr);
     check('check-moves.sh: a record\'s parameters reordered after a comment holding ")": its header named',
         /DIFFERENT type header of P\.T:/.test(r.stdout), r.stdout);
