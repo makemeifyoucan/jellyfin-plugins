@@ -241,6 +241,14 @@
     "guid": "5c06f9a1-db75-4a1f-9e8a-be7e667c082d",
     "versions": [
       {
+        "version": "0.26.1.0",
+        "changelog": "nothing changes on devices: the script they get is the same, byte for byte, about 40 KB with Brotli; the plugin has 49 fixes. The plugin's build now takes the comments out of the script, by the rule the build already checked it with, where the server did it as it started.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/webclientfixes-0.26.1.0/webclientfixes_0.26.1.0.zip",
+        "checksum": "c53fa211b02436bc17a1a9742d6fa2fe",
+        "timestamp": "2026-12-14T19:42:44Z"
+      },
+      {
         "version": "0.26.0.0",
         "changelog": "one new fix, with its own switch, on by default and checked after each Jellyfin upgrade. Dashboard: a library added while a library scan is running now gets its scan as soon as that scan ends, where Jellyfin dropped it and the new library stayed empty, with only its folder, until the next scan (12-hourly by default) or Scan All Libraries. The server makes the fix, so it works with every app. This bug had not been reported to Jellyfin. The hardware acceleration fix for the dashboard's sessions (0.25.0.0) now looks only at the server's session lists, rather than at every request to the server. Reports from devices about the fixes the server makes itself (this one, the hardware acceleration fix, the favourite put back while playing and the Android app's faster start) are now refused, so no device can count them or have them turned off after an upgrade. The script devices get is unchanged, about 40 KB with Brotli; the plugin has 49 fixes.",
         "targetAbi": "12.0.0.0",
