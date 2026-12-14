@@ -654,8 +654,8 @@ Check("0.18 catalogue: the settings page has a row for every fix, in catalogue o
 var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();
 var sentLines = text.Split('\n');
 // 0.17.1: every line sent is a line of the source less its indentation, in order, and every line left out is blank, a
-// line of the opening /* */ block (fixes.js's closes on a line of its own) or starts with //: a check of its own on
-// tools/strip.js's rule, whose bytes the server's are held to below.
+// line of the opening /* */ block (fixes.js's closes on a line of its own: checked below) or starts with //: a check
+// of its own on tools/strip.js's rule, whose bytes the server's are held to below.
 var opening = sourceLines[0].StartsWith("/*", StringComparison.Ordinal) ? Array.FindIndex(sourceLines, l => l.Contains("*/", StringComparison.Ordinal)) + 1 : 0;
 var at = 0;
 var inOrder = true;
@@ -672,20 +672,23 @@ foreach (var line in sentLines.Append<string?>(null))
     at++;
 }
 
+Check("api: fixes.js's opening block closes on a line of its own (where the 0.15 check counts it)", opening > 1 && sourceLines[opening - 1] == "*/", opening > 0 ? sourceLines[opening - 1] : "no */");
 Check("0.15 api: the script is sent as lines of fixes.js in order, without their indentation, leaving out only comments and blank lines, at under half its size", inOrder && onlyComments && sentLines.All(l => l == l.Trim()) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
 // Devices get node tools/strip.js's output on Web/fixes.js, byte for byte (the server's copy before compression; the
 // checks above hold the compressed copies to it).
-var stripped = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.stripped.js");
+var nodeFiles = Directory.CreateTempSubdirectory();
+var stripped = Path.Combine(nodeFiles.FullName, "fixes.stripped.js");
 var (stripExit, stripErrors) = repo is null || sourceFile is null ? (null, "no repository")
     : RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = sourceFile, ["STRIP_OUT"] = stripped });
 var toolStripped = stripExit == 0 ? File.ReadAllBytes(stripped) : null;
 Check("api: fixes.js is sent as tools/strip.js leaves it, byte for byte", script is not null && toolStripped is not null && script.FileContents.AsSpan().SequenceEqual(toolStripped), toolStripped is null ? $"tools/strip.js: exit {stripExit}, {stripErrors}" : $"{script?.FileContents.Length} bytes sent, {toolStripped.Length} from tools/strip.js");
 // ...and the script sent parses (node --check), for a run of this suite alone: build.sh's tools/check-served.js checks
 // it too.
-var sentFile = Path.Combine(Directory.CreateTempSubdirectory().FullName, "fixes.sent.js");
+var sentFile = Path.Combine(nodeFiles.FullName, "fixes.sent.js");
 File.WriteAllBytes(sentFile, script?.FileContents ?? []);
 var (checkExit, checkErrors) = RunNode(["--check", sentFile]);
-Check("0.15 api: the script as sent parses (node --check)", checkExit == 0, checkErrors);
+Check("0.15 api: the script as sent parses (node --check)", script is not null && checkExit == 0, checkErrors);
+nodeFiles.Delete(true);
 
 // The repository holding the suite's build folder: the first folder up with a build.sh (the build maps source paths, so
 // CallerFilePath can't; and a worktree inside another checkout must not reach that checkout's copy). Null when none.
