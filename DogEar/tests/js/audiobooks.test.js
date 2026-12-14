@@ -9060,6 +9060,41 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- fix 2: a credits chapter picked while a start is on its way, then a skip within it
+    // (dogear-credits-pick-then-skip). The credits book at 15:00, the server's answers 1.5 s on: a bookmark at 20:00
+    // tapped on its page, Opening Credits picked on its player 50 ms later, then DogEar's skip forward (30 s) 100 ms
+    // after that: the skip's start no longer clears the pick, so the credits play from 0:30. Then the same pick and
+    // three skips, out of the credits: it plays from where they reached.
+    for (const [how, skips] of [['within them', 1], ['out of them', 3]]) {
+        const atPlace = (plan, q) => wait(1500).then(() => Object.assign(plan, { StartPositionTicks: q.chapterIndex != null
+            ? credits.Chapters[Number(q.chapterIndex)].StartTicks : Number(q.bookPositionTicks || 0) }));
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, {
+            'Audiobooks/Locate/fedc0000000000000000000000000005': { LibraryId: 'abc00000000000000000000000000001', BookId: 'book5', Author: 'J. Doe' },
+            __play: atPlace
+        }));
+        const { w, doc, hub, routes } = t;
+        routes['Audiobooks/Books/book5'] = Object.assign(JSON.parse(JSON.stringify(credits)),
+            { Bookmarks: [{ Id: 'bm5', FileIndex: 0, PositionTicks: 20 * MIN, BookPositionTicks: 20 * MIN, Note: 'here' }] });
+        await addAudio(w, CRED, 15 * 60);
+        await wait(1300);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000005&serverId=srv1';
+        await wait(800);
+        doc.querySelector('.abp-book [data-bm="bm5"]').click();
+        await wait(50);
+        await openQueue(w);
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
+        for (let i = 0; i < skips; i++) {
+            await wait(100);
+            doc.querySelector('.abp-player [data-act="fwd"]').click();
+        }
+        await wait(6000);
+        const at = hub.element() && hub.element().currentTime, playing = !!hub.element() && !hub.element().paused;
+        check(skips === 1 ? 'opening credits picked while a start is on its way, then a skip forward within them: the credits play from there'
+            : '...then skips forward out of them: it plays from where the skips reached, in Chapter 1',
+        playing && (skips === 1 ? at >= 30 && at < 40 : at >= 90 && at < 100), { at, playing });
+        w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

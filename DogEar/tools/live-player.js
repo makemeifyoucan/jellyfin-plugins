@@ -1030,8 +1030,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             // 21. Opening credits picked while a start is on its way, then a skip within them (dogear-credits-pick-then-skip,
             // fix 2): Live Book's first chapter taken for opening credits and DogEar's skip forward set to 10 s for the
             // run; Live Book plays at 30 s, a bookmark at 50 s is tapped on its page, then on its player the first chapter
-            // is picked and skip forward pressed, each Play request held 1.5 s. The player should stay in the credits
-            // picked.
+            // is picked and skip forward pressed, each Play request held 1.5 s. The player stays in the credits picked.
             {
                 const live = q.ended;
                 await setSettings({ CreditsPattern: '^Chapter 1$', SkipCredits: true, SkipForwardSeconds: 10 });
@@ -1049,7 +1048,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await tap('.abp-player [data-act="fwd"]');
                 await wait(8000);
                 const at = await element();
-                xfail('opening credits picked while a start is on its way, then skip forward within them: the player stays in the credits',
+                check('opening credits picked while a start is on its way, then skip forward within them: the player stays in the credits',
                     !!at && at.t < 20 && !at.paused, { at, plays: held.count() });
                 await held.off();
                 await stopAndSettle().catch(() => {});

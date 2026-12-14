@@ -1704,8 +1704,12 @@
             state.fileIndex = plan.StartIndex || 0;
             state.pos = plan.StartPositionTicks || 0;
             planned.placed = true;
+            // Only a chapter picked sets or clears a pick of credits: a skip within them since keeps it (creditsPick drops
+            // it once the place leaves them).
             var picked = opts.chapterIndex != null && d.Chapters[opts.chapterIndex];
-            state.creditsAllowed = picked && picked.IsCredits ? { book: d.Book.Id, index: picked.Index } : null;
+            if (picked) {
+                state.creditsAllowed = picked.IsCredits ? { book: d.Book.Id, index: picked.Index } : null;
+            }
             if (opts.chapterIndex != null) {
                 retargetSleep(); // a chapter picked
             } else {
