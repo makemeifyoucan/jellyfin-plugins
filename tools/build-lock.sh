@@ -36,7 +36,7 @@ build_lock_fd_locked() {
     grep -q '^lock:.*FLOCK' "${1%/fd/*}/fdinfo/${1##*/}" 2>/dev/null
 }
 
-# The parent of the process PID; nothing once it has exited.
+# The parent of the process PID.
 build_lock_ppid() {
     awk '/^PPid:/ { print $2 }' "/proc/$1/status" 2>/dev/null
 }
@@ -49,7 +49,7 @@ build_lock_ppid() {
 # can't read (another user's, or root's under sudo), and one that opened the lock by another path (another mount
 # namespace or bind mount).
 build_lock_holders() {
-    local path fd pid ppid held=' '
+    local path fd pid held=' '
     [ -e "$1" ] || return 0
     path=$(readlink -f "$1")
     # Every process's descriptors in one find (a readlink for each would start thousands of processes on a desktop),
@@ -63,9 +63,7 @@ build_lock_holders() {
     done < <(find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%l\t%p\n' 2>/dev/null |
         LOCK_PATH="$path" awk -F '\t' '$1 == ENVIRON["LOCK_PATH"] { print $2 }')
     for pid in $held; do
-        # Not one that has exited since (no parent to read), nor a child of another holder.
-        ppid=$(build_lock_ppid "$pid")
-        if [ -n "$ppid" ] && [[ $held != *" $ppid "* ]]; then echo "$pid"; fi
+        [[ $held == *" $(build_lock_ppid "$pid") "* ]] || echo "$pid"
     done
 }
 
