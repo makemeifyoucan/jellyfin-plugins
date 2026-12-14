@@ -117,9 +117,34 @@ async function changingReadsTheCurrentItem() {
     check(name + 'the book plays', t.pm.getCurrentPlayer() === t.player && (t.pm.currentItem(t.player) || {}).Id === 'b1');
 }
 
+// ---- a stop with nothing next removes only the current player
+
+// playbackmanager.js 3586-3590: onPlaybackStopped with no next player calls removeCurrentPlayer(player), which clears
+// the current player only when the one that stopped is it (by id), or none is current (945-951).
+async function stopRemovesOnlyTheCurrentPlayer() {
+    const name = 'a stop with nothing next: ';
+    const t = setup();
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    const changes = [];
+    t.Events.on(t.pm, 'playerchange', (e, p) => changes.push(p && p.id));
+    t.Events.trigger(t.player, 'stopped');
+    await turns();
+    check(name + "the stand-in's, Jellyfin's player current: it stays current", t.pm.getCurrentPlayer() === t.own && !changes.length, changes);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    changes.length = 0;
+    t.pm.jellyfinEnded();
+    await turns();
+    check(name + "Jellyfin's player's, the stand-in current: it stays current", t.pm.getCurrentPlayer() === t.player && !changes.length, changes);
+    t.Events.trigger(t.player, 'stopped');
+    await turns();
+    check(name + "the current player's: none is current", t.pm.getCurrentPlayer() === null && changes.length === 1 && changes[0] === null, changes);
+}
+
 // ---- the run
 
-const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem];
+const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer];
 
 run(async () => {
     for (const section of SECTIONS) {

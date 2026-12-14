@@ -48,7 +48,8 @@
  * onPlaybackChanging (reading currentItem(activePlayer).ServerId first, whichever player is current, Jellyfin's own
  * too, which throws for a player left current with nothing loaded; playInternal's last catch swallows it, as
  * jellyfin-web's does: nothing plays), onPlaybackStopped
- * (state.NextMediaType and NextItem set before its 'playbackstop' events), onPlaybackError with
+ * (state.NextMediaType and NextItem set before its 'playbackstop' events; with nothing next, the player that stopped
+ * is no longer current only if it was, or none was: removeCurrentPlayer), onPlaybackError with
  * enablePlaybackRetryWithTranscoding, changeStream/changeStreamToUrl/setSrcIntoPlayer (the new stream's
  * resetSubtitleOffset false), getCurrentTicks, currentItem (the item of the player given, Jellyfin's own included; with
  * none given it throws). options.videoPlayer stands for the Android app's own video player: it
@@ -626,6 +627,13 @@ function makePlaybackManager(window, player, options) {
             Events.trigger(pm, 'playerchange', [p, targetInfo, previous]);
         }
     }
+    // removeCurrentPlayer (playbackmanager.js 945-951): a player that stops with nothing next is no longer current only
+    // if it is the current one (by id), or none is: another player's stop leaves the current one in place.
+    function removeCurrentPlayer(p) {
+        if (!current || p.id === current.id) {
+            setCurrent(null);
+        }
+    }
     // jellyfin-web's (playbackmanager.js 796-857): 'localplayer' with a local player current does nothing; with none, or
     // another device's, no player is current (and no target is held); trySetActivePlayer('localplayer') does nothing.
     // A player, or its name among options.remotePlayers (none by that name: 'null player'), becomes current with its
@@ -921,7 +929,7 @@ function makePlaybackManager(window, player, options) {
         if (!nextItem) {
             player.streamInfo = null;
             player.destroy();
-            setCurrent(null);
+            removeCurrentPlayer(player);
         }
         if (errorOccurred) {
             pm.messages.push('PlaybackError' + displayErrorCode);
@@ -1069,7 +1077,7 @@ function makePlaybackManager(window, player, options) {
             Events.trigger(pm, 'playbackstop', [info]);
             if (!nextItem) {
                 own.streamInfo = null;
-                setCurrent(null);
+                removeCurrentPlayer(own);
                 return;
             }
             later().then(() => {
