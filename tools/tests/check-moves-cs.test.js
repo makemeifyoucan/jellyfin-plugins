@@ -100,6 +100,8 @@ table('names_in', [
     ['Names.B', true],
     ['P.Names.B', true],
     ['global::P.Names.B', true],
+    ['Names<int>.B', true],
+    ['P.Names<T>.B', true],
     ['Other.Names.B', false],                             // another type of the same name
     ['obj.Names.B', false],
     ['x.B', false],
@@ -171,7 +173,8 @@ run(async () => {
     // A static initializer that names a static now declared in another file of its partial type: across files the
     // compiler picks which runs first. Each case is its own type Names<n>: what is in its one file, then what goes to
     // Names<n>.B.cs; all cases are moved in one commit.
-    const partial = (n, body) => ['namespace P;', '', `public static partial class Names${n}`, '{', ...body, '}', ''];
+    const partial = (n, body) => ['namespace P;', '', `public static partial class Names${n}`, '{',
+        ...body.map(line => line.replace(/TYPE/g, `Names${n}`)), '}', ''];
     const b = ['    private static readonly string B = "b";'];
     const cases = [
         ['after a quote in a char literal', ['    private static readonly string A = \'"\' + B + \'"\';']],
@@ -196,6 +199,16 @@ run(async () => {
         // A static lambda's parameter is no static of its type.
         ['as a static lambda\'s parameter', ['    private static readonly Func<int, int> A = x => x * 2;'],
             ['    public Func<int, int> F = static x => x + 1;'], null],
+        ['a method whose attribute holds a ]', ['    private static readonly int A = M();'],
+            ['    [Attr(typeof(int[]))] private static int M() => 1;'], 'M'],
+        ['on the line a comment over two lines closes', ['    /* note', '    end */ private static readonly string A = B;']],
+        ['with an attribute', ['    [ThreadStatic] private static string A = B;']],
+        ['after a #region whose text holds /*', ['    #region Paths /* and globs', '    private static readonly string A = B;',
+            '    #endregion']],
+        ['of a tuple type', ['    private static readonly int A = T.X;'], ['    private static (int X, int Y) T = (1, 2);'], 'T'],
+        // A static constructor and a conversion operator declare no static named after the type.
+        ['through its type\'s name', ['    private static readonly int A = TYPE.Other;', '    private static readonly int Other = 1;'],
+            ['    static TYPE() { }', '    public static implicit operator TYPE(int b) => null;'], null],
     ];
     const one = {}, split = {};
     cases.forEach(([, a, moved = b], n) => {
@@ -211,14 +224,21 @@ run(async () => {
             : `check-moves.sh: an initializer naming a static ${what}: not named`, said === !!name, r.stdout);
     });
 
-    // Two records, changed in one commit. A ) in S's default string closes nothing: its parameters' order is still
-    // compared. A ( in R's opens nothing: its members are still compared one by one.
+    // Three records, changed in one commit. A ) in S's default string, or in a comment in T's header, closes nothing:
+    // their parameters' order is still compared. A ( in R's opens nothing: its members are still compared one by one.
+    // Old's initializer named a static in its other file in base already: not this change's.
     const params = (xy) => ['namespace P;', '', `public record S(string Close = ")", ${xy});`, ''];
+    const commented = (xy) => ['namespace P;', '', 'public record T(', '    string A, // see x)', `    ${xy});`, ''];
     const record = (op) => ['namespace P;', '', 'public record R(string Open = "(")', '{',
         `    public int A => 1 ${op} 2;`, '', '    public int C() => (3);', '}', ''];
-    r = movesSh(commit({ 'S.cs': params('int X, int Y'), 'R.cs': record('+') }),
-        commit({ 'S.cs': params('int Y, int X'), 'R.cs': record('-') }));
+    const old = { 'Old.cs': partial('Old', ['    private static readonly string A = B;']), 'Old.B.cs': partial('Old', b) };
+    r = movesSh(commit({ 'S.cs': params('int X, int Y'), 'T.cs': commented('int X, int Y'), 'R.cs': record('+'), ...old }),
+        commit({ 'S.cs': params('int Y, int X'), 'T.cs': commented('int Y, int X'), 'R.cs': record('-'), ...old }));
     check('check-moves.sh: records changed: exit 1', r.status === 1, r.stdout + r.stderr);
+    check('check-moves.sh: a record\'s parameters reordered after a comment holding ")": its header named',
+        /DIFFERENT type header of P\.T:/.test(r.stdout), r.stdout);
+    check('check-moves.sh: an initializer naming a static in another file in base already: not named',
+        !/NamesOld/.test(r.stdout), r.stdout);
     check('check-moves.sh: a record\'s parameters reordered after a default string holding ")": its header named',
         /DIFFERENT type header of P\.S:/.test(r.stdout), r.stdout);
     check('check-moves.sh: a member changed in a record whose header holds "(": the member named',
