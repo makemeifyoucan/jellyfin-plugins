@@ -703,65 +703,62 @@ var stripCases = new[]
     "var a;\n  /* a comment on its own line */\nvar b;\n/* over\n  lines */ var c;",
     "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
 };
-var strippedByTool = StripByCheckServed(stripCases);
-for (var i = 0; i < stripCases.Length; i++)
+var (strippedByTool, stripError) = StripByCheckServed(stripCases);
+Check("api: tools/check-served.js's strip() runs", stripError is null, stripError);
+for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
 {
     var name = i == 0 ? "fixes.js" : $"case {i}";
-    var expected = FixesController.StripComments(stripCases[i]);
-    var got = strippedByTool.Error ?? strippedByTool.Texts[i];
+    var (got, expected) = (strippedByTool[i], FixesController.StripComments(stripCases[i]));
     Check($"api: tools/check-served.js's strip() gives what StripComments does ({name})", got == expected, got.Length > 200 ? $"{got.Length} chars, StripComments {expected.Length}; first difference at {got.Zip(expected).TakeWhile(p => p.First == p.Second).Count()}" : $"got {System.Text.Json.JsonSerializer.Serialize(got)}, StripComments {System.Text.Json.JsonSerializer.Serialize(expected)}");
 }
 
-// Each text as tools/check-served.js's strip() leaves it, through node; or why it couldn't run. The tool is found from
-// the suite's build folder up (the build maps source paths, so CallerFilePath can't).
-(string[] Texts, string? Error) StripByCheckServed(string[] texts)
+// Each text as tools/check-served.js's strip() leaves it, through node (as JSON both ways, so no character is lost on
+// the way); or why it couldn't run. The tool is found from the suite's build folder up (the build maps source paths, so
+// CallerFilePath can't).
+(string[]? Texts, string? Error) StripByCheckServed(string[] texts)
 {
-    var tool = Path.Combine(AppContext.BaseDirectory, "tools", "check-served.js");
-    for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !File.Exists(tool); up = up.Parent)
+    var up = new DirectoryInfo(AppContext.BaseDirectory);
+    while (up is not null && !File.Exists(Path.Combine(up.FullName, "tools", "check-served.js")))
     {
-        tool = Path.Combine(up.FullName, "tools", "check-served.js");
+        up = up.Parent;
     }
 
-    if (!File.Exists(tool))
+    if (up is null)
     {
-        return (texts, "tools/check-served.js not found above " + AppContext.BaseDirectory);
+        return (null, "tools/check-served.js not found above " + AppContext.BaseDirectory);
     }
 
-    var dir = Directory.CreateTempSubdirectory("wcf-strip-").FullName;
+    var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8 };
+    start.ArgumentList.Add("-e");
+    start.ArgumentList.Add("const { strip } = require(process.argv[1]); process.stdout.write(JSON.stringify(JSON.parse(require('fs').readFileSync(0, 'utf8')).map(strip)));");
+    start.ArgumentList.Add(Path.Combine(up.FullName, "tools", "check-served.js"));
     try
     {
-        var files = texts.Select((t, i) => Path.Combine(dir, $"{i}.js")).ToArray();
-        for (var i = 0; i < texts.Length; i++)
-        {
-            File.WriteAllText(files[i], texts[i]); // UTF-8 with no byte order mark: strip() gets the text as it is
-        }
-
-        var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        start.ArgumentList.Add("-e");
-        start.ArgumentList.Add("const fs = require('fs'); const { strip } = require(process.argv[1]); for (const f of process.argv.slice(2)) { fs.writeFileSync(f + '.out', strip(fs.readFileSync(f, 'utf8'))); }");
-        start.ArgumentList.Add(tool);
-        foreach (var file in files)
-        {
-            start.ArgumentList.Add(file);
-        }
-
         using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
         var errors = run.StandardError.ReadToEndAsync();
-        var output = run.StandardOutput.ReadToEnd() + errors.Result;
+        var outputRead = run.StandardOutput.ReadToEndAsync();
+        try
+        {
+            run.StandardInput.Write(System.Text.Json.JsonSerializer.Serialize(texts));
+            run.StandardInput.Close();
+        }
+        catch (IOException)
+        {
+            // node ended before reading it all (the tool failed to load): its exit code and output say why
+        }
+
+        var output = outputRead.Result;
         run.WaitForExit();
         return run.ExitCode == 0
-            ? (files.Select(f => File.ReadAllText(f + ".out")).ToArray(), null)
-            : (texts, $"node exited {run.ExitCode}: {output.Trim()}");
+            ? (System.Text.Json.JsonSerializer.Deserialize<string[]>(output), null)
+            : (null, $"node exited {run.ExitCode}: {(output + errors.Result).Trim()}");
     }
     catch (System.ComponentModel.Win32Exception ex)
     {
-        return (texts, "node didn't run: " + ex.Message);
-    }
-    finally
-    {
-        Directory.Delete(dir, true);
+        return (null, "node didn't run: " + ex.Message);
     }
 }
+
 Check("0.14 api: status names each fix from the catalogue", status.Single(x => x.Id == "bitrate-cap").Name == "Auto quality capped far too low (Android, away from home)" && status.All(x => !string.IsNullOrEmpty(x.Name)));
 Check("0.14: the catalogue, the switches and the log list the same fixes", FixCatalog.All.Count == new PluginConfiguration().EnabledFixes().Count && FixCatalog.All.All(f => new FixLog(NullLogger<FixLog>.Instance).Record(f.Id, "d", "c", null, t0)) && FixCatalog.All.Select(f => f.Id).Distinct().Count() == FixCatalog.All.Count);
 
