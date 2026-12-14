@@ -3,11 +3,12 @@
 // tools/check-organization.js.
 //
 // Web Client Fixes (FixesController.StripComments) and Server Control Interface (PageScript.StripComments) send their
-// device script without the /* */ block it opens with, the other lines whose first non-blank characters are // and that
-// hold only comments, blank lines, and the white space around each line. Web Client Fixes drops the block when only white space and comments follow its
-// */ on that line, as strip() below does; Server Control Interface when the first line holding */ ends with */. The two
-// differ only on a block whose last line holds more than its */, or whose first line is /*/, and sci.js's closes on a
-// line of its own. Every other line break stays, so automatic semicolons fall as written. That is safe only while
+// device script without the /* */ block it opens with, whole-line // comments, blank lines, and
+// the white space around each line. Web Client Fixes follows strip() below step for step (its tests compare the two).
+// Server Control Interface still drops the block only when the first line holding */ ends with */, and every line
+// starting with //, so it differs on a block whose last line holds more than its */ or whose first line is /*/, and on
+// a line starting with // that a \r, U+2028 or U+2029 ends before code; sci.js has none of them (Plugin TODOs
+// sci-strip-rule-edges). Every other line break stays, so automatic semicolons fall as written. That is safe only while
 // nothing else in the script spans lines: a string continued with a \ at a line's end, a template literal over lines,
 // or another /* */ comment over lines would come out changed, or broken. The other plugins are held to it too, ready
 // for the same step (Plugin TODOs all-strip-comments-served); a plugin that strips another way changes strip() below
@@ -53,28 +54,30 @@ function strip(src) {
 function kept(src) {
     const lines = src.split('\n');
     const block = opening(lines);
-    const from = block.dropped ? block.lines : 0;
-    return lines.slice(from).map((l, i) => ({ text: trim(l), line: from + i + 1 }))
+    return lines.slice(block.dropped).map((l, i) => ({ text: trim(l), line: block.dropped + i + 1 }))
         .filter(k => k.text.length > 0 && !(k.line > block.lines && k.text.startsWith('//') && onlyComments(k.text)));
 }
 
 // The opening /* */ block: how many lines it takes (none when the first line doesn't start with /* or the block never
-// closes), and whether strip() drops them: only when nothing but white space and comments follows its */ on that line (a
-// line ending with */ may hold code between the block's own and a second comment). Its */ is the first one after the /*.
+// closes), and how many of them strip() drops: all of them when nothing but white space and comments follows its */ on
+// that line, else none (a line ending with */ may hold code between the block's own and a second comment). Its */ is
+// the first one after the /*.
 function opening(lines) {
-    if (trimStart(lines[0]).startsWith('/*')) {
-        for (let i = 0, from = lines[0].indexOf('/*') + 2; i < lines.length; i++, from = 0) {
-            const close = lines[i].indexOf('*/', from);
-            if (close >= 0) {
-                return { lines: i + 1, dropped: onlyComments(lines[i].slice(close + 2)) };
-            }
+    if (!trimStart(lines[0]).startsWith('/*')) {
+        return { lines: 0, dropped: 0 };
+    }
+    for (let i = 0, from = lines[0].indexOf('/*') + 2; i < lines.length; i++, from = 0) {
+        const close = lines[i].indexOf('*/', from);
+        if (close >= 0) {
+            return { lines: i + 1, dropped: onlyComments(lines[i].slice(close + 2)) ? i + 1 : 0 };
         }
     }
-    return { lines: 0, dropped: false };
+    return { lines: 0, dropped: 0 };
 }
 
-// Whether the rest of a line is only white space and comments: /* */ ones that close on it, and // ones. JavaScript ends
-// a // comment at a \r, U+2028 or U+2029 too, which the split at \n leaves inside the line: the rest goes on after it.
+// Whether the rest of a line is only white space and comments: /* */ ones that close on it, and // ones. JavaScript
+// ends a // comment at a \r, U+2028 or U+2029 too, which the split at \n leaves inside the line: the rest goes on
+// after it.
 function onlyComments(rest) {
     for (;;) {
         rest = trimStart(rest);
@@ -83,10 +86,7 @@ function onlyComments(rest) {
         }
         if (rest.startsWith('//')) {
             const end = rest.search(/[\r\u2028\u2029]/);
-            if (end < 0) {
-                return true;
-            }
-            rest = rest.slice(end + 1);
+            rest = end < 0 ? '' : rest.slice(end + 1);
             continue;
         }
         const close = rest.startsWith('/*') ? rest.indexOf('*/', 2) : -1;
@@ -152,8 +152,7 @@ function spans(src, { tokens, comments }) {
     }
     // The comment the lines strip() drops hold whole: the opening block.
     const lines = src.split('\n');
-    const block = opening(lines);
-    const dropped = block.dropped ? lines.slice(0, block.lines).join('\n').length : 0;
+    const dropped = lines.slice(0, opening(lines).dropped).join('\n').length;
     comments.forEach(c => {
         if (c.end > dropped && src.slice(c.start, c.end).includes('\n')) {
             found.push({ line: c.from, text: `a /* */ comment over lines (lines ${c.from}-${c.to}): only the block the`

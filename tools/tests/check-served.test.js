@@ -26,6 +26,8 @@ const breaks = strip('// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n');
 check('strip: every other line break stays', breaks === 'if (a) {\nb()\n(c)\n}', breaks);
 check('strip: an opening block with code after it on its last line stays, its lines trimmed',
     strip('/* a\n */ var x;\n// y\nz;') === '/* a\n*/ var x;\nz;', strip('/* a\n */ var x;\n// y\nz;'));
+// The characters besides \n that end a // comment, each with its name.
+const TERMINATORS = [['\r', '\\r'], ['\u2028', 'U+2028'], ['\u2029', 'U+2029']];
 // The opening block goes only when nothing but white space and comments follows its first */: a last line that also
 // ends with another comment keeps the code between the two, and a comment that goes on to the next line keeps it all.
 for (const [what, src, expected] of [
@@ -35,11 +37,11 @@ for (const [what, src, expected] of [
         '/* a\n*/ init(); /* b */\nvar c;'],
     ['it goes with comments after its */', '/*\n * map\n */ /* global ApiClient */ // end\nx;', 'x;'],
     ['it stays when a comment after its */ goes on over lines', '/* a\n */ /* b\n c */\nx;', '/* a\n*/ /* b\nc */\nx;'],
-    ...[['\r', '\\r'], ['\u2028', 'U+2028'], ['\u2029', 'U+2029']].map(([end, name]) => [
+    ...TERMINATORS.map(([end, name]) => [
         `it stays when a // comment after its */ ends at a ${name} before code`, `/* a */ // x${end}y;\nz;`,
         `/* a */ // x${end}y;\nz;`]),
     ['it goes with a // comment after its */ and a Windows line end', '/* a\r\n */ // b\r\nx;', 'x;'],
-    ...[['\r', '\\r'], ['\u2028', 'U+2028'], ['\u2029', 'U+2029']].map(([end, name]) => [
+    ...TERMINATORS.map(([end, name]) => [
         `it goes when a // comment after its */ ends at a ${name} before another comment`,
         `/* a\n */ // x${end}// y${end}/* z */\nw;`, 'w;']),
     ['it keeps its own lines starting with //, which may hold its */', '/* a\n// b */ code(); /* c */\n// d\nx();',
@@ -54,12 +56,12 @@ const empty = strip('/**/\nvar a;');
 check('strip: an empty opening block goes', empty === 'var a;', empty);
 check('strip: a block that isn\'t on the first line stays', strip('x;\n/* a */\ny;') === 'x;\n/* a */\ny;');
 // A // comment ends at a \r, U+2028 or U+2029 too: a line starting with one goes only when the rest holds only comments.
-for (const [end, name] of [['\r', '\\r'], ['\u2028', 'U+2028'], ['\u2029', 'U+2029']]) {
+for (const [end, name] of TERMINATORS) {
     const code = strip(`foo();\n  // note${end}bar();\nbaz();`);
     check(`strip: a line starting with // stays when code follows a ${name} in it`,
         code === `foo();\n// note${end}bar();\nbaz();`, code);
     const comments = strip(`foo();\n// a${end} // b${end}/* c */${end}\nbaz();`);
-    check(`strip: ...and goes when only comments do`, comments === 'foo();\nbaz();', comments);
+    check(`strip: ...and goes when only comments follow a ${name}`, comments === 'foo();\nbaz();', comments);
 }
 const windows = strip('var a;\r\n  // b\r\nc();');
 check('strip: Windows line ends', windows === 'var a;\nc();', windows);
