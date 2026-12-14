@@ -4,7 +4,22 @@
 // for DogEar's player (DogEar's own suites test DogEar's player on the fake).
 // npm ci (once, at the repository root), then: node tools/tests/fake-jellyfin-differences.test.js
 // FAKE_JELLYFIN=<file>: another copy of the fake (the one before a fix, to see the fix's test fail on it).
-// A new section: a function of its own under a "// ---- " header, added to SECTIONS at the end.
+// A new section: a function of its own under a "// ---- " header, added to SECTIONS at the end and to this map.
+//
+// Map of the sections, in order:
+//   shared helpers (turns, thrown, book and song items, the stand-in for DogEar's player, setup)
+//   The current player (Plugin TODOs all-fake-jellyfin-current-player):
+//     currentItem answers for the player given; onPlaybackChanging reads the current player's item first; a stop with
+//     nothing next removes only the current player; Jellyfin's player pauses; pause, unpause and playPause reach the
+//     player given; a refused play destroys the current player
+//   The media element and the server (all-fake-jellyfin-differences):
+//     an empty src loads nothing; a play that always fails ends in 'playbackerror'; an audio HLS transcode's address
+//   Found in review, most of them about the stand-in for Jellyfin's own player (options.jellyfinPlayer):
+//     paused once stopped, ended or destroyed; a destroyed one reports no end; a play with another device's player
+//     current; onPlaybackChanging reads the state first; currentMediaSource and playMethod; isPlaying; before its first
+//     play; destroyed when playback leaves it; a stop after destroy is reported; a play's 'unpause' a turn later;
+//     destroyed by a stop with nothing next
+//   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
 const path = require('path');

@@ -54,7 +54,9 @@
  * player is current, Jellyfin's own too, which throws for a player left current with nothing loaded; playInternal's
  * last catch swallows it, as jellyfin-web's does: nothing plays), onPlaybackStopped
  * (state.NextMediaType and NextItem set before its 'playbackstop' events; with nothing next, the player that stopped
- * is no longer current only if it was, or none was: removeCurrentPlayer), onPlaybackError with
+ * is no longer current only if it was, or none was: removeCurrentPlayer; it asks only whether there is a next item,
+ * where 12.4 asks whether a player takes it (3583-3590): a next item no player here takes goes on to nextTrack, as if
+ * Jellyfin's own player in a browser took it, which DogEar's suites rely on), onPlaybackError with
  * enablePlaybackRetryWithTranscoding, changeStream/changeStreamToUrl/setSrcIntoPlayer (the new stream's
  * resetSubtitleOffset false), getCurrentTicks, currentItem, currentMediaSource and playMethod (the player given's,
  * Jellyfin's own included; with none given they throw). options.videoPlayer stands for the Android app's own video player: it
