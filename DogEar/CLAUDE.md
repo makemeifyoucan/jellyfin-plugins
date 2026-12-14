@@ -47,8 +47,9 @@ keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a 
 ## The budgets
 
 `audiobooks.js` and `player.js` run on every page load of every device (the root `CLAUDE.md`'s *Scripts every device
-loads*). `tests/Harness` holds their size as DogEar sends them (`ClientController` compresses them itself, with Brotli
-at its smallest; every build prints both); `tests/js/audiobooks.test.js` (*budgets*) holds the shared functions they
+loads*). `tests/Harness` holds their size as DogEar sends them (`ClientController` strips their comments, a copy of Web
+Client Fixes' `StripComments` held to `tools/check-served.js`'s `strip()`, and compresses them itself, with Brotli at
+its smallest; every build prints both); `tests/js/served.test.js` runs the device suites on the stripped scripts; `tests/js/audiobooks.test.js` (*budgets*) holds the shared functions they
 wrap, and `player.js` under 2,500 lines (past them it needs a start-up budget of its own; the root `CLAUDE.md` says
 2,000, and DogEar's owner moved it to 2,500 for `player.js`); the shared `tools/live-start.js` holds `audiobooks.js`'s
 start-up. README *Build from source* gives the budgets. Run the start-up check live with DogEar alone whenever
