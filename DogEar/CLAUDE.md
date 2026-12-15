@@ -36,12 +36,14 @@ more.
 ## DogEar's code
 
 - `player.js` and `audiobooks.js` open with a map of their sections: keep it in step with the headers.
-- `player.js` acts on Jellyfin's own audio player in one case only (the owner's decision, 2026-12-13, an exception to the
-  root's "touch only your own players"): when that player is left current with nothing loaded after a song and a
-  book's start of DogEar's never comes (refused, or stopped as its file loads), DogEar lets it go as jellyfin-web's
-  removeCurrentPlayer would (`leftBehind`, `letGoOther`), and takes a Stop, a Pause or a Play (`pause`, `unpause`,
-  `playPause`) meant for the book while it is left there (*Jellyfin's bugs*). Nothing else of Jellyfin's players is
-  touched: `leftBehind` names only its audio player (jellyfin-web's `htmlaudioplayer`, the desktop app's
+- `player.js` never acts on Jellyfin's players. It gets Jellyfin's own audio player out of the way, which isn't acting
+  on it (the root's *One plugin per conversation*), when that player is left current with nothing loaded after a song as
+  a book starts in DogEar's player (`leftBehind`). While the book's file is on its way, a Pause or a Play meant for the
+  book (`pause`, `unpause`, `playPause`) is passed on naming DogEar's player (`pauseIsMine`), and a Stop (`stop`) too
+  once the file has come to it (`watchStop`); a Stop before then is passed on as it came. When the book's start never
+  comes (its `play()` refused, or the file stopped as it loads), DogEar makes playbackManager drop that player as its
+  current one, as jellyfin-web's `removeCurrentPlayer` would (`letGoOther`; *Jellyfin's bugs* in `player.js`).
+  `leftBehind` names only Jellyfin's audio player (jellyfin-web's `htmlaudioplayer`, the desktop app's
   `mpvaudioplayer`), not its video player or readers.
 - C#: types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape
   stays in one file, and the move checker (`tools/check-moves.sh --plugin DogEar`) holds each one-file type's
