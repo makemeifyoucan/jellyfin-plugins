@@ -10034,6 +10034,39 @@ run(async () => {
         t.w.close();
     }
 
+    {
+        // Review round 3: a book of two opening-credits files (skipped) and Chapter 1, all queued; the second credits
+        // chapter picked from the list, then paused: Jellyfin's Previous goes to Chapter 1's start, paused, where the
+        // same press ends while it plays (found: the queue was checked for Chapter 1's file before the credits, so
+        // jellyfin-web's own played the first credits file, and the book played on into Chapter 1).
+        const credA2 = 'eeee0003eeee0003eeee0003eeee0003';
+        const cred3 = JSON.parse(JSON.stringify(credMulti));
+        cred3.Book.Id = 'bookC3';
+        cred3.Book.FileCount = 3;
+        cred3.Book.DurationTicks = 12 * MIN;
+        cred3.Files = [cred3.Files[0], { Index: 1, ItemId: credA2, Name: 'More Credits', RuntimeTicks: 1 * MIN, BookStartTicks: 1 * MIN },
+            Object.assign(cred3.Files[1], { Index: 2, BookStartTicks: 2 * MIN })];
+        cred3.Chapters = [cred3.Chapters[0], { Index: 1, Title: 'More Credits', FileIndex: 1, ItemId: credA2, StartTicks: 0, BookStartTicks: 1 * MIN, DurationTicks: 1 * MIN, IsCredits: true },
+            Object.assign(cred3.Chapters[1], { Index: 2, FileIndex: 2, BookStartTicks: 2 * MIN })];
+        const routes = { 'Audiobooks/Books/bookC3': cred3, __cfg: CFG16, __play: (plan, q) => Object.assign(plan, { StartIndex: Number(q.chapterIndex || 0) }) };
+        [credA, credA2, credB].forEach(id => { routes['Audiobooks/Resolve/' + id] = cred3.Book; });
+        const t = await setup('#/home', routes);
+        await addAudio(t.w, credB, 180);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-chapter="1"]').click();
+        await wait(3000);
+        const picked = playingItem(t);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.pm.previousTrack();
+        await wait(3000);
+        const a = t.hub.element();
+        check('two opening-credits files, the second picked, then paused: Jellyfin\'s Previous goes to Chapter 1\'s start, paused',
+            picked === credA2 && playingItem(t) === credB && a.currentTime < 2 && a.paused, { picked, item: playingItem(t), t: a.currentTime, paused: a.paused });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

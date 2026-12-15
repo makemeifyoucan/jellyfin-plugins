@@ -2774,8 +2774,8 @@
     // the book (a song), or with none does nothing (`playbackmanager.js:3241` at 12.4; Will's choice, 15 Dec: not the
     // chapter's start, a place lost to a press on a locked phone), here and on the device controlled from here. While a
     // start of the book is on its way, a press at either edge is dropped (null): jellyfin-web's own would be a move of
-    // its own to player.js (watchMoves), which lets the start's Pause go; others move on from where the start goes. Nor
-    // while another book's start is on its way: the book shown is still the old one until its details come, and a move
+    // its own to player.js (watchMoves), which lets the start's Pause go; others move on from where the start goes once
+    // it is placed, else from the place playing. Nor while another book's start is on its way: the book shown is still the old one until its details come, and a move
     // of it would replace that start.
     // Returns true for DogEar's move, false for Jellyfin's own, null for none.
     function pausedChapterNav(next) {
@@ -2791,17 +2791,19 @@
 
     // Whether a paused book's Next or Previous (pausedChapterNav) stays in the book, as the same press while it plays
     // would (jellyfin-web's, to the queue's entry beside the file: `playbackmanager.js:3235` at 12.4): the chapter it
-    // goes to (the one after, or before: to) is in the file playing, or in the queue's entry beside it (after it for
-    // Next). Otherwise (the book's other files not queued there: a song after one of its files) the press is
-    // jellyfin-web's own. A start on its way, or the device controlled from here, has no queue here to keep to.
+    // goes to (to) is in the file playing, or the queue's entry beside it (after it for Next) is the file of the
+    // chapter beside, where jellyfin-web's own goes (to may be past it: skipped opening credits). Otherwise (the book's
+    // other files not queued there: a song after one of its files) the press is jellyfin-web's own. A start on its
+    // way, or the device controlled from here, has no queue here to keep to.
     function inQueueOrder(pm, next, to) {
-        var c = chapters()[to], file = state.detail.Files[c.FileIndex];
+        var list = chapters(), c = list[to], file = state.detail.Files[c.FileIndex];
         if (!audioEl() || planPending() || !file || c.FileIndex === place().file) {
             return Promise.resolve(true);
         }
+        var by = state.detail.Files[list[currentChapter().Index + (next ? 1 : -1)].FileIndex];
         return queueOf(pm).then(function (q) {
             var beside = q && q.list[q.at + (next ? 1 : -1)];
-            return !q || (!!beside && normId(beside.Id) === normId(file.ItemId));
+            return !q || (!!beside && !!by && normId(beside.Id) === normId(by.ItemId));
         });
     }
 
