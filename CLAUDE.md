@@ -72,8 +72,20 @@ as its last line, and exits non-zero on a failure.
 - A bug in Jellyfin itself goes to Web Client Fixes. It is Jellyfin's when it shows with no plugin installed, or, for
   a plugin's own player or pages, when Jellyfin's code shows it (file and line).
 - Exception: a Jellyfin bug that hits audiobooks in DogEar's player is fixed in DogEar.
-- Web Client Fixes acts only on Jellyfin's own players; DogEar only on its own. Neither looks for the other. A hook both
-  wrap (`Events.trigger`, playbackManager's `play`, `stop`, `seekMs`) is wrapped once by each, and each passes the call
+- Web Client Fixes acts only on Jellyfin's own players; DogEar only on its own. Acting on a player is calling it,
+  changing its state or its media element, or changing how it plays. Getting a player out of the way isn't acting on it:
+  a plugin may have playbackManager drop its own players (Jellyfin's, for Web Client Fixes) as its current one, and any
+  other player only while that player is left current with nothing loaded (playbackManager's `currentItem` empty for it)
+  and no play under way is bound for it (the user's decision, 2026-12-15). DogEar drops Jellyfin's own audio player
+  (`htmlaudioplayer`, or the desktop app's `mpvaudioplayer`) left that way after a song as a book starts in DogEar's
+  player, when the book's start never comes (refused, or stopped as its file loads), as jellyfin-web's
+  `removeCurrentPlayer` would; while the book starts, it passes a Pause or a Play meant for the book (`pause`,
+  `unpause`, `playPause`) on naming its own player, and a Stop (`stop`) too once the book's file has come to it
+  (`DogEar/CLAUDE.md` *DogEar's code*). In the Android app, Web Client Fixes' stale-player fix drops the same
+  left-behind player too, by clearing the current player alone, with no `playerchange`; it leaves other plugins' players
+  alone. Each does so only while that player is still current, so neither undoes the other, whichever goes first.
+  Neither plugin looks for the other. A hook both wrap (`Events.trigger`, playbackManager's `play`, `stop`, `seek`,
+  `seekMs`, `nextTrack`, `previousTrack`, `setCurrentPlaylistItem`) is wrapped once by each, and each passes the call
   on. Web Client Fixes' wrappers keep the marks other plugins set on theirs (DogEar's `__dogearStop`, through
   `keepMarks`). Either can load first.
 - Shipped code (what goes in a plugin's zip) is never shared. A patch two plugins need is written in each. The first to
@@ -154,7 +166,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
    - A release candidate that breaks a plugin: a `todo`, fixed before that Jellyfin version ships. It holds up no
      plugin release.
 3. **Write a test that fails on the old code.**
-4. **Touch only your own players and elements.**
+4. **Act only on your own players and elements** (*One plugin per conversation*: what acting is, and getting a
+   player out of the way).
 5. **Run the live check alone.**
 6. **Record it:** the ledger entry, a `release` item with the device steps (the release moves them to the device
    checklist), and the other plugin's copy if needed.
