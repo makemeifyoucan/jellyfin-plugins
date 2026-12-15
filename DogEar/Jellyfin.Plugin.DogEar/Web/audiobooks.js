@@ -2768,7 +2768,7 @@
     // A paused book's Next and Previous are DogEar's chapter moves in any book, so they keep the Pause across files
     // (startMove). They go where the same press goes while the book plays (jellyfin-web's, to the queue's entry beside
     // the file): Previous to the start of the chapter before (past skipped opening credits, as checkCreditsAndUpNext
-    // takes the book on from them while it plays: pausedPrevTo), not DogEar's restart of the chapter (prevTarget; Will's
+    // takes the book on from them while it plays), not DogEar's restart of the chapter (prevTarget; Will's
     // choice, 15 Dec). Not Next at its last chapter: Jellyfin's own goes on through its queue, as after the book's end.
     // Nor Previous at its first chapter: Jellyfin's own, as while the book plays, goes back to an entry queued before
     // the book (a song), or with none does nothing (`playbackmanager.js:3241` at 12.4; Will's choice, 15 Dec: not the
@@ -2787,11 +2787,6 @@
             return pending ? null : false;
         }
         return true;
-    }
-
-    // Where a paused book's Previous goes (pausedChapterNav): the chapter before, or past the skipped opening credits.
-    function pausedPrevTo() {
-        return Math.max(currentChapter().Index - 1, skipCreditsTo(chapters()));
     }
 
     // Whether a paused book's Next or Previous (pausedChapterNav) stays in the book, as the same press while it plays
@@ -2858,7 +2853,7 @@
                         return;
                     }
                     if (nav) {
-                        var to = next ? currentChapter().Index + 1 : pausedPrevTo();
+                        var at = currentChapter().Index, to = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
                         return inQueueOrder(pm, next, to).then(function (ours) {
                             return !ours ? orig.apply(pm, args) : next ? nextChapter() : goChapter(to);
                         });

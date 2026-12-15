@@ -6409,27 +6409,22 @@ run(async () => {
         // DogEar's Pause while a start into the last chapter is on its way, then Jellyfin's Next before the server has
         // answered (the lock screen's): dropped, so no file between, and the start's file comes paused (until the
         // review of 15 Dec, jellyfin-web's own: the book's next file, paused as it played, then the start's).
-        const { w, doc, hub, pm } = await setup('#/home', { __play: slowPlay });
+        const { w, doc, hub, pm, pmOptions } = await setup('#/home', { __play: slowPlay });
         await addAudio(w, multiFiles[0].ItemId, 60);
         await wait(1300);
         await openQueue(w);
         const button = () => doc.querySelector('.abp-player [data-act="play"]');
-        const seen = [];
         doc.querySelector('.abp-player [data-chapter="2"]').click();
         await wait(200);
         button().click();
         await wait(100);
+        const asked = []; // every file jellyfin-web asks the server how to play (the fake's PlaybackInfo)
+        pmOptions.answer = item => { asked.push(item.Id); };
         pm.nextTrack();
-        for (let i = 0; i < 40; i++) {
-            const id = hub.item() && hub.item().Id;
-            if (id && seen[seen.length - 1] !== id) {
-                seen.push(id);
-            }
-            await wait(100);
-        }
+        await wait(2500);
         check('Pause while a start into the last chapter is on its way, then Jellyfin\'s Next: no file between, the start\'s file paused',
-            !seen.includes(multiFiles[1].ItemId) && hub.item().Id === multiFiles[2].ItemId && hub.element().paused && button().title === 'Play',
-            { seen, item: hub.item() && hub.item().Id, paused: hub.element().paused, title: button().title });
+            !asked.includes(multiFiles[1].ItemId) && hub.item().Id === multiFiles[2].ItemId && hub.element().paused && button().title === 'Play',
+            { asked, item: hub.item() && hub.item().Id, paused: hub.element().paused, title: button().title });
         w.close();
     }
     for (const [where, chapter] of [['the file playing', 0], ['another file', 1]]) {
@@ -10007,14 +10002,13 @@ run(async () => {
         // there once the credits are skipped (found: it went into the credits, which then played).
         const t = await setup('#/home', { 'Audiobooks/Books/bookC': credMulti, ['Audiobooks/Resolve/' + credA]: credMulti.Book, ['Audiobooks/Resolve/' + credB]: credMulti.Book,
             __cfg: CFG16, __play: (plan, q) => Object.assign(plan, { StartIndex: q.chapterIndex === '1' ? 1 : 0 }) });
-        await t.pm.play({ items: [credA, credB].map(t.itemFor), startIndex: 1, startPositionTicks: 180 * TICKS });
-        await turns();
+        await addAudio(t.w, credB, 180);
         await wait(1300);
         await openQueue(t.w);
         t.doc.querySelector('.abp-player [data-act="play"]').click();
         await wait(500);
         t.pm.previousTrack();
-        await wait(3000);
+        await wait(1000);
         const a = t.hub.element();
         check('opening credits of their own, skipped; paused 3 min into Chapter 1: Jellyfin\'s Previous starts Chapter 1 again, paused',
             playingItem(t) === credB && a.currentTime < 2 && a.paused, { item: playingItem(t), t: a.currentTime, paused: a.paused });
