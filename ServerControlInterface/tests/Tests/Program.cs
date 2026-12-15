@@ -39,60 +39,160 @@ Check("inject: no head -> before </body>", ScriptInjectionStartupFilter.Inject("
 Check("defaults: everything on, 5 minutes, a message", config.ReplaceRestartButton && config.ShowRestartCard && config.ReloadWhenBack && config.CountdownMinutes == 5 && config.ViewerMessage.Length > 0);
 
 // ---------------- The page script as devices get it (PageScript)
-// Every device that opens Jellyfin downloads sci.js once a version (then caches it for a year), as PageScript prepares
-// it once: stripped of its comments and indentation, and compressed at the smallest size, Brotli for browsers and the
-// apps, gzip for the rest, plain for a device that takes neither. The budget is on Brotli; every build prints all three.
-// Raise it only on purpose, and say why in the commit (the root CLAUDE.md, Scripts every device loads).
+// Every device that opens Jellyfin downloads sci.js once a version (then caches it for a year), stripped of its comments
+// and indentation by the build (Strip="true"), then compressed once by PageScript at the smallest size, Brotli for
+// browsers and the apps, gzip for the rest, plain for a device that takes neither. The budget is on Brotli; every build
+// prints all three. Raise it only on purpose, and say why in the commit (the root CLAUDE.md, Scripts every device loads).
 const double ScriptBudgetKb = 18;
-var plugin = typeof(Jellyfin.Plugin.ServerControlInterface.Plugin);
-string source;
-using (var resource = plugin.Assembly.GetManifestResourceStream(plugin.Namespace + ".Web.sci.js")!)
-using (var reader = new StreamReader(resource))
+// sci.js as written, from the repository, and its path.
+var repo = RepoRoot();
+var sourceFile = repo is null ? null : Path.Combine(repo, "ServerControlInterface", "Jellyfin.Plugin.ServerControlInterface", "Web", "sci.js");
+var source = sourceFile is not null && File.Exists(sourceFile) ? File.ReadAllText(sourceFile) : string.Empty;
+Check("script: Web/sci.js read from the repository holding the suite", source.Length > 0, sourceFile ?? $"no build.sh above {AppContext.BaseDirectory}");
+
+// The checks below need the script: a plugin built without it (the build's strip step lost or renamed the resource)
+// fails here, and the suite stops with its count.
+var served = PageScript.Get();
+Check("script: sci.js is in the plugin's resources", served is not null);
+if (served is null)
 {
-    source = reader.ReadToEnd();
+    Console.WriteLine($"\n{pass} passed, {fail} failed · the checks after the script's didn't run");
+    return 1;
 }
 
-var served = PageScript.Get()!;
 var stripped = Encoding.UTF8.GetString(served.Plain);
-Check("script: served stripped", stripped == PageScript.StripComments(source) && stripped.Length < source.Length * 2 / 3);
+Check("script: served at under two thirds of its size, stripped", stripped.Length < source.Length * 2 / 3, $"{stripped.Length} of {source.Length} chars");
 Check("script: its Brotli and gzip decode to it", IndexPage.Unbrotli(served.Brotli) == stripped && IndexPage.Gunzip(served.Gzip) == stripped);
-
-// The same code: acorn finds the source's tokens in it, with a line break between the same neighbours. And the same
-// bytes as tools/check-served.js's strip(), the rule build.sh checks every plugin's shipped scripts with: a change
-// to StripComments changes strip() first.
-// tests/js/same-code.js, found from the suite's build folder up (the build maps source paths, so CallerFilePath can't).
-var sameCodeScript = Path.Combine(AppContext.BaseDirectory, "js", "same-code.js");
-for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !File.Exists(sameCodeScript); up = up.Parent)
+// Devices get node tools/strip.js's output on Web/sci.js, byte for byte (the plain copy, which the check above holds
+// the compressed ones to).
+byte[]? toolStripped = null;
+var stripFailed = "no repository holding the suite";
+if (repo is not null && sourceFile is not null)
 {
-    sameCodeScript = Path.Combine(up.FullName, "js", "same-code.js");
-}
-
-// For each pair, from same-code.js: where the served script isn't strip()'s (Strip) and where it stops being the
-// source's code (Code), each null when nowhere. Null, with why, when node can't say.
-(List<(string? Strip, string? Code)>? Results, string Output) SameCode(params (string Source, string Served)[] pairs)
-{
-    var dir = Directory.CreateTempSubdirectory("sci-same-code-").FullName;
+    string? stripRun = null;
     try
     {
-        var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
-        start.ArgumentList.Add(sameCodeScript);
+        stripRun = Directory.CreateTempSubdirectory("sci-strip-").FullName;
+        var toolOut = Path.Combine(stripRun, "sci.stripped.js");
+        var (exit, _, errors) = RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = sourceFile, ["STRIP_OUT"] = toolOut });
+        stripFailed = exit is null ? $"tools/strip.js: {errors}" : $"tools/strip.js: exit {exit}, {errors}";
+        toolStripped = exit == 0 ? File.ReadAllBytes(toolOut) : null;
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        stripFailed = "tools/strip.js's files didn't write or read: " + ex.Message;
+    }
+    finally
+    {
+        DeleteTemp(stripRun);
+    }
+}
+
+Check("script: sci.js is sent as tools/strip.js leaves it, byte for byte", toolStripped is not null && served.Plain.AsSpan().SequenceEqual(toolStripped),
+    toolStripped is null ? stripFailed
+    : $"{served.Plain.Length} bytes sent, {toolStripped.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin ServerControlInterface builds it)");
+
+// Deletes a temp folder, if one was made; one left behind fails no check.
+static void DeleteTemp(string? dir)
+{
+    try
+    {
+        if (dir is null)
+        {
+            return;
+        }
+
+        Directory.Delete(dir, true);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        // Left behind.
+    }
+}
+
+// The repository holding the suite's build folder: the first folder up with a build.sh (the build maps source paths, so
+// CallerFilePath can't; and a worktree inside another checkout must not reach that checkout's copy). Null when none.
+string? RepoRoot()
+{
+    var up = new DirectoryInfo(AppContext.BaseDirectory);
+    while (up is not null && !File.Exists(Path.Combine(up.FullName, "build.sh")))
+    {
+        up = up.Parent;
+    }
+
+    return up?.FullName;
+}
+
+// node with these arguments and environment: its exit code (null when it didn't run, or it or a process it started kept
+// its output open past a minute), what it printed on stdout, and on stderr, or why.
+(int? Exit, string Output, string Errors) RunNode(string[] args, Dictionary<string, string>? env = null)
+{
+    var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+    foreach (var (name, value) in env ?? [])
+    {
+        start.Environment[name] = value;
+    }
+
+    try
+    {
+        using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
+        // Both read asynchronously, so the timeout below holds while node hangs with its streams open, and the reads
+        // share it: a process node started can hold them open after node ends.
+        var errors = run.StandardError.ReadToEndAsync();
+        var output = run.StandardOutput.ReadToEndAsync();
+        if (!Task.WaitAll([run.WaitForExitAsync(), output, errors], TimeSpan.FromMinutes(1)))
+        {
+            // Kill reaches node and what it started while node runs; a process node left behind once it ended isn't
+            // node's any more, and goes on until it ends by itself. What node wrote on stderr says why, when its end
+            // closed it.
+            run.Kill(true);
+            var said = errors.Wait(TimeSpan.FromSeconds(1)) ? errors.Result.Trim() : string.Empty;
+            return (null, string.Empty, "node, or a process it started, didn't end within a minute" + (said.Length > 0 ? ": " + said : string.Empty));
+        }
+
+        return (run.ExitCode, output.Result, errors.Result.Trim());
+    }
+    catch (System.ComponentModel.Win32Exception ex)
+    {
+        return (null, string.Empty, "node didn't run: " + ex.Message);
+    }
+    catch (AggregateException ex)
+    {
+        // Task.WaitAll when a read failed, or Kill when part of node's tree couldn't be stopped.
+        return (null, string.Empty, "node's run failed: " + ex.InnerException?.Message);
+    }
+}
+
+// The same code: acorn finds the source's tokens in what is sent, with a line break between the same neighbours, so
+// the stripping is safe (no string, template literal or comment but the opening one spans lines).
+
+// For each pair, from same-code.js: where the served script stops being the source's code, null when nowhere. Null, with
+// why, when node can't say.
+(List<string?>? Results, string Output) SameCode(params (string Source, string Served)[] pairs)
+{
+    if (repo is null)
+    {
+        return (null, "no repository holding the suite");
+    }
+
+    string? dir = null;
+    try
+    {
+        dir = Directory.CreateTempSubdirectory("sci-same-code-").FullName;
+        var args = new List<string> { Path.Combine(repo, "ServerControlInterface", "tests", "js", "same-code.js") };
         for (var i = 0; i < pairs.Length; i++)
         {
             foreach (var (name, text) in new[] { ($"source{i}.js", pairs[i].Source), ($"served{i}.js", pairs[i].Served) })
             {
                 File.WriteAllText(Path.Combine(dir, name), text);
-                start.ArgumentList.Add(Path.Combine(dir, name));
+                args.Add(Path.Combine(dir, name));
             }
         }
 
-        // Process.Start returns null only when it reuses a process through the shell, which UseShellExecute (off) rules out.
-        using var node = System.Diagnostics.Process.Start(start)!;
-        var errors = node.StandardError.ReadToEndAsync();
-        var output = node.StandardOutput.ReadToEnd();
-        node.WaitForExit();
+        var (exit, output, errors) = RunNode([.. args]);
         // The answer is stdout alone: node may write warnings on stderr (NODE_OPTIONS, a deprecation) and still answer.
-        var shown = (output + errors.Result).Trim();
-        if (node.ExitCode != 0)
+        var shown = (output + errors).Trim();
+        if (exit != 0)
         {
             return (null, shown);
         }
@@ -100,90 +200,29 @@ for (var up = new DirectoryInfo(AppContext.BaseDirectory); up is not null && !Fi
         try
         {
             using var answer = JsonDocument.Parse(output);
-            var results = answer.RootElement.EnumerateArray().Select(e => (e.GetProperty("strip").GetString(), e.GetProperty("code").GetString())).ToList();
+            var results = answer.RootElement.EnumerateArray().Select(e => e.GetString()).ToList();
             return results.Count == pairs.Length ? (results, shown) : (null, $"{results.Count} answers for {pairs.Length} pairs: {shown}");
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return (null, $"same-code.js's answer doesn't read ({ex.Message}): {shown}");
         }
     }
-    catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
     {
-        return (null, "node didn't run on the pairs: " + ex.Message);
+        return (null, "the pairs weren't written: " + ex.Message);
     }
     finally
     {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // A temp folder left behind fails no check.
-        }
+        DeleteTemp(dir);
     }
 }
 
-// The opening block goes only when nothing but white space and comments follows its */, the first after its /*; a line
-// starting with // goes only after it, and only when it holds only comments (a \r, U+2028 or U+2029 ends one): the
-// same rule as strip() in tools/check-served.js (and Web Client Fixes' StripComments).
-(string Name, string Source, string Stripped)[] headerCases =
-[
-    ("code between it and a second comment on its line stays", "/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
-    ("code after it on its last line stays", "/* a\n */ var x;\n// y\nz;", "/* a\n*/ var x;\nz;"),
-    ("code between it and a second comment on its last line stays", "/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
-    ("/*/ doesn't close itself: the block goes whole", "/*/\n still comment */\nvar a;", "var a;"),
-    ("an empty block goes", "/**/\nvar a;", "var a;"),
-    ("it goes with comments after its */", "/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
-    ("it stays when a comment after its */ goes on over lines", "/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
-    ("it goes with a // comment after its */ and a Windows line end", "/* a\r\n */ // b\r\nx;", "x;"),
-    ("it keeps its own lines starting with //, which may hold its */", "/* a\n// b */ code(); /* c */\n// d\nx();", "/* a\n// b */ code(); /* c */\nx();"),
-    .. new[] { ("\r", "\\r"), ("\u2028", "U+2028"), ("\u2029", "U+2029") }.SelectMany(t => new (string, string, string)[]
-    {
-        ($"it stays when a // comment after its */ ends at a {t.Item2} before code", $"/* a */ // x{t.Item1}y;\nz;", $"/* a */ // x{t.Item1}y;\nz;"),
-        ($"it goes when a // comment after its */ ends at a {t.Item2} before another comment", $"/* a\n */ // x{t.Item1}// y{t.Item1}/* z */\nw;", "w;"),
-        ($"a line starting with // stays when code follows a {t.Item2} in it", $"foo();\n  // note{t.Item1}bar();\nbaz();", $"foo();\n// note{t.Item1}bar();\nbaz();"),
-        ($"a line starting with // goes when only comments follow a {t.Item2} in it", $"foo();\n// a{t.Item1} // b{t.Item1}/* c */{t.Item1}\nbaz();", "foo();\nbaz();"),
-    }),
-];
-foreach (var (name, input, expected) in headerCases)
-{
-    var got = PageScript.StripComments(input);
-    Check($"strip: the rule: {name}", got == expected, JsonSerializer.Serialize(got));
-}
-
-// strip() and StripComments on what sci.js may come to hold: every character of the Basic Multilingual Plane around a
-// line of code, so each that one trims and the other keeps shows (.NET's Trim takes char.IsWhiteSpace, which
-// JavaScript's \s doesn't match alike); the opening block's own trims (TrimStart before its /* and after its */), with
-// white space .NET trims and characters it doesn't (U+200B, U+FEFF, U+180E); an opening block that isn't one; a comment
-// after the block that is followed by a /; the header rule's cases (above); Windows line ends. \n splits lines, and a
-// lone surrogate isn't text.
-var bmp = Enumerable.Range(0, 0x10000).Select(c => (char)c).Where(c => c != '\n' && !char.IsSurrogate(c));
-var aroundHeader = new[] { 0xA0, 0x85, 0x1680, 0x3000, 0x200B, 0xFEFF, 0x180E }.Select(c => $"{(char)c}/* x */{(char)c}\ny;");
-string[] edges =
-[
-    "", "/* x */", "/* x */ y;", "  /* a\n b */\n c;", "/* never closed\nx;", "a;\n/* not the opening one\n */\nb;",
-    "/* a */\n/* b */\nc;", string.Join('\n', bmp.Select(c => $"{c}x;{c}")), "\r\n\r\n// c\r\n\r", "x; // tail\n   //only\n\t/\n",
-    "/* a */ /* b *//\nx;", .. aroundHeader, .. headerCases.Select(c => c.Source),
-];
-
-// One node run: sci.js, two changes of code, then the edge cases.
-var compared = SameCode(new[] { (source, stripped), ("return\nx;", "return x;"), ("a;\nb;", "a;\nb;\nc;") }
-    .Concat(edges.Select(e => (e, PageScript.StripComments(e)))).ToArray());
-var sciJs = compared.Results?[0];
-Check("script: the source's code", sciJs is { Code: null }, sciJs?.Code ?? compared.Output);
-Check("script: strip() in tools/check-served.js gives the same bytes", sciJs is { Strip: null }, sciJs?.Strip ?? compared.Output);
-Check("script: a change of code is caught", compared.Results?.Skip(1).Take(2)
-    .All(r => r.Code?.StartsWith("stripped, it isn't the same code", StringComparison.Ordinal) == true) == true, compared.Output);
-var edgeDiffers = compared.Results?.Skip(3).Select((r, i) => r.Strip is null ? null : $"edge case {i + 1}, {r.Strip}")
-    .FirstOrDefault(d => d is not null);
-Check("strip: tools/check-served.js's strip() gives the same bytes on edge cases", compared.Results is not null && edgeDiffers is null, edgeDiffers ?? compared.Output);
-
-Check("strip: the opening block, // lines, blank lines and indentation go; code and its trailing comments stay",
-    PageScript.StripComments("/*\n * map\n */\n'use strict';\n    // why\n\n    var a = 1; // kept\n\tif (a) {\n        b('// in a string');\n    }\n")
-    == "'use strict';\nvar a = 1; // kept\nif (a) {\nb('// in a string');\n}");
-Check("strip: without an opening block, and with Windows line ends", PageScript.StripComments("var a;\r\n  // b\r\nc();") == "var a;\nc();");
+// One node run: sci.js, then two changes of code.
+var compared = SameCode((source, stripped), ("return\nx;", "return x;"), ("a;\nb;", "a;\nb;\nc;"));
+Check("script: the source's code", compared.Results is [null, ..], compared.Results?[0] ?? compared.Output);
+Check("script: a change of code is caught", compared.Results?.Skip(1)
+    .All(r => r?.StartsWith("stripped, it isn't the same code", StringComparison.Ordinal) == true) == true, compared.Output);
 
 string? Coding(params string[] acceptEncoding) => served.For(acceptEncoding).Encoding;
 Check("coding: Brotli where named, in any case", Coding("gzip, deflate, br, zstd") == "br" && Coding("BR") == "br" && Coding("gzip", "br") == "br");

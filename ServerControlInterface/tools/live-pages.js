@@ -20,7 +20,7 @@ const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
 const { pluginsToCheck, ourPlugins } = require('../../tools/live-start.js');
-const { strip } = require('../../tools/check-served.js');
+const { strip, withoutBom } = require('../../tools/strip.js');
 
 const out = path.resolve(process.argv[2] || 'live-pages');
 const SERVER = 'http://127.0.0.1:8096';
@@ -148,17 +148,15 @@ function getPage(headers, where = '/web/') {
     check(`script: Brotli, ${script.raw.length} bytes sent for ${Buffer.byteLength(script.page)}, cached for a year`, script.status === 200
         && script.headers['content-encoding'] === 'br' && script.raw.length <= budgetKb * 1024 && /immutable/.test(script.headers['cache-control'] || '')
         && /Accept-Encoding/i.test(script.headers.vary || ''), `${script.status} ${script.headers['content-encoding']} ${script.headers['cache-control']} ${script.headers.vary}`);
-    // Stripped and compressed once by the plugin (PageScript), not by Jellyfin: check-served.js's strip() of the source
-    // (the rule the build holds PageScript.StripComments to; the StreamReader drops a byte order mark first, as check()
-    // does), the same in gzip. strip() rather than check(), which throws on a source acorn can't read: here before the
-    // try below, that would skip its clean-up.
+    // Stripped by the build (tools/strip.js, as sci.js is marked Strip="true") and compressed once by the plugin
+    // (PageScript), not by Jellyfin: what tools/strip.js makes of the source, the same in gzip.
     const source = fs.readFileSync(path.join(__dirname, '../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
-    const expected = strip(source.replace(/^\uFEFF/, ''));
+    const expected = strip(withoutBom(source));
     let differsAt = 0;
     while (differsAt < expected.length && expected[differsAt] === script.page[differsAt]) {
         differsAt++;
     }
-    check(`script: stripped (${Buffer.byteLength(script.page)} of ${Buffer.byteLength(source)} bytes), as check-served.js expects`,
+    check(`script: stripped (${Buffer.byteLength(script.page)} of ${Buffer.byteLength(source)} bytes), as tools/strip.js leaves it`,
         script.page === expected, `first difference on stripped line ${expected.slice(0, differsAt).split('\n').length}: served ${JSON.stringify(script.page.slice(differsAt, differsAt + 80))}, `
         + `strip() ${JSON.stringify(expected.slice(differsAt, differsAt + 80))}`);
     const gzScript = await getPage({ 'Accept-Encoding': 'gzip' }, '/ServerControlInterface/sci.js?v=' + version);
