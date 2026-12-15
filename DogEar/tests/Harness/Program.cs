@@ -438,6 +438,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     Eq("1.8.1: an error further down the pipeline passes through (500, not an empty 200)", HttpStatusCode.InternalServerError, broken.StatusCode);
 }
 await app.StopAsync();
+DeleteTemp(webRoot);
 
 // ---------------- DogEar's web files (ClientController), compressed by DogEar, through Jellyfin's response compression
 // A server set up around the plugin's controllers as Jellyfin 12.4 sets one up: ASP.NET's response compression with its
@@ -470,10 +471,24 @@ byte[] AsSent(string name)
     return copy.ToArray();
 }
 
-// Devices get node tools/strip.js's output on Web/player.js and Web/audiobooks.js, byte for byte (the bytes before
-// compression; the HTTP checks below hold the compressed ones to them).
+// The checks below need the four web files ClientController serves: a plugin built without one (the build's strip step
+// lost or renamed it) fails here, and the suite stops with its count.
+const string WebPrefix = "Jellyfin.Plugin.DogEar.Web.";
+var webResources = typeof(ClientController).Assembly.GetManifestResourceNames().Where(n => n.StartsWith(WebPrefix, StringComparison.Ordinal))
+    .Select(n => n[WebPrefix.Length..]).Order(StringComparer.Ordinal).ToArray();
+var webMissing = new[] { "player.js", "audiobooks.js", "audiobooks.css", "jellyfin-fallback.css" }.Except(webResources).ToArray();
+Check("the plugin holds the web files ClientController serves", webMissing.Length == 0, "missing " + string.Join(", ", webMissing));
+if (webMissing.Length > 0)
+{
+    Console.WriteLine($"\n{pass} passed, {fail} failed · the checks after the web files' didn't run");
+    return 1;
+}
+
+// Devices get node tools/strip.js's output on every script the plugin holds, byte for byte (the bytes before
+// compression; the HTTP checks below hold the compressed ones to them). Every one, not only player.js and
+// audiobooks.js: a new script left unmarked (Strip="true" in the project) would reach devices with its comments.
 var repo = RepoRoot();
-foreach (var name in new[] { "player.js", "audiobooks.js" })
+foreach (var name in webResources.Where(n => n.EndsWith(".js", StringComparison.Ordinal)))
 {
     var (fromTool, why) = StrippedByTool(name);
     var sentBytes = AsSent(name);
@@ -622,6 +637,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     }
 }
 await clientApp.StopAsync();
+DeleteTemp(clientWeb);
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
