@@ -9808,20 +9808,26 @@ run(async () => {
         t.w.close();
     }
     {
-        // ...and with nothing queued before it, the first chapter starts again, paused (DogEar's Previous).
-        const t = await setup('#/home', { __play: placedPlay, __pm: { delay: 1000 } });
-        await addAudio(t.w, MULTI_IDS[0], 30);
-        await wait(1300);
-        await openQueue(t.w);
-        t.doc.querySelector('.abp-player [data-act="play"]').click();
-        await wait(500);
-        t.pm.previousTrack();
-        const a = t.hub.element();
-        await waitFor(() => a.currentTime < 2, 3000);
-        await wait(300);
-        check('a book alone in the queue, paused 30 s into its first chapter: Jellyfin\'s Previous starts it again, paused', playingItem(t) === MULTI_IDS[0]
-            && a.currentTime < 2 && a.paused, { item: playingItem(t), t: a.currentTime, paused: a.paused });
-        t.w.close();
+        // ...and with nothing queued before it, nothing, as while it plays (`playbackmanager.js:3241` at 12.4: no entry
+        // before), Will's choice of 15 Dec (the whole-plugin review after R2, round 3, found it started the chapter
+        // again: the place lost to a press on a locked phone). Paused and playing alike.
+        for (const paused of [true, false]) {
+            const t = await setup('#/home', { __play: placedPlay, __pm: { delay: 1000 } });
+            await addAudio(t.w, MULTI_IDS[0], 30);
+            await wait(1300);
+            await openQueue(t.w);
+            if (paused) {
+                t.doc.querySelector('.abp-player [data-act="play"]').click();
+                await wait(500);
+            }
+            const a = t.hub.element();
+            t.pm.previousTrack();
+            await wait(3000);
+            check('a book alone in the queue, ' + (paused ? 'paused' : 'playing') + ' 30 s into its first chapter: Jellyfin\'s Previous does nothing',
+                playingItem(t) === MULTI_IDS[0] && a.currentTime >= 29 && a.paused === paused && !posted(t.calls, 'Audiobooks/Books/book2/Play').length,
+                { item: playingItem(t), t: a.currentTime, paused: a.paused });
+            t.w.close();
+        }
     }
     {
         // Next into skipped end credits while a start's answer is on its way; it comes 21 s on, after the book has ended

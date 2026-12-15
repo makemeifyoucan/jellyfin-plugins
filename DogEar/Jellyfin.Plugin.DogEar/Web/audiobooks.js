@@ -2780,18 +2780,22 @@
     // Whether a paused book's Next or Previous (pausedChapterNav) stays in the book, as the same press while it plays
     // would (jellyfin-web's, to the queue's entry beside the file: `playbackmanager.js:3235` at 12.4): the chapter it
     // goes to is in the file playing, or in the queue's entry beside it (after it for Next). Previous at the book's first
-    // chapter goes back to an entry queued before the book (a song), as it does while the book plays. Otherwise (the
-    // book's other files not queued there: a song after one of its files) the press is jellyfin-web's own. A start on
-    // its way, or the device controlled from here, has no queue here to keep to.
+    // chapter is jellyfin-web's own, as while the book plays: back to an entry queued before the book (a song), or with
+    // none nothing (3241; Will's choice, 15 Dec: not the chapter's start, a place lost to a press on a locked phone).
+    // Otherwise (the book's other files not queued there: a song after one of its files) the press is jellyfin-web's
+    // own too. A start on its way, or the device controlled from here, has no queue here to keep to.
     function inQueueOrder(pm, next) {
         var index = currentChapter().Index, first = !next && index === 0;
         var c = chapters()[next ? index + 1 : prevTarget()], file = state.detail.Files[c.FileIndex];
         if (!audioEl() || planPending() || !file || (!first && c.FileIndex === place().file)) {
             return Promise.resolve(true);
         }
+        if (first) {
+            return Promise.resolve(false);
+        }
         return queueOf(pm).then(function (q) {
             var beside = q && q.list[q.at + (next ? 1 : -1)];
-            return !q || (first ? !beside : !!beside && normId(beside.Id) === normId(file.ItemId));
+            return !q || (!!beside && normId(beside.Id) === normId(file.ItemId));
         });
     }
 
