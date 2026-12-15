@@ -1295,7 +1295,7 @@
 
         // The change of item under way began with this player let go at its stop, and no player is current yet.
         function letGoUnderWay(pm) {
-            return letGoChange && !pm._currentPlayer && changeUnderWay() > 0 && changeAt > 0;
+            return letGoChange && !pm._currentPlayer && changePastStop();
         }
 
         // playbackManager's 'playbackcancelled' (before the change is noted as over): see the top of this section.
@@ -1328,6 +1328,12 @@
             }
             var latest = Math.max.apply(Math, playsUnderWay.concat(changeAt));
             return latest > 0 ? latest + PLAY_SETTLES : 0;
+        }
+
+        // A change of item past its stop (changeAt, forgotten after PLAY_SETTLES), not just a play asked for.
+        function changePastStop() {
+            changeUnderWay();
+            return changeAt > 0;
         }
 
         // Hooked at this player's first play, the earliest it can be left over (or between two items); its play(), stop()
@@ -1509,14 +1515,30 @@
             if (stopEnded && streamInfo.item === stopEnded.item) {
                 stopEnded = null;
             }
-            if (changeAt && streamInfo.item === named) {
+            // By Id: jellyfin-web may hand play() a copy of the item it named (getItemOfMediaSource, for a book with
+            // alternate versions: playbackmanager.js 12.4 lines 2988-3008).
+            if (changeAt && streamInfo.item && named && streamInfo.item.Id === named.Id) {
                 changeAt = 0; // the change of item that named it is over with it (a stop of Jellyfin's after the Stop)
             }
             self.streamInfo = opts;
             if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
                 deps.loading.hide();
             }
-            letGoOther(watchedPm); // no start will be reported to replace it
+            // No start will be reported to replace that player, unless a newer change of item is past its stop
+            // (changeAt: jellyfin-web's onPlaybackChanging has stopped that player and named another item): for a
+            // server item, that change's start replaces it (a start is reported even for a failed play(), lines
+            // 2775-2778), or cancelPlayback removes it (lines 2419-2425). Dropped now, it would go while a play past
+            // its onPlaybackChanging is on its way to it (root CLAUDE.md, One plugin per conversation). A newer play
+            // not yet at its onPlaybackChanging doesn't hold the drop back: it would throw there on the empty player
+            // (currentItem(activePlayer).ServerId, line 3617), and every later play. Limits: a newer change to the
+            // same book isn't told apart from the refused play's own; a Stop has already forgotten a change past its
+            // stop that goes on all the same (Jellyfin's stop finds nothing to stop on the emptied player, line 4066):
+            // the player is dropped then, and that change's start makes it current again; and a newer change to a
+            // reader's item or a URL that fails reports nothing (lines 2659-2672): the player stays current with
+            // nothing loaded, as with no plugin (Jellyfin's bug, Web Client Fixes').
+            if (!changePastStop()) {
+                letGoOther(watchedPm);
+            }
             return new Promise(noop);
         }
 

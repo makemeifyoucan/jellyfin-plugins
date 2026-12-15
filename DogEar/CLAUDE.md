@@ -46,10 +46,18 @@ more.
   conversation*): it makes playbackManager drop it as its current one, as jellyfin-web's `removeCurrentPlayer` would
   (`letGoOther`; *Jellyfin's bugs* in `player.js`). That is at the Stop that ends the book's start (before or after its
   `play()` has come), or when its `play()`, coming after that Stop, isn't played (`unanswered`); past 15 s nothing drops
-  it. The root allows that only while no play under way is bound for the dropped player, and DogEar doesn't check it: a
-  newer play picked meanwhile, for DogEar's player or for Jellyfin's own (a song), may be under way
-  (dogear-letgo-during-newer-move). `leftBehind` names only Jellyfin's audio player (jellyfin-web's `htmlaudioplayer`,
-  the desktop app's `mpvaudioplayer`), not its video player or readers.
+  it. When the `play()` isn't played while a newer change of item is past its stop (`changeAt`: its `onPlaybackChanging`
+  has emptied that player and named another item), DogEar leaves the player alone, as the root rule says: for a server
+  item, that change's start replaces it (a start is reported even for a failed `play()`), or `cancelPlayback` removes
+  it. A newer play not yet at its `onPlaybackChanging` doesn't hold the drop back, at a Stop or there: it would throw on
+  the empty player (`playbackmanager.js` 12.4 line 3617), losing that play and every later one
+  (dogear-letgo-during-newer-move). The change that named the refused book is told by the book's Id, as `play()` may
+  get a copy of it. Limits: a newer change to the same book isn't told apart from it; a Stop forgets a change past its
+  stop that goes on all the same (the player is dropped, then made current again by its start); and a newer change to
+  a reader's item or a URL that fails reports neither a start nor a cancel (lines 2659-2672), so Jellyfin's player
+  stays current with nothing loaded, as it does with no plugin installed (Jellyfin's bug, wcf-reader-fail-left-player).
+  `leftBehind` names only Jellyfin's audio player (jellyfin-web's `htmlaudioplayer`, the desktop app's
+  `mpvaudioplayer`), not its video player or readers.
 - C#: types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape
   stays in one file, and the move checker (`tools/check-moves.sh --plugin DogEar`) holds each one-file type's
   serialized order.
