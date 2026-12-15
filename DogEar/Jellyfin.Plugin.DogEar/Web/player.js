@@ -1525,15 +1525,17 @@
                 deps.loading.hide();
             }
             // No start will be reported to replace that player, unless a newer change of item is past its stop
-            // (changeAt: jellyfin-web's onPlaybackChanging has stopped that player and named another item): that
-            // change's start replaces it (a start is reported even for a failed play(), lines 2775-2778), or
-            // cancelPlayback removes it (lines 2419-2425). Dropped now, it would go while a play is on its way to it
-            // (root CLAUDE.md, One plugin per conversation). A newer play not yet at its onPlaybackChanging doesn't
-            // hold the drop back: it would throw there on the empty player (currentItem(activePlayer).ServerId, line
-            // 3617), and every later play. Limits: a newer change to the same book isn't told apart from the refused
-            // play's own, and a Stop has already forgotten a change past its stop that goes on all the same (Jellyfin's
-            // stop finds nothing to stop on the emptied player, line 4066): the player is dropped then, and that
-            // change's start makes it current again.
+            // (changeAt: jellyfin-web's onPlaybackChanging has stopped that player and named another item): for a
+            // server item, that change's start replaces it (a start is reported even for a failed play(), lines
+            // 2775-2778), or cancelPlayback removes it (lines 2419-2425). Dropped now, it would go while a play past
+            // its onPlaybackChanging is on its way to it (root CLAUDE.md, One plugin per conversation). A newer play
+            // not yet at its onPlaybackChanging doesn't hold the drop back: it would throw there on the empty player
+            // (currentItem(activePlayer).ServerId, line 3617), and every later play. Limits: a newer change to the
+            // same book isn't told apart from the refused play's own; a Stop has already forgotten a change past its
+            // stop that goes on all the same (Jellyfin's stop finds nothing to stop on the emptied player, line 4066):
+            // the player is dropped then, and that change's start makes it current again; and a newer change to a
+            // reader's item or a URL that fails reports nothing (lines 2659-2672): the player stays current with
+            // nothing loaded, as with no plugin (Jellyfin's bug, Web Client Fixes').
             if (!changePastStop()) {
                 letGoOther(watchedPm);
             }
