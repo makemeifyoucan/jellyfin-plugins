@@ -1530,10 +1530,10 @@
             // cancelPlayback removes it (lines 2419-2425). Dropped now, it would go while a play is on its way to it
             // (root CLAUDE.md, One plugin per conversation). A newer play not yet at its onPlaybackChanging doesn't
             // hold the drop back: it would throw there on the empty player (currentItem(activePlayer).ServerId, line
-            // 3617), and every later play. Limits: a newer change to the same book (by Id) isn't told apart from the
-            // refused play's own, and a Stop has already forgotten a change past its stop that goes on all the same
-            // (Jellyfin's stop finds nothing to stop on the emptied player, line 4066): the player is dropped then,
-            // and that change's start makes it current again.
+            // 3617), and every later play. Limits: a newer change to the same book isn't told apart from the refused
+            // play's own, and a Stop has already forgotten a change past its stop that goes on all the same (Jellyfin's
+            // stop finds nothing to stop on the emptied player, line 4066): the player is dropped then, and that
+            // change's start makes it current again.
             if (!changePastStop()) {
                 letGoOther(watchedPm);
             }
