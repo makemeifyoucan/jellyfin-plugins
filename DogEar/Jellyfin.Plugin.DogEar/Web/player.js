@@ -1516,11 +1516,14 @@
             if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
                 deps.loading.hide();
             }
-            // No start will be reported to replace that player, unless a change of item this play doesn't end is
-            // under way (a newer play, its stop naming another item): that change's start replaces it, or its own
-            // Stop or refusal lets it go. Dropped now, it would go while a play is on its way (root CLAUDE.md, One
-            // plugin per conversation), announced as no player until that start.
-            if (!changeUnderWay()) {
+            // No start will be reported to replace that player, unless a newer change of item is past its stop
+            // (changeAt: jellyfin-web's onPlaybackChanging has stopped that player and named another item): that
+            // change's start replaces it, or a failure cancelPlayback answers removes it (playbackmanager.js 12.4
+            // lines 2419-2425). Dropped now, it would go while a play is on its way to it (root CLAUDE.md, One plugin
+            // per conversation). A newer play not yet at its onPlaybackChanging doesn't hold the drop back: it would
+            // throw there on the empty player (currentItem(activePlayer).ServerId, line 3617), and every later play.
+            changeUnderWay(); // forgets a change past PLAY_SETTLES
+            if (!changeAt) {
                 letGoOther(watchedPm);
             }
             return new Promise(noop);
