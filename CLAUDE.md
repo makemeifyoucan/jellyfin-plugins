@@ -76,10 +76,14 @@ as its last line, and exits non-zero on a failure.
   changing its state or its media element, or changing how it plays. Getting a player out of the way isn't acting on it:
   a plugin may have playbackManager drop its own players (Jellyfin's, for Web Client Fixes) as its current one, and any
   other player only while that player is left current with nothing loaded (playbackManager's `currentItem` empty for it)
-  and no play under way is bound for it (the user's decision, 2026-12-15). DogEar drops Jellyfin's own audio player
-  (`htmlaudioplayer`, or the desktop app's `mpvaudioplayer`) left that way after a song as a book starts in DogEar's
-  player, when the book's start never comes (refused, or stopped as its file loads), as jellyfin-web's
-  `removeCurrentPlayer` would; while the book starts, it passes a Pause or a Play meant for the book (`pause`,
+  and no play under way that is bound for it has reached jellyfin-web's `onPlaybackChanging` yet (the user's decisions,
+  2026-12-15). A play past its stop in `onPlaybackChanging` has emptied the player itself and is loading its own item
+  into it (playbackmanager.js v12.4 line 3635). A play that hasn't reached it yet would throw there on the empty player
+  (`currentItem(activePlayer).ServerId`, line 3617), so dropping the player first lets it play. DogEar drops Jellyfin's
+  own audio player (`htmlaudioplayer`, or the desktop app's `mpvaudioplayer`) left that way after a song as a book
+  starts in DogEar's player, when the book's start never comes (refused, or stopped as its file loads), as
+  jellyfin-web's `removeCurrentPlayer` would, even while a song picked after the book, not yet at `onPlaybackChanging`,
+  is on its way to that player; while the book starts, it passes a Pause or a Play meant for the book (`pause`,
   `unpause`, `playPause`) on naming its own player, and a Stop (`stop`) too once the book's file has come to it
   (`DogEar/CLAUDE.md` *DogEar's code*). In the Android app, Web Client Fixes' stale-player fix drops the same
   left-behind player too, by clearing the current player alone, with no `playerchange`; it leaves other plugins' players
