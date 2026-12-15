@@ -58,11 +58,11 @@ is recorded. Measurements stay on your server in `plugins/configurations/HomeLoa
 
 ## Cost
 
-Switched off, nothing is added to the page; the server only checks the setting when it serves `index.html`. Switched
-on, each device loads one small script (about 11 KB, cached), which watches the page and sends one report per measured
-load. The page that carries the script still goes out compressed as the device asks (about 1.5 KB with Brotli), and a
-reload of an unchanged page gets a 304, as Jellyfin answers it without the probe. In tests in Jellyfin 12.4's web client,
-its numbers matched an outside measurement of the same loads to within 1 ms.
+Switched off, nothing is added to the page; the server only checks the setting when it serves `index.html`. Switched on,
+each device loads one small script (about 8 KB, cached; the build strips its comments), which watches the page and sends
+one report per measured load. The page that carries the script still goes out compressed as the device asks (about
+1.5 KB with Brotli), and a reload of an unchanged page gets a 304, as Jellyfin answers it without the probe. In tests in
+Jellyfin 12.4's web client, its numbers matched an outside measurement of the same loads to within 1 ms.
 
 ## Build
 
@@ -72,5 +72,6 @@ its numbers matched an outside measurement of the same loads to within 1 ms.
     npm ci                                      # once, at the repository root
     node tests/js/page.test.js
 
-A compiler or analyzer warning, an unused using included, fails the build (the repository's `Directory.Build.targets`).
-While you fix one, `-p:TreatWarningsAsErrors=false` builds past it.
+A build needs Node.js (18.14 or later): it strips `probe.js`'s comments as it embeds it (the repository's
+`tools/strip.js`). A compiler or analyzer warning, an unused using included, fails the build (the repository's
+`Directory.Build.targets`). While you fix one, `-p:TreatWarningsAsErrors=false` builds past it.

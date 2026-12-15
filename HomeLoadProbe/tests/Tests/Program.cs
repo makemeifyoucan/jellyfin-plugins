@@ -146,12 +146,26 @@ Check("1.0.1: saving again after a clear writes nothing older", File.ReadAllText
 var scriptCtl = Controller(cs, null);
 scriptCtl.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&show=1");
 var script = scriptCtl.GetScript() as FileStreamResult;
-var scriptText = script is null ? string.Empty : new StreamReader(script.FileStream).ReadToEnd();
+var scriptBytes = Array.Empty<byte>();
+if (script is not null)
+{
+    using var copy = new MemoryStream();
+    script.FileStream.CopyTo(copy);
+    scriptBytes = copy.ToArray();
+}
+
+var scriptText = Encoding.UTF8.GetString(scriptBytes);
 Check("api: probe.js served", script is not null && script.ContentType.StartsWith("application/javascript", StringComparison.Ordinal) && scriptText.Contains("__homeLoadProbe", StringComparison.Ordinal));
 Check("api: versioned probe.js is immutable", scriptCtl.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal));
 var plainCtl = Controller(cs, null);
 plainCtl.GetScript();
 Check("api: unversioned probe.js revalidates", plainCtl.Response.Headers.CacheControl.ToString() == "no-cache");
+// Devices get node tools/strip.js's output on Web/probe.js, byte for byte: the build strips it (Strip="true" in the
+// project) and GetScript sends the resource as it is.
+var (probeStripped, probeWhy) = StrippedByTool("probe.js");
+Check("api: probe.js is sent as tools/strip.js leaves it, byte for byte", probeStripped is not null && scriptBytes.AsSpan().SequenceEqual(probeStripped),
+    probeStripped is null ? probeWhy
+    : $"{scriptBytes.Length} bytes sent, {probeStripped.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin HomeLoadProbe builds it)");
 
 // ---------------- Two copies of the plugin in one server
 // Jellyfin 12.4 loads plugins only as it starts. After an older version is installed over a newer one it loads both at
@@ -689,6 +703,98 @@ await pageApp.StopAsync();
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
+
+// Web/<name> as node tools/strip.js leaves it, from the repository's files; or why it couldn't run.
+static (byte[]? Bytes, string Why) StrippedByTool(string name)
+{
+    var repo = RepoRoot();
+    if (repo is null)
+    {
+        return (null, "no repository holding the suite");
+    }
+
+    string? dir = null;
+    try
+    {
+        dir = Directory.CreateTempSubdirectory("hlp-strip-").FullName;
+        var output = Path.Combine(dir, name);
+        var source = Path.Combine(repo, "HomeLoadProbe", "Jellyfin.Plugin.HomeLoadProbe", "Web", name);
+        var (exit, errors) = RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = source, ["STRIP_OUT"] = output });
+        return exit == 0 ? (File.ReadAllBytes(output), string.Empty)
+            : (null, exit is null ? $"tools/strip.js: {errors}" : $"tools/strip.js: exit {exit}, {errors}");
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        return (null, "tools/strip.js's files didn't write or read: " + ex.Message);
+    }
+    finally
+    {
+        if (dir is not null)
+        {
+            try
+            {
+                Directory.Delete(dir, true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A temp folder left behind fails no check.
+            }
+        }
+    }
+}
+
+// The repository holding the suite's build folder: the first folder up with a build.sh (the build maps source paths, so
+// CallerFilePath can't; and a worktree inside another checkout must not reach that checkout's copy). Null when none.
+static string? RepoRoot()
+{
+    var up = new DirectoryInfo(AppContext.BaseDirectory);
+    while (up is not null && !File.Exists(Path.Combine(up.FullName, "build.sh")))
+    {
+        up = up.Parent;
+    }
+
+    return up?.FullName;
+}
+
+// node with these arguments and environment: its exit code (null when it didn't run, or it or a process it started kept
+// its output open past a minute) and what it printed on stderr, or why.
+static (int? Exit, string Errors) RunNode(string[] args, Dictionary<string, string> env)
+{
+    var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+    foreach (var (name, value) in env)
+    {
+        start.Environment[name] = value;
+    }
+
+    try
+    {
+        using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
+        // Both read asynchronously, so the timeout below holds while node hangs with its streams open, and the reads
+        // share it: a process node started can hold them open after node ends.
+        var errors = run.StandardError.ReadToEndAsync();
+        var output = run.StandardOutput.ReadToEndAsync();
+        if (!Task.WaitAll([run.WaitForExitAsync(), output, errors], TimeSpan.FromMinutes(1)))
+        {
+            // Kill reaches node and what it started while node runs; a process node left behind once it ended isn't
+            // node's any more, and goes on until it ends by itself. What node wrote on stderr says why, when its end
+            // closed it.
+            run.Kill(true);
+            var said = errors.Wait(TimeSpan.FromSeconds(1)) ? errors.Result.Trim() : string.Empty;
+            return (null, "node, or a process it started, didn't end within a minute" + (said.Length > 0 ? ": " + said : string.Empty));
+        }
+
+        return (run.ExitCode, errors.Result.Trim());
+    }
+    catch (System.ComponentModel.Win32Exception ex)
+    {
+        return (null, "node didn't run: " + ex.Message);
+    }
+    catch (AggregateException ex)
+    {
+        // Task.WaitAll when a read failed, or Kill when part of node's tree couldn't be stopped.
+        return (null, "node's run failed: " + ex.InnerException?.Message);
+    }
+}
 
 // A fake of one of Jellyfin's interfaces: each call answered by a function of the method and its arguments.
 class Fake<T> : DispatchProxy
