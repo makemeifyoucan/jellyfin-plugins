@@ -2710,6 +2710,35 @@ run(async () => {
         { songOn, named, stopCalls: stopCalls.length, streams: t.pm.streamInfos.map(s => s.item.Id), changing: t.hub.changing() });
         done(t, `song then book: stop ${when}`);
     }
+    {
+        // A song picked while a book's file loads after a song (its play() has come), and Stop at once: the song's play
+        // is on its way, bound for Jellyfin's own player, which is still current with nothing loaded. The Stop goes to
+        // this player, and that player is dropped there, though a play is bound for it: left current, the song's
+        // change of item would throw at currentItem(activePlayer).ServerId (`playbackmanager.js` 12.4 line 3617), the
+        // song would be lost, and every later play with it. Kept on purpose (dogear-letgo-during-newer-move).
+        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
+        const B = book('b2', 20);
+        const t = await setup({ items: { a1: book('a1', 30), b2: B }, pm: { jellyfinPlayer: true }, durationOf: (url, itemId) => (itemId === 'b2' ? null : undefined) });
+        await t.pm.play({ items: [book('a1', 30)] });
+        await turns();
+        await t.pm.play({ items: [song('s1'), B] });
+        await turns();
+        t.pm.jellyfinEnded();
+        await turns();
+        const loading = t.hub.item() === B && t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer && !t.pm.currentItem(t.pm.jellyfinPlayer);
+        const picked = t.pm.play({ items: [song('s2')] });
+        await t.pm.stop();
+        const dropped = t.pm.getCurrentPlayer() === null;
+        await picked;
+        await turns();
+        await t.pm.play({ items: [song('s3')] });
+        await turns();
+        check('a song picked while a book\'s file loads after a song, Stop at once: Jellyfin\'s player dropped at the Stop, so the song '
+            + 'and a later one play', loading && dropped && t.pm.jellyfinPlays.join() === 's1,s2,s3' && t.pm.failedPlays.length === 0
+            && reportsOf(t, 'start', 'b2').length === 0,
+        { loading, dropped, jellyfin: t.pm.jellyfinPlays, failed: t.pm.failedPlays });
+        done(t, 'song then book: a song picked, then Stop');
+    }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a stop during a stream change
     // The seek's new stream waits for the profile (a promise the test releases): the stop lands before jellyfin-web sets
