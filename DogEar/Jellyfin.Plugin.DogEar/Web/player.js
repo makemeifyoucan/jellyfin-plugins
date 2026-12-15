@@ -1516,7 +1516,13 @@
             if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
                 deps.loading.hide();
             }
-            letGoOther(watchedPm); // no start will be reported to replace it
+            // No start will be reported to replace that player, unless a change of item this play doesn't end is
+            // under way (a newer play, its stop naming another item): that change's start replaces it, or its own
+            // Stop or refusal lets it go. Dropped now, it would go while a play is on its way (root CLAUDE.md, One
+            // plugin per conversation), announced as no player until that start.
+            if (!changeUnderWay()) {
+                letGoOther(watchedPm);
+            }
             return new Promise(noop);
         }
 

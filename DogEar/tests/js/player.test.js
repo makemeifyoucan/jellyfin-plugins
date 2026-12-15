@@ -2711,6 +2711,50 @@ run(async () => {
         done(t, `song then book: stop ${when}`);
     }
     {
+        // The same Stop, then, within 15 s, another song that moves on to a book: that change of item (onPlaybackChanging)
+        // leaves Jellyfin's player current with nothing loaded again, for the new book's start to replace. The stopped
+        // start's play() comes first, and isn't played; Jellyfin's player stays current until the new book's start
+        // replaces it, as the newer play is under way (the root CLAUDE.md: no player is dropped while a play is on its
+        // way). Before, letGoOther dropped it there: a playerchange with no player, the now-playing bar gone until the
+        // new book started (dogear-letgo-during-newer-move).
+        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
+        const B = book('b2', 20), B2 = book('b2', 20);
+        let asked = 0;
+        const gates = [];
+        const held = [0, 1].map(() => new Promise(r => gates.push(r)));
+        const profile = item => (item && item.Id === 'b2' ? held[Math.min(asked++, 1)].then(() => browserProfile()) : browserProfile());
+        const t = await setup({ items: { a1: book('a1', 30), b2: B }, profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [book('a1', 30)] }); // this player's first play: it watches playbackManager from here
+        await turns();
+        await t.pm.play({ items: [song('s1'), B] });
+        await turns();
+        t.pm.jellyfinEnded();
+        await turns();
+        await t.pm.stop();
+        await turns();
+        const droppedAtStop = t.pm.getCurrentPlayer() === null;
+        t.clock(3000);
+        await turns();
+        await t.pm.play({ items: [song('s2'), B2] });
+        await turns();
+        t.pm.jellyfinEnded();
+        await turns();
+        const newerOnItsWay = t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer && !t.pm.currentItem(t.pm.jellyfinPlayer) && t.hub.changing() > 0 && asked === 2;
+        const changes = [];
+        t.deps.events.on(t.pm, 'playerchange', (e, player, target, previous) => changes.push([player && player.id, previous && previous.id]));
+        gates[0]();
+        await turns();
+        const kept = t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer && notPlayed(t) === 1;
+        gates[1]();
+        await turns();
+        check('a song\'s book start stopped, then another song moves on to a book: the stopped start\'s play(), coming during that change, '
+            + 'isn\'t played, and Jellyfin\'s player stays current until the new book\'s start replaces it', droppedAtStop && newerOnItsWay && kept
+            && t.hub.item() === B2 && t.pm.getCurrentPlayer() === t.player && reportsOf(t, 'start', 'b2').length === 1
+            && JSON.stringify(changes) === JSON.stringify([['dogearplayer', 'htmlaudioplayer']]),
+        { droppedAtStop, newerOnItsWay, kept, item: t.hub.item() && t.hub.item().Id, changes, notPlayed: notPlayed(t) });
+        done(t, 'song then book: stop, then another song and book');
+    }
+    {
         // A song picked while a book's file loads after a song (its play() has come), and Stop at once: the song's play
         // is on its way, bound for Jellyfin's own player, which is still current with nothing loaded. The Stop goes to
         // this player, and that player is dropped there, though a play is bound for it: left current, the song's
