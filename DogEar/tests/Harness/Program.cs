@@ -2,7 +2,6 @@ using System.IO.Compression;
 using System.Net;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
-using System.Text;
 using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Metadata;
@@ -464,7 +463,8 @@ var clientWeb = Directory.CreateTempSubdirectory().FullName;
 // the scripts (Strip="true" in the project); a style sheet as it is.
 byte[] AsSent(string name)
 {
-    using var stream = typeof(ClientController).Assembly.GetManifestResourceStream("Jellyfin.Plugin.DogEar.Web." + name)!;
+    using var stream = typeof(ClientController).Assembly.GetManifestResourceStream("Jellyfin.Plugin.DogEar.Web." + name)
+        ?? throw new InvalidOperationException("no web file " + name);
     using var copy = new MemoryStream();
     stream.CopyTo(copy);
     return copy.ToArray();

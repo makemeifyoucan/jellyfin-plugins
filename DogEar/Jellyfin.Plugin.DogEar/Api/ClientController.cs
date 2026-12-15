@@ -151,10 +151,10 @@ public sealed class ClientController : DogEarControllerBase
 
     // An embedded web file as sent, as the build left it (the scripts without their comments: Strip="true" in the
     // project, tools/strip.js; about two fifths less to download), and with Brotli and gzip at their smallest (Brotli's
-    // quality 11: audiobooks.js came to about two thirds of what Jellyfin's Brotli at its fastest made of it); null for
-    // a name the plugin doesn't hold.
+    // quality 11: audiobooks.js came to about two thirds of what Jellyfin's Brotli at its fastest made of it).
     private sealed record WebFile(byte[] Plain, byte[] Brotli, byte[] Gzip)
     {
+        // Null for a name the plugin doesn't hold.
         public static WebFile? Load(string name)
         {
             using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(typeof(Plugin).Namespace + ".Web." + name);
