@@ -146,14 +146,9 @@ Check("1.0.1: saving again after a clear writes nothing older", File.ReadAllText
 var scriptCtl = Controller(cs, null);
 scriptCtl.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&show=1");
 var script = scriptCtl.GetScript() as FileStreamResult;
-var scriptBytes = Array.Empty<byte>();
-if (script is not null)
-{
-    using var copy = new MemoryStream();
-    script.FileStream.CopyTo(copy);
-    scriptBytes = copy.ToArray();
-}
-
+using var scriptCopy = new MemoryStream();
+script?.FileStream.CopyTo(scriptCopy);
+var scriptBytes = scriptCopy.ToArray();
 var scriptText = Encoding.UTF8.GetString(scriptBytes);
 Check("api: probe.js served", script is not null && script.ContentType.StartsWith("application/javascript", StringComparison.Ordinal) && scriptText.Contains("__homeLoadProbe", StringComparison.Ordinal));
 Check("api: versioned probe.js is immutable", scriptCtl.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal));
@@ -729,17 +724,25 @@ static (byte[]? Bytes, string Why) StrippedByTool(string name)
     }
     finally
     {
-        if (dir is not null)
+        DeleteTemp(dir);
+    }
+}
+
+// Deletes a temp folder, if one was made; one left behind fails no check.
+static void DeleteTemp(string? dir)
+{
+    try
+    {
+        if (dir is null)
         {
-            try
-            {
-                Directory.Delete(dir, true);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // A temp folder left behind fails no check.
-            }
+            return;
         }
+
+        Directory.Delete(dir, true);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        // Left behind.
     }
 }
 
