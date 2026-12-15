@@ -46,10 +46,12 @@ more.
   conversation*): it makes playbackManager drop it as its current one, as jellyfin-web's `removeCurrentPlayer` would
   (`letGoOther`; *Jellyfin's bugs* in `player.js`). That is at the Stop that ends the book's start (before or after its
   `play()` has come), or when its `play()`, coming after that Stop, isn't played (`unanswered`); past 15 s nothing drops
-  it. The root allows that only while no play under way is bound for the dropped player, and DogEar doesn't check it: a
-  newer play picked meanwhile, for DogEar's player or for Jellyfin's own (a song), may be under way
-  (dogear-letgo-during-newer-move). `leftBehind` names only Jellyfin's audio player (jellyfin-web's `htmlaudioplayer`,
-  the desktop app's `mpvaudioplayer`), not its video player or readers.
+  it. The root allows that only while no play under way is bound for the dropped player. When the `play()` isn't played,
+  DogEar waits while a change of item it doesn't end is under way (`changeUnderWay`): that change's start replaces the
+  player. At a Stop it doesn't wait: a song picked as the book loads is bound for Jellyfin's player, and with that
+  player left current the song's change of item would throw (`playbackmanager.js` 12.4 line 3617), losing the song and
+  every later play (dogear-letgo-during-newer-move). `leftBehind` names only Jellyfin's audio player (jellyfin-web's
+  `htmlaudioplayer`, the desktop app's `mpvaudioplayer`), not its video player or readers.
 - C#: types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape
   stays in one file, and the move checker (`tools/check-moves.sh --plugin DogEar`) holds each one-file type's
   serialized order.
