@@ -9939,10 +9939,10 @@ run(async () => {
             await wait(1300);
             await openQueue(w);
             castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book2', pos: 2 * MIN, paused, rate: 1, boost: false, boostOk: true, sleep: null });
-            await wait(500);
+            await wait(300);
             const count = castSent(calls, 'sessB').length;
             pm.previousTrack(away);
-            await wait(500);
+            await wait(50);
             const after = castSent(calls, 'sessB').slice(count);
             check('cast: book 2 ' + (paused ? 'paused' : 'playing') + ' in its first chapter there: Jellyfin\'s Previous sends no chapter',
                 !after.some(m => m.op === 'chapter'), JSON.stringify(after));

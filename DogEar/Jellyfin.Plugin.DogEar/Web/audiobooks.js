@@ -2775,12 +2775,12 @@
     // shown is still the old one until its details come, and a move of it would replace that start.
     // Returns true for DogEar's move, false for Jellyfin's own, null for none.
     function pausedChapterNav(next) {
-        var c = state.playing && state.detail && pauseKept() && currentChapter();
-        if (!c || (planPending() && state.planned.book !== normId(state.detail.Book.Id))) {
+        var c = state.playing && state.detail && pauseKept() && currentChapter(), pending = planPending();
+        if (!c || (pending && state.planned.book !== normId(state.detail.Book.Id))) {
             return false; // none, or another book's start on its way, its details not yet shown: not the shown book's
         }
         if (!next && !c.Index) {
-            return planPending() ? null : false;
+            return pending ? null : false;
         }
         return !next || !!chapters()[c.Index + 1];
     }
@@ -2791,8 +2791,7 @@
     // files not queued there: a song after one of its files) the press is jellyfin-web's own. A start on its way, or the
     // device controlled from here, has no queue here to keep to.
     function inQueueOrder(pm, next) {
-        var index = currentChapter().Index;
-        var c = chapters()[next ? index + 1 : prevTarget()], file = state.detail.Files[c.FileIndex];
+        var c = chapters()[next ? currentChapter().Index + 1 : prevTarget()], file = state.detail.Files[c.FileIndex];
         if (!audioEl() || planPending() || !file || c.FileIndex === place().file) {
             return Promise.resolve(true);
         }
