@@ -15,10 +15,10 @@
  * the volume, smart rewind after a pause, and the voice boost's sound path.
  *
  * It also works around the bugs of Jellyfin's (jellyfin-web's, the apps') that reach books in it (see "Jellyfin's bugs"),
- * for this player and its element only (one exception: leftBehind): Jellyfin's own players are the Web Client Fixes
- * plugin's to repair, and the two never look for each other. Where both hook the same shared object (playbackManager's
- * play, nextTrack, previousTrack, setCurrentPlaylistItem, stop, seek, pause, unpause and playPause, Events.trigger),
- * each hook goes on to the one it found, and acts only for its own player.
+ * for this player and its element only (leftBehind gets Jellyfin's audio player out of the way, without acting on it):
+ * Jellyfin's own players are the Web Client Fixes plugin's to repair, and the two never look for each other. Where both
+ * hook the same shared object (playbackManager's play, nextTrack, previousTrack, setCurrentPlaylistItem, stop, seek,
+ * pause, unpause and playPause, Events.trigger), each hook goes on to the one it found, and acts only for its own player.
  *
  * window.__dogearPlayer is how audiobooks.js reaches it (see "for DogEar", at the end of the player), and how the
  * player reaches DogEar: through the hooks audiobooks.js sets on it (hub.log, hub.rewindSeconds, hub.ended,
@@ -992,10 +992,10 @@
         // Jellyfin's own player, stopped for a book after a song, stays current with nothing loaded until the book's
         // start is reported (`playbackmanager.js` 12.4 lines 3627-3635, 3366). A play refused here, or stopped as its
         // file loads, never is, and every later play then throws there (3617): that player is let go, as
-        // removeCurrentPlayer would (945-950). Only Jellyfin's own audio player (DogEar/CLAUDE.md: the one exception
-        // to touching only DogEar's players), local and holding nothing: jellyfin-web's (htmlaudioplayer) or the
-        // desktop app's mpv one (jellyfin-desktop native/mpvAudioPlayer.js line 47); its video player and readers are
-        // local players too.
+        // removeCurrentPlayer would (945-950). That gets the player out of the way without acting on it (root
+        // CLAUDE.md, One plugin per conversation; DogEar/CLAUDE.md). Only Jellyfin's own audio player, local and
+        // holding nothing: jellyfin-web's (htmlaudioplayer) or the desktop app's mpv one (jellyfin-desktop
+        // native/mpvAudioPlayer.js line 47); its video player and readers are local players too.
         function leftBehind(pm) {
             try {
                 var cur = pm && pm._currentPlayer, audio = cur && (cur.id === 'htmlaudioplayer' || cur.id === 'mpvaudioplayer');
