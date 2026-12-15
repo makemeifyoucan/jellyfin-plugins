@@ -36,15 +36,15 @@ more.
 ## DogEar's code
 
 - `player.js` and `audiobooks.js` open with a map of their sections: keep it in step with the headers.
-- `player.js` never acts on Jellyfin's players. It gets Jellyfin's own audio player out of the way, which isn't acting
-  on it (the root's *One plugin per conversation*), when that player is left current with nothing loaded after a song as
-  a book starts in DogEar's player (`leftBehind`). While the book's file is on its way, a Pause or a Play meant for the
-  book (`pause`, `unpause`, `playPause`) is passed on naming DogEar's player (`pauseIsMine`), and a Stop (`stop`) too
-  once the file has come to it (`watchStop`); a Stop before then is passed on as it came. When the book's start never
-  comes (its `play()` refused, or the file stopped as it loads), DogEar makes playbackManager drop that player as its
-  current one, as jellyfin-web's `removeCurrentPlayer` would (`letGoOther`; *Jellyfin's bugs* in `player.js`).
-  `leftBehind` names only Jellyfin's audio player (jellyfin-web's `htmlaudioplayer`, the desktop app's
-  `mpvaudioplayer`), not its video player or readers.
+- `player.js` never acts on Jellyfin's players. Jellyfin's own audio player can be left current with nothing loaded
+  after a song as a book starts in DogEar's player (`leftBehind`). While the book's file is on its way, a Pause or a
+  Play meant for the book (`pause`, `unpause`, `playPause`) is passed on naming DogEar's player (`pauseIsMine`); a Stop
+  (`stop`) is too once the file's `play()` has come, until the book starts (`watchStop`), and before then is passed on
+  as it came. Only when the book's start never comes (its `play()` refused, or the file stopped as it loads), DogEar
+  gets that player out of the way, which isn't acting on it (the root's *One plugin per conversation*): it makes
+  playbackManager drop it as its current one, as jellyfin-web's `removeCurrentPlayer` would (`letGoOther`; *Jellyfin's
+  bugs* in `player.js`). `leftBehind` names only Jellyfin's audio player (jellyfin-web's `htmlaudioplayer`, the desktop
+  app's `mpvaudioplayer`), not its video player or readers.
 - C#: types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape
   stays in one file, and the move checker (`tools/check-moves.sh --plugin DogEar`) holds each one-file type's
   serialized order.
