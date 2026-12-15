@@ -146,21 +146,29 @@ Check("1.0.1: saving again after a clear writes nothing older", File.ReadAllText
 var scriptCtl = Controller(cs, null);
 scriptCtl.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&show=1");
 var script = scriptCtl.GetScript() as FileStreamResult;
+using var scriptServed = script?.FileStream;
 using var scriptCopy = new MemoryStream();
-script?.FileStream.CopyTo(scriptCopy);
+scriptServed?.CopyTo(scriptCopy);
 var scriptBytes = scriptCopy.ToArray();
 var scriptText = Encoding.UTF8.GetString(scriptBytes);
 Check("api: probe.js served", script is not null && script.ContentType.StartsWith("application/javascript", StringComparison.Ordinal) && scriptText.Contains("__homeLoadProbe", StringComparison.Ordinal));
 Check("api: versioned probe.js is immutable", scriptCtl.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal));
 var plainCtl = Controller(cs, null);
-plainCtl.GetScript();
+(plainCtl.GetScript() as FileStreamResult)?.FileStream.Dispose();
 Check("api: unversioned probe.js revalidates", plainCtl.Response.Headers.CacheControl.ToString() == "no-cache");
 // Devices get node tools/strip.js's output on Web/probe.js, byte for byte: the build strips it (Strip="true" in the
-// project) and GetScript sends the resource as it is.
-var (probeStripped, probeWhy) = StrippedByTool("probe.js");
-Check("api: probe.js is sent as tools/strip.js leaves it, byte for byte", probeStripped is not null && scriptBytes.AsSpan().SequenceEqual(probeStripped),
-    probeStripped is null ? probeWhy
-    : $"{scriptBytes.Length} bytes sent, {probeStripped.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin HomeLoadProbe builds it)");
+// project) and GetScript sends the resource as it is. Every script the plugin holds is checked, not only probe.js (as
+// GetScript sends it; any other as it is embedded): a new script left unmarked would reach devices with its comments.
+const string WebPrefix = "Jellyfin.Plugin.HomeLoadProbe.Web.";
+var scriptNames = typeof(Plugin).Assembly.GetManifestResourceNames().Where(n => n.StartsWith(WebPrefix, StringComparison.Ordinal) && n.EndsWith(".js", StringComparison.OrdinalIgnoreCase))
+    .Select(n => n[WebPrefix.Length..]).Order(StringComparer.Ordinal).ToArray();
+foreach (var name in scriptNames)
+{
+    var sent = name == "probe.js" ? scriptBytes : Embedded(WebPrefix + name);
+    var (fromTool, why) = StrippedByTool(name);
+    Check($"api: {name} is sent as tools/strip.js leaves it, byte for byte", fromTool is not null && sent.AsSpan().SequenceEqual(fromTool),
+        fromTool is null ? why : $"{sent.Length} bytes sent, {fromTool.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin HomeLoadProbe builds it)");
+}
 
 // ---------------- Two copies of the plugin in one server
 // Jellyfin 12.4 loads plugins only as it starts. After an older version is installed over a newer one it loads both at
@@ -716,6 +724,12 @@ static (byte[]? Bytes, string Why) StrippedByTool(string name)
         dir = Directory.CreateTempSubdirectory("hlp-strip-").FullName;
         var output = Path.Combine(dir, name);
         var source = Path.Combine(repo, "HomeLoadProbe", "Jellyfin.Plugin.HomeLoadProbe", "Web", name);
+        if (!File.Exists(source))
+        {
+            // A resource's name joins its folders with dots: Web/sub/x.js is Web.sub.x.js.
+            return (null, $"no Web/{name} in the repository: a script in a folder under Web/, or under another name, needs its own source path here");
+        }
+
         var (exit, errors) = RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = source, ["STRIP_OUT"] = output });
         return exit == 0 ? (File.ReadAllBytes(output), string.Empty)
             : (null, exit is null ? $"tools/strip.js: {errors}" : $"tools/strip.js: exit {exit}, {errors}");
@@ -728,6 +742,15 @@ static (byte[]? Bytes, string Why) StrippedByTool(string name)
     {
         DeleteTemp(dir);
     }
+}
+
+// A resource of the plugin's DLL, as it is embedded.
+static byte[] Embedded(string resource)
+{
+    using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(resource)!; // listed by GetManifestResourceNames
+    using var copy = new MemoryStream();
+    stream.CopyTo(copy);
+    return copy.ToArray();
 }
 
 // Deletes a temp folder, if one was made; one left behind fails no check.
@@ -784,11 +807,11 @@ static (int? Exit, string Errors) RunNode(string[] args, Dictionary<string, stri
             // node's any more, and goes on until it ends by itself. What node wrote on stderr says why, when its end
             // closed it.
             run.Kill(true);
-            var said = errors.Wait(TimeSpan.FromSeconds(1)) ? errors.Result.Trim() : string.Empty;
+            var said = errors.Wait(TimeSpan.FromSeconds(1)) ? OneLine(errors.Result) : string.Empty;
             return (null, "node, or a process it started, didn't end within a minute" + (said.Length > 0 ? ": " + said : string.Empty));
         }
 
-        return (run.ExitCode, errors.Result.Trim());
+        return (run.ExitCode, OneLine(errors.Result));
     }
     catch (System.ComponentModel.Win32Exception ex)
     {
@@ -800,6 +823,10 @@ static (int? Exit, string Errors) RunNode(string[] args, Dictionary<string, stri
         return (null, "node's run failed: " + ex.InnerException?.Message);
     }
 }
+
+// Text on one line, its lines joined by " | ": build.sh shows a failed suite's FAIL lines, so the whole cause has to be
+// on the FAIL line.
+static string OneLine(string text) => string.Join(" | ", text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
 
 // A fake of one of Jellyfin's interfaces: each call answered by a function of the method and its arguments.
 class Fake<T> : DispatchProxy
