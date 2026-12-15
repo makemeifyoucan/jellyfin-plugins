@@ -334,18 +334,6 @@
         return state.planned.pause || (state.playing && state.paused && !planPending() && { held: true });
     }
 
-    // Where Previous goes (a chapter's index, -1 for none): the chapter's start, or the chapter before near its start.
-    function prevTarget() {
-        var c = currentChapter();
-        if (!c) {
-            return -1;
-        }
-        var into = bookPos() - c.BookStartTicks;
-        // 0 turns the restart off: Previous always goes to the chapter before (the first chapter restarts).
-        var threshold = (cfg && cfg.PreviousChapterThresholdSeconds != null ? cfg.PreviousChapterThresholdSeconds : 5) * TICKS;
-        return threshold > 0 && into > threshold ? c.Index : Math.max(0, c.Index - 1);
-    }
-
     // ------------------------------------------------------------------ book data
 
     // A book's requests on their way: {p: the newest, n: how many, k: how many sent, done: the newest answered,
@@ -2312,6 +2300,18 @@
 
     function prevChapter() {
         goChapter(prevTarget());
+    }
+
+    // Where Previous goes (a chapter's index, -1 for none): the chapter's start, or the chapter before near its start.
+    function prevTarget() {
+        var c = currentChapter();
+        if (!c) {
+            return -1;
+        }
+        var into = bookPos() - c.BookStartTicks;
+        // 0 turns the restart off: Previous always goes to the chapter before (the first chapter restarts).
+        var threshold = (cfg && cfg.PreviousChapterThresholdSeconds != null ? cfg.PreviousChapterThresholdSeconds : 5) * TICKS;
+        return threshold > 0 && into > threshold ? c.Index : Math.max(0, c.Index - 1);
     }
 
     function nextChapter() {
