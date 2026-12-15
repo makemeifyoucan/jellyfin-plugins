@@ -39,12 +39,15 @@ more.
 - `player.js` never acts on Jellyfin's players. Jellyfin's own audio player can be left current with nothing loaded
   after a song as a book starts in DogEar's player (`leftBehind`). While the book's file is on its way, a Pause or a
   Play meant for the book (`pause`, `unpause`, `playPause`) is passed on naming DogEar's player (`pauseIsMine`); a Stop
-  (`stop`) is too once the file's `play()` has come, until the book starts (`watchStop`), and before then is passed on
-  as it came. Only when the book's start never comes (its `play()` refused, or the file stopped as it loads), DogEar
-  gets that player out of the way, which isn't acting on it (the root's *One plugin per conversation*): it makes
+  (`stop`) is too once the file's `play()` has come (`watchStop`), and before then is passed on as it came. The Stop,
+  and a Pause or a Play before the file's `play()` has come, go there only while the move is under 15 s old
+  (`PLAY_SETTLES`; past that, a limit: dogear-stop-while-loading-limits). When the book's start never comes, DogEar gets
+  that player out of the way, which isn't acting on it (the root's *One plugin per conversation*): it makes
   playbackManager drop it as its current one, as jellyfin-web's `removeCurrentPlayer` would (`letGoOther`; *Jellyfin's
-  bugs* in `player.js`). `leftBehind` names only Jellyfin's audio player (jellyfin-web's `htmlaudioplayer`, the desktop
-  app's `mpvaudioplayer`), not its video player or readers.
+  bugs* in `player.js`). That is at the Stop that ends the book's start (before or after its `play()` has come), or when
+  its `play()` is refused. The play under way then is DogEar's own: a newer one, bound for DogEar's player too, may also
+  be under way (dogear-letgo-during-newer-move). `leftBehind` names only Jellyfin's audio player (jellyfin-web's
+  `htmlaudioplayer`, the desktop app's `mpvaudioplayer`), not its video player or readers.
 - C#: types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape
   stays in one file, and the move checker (`tools/check-moves.sh --plugin DogEar`) holds each one-file type's
   serialized order.
