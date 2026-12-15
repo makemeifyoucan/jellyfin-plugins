@@ -699,6 +699,8 @@ await pageApp.StopAsync();
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
+// ---------------- Helpers
+
 // Web/<name> as node tools/strip.js leaves it, from the repository's files; or why it couldn't run.
 static (byte[]? Bytes, string Why) StrippedByTool(string name)
 {
