@@ -459,7 +459,6 @@ var wrongGzip = WrongAnswers(ClientController.AcceptsGzip, ("gzip, deflate", tru
     ("gzip;q=0, *", false), ("*;q=0", false), ("br", false), ("identity", false), (string.Empty, false));
 Check("Accept-Encoding: gzip taken by name or else \"*\", with a q above 0; a coding named outranks \"*\" wherever it is", wrongGzip.Length == 0, wrongGzip);
 
-var clientWeb = Directory.CreateTempSubdirectory().FullName;
 // A file as DogEar sends it, before compression: the embedded resource, which the build stripped of its comments for
 // the scripts (Strip="true" in the project); a style sheet as it is.
 byte[] AsSent(string name)
@@ -488,7 +487,7 @@ if (webMissing.Length > 0)
 // compression; the HTTP checks below hold the compressed ones to them). Every one, not only player.js and
 // audiobooks.js: a new script left unmarked (Strip="true" in the project) would reach devices with its comments.
 var repo = RepoRoot();
-foreach (var name in webResources.Where(n => n.EndsWith(".js", StringComparison.Ordinal)))
+foreach (var name in webResources.Where(n => n.EndsWith(".js", StringComparison.OrdinalIgnoreCase)))
 {
     var (fromTool, why) = StrippedByTool(name);
     var sentBytes = AsSent(name);
@@ -496,6 +495,7 @@ foreach (var name in webResources.Where(n => n.EndsWith(".js", StringComparison.
         fromTool is null ? why : $"{sentBytes.Length} bytes sent, {fromTool.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin DogEar builds it)");
 }
 
+var clientWeb = Directory.CreateTempSubdirectory().FullName;
 var player = AsSent("player.js"); // DogEar's player as sent, also the bytes of a file of Jellyfin's own and of an API answer
 File.WriteAllBytes(Path.Combine(clientWeb, "main.js"), player); // a file of Jellyfin's own, the size of DogEar's player
 var clientBuilder = WebApplication.CreateBuilder();
@@ -656,6 +656,12 @@ return fail == 0 ? 0 : 1;
         dir = Directory.CreateTempSubdirectory("dogear-strip-").FullName;
         var output = Path.Combine(dir, name);
         var source = Path.Combine(repo, "DogEar", "Jellyfin.Plugin.DogEar", "Web", name);
+        if (!File.Exists(source))
+        {
+            // A resource's name joins its folders with dots: Web/sub/x.js is Web.sub.x.js.
+            return (null, $"no Web/{name} in the repository: a script in a folder under Web/, or under another name, needs its own source path here");
+        }
+
         var (exit, _, errors) = RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = source, ["STRIP_OUT"] = output });
         return exit == 0 ? (File.ReadAllBytes(output), string.Empty)
             : (null, exit is null ? $"tools/strip.js: {errors}" : $"tools/strip.js: exit {exit}, {errors}");
