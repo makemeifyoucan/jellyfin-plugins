@@ -460,7 +460,9 @@ var wrongGzip = WrongAnswers(ClientController.AcceptsGzip, ("gzip, deflate", tru
 Check("Accept-Encoding: gzip taken by name or else \"*\", with a q above 0; a coding named outranks \"*\" wherever it is", wrongGzip.Length == 0, wrongGzip);
 
 var clientWeb = Directory.CreateTempSubdirectory().FullName;
-byte[] Embedded(string name)
+// A file as DogEar sends it, before compression: the embedded resource, which the build stripped of its comments for
+// the scripts (Strip="true" in the project); a style sheet as it is.
+byte[] AsSent(string name)
 {
     using var stream = typeof(ClientController).Assembly.GetManifestResourceStream("Jellyfin.Plugin.DogEar.Web." + name)!;
     using var copy = new MemoryStream();
@@ -468,94 +470,10 @@ byte[] Embedded(string name)
     return copy.ToArray();
 }
 
-// A script's source as the server reads it: one byte order mark left out, as its StreamReader does.
-string Source(string name)
-{
-    var text = Encoding.UTF8.GetString(Embedded(name));
-    return text.StartsWith('\ufeff') ? text[1..] : text;
-}
-
-// A file as DogEar sends it, from the server's own code (ClientController.AsSent, which its responses compress): a
-// script without its comments, a style sheet as it is.
-byte[] AsSent(string name) => ClientController.AsSent(name) ?? throw new InvalidOperationException("no web file " + name);
-
-// The scripts go out without their comments (dogear-strip-comments-served, as Web Client Fixes' since its 0.15.0).
-// StripComments on the edges of its rule, each case with what it gives...
-var stripEdges = new[]
-{
-    ("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n", "var a = 1; // kept\nvar b = '//not a comment';"),
-    ("/* one line */ var a;\n// gone\nvar b;", "/* one line */ var a;\nvar b;"),
-    ("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n", "if (a) {\nb()\n(c)\n}"),
-    // The header (Web Client Fixes' header cases): it goes only when nothing but white space and comments follows its
-    // */, and its */ is the first after its /*.
-    ("/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
-    ("/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
-    ("/*/\n still comment */\nvar a;", "var a;"),
-    ("/**/\nvar a;", "var a;"),
-    ("/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
-    ("/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
-    ("/* a */ // x\ry;\nz;", "/* a */ // x\ry;\nz;"),
-    ("/* a */ // x\u2028y;\nz;", "/* a */ // x\u2028y;\nz;"),
-    ("/* a */ // x\u2029y;\nz;", "/* a */ // x\u2029y;\nz;"),
-    ("/* a\r\n */ // b\r\nx;", "x;"),
-    // A line starting with // goes only after the header, and only when it holds only comments (a \r, U+2028 or U+2029
-    // ends one): a header that stays keeps its line holding its */, and code after such a terminator stays.
-    ("/* a\n// b */ code(); /* c */\n// d\nx();", "/* a\n// b */ code(); /* c */\nx();"),
-    ("foo();\n  // note\rbar();\nbaz();", "foo();\n// note\rbar();\nbaz();"),
-    ("foo();\n  // note\u2028bar();\nbaz();", "foo();\n// note\u2028bar();\nbaz();"),
-    ("foo();\n  // note\u2029bar();\nbaz();", "foo();\n// note\u2029bar();\nbaz();"),
-    ("foo();\n// a\r // b\u2028/* c */\u2029\nbaz();", "foo();\nbaz();"),
-    ("/* a\n */ // x\r// y\u2028/* z */\nw;", "w;"),
-};
-Check("StripComments: a comment's text inside a line of code stays (only whole lines go); indentation and blank lines go, every other line break stays; the header goes whole, and only when nothing but comments follows its */; a // line goes only after the header, and only when it holds only comments",
-    stripEdges.All(c => ClientController.StripComments(c.Item1) == c.Item2), string.Join(" | ", stripEdges.Select(c => ClientController.StripComments(c.Item1))));
-
-// ...and against strip() in tools/check-served.js, a JavaScript copy of the plugins' StripComments, which every build
-// holds the shipped scripts to (the same code stripped): both must give the same text, on DogEar's scripts and on the
-// edges of the rule (Web Client Fixes' cases), or the build goes on checking a rule the server no longer follows. So
-// StripComments and strip() change in one branch (tools/ is the All plugins conversation's): a branch that changes
-// either alone fails here.
-var scripts = new[] { "player.js", "audiobooks.js" };
-var stripCases = scripts.Select(Source).Concat(stripEdges.Select(c => c.Item1)).Concat(new[]
-{
-    string.Empty,
-    "  /* indented header */  \r\nvar a;",
-    "/* header\n */ var a;\nvar b;",
-    "/* never closed\nvar a;",
-    "var a; /* not a header */\nvar b;",
-    "var a;\n  /* a comment on its own line */\nvar b;\n/* over\n  lines */ var c;",
-    "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
-    "/* a */ /* b *//\nx;",
-}).ToArray();
-// Every run of up to three of these after a header's */, on a header of one line, of two, and of two whose last starts
-// with //, and on a line of its own: hand-picked cases miss what the next change of the rule turns on, these find where
-// DogEar's copy and strip() part (the white space is where .NET's trimming and JavaScript's differ). Web Client Fixes'
-// suite runs only its own cases (wcf-strip-generated-headers).
-var afterClose = new[] { string.Empty, " ", "\t", "\u00a0", "\u0085", "\ufeff", "/* x */", "/* x", "// x", "\r", "\u2028", "\u2029", "y;", "*/", "/" };
-var tails = afterClose.SelectMany(x => afterClose.SelectMany(y => afterClose.Select(z => x + y + z))).Distinct();
-// Each also on a line of its own between two of code, where the // line rule meets it.
-var generated = tails.SelectMany(t => new[] { $"/* a */{t}\nz;", $"/* a\n */{t}\nz;", $"/* a\n// b */{t}\nz;", $"y;\n{t}\nz;" }).ToArray();
-var (strippedByTool, stripError) = StripByCheckServed(stripCases.Concat(generated).ToArray());
-Check("tools/check-served.js's strip() runs", stripError is null, stripError);
-if (strippedByTool is not null)
-{
-    var differing = generated.Select((c, i) => (Input: c, Got: strippedByTool[stripCases.Length + i], Expected: ClientController.StripComments(c))).Where(c => c.Got != c.Expected).ToArray();
-    Check($"tools/check-served.js's strip() gives what StripComments does (all {generated.Length} runs of up to three of white space, comments, code and line ends, after a header's */ or on a line of their own)",
-        differing.Length == 0, differing.Length == 0 ? null : $"{differing.Length} differ, first {System.Text.Json.JsonSerializer.Serialize(differing[0])}");
-}
-for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
-{
-    var name = i < scripts.Length ? scripts[i] : $"case {i - scripts.Length + 1}";
-    var (got, expected) = (strippedByTool[i], ClientController.StripComments(stripCases[i]));
-    Check($"tools/check-served.js's strip() gives what StripComments does ({name})", got == expected,
-        Math.Max(got.Length, expected.Length) > 200 ? $"{got.Length} chars, StripComments {expected.Length}; first difference at {got.Zip(expected).TakeWhile(p => p.First == p.Second).Count()}"
-            : $"got {System.Text.Json.JsonSerializer.Serialize(got)}, StripComments {System.Text.Json.JsonSerializer.Serialize(expected)}");
-}
-
 // Devices get node tools/strip.js's output on Web/player.js and Web/audiobooks.js, byte for byte (the bytes before
 // compression; the HTTP checks below hold the compressed ones to them).
 var repo = RepoRoot();
-foreach (var name in scripts)
+foreach (var name in new[] { "player.js", "audiobooks.js" })
 {
     var (fromTool, why) = StrippedByTool(name);
     var sentBytes = AsSent(name);
@@ -707,70 +625,6 @@ await clientApp.StopAsync();
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
-
-// Each text as tools/check-served.js's strip() leaves it, through node (as JSON both ways, so no character is lost on
-// the way); or why it couldn't run. The tool is in the repository holding the suite's build folder, the first folder up
-// with a build.sh (the build maps source paths, so CallerFilePath can't; and a worktree inside another checkout must not
-// reach that checkout's copy).
-(string[]? Texts, string? Error) StripByCheckServed(string[] texts)
-{
-    var up = new DirectoryInfo(AppContext.BaseDirectory);
-    while (up is not null && !File.Exists(Path.Combine(up.FullName, "build.sh")))
-    {
-        up = up.Parent;
-    }
-
-    var tool = up is null ? null : Path.Combine(up.FullName, "tools", "check-served.js");
-    if (tool is null || !File.Exists(tool))
-    {
-        return (null, $"tools/check-served.js not found in the repository holding {AppContext.BaseDirectory}");
-    }
-
-    var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8 };
-    start.ArgumentList.Add("-e");
-    start.ArgumentList.Add("const { strip } = require(process.argv[1]); process.stdout.write(JSON.stringify(JSON.parse(require('fs').readFileSync(0, 'utf8')).map(s => strip(s))));");
-    start.ArgumentList.Add(tool);
-    try
-    {
-        using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
-        var errors = run.StandardError.ReadToEndAsync();
-        var outputRead = run.StandardOutput.ReadToEndAsync();
-        try
-        {
-            run.StandardInput.Write(System.Text.Json.JsonSerializer.Serialize(texts));
-            run.StandardInput.Close();
-        }
-        catch (IOException)
-        {
-            // node ended before reading it all (the tool failed to load): its exit code and output say why
-        }
-
-        if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
-        {
-            run.Kill(true);
-            return (null, "node didn't end within a minute");
-        }
-
-        var output = outputRead.Result;
-        if (run.ExitCode != 0)
-        {
-            return (null, $"node exited {run.ExitCode}: {(output + errors.Result).Trim()}");
-        }
-
-        var stripped = System.Text.Json.JsonSerializer.Deserialize<string?[]>(output);
-        return stripped?.Length == texts.Length && stripped.All(t => t is not null)
-            ? (Array.ConvertAll(stripped, t => t ?? string.Empty), null)
-            : (null, $"strip() gave {output.Length} chars that aren't one string per text: {output[..Math.Min(output.Length, 200)]}");
-    }
-    catch (System.ComponentModel.Win32Exception ex)
-    {
-        return (null, "node didn't run: " + ex.Message);
-    }
-    catch (System.Text.Json.JsonException ex)
-    {
-        return (null, "node's output isn't JSON: " + ex.Message);
-    }
-}
 
 // Web/<name> as node tools/strip.js leaves it, from the repository's files; or why it couldn't run.
 (byte[]? Bytes, string Why) StrippedByTool(string name)

@@ -10070,9 +10070,9 @@ run(async () => {
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
-    // (ClientController strips their comments and compresses them itself, with Brotli at its smallest) is held by the
-    // server tests (tests/Harness), which print it on every build. Here: player.js's length, and the shared functions
-    // the scripts wrap. Raise a budget, or add a wrap to the list, only on purpose, and say why in the commit.
+    // (the build strips their comments; ClientController compresses them itself, with Brotli at its smallest) is held
+    // by the server tests (tests/Harness), which print it on every build. Here: player.js's length, and the shared
+    // functions the scripts wrap. Raise a budget, or add a wrap to the list, only on purpose, and say why in the commit.
     // [name, text]. player.js first: a function is the first script's whose text holds its source.
     const SCRIPTS = [['player.js', playerScript], ['audiobooks.js', script]];
 

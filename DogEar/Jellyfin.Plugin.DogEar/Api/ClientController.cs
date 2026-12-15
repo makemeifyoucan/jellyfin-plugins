@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Text;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Controller.Library;
@@ -100,80 +99,6 @@ public sealed class ClientController : DogEarControllerBase
     /// </summary>
     public static bool AcceptsGzip(string acceptEncoding) => Quality(acceptEncoding, "gzip", true) > 0;
 
-    /// <summary>
-    /// A script as sent: without its whole-line comments (lines whose first non-blank characters are // and that hold
-    /// only comments), the /* ... */ block it opens with (when nothing but white space and comments follows its */ on
-    /// that line; a block that stays keeps its own lines starting with //, one of which may hold its */), blank lines
-    /// and the spaces around each line (its indentation); every line break of what is left stays, so automatic
-    /// semicolons fall as written. A copy of Web Client Fixes' FixesController.StripComments (shipped code is never
-    /// shared): safe only while nothing else in a script spans lines, which tools/check-served.js checks in every build
-    /// that runs the tests, with a JavaScript copy of this rule the tests hold it to. tools/check-served.js fails every
-    /// comment over lines but a dropped opening block, in a build that runs the tests (./build.sh without --no-tests),
-    /// so a kept block's // lines stay only so the result parses, and a later comment's */ on a // line, which goes,
-    /// fails that build. Pure, for tests.
-    /// </summary>
-    public static string StripComments(string script)
-    {
-        var lines = script.Split('\n');
-        var (blockLines, dropped) = OpeningBlock(lines);
-        return string.Join('\n', lines.Skip(dropped).Select((l, i) => (Text: l.Trim(), Index: dropped + i))
-            .Where(l => l.Text.Length > 0 && !(l.Index >= blockLines && l.Text.StartsWith("//", StringComparison.Ordinal) && OnlyComments(l.Text)))
-            .Select(l => l.Text));
-    }
-
-    // The opening /* ... */ block: how many lines it takes (none when the script doesn't open with one or it never closes),
-    // and how many of them go: all of them when nothing but white space and comments follows its */ on that line, else
-    // none (a line ending with */ may hold code between the block's own and a second comment). Its */ is the first after
-    // its /*, so "/*/" doesn't close it.
-    private static (int Lines, int Dropped) OpeningBlock(string[] lines)
-    {
-        if (!lines[0].TrimStart().StartsWith("/*", StringComparison.Ordinal))
-        {
-            return (0, 0);
-        }
-
-        for (int i = 0, from = lines[0].IndexOf("/*", StringComparison.Ordinal) + 2; i < lines.Length; i++, from = 0)
-        {
-            var close = lines[i].IndexOf("*/", from, StringComparison.Ordinal);
-            if (close >= 0)
-            {
-                return (i + 1, OnlyComments(lines[i][(close + 2)..]) ? i + 1 : 0);
-            }
-        }
-
-        return (0, 0);
-    }
-
-    // Whether the rest of a line is only white space and comments: /* */ ones that close on it, and // ones. JavaScript
-    // ends a // comment at a \r, U+2028 or U+2029 too, which the split at \n leaves inside the line: the rest goes on
-    // after it.
-    private static bool OnlyComments(string rest)
-    {
-        while (true)
-        {
-            rest = rest.TrimStart();
-            if (rest.Length == 0)
-            {
-                return true;
-            }
-
-            if (rest.StartsWith("//", StringComparison.Ordinal))
-            {
-                var end = rest.IndexOfAny(['\r', '\u2028', '\u2029']);
-                rest = end < 0 ? string.Empty : rest[(end + 1)..];
-                continue;
-            }
-
-            var close = rest.StartsWith("/*", StringComparison.Ordinal) ? rest.IndexOf("*/", 2, StringComparison.Ordinal) : -1;
-            if (close < 0)
-            {
-                return false;
-            }
-
-            rest = rest[(close + 2)..];
-        }
-    }
-
     // Compressed here, as the device asks. Jellyfin's own response compression (12.4 registers ASP.NET's with its
     // defaults) compresses at its fastest, and over HTTPS only jellyfin-web's files (its static files middleware asks
     // for it), never a controller's answer, so a device on HTTPS downloaded both scripts whole (420 KB) each version.
@@ -220,40 +145,27 @@ public sealed class ClientController : DogEarControllerBase
         return match is null ? 0 : match.Quality ?? 1;
     }
 
-    // An embedded web file's bytes as sent, before compression: a script without its comments, anything else as it is;
-    // null for a name the plugin doesn't hold. Public for the Harness, whose size budgets measure what this returns.
-    public static byte[]? AsSent(string name)
-    {
-        using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(typeof(Plugin).Namespace + ".Web." + name);
-        if (stream is null)
-        {
-            return null;
-        }
-
-        if (name.EndsWith(".js", StringComparison.Ordinal))
-        {
-            using var reader = new StreamReader(stream, Encoding.UTF8); // a byte order mark, if any, left out
-            return Encoding.UTF8.GetBytes(StripComments(reader.ReadToEnd()));
-        }
-
-        var bytes = new byte[stream.Length];
-        stream.ReadExactly(bytes);
-        return bytes;
-    }
-
-    // Each file read, its comments stripped (the scripts) and compressed once, the first time it is asked for (a request
-    // meanwhile waits for that one), and the three copies kept for as long as the server runs: about 440 KB in all.
+    // Each file read and compressed once, the first time it is asked for (a request meanwhile waits for that one), and
+    // the three copies kept for as long as the server runs: about 440 KB in all.
     private static readonly ConcurrentDictionary<string, Lazy<WebFile?>> Files = new(StringComparer.Ordinal);
 
-    // An embedded web file as sent (a script without its comments: about two fifths less to download), and with
-    // Brotli and gzip at their smallest (Brotli's quality 11: audiobooks.js came to about two thirds of what Jellyfin's
-    // Brotli at its fastest made of it).
+    // An embedded web file as sent, as the build left it (the scripts without their comments: Strip="true" in the
+    // project, tools/strip.js; about two fifths less to download), and with Brotli and gzip at their smallest (Brotli's
+    // quality 11: audiobooks.js came to about two thirds of what Jellyfin's Brotli at its fastest made of it); null for
+    // a name the plugin doesn't hold.
     private sealed record WebFile(byte[] Plain, byte[] Brotli, byte[] Gzip)
     {
         public static WebFile? Load(string name)
         {
-            var bytes = AsSent(name);
-            return bytes is null ? null : new WebFile(bytes, Compress(bytes, true), Compress(bytes, false));
+            using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(typeof(Plugin).Namespace + ".Web." + name);
+            if (stream is null)
+            {
+                return null;
+            }
+
+            var bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            return new WebFile(bytes, Compress(bytes, true), Compress(bytes, false));
         }
 
         private static byte[] Compress(byte[] bytes, bool brotli)
