@@ -77,19 +77,20 @@ as its last line, and exits non-zero on a failure.
   a plugin may have playbackManager drop its own players (Jellyfin's, for Web Client Fixes) as its current one, and any
   other player only while that player is left current with nothing loaded (playbackManager's `currentItem` empty for it)
   and no play under way that is bound for it has reached jellyfin-web's `onPlaybackChanging` yet (the user's decisions,
-  2026-12-15). One that hasn't would throw there on the empty player (`currentItem(activePlayer).ServerId`,
-  playbackmanager.js v12.4 line 3617), so dropping the player first lets it play. DogEar drops Jellyfin's own audio
-  player (`htmlaudioplayer`, or the desktop app's `mpvaudioplayer`) left that way after a song as a book starts in
-  DogEar's player, when the book's start never comes (refused, or stopped as its file loads: then even while a song
-  picked since is on its way to that player), as jellyfin-web's `removeCurrentPlayer` would; while the book starts, it
-  passes a Pause or a Play meant for the book (`pause`, `unpause`, `playPause`) on naming its own player, and a Stop
-  (`stop`) too once the book's file has come to it (`DogEar/CLAUDE.md` *DogEar's code*). In the Android app, Web Client
-  Fixes' stale-player fix drops the same left-behind player too, by clearing the current player alone, with no
-  `playerchange`; it leaves other plugins' players alone. Each does so only while that player is still current, so
-  neither undoes the other, whichever goes first. Neither plugin looks for the other. A hook both wrap
-  (`Events.trigger`, playbackManager's `play`, `stop`, `seek`, `seekMs`, `nextTrack`, `previousTrack`,
-  `setCurrentPlaylistItem`) is wrapped once by each, and each passes the call on. Web Client Fixes' wrappers keep the
-  marks other plugins set on theirs (DogEar's `__dogearStop`, through `keepMarks`). Either can load first.
+  2026-12-15). A play that has reached it emptied the player itself and is loading its item into it (playbackmanager.js
+  v12.4 line 3635). A play that hasn't would throw there on the empty player (`currentItem(activePlayer).ServerId`, line
+  3617), so dropping the player first lets it play. DogEar drops Jellyfin's own audio player (`htmlaudioplayer`, or the
+  desktop app's `mpvaudioplayer`) left that way after a song as a book starts in DogEar's player, when the book's start
+  never comes (refused, or stopped as its file loads), as jellyfin-web's `removeCurrentPlayer` would, even while a song
+  picked after the book is on its way to that player; while the book starts, it passes a Pause or a Play meant for the
+  book (`pause`, `unpause`, `playPause`) on naming its own player, and a Stop (`stop`) too once the book's file has come
+  to it (`DogEar/CLAUDE.md` *DogEar's code*). In the Android app, Web Client Fixes' stale-player fix drops the same
+  left-behind player too, by clearing the current player alone, with no `playerchange`; it leaves other plugins' players
+  alone. Each does so only while that player is still current, so neither undoes the other, whichever goes first.
+  Neither plugin looks for the other. A hook both wrap (`Events.trigger`, playbackManager's `play`, `stop`, `seek`,
+  `seekMs`, `nextTrack`, `previousTrack`, `setCurrentPlaylistItem`) is wrapped once by each, and each passes the call
+  on. Web Client Fixes' wrappers keep the marks other plugins set on theirs (DogEar's `__dogearStop`, through
+  `keepMarks`). Either can load first.
 - Shipped code (what goes in a plugin's zip) is never shared. A patch two plugins need is written in each. The first to
   fix it puts a copy (commit, code, tests) in an item for the other, and does the same for later changes. DogEar first:
   a `wcf-` item when the bug also hits Jellyfin's own players. Web Client Fixes first: a `dogear-` item only when it
