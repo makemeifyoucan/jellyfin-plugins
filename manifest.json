@@ -3,6 +3,14 @@
     "guid": "ef06ba72-e80c-4f01-b8f2-1394c9d9b014",
     "versions": [
       {
+        "version": "0.9.8.0",
+        "changelog": "Stop and Pause while a book starts after a song. A Stop pressed while the book loads (the now-playing bar's, the lock screen's, the notification's, a headset's) stops it; before, it went to Jellyfin's song player and the book played anyway, also after a drag of the slider (then from its start) or a second song or book picked while it loaded. A Stop before the book's file arrives no longer leaves Jellyfin's song player stuck, so the next song or book plays without a page reload. A Pause pressed as a book starts, from idle or right after a song, starts it paused, and Play plays it. DogEar's server sends its scripts without their comments, so a device downloads about two fifths less after each update.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/makemeifyoucan/jellyfin-plugins/releases/download/dogear-0.9.8.0/dogear_0.9.8.0.zip",
+        "checksum": "63ef877a113d8d4fe1cdd1b3a6e98992",
+        "timestamp": "2026-12-15T02:54:55Z"
+      },
+      {
         "version": "0.9.7.0",
         "changelog": "Upload cover in Edit metadata works: it saved the file's name and details as text in place of the picture, said Saved, and the book showed a broken cover in every client. A cover uploaded with 0.9.6.0 must be uploaded again, and an upload must now be a JPEG, PNG, GIF or WebP image (a BMP, AVIF, TIFF or SVG is refused). A cover that can't be saved no longer stops the dialog's other changes: they are saved, and it says Saved, but not the cover. The home rows: on Jellyfin 12.4 DogEar no longer asks for them every minute or opens a second connection to the server, and after a server restart they come back within 10 to 20 s instead of up to 5 minutes; a command sent through the server after a long outage goes as soon as the server is back. Cast to device: when another user signs in on either device without a reload, the last user's book, reports and commands stop at once. In a transcoded book, Play while a seek's new stream is on its way no longer replays the old stream from its start. Metadata lookups and cover downloads follow Jellyfin's network settings, so with IPv6 off a broken IPv6 route no longer holds each one up 15 s. Combine or convert keeps the played marks Jellyfin had on the original files and stops if someone starts listening just before the files move; a server stopped during one cleans up at its next start (the partial file and ffmpeg go, an unfinished change is undone and the originals put back, listeners' places from an earlier convert kept). A book edit, chapter edit or settings save that can't be written to disk says so instead of being lost at the next restart, a settings file cut short by a full disk no longer loses the settings, and two chapter saves at once, or one during a convert, no longer undo each other.",
         "targetAbi": "12.0.0.0",
