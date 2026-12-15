@@ -73,5 +73,6 @@ Jellyfin 12.4's web client, its numbers matched an outside measurement of the sa
     node tests/js/page.test.js
 
 A build needs Node.js (18.14 or later): it strips `probe.js`'s comments as it embeds it (the repository's
-`tools/strip.js`). A compiler or analyzer warning, an unused using included, fails the build (the repository's
-`Directory.Build.targets`). While you fix one, `-p:TreatWarningsAsErrors=false` builds past it.
+`tools/strip.js`), and the tests in `tests/Tests` run that script to check what the plugin sends. A compiler or analyzer
+warning, an unused using included, fails the build (the repository's `Directory.Build.targets`). While you fix one,
+`-p:TreatWarningsAsErrors=false` builds past it.
