@@ -2,7 +2,6 @@ using System.IO.Compression;
 using System.Net;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
-using System.Text;
 using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Metadata;
@@ -439,6 +438,7 @@ using (var http = new HttpClient(new HttpClientHandler { AutomaticDecompression 
     Eq("1.8.1: an error further down the pipeline passes through (500, not an empty 200)", HttpStatusCode.InternalServerError, broken.StatusCode);
 }
 await app.StopAsync();
+DeleteTemp(webRoot);
 
 // ---------------- DogEar's web files (ClientController), compressed by DogEar, through Jellyfin's response compression
 // A server set up around the plugin's controllers as Jellyfin 12.4 sets one up: ASP.NET's response compression with its
@@ -459,99 +459,43 @@ var wrongGzip = WrongAnswers(ClientController.AcceptsGzip, ("gzip, deflate", tru
     ("gzip;q=0, *", false), ("*;q=0", false), ("br", false), ("identity", false), (string.Empty, false));
 Check("Accept-Encoding: gzip taken by name or else \"*\", with a q above 0; a coding named outranks \"*\" wherever it is", wrongGzip.Length == 0, wrongGzip);
 
-var clientWeb = Directory.CreateTempSubdirectory().FullName;
-byte[] Embedded(string name)
+// A file as DogEar sends it, before compression: the embedded resource, which the build stripped of its comments for
+// the scripts (Strip="true" in the project); a style sheet as it is.
+byte[] AsSent(string name)
 {
-    using var stream = typeof(ClientController).Assembly.GetManifestResourceStream("Jellyfin.Plugin.DogEar.Web." + name)!;
+    using var stream = typeof(ClientController).Assembly.GetManifestResourceStream("Jellyfin.Plugin.DogEar.Web." + name)
+        ?? throw new InvalidOperationException("no web file " + name);
     using var copy = new MemoryStream();
     stream.CopyTo(copy);
     return copy.ToArray();
 }
 
-// A script's source as the server reads it: one byte order mark left out, as its StreamReader does.
-string Source(string name)
+// The checks below need the four web files ClientController serves: a plugin built without one (the build's strip step
+// lost or renamed it) fails here, and the suite stops with its count.
+const string WebPrefix = "Jellyfin.Plugin.DogEar.Web.";
+var webResources = typeof(ClientController).Assembly.GetManifestResourceNames().Where(n => n.StartsWith(WebPrefix, StringComparison.Ordinal))
+    .Select(n => n[WebPrefix.Length..]).Order(StringComparer.Ordinal).ToArray();
+var webMissing = new[] { "player.js", "audiobooks.js", "audiobooks.css", "jellyfin-fallback.css" }.Except(webResources).ToArray();
+Check("the plugin holds the web files ClientController serves", webMissing.Length == 0, "missing " + string.Join(", ", webMissing));
+if (webMissing.Length > 0)
 {
-    var text = Encoding.UTF8.GetString(Embedded(name));
-    return text.StartsWith('\ufeff') ? text[1..] : text;
+    Console.WriteLine($"\n{pass} passed, {fail} failed · the checks after the web files' didn't run");
+    return 1;
 }
 
-// A file as DogEar sends it, from the server's own code (ClientController.AsSent, which its responses compress): a
-// script without its comments, a style sheet as it is.
-byte[] AsSent(string name) => ClientController.AsSent(name) ?? throw new InvalidOperationException("no web file " + name);
-
-// The scripts go out without their comments (dogear-strip-comments-served, as Web Client Fixes' since its 0.15.0).
-// StripComments on the edges of its rule, each case with what it gives...
-var stripEdges = new[]
+// Devices get node tools/strip.js's output on every script the plugin holds, byte for byte (the bytes before
+// compression; the HTTP checks below hold the compressed ones to them). Every one, not only player.js and
+// audiobooks.js: a new script left unmarked (Strip="true" in the project) would reach devices with its comments.
+var repo = RepoRoot();
+foreach (var name in webResources.Where(n => n.EndsWith(".js", StringComparison.OrdinalIgnoreCase)))
 {
-    ("/*\n * header\n */\nvar a = 1; // kept\n    // gone\nvar b = '//not a comment';\n", "var a = 1; // kept\nvar b = '//not a comment';"),
-    ("/* one line */ var a;\n// gone\nvar b;", "/* one line */ var a;\nvar b;"),
-    ("// c\nif (a) {\n\n    b()\n\t  (c)\n  }\r\n", "if (a) {\nb()\n(c)\n}"),
-    // The header (Web Client Fixes' header cases): it goes only when nothing but white space and comments follows its
-    // */, and its */ is the first after its /*.
-    ("/* map */ 'use strict'; /* note */\nvar a;", "/* map */ 'use strict'; /* note */\nvar a;"),
-    ("/* a\n */ init(); /* b */\nvar c;", "/* a\n*/ init(); /* b */\nvar c;"),
-    ("/*/\n still comment */\nvar a;", "var a;"),
-    ("/**/\nvar a;", "var a;"),
-    ("/*\n * map\n */ /* global ApiClient */ // end\nx;", "x;"),
-    ("/* a\n */ /* b\n c */\nx;", "/* a\n*/ /* b\nc */\nx;"),
-    ("/* a */ // x\ry;\nz;", "/* a */ // x\ry;\nz;"),
-    ("/* a */ // x\u2028y;\nz;", "/* a */ // x\u2028y;\nz;"),
-    ("/* a */ // x\u2029y;\nz;", "/* a */ // x\u2029y;\nz;"),
-    ("/* a\r\n */ // b\r\nx;", "x;"),
-    // A line starting with // goes only after the header, and only when it holds only comments (a \r, U+2028 or U+2029
-    // ends one): a header that stays keeps its line holding its */, and code after such a terminator stays.
-    ("/* a\n// b */ code(); /* c */\n// d\nx();", "/* a\n// b */ code(); /* c */\nx();"),
-    ("foo();\n  // note\rbar();\nbaz();", "foo();\n// note\rbar();\nbaz();"),
-    ("foo();\n  // note\u2028bar();\nbaz();", "foo();\n// note\u2028bar();\nbaz();"),
-    ("foo();\n  // note\u2029bar();\nbaz();", "foo();\n// note\u2029bar();\nbaz();"),
-    ("foo();\n// a\r // b\u2028/* c */\u2029\nbaz();", "foo();\nbaz();"),
-    ("/* a\n */ // x\r// y\u2028/* z */\nw;", "w;"),
-};
-Check("StripComments: a comment's text inside a line of code stays (only whole lines go); indentation and blank lines go, every other line break stays; the header goes whole, and only when nothing but comments follows its */; a // line goes only after the header, and only when it holds only comments",
-    stripEdges.All(c => ClientController.StripComments(c.Item1) == c.Item2), string.Join(" | ", stripEdges.Select(c => ClientController.StripComments(c.Item1))));
-
-// ...and against strip() in tools/check-served.js, a JavaScript copy of the plugins' StripComments, which every build
-// holds the shipped scripts to (the same code stripped): both must give the same text, on DogEar's scripts and on the
-// edges of the rule (Web Client Fixes' cases), or the build goes on checking a rule the server no longer follows. So
-// StripComments and strip() change in one branch (tools/ is the All plugins conversation's): a branch that changes
-// either alone fails here.
-var scripts = new[] { "player.js", "audiobooks.js" };
-var stripCases = scripts.Select(Source).Concat(stripEdges.Select(c => c.Item1)).Concat(new[]
-{
-    string.Empty,
-    "  /* indented header */  \r\nvar a;",
-    "/* header\n */ var a;\nvar b;",
-    "/* never closed\nvar a;",
-    "var a; /* not a header */\nvar b;",
-    "var a;\n  /* a comment on its own line */\nvar b;\n/* over\n  lines */ var c;",
-    "\u0085\u00a0var a;\u2028\u3000\n\ufeffvar b;\ufeff\n\u200b",
-    "/* a */ /* b *//\nx;",
-}).ToArray();
-// Every run of up to three of these after a header's */, on a header of one line, of two, and of two whose last starts
-// with //, and on a line of its own: hand-picked cases miss what the next change of the rule turns on, these find where
-// DogEar's copy and strip() part (the white space is where .NET's trimming and JavaScript's differ). Web Client Fixes'
-// suite runs only its own cases (wcf-strip-generated-headers).
-var afterClose = new[] { string.Empty, " ", "\t", "\u00a0", "\u0085", "\ufeff", "/* x */", "/* x", "// x", "\r", "\u2028", "\u2029", "y;", "*/", "/" };
-var tails = afterClose.SelectMany(x => afterClose.SelectMany(y => afterClose.Select(z => x + y + z))).Distinct();
-// Each also on a line of its own between two of code, where the // line rule meets it.
-var generated = tails.SelectMany(t => new[] { $"/* a */{t}\nz;", $"/* a\n */{t}\nz;", $"/* a\n// b */{t}\nz;", $"y;\n{t}\nz;" }).ToArray();
-var (strippedByTool, stripError) = StripByCheckServed(stripCases.Concat(generated).ToArray());
-Check("tools/check-served.js's strip() runs", stripError is null, stripError);
-if (strippedByTool is not null)
-{
-    var differing = generated.Select((c, i) => (Input: c, Got: strippedByTool[stripCases.Length + i], Expected: ClientController.StripComments(c))).Where(c => c.Got != c.Expected).ToArray();
-    Check($"tools/check-served.js's strip() gives what StripComments does (all {generated.Length} runs of up to three of white space, comments, code and line ends, after a header's */ or on a line of their own)",
-        differing.Length == 0, differing.Length == 0 ? null : $"{differing.Length} differ, first {System.Text.Json.JsonSerializer.Serialize(differing[0])}");
-}
-for (var i = 0; strippedByTool is not null && i < stripCases.Length; i++)
-{
-    var name = i < scripts.Length ? scripts[i] : $"case {i - scripts.Length + 1}";
-    var (got, expected) = (strippedByTool[i], ClientController.StripComments(stripCases[i]));
-    Check($"tools/check-served.js's strip() gives what StripComments does ({name})", got == expected,
-        Math.Max(got.Length, expected.Length) > 200 ? $"{got.Length} chars, StripComments {expected.Length}; first difference at {got.Zip(expected).TakeWhile(p => p.First == p.Second).Count()}"
-            : $"got {System.Text.Json.JsonSerializer.Serialize(got)}, StripComments {System.Text.Json.JsonSerializer.Serialize(expected)}");
+    var (fromTool, why) = StrippedByTool(name);
+    var sentBytes = AsSent(name);
+    Check($"{name} is sent as tools/strip.js leaves it, byte for byte", fromTool is not null && sentBytes.AsSpan().SequenceEqual(fromTool),
+        fromTool is null ? why : $"{sentBytes.Length} bytes sent, {fromTool.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin DogEar builds it)");
 }
 
+var clientWeb = Directory.CreateTempSubdirectory().FullName;
 var player = AsSent("player.js"); // DogEar's player as sent, also the bytes of a file of Jellyfin's own and of an API answer
 File.WriteAllBytes(Path.Combine(clientWeb, "main.js"), player); // a file of Jellyfin's own, the size of DogEar's player
 var clientBuilder = WebApplication.CreateBuilder();
@@ -693,15 +637,48 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     }
 }
 await clientApp.StopAsync();
+DeleteTemp(clientWeb);
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
-// Each text as tools/check-served.js's strip() leaves it, through node (as JSON both ways, so no character is lost on
-// the way); or why it couldn't run. The tool is in the repository holding the suite's build folder, the first folder up
-// with a build.sh (the build maps source paths, so CallerFilePath can't; and a worktree inside another checkout must not
-// reach that checkout's copy).
-(string[]? Texts, string? Error) StripByCheckServed(string[] texts)
+// Web/<name> as node tools/strip.js leaves it, from the repository's files; or why it couldn't run.
+(byte[]? Bytes, string Why) StrippedByTool(string name)
+{
+    if (repo is null)
+    {
+        return (null, "no repository holding the suite");
+    }
+
+    string? dir = null;
+    try
+    {
+        dir = Directory.CreateTempSubdirectory("dogear-strip-").FullName;
+        var output = Path.Combine(dir, name);
+        var source = Path.Combine(repo, "DogEar", "Jellyfin.Plugin.DogEar", "Web", name);
+        if (!File.Exists(source))
+        {
+            // A resource's name joins its folders with dots: Web/sub/x.js is Web.sub.x.js.
+            return (null, $"no Web/{name} in the repository: a script in a folder under Web/, or under another name, needs its own source path here");
+        }
+
+        var (exit, _, errors) = RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = source, ["STRIP_OUT"] = output });
+        return exit == 0 ? (File.ReadAllBytes(output), string.Empty)
+            : (null, exit is null ? $"tools/strip.js: {errors}" : $"tools/strip.js: exit {exit}, {errors}");
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        return (null, "tools/strip.js's files didn't write or read: " + ex.Message);
+    }
+    finally
+    {
+        DeleteTemp(dir);
+    }
+}
+
+// The repository holding the suite's build folder: the first folder up with a build.sh (the build maps source paths, so
+// CallerFilePath can't; and a worktree inside another checkout must not reach that checkout's copy). Null when none.
+static string? RepoRoot()
 {
     var up = new DirectoryInfo(AppContext.BaseDirectory);
     while (up is not null && !File.Exists(Path.Combine(up.FullName, "build.sh")))
@@ -709,55 +686,64 @@ return fail == 0 ? 0 : 1;
         up = up.Parent;
     }
 
-    var tool = up is null ? null : Path.Combine(up.FullName, "tools", "check-served.js");
-    if (tool is null || !File.Exists(tool))
+    return up?.FullName;
+}
+
+// node with these arguments and environment: its exit code (null when it didn't run, or it or a process it started kept
+// its output open past a minute), what it printed on stdout, and on stderr, or why.
+static (int? Exit, string Output, string Errors) RunNode(string[] args, Dictionary<string, string>? env = null)
+{
+    var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+    foreach (var (name, value) in env ?? [])
     {
-        return (null, $"tools/check-served.js not found in the repository holding {AppContext.BaseDirectory}");
+        start.Environment[name] = value;
     }
 
-    var start = new System.Diagnostics.ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8 };
-    start.ArgumentList.Add("-e");
-    start.ArgumentList.Add("const { strip } = require(process.argv[1]); process.stdout.write(JSON.stringify(JSON.parse(require('fs').readFileSync(0, 'utf8')).map(s => strip(s))));");
-    start.ArgumentList.Add(tool);
     try
     {
         using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
+        // Both read asynchronously, so the timeout below holds while node hangs with its streams open, and the reads
+        // share it: a process node started can hold them open after node ends.
         var errors = run.StandardError.ReadToEndAsync();
-        var outputRead = run.StandardOutput.ReadToEndAsync();
-        try
+        var output = run.StandardOutput.ReadToEndAsync();
+        if (!Task.WaitAll([run.WaitForExitAsync(), output, errors], TimeSpan.FromMinutes(1)))
         {
-            run.StandardInput.Write(System.Text.Json.JsonSerializer.Serialize(texts));
-            run.StandardInput.Close();
-        }
-        catch (IOException)
-        {
-            // node ended before reading it all (the tool failed to load): its exit code and output say why
-        }
-
-        if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
-        {
+            // Kill reaches node and what it started while node runs; a process node left behind once it ended isn't
+            // node's any more, and goes on until it ends by itself. What node wrote on stderr says why, when its end
+            // closed it.
             run.Kill(true);
-            return (null, "node didn't end within a minute");
+            var said = errors.Wait(TimeSpan.FromSeconds(1)) ? errors.Result.Trim() : string.Empty;
+            return (null, string.Empty, "node, or a process it started, didn't end within a minute" + (said.Length > 0 ? ": " + said : string.Empty));
         }
 
-        var output = outputRead.Result;
-        if (run.ExitCode != 0)
-        {
-            return (null, $"node exited {run.ExitCode}: {(output + errors.Result).Trim()}");
-        }
-
-        var stripped = System.Text.Json.JsonSerializer.Deserialize<string?[]>(output);
-        return stripped?.Length == texts.Length && stripped.All(t => t is not null)
-            ? (Array.ConvertAll(stripped, t => t ?? string.Empty), null)
-            : (null, $"strip() gave {output.Length} chars that aren't one string per text: {output[..Math.Min(output.Length, 200)]}");
+        return (run.ExitCode, output.Result, errors.Result.Trim());
     }
     catch (System.ComponentModel.Win32Exception ex)
     {
-        return (null, "node didn't run: " + ex.Message);
+        return (null, string.Empty, "node didn't run: " + ex.Message);
     }
-    catch (System.Text.Json.JsonException ex)
+    catch (AggregateException ex)
     {
-        return (null, "node's output isn't JSON: " + ex.Message);
+        // Task.WaitAll when a read failed, or Kill when part of node's tree couldn't be stopped.
+        return (null, string.Empty, "node's run failed: " + ex.InnerException?.Message);
+    }
+}
+
+// Deletes a temp folder, if one was made; one left behind fails no check.
+static void DeleteTemp(string? dir)
+{
+    try
+    {
+        if (dir is null)
+        {
+            return;
+        }
+
+        Directory.Delete(dir, true);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        // Left behind.
     }
 }
 
