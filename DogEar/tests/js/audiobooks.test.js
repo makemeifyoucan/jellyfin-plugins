@@ -9974,6 +9974,29 @@ run(async () => {
         }
     }
 
+    {
+        // Book 2 (one file per chapter, all three queued) 3 min into Part 2, paused or playing: Jellyfin's Previous
+        // goes to Part 1's start, as jellyfin-web's own does while it plays, the Pause kept (Will's choice, 15 Dec;
+        // found: paused, Part 2 started again, DogEar's Previous).
+        for (const paused of [true, false]) {
+            const t = await setup('#/home', { __play: placedPlay, __pm: { delay: 1000 } });
+            await t.pm.play({ items: MULTI_IDS.map(t.itemFor), startIndex: 1, startPositionTicks: 180 * TICKS });
+            await turns();
+            await wait(1300);
+            await openQueue(t.w);
+            if (paused) {
+                t.doc.querySelector('.abp-player [data-act="play"]').click();
+                await wait(500);
+            }
+            t.pm.previousTrack();
+            await wait(5000);
+            const a = t.hub.element();
+            check('book 2 ' + (paused ? 'paused' : 'playing') + ' 3 min into Part 2: Jellyfin\'s Previous goes to Part 1\'s start' + (paused ? ', paused' : ''),
+                playingItem(t) === MULTI_IDS[0] && a.currentTime < 2 && a.paused === paused, { item: playingItem(t), t: a.currentTime, paused: a.paused });
+            t.w.close();
+        }
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

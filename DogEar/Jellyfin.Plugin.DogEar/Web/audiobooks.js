@@ -2766,7 +2766,9 @@
     }
 
     // A paused book's Next and Previous are DogEar's chapter moves in any book, so they keep the Pause across files
-    // (startMove). Not Next at its last chapter: Jellyfin's own goes on through its queue, as after the book's end. Nor
+    // (startMove). They go where the same press goes while the book plays (jellyfin-web's, to the queue's entry beside
+    // the file): Previous to the start of the chapter before, not DogEar's restart of the chapter (prevTarget; Will's
+    // choice, 15 Dec). Not Next at its last chapter: Jellyfin's own goes on through its queue, as after the book's end. Nor
     // Previous at its first chapter: Jellyfin's own, as while the book plays, goes back to an entry queued before the
     // book (a song), or with none does nothing (`playbackmanager.js:3241` at 12.4; Will's choice, 15 Dec: not the
     // chapter's start, a place lost to a press on a locked phone), here and on the device controlled from here. While a
@@ -2787,11 +2789,11 @@
 
     // Whether a paused book's Next or Previous (pausedChapterNav) stays in the book, as the same press while it plays
     // would (jellyfin-web's, to the queue's entry beside the file: `playbackmanager.js:3235` at 12.4): the chapter it
-    // goes to is in the file playing, or in the queue's entry beside it (after it for Next). Otherwise (the book's other
-    // files not queued there: a song after one of its files) the press is jellyfin-web's own. A start on its way, or the
-    // device controlled from here, has no queue here to keep to.
-    function inQueueOrder(pm, next) {
-        var c = chapters()[next ? currentChapter().Index + 1 : prevTarget()], file = state.detail.Files[c.FileIndex];
+    // goes to (the one after, or before: to) is in the file playing, or in the queue's entry beside it (after it for
+    // Next). Otherwise (the book's other files not queued there: a song after one of its files) the press is
+    // jellyfin-web's own. A start on its way, or the device controlled from here, has no queue here to keep to.
+    function inQueueOrder(pm, next, to) {
+        var c = chapters()[to], file = state.detail.Files[c.FileIndex];
         if (!audioEl() || planPending() || !file || c.FileIndex === place().file) {
             return Promise.resolve(true);
         }
@@ -2849,8 +2851,9 @@
                         return;
                     }
                     if (nav) {
-                        return inQueueOrder(pm, next).then(function (ours) {
-                            return ours ? move() : orig.apply(pm, args);
+                        var to = currentChapter().Index + (next ? 1 : -1);
+                        return inQueueOrder(pm, next, to).then(function (ours) {
+                            return !ours ? orig.apply(pm, args) : next ? nextChapter() : goChapter(to);
                         });
                     }
                 }
