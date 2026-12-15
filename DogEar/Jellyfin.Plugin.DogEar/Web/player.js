@@ -1295,7 +1295,7 @@
 
         // The change of item under way began with this player let go at its stop, and no player is current yet.
         function letGoUnderWay(pm) {
-            return letGoChange && !pm._currentPlayer && changeUnderWay() > 0 && changeAt > 0;
+            return letGoChange && !pm._currentPlayer && changePastStop();
         }
 
         // playbackManager's 'playbackcancelled' (before the change is noted as over): see the top of this section.
@@ -1328,6 +1328,12 @@
             }
             var latest = Math.max.apply(Math, playsUnderWay.concat(changeAt));
             return latest > 0 ? latest + PLAY_SETTLES : 0;
+        }
+
+        // A change of item past its stop (changeAt, forgotten after PLAY_SETTLES), not just a play asked for.
+        function changePastStop() {
+            changeUnderWay();
+            return changeAt > 0;
         }
 
         // Hooked at this player's first play, the earliest it can be left over (or between two items); its play(), stop()
@@ -1522,8 +1528,7 @@
             // lines 2419-2425). Dropped now, it would go while a play is on its way to it (root CLAUDE.md, One plugin
             // per conversation). A newer play not yet at its onPlaybackChanging doesn't hold the drop back: it would
             // throw there on the empty player (currentItem(activePlayer).ServerId, line 3617), and every later play.
-            changeUnderWay(); // forgets a change past PLAY_SETTLES
-            if (!changeAt) {
+            if (!changePastStop()) {
                 letGoOther(watchedPm);
             }
             return new Promise(noop);

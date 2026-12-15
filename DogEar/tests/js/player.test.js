@@ -2711,12 +2711,12 @@ run(async () => {
         done(t, `song then book: stop ${when}`);
     }
     {
-        // The Stop with the PlaybackInfo on its way, then, within 15 s, another song that moves on to a book: that change of item (onPlaybackChanging)
-        // leaves Jellyfin's player current with nothing loaded again, for the new book's start to replace. The stopped
-        // start's play() comes first, and isn't played; Jellyfin's player stays current until the new book's start
-        // replaces it, as the newer play is under way (the root CLAUDE.md: no player is dropped while a play is on its
-        // way). Before, letGoOther dropped it there: a playerchange with no player, the now-playing bar gone until the
-        // new book started (dogear-letgo-during-newer-move).
+        // The Stop with the PlaybackInfo on its way, then, within 15 s, another song that moves on to a book: that
+        // change of item (onPlaybackChanging) leaves Jellyfin's player current with nothing loaded again, for the new
+        // book's start to replace. The stopped start's play() comes first, and isn't played; Jellyfin's player stays
+        // current until the new book's start replaces it, as the newer play is under way (the root CLAUDE.md: no player
+        // is dropped while a play is on its way). Before, letGoOther dropped it there: a playerchange with no player,
+        // the now-playing bar gone until the new book started (dogear-letgo-during-newer-move).
         const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
         const B = book('b2', 20), B2 = book('b2', 20);
         let asked = 0;
