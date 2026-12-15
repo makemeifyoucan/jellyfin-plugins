@@ -9926,6 +9926,54 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- a paused book's Previous at its first chapter, as while it plays (Will's choice, 15 Dec): its review
+    {
+        // On the device that controls another (Cast): book 2 (one file per chapter) 2 min into Part 1 there, paused or
+        // playing; Jellyfin's Previous sends no chapter there (found: paused, chapter 0 was sent, the place lost).
+        for (const paused of [true, false]) {
+            const subs = [];
+            const { w, calls, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+            const session = { Id: 'sessB', NowPlayingItem: { Id: B1 }, LastPlaybackCheckIn: 'report 1', PlayState: { PositionTicks: 120 * TICKS, IsPaused: paused } };
+            const away = sessionPlayer(() => session);
+            pm.setActivePlayer(away, sessionTarget('sessB', ['SendKey', 'SendString', 'DisplayMessage']));
+            await wait(1300);
+            await openQueue(w);
+            castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book2', pos: 2 * MIN, paused, rate: 1, boost: false, boostOk: true, sleep: null });
+            await wait(500);
+            const count = castSent(calls, 'sessB').length;
+            pm.previousTrack(away);
+            await wait(500);
+            const after = castSent(calls, 'sessB').slice(count);
+            check('cast: book 2 ' + (paused ? 'paused' : 'playing') + ' in its first chapter there: Jellyfin\'s Previous sends no chapter',
+                !after.some(m => m.op === 'chapter'), JSON.stringify(after));
+            w.close();
+        }
+    }
+    {
+        // Book 2 paused 5 s into Part 2; DogEar's skip back starts it in Part 1 at 4:35, the Pause kept; Jellyfin's
+        // Previous while that start is on its way: nothing, as while it plays, so the start goes on to 4:35, paused
+        // (found: paused, a second start to Part 1's beginning replaced it).
+        for (const paused of [true, false]) {
+            const t = await setup('#/home', { __play: placedPlay, __pm: { delay: 1000 } });
+            await addAudio(t.w, MULTI_IDS[1], 5);
+            await wait(1300);
+            await openQueue(t.w);
+            if (paused) {
+                t.doc.querySelector('.abp-player [data-act="play"]').click();
+                await wait(500);
+            }
+            t.doc.querySelector('.abp-player [data-act="back"]').click();
+            await wait(300);
+            t.pm.previousTrack();
+            await wait(5000);
+            const a = t.hub.element(), starts = posted(t.calls, 'Audiobooks/Books/book2/Play').length;
+            check('book 2 ' + (paused ? 'paused' : 'playing') + ' in Part 2, a skip back into Part 1 on its way, then Jellyfin\'s Previous: one start, at 4:35'
+                + (paused ? ', paused' : ''), starts === 1 && playingItem(t) === MULTI_IDS[0] && near(a.currentTime, 275, 3) && a.paused === paused,
+                { starts, item: playingItem(t), t: a.currentTime, paused: a.paused });
+            t.w.close();
+        }
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
