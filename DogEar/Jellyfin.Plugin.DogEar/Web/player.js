@@ -1515,7 +1515,9 @@
             if (stopEnded && streamInfo.item === stopEnded.item) {
                 stopEnded = null;
             }
-            if (changeAt && streamInfo.item === named) {
+            // By Id: jellyfin-web may hand play() a copy of the item it named (getItemOfMediaSource, for a book with
+            // alternate versions: playbackmanager.js 12.4 lines 2988-3008).
+            if (changeAt && streamInfo.item && named && streamInfo.item.Id === named.Id) {
                 changeAt = 0; // the change of item that named it is over with it (a stop of Jellyfin's after the Stop)
             }
             self.streamInfo = opts;
@@ -1524,10 +1526,14 @@
             }
             // No start will be reported to replace that player, unless a newer change of item is past its stop
             // (changeAt: jellyfin-web's onPlaybackChanging has stopped that player and named another item): that
-            // change's start replaces it, or a failure cancelPlayback answers removes it (playbackmanager.js 12.4
-            // lines 2419-2425). Dropped now, it would go while a play is on its way to it (root CLAUDE.md, One plugin
-            // per conversation). A newer play not yet at its onPlaybackChanging doesn't hold the drop back: it would
-            // throw there on the empty player (currentItem(activePlayer).ServerId, line 3617), and every later play.
+            // change's start replaces it (a start is reported even for a failed play(), lines 2775-2778), or
+            // cancelPlayback removes it (lines 2419-2425). Dropped now, it would go while a play is on its way to it
+            // (root CLAUDE.md, One plugin per conversation). A newer play not yet at its onPlaybackChanging doesn't
+            // hold the drop back: it would throw there on the empty player (currentItem(activePlayer).ServerId, line
+            // 3617), and every later play. Limits: a newer change to the same book (by Id) isn't told apart from the
+            // refused play's own, and a Stop has already forgotten a change past its stop that goes on all the same
+            // (Jellyfin's stop finds nothing to stop on the emptied player, line 4066): the player is dropped then,
+            // and that change's start makes it current again.
             if (!changePastStop()) {
                 letGoOther(watchedPm);
             }

@@ -47,10 +47,14 @@ more.
   (`letGoOther`; *Jellyfin's bugs* in `player.js`). That is at the Stop that ends the book's start (before or after its
   `play()` has come), or when its `play()`, coming after that Stop, isn't played (`unanswered`); past 15 s nothing drops
   it. When the `play()` isn't played while a newer change of item is past its stop (`changeAt`: its `onPlaybackChanging`
-  has emptied that player and named another item), DogEar leaves the player alone: that change's start replaces it, or
-  its failure removes it (`cancelPlayback`). A newer play not yet at its `onPlaybackChanging` doesn't hold the drop
-  back, at a Stop or there: it would throw on the empty player (`playbackmanager.js` 12.4 line 3617), losing that play
-  and every later one (dogear-letgo-during-newer-move; the root rule's wording for it: all-claude-md-drop-before-throw).
+  has emptied that player and named another item), DogEar leaves the player alone: that change's start replaces it (a
+  start is reported even for a failed `play()`), or `cancelPlayback` removes it. A newer play not yet at its
+  `onPlaybackChanging` doesn't hold the drop back, at a Stop or there: it would throw on the empty player
+  (`playbackmanager.js` 12.4 line 3617), losing that play and every later one (dogear-letgo-during-newer-move; the root
+  rule's wording for it: all-claude-md-drop-before-throw). The change that named the refused book is told by the book's
+  Id, as `play()` may get a copy of it. Limits: a newer change to the same book isn't told apart from it, and a Stop
+  forgets a change past its stop that goes on all the same (the player is dropped, then made current again by its
+  start).
   `leftBehind` names only Jellyfin's audio player (jellyfin-web's `htmlaudioplayer`, the desktop app's
   `mpvaudioplayer`), not its video player or readers.
 - C#: types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape

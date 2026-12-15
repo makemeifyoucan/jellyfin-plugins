@@ -2714,16 +2714,17 @@ run(async () => {
         // The Stop with the PlaybackInfo on its way, then, within 15 s, another song that moves on to a book: that
         // change of item (onPlaybackChanging) leaves Jellyfin's player current with nothing loaded again, for the new
         // book's start to replace. The stopped start's play() comes first, and isn't played; Jellyfin's player stays
-        // current until the new book's start replaces it, as the newer play is under way (the root CLAUDE.md: no player
-        // is dropped while a play is on its way). Before, letGoOther dropped it there: a playerchange with no player,
-        // the now-playing bar gone until the new book started (dogear-letgo-during-newer-move).
+        // current until the new book's start replaces it, as the newer play is past its onPlaybackChanging (the root
+        // CLAUDE.md). Before, letGoOther dropped it there: a playerchange with no player, the now-playing bar gone
+        // until the new book started (dogear-letgo-during-newer-move). The new book is another book: a newer change to
+        // the same book isn't told apart from the refused play's own (a limit, player.js unanswered).
         const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
-        const B = book('b2', 20), B2 = book('b2', 20);
+        const B = book('b2', 20), B2 = book('b3', 20);
         let asked = 0;
         const gates = [];
         const held = [0, 1].map(() => new Promise(r => gates.push(r)));
-        const profile = item => (item && item.Id === 'b2' ? held[Math.min(asked++, 1)].then(() => browserProfile()) : browserProfile());
-        const t = await setup({ items: { a1: book('a1', 30), b2: B }, profile, pm: { jellyfinPlayer: true } });
+        const profile = item => (item && (item.Id === 'b2' || item.Id === 'b3') ? held[Math.min(asked++, 1)].then(() => browserProfile()) : browserProfile());
+        const t = await setup({ items: { a1: book('a1', 30), b2: B, b3: B2 }, profile, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [book('a1', 30)] }); // this player's first play: it watches playbackManager from here
         await turns();
         await t.pm.play({ items: [song('s1'), B] });
@@ -2749,7 +2750,8 @@ run(async () => {
         await turns();
         check('a song\'s book start stopped, then another song moves on to a book: the stopped start\'s play(), coming during that change, '
             + 'isn\'t played, and Jellyfin\'s player stays current until the new book\'s start replaces it', droppedAtStop && newerOnItsWay && kept
-            && t.hub.item() === B2 && t.pm.getCurrentPlayer() === t.player && reportsOf(t, 'start', 'b2').length === 1
+            && t.hub.item() === B2 && t.pm.getCurrentPlayer() === t.player && reportsOf(t, 'start', 'b3').length === 1
+            && reportsOf(t, 'start', 'b2').length === 0
             && JSON.stringify(changes) === JSON.stringify([['dogearplayer', 'htmlaudioplayer']]),
         { droppedAtStop, newerOnItsWay, kept, item: t.hub.item() && t.hub.item().Id, changes, notPlayed: notPlayed(t) });
         done(t, 'song then book: stop, then another song and book');
@@ -2787,6 +2789,48 @@ run(async () => {
             && t.pm.jellyfinPlays.slice(-1)[0] === 's9' && t.pm.failedPlays.length === 0,
         { between, notPlayed: notPlayed(t), plays, later, jellyfin: t.pm.jellyfinPlays, failed: t.pm.failedPlays });
         done(t, 'song then book: stop before nextTrack, then ' + picked);
+    }
+    {
+        // A song ends with a book queued, and Stop comes as the song stops for the book (its playbackstop, after
+        // nextTrack): the book's change of item goes on, and its play() is handed a copy of the book jellyfin-web named
+        // (getItemOfMediaSource, for a book with alternate versions: `playbackmanager.js` 12.4 lines 2988-3008). The
+        // play() isn't played; the change that named the book is over with it, by Id, so Jellyfin's player is dropped and
+        // later plays play. Compared as objects, the copy left the change under way: the player stayed current with
+        // nothing loaded, and the next play threw at line 3617 (review round 2 of dogear-letgo-during-newer-move).
+        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
+        const B = book('b2', 20), D = book('d4', 20);
+        const t = await setup({ items: { a1: book('a1', 30), b2: B, d4: D }, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [book('a1', 30)] });
+        await turns();
+        const ownPlay = t.player.play;
+        t.player.play = function (streamInfo) {
+            if (streamInfo && streamInfo.item && streamInfo.item.Id === 'b2') {
+                streamInfo.item = Object.assign({}, streamInfo.item);
+            }
+            return ownPlay.apply(this, arguments);
+        };
+        let stopped = false;
+        t.deps.events.on(t.pm, 'playbackstop', (e, info) => {
+            if (!stopped && info && info.nextItem && info.nextItem.item) {
+                stopped = true;
+                t.pm.stop();
+            }
+        });
+        await t.pm.play({ items: [song('s1'), B] });
+        await turns();
+        t.pm.jellyfinEnded();
+        await turns();
+        t.clock(20000);
+        await turns();
+        await t.pm.play({ items: [song('s9')] });
+        await turns();
+        await t.pm.play({ items: [D] });
+        await turns();
+        check('a song ends with a book queued, Stop as the song stops for it, the book\'s play() handed a copy of the book: '
+            + 'it isn\'t played, and later plays play', stopped && notPlayed(t) === 1 && t.pm.jellyfinPlays.slice(-1)[0] === 's9'
+            && t.hub.item() === D && t.pm.getCurrentPlayer() === t.player && t.pm.failedPlays.length === 0,
+        { stopped, notPlayed: notPlayed(t), jellyfin: t.pm.jellyfinPlays, failed: t.pm.failedPlays, item: t.hub.item() && t.hub.item().Id });
+        done(t, 'song then book: stop as the song stops, play() given a copy');
     }
     {
         // A song picked while a book's file loads after a song (its play() has come), and Stop at once: the song's play
