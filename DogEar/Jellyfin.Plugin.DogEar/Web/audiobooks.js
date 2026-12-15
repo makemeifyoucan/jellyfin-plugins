@@ -2767,24 +2767,31 @@
 
     // A paused book's Next and Previous are DogEar's chapter moves in any book, so they keep the Pause across files
     // (startMove). They go where the same press goes while the book plays (jellyfin-web's, to the queue's entry beside
-    // the file): Previous to the start of the chapter before, not DogEar's restart of the chapter (prevTarget; Will's
-    // choice, 15 Dec). Not Next at its last chapter: Jellyfin's own goes on through its queue, as after the book's end. Nor
-    // Previous at its first chapter: Jellyfin's own, as while the book plays, goes back to an entry queued before the
-    // book (a song), or with none does nothing (`playbackmanager.js:3241` at 12.4; Will's choice, 15 Dec: not the
+    // the file): Previous to the start of the chapter before (past skipped opening credits, as checkCreditsAndUpNext
+    // takes the book on from them while it plays: pausedPrevTo), not DogEar's restart of the chapter (prevTarget; Will's
+    // choice, 15 Dec). Not Next at its last chapter: Jellyfin's own goes on through its queue, as after the book's end.
+    // Nor Previous at its first chapter: Jellyfin's own, as while the book plays, goes back to an entry queued before
+    // the book (a song), or with none does nothing (`playbackmanager.js:3241` at 12.4; Will's choice, 15 Dec: not the
     // chapter's start, a place lost to a press on a locked phone), here and on the device controlled from here. While a
-    // start of the book is on its way that press is dropped (null): jellyfin-web's own would be a move of its own to
-    // player.js (watchMoves), which lets the start's Pause go. Nor while another book's start is on its way: the book
-    // shown is still the old one until its details come, and a move of it would replace that start.
+    // start of the book is on its way, a press at either edge is dropped (null): jellyfin-web's own would be a move of
+    // its own to player.js (watchMoves), which lets the start's Pause go; others move on from where the start goes. Nor
+    // while another book's start is on its way: the book shown is still the old one until its details come, and a move
+    // of it would replace that start.
     // Returns true for DogEar's move, false for Jellyfin's own, null for none.
     function pausedChapterNav(next) {
         var c = state.playing && state.detail && pauseKept() && currentChapter(), pending = planPending();
         if (!c || (pending && state.planned.book !== normId(state.detail.Book.Id))) {
             return false; // none, or another book's start on its way, its details not yet shown: not the shown book's
         }
-        if (!next && !c.Index) {
+        if (next ? !chapters()[c.Index + 1] : !c.Index) {
             return pending ? null : false;
         }
-        return !next || !!chapters()[c.Index + 1];
+        return true;
+    }
+
+    // Where a paused book's Previous goes (pausedChapterNav): the chapter before, or past the skipped opening credits.
+    function pausedPrevTo() {
+        return Math.max(currentChapter().Index - 1, skipCreditsTo(chapters()));
     }
 
     // Whether a paused book's Next or Previous (pausedChapterNav) stays in the book, as the same press while it plays
@@ -2851,7 +2858,7 @@
                         return;
                     }
                     if (nav) {
-                        var to = currentChapter().Index + (next ? 1 : -1);
+                        var to = next ? currentChapter().Index + 1 : pausedPrevTo();
                         return inQueueOrder(pm, next, to).then(function (ours) {
                             return !ours ? orig.apply(pm, args) : next ? nextChapter() : goChapter(to);
                         });
