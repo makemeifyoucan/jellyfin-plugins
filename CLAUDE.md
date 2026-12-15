@@ -76,7 +76,7 @@ as its last line, and exits non-zero on a failure.
   changing its state or its media element, or changing how it plays. Getting a player out of the way isn't acting on it:
   a plugin may have playbackManager drop its own players (Jellyfin's, for Web Client Fixes) as its current one, and any
   other player only while that player is left current with nothing loaded (playbackManager's `currentItem` empty for it)
-  and no play under way will start in it (the user's decision, 2026-12-15). DogEar drops Jellyfin's own audio player
+  and no play under way is bound for it (the user's decision, 2026-12-15). DogEar drops Jellyfin's own audio player
   (`htmlaudioplayer`, or the desktop app's `mpvaudioplayer`) left that way after a song as a book starts in DogEar's
   player, when the book's start never comes (refused, or stopped as its file loads), as jellyfin-web's
   `removeCurrentPlayer` would; while the book starts, it passes a Pause or a Play meant for the book (`pause`,
