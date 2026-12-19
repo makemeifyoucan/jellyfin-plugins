@@ -38,9 +38,11 @@ more.
 - `player.js` and `audiobooks.js` open with a map of their sections: keep it in step with the headers.
 - `player.js` never acts on Jellyfin's players. Jellyfin's own audio player can be left current with nothing loaded
   after a song as a book starts in DogEar's player (`leftBehind`). While the book's file is on its way, a Pause or a
-  Play meant for the book (`pause`, `unpause`, `playPause`) is passed on naming DogEar's player (`pauseIsMine`); a Stop
-  (`stop`) is too once the file's `play()` has come (`watchStop`), and before then is passed on as it came. The Stop,
-  and a Pause or a Play before the file's `play()` has come, go there only while the move is under 15 s old
+  Play meant for the book (`pause`, `unpause`, `playPause`), or a speed (`setPlaybackRate`), is passed on naming
+  DogEar's player (`pauseIsMine`), and so, once the file's `play()` has come, is a seek or a skip (`seek`,
+  `fastForward`, `rewind`); a Stop (`stop`) is too once the file's `play()` has come (`watchStop`), and before then
+  is passed on as it came. The Stop,
+  and a Pause, a Play or a speed before the file's `play()` has come, go there only while the move is under 15 s old
   (`PLAY_SETTLES`; past that, a limit: dogear-stop-while-loading-limits). A Stop naming DogEar's player while no player
   is current and its file is on its way, within those 15 s, is taken as the Stop naming none (`watchStop`: the
   now-playing bar and the media session still name it after it was let go as a leftover). When the book's start never
