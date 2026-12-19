@@ -11,7 +11,8 @@
  *              following the player [looking at the player · a change on its way] · when to look at the player ·
  *              where the player is in the book · the book's end [Jellyfin's queue after the book] ·
  *              reaching the player reliably [how long the player takes to respond] ·
- *              starting a book [what is queued with the book · watching the start until it plays] · commands ·
+ *              starting a book [what is queued with the book · watching the start until it plays] ·
+ *              commands [seeks and skips · play and pause · chapters and stop] ·
  *              smart rewind · voice boost · speed · sleep timer · next, previous and seeks by chapter ·
  *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
  *              the controlled device's reports and commands]
@@ -2092,6 +2093,8 @@
 
     // ------------------------------------------------------------------ commands: seek, skip, chapters, play and pause, stop
 
+    // ---- seeks and skips
+
     // Seek to a place in a chapter (kept within it).
     function seekInChapter(c, intoTicks) {
         return seekBook(c.BookStartTicks + Math.max(0, Math.min(c.DurationTicks, intoTicks)));
@@ -2206,6 +2209,8 @@
         seekBook(bookPos() + seconds * TICKS);
     }
 
+    // ---- play and pause
+
     function togglePlay() {
         if (remoteOn()) {
             remoteDo('playpause', {}, { paused: !state.paused });
@@ -2305,6 +2310,8 @@
         state.planned.pause = null;
         hub.player.pause();
     }
+
+    // ---- chapters and stop
 
     // auto: a skip made by the player itself (credits); otherwise the listener chose this chapter.
     function goChapter(index, auto) {
