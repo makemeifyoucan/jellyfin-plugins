@@ -1,7 +1,8 @@
 'use strict';
 // tools/fake-jellyfin-players.js: Jellyfin's own players, held to jellyfin-web 12.4. Each section plays a scenario on a
 // player and the fake media element (installFakeMedia), and compares what happened with lines written here, read
-// against the cited lines of 12.4: A is src/plugins/htmlAudioPlayer/plugin.js, H src/components/htmlMediaHelper.js.
+// against the cited lines of 12.4: A is src/plugins/htmlAudioPlayer/plugin.js, V src/plugins/htmlVideoPlayer/plugin.js,
+// H src/components/htmlMediaHelper.js.
 // npm ci (once, at the repository root), then: node tools/tests/fake-jellyfin-players.test.js
 // A new section: a function of its own under a "// ---- " header, added to SECTIONS at the end and to this map.
 //
@@ -10,13 +11,15 @@
 //   The audio player: stop(true) fades; no timeupdate or volumechange while it fades; a fade cut short; destroy()
 //   before any play; no fade on a TV; a start position; a play the browser refuses; the element's errors; the page's
 //   own element; under the fake playbackManager
+//   The video player: stop(false) twice; stop(true) destroys; a fullscreen play and one that is not; the saved volume;
+//   a start position; the element's errors; what it supports; both players under the fake playbackManager
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
 const { JSDOM } = require('jsdom');
 const { checks } = require('../checks');
 const { installFakeMedia, makeDeps, eventsOf, makePlaybackManager } = require('../fake-jellyfin');
-const { makeHtmlAudioPlayer } = require('../fake-jellyfin-players');
+const { makeHtmlAudioPlayer, makeHtmlVideoPlayer } = require('../fake-jellyfin-players');
 
 // A passing check is progress for the clock (tools/checks.js says why).
 const { check, run } = checks({ onPass: () => virtualClock.progress() });
@@ -28,17 +31,20 @@ const turns = async (n = 20) => { for (let i = 0; i < n; i++) { await new Promis
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const pinned = (name, got, expected) => check(name, JSON.stringify(got) === JSON.stringify(expected), got);
 const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 1800000000, Container: 'mp3', AudioCodec: 'mp3' });
-const PROFILE = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' }], TranscodingProfiles: [] };
+const movie = id => ({ Id: id, Name: 'Video ' + id, Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 6000000000, Container: 'mp4' });
+const PROFILE = { DirectPlayProfiles: [{ Type: 'Audio', Container: 'mp3', AudioCodec: 'mp3' },
+    { Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }], TranscodingProfiles: [] };
 
-// A page with the fake media, deps (a saved volume, the device's features, a profile) and the audio player. The trace
-// holds the element's events, each with its volume, and the player's events, in the order they come.
-function page(extra, options) {
+// A page with the fake media, deps (a saved volume, the device's features, a profile) and the audio player (the video
+// player with video). The trace holds the element's events, each with its volume, and the player's events, in the
+// order they come.
+function page(extra, options, video) {
     const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
     const window = dom.window;
     const media = installFakeMedia(window);
     media.defaultDuration = 180;
     const deps = makeDeps(window, null, Object.assign({ profile: PROFILE }, extra));
-    const player = makeHtmlAudioPlayer(window, deps, options);
+    const player = video ? makeHtmlVideoPlayer(window, deps) : makeHtmlAudioPlayer(window, deps, options);
     const Events = eventsOf(window);
     const trace = [];
     media.onevent = (el, type) => trace.push(`element ${type}${type === 'volumechange' ? ' ' + el.volume.toFixed(2) : ''}`);
@@ -46,7 +52,10 @@ function page(extra, options) {
         Events.on(player, name, (e, info) => trace.push(`player ${name}${info && info.type ? ' ' + info.type : ''}`));
     }
     const since = () => trace.splice(0);
-    return { window, media, deps, player, Events, since, element: () => window.document.querySelector('.mediaPlayerAudio') };
+    const document = window.document;
+    return { window, media, deps, player, Events, since, document,
+        element: () => document.querySelector(video ? 'video' : '.mediaPlayerAudio'),
+        container: () => document.querySelector('.videoPlayerContainer') };
 }
 
 // The stream info playbackManager gives a player (createStreamInfo), for a direct play from the server.
@@ -55,9 +64,15 @@ const streamInfo = (id, more) => Object.assign({
     playerStartPositionTicks: 0, transcodingOffsetTicks: 0, playMethod: 'DirectPlay', mediaType: 'Audio'
 }, more);
 
+// The same for a video.
+const videoInfo = (id, more) => Object.assign({
+    url: 'http://srv/Videos/' + id + '/stream.mp4?Static=true', item: movie(id), mediaSource: { Id: id, IsRemote: false },
+    playerStartPositionTicks: 0, transcodingOffsetTicks: 0, playMethod: 'DirectPlay', mediaType: 'Video', fullscreen: true
+}, more);
+
 // A play run to its 'playing', 5 s in; the trace emptied.
 async function playing(t, more) {
-    const played = t.player.play(streamInfo('s1', more));
+    const played = t.player.play((t.player.id === 'htmlvideoplayer' ? videoInfo : streamInfo)('s1', more));
     await turns();
     await played;
     t.media.advance(t.element(), 5);
@@ -263,10 +278,188 @@ async function underTheManager() {
     ]);
 }
 
+// ---- the video player: stop(false) twice
+
+// V 942-961: stop runs the helper's ended function (H 342-360) whenever there is an element, with a source or not, so
+// each stop(false) triggers 'stopped'. The element and its container stay. The helper clears _currentSrc (H 358), which
+// V doesn't read: currentSrc() is the private source (V 383-385), set at V 661 and cleared by no line of V, so it still
+// answers the URL, and the manager's isPlaying (P 987-991) says yes.
+async function videoStopFalseTwice() {
+    const t = page(null, null, true);
+    await playing(t);
+    await t.player.stop(false);
+    await t.player.stop(false);
+    await turns();
+    // Made after the stops: a manager that holds the player destroys it when it stops with nothing next (P 3586-3590).
+    const pm = makePlaybackManager(t.window, null, { players: [t.player], errorDelay: 0 });
+    pinned('video: stop(false) twice: stopped twice, the element and container stay, currentSrc() keeps the URL', [
+        t.since().filter(l => l.startsWith('player')), !!t.element(), !!t.container(), t.player.currentSrc(), pm.isPlaying(t.player)
+    ], [['player stopped', 'player stopped'], true, true, 'http://srv/Videos/s1/stream.mp4?Static=true', true]);
+}
+
+// ---- the video player: stop(true) destroys
+
+// V 956-958, V 963-1006: the element leaves its container (V 991), the container the page (V 994-998), and hide-scroll
+// goes from the body; the next play makes a new container, the body's first child (V 1853).
+async function videoStopTrueDestroys() {
+    const t = page(null, null, true);
+    await playing(t);
+    const first = t.element();
+    await t.player.stop(true);
+    await turns();
+    const after = [t.since().filter(l => l.startsWith('player')), first.parentNode, t.container(), t.document.body.className];
+    await playing(t);
+    pinned('video: stop(true) stops and takes the element and container out; the next play makes a new container first', [
+        after, t.element() !== first && t.document.body.firstChild === t.container()
+    ], [[['player stopped'], null, null, ''], true]);
+}
+
+// ---- the video player: a fullscreen play and one that is not
+
+// V 1806-1853: a new container is made a turn after play is called, not yet in the page when play returns. A container
+// made for a fullscreen play gets videoPlayerContainer-onTop (V 1812-1814), which the first 'playing' takes off (here at
+// once: no OSD page, V 1126-1133); the body gets hide-scroll for a fullscreen play, new container or not (V 1861,
+// V 1884). A container used again (V 1894) gets no onTop. Without htmlvideoautoplay, the element has controls until it
+// plays (V 1820-1821, V 1109).
+async function videoFullscreenOrNot() {
+    const t = page(null, null, true);
+    const played = t.player.play(videoInfo('s1'));
+    const atOnce = !!t.container();
+    await Promise.resolve();
+    await Promise.resolve();
+    const made = [t.container().className, t.document.body.className, t.element().hasAttribute('controls')];
+    await turns();
+    await played;
+    const started = [t.container().className, t.element().hasAttribute('controls')];
+    await t.player.stop(false);
+    const again = t.player.play(videoInfo('s2', { fullscreen: false }));
+    t.document.body.classList.remove('hide-scroll');
+    await turns();
+    await again;
+    const reused = [t.container().className, t.document.body.className];
+    const t2 = page({ features: ['htmlvideoautoplay'] }, null, true);
+    await playing(t2, { fullscreen: false });
+    const t3 = page(null, null, true);
+    const fullAgain = t3.player.play(videoInfo('s1', { fullscreen: false }));
+    await turns();
+    await fullAgain;
+    await t3.player.stop(false);
+    t3.player.play(videoInfo('s2'));
+    const onTopAgain = t3.container().className;
+    await turns();
+    pinned('video: a fullscreen play and one that is not', [atOnce, made, started, reused, [t2.container().className,
+        t2.document.body.className, t2.element().outerHTML], [onTopAgain, t3.document.body.className]], [
+        false, ['videoPlayerContainer videoPlayerContainer-onTop', 'hide-scroll', true], ['videoPlayerContainer', false],
+        ['videoPlayerContainer', ''],
+        ['videoPlayerContainer', '', '<video class="htmlvideoplayer" preload="metadata" autoplay="" webkit-playsinline="" playsinline="" crossorigin="anonymous" src="http://srv/Videos/s1/stream.mp4?Static=true"></video>'],
+        ['videoPlayerContainer', 'hide-scroll']
+    ]);
+}
+
+// ---- the video player: the saved volume
+
+// V 1836-1838: the saved volume is set on a new element, unless the device has physical volume control; a volume the
+// element changes to is saved (V 1055-1062, H 10-14). The trace has the player's event first: the fake media logs an
+// element's event after its listeners ran.
+async function videoSavedVolume() {
+    const t = page({ settings: { volume: 0.25 } }, null, true);
+    await playing(t);
+    const t2 = page({ settings: { volume: 0.25 }, features: ['physicalvolumecontrol'] }, null, true);
+    await playing(t2);
+    t.player.setVolume(50);
+    await turns();
+    pinned('video: the saved volume on a new element unless physical volume control; a change saved and passed on', [
+        t2.element().volume, t.deps.appSettings.get('volume'), t.since()
+    ], [1, '0.125', ['player volumechange', 'element volumechange 0.13']]);
+}
+
+// ---- the video player: a start position
+
+// V 600-602: #t=<seconds> on the source; at the first 'playing' the helper seeks there (H 135-168).
+async function videoStartPosition() {
+    const t = page(null, null, true);
+    const played = t.player.play(videoInfo('s1', { playerStartPositionTicks: 300000000 }));
+    await turns();
+    await played;
+    await turns();
+    const el = t.element();
+    check('video: a start position: #t=30 on the source, and the element seeks to 30 s at its start',
+        el.getAttribute('src') === 'http://srv/Videos/s1/stream.mp4?Static=true#t=30' && el.currentTime === 30
+        && t.player.currentSrc() === 'http://srv/Videos/s1/stream.mp4?Static=true#t=30', { src: el.getAttribute('src'), time: el.currentTime });
+}
+
+// ---- the video player: the element's errors
+
+// V 1193-1233 (as A 367-403) and H 112-119.
+async function videoElementErrors() {
+    const got = [];
+    for (const code of [1, 2, 3, 4, 5]) {
+        const t = page(null, null, true);
+        await playing(t);
+        t.media.fail(t.element(), code);
+        await turns();
+        got.push(code + ': ' + (t.since().filter(l => l.startsWith('player error')).join() || 'nothing'));
+    }
+    pinned("video: the element's errors", got, [
+        '1: nothing',
+        '2: player error NETWORK_ERROR',
+        '3: player error MEDIA_DECODE_ERROR',
+        '4: player error MEDIA_NOT_SUPPORTED',
+        '5: nothing'
+    ]);
+}
+
+// ---- the video player: what it supports
+
+// V 1946-1976 on jsdom with the fake media: a numeric playbackRate, no picture in picture, no Safari. V 2186-2221: the
+// rates offered.
+async function videoSupports() {
+    const t = page(null, null, true);
+    const names = ['PictureInPicture', 'AirPlay', 'PlaybackRate', 'SetBrightness', 'SetAspectRatio', 'SecondarySubtitles'];
+    pinned('video: supports PlaybackRate, SetBrightness, SetAspectRatio, SecondarySubtitles; the rates 12.4 offers', [
+        names.filter(f => t.player.supports(f)), t.player.getSupportedPlaybackRates().map(r => r.name + '=' + r.id).join(),
+        t.player.canPlayMediaType('Video'), t.player.canPlayMediaType('Audio')
+    ], [['PlaybackRate', 'SetBrightness', 'SetAspectRatio', 'SecondarySubtitles'],
+        '0.5x=0.5,0.75x=0.75,1x=1,1.25x=1.25,1.5x=1.5,1.75x=1.75,2x=2,2.5x=2.5,3x=3,3.5x=3.5,4.0x=4', true, false]);
+}
+
+// ---- the video player: both players under the fake playbackManager
+
+// Both players in the list: a song plays in the audio player, a video in the video player, then a song again. The
+// manager stops the current player as the next play takes another (destroy, P 3624-3628 and the fake's); the audio
+// player's stop(true) fades.
+async function bothPlayersUnderTheManager() {
+    const t = page({ settings: { volume: 0.5 } });
+    const videoPlayer = makeHtmlVideoPlayer(t.window, t.deps);
+    const pm = makePlaybackManager(t.window, null, { players: [t.player, videoPlayer], errorDelay: 0 });
+    t.deps.playbackManager = pm;
+    const order = [];
+    for (const name of ['playbackstart', 'playbackstop']) {
+        t.Events.on(pm, name, (e, state) => order.push(name + ' ' + ((state && state.NowPlayingItem && state.NowPlayingItem.Id) || '')));
+    }
+    const step = async items => {
+        await pm.play({ items });
+        await sleep(1000);
+        await turns();
+        const p = pm.getCurrentPlayer();
+        return p && p.id;
+    };
+    const ids = [await step([song('s1')]), await step([movie('v1')]), await step([song('s2')])];
+    pinned('both players under the manager: audio, then video, then audio', [ids,
+        t.document.querySelector('video') ? t.document.querySelector('video').getAttribute('src') : 'no video element',
+        t.element().getAttribute('src')
+    ], [['htmlaudioplayer', 'htmlvideoplayer', 'htmlaudioplayer'], 'no video element',
+        'http://srv/Audio/s2/stream.mp3?Static=true&mediaSourceId=s2&deviceId=dev1&ApiKey=token&Tag=etags2']);
+    pinned('both players under the manager: each play starts, and stops the one before', order.map(l => l.trim()), [
+        'playbackstart', 'playbackstop', 'playbackstart', 'playbackstop', 'playbackstart'
+    ]);
+}
+
 // ---- the run
 
 const SECTIONS = [stopTrueFades, nothingPassedOnWhileFading, aFadeCutShort, destroyBeforeAnyPlay, noFadeOnATv, aStartPosition,
-    aRefusedPlay, theElementsErrors, thePagesOwnElement, underTheManager];
+    aRefusedPlay, theElementsErrors, thePagesOwnElement, underTheManager, videoStopFalseTwice, videoStopTrueDestroys,
+    videoFullscreenOrNot, videoSavedVolume, videoStartPosition, videoElementErrors, videoSupports, bothPlayersUnderTheManager];
 
 run(async () => {
     for (const section of SECTIONS) {

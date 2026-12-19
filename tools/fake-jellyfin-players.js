@@ -4,9 +4,10 @@
  * function, for tests that need Jellyfin's players under the fake playbackManager (options.players):
  *
  *   makeHtmlAudioPlayer(window, deps, options): src/plugins/htmlAudioPlayer/plugin.js
+ *   makeHtmlVideoPlayer(window, deps): src/plugins/htmlVideoPlayer/plugin.js
  *
  * on the media helper's functions (src/components/htmlMediaHelper.js), on their element paths. Comments cite those files
- * at v12.4: A for the audio player, H for the helper. Each player runs on the page's media elements (the fake media of
+ * at v12.4: A for the audio player, V for the video player, H for the helper. Each player runs on the page's media elements (the fake media of
  * installFakeMedia), takes the saved volume and the device profile from deps (makeDeps: appSettings, appHost), and sets
  * every timer through window.setTimeout, so the virtual clock drives a fade. 12.4 keeps the fade's timer and the list
  * of features in module variables, one of each for a page (A 16, A 603); a fake player keeps them itself, so that two
@@ -21,6 +22,13 @@
  * three destroy functions (H 221-260), which find nothing to destroy without hls.js, flv.js or a cast player, are left
  * out, and so is every branch only those reach. supports() answers from 12.4's list: PlaybackRate when an audio
  * element's playbackRate is a number, and AirPlay only in Safari (A 605-618).
+ *
+ * The video player leaves out the same parts where V has them, and also flv.js, subtitles and tracks, aspect ratio,
+ * picture in picture, brightness, the browser's fullscreen mode, the zoom animation, the stylesheet import, the loading
+ * indicator, the backdrop transparency, the click and double-click handlers, and the check for a video without a
+ * picture (ensureValidVideo, V 1148-1162), which on the fake element (no picture size) would report every video whose
+ * source has a run time. Its supports() answers PlaybackRate, SetBrightness, SetAspectRatio and SecondarySubtitles
+ * (V 1946-1976); the last three name parts that are absent.
  */
 const { eventsOf } = require('./fake-jellyfin');
 
@@ -36,7 +44,7 @@ function mediaHelper(deps, Events) {
         }
     };
     h.getCrossOriginValue = mediaSource => (mediaSource.IsRemote ? null : 'anonymous'); // H 16-22
-    // H 112-119 (a video's custom track is C6's)
+    // H 112-119: neither fake player has a custom track to destroy
     h.onErrorInternal = (instance, type) => {
         if (instance.destroyCustomTrack) {
             instance.destroyCustomTrack(instance._mediaElement);
@@ -408,4 +416,262 @@ function makeHtmlAudioPlayer(window, deps, options) {
     return self;
 }
 
-module.exports = { makeHtmlAudioPlayer, mediaHelper };
+// ---- the video player (V)
+
+// V's browser tests answer no (no Safari, no webOS, no CSS animation, no fullscreen API): a fullscreen play adds
+// videoPlayerContainer-onTop and hide-scroll and nothing else.
+function makeHtmlVideoPlayer(window, deps) {
+    const document = window.document;
+    const Events = eventsOf(window);
+    const h = mediaHelper(deps, Events);
+    // V 323, V 335 and the other private fields: variables here, never on the player
+    let mediaElement = null, videoDialog = null, currentSrc = null, started = false, currentTime = null;
+    let supportedFeatures = null;
+
+    const self = {
+        name: 'Html Video Player', type: 'mediaplayer', id: 'htmlvideoplayer', // V 379, V 241, V 245
+        priority: 1 // V 251
+    };
+
+    self.currentSrc = () => currentSrc; // V 383-385
+
+    // V 502-521: no subtitles or aspect ratio; updateVideoUrl (V 519) resolves at once off iOS and macOS (V 475, V 498),
+    // a turn kept here
+    self.play = function (playOptions) {
+        started = false;
+        currentTime = null;
+        return createMediaElement(playOptions)
+            .then(elem => window.Promise.resolve().then(() => setCurrentSrc(elem, playOptions)));
+    };
+
+    // V 593-666, the plain element path (V 651-665): no hls.js, flv.js, tracks or CORS credentials setting
+    function setCurrentSrc(elem, playOptions) {
+        elem.removeEventListener('error', onError);
+        let val = playOptions.url;
+        const seconds = (playOptions.playerStartPositionTicks || 0) / 10000000; // V 600-602
+        if (seconds) {
+            val += '#t=' + seconds;
+        }
+        self._currentPlayOptions = playOptions;
+        const crossOrigin = h.getCrossOriginValue(playOptions.mediaSource);
+        if (crossOrigin) {
+            elem.crossOrigin = crossOrigin;
+        }
+        elem.autoplay = true;
+        // V 654: the CORS credentials setting is off, read a turn later (webSettings.js getIncludeCorsCredentials)
+        return window.Promise.resolve(false).then(() => h.applySrc(window, elem, val)).then(() => {
+            currentSrc = val;
+            return h.playWithPromise(window, elem, onError);
+        });
+    }
+
+    // V 942-961: the helper's ended function runs whenever there is an element, with a source or not, and leaves
+    // currentSrc as it was (it clears _currentSrc, which this player doesn't read)
+    self.stop = function (destroyPlayer) {
+        const elem = mediaElement;
+        if (elem) {
+            if (currentSrc) {
+                elem.pause();
+            }
+            h.onEndedInternal(self, elem, onError);
+        }
+        if (destroyPlayer) {
+            self.destroy();
+        }
+        return window.Promise.resolve();
+    };
+
+    // V 963-1006: the element and its container leave the page
+    self.destroy = function () {
+        document.body.classList.remove('hide-scroll');
+        const videoElement = mediaElement;
+        if (videoElement) {
+            mediaElement = null;
+            videoElement.removeEventListener('timeupdate', onTimeUpdate);
+            videoElement.removeEventListener('ended', onEnded);
+            videoElement.removeEventListener('volumechange', onVolumeChange);
+            videoElement.removeEventListener('pause', onPause);
+            videoElement.removeEventListener('playing', onPlaying);
+            videoElement.removeEventListener('play', onPlay);
+            videoElement.removeEventListener('waiting', onWaiting);
+            videoElement.removeEventListener('error', onError);
+            h.resetSrc(videoElement);
+            videoElement.parentNode.removeChild(videoElement);
+        }
+        const dlg = videoDialog;
+        if (dlg) {
+            videoDialog = null;
+            dlg.parentNode.removeChild(dlg);
+        }
+    };
+
+    // V 1802-1902: the page's .videoPlayerContainer again, or a new one as the body's first child, made a turn later
+    // (in the then of a resolved promise, where 12.4 imports a stylesheet first: V 1806)
+    function createMediaElement(playOptions) {
+        const dlg = document.querySelector('.videoPlayerContainer');
+        if (!dlg) {
+            return window.Promise.resolve().then(() => {
+                const playerDlg = document.createElement('div');
+                playerDlg.setAttribute('dir', 'ltr');
+                playerDlg.classList.add('videoPlayerContainer');
+                if (playOptions.fullscreen) {
+                    playerDlg.classList.add('videoPlayerContainer-onTop');
+                }
+                // V 1819-1827: full controls until playback starts where the device can't autoplay
+                playerDlg.innerHTML = deps.appHost.supports('htmlvideoautoplay')
+                    ? '<video class="htmlvideoplayer" preload="metadata" autoplay="autoplay" webkit-playsinline playsinline></video>'
+                    : '<video class="htmlvideoplayer" preload="metadata" autoplay="autoplay" controls="controls" webkit-playsinline playsinline></video>';
+                const videoElement = playerDlg.querySelector('video');
+                if (!deps.appHost.supports('physicalvolumecontrol')) {
+                    videoElement.volume = h.getSavedVolume();
+                }
+                videoElement.addEventListener('timeupdate', onTimeUpdate);
+                videoElement.addEventListener('ended', onEnded);
+                videoElement.addEventListener('volumechange', onVolumeChange);
+                videoElement.addEventListener('pause', onPause);
+                videoElement.addEventListener('playing', onPlaying);
+                videoElement.addEventListener('play', onPlay);
+                videoElement.addEventListener('waiting', onWaiting);
+                document.body.insertBefore(playerDlg, document.body.firstChild);
+                videoDialog = playerDlg;
+                mediaElement = videoElement;
+                if (playOptions.fullscreen) {
+                    document.body.classList.add('hide-scroll');
+                }
+                return videoElement;
+            });
+        }
+        if (playOptions.fullscreen) {
+            document.body.classList.add('hide-scroll');
+        }
+        return window.Promise.resolve(dlg.querySelector('video'));
+    }
+
+    // The handlers, V 1012-1233: no tracks, subtitles or picture check (ensureValidVideo); the OSD page isn't
+    // modelled, so a fullscreen play's first playing takes videoPlayerContainer-onTop off at once (V 1126-1133)
+    function onEnded(e) {
+        h.onEndedInternal(self, e.target, onError);
+    }
+    function onTimeUpdate(e) {
+        currentTime = e.target.currentTime;
+        Events.trigger(self, 'timeupdate');
+    }
+    function onVolumeChange(e) {
+        h.saveVolume(e.target.volume);
+        Events.trigger(self, 'volumechange');
+    }
+    function onPlaying(e) {
+        if (!started) {
+            started = true;
+            e.target.removeAttribute('controls');
+            h.seekOnPlaybackStart(self, e.target, self._currentPlayOptions.playerStartPositionTicks);
+            videoDialog.classList.remove('videoPlayerContainer-onTop');
+        }
+        Events.trigger(self, 'playing');
+    }
+    function onPlay() {
+        Events.trigger(self, 'unpause');
+    }
+    function onPause() {
+        Events.trigger(self, 'pause');
+    }
+    function onWaiting() {
+        Events.trigger(self, 'waiting');
+    }
+    function onError(e) {
+        const elem = e.target;
+        const type = ERROR_TYPES[elem.error ? (elem.error.code || 0) : 0];
+        if (type) {
+            h.onErrorInternal(self, type);
+        }
+    }
+
+    // The small methods, V 1907-2310
+    self.canPlayMediaType = mediaType => (mediaType || '').toLowerCase() === 'video';
+    self.supportsPlayMethod = (playMethod, item) => (deps.appHost.supportsPlayMethod
+        ? deps.appHost.supportsPlayMethod(playMethod, item) : true);
+    self.getDeviceProfile = (item, options) => deps.appHost.getDeviceProfile(item, options);
+    // V 1946-1976: no picture in picture or AirPlay here (no Safari, and jsdom has none of what V 1950-1959 looks for)
+    self.supports = feature => {
+        if (!supportedFeatures) {
+            supportedFeatures = typeof document.createElement('video').playbackRate === 'number' ? ['PlaybackRate'] : [];
+            supportedFeatures.push('SetBrightness', 'SetAspectRatio', 'SecondarySubtitles');
+        }
+        return supportedFeatures.indexOf(feature) !== -1;
+    };
+    self.currentTime = function (val) {
+        if (mediaElement) {
+            if (val != null) {
+                mediaElement.currentTime = val / 1000;
+                return undefined;
+            }
+            if (currentTime) {
+                return currentTime * 1000;
+            }
+            return (mediaElement.currentTime || 0) * 1000;
+        }
+        return undefined;
+    };
+    self.duration = function () {
+        if (mediaElement && h.isValidDuration(mediaElement.duration)) {
+            return mediaElement.duration * 1000;
+        }
+        return null;
+    };
+    self.seekable = function () {
+        if (!mediaElement) {
+            return undefined;
+        }
+        const seekable = mediaElement.seekable;
+        if (seekable && seekable.length) {
+            let start = seekable.start(0), end = seekable.end(0);
+            if (!h.isValidDuration(start)) {
+                start = 0;
+            }
+            if (!h.isValidDuration(end)) {
+                end = 0;
+            }
+            return (end - start) > 0;
+        }
+        return false;
+    };
+    self.pause = () => {
+        if (mediaElement) {
+            mediaElement.pause();
+        }
+    };
+    self.resume = () => self.unpause();
+    self.unpause = () => {
+        if (mediaElement) {
+            mediaElement.play();
+        }
+    };
+    self.paused = () => (mediaElement ? mediaElement.paused : false);
+    self.setPlaybackRate = value => {
+        if (mediaElement) {
+            mediaElement.playbackRate = value;
+        }
+    };
+    self.getPlaybackRate = () => (mediaElement ? mediaElement.playbackRate : null);
+    self.getSupportedPlaybackRates = () => [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4] // V 2186-2221
+        .map(id => ({ name: (id === 4 ? '4.0' : String(id)) + 'x', id }));
+    self.setVolume = val => {
+        if (mediaElement) {
+            mediaElement.volume = Math.pow(val / 100, 3);
+        }
+    };
+    self.getVolume = () => (mediaElement
+        ? Math.min(Math.round(Math.pow(mediaElement.volume, 1 / 3) * 100), 100) : undefined);
+    self.volumeUp = () => self.setVolume(Math.min(self.getVolume() + 2, 100));
+    self.volumeDown = () => self.setVolume(Math.max(self.getVolume() - 2, 0));
+    self.setMute = mute => {
+        if (mediaElement) {
+            mediaElement.muted = mute;
+        }
+    };
+    self.isMuted = () => (mediaElement ? mediaElement.muted : false);
+    self.getBufferedRanges = () => (mediaElement ? h.getBufferedRanges(self, mediaElement) : []); // V 2305-2310
+    return self;
+}
+
+module.exports = { makeHtmlAudioPlayer, makeHtmlVideoPlayer, mediaHelper };
