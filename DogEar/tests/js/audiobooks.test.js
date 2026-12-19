@@ -10433,6 +10433,21 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- a paused book stopped before its skipped end credits (a pin for dogear-stop-at-skipped-credits-unfinished)
+    {
+        // Kept: a paused book stopped anywhere before its skipped end credits is not finished.
+        const t = await setup('#/home', CRED_ROUTES);
+        await addAudio(t.w, CRED, 20 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.doc.querySelector('.abp-player [data-act="stop"]').click();
+        await wait(3000);
+        check('the credits book paused before its skipped end credits, then Stop: not finished', !finished(t.calls) && !t.hub.item(), { finished: finished(t.calls) });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
