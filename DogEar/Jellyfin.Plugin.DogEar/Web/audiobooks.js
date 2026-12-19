@@ -831,13 +831,15 @@
     // stream the file, and nothing cancels it). The player refuses such a play (see "a stop between two items" in
     // player.js), once it watches playbackManager (from its first play in the page); a start DogEar dropped that lands
     // all the same, within the 20 s such a play can take, is stopped: one the book's end dropped without a Stop
-    // (bookEnded), or the page's first. Not once playbackManager was asked for another play since DogEar sent that
-    // start (hub.plays against the plan's sent, startLocally): the file may then be the listener's own play of it, from
-    // Jellyfin's pages, which plays.
+    // (bookEnded), or the page's first. Not once playbackManager was asked for another play beside that start since
+    // DogEar sent it (hub.plays, against the count before it: the plan's sent, startLocally): the file may then be the
+    // listener's own play of it, from Jellyfin's pages, which plays. The start's own play is counted as it is asked, or
+    // later in a SyncPlay group (its request runs jellyfin-web's play once the group's queue comes back:
+    // syncPlay/ui/players/NoActivePlayer.js lines 46 and 64, core/QueueCore.js line 233, at 12.4).
     function stopDropped() {
         var p = state.planned;
         if (p.dropped && performance.now() - p.dropped < 20000 && Date.now() - p.droppedAt < 20000 && p.file && playingId() === p.file
-            && hub.plays() === (p.sent || 0)) {
+            && hub.plays() - (p.sent || 0) <= 1) {
             p.dropped = 0;
             diag('start after it was dropped: stopped');
             askStop();
@@ -1876,8 +1878,8 @@
         // Its new queue resets the repeat mode too (`playqueuemanager.js:42` at 12.4, setPlaylist): read now, put back below.
         var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode();
         try {
+            planned.sent = hub.plays(); // the plays asked before this one, for stopDropped
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
-            planned.sent = hub.plays(); // this play's number, for stopDropped
             var played = Promise.resolve(r).then(function () { return true; }, function (e) {
                 playFailed(e);
                 return false;

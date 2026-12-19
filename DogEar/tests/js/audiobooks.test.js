@@ -11319,6 +11319,32 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- review round 1 (xhigh) of that fix: in a SyncPlay group playbackManager.play is the group's
+    // request, and jellyfin-web's own play (the one player.js counts) runs only once the group's queue comes back
+    // (syncPlay/ui/players/NoActivePlayer.js lines 46 and 64, core/QueueCore.js line 233, at 12.4). The book's end while a
+    // start into it is on its way, as above (the pinned case): still stopped as it lands (found: its number, read as
+    // play returned, was one short, so the start counted as another play and the finished book played on). The group's
+    // request is modelled as jellyfin-web's play run a turn later: with a longer wait the start is over before the book's
+    // end, in the reviewed code too, and nothing is dropped.
+    {
+        const { w, doc, pm, pmOptions, hub, calls } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[2].ItemId, 4 * 60 + 50);
+        await wait(1300);
+        await openQueue(w);
+        const local = pm.play;
+        pm.play = options => Promise.resolve().then(() => local.call(pm, options)); // the group's request, run a moment later
+        pmOptions.delay = 400;
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
+        await waitFor(() => pm.streamInfos.length === 1 && calls.some(c => c.path === 'Audiobooks/Books/book2/Play'));
+        await wait(50);
+        w.__t.media.finish(a);
+        await waitFor(() => pm.stopCalls === 1, 3000);
+        await wait(300);
+        check('the book\'s end while a start into it is on its way, its play sent on later (a SyncPlay group): the start stopped as it lands',
+            pm.stopCalls === 1 && !hub.item() && calls.some(c => c.path === 'Audiobooks/Books/book2/Finished'), { stops: pm.stopCalls, item: hub.item() && hub.item().Id });
+        w.close();
+    }
+
     // ================================================================ the review before 0.9.7.0: its low findings 1, 2, 3
     // and 5 (dogear-audiobooks-review-low)
 
