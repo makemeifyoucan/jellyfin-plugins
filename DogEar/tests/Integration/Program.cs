@@ -1092,7 +1092,13 @@ Check("combine: listening history moved", listening.TimesFinished(user.Id, newIt
     && listening.Snapshot(user.Id).Hours.Values.Sum(h => h.GetValueOrDefault(newItem.Id)) == 600);
 Check("combine: bookmark moved", movedBm.Count == 1 && movedBm[0].FileIndex == 0 && movedBm[0].PositionTicks == TimeSpan.FromSeconds(8).Ticks && store.GetBookmarks(user.Id, combBook.Id).Count == 0);
 var singleNew = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Representative = newItem, Files = new[] { newItem }, Title = "Combine Me", FolderTitle = "Combine Me", FolderPath = bookDir, DateAdded = DateTime.UtcNow };
-Check("combine: delete originals", combiner.DeleteOriginals(singleNew) && !Directory.Exists(origDir));
+// Right after the change Jellyfin still lists the old files until it scans the folder again (seen live on 12.4): the
+// originals stay, and the page is told why (dogear-page-server-reasons).
+var notCaughtUp = combiner.CannotDeleteOriginals(combBook);
+Check("combine: delete originals refused, with its reason, while Jellyfin still lists the old files",
+    notCaughtUp == "Jellyfin hasn't caught up with the book's new files yet: try again in a minute." && !combiner.DeleteOriginals(combBook) && Directory.Exists(origDir), notCaughtUp);
+Check("combine: delete originals", combiner.CannotDeleteOriginals(singleNew) is null && combiner.DeleteOriginals(singleNew) && !Directory.Exists(origDir));
+Check("combine: no originals left to delete, said so", combiner.CannotDeleteOriginals(singleNew) == "This book has no original files to delete.");
 Check("ffmetadata escaping", FfTools.Escape("a=b;c#d\\e\nf") == "a\\=b\\;c\\#d\\\\e\\\nf" && FfTools.ConcatList(new[] { "/x/it's.mp3" }).Contains("file '/x/it'\\''s.mp3'"));
 Directory.Delete(work, true);
 
@@ -1384,12 +1390,13 @@ var stuckRep = new Folder { Id = Guid.NewGuid(), Path = stuck.Dir, Name = "Stuck
 var stuckBook = new Book { Key = stuck.Dir, Id = stuckRep.Id, LibraryId = libId, Representative = stuckRep, Files = stuckItems, Title = "Stuck Original", FolderTitle = "Stuck Original", Author = "Author", FolderPath = stuck.Dir, DateAdded = DateTime.UtcNow, Keys = stuckItems.Select(_ => (FileKey?)null).ToList() };
 CombineStatusDto stuckJob;
 bool stuckDeleted;
-string? stuckShown;
+string? stuckShown, stuckWhy;
 using (var c = new M4bCombiner(index, svc, store, overrides, users, userDataMgr, encoder, libMonitor, sessions, killedPaths, NullLogger<M4bCombiner>.Instance))
 {
     await c.StartAsync(default); // as a server's start: the undo is tried again, and still can't be done
     var refusedAtOnce = await c.StartAsync(otherBook, false, AudioFormat.Opus, default); // another book: no change starts
     stuckJob = refusedAtOnce is null ? await Done(otherBook.Id, c) : new CombineStatusDto { State = "failed", Message = refusedAtOnce };
+    stuckWhy = c.CannotDeleteOriginals(stuckBook); // Delete originals' reason (ToolsController.DeleteOriginals)
     stuckDeleted = c.DeleteOriginals(stuckBook);
     stuckShown = c.Stuck(); // the book page's reason (ToolsController.InfoAsync)
 }
@@ -1399,7 +1406,7 @@ Directory.Delete(stuck.Originals[0]);
 var stuckRestart = await StartKilledWithAsync(throwingMonitor);
 Check("killed in its commit, an original that can't be put back yet: the record stays with only it to put back (the library monitor throwing too), no change starts and the originals aren't deleted meanwhile, and the next start puts it back",
     stuckStart is null && stuckLeft is { Undoing: true, Finals.Count: 0, Partials.Count: 0, Originals.Count: 1 } && stuckJob.State == "failed"
-    && stuckJob.Message.StartsWith("An earlier change couldn't put back", StringComparison.Ordinal) && !stuckDeleted && stuckShown == stuckJob.Message
+    && stuckJob.Message.StartsWith("An earlier change couldn't put back", StringComparison.Ordinal) && !stuckDeleted && stuckShown == stuckJob.Message && stuckWhy == stuckJob.Message
     && stuckStill is { Undoing: true } && stuckRestart is null
     && stuck.Originals.All(File.Exists) && !File.Exists(stuck.Finals[0]) && killedData.Read<M4bCombiner.RunningJob>() is null,
     $"{stuckStart?.Message} {JsonSerializer.Serialize(stuckLeft)} {stuckJob.State} {stuckJob.Message} {stuckDeleted} {stuckRestart?.Message}");
@@ -3071,6 +3078,10 @@ Check("combine or convert API: a file that can't be read is named", (unreadable?
     (unreadable?.Value as CombineStatusDto)?.Message);
 var noBody = (await tools.StartCombine(oneFileInLibrary.Id, null, default)).Result as Microsoft.AspNetCore.Mvc.BadRequestObjectResult;
 Check("combine or convert API: no body means one file in AAC, as before", (noBody?.Value as CombineStatusDto)?.Message == "The book is already one file.");
+// A refused Delete originals says why, as text the page shows (audiobooks.js toastWhy); it answered a bare 404 before.
+var noOriginals = tools.DeleteOriginals(oneFileInLibrary.Id) as Microsoft.AspNetCore.Mvc.ConflictObjectResult;
+Check("delete originals API: a refusal answers 409 with its reason", noOriginals?.Value as string == "This book has no original files to delete.",
+    tools.DeleteOriginals(oneFileInLibrary.Id).GetType().Name);
 var missingNews = (await tools.GetMissing("Children of Time", ctBook.Author, default)).Value!;
 Check("new in series: marked New among the series page's missing books",
     string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));

@@ -135,6 +135,20 @@ public sealed class ToolsController : DogEarControllerBase
             return error;
         }
 
-        return _combiner.DeleteOriginals(book!) ? NoContent() : NotFound();
+        // The refusal's reason goes to the page, which shows it (audiobooks.js toastWhy): a bare 404 left the admin
+        // guessing, and right after a change the files aren't all in place for about a minute (dogear-page-server-reasons).
+        if (_combiner.CannotDeleteOriginals(book!) is { } why)
+        {
+            return Conflict(why);
+        }
+
+        if (_combiner.DeleteOriginals(book!))
+        {
+            return NoContent();
+        }
+
+        return _combiner.CannotDeleteOriginals(book!) is { } since // a job begun meanwhile
+            ? Conflict(since)
+            : StatusCode(500, "DogEar couldn't delete the original files (see the server log).");
     }
 }

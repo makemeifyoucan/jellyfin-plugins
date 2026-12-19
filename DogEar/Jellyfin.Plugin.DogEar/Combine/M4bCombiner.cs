@@ -201,13 +201,36 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         }
     }
 
+    /// <summary>Why the book's original files can't be deleted now, in words for the book page; null when they can.</summary>
+    public string? CannotDeleteOriginals(Book book)
+    {
+        var dir = OriginalsDir(book);
+        if (dir is null || !Directory.Exists(dir))
+        {
+            return "This book has no original files to delete.";
+        }
+
+        // Only once every file of the book is in place: right after a change Jellyfin still lists the old files until
+        // it has scanned the folder again (about a minute, seen live on 12.4), and after a failed change the originals
+        // folder may still hold a file that couldn't be put back.
+        if (book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)))
+        {
+            return "Jellyfin hasn't caught up with the book's new files yet: try again in a minute.";
+        }
+
+        if (Busy(Status(book.Id)))
+        {
+            return "A change of this book is running: try again when it ends.";
+        }
+
+        // A change's originals still to put back (KeepUndo), past a rescan.
+        return StuckJob()?.Folder == book.FolderPath ? Stuck() : null;
+    }
+
     public bool DeleteOriginals(Book book)
     {
-        // Only once every file of the book is in place: right after a change Jellyfin still lists the old files for a
-        // moment, and after a failed change the originals folder may still hold a file that couldn't be put back.
         var dir = OriginalsDir(book);
-        if (dir is null || !Directory.Exists(dir) || book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)) || Busy(Status(book.Id))
-            || StuckJob()?.Folder == book.FolderPath) // a change's originals still to put back (KeepUndo), past a rescan
+        if (dir is null || CannotDeleteOriginals(book) is not null)
         {
             return false;
         }
