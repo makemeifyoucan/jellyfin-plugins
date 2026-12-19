@@ -56,9 +56,10 @@ public sealed partial class M4bCombiner
     /// then goes.
     /// </summary>
     /// <returns>The reason, or null.</returns>
-    public string? Stuck() => StuckJob() is { } stuck
-        ? $"An earlier change couldn't put back all the original files of {stuck.Folder} (see the server log). Restart the server to try again, or move them back from {OriginalsFolder} by hand."
-        : null;
+    public string? Stuck() => StuckJob() is { } stuck ? StuckMessage(stuck) : null;
+
+    private static string StuckMessage(RunningJob stuck) =>
+        $"An earlier change couldn't put back all the original files of {stuck.Folder} (see the server log). Restart the server to try again, or move them back from {OriginalsFolder} by hand.";
 
     // Under the lock: two requests that find the originals back by hand delete the record once, before any job can start
     // and write its own (the job checks Stuck first).
