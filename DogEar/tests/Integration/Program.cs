@@ -351,7 +351,7 @@ Check("own play not overridden", sentState.Count == 0);
 
 // The device's connection not back yet (a phone after sleep): the seek waits for it, as Jellyfin would drop it.
 connected = false;
-Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+Raise("PlaybackStart", start);
 await Task.Delay(400);
 var noSeekOffline = sentState.Count == 0;
 connected = true;

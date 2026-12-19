@@ -202,8 +202,7 @@ public sealed class PlaybackMonitor : IHostedService
         {
             // Give the player a moment to load before seeking.
             await Task.Delay(SeekDelay).ConfigureAwait(false);
-            await WhenReachableAsync(session).ConfigureAwait(false);
-            if (!BookService.IsReachable(session))
+            if (!await WhenReachableAsync(session).ConfigureAwait(false))
             {
                 _logger.LogInformation("DogEar: could not reach {Device} to resume '{Name}'", DeviceOf(session), name);
                 return;
@@ -227,45 +226,51 @@ public sealed class PlaybackMonitor : IHostedService
         // while the session's latest report says file 1 is paused (SessionManager.UpdateNowPlayingItem keeps it,
         // Emby.Server.Implementations/Session/SessionManager.cs 12.4 line 447), and worked out again once it plays: the
         // listener may have listened elsewhere meanwhile, or turned auto-resume off.
-        if (session.PlayState?.IsPaused == true && session.NowPlayingItem?.Id == jump.ItemId)
+        if (!HoldWhilePaused(session, jump, title))
         {
-            _heldJumps.Set(session.Id, jump);
-            _logger.LogInformation("DogEar: '{Title}' paused on {Device}: its jump to the listener's place waits for Play", title, DeviceOf(session));
-            return;
+            await JumpAsync(session, jump, title).ConfigureAwait(false);
+        }
+    }
+
+    private bool HoldWhilePaused(SessionInfo session, HeldJump jump, string title)
+    {
+        if (session.PlayState?.IsPaused != true || session.NowPlayingItem?.Id != jump.ItemId)
+        {
+            return false;
         }
 
-        await JumpAsync(session, jump, title).ConfigureAwait(false);
+        _heldJumps.Set(session.Id, jump);
+        _logger.LogInformation("DogEar: '{Title}' paused on {Device}: its jump to the listener's place waits for Play", title, DeviceOf(session));
+        return true;
     }
 
     private async Task JumpAsync(SessionInfo session, HeldJump jump, string title)
     {
-        var plan = jump.Plan;
         try
         {
             // Its reports still come (over HTTP) while the connection is down: paused again, the jump waits for Play again;
             // something else playing now, it's dropped.
-            var waited = await WhenReachableAsync(session).ConfigureAwait(false);
+            var waited = !BookService.IsReachable(session);
+            await WhenReachableAsync(session).ConfigureAwait(false);
             if (waited && session.NowPlayingItem?.Id != jump.ItemId)
             {
                 _logger.LogInformation("DogEar: {Device} moved on from '{Title}' while its jump waited for the connection", DeviceOf(session), title);
                 return;
             }
 
-            if (waited && session.PlayState?.IsPaused == true)
+            if (waited && HoldWhilePaused(session, jump, title))
             {
-                _heldJumps.Set(session.Id, jump);
-                _logger.LogInformation("DogEar: '{Title}' paused on {Device}: its jump to the listener's place waits for Play", title, DeviceOf(session));
                 return;
             }
 
-            await _books.SendPlanAsync(session, jump.UserId, plan, CancellationToken.None).ConfigureAwait(false);
-            if (plan.Sent)
+            await _books.SendPlanAsync(session, jump.UserId, jump.Plan, CancellationToken.None).ConfigureAwait(false);
+            if (jump.Plan.Sent)
             {
-                _logger.LogInformation("DogEar: resumed '{Title}' at file {Index} on {Device}", title, plan.StartIndex + 1, DeviceOf(session));
+                _logger.LogInformation("DogEar: resumed '{Title}' at file {Index} on {Device}", title, jump.Plan.StartIndex + 1, DeviceOf(session));
             }
             else
             {
-                _logger.LogInformation("DogEar: could not reach {Device} to resume '{Title}' at file {Index}", DeviceOf(session), title, plan.StartIndex + 1);
+                _logger.LogInformation("DogEar: could not reach {Device} to resume '{Title}' at file {Index}", DeviceOf(session), title, jump.Plan.StartIndex + 1);
             }
         }
         catch (Exception ex)
@@ -276,17 +281,21 @@ public sealed class PlaybackMonitor : IHostedService
 
     // Play after a long pause can reach the server before the device's connection is back (a phone after sleep), and
     // Jellyfin drops a command for a session it can't reach (BookService.IsReachable): waits a little for it. Tells
-    // whether it waited.
+    // whether it can be reached.
     private static async Task<bool> WhenReachableAsync(SessionInfo session)
     {
         var step = TimeSpan.FromMilliseconds(250);
-        var waited = TimeSpan.Zero;
-        for (; !BookService.IsReachable(session) && waited < ReconnectWait; waited += step)
+        for (var waited = TimeSpan.Zero; waited < ReconnectWait; waited += step)
         {
+            if (BookService.IsReachable(session))
+            {
+                return true;
+            }
+
             await Task.Delay(step).ConfigureAwait(false);
         }
 
-        return waited > TimeSpan.Zero;
+        return BookService.IsReachable(session);
     }
 
     // A held jump goes when file 1 plays again near its start (a report not paused): moved within file 1 meanwhile, the
