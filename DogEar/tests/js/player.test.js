@@ -2966,6 +2966,83 @@ run(async () => {
         { atStop, changes, jellyfin: t.pm.jellyfinPlays, failed: t.pm.failedPlays, letGo: logged(t, 'let go of a player left with nothing loaded').length });
         done(t, 'book, song during its fade-out, then Stop');
     }
+    // What a Stop's ended change keeps (stopEnded) must not reach a later play of the same file (review round 1).
+    for (const how of ['Next', 'the file\'s end']) {
+        // A Stop between two files, before nextTrack: the queue is reset, so the stopped play never comes. The book is
+        // started again within the 15 s (its items fetched anew), and jellyfin-web moves on to the second file: it plays.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        t.media.finish(t.el());
+        await t.pm.stop();
+        await turns();
+        t.clock(3000);
+        const B2 = Object.assign({}, B);
+        await t.pm.play({ items: [Object.assign({}, A), B2] });
+        await turns();
+        t.clock(3000);
+        how === 'Next' ? t.pm.nextTrack() : t.media.finish(t.el());
+        await turns();
+        check(`a Stop between two files, the book started again, then ${how} within 15 s: the second file plays`, t.hub.item() === B2 && t.el().paused === false
+            && notPlayed(t) === 0 && reportsOf(t, 'start', 'b2').length === 1, { item: t.hub.item() && t.hub.item().Id, notPlayed: notPlayed(t) });
+        done(t, 'stop between files, started again, then ' + how);
+    }
+    for (const change of ['a seek in its transcode', 'its retry after a decode error']) {
+        // The same Stop, then the second file started again, and a change of its stream within the 15 s: the seek's
+        // new stream, or jellyfin-web's transcode after an error, plays. A change of stream isn't a play a Stop overtook.
+        const A = book('a1', 30), B = book('b2', 20), seek = change.startsWith('a seek');
+        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: item => (seek && item.Id === 'b2' ? 'Transcode' : null) } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        t.media.finish(t.el());
+        await t.pm.stop();
+        await turns();
+        t.clock(3000);
+        const B2 = Object.assign({}, B);
+        await t.pm.play({ items: [B2] });
+        await turns();
+        const el = t.el(), src = el.getAttribute('src');
+        t.media.advance(el, 5);
+        t.clock(3000);
+        if (seek) {
+            t.pm.seek(10 * MIN);
+            await turns();
+        } else {
+            t.media.fail(el, 3);
+            await new Promise(r => setTimeout(r, 300));
+            await turns();
+        }
+        check(`a Stop between two files, the second file started again, then ${change} within 15 s: the new stream plays`, t.hub.item() === B2 && notPlayed(t) === 0
+            && el.getAttribute('src') !== src && !t.player.isChangingStream, { item: t.hub.item() && t.hub.item().Id, notPlayed: notPlayed(t),
+            changed: el.getAttribute('src') !== src, changing: t.player.isChangingStream });
+        done(t, 'stop between files, started again, then ' + change);
+    }
+    {
+        // Two Stops in one change of item (a song's move on to a book: before nextTrack, then while the book's
+        // PlaybackInfo is on its way; jellyfin-web names the book again as it goes on): one play() comes, and is
+        // refused. The book picked again afterwards, the same object, plays.
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.play({ items: [song('s1'), B] });
+        await turns();
+        t.pm.jellyfinEnded();
+        await t.pm.stop();
+        await turns();
+        await t.pm.stop();
+        await turns();
+        g.release();
+        await turns();
+        const refused = notPlayed(t) === 1 && t.hub.item() === null;
+        t.clock(3000);
+        t.pm.play({ items: [B] }).catch(() => {});
+        await turns();
+        check('two Stops in one change of item, its play() refused, then the book picked again (the same object): it plays', refused && notPlayed(t) === 1
+            && t.hub.item() === B && t.el().paused === false, { refused, notPlayed: notPlayed(t), item: t.hub.item() && t.hub.item().Id });
+        done(t, 'two stops in one change, then the book again');
+    }
     for (const when of ['its stopped play() still on its way', 'its stopped play() refused already']) {
         // A song ends with a book queued, Stop before nextTrack, and the book picked again within the 15 s: a new play,
         // whose item is fetched anew (the same Id, another object). The stopped play() isn't played; the pick's is.
@@ -4380,6 +4457,35 @@ run(async () => {
         check('a paused file, then Next, then a Stop between the two files: the player isn\'t paused, and nothing plays', between && shown && after === false
             && t.hub.item() === null && t.player.paused() === false, { between, shown, after, item: t.hub.item() && t.hub.item().Id });
         done(t, 'paused, then Next, then Stop');
+    }
+    {
+        // A file that plays to its end pauses its element itself: that isn't a Pause. With a move still noted (a Next
+        // that audiobooks.js's wrapper, inside this one, kept for a chapter skip in the file), the player isn't paused
+        // between the two files, and the bar's button there is a Pause, kept (review round 1).
+        const A1 = book('a1', 30), A2 = book('a2', 30), g = gatedNext('a2');
+        const t = await setup({ items: { a1: A1, a2: A2 }, profile: g.profile });
+        const inner = t.pm.nextTrack, told = [];
+        let skip = false;
+        t.pm.nextTrack = function () { return skip ? undefined : inner.apply(this, arguments); };
+        await t.pm.play({ items: [A1, A2] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 5);
+        skip = true;
+        t.pm.nextTrack();
+        skip = false;
+        t.clock(5000);
+        t.media.finish(el);
+        await turns();
+        const between = t.hub.item() === null && t.player.paused() === false;
+        t.deps.events.on(t.player, 'pause', () => told.push('pause'));
+        t.deps.events.on(t.player, 'unpause', () => told.push('unpause'));
+        t.pm.playPause();
+        g.release();
+        await turns();
+        check('a file played to its end with a move noted: not paused between the files, and the bar\'s button is a Pause, kept', between && told.join() === 'pause'
+            && t.hub.item() === A2 && el.paused === true, { between, told, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused });
+        done(t, 'a file\'s end with a move noted');
     }
     {
         // The move over unseen (no file after 15 s): not paused.

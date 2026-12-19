@@ -396,7 +396,7 @@
             finalAt = atMs != null ? atMs : placeMs();
             stopping = true;
             pausedAt = 0;
-            heldOver = el.paused; // see "a pause between two files"
+            heldOver = el.paused && !el.ended; // see "a pause between two files" (at its end a file pauses itself)
             el.pause();
             clearElement();
             try {
@@ -1357,6 +1357,7 @@
                 }
                 var at = Date.now(), m = beginMove(), result;
                 playsUnderWay.push(at);
+                stopEnded.forEach(function (s) { s.old = true; }); // see endedFor
                 pauseNext = false;
                 var settled = function () {
                     var i = playsUnderWay.indexOf(at);
@@ -1464,7 +1465,7 @@
         // stop names the queue's entry, { item, index } (the second stop of a file that ended for another player's
         // item: 12.4 lines 3600-3606). A stop naming nothing leaves the change and its item as noted.
         var named = null;
-        var stopEnded = []; // the changes Stops ended ({ item, at }): a play of such an item on its way isn't played
+        var stopEnded = []; // the changes Stops ended ({ item, at, old }): a play of such an item on its way isn't played
         var move = null; // the latest move under way ({ at, stopped }): once a Stop came, its play isn't played
 
         // A move begins (playbackManager.play is watched in "changes of item"): a Stop before it no longer holds a play
@@ -1494,8 +1495,10 @@
                 m.stopped = true;
             }
             if (changeAt) {
-                endedFor(); // forgets those over 15 s old
-                stopEnded.push({ item: named, at: lastStop });
+                // one for a change: jellyfin-web names the item again as it goes on, and one play() comes for it
+                if (!endedFor() && !stopEnded.some(function (s) { return !s.old && s.item === named; })) {
+                    stopEnded.push({ item: named, at: lastStop });
+                }
             }
             changeAt = 0;
             playsUnderWay = [];
@@ -1511,22 +1514,21 @@
         // A play a Stop overtook on its way (a change of the stream playing is "a stop during a stream change"'s).
         function overtaken(streamInfo) {
             var m = moveUnderWay();
-            return (!!m && m.stopped && !streamChange(streamInfo)) || endedFor(streamInfo.item);
+            return !streamChange(streamInfo) && ((!!m && m.stopped) || endedFor(streamInfo.item));
         }
 
         // Whether a change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES) named the item a play() brings:
-        // the item itself, or one with its Id while no play asked of playbackManager since that Stop is under way (the
-        // Stop forgot those asked before it: endChange). jellyfin-web may hand play() a copy of the item it named
-        // (getItemOfMediaSource, for an item with alternate versions: playbackmanager.js 12.4 lines 2988-3008; a book
-        // has one version on Jellyfin's own server, Audio.cs 150-151 at 12.4, so only a media source another plugin
-        // adds makes one). A book picked again after the Stop comes as an item fetched anew, with the same Id: its play
-        // is under way, and it plays. take: its play has come, and the change is forgotten.
+        // the item itself, or, until a play is asked of playbackManager after that Stop (old), one with its Id.
+        // jellyfin-web may hand play() a copy of the item it named (getItemOfMediaSource, for an item with alternate
+        // versions: playbackmanager.js 12.4 lines 2988-3008; a book has one version on Jellyfin's own server,
+        // Audio.cs 150-151 at 12.4, so only a media source another plugin adds makes one). A book started again after
+        // the Stop comes as items fetched anew, with the same Ids: that play, and its moves on to its next files, play.
+        // take: its play has come, and the change is forgotten.
         function endedFor(item, take) {
-            changeUnderWay(); // forgets the plays asked over 15 s ago
-            var now = Date.now(), byId = !!item && !playsUnderWay.length;
+            var now = Date.now();
             stopEnded = stopEnded.filter(function (s) { return now - s.at < PLAY_SETTLES; });
             for (var i = 0; i < stopEnded.length; i++) {
-                if (stopEnded[i].item === item || (byId && stopEnded[i].item.Id === item.Id)) {
+                if (stopEnded[i].item === item || (item && !stopEnded[i].old && stopEnded[i].item.Id === item.Id)) {
                     if (take) {
                         stopEnded.splice(i, 1);
                     }
