@@ -186,7 +186,7 @@ fs.rmSync(path.join(web, 'utf16.js'));
 fs.writeFileSync(path.join(scratch, 'old-node.js'), "delete require('buffer').isUtf8;\n");
 run = stripRun(path.join(web, 'b.js'), { NODE_OPTIONS: `--require ${path.join(scratch, 'old-node.js')}` });
 check('a Node.js without buffer.isUtf8: strip.js stops, naming the version it needs, and writes nothing', run.status === 2
-    && run.stderr === `tools/strip.js : error : needs Node.js 18.14 or later (for buffer.isUtf8): this is ${process.version}\n`
+    && run.stderr === `tools/strip.js : error : needs Node.js 18.14 or later, 19.4 or later in 19 (for buffer.isUtf8): this is ${process.version}\n`
     && noOutput(), run);
 
 // What tools/check-served.js doesn't check (scripts() of a plugin's folder): strip.js refuses it, writing nothing.
@@ -216,16 +216,19 @@ for (const [what, file] of refused) {
     run = stripRun(file);
     check(`a script ${what}: strip.js refuses it, saying why, and writes nothing`, run.status === 1
         && run.stderr === `tools/strip.js : error : ${file} isn't a script tools/check-served.js checks (a .js file under a `
-            + 'plugin\'s Jellyfin.Plugin.*/ folder, outside bin/, obj/ and node_modules/, reached through no link)\n'
+            + 'plugin\'s Jellyfin.Plugin.*/ folder, outside bin/, obj/ and node_modules/, found walking no link)\n'
         && noOutput(), run);
 }
-// ...and a listed one, by its path as written and through a link to the scratch folder (only the plugin's folder up
-// is read through links).
+// ...and a listed one, matched as the same file on disk rather than by name (as a filesystem that ignores case finds
+// it under a name written in another case, which MSBuild's path keeps): by its path as written, through a link to the
+// scratch folder, and through a linked folder that is a listed one.
 const alias = path.join(os.tmpdir(), `${path.basename(scratch)}-alias`);
 fs.symlinkSync(scratch, alias);
 process.on('exit', () => fs.rmSync(alias, { force: true }));
+fs.symlinkSync(web, path.join(project, 'WebAlias'));
 for (const [what, file] of [['as written', path.join(web, 'b.js')],
-    ['through a link to the folder holding tools/', path.join(alias, 'Plug', 'Jellyfin.Plugin.P', 'Web', 'b.js')]]) {
+    ['through a link to the folder holding tools/', path.join(alias, 'Plug', 'Jellyfin.Plugin.P', 'Web', 'b.js')],
+    ['through a linked folder that is a listed one', path.join(project, 'WebAlias', 'b.js')]]) {
     run = stripRun(file);
     check(`a listed script, ${what}: strip.js strips it`, run.status === 0
         && fs.readFileSync(path.join(scratch, 'run.out'), 'utf8') === strip(B), run);

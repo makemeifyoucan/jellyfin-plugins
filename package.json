@@ -3,7 +3,7 @@
   "private": true,
   "description": "jsdom and TanStack Query's query-core (jellyfin-web 12.4's, and master's as query-core-master) for the plugins' browser tests (node <Plugin>/tests/js/*.test.js), and acorn for the repository's tools (tools/check-moves.js, tools/check-organization.js)",
   "engines": {
-    "node": ">=18.14"
+    "node": ">=22.8"
   },
   "devDependencies": {
     "@tanstack/query-core": "5.91.2",

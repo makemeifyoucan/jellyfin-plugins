@@ -41,10 +41,13 @@ function checks({ onPass = () => {}, onRejection } = {}) {
     }
     // A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a
     // failed check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
-    // Its stack when it has one; a value whose stack can't be read (a getter that throws, a revoked Proxy) as check()
-    // shows any other.
+    // Its stack when it has one. One whose stack can't be read (a getter that throws) by its name and message, as
+    // util.inspect would read its stack too (Node.js 20 does); a value that can't be read at all (a revoked Proxy) as
+    // check() shows any other.
     const stackOf = e => {
-        try { return (e && e.stack) || e; } catch (ignored) { return e; }
+        try { return (e && e.stack) || e; } catch (ignored) {
+            try { return `${e.name}: ${e.message} (its stack can't be read)`; } catch (again) { return e; }
+        }
     };
     const unhandled = e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, stackOf(e));
     process.on('unhandledRejection', e => {

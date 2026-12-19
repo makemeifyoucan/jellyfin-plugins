@@ -107,18 +107,19 @@ function scripts(folder) {
 module.exports = { strip, kept, opening, withoutBom, scripts };
 
 // Whether <file> is one of the scripts tools/check-served.js checks: scripts() of a plugin's folder (one with a
-// build.yaml, beside tools/), so a marked script that check passes over is refused rather than stripped unchecked. The
-// plugin's folder is found by the real path of its parent (this script's own path is a real one, so a checkout reached
-// through a link still matches); below it the path is taken as written, and scripts() walks no link, so a linked file,
-// or a file under a linked folder, isn't listed.
+// build.yaml, beside tools/), so a marked script that check passes over is refused rather than stripped unchecked.
+// Folders and files are matched as the same file on disk (device and inode), not by name: MSBuild's path keeps the case
+// it was written in, which a filesystem that ignores case (macOS's, Windows') still finds. <file> itself is taken as
+// it is (lstat), so a link to a script isn't the script; scripts() walks no link, so a file under a linked folder is
+// one only when it is a listed file itself, reached another way.
 function checked(file) {
-    const root = fs.realpathSync(path.dirname(__dirname));
-    const whole = path.resolve(file);
-    for (let at = whole; path.dirname(at) !== at; at = path.dirname(at)) {
-        if (fs.realpathSync(path.dirname(at)) === root) {
-            const plugin = path.join(root, path.basename(at));
-            const script = path.relative(at, whole).split(path.sep).join('/');
-            return fs.existsSync(path.join(plugin, 'build.yaml')) && scripts(plugin).includes(script);
+    const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
+    const root = fs.statSync(path.dirname(__dirname));
+    const script = fs.lstatSync(file);
+    for (let at = path.resolve(file); path.dirname(at) !== at; at = path.dirname(at)) {
+        if (same(fs.statSync(path.dirname(at)), root)) {
+            return fs.existsSync(path.join(at, 'build.yaml'))
+                && scripts(at).some(listed => same(fs.lstatSync(path.join(at, listed)), script));
         }
     }
     return false;
@@ -132,7 +133,8 @@ function checked(file) {
 // one line on stderr in MSBuild's form for an error, "tools/strip.js : error : <in> <reason>" (an origin with no colon:
 // MSBuild would not read a path holding one as an origin), which the build shows at any verbosity, build.sh's quiet
 // included. It sets the exit code rather than exit, so the line is written first wherever stderr is written
-// asynchronously. It needs Node.js 18.14 or later (19.4 in 19), which has buffer.isUtf8, and says so on an older one.
+// asynchronously. It needs Node.js 18.14 or later, 19.4 or later in 19, which has buffer.isUtf8, and says so on another
+// one.
 function main() {
     const { isUtf8 } = require('buffer');
     const fail = (text, code = 1) => {
@@ -140,7 +142,8 @@ function main() {
         return code;
     };
     if (typeof isUtf8 !== 'function') {
-        return fail(`needs Node.js 18.14 or later (for buffer.isUtf8): this is ${process.version}`, 2);
+        return fail('needs Node.js 18.14 or later, 19.4 or later in 19 (for buffer.isUtf8): '
+            + `this is ${process.version}`, 2);
     }
     const { STRIP_IN: input, STRIP_OUT: output } = process.env;
     if (!input || !output) {
@@ -151,7 +154,7 @@ function main() {
         const bytes = fs.readFileSync(input);
         if (!checked(input)) {
             return fail(`${input} isn't a script tools/check-served.js checks (a .js file under a plugin's `
-                + 'Jellyfin.Plugin.*/ folder, outside bin/, obj/ and node_modules/, reached through no link)');
+                + 'Jellyfin.Plugin.*/ folder, outside bin/, obj/ and node_modules/, found walking no link)');
         }
         if (!isUtf8(bytes)) {
             return fail(`${input} isn't UTF-8: save it as UTF-8 to strip it`);
