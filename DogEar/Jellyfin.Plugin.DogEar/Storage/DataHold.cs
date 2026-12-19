@@ -130,8 +130,9 @@ public static class DataHold
         }
     }
 
-    // Each answer is a volatile field: read without any other lock.
-    private static bool HeldNow() => Files.Any(f => f.Unread);
+    // Each answer is a volatile field: read without any other lock. The settings' answer is made under this lock too
+    // (Plugin.SettingsHeld), so a change in it can end the hold as a file's read does.
+    private static bool HeldNow() => Files.Any(f => f.Unread) || Plugin.Instance?.SettingsHeld == true;
 
     private static async Task EndAsync()
     {

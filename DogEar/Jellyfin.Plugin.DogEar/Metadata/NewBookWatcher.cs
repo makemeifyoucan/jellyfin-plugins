@@ -47,6 +47,11 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
 
         _library.ItemAdded += OnItemAdded;
         Storage.DataHold.Ended += OnHoldEnded;
+        if (Plugin.Instance is { } plugin)
+        {
+            plugin.ConfigurationChanged += OnConfigurationChanged; // an admin's save that ends broken settings
+        }
+
         return Task.CompletedTask;
     }
 
@@ -54,6 +59,11 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
     {
         _library.ItemAdded -= OnItemAdded;
         Storage.DataHold.Ended -= OnHoldEnded;
+        if (Plugin.Instance is { } plugin)
+        {
+            plugin.ConfigurationChanged -= OnConfigurationChanged;
+        }
+
         _timer.Change(Timeout.Infinite, Timeout.Infinite);
         return Task.CompletedTask;
     }
@@ -108,6 +118,10 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
     }
 
     private void OnHoldEnded() => _ = FlushAsync();
+
+    // Settings saved, or read again: books added while they couldn't be read are processed now (FlushAsync returns at
+    // once when the queue is empty, or while still held).
+    private void OnConfigurationChanged(object? sender, MediaBrowser.Model.Plugins.BasePluginConfiguration e) => _ = FlushAsync();
 
     private void OnItemAdded(object? sender, ItemChangeEventArgs e)
     {

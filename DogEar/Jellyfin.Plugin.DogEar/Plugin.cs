@@ -48,12 +48,15 @@ namespace Jellyfin.Plugin.DogEar;
 /// asked second failed to read the file (on every page request, which then went out without DogEar) and, failing, tried
 /// to write the defaults over it (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:192-196`) into a file it had opened
 /// with FileMode.Create (`MyXmlSerializer.cs:74`), which left nothing in it but the XML declaration. The settings are
-/// read once, as the plugin is created; a file that can't be read gives the defaults, is left as it is, and is replaced
-/// only when the settings are saved. A save writes the whole file beside it first, so a save that fails half-way (a full
-/// disk) leaves a whole copy that the next start reads instead. Until then the defaults stay in the plugin (<see cref="SettingsUnread"/>).
+/// read as the plugin is created, by DogEar's read rule (Storage.StoredRead) for the file and the copy a save writes
+/// beside it first (so a save that fails half-way, on a full disk, leaves a whole copy that the next start reads
+/// instead). A file that can't be read for now (Unavailable) gives the defaults, refuses every save, holds what acts
+/// outside DogEar's files (Storage.DataHold), and is read again until it can be, its settings then applied. A broken
+/// file (Corrupt) gives the defaults and is replaced when an admin saves; meanwhile only the work that looks things up
+/// on the settings waits (<see cref="SettingsUnread"/>).
 /// </para>
 /// </remarks>
-public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
+public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
 {
     public const string PluginName = "DogEar";
 
@@ -78,17 +81,42 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     // 0 not known yet, 1 the copy Jellyfin runs, 2 another copy runs: known once, for as long as this server runs.
     private int _copy;
 
-    // See SettingsUnread: set as the plugin is created, cleared by the first settings saved.
-    private volatile bool _unread;
+    // The settings' last answer: Read once settings are in use, the file's, a copy's or the defaults by the table in
+    // LoadSettings. Changed under the hold's registry lock (Storage.DataHold.Change), read without a lock.
+    private volatile SettingsAnswer _answer;
+
+    // The read again while the settings can't be read for now: fires once and is set again after each try.
+    private readonly object _timerLock = new();
+    private Timer? _timer;
+    private volatile bool _disposed;
+    private DateTime _loggedUnreadable = DateTime.MinValue; // under _timerLock
 
     public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer, IPluginManager pluginManager, ILogger<Plugin> logger)
         : base(applicationPaths, xmlSerializer)
     {
         _plugins = pluginManager;
         _logger = logger;
-        Configuration = LoadSettings(); // before Jellyfin can ask for them: it never reads them itself then
+        (Configuration, _answer) = LoadSettings(null); // before Jellyfin can ask for them: it never reads them itself then
         Instance = this;
+        if (SettingsHeld)
+        {
+            ReadAgainIn(ReadAgainFirst);
+        }
     }
+
+    private enum SettingsAnswer
+    {
+        Read,
+        Unavailable,
+        MissingOnce, // a first Missing file after Unavailable: not believed yet, and taken as Unavailable
+        Corrupt,
+    }
+
+    /// <summary>Gets or sets how long after settings that can't be read for now they are read again first (tests shorten it).</summary>
+    public static TimeSpan ReadAgainFirst { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Gets or sets how long after that, and after a first Missing, they are read again each time.</summary>
+    public static TimeSpan ReadAgainEvery { get; set; } = TimeSpan.FromSeconds(30);
 
     public static Plugin? Instance { get; private set; }
 
@@ -117,12 +145,21 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public static bool StandsAside => Instance is { } plugin && !plugin.IsCurrent;
 
     /// <summary>
-    /// Gets a value indicating whether the plugin runs on the defaults because its settings file couldn't be read as it
-    /// started, and no settings have been saved since. Until then the defaults stay in the plugin: nothing saves them
-    /// over the file, and Recently Added's pass doesn't apply them (they keep every Books library out of every user's
-    /// Recently Added, then save that over the settings the file still holds).
+    /// Gets a value indicating whether the plugin runs on the defaults because its settings file can't be read, for now or
+    /// because it is broken, and no settings have been saved since. Until then the defaults stay in the plugin: nothing
+    /// saves them over the file, and Recently Added's pass doesn't apply them (they keep every Books library out of every
+    /// user's Recently Added, then save that over the settings the file still holds).
     /// </summary>
-    public bool SettingsUnread => _unread;
+    public bool SettingsUnread => _answer != SettingsAnswer.Read;
+
+    /// <summary>
+    /// Gets a value indicating whether the settings can't be read for now (not broken): every save is refused, DogEar holds
+    /// what acts outside its own files (Storage.DataHold), and they are read again until they can be.
+    /// </summary>
+    public bool SettingsHeld => _answer is SettingsAnswer.Unavailable or SettingsAnswer.MissingOnce;
+
+    /// <summary>What a save answers while the settings can't be read for now.</summary>
+    public const string SaveRefused = "DogEar can't read its settings file just now, so it won't write over it: try again in a minute";
 
     // Whether this is the copy of the plugin that Jellyfin's plugin manager gives for its id. Worked out at the first
     // look once Jellyfin has created the plugins, then kept: a request costs one field read.
@@ -208,6 +245,11 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     {
         lock (_saveLock)
         {
+            if (SettingsHeld)
+            {
+                throw new InvalidOperationException(SaveRefused); // the file may hold settings the plugin hasn't
+            }
+
             // As Jellyfin writes it (indented, UTF-8), but made in full before the file is opened: settings that fail
             // to serialize leave the file as it was.
             using var buffer = new MemoryStream();
@@ -251,7 +293,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     {
         lock (_saveLock)
         {
-            if (!_unread)
+            if (!SettingsUnread)
             {
                 SaveConfiguration(Configuration);
             }
@@ -269,7 +311,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         lock (_saveLock)
         {
             Configuration.ExcludedForUsers = record;
-            if (!_unread)
+            if (!SettingsUnread)
             {
                 SaveConfiguration(Configuration);
             }
@@ -281,19 +323,27 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <see cref="SaveConfiguration(PluginConfiguration)"/>. Jellyfin sets them outside its own save lock
     /// (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:167-169`, the lock at `:145`), so two changes at once could leave
     /// the file with one and the plugin with the other. Recently Added's record stays the plugin's: the settings page
-    /// sends back the record it read, which a pass may have changed since (a page read during a pass).
+    /// sends back the record it read, which a pass may have changed since (a page read during a pass). Refused while the
+    /// settings can't be read for now (<see cref="SettingsHeld"/>): the page shows the error.
     /// </summary>
     /// <param name="configuration">The settings.</param>
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
         lock (_saveLock)
         {
+            if (SettingsHeld)
+            {
+                throw new InvalidOperationException(SaveRefused);
+            }
+
             if (configuration is PluginConfiguration settings)
             {
                 settings.ExcludedForUsers = Configuration.ExcludedForUsers;
             }
 
-            _unread = false; // settings someone chose: the file takes them, and they apply (ConfigurationChanged, below)
+            // Settings someone chose: the file takes them, and they apply (ConfigurationChanged, below). From broken
+            // settings this ends what they held (Storage.DataHold.LookupsHeld).
+            Storage.DataHold.Change(() => _answer = SettingsAnswer.Read);
             base.UpdateConfiguration(configuration);
         }
     }
@@ -345,57 +395,193 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         }
     }
 
-    // The settings as the plugin starts: the file's; the defaults if there is none yet (saved with the first change),
-    // or if it can't be read (left as it is). A file a failed save cut short gives the whole copy that save wrote beside
-    // it first (SaveConfiguration).
-    private PluginConfiguration LoadSettings()
+    /// <summary>Stops reading the settings again: a Restart disposes the old instance, which lives on in its own load context.</summary>
+    public void Dispose()
+    {
+        Dispose(true);
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>Stops the read again (see <see cref="Dispose()"/>).</summary>
+    /// <param name="disposing">Whether called from <see cref="Dispose()"/>.</param>
+    protected virtual void Dispose(bool disposing)
+    {
+        if (!disposing)
+        {
+            return;
+        }
+
+        lock (_timerLock)
+        {
+            _disposed = true;
+            _timer?.Dispose();
+            _timer = null;
+        }
+    }
+
+    // The settings, by the read rule (Storage.StoredRead) for the file and its .saving copy:
+    //   file Read                        the file's
+    //   file Missing, copy Missing/Corrupt  the defaults (a cut-off first save is logged)
+    //   file Missing, copy Read          the copy's
+    //   file Corrupt, copy Read          the copy's; the next save writes them into the file
+    //   file Corrupt, copy Missing/Corrupt  the defaults, Corrupt
+    //   file or copy Unavailable         the defaults, Unavailable (a copy may hold the only settings; a copy left behind
+    //                                    never stands in for a file that is there)
+    // After Unavailable (<paramref name="before"/>), a first Missing file isn't believed: Missing once, as Unavailable.
+    // The settings' folder is made first, as Jellyfin's own save does (jellyfin-server v12.4
+    // `MediaBrowser.Common/Plugins/BasePluginOfT.cs:146-149`): Jellyfin never makes plugins/configurations itself, so a
+    // fresh server's settings answer Missing, not Unavailable. A folder that can't be made (a file or a dangling link in
+    // its place) answers Unavailable.
+    private (PluginConfiguration Settings, SettingsAnswer Answer) LoadSettings(SettingsAnswer? before)
     {
         var path = ConfigurationFilePath;
         var copy = SavingCopy(path);
-        if (!File.Exists(path) && !File.Exists(copy))
-        {
-            return new PluginConfiguration();
-        }
-
         try
         {
-            return ReadSettings(path);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (File.Exists(copy))
-            {
-                try
-                {
-                    var saved = ReadSettings(copy);
-                    _logger.LogWarning(ex, "DogEar couldn't read its settings file {Path}: using the settings its last save wrote beside it ({Copy}), as that save didn't finish; the next save writes them into the file", path, copy);
-                    return saved;
-                }
-                catch (Exception)
-                {
-                    // the copy's own save failed half-way too: the file, as before
-                }
-            }
+            return Unreadable(ex, path);
+        }
 
-            if (!File.Exists(path))
+        var file = Storage.StoredRead.Read(path, ParseSettings, IsBroken, out var settings, out var error);
+        if (file == Storage.StoredAnswer.Read)
+        {
+            return (settings!, SettingsAnswer.Read);
+        }
+
+        if (file == Storage.StoredAnswer.Unavailable)
+        {
+            return Unreadable(error!, path);
+        }
+
+        var copied = Storage.StoredRead.Read(copy, ParseSettings, IsBroken, out var saved, out var copyError);
+        if (copied == Storage.StoredAnswer.Unavailable)
+        {
+            return Unreadable(copyError!, copy);
+        }
+
+        if (file == Storage.StoredAnswer.Missing && before is SettingsAnswer.Unavailable)
+        {
+            return (new PluginConfiguration(), SettingsAnswer.MissingOnce); // read again 30 seconds later
+        }
+
+        if (copied == Storage.StoredAnswer.Read)
+        {
+            _logger.LogWarning(error, "DogEar couldn't read its settings file {Path}: using the settings its last save wrote beside it ({Copy}), as that save didn't finish; the next save writes them into the file", path, copy);
+            return (saved!, SettingsAnswer.Read);
+        }
+
+        if (file == Storage.StoredAnswer.Missing)
+        {
+            if (copied == Storage.StoredAnswer.Corrupt)
             {
                 // No file yet, and only the cut-off copy of a first save that failed: as with no file, the defaults.
                 _logger.LogWarning("DogEar's first settings save didn't finish ({Copy} can't be read): using the defaults", copy);
-                return new PluginConfiguration();
             }
 
-            _logger.LogError(ex, "DogEar couldn't read its settings file {Path}: using the defaults until the settings are saved, without saving them or changing anyone's Recently Added by them (the file is left as it is)", path);
-            _unread = true;
-            return new PluginConfiguration();
+            return (new PluginConfiguration(), SettingsAnswer.Read);
+        }
+
+        _logger.LogError(error, "DogEar couldn't read its settings file {Path}: using the defaults until the settings are saved, without saving them or changing anyone's Recently Added by them (the file is left as it is)", path);
+        return (new PluginConfiguration(), SettingsAnswer.Corrupt);
+    }
+
+    // Can't be read for now: logged at the first failure, then once an hour while it lasts.
+    private (PluginConfiguration Settings, SettingsAnswer Answer) Unreadable(Exception error, string path)
+    {
+        lock (_timerLock)
+        {
+            if (DateTime.UtcNow - _loggedUnreadable >= TimeSpan.FromHours(1))
+            {
+                _loggedUnreadable = DateTime.UtcNow;
+                _logger.LogError(error, "DogEar can't read its settings file {Path} just now: it runs on the defaults, saves nothing and holds what acts outside its own files until it can, and tries again every 30 seconds", path);
+            }
+        }
+
+        return (new PluginConfiguration(), SettingsAnswer.Unavailable);
+    }
+
+    // The settings read again, outside every lock (a stalled mount), then applied under the save lock while they still
+    // can't be read and the plugin isn't disposed. Read: they apply, and ConfigurationChanged is raised after the lock.
+    // Corrupt: the defaults stay, nothing is raised, and the hold narrows to what broken settings hold. Never throws: an
+    // exception left in a timer's callback ends the process.
+    private void ReadAgain()
+    {
+        try
+        {
+            if (_disposed || !SettingsHeld)
+            {
+                return;
+            }
+
+            var (settings, answer) = LoadSettings(_answer);
+            lock (_saveLock)
+            {
+                if (_disposed || !SettingsHeld)
+                {
+                    return;
+                }
+
+                if (answer == SettingsAnswer.Read)
+                {
+                    Configuration = settings;
+                }
+
+                Storage.DataHold.Change(() => _answer = answer);
+            }
+
+            if (SettingsHeld)
+            {
+                ReadAgainIn(ReadAgainEvery); // after a first Missing too: two Missing answers are 30 seconds apart
+                return;
+            }
+
+            lock (_timerLock)
+            {
+                _loggedUnreadable = DateTime.MinValue;
+            }
+
+            if (answer == SettingsAnswer.Read)
+            {
+                _logger.LogInformation("DogEar can read its settings again: they apply now");
+                ConfigurationChanged?.Invoke(this, settings);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "DogEar couldn't read its settings again; it tries again later");
+            ReadAgainIn(ReadAgainEvery);
         }
     }
 
-    private static PluginConfiguration ReadSettings(string path)
+    private void ReadAgainIn(TimeSpan due)
     {
-        using var stream = File.OpenRead(path);
+        lock (_timerLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _timer ??= new Timer(_ => ReadAgain(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _timer.Change(due, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private static PluginConfiguration ParseSettings(Stream stream)
+    {
         using var reader = XmlReader.Create(stream);
         return Serializer.Deserialize(reader) as PluginConfiguration ?? throw new InvalidDataException("The settings file holds no settings");
     }
+
+    // A broken file: what the XML serializer throws on its contents. Not an I/O error, which it may wrap once reading
+    // (an InvalidOperationException around it) or not (from XmlReader.Create): both can't be read for now.
+    private static bool IsBroken(Exception ex) =>
+        ex is XmlException or InvalidDataException || (ex is InvalidOperationException && !WrapsIo(ex.InnerException));
+
+    private static bool WrapsIo(Exception? ex) => ex is not null && (ex is IOException or UnauthorizedAccessException || WrapsIo(ex.InnerException));
 
     // Where a save writes the whole new file before writing it in place.
     private static string SavingCopy(string path) => path + ".saving";

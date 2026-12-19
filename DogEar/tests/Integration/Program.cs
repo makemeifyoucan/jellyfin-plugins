@@ -4708,6 +4708,239 @@ Jellyfin.Plugin.DogEar.Storage.DataHold.Ended -= countEnd;
 SetStatic(JsonFileType, "ReadAgainFirst", readAgainFirst);
 SetStatic(JsonFileType, "ReadAgainEvery", readAgainEvery);
 
+// ---------- the settings: a file that can't be read for now is never written over, holds DogEar, and is read again (R4)
+const string PluginType = "Jellyfin.Plugin.DogEar.Plugin";
+SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
+SetStatic(PluginType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
+var instanceOfPlugin = typeof(Jellyfin.Plugin.DogEar.Plugin).GetProperty(nameof(Jellyfin.Plugin.DogEar.Plugin.Instance))!;
+Jellyfin.Plugin.DogEar.Plugin SettingsPlugin(string dir) =>
+    new(Fake<IApplicationPaths>.Create((m, a) => m.Name is "get_PluginConfigurationsPath" or "get_PluginsPath" ? dir : Common(m, a)),
+        xmlFiles, Fake<MediaBrowser.Common.Plugins.IPluginManager>.Create(Common), NullLogger<Jellyfin.Plugin.DogEar.Plugin>.Instance);
+string SettingsAt(string dir) => Path.Combine(dir, "Jellyfin.Plugin.DogEar.xml");
+byte[] SettingsBytes(int skipBack)
+{
+    using var bytes = new MemoryStream();
+    new System.Xml.Serialization.XmlSerializer(typeof(Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration)).Serialize(bytes, new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { SkipBackSeconds = skipBack });
+    return bytes.ToArray();
+}
+
+string SettingsDir(int? skipBack)
+{
+    var dir = Directory.CreateTempSubdirectory("abp-settings").FullName;
+    if (skipBack is { } s)
+    {
+        File.WriteAllBytes(SettingsAt(dir), SettingsBytes(s));
+    }
+
+    return dir;
+}
+
+FileStream HoldSettings(string path) => new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+bool SettingsHeldIn(Jellyfin.Plugin.DogEar.Plugin p) => typeof(Jellyfin.Plugin.DogEar.Plugin).GetProperty("SettingsHeld")?.GetValue(p) as bool? == true;
+void BackToSharedPlugin(Jellyfin.Plugin.DogEar.Plugin made)
+{
+    (made as IDisposable)?.Dispose();
+    instanceOfPlugin.SetValue(null, dogEarPlugin);
+}
+
+var defaultSkipBack = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration().SkipBackSeconds;
+
+// Held at start: the defaults, unread and held; an edit, Mark played by hand and a combine answer 503; once let go the
+// file's settings apply, with ConfigurationChanged.
+var heldSettingsDir = SettingsDir(17);
+var heldSettingsHold = HoldSettings(SettingsAt(heldSettingsDir));
+var heldSettings = SettingsPlugin(heldSettingsDir);
+var heldSettingsChanged = new List<MediaBrowser.Model.Plugins.BasePluginConfiguration>();
+heldSettings.ConfigurationChanged += (_, c) => heldSettingsChanged.Add(c);
+var heldAtStartSettings = (SettingsHeldIn(heldSettings), heldSettings.SettingsUnread, Jellyfin.Plugin.DogEar.Storage.DataHold.Held, heldSettings.Configuration.SkipBackSeconds == defaultSkipBack);
+var settingsHeldEdit = await holdEdits.SaveEdit(holdBook.Id, new EditRequest { Title = holdBook.Title, Overview = "Edited while the settings were held" }, default);
+var settingsHeldMark = controller.MarkFinished(holdBook.Id, played: false);
+var settingsHeldCombine = await holdTools.StartCombine(holdBook.Id, new CombineRequest { OneFile = true }, default);
+heldSettingsHold.Dispose();
+var heldSettingsApplied = Soon(() => !heldSettings.SettingsUnread && heldSettings.Configuration.SkipBackSeconds == 17 && heldSettingsChanged.Count == 1);
+Check("settings: held at start: the defaults, held, and an edit, Mark played and a combine answer 503; once they read they apply, with ConfigurationChanged",
+    heldAtStartSettings == (true, true, true, true) && Code(settingsHeldEdit) == 503 && Code(settingsHeldMark) == 503 && Code(settingsHeldCombine) == 503 && heldSettingsApplied
+    && !Jellyfin.Plugin.DogEar.Storage.DataHold.Held,
+    $"{heldAtStartSettings} {Code(settingsHeldEdit)} {Code(settingsHeldMark)} {Code(settingsHeldCombine)} {heldSettingsApplied} {heldSettingsChanged.Count}");
+BackToSharedPlugin(heldSettings);
+
+// Held at start, let go, then a save before the read again: refused, the file as it was.
+SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromSeconds(30));
+var refusedDir = SettingsDir(17);
+var refusedHold = HoldSettings(SettingsAt(refusedDir));
+var refusedPlugin = SettingsPlugin(refusedDir);
+refusedHold.Dispose();
+var refusedBefore = File.ReadAllBytes(SettingsAt(refusedDir));
+string? refusedWhy = null;
+try
+{
+    refusedPlugin.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { SkipBackSeconds = 5 });
+}
+catch (InvalidOperationException ex)
+{
+    refusedWhy = ex.Message;
+}
+
+Check("settings: a save while they can't be read for now is refused, and the file stays as it was",
+    refusedWhy == "DogEar can't read its settings file just now, so it won't write over it: try again in a minute" && File.ReadAllBytes(SettingsAt(refusedDir)).SequenceEqual(refusedBefore),
+    refusedWhy);
+BackToSharedPlugin(refusedPlugin);
+SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
+
+// A .saving copy beside a held file isn't used; a missing file with a held copy is unread.
+var copyHeldDir = SettingsDir(17);
+File.WriteAllBytes(SettingsAt(copyHeldDir) + ".saving", SettingsBytes(9));
+var copyFileHold = HoldSettings(SettingsAt(copyHeldDir));
+var besideHeld = SettingsPlugin(copyHeldDir);
+var besideNotUsed = besideHeld.Configuration.SkipBackSeconds == defaultSkipBack && SettingsHeldIn(besideHeld);
+copyFileHold.Dispose();
+var besideThenFile = Soon(() => besideHeld.Configuration.SkipBackSeconds == 17);
+BackToSharedPlugin(besideHeld);
+var onlyCopyDir = SettingsDir(null);
+File.WriteAllBytes(SettingsAt(onlyCopyDir) + ".saving", SettingsBytes(9));
+var onlyCopyHold = HoldSettings(SettingsAt(onlyCopyDir) + ".saving");
+var onlyCopy = SettingsPlugin(onlyCopyDir);
+var onlyCopyUnread = SettingsHeldIn(onlyCopy) && onlyCopy.SettingsUnread;
+onlyCopyHold.Dispose();
+var onlyCopyThenCopy = Soon(() => onlyCopy.Configuration.SkipBackSeconds == 9 && !onlyCopy.SettingsUnread);
+BackToSharedPlugin(onlyCopy);
+Check("settings: a .saving copy beside a held file isn't used, and no file with a held copy is unread (each then read again)",
+    besideNotUsed && besideThenFile && onlyCopyUnread && onlyCopyThenCopy, $"{besideNotUsed} {besideThenFile} {onlyCopyUnread} {onlyCopyThenCopy}");
+
+// The configurations folder a file, or a dangling link: Unavailable, not Missing.
+var folderIsFile = Path.Combine(Directory.CreateTempSubdirectory("abp-settings").FullName, "configurations");
+File.WriteAllText(folderIsFile, "not a folder");
+var onFile = SettingsPlugin(folderIsFile);
+var onFileHeld = SettingsHeldIn(onFile);
+BackToSharedPlugin(onFile);
+var folderIsLink = Path.Combine(Directory.CreateTempSubdirectory("abp-settings").FullName, "configurations");
+File.CreateSymbolicLink(folderIsLink, folderIsLink + "-gone");
+var onLink = SettingsPlugin(folderIsLink);
+var onLinkHeld = SettingsHeldIn(onLink);
+BackToSharedPlugin(onLink);
+Check("settings: a file or a dangling link where their folder goes: can't be read for now, not missing", onFileHeld && onLinkHeld, $"{onFileHeld} {onLinkHeld}");
+
+// An I/O error unwrapped (as the reader starts) and wrapped (by the serializer, once reading): both Unavailable.
+var ioDir = SettingsDir(17);
+var ioPath = SettingsAt(ioDir);
+var ioHead = 0;
+SetStatic(StoredReadType, "Opener", new Func<string, Stream>(path => path == ioPath ? new FailingStream(File.ReadAllBytes(path).Take(ioHead).ToArray()) : originalOpener!(path)));
+var ioUnwrapped = SettingsPlugin(ioDir);
+var ioUnwrappedHeld = SettingsHeldIn(ioUnwrapped);
+BackToSharedPlugin(ioUnwrapped);
+ioHead = File.ReadAllBytes(ioPath).Length / 2;
+var ioWrapped = SettingsPlugin(ioDir);
+var ioWrappedHeld = SettingsHeldIn(ioWrapped);
+BackToSharedPlugin(ioWrapped);
+SetStatic(StoredReadType, "Opener", originalOpener);
+Check("settings: an I/O error, unwrapped or wrapped by the serializer, means they can't be read for now", ioUnwrappedHeld && ioWrappedHeld, $"{ioUnwrappedHeld} {ioWrappedHeld}");
+
+// A byte-order mark and bytes that aren't UTF-8: broken, not held; an admin's save writes the file.
+var bomDir = SettingsDir(null);
+File.WriteAllBytes(SettingsAt(bomDir), new byte[] { 0xEF, 0xBB, 0xBF, 0xFF, 0xFE, 0xC3, 0x28, 0xA0, 0xA1 });
+var bomPlugin = SettingsPlugin(bomDir);
+var bomBroken = bomPlugin.SettingsUnread && !SettingsHeldIn(bomPlugin);
+bomPlugin.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { SkipBackSeconds = 11 });
+var bomSaved = !bomPlugin.SettingsUnread && File.ReadAllText(SettingsAt(bomDir)).Contains("<SkipBackSeconds>11</SkipBackSeconds>", StringComparison.Ordinal);
+BackToSharedPlugin(bomPlugin);
+Check("settings: a file of a byte-order mark and bytes that aren't UTF-8 is broken, not held, and an admin's save writes it", bomBroken && bomSaved, $"{bomBroken} {bomSaved}");
+
+// A held file that reads again as broken: the defaults stay, nothing is raised, the hold narrows to the lookups.
+var brokenAgainDir = SettingsDir(17);
+var brokenAgainHold = HoldSettings(SettingsAt(brokenAgainDir));
+var brokenAgain = SettingsPlugin(brokenAgainDir);
+var brokenAgainChanged = 0;
+brokenAgain.ConfigurationChanged += (_, _) => brokenAgainChanged++;
+brokenAgainHold.SetLength(0);
+brokenAgainHold.Write("<PluginConfiguration><SkipBackSeconds>"u8);
+brokenAgainHold.Dispose();
+var brokenAgainNarrowed = Soon(() => !SettingsHeldIn(brokenAgain) && !Jellyfin.Plugin.DogEar.Storage.DataHold.Held);
+Check("settings: a held file that reads again as broken keeps the defaults, raises nothing, and holds only the lookups",
+    brokenAgainNarrowed && brokenAgain.SettingsUnread && Jellyfin.Plugin.DogEar.Storage.DataHold.LookupsHeld && brokenAgainChanged == 0 && brokenAgain.Configuration.SkipBackSeconds == defaultSkipBack,
+    $"{brokenAgainNarrowed} {brokenAgain.SettingsUnread} {brokenAgainChanged}");
+BackToSharedPlugin(brokenAgain);
+
+// After Unavailable, one Missing keeps them unread; a second in a row ends it (the try after it waits the longer interval).
+SetStatic(PluginType, "ReadAgainEvery", TimeSpan.FromMilliseconds(1500));
+var goneSettingsDir = SettingsDir(17);
+var goneSettingsHold = HoldSettings(SettingsAt(goneSettingsDir));
+var goneSettings = SettingsPlugin(goneSettingsDir);
+File.Delete(SettingsAt(goneSettingsDir));
+goneSettingsHold.Dispose();
+Thread.Sleep(700); // past the first read again (Missing once), before the second
+var goneOnce = SettingsHeldIn(goneSettings);
+var goneTwice = Soon(() => !goneSettings.SettingsUnread);
+BackToSharedPlugin(goneSettings);
+SetStatic(PluginType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
+Check("settings: after they couldn't be read, one Missing keeps them unread and a second in a row ends it",
+    goneOnce && goneTwice && !File.Exists(SettingsAt(goneSettingsDir)), $"{goneOnce} {goneTwice}");
+
+// An admin's save that ends broken settings processes the books added meanwhile.
+var savedEndsDir = SettingsDir(null);
+File.WriteAllText(SettingsAt(savedEndsDir), "<PluginConfiguration><SkipBackSeconds>");
+var savedEnds = SettingsPlugin(savedEndsDir);
+var savedEndsState = new ScanState(PathsAt(DataDirWith()), NullLogger<ScanState>.Instance);
+var savedEndsWatcher = new NewBookWatcher(library, index, new BookProcessor(holdMeta, overrides, chapterMgr, savedEndsState, NullLogger<BookProcessor>.Instance), NullLogger<NewBookWatcher>.Instance);
+await savedEndsWatcher.StartAsync(default);
+var savedEndsItem = Ab($"{Root}/Held Author/Saved Ends Book/saved-ends.m4b", 30, mixed: false, name: "Saved Ends Book");
+savedEndsItem.Size = 88_000_004;
+allItems.Add(savedEndsItem);
+index.Invalidate();
+Raise("ItemAdded", new ItemChangeEventArgs { Item = savedEndsItem });
+var savedEndsWhileBroken = await savedEndsWatcher.FlushAsync();
+var savedEndsReads = chapterReads;
+savedEnds.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration());
+var savedEndsProcessed = Soon(() => chapterReads > savedEndsReads);
+await savedEndsWatcher.StopAsync(default);
+Release(savedEndsWatcher, savedEndsState);
+allItems.Remove(savedEndsItem);
+index.Invalidate();
+BackToSharedPlugin(savedEnds);
+Check("settings: an admin's save that ends broken settings processes the books added meanwhile", savedEndsWhileBroken == 0 && savedEndsProcessed, $"{savedEndsWhileBroken} {savedEndsProcessed}");
+
+// Held at start with a pending migration, then read again as broken: the migration runs with no library change and no
+// request (the hold's end), and only the lookups stay held.
+var brokenEndItem = Ab($"{Root}/Held Author/Broken End Book/broken-end.m4b", 30, mixed: false, name: "Broken End Book");
+brokenEndItem.Size = 88_000_005;
+var brokenEndListener = new User("broken-end-listener", "Default", "Default");
+var brokenEndMigration = new M4bCombiner.PendingMigration { NewPath = brokenEndItem.Path, NewPaths = new() { brokenEndItem.Path }, OldBookId = Guid.NewGuid(), OldFileIds = new() { Guid.NewGuid() } };
+brokenEndMigration.Positions.Add(new M4bCombiner.PendingPosition { UserId = brokenEndListener.Id, Finished = true, LastActivityUtc = DateTime.UtcNow });
+var brokenEndData = DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { brokenEndMigration })));
+var brokenEndCombiner = LateCombiner(brokenEndData);
+await brokenEndCombiner.StartAsync(default);
+var brokenEndDir = SettingsDir(17);
+var brokenEndHold = HoldSettings(SettingsAt(brokenEndDir));
+var brokenEnd = SettingsPlugin(brokenEndDir);
+allItems.Add(brokenEndItem);
+index.Invalidate();
+index.GetBooks(); // a rebuild while held: the migration waits
+Thread.Sleep(300); // past the migrations the rebuild would start
+var brokenEndWaited = store.Get(brokenEndListener.Id, brokenEndItem.Id) is null;
+brokenEndHold.SetLength(0);
+brokenEndHold.Write("<PluginConfiguration><SkipBackSeconds>"u8);
+brokenEndHold.Dispose();
+var brokenEndRan = Soon(() => store.Get(brokenEndListener.Id, brokenEndItem.Id) is { F: true }, 5000);
+Check("settings: held at start with a pending migration, then broken: the migration runs at the hold's end, and only the lookups stay held",
+    brokenEndWaited && brokenEndRan && !Jellyfin.Plugin.DogEar.Storage.DataHold.Held && Jellyfin.Plugin.DogEar.Storage.DataHold.LookupsHeld, $"{brokenEndWaited} {brokenEndRan}");
+BackToSharedPlugin(brokenEnd);
+await brokenEndCombiner.StopAsync(default);
+Release(brokenEndCombiner);
+allItems.Remove(brokenEndItem);
+index.Invalidate();
+
+// A disposed instance (a Restart's old one) reads nothing again and applies nothing.
+var disposedSettingsDir = SettingsDir(17);
+var disposedSettingsHold = HoldSettings(SettingsAt(disposedSettingsDir));
+var disposedSettings = SettingsPlugin(disposedSettingsDir);
+(disposedSettings as IDisposable)?.Dispose();
+disposedSettingsHold.Dispose();
+Thread.Sleep(600);
+var disposedApplied = disposedSettings.Configuration.SkipBackSeconds == 17 || !disposedSettings.SettingsUnread;
+BackToSharedPlugin(disposedSettings);
+Check("settings: a disposed instance reads nothing again and applies nothing", disposedSettings is IDisposable && !disposedApplied, disposedApplied.ToString());
+SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromSeconds(2));
+SetStatic(PluginType, "ReadAgainEvery", TimeSpan.FromSeconds(30));
+
 // What lived for the rest of the run, after its last use (the shared fixtures, read at the start, live on).
 Release(scanState, news, combiner, killedData, killedPending, slowState);
 await TwoCopies.Run(Check);
@@ -4935,4 +5168,20 @@ public sealed class Watch : ILogger
             _onWarning();
         }
     }
+}
+
+// A stream that gives its bytes, then throws an I/O error (a read that fails part-way). Not seekable, as a file on a
+// failing mount may be: an XmlReader then reads as it is made, and an empty head fails there, unwrapped.
+public class FailingStream : MemoryStream
+{
+    public FailingStream(byte[] head)
+        : base(head)
+    {
+    }
+
+    public override bool CanSeek => false;
+
+    public override int Read(byte[] buffer, int offset, int count) => Position < Length ? base.Read(buffer, offset, count) : throw new IOException("test: the read fails part-way");
+
+    public override int Read(Span<byte> buffer) => Position < Length ? base.Read(buffer) : throw new IOException("test: the read fails part-way");
 }
