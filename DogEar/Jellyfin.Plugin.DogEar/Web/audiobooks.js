@@ -692,7 +692,6 @@
         // Until the player has switched to the file playBook planned, the old one is still loaded: the place is the one
         // planned once known (place), and the credits, the end and the sleep timer would act on the wrong place.
         if (planPending()) {
-            state.creditsRest = null;
             holdPause(a);
             render();
             return;
