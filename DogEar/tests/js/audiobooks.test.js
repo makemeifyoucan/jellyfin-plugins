@@ -10224,6 +10224,57 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- review round 1 (xhigh) of the Wave 2 playback batch: what its findings showed
+    {
+        // The book's end starts the next book of the series by itself (its answer 1.5 s on); a skip back meanwhile, on
+        // the player of the book that ended, starts that book again at the place asked, as before the batch (found:
+        // dropped, as a move during another book's start, though the listener never asked for that start).
+        const t = await setup('#/home', { ...CRED_ROUTES, __cfg: { ...CFG16, SkipCredits: false }, __play: plan => wait(1500).then(() => plan) });
+        const a = await addAudio(t.w, CRED, 30 * 60 - 3);
+        await wait(1300);
+        await openQueue(t.w);
+        await playToEnd(t.w, a);
+        await waitFor(() => nextStarted(t.calls) === 1, 3000);
+        t.doc.querySelector('.abp-player [data-act="back"]').click();
+        await wait(4000);
+        const again = posted(t.calls, 'Audiobooks/Books/book5/Play').map(c => ticksOf(c.query));
+        check('the book ended, the series\' next book starting by itself, then a skip back: the book that ended starts again 30 s before its end',
+            again.length === 1 && near(again[0], 30 * 60 - 30, 2) && playingItem(t) === CRED, { again, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // A stopped book's Play (its answer 1.5 s on), then 2× picked before it plays: it plays at 2×, and the label
+        // stays (found: saved and shown, then the start's details, asked before the pick, put 1× back).
+        const t = await stoppedBook({ __play: plan => wait(1500).then(() => plan) });
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(300);
+        t.player().querySelector('[data-act="speed"]').click();
+        await wait(20);
+        [...t.doc.querySelectorAll('.abp-menu .actionSheetMenuItem')].find(b => b.textContent === '2×').click();
+        await waitFor(() => !!t.hub.element() && !t.hub.element().paused, 6000);
+        await wait(1500);
+        const label = t.player().querySelector('[data-act="speed"]').textContent.trim();
+        check('a stopped book\'s Play, then 2× picked before it plays: it plays at 2×, shown', t.hub.element().playbackRate === 2 && /2/.test(label),
+            { rate: t.hub.element().playbackRate, label, saved: settingsPosts(t.calls) });
+        t.w.close();
+    }
+    {
+        // Paused, Next into skipped end credits (the book waits at their start), then Next again: the book ends there,
+        // and the next book starts (found: the second press did nothing).
+        const t = await credBook(20 * 60);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.pm.nextTrack();
+        await wait(1500);
+        const waits = t.a.paused && !finished(t.calls);
+        t.pm.nextTrack();
+        await wait(3000);
+        check('paused, Jellyfin\'s Next into skipped end credits, then Next again: the book ends there, finished once, the next book started',
+            waits && finished(t.calls) === 1 && nextStarted(t.calls) === 1, { waits, finished: finished(t.calls), next: nextStarted(t.calls), t: t.a.currentTime });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

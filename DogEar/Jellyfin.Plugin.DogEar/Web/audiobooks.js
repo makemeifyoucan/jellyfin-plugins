@@ -460,6 +460,7 @@
     // bedtime.
     function saveSettings(d, changes) {
         d.Settings = Object.assign({}, d.Settings, changes);
+        d.settingsAt = Date.now(); // planAnswered
         api.post('Books/' + d.Book.Id + '/Settings', null, changes).catch(function () { diag('settings not saved', changes); });
     }
 
@@ -780,9 +781,10 @@
     var PLAN_MS = 20000;
 
     // Whether that start is another book's than the one shown, whose details haven't come yet: the book shown is on its
-    // way out, and a new start of it would replace that start.
+    // way out, and a new start of it would replace that start. Not the next book of the series started at the book's
+    // end (bookEnded, auto): the listener didn't ask for it, and a move back into the book that ended replaces it.
     function otherStart() {
-        return planPending() && !!state.detail && state.planned.book !== normId(state.detail.Book.Id);
+        return planPending() && !state.planned.auto && !!state.detail && state.planned.book !== normId(state.detail.Book.Id);
     }
 
     // Whether that start is on its way with its place known: from the place it was asked for, in the book loaded, or
@@ -1360,7 +1362,9 @@
         }
         api.post('Books/' + d.Book.Id + '/Finished', { played: true }).catch(function () {}).then(function () {
             if (next) {
-                return playBook(next.Id, {}).then(function () { toast('Now playing: ' + next.Title); });
+                var started = playBook(next.Id, {});
+                state.planned.auto = true; // see otherStart
+                return started.then(function () { toast('Now playing: ' + next.Title); });
             }
         }).then(refreshShelfSoon);
     }
@@ -1773,6 +1777,12 @@
                 return; // a newer start was asked for meanwhile (the place and the sleep timer are its own), a Stop, or
                 // the start's play failed (what plays is still the last book's: look shows it again)
             }
+            // A speed picked since this start was asked (setRate, with no file yet) isn't in these details: it stays.
+            var old = state.detail;
+            if (old && old.settingsAt > start.pressedAt && detailIs(d.Book.Id)) {
+                d.Settings = old.Settings;
+                d.settingsAt = old.settingsAt;
+            }
             state.detail = d;
             state.fileIndex = plan.StartIndex || 0;
             state.pos = plan.StartPositionTicks || 0;
@@ -2162,7 +2172,9 @@
     // its stream paused as it comes (holdPause, pauseAsTapped). inFile: in the file a start on its way goes to, whose
     // stream the player may already hold paused. A stopped book's move plays (state.playing is false). None is made
     // while another book's start is on its way (otherStart): Next, Previous, a chapter, a skip or a seek out of the
-    // file playing is dropped, from DogEar's controls, Jellyfin's or the device that controls this one.
+    // file playing is dropped, from DogEar's controls, Jellyfin's or the device that controls this one. Not one into
+    // skipped end credits, which starts nothing: it ends the book as ever (creditsEnd marks it finished, and the
+    // other book plays: bookEnded).
     function startMove(opts, inFile) {
         if (otherStart()) {
             return; // it would replace that start, and the other book never play (dogear-next-during-other-start-replaces-it)
@@ -2341,12 +2353,13 @@
         }
         creditsPick(d);
         var c = currentChapter(), next = c && chapters()[c.Index + 1], credits = skippedCreditsStart(d);
-        if (next && credits >= 0 && next.BookStartTicks >= credits) {
+        var there = credits >= 0 && bookPos() >= credits - TICKS; // a paused book waiting at their start
+        if (credits >= 0 && (there || (next && next.BookStartTicks >= credits))) {
             // The end credits, skipped: the book ends there. On a device controlled from here DogEar ends it as the
             // seek to their start lands, before any of them plays (the look that each landing brings, onSeeked). A
             // paused book goes to their start and stays paused, to end at Play (the next book would start playing:
-            // dogear-paused-move-into-credits-plays-next).
-            if (remoteDogEar() || pauseKept()) {
+            // dogear-paused-move-into-credits-plays-next), or at Next again from there.
+            if (remoteDogEar() || (pauseKept() && !there)) {
                 seekBook(credits);
             } else {
                 creditsEnd(d);
