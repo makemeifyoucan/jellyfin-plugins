@@ -21,7 +21,8 @@ CALLER=$PWD
 # Under the build lock (tools/build-lock.sh), taken here when nothing this runs under holds it: run again through flock.
 . "$(dirname "$0")/tools/build-lock.sh"
 build_lock_enter "$(dirname "$0")" "$@"
-cd "$(dirname "$0")"
+# No CDPATH: called by a relative path (<folder>/build.sh), cd would look for that folder there first.
+CDPATH= cd -- "$(dirname "$0")"
 
 REFDIR="" TESTS=1 PACKAGE_ARGS=() ONLY=()
 while [ $# -gt 0 ]; do

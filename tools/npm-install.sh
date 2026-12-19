@@ -9,7 +9,8 @@
 # lose their packages mid-run; install once the agents are done). Offline, npm ci would need the registry, so what is
 # installed stays.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+# No CDPATH: called by a relative path (tools/...), cd would look for that folder there first.
+CDPATH= cd -- "$(dirname "$0")/.."
 offline="${1:-}"
 
 status=0

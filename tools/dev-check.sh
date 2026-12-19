@@ -13,7 +13,8 @@
 # fixes on its jellyfin-web, DogEar's player) are its own conversation's, with that plugin alone.
 set -uo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# No CDPATH: called by a relative path (tools/...), cd would look for that folder there first.
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 case "${1:-}" in
     unstable | unstable-* | *-rc*) ;; # the names tools/live-server.sh takes as a development build
     *) echo "usage: $0 <unstable | unstable-YYYYMMDDHH | VERSION-rcN>: a development build of Jellyfin"; exit 2 ;;
