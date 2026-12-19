@@ -1165,13 +1165,14 @@ function makePlaybackManager(window, player, options) {
         }).catch(e => { failedPlay(item, e); });
     }
     // jellyfin-web's (playbackmanager.js 3614-3650), with its arguments: the active player, the new item's player and
-    // the new item. It reads currentItem(activePlayer).ServerId first (3617), here of whichever player is current: one
-    // left current with nothing loaded throws there, before anything stops.
+    // the new item. It reads currentItem(activePlayer).ServerId first (3617): with a list, of the active player, as
+    // 12.4 does (a wrapper on getPlayerState, just before, may change the current player); without one, of whichever
+    // player is current. One left current with nothing loaded throws there, before anything stops.
     // getPlayerState(activePlayer) comes first (3615), here only for this player (the fake's Jellyfin player gives {}).
     // The active player is stopped with false when the new item goes to it again, else with true (3626-3631).
     function onPlaybackChanging(activePlayer, newPlayer, newItem) {
         const state = activePlayer === own ? {} : stateOf(activePlayer);
-        void pm.currentItem(cur()).ServerId;
+        void pm.currentItem(listed ? activePlayer : cur()).ServerId;
         ticking.delete(activePlayer); // 3622
         if (activePlayer === own) {
             return own.changing(newItem, newPlayer === own);

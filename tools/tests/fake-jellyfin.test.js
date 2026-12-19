@@ -2074,6 +2074,22 @@ async function aPlayerFromElsewhere() {
         const how = ownList ? ', getPlayers replaced' : '';
         fresh.push(`audio set as a play waits${how}: ${JSON.stringify(t.pm.failedPlays)}`);
     }
+    // a wrapper on getPlayerState that clears the current player, as a play over a playing item reads its state: the
+    // item is read of the active player (3617), which is stopped, and the new item plays
+    t = setupList([AUDIO, VIDEO]);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    t.since();
+    const state = t.pm.getPlayerState;
+    t.pm.getPlayerState = function () {
+        t.pm.getPlayerState = state; // once
+        const answer = state.apply(this, arguments);
+        t.pm._currentPlayer = null;
+        return answer;
+    };
+    await t.pm.play({ items: [video('v1')] });
+    await turns();
+    fresh.push('-- cleared as a play reads the state', ...t.since(), JSON.stringify(t.pm.failedPlays));
     pinned('a list: _currentPlayer set before any player has been current', fresh, [
         'a stray set: not modelled: a player that is not in the list (stray); then null',
         'audio set: current audio',
@@ -2085,7 +2101,20 @@ async function aPlayerFromElsewhere() {
         'video set as the profile is asked: the field audio, current audio',
         'pm playerchange: audio, was video',
         'audio set as a play waits: [{"itemId":"v1","error":"Cannot read properties of null (reading \'ServerId\')"}]',
-        'audio set as a play waits, getPlayers replaced: [{"itemId":"v1","error":"Cannot read properties of null (reading \'ServerId\')"}]'
+        'audio set as a play waits, getPlayers replaced: [{"itemId":"v1","error":"Cannot read properties of null (reading \'ServerId\')"}]',
+        '-- cleared as a play reads the state',
+        'audio stop(true)',
+        'audio destroy',
+        'video getDeviceProfile v1',
+        'report stopped: b1 at 0, changing',
+        'pm playbackstop: audio, b1, next v1',
+        'video play v1 DirectPlay from 0',
+        'pm playerchange: video, was none',
+        'report start: v1 at 0',
+        'video playbackstart: v1',
+        'pm playbackstart: video, v1',
+        '(current: video; queue: v1 at 0)',
+        '[]'
     ]);
     t = setupList([VIDEO]);
     const extra = t.add('extra', { name: 'extra', id: 'extra', isLocalPlayer: true });
