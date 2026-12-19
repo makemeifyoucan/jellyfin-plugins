@@ -110,7 +110,7 @@
     hub.contextState = function () {
         return 'none';
     };
-    hub.lastStop = function () {
+    hub.lastStop = hub.plays = function () {
         return 0;
     };
     hub.boostAvailable = boostAvailable;
@@ -1319,7 +1319,7 @@
         // empty then, is between two items, not stopped), and so do a Stop between two items and the look for a leftover
         // player before each play.
         var PLAY_SETTLES = 15000;
-        var watchedPm = null, playsUnderWay = [], changeAt = 0;
+        var watchedPm = null, playsUnderWay = [], changeAt = 0, playsAsked = 0;
 
         // Until when a change of item is under way at the latest (Date.now's ms), 0 when none is.
         function changeUnderWay() {
@@ -1336,6 +1336,12 @@
         function changePastStop() {
             changeUnderWay();
             return changeAt > 0;
+        }
+
+        // A play asked of playbackManager: under way from now, and counted (hub.plays).
+        function playUnderWay(at) {
+            playsAsked++;
+            playsUnderWay.push(at);
         }
 
         // Hooked at this player's first play, the earliest it can be left over (or between two items); its play(), stop()
@@ -1356,7 +1362,7 @@
                     letGo(pm, 'before play');
                 }
                 var at = Date.now(), m = beginMove(), result;
-                playsUnderWay.push(at);
+                playUnderWay(at);
                 stopEnded.forEach(function (s) { s.old = true; }); // see endedFor
                 pauseNext = false;
                 var settled = function () {
@@ -2017,6 +2023,12 @@
         // play: a start of DogEar's own that the server answers after it is overtaken too.
         hub.lastStop = function () {
             return lastStop;
+        };
+
+        // How many plays playbackManager was asked for since this player's first play: a play asked after a start of
+        // DogEar's own may be the one that lands in its place.
+        hub.plays = function () {
+            return playsAsked;
         };
 
         if (typeof hub.ready === 'function') {

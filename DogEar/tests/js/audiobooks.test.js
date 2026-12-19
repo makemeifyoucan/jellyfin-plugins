@@ -11296,6 +11296,29 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- DogEar's Stop of a start on its way, then the listener's own play of that start's file
+    // (dogear-play-after-stopped-start-stopped): book 2's Part 1 plays, Part 3 is tapped in the chapter list, the server
+    // has answered, DogEar's Stop; 2 s on Jellyfin plays Part 3 (the item page's Play): it plays (found: stopped as the
+    // dropped start's late play, for 20 s after the Stop). Another play asked of playbackManager since DogEar's own
+    // (hub.plays) is what tells them apart.
+    {
+        const t = await setup('#/home', { __play: atChapter(multi), __pm: { delay: 400 } });
+        await addAudio(t.w, B1, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="2"]').click();
+        await waitFor(() => posted(t.calls, 'Audiobooks/Books/book2/Play').length === 1);
+        await turns();
+        t.doc.querySelector('.abp-player [data-act="stop"]').click();
+        await wait(2000);
+        const stopped = !t.hub.item();
+        await t.pm.play({ items: [t.itemFor(B3)] });
+        await wait(3000);
+        check('DogEar\'s Stop of a start on its way, then Jellyfin\'s own play of that start\'s file 2 s on: it plays',
+            stopped && playingItem(t) === B3 && !t.hub.element().paused, { stopped, item: playingItem(t) });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
