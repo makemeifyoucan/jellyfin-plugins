@@ -8903,6 +8903,33 @@ run(async () => {
             && !hub.element().paused && button().title === 'Pause', { empty, item: hub.item() && hub.item().Id, paused: hub.element().paused, title: button().title });
         w.close();
     }
+    for (const [how, press] of [
+        ['the bar\'s button (playPause)', t => t.pm.playPause()],
+        ['the lock screen\'s or a headset\'s Play (unpause)', t => t.pm.unpause()],
+        ['the bar\'s button naming DogEar\'s player', t => t.pm.playPause(t.hub.player)],
+        ['the media session\'s Play, naming DogEar\'s player', t => t.pm.unpause(t.hub.player)]
+    ]) {
+        // And Jellyfin's own Play there (dogear-play-between-files-after-paused-move): DogEar's player, holding nothing,
+        // is paused as the file the move stopped was (player.js "a pause between two files"), so the press is a Play
+        // and fires its 'unpause', which takes the kept Pause back (watchPauseBetween): the file plays as it comes.
+        const t = await setup('#/home', { __play: placedPlay, __pm: { delay: 1000 } });
+        const { w, doc, hub, pm } = t;
+        await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        button().click();
+        await wait(500);
+        doc.querySelector('.abp-player [data-act="next"]').click();
+        await waitFor(() => !hub.item(), 5000);
+        const empty = !hub.item() && pm.getCurrentPlayer() === hub.player, shown = pm.paused() === true;
+        press(t);
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[1].ItemId, 6000);
+        await wait(1500);
+        check(`paused, DogEar's Next, then ${how} while the player holds nothing: the next file plays`, empty && shown && hub.item().Id === multiFiles[1].ItemId
+            && !hub.element().paused && button().title === 'Pause', { empty, shown, item: hub.item() && hub.item().Id, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
     {
         // A Pause kept for a start on its way (chapter 3 picked), then Jellyfin's Previous: DogEar's chapter move from
         // where that start goes, which keeps the Pause too.

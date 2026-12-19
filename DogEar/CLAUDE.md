@@ -58,6 +58,12 @@ more.
   stays current with nothing loaded, as it does with no plugin installed (Jellyfin's bug, wcf-reader-fail-left-player).
   `leftBehind` names only Jellyfin's audio player (jellyfin-web's `htmlaudioplayer`, the desktop app's
   `mpvaudioplayer`), not its video player or readers.
+- Between two files `player.js` holds nothing and still answers `paused()`, which Jellyfin's bar, lock screen and
+  headset controls go by: true for a Pause kept for the file that comes (`pauseNext`: that file starts paused), and for
+  a file that was paused when a move stopped it, while a move is under way with no Stop (`heldOver`: no file starts
+  paused for it). A Play there takes either back and fires the player's `unpause`. DogEar keeps the Pause of its own
+  start in another file of the book itself (`audiobooks.js` `startMove`) and hears that Play through that event
+  (`watchPauseBetween`), so the player is never told of that Pause (dogear-play-between-files-after-paused-move).
 - C#: types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape
   stays in one file, and the move checker (`tools/check-moves.sh --plugin DogEar`) holds each one-file type's
   serialized order.

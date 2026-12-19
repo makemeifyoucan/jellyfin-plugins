@@ -4027,6 +4027,89 @@ run(async () => {
             && el.paused === true && plays() === before, { coming, kept, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused, plays: plays() - before });
         done(t, 'paused, Stop, a new play, then the bar\'s button');
     }
+    // dogear-play-between-files-after-paused-move: between the two files this player is paused, as the file the move
+    // stopped was (the bar and the lock screen still show Play), so Jellyfin's Play there is a Play and is told
+    // ('unpause': DogEar, which keeps the Pause of its own start in another file, hears it and lets the file play).
+    for (const [how, move] of movesOn) {
+        for (const press of ['playPause', 'unpause']) {
+            const { t, el, g, A2, told, between, plays } = await moveBetweenFiles(move);
+            const shown = t.player.paused() === true && t.pm.paused() === true, before = plays();
+            t.pm[press]();
+            const taken = t.player.paused() === false;
+            g.release();
+            await turns();
+            check(`a paused file, then ${how}: paused between the two files, and Jellyfin's ${press}() there is a Play, told; the next file plays`, between && shown
+                && taken && told[0] === 'unpause' && !told.includes('pause') && t.hub.item() === A2 && el.paused === false && plays() === before + 1,
+            { between, shown, taken, told, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused, plays: plays() - before });
+            done(t, `paused, then ${how}, then ${press}()`);
+        }
+    }
+    {
+        // The bar's button twice there: a Play, then a Pause, which is kept for the next file.
+        const { t, el, g, A2, told, between, plays } = await moveBetweenFiles(movesOn[0][1]);
+        const before = plays();
+        t.pm.playPause();
+        t.pm.playPause();
+        const kept = t.player.paused() === true;
+        g.release();
+        await turns();
+        check('a paused file, then Next, then the bar\'s button twice between the two files: a Play, then a Pause, kept: the next file starts paused', between && kept
+            && told.join() === 'unpause,pause' && t.hub.item() === A2 && el.paused === true && plays() === before, { between, kept, told, elPaused: el.paused, plays: plays() - before });
+        done(t, 'paused, then Next, then the bar\'s button twice');
+    }
+    for (const type of ['playbackcancelled', 'playbackerror']) {
+        // The move given up on (cancelPlayback, as for a second play begun while this player holds nothing: it throws
+        // at line 3617) or failed: not paused.
+        const { t, g, between } = await moveBetweenFiles(movesOn[0][1]);
+        const shown = t.player.paused() === true;
+        t.deps.events.trigger(t.pm, type, []);
+        const after = t.player.paused();
+        g.release();
+        await turns();
+        check(`a paused file, then Next, then playbackManager's '${type}': the player isn't paused`, between && shown && after === false, { between, shown, after });
+        done(t, `paused, then Next, then ${type}`);
+    }
+    {
+        // A Stop between the two files ends the move: not paused, and nothing plays.
+        const { t, g, between } = await moveBetweenFiles(movesOn[0][1]);
+        const shown = t.player.paused() === true;
+        await t.pm.stop();
+        const after = t.player.paused();
+        g.release();
+        await turns();
+        check('a paused file, then Next, then a Stop between the two files: the player isn\'t paused, and nothing plays', between && shown && after === false
+            && t.hub.item() === null && t.player.paused() === false, { between, shown, after, item: t.hub.item() && t.hub.item().Id });
+        done(t, 'paused, then Next, then Stop');
+    }
+    {
+        // The move over unseen (no file after 15 s): not paused.
+        const { t, g, between } = await moveBetweenFiles(movesOn[0][1]);
+        const shown = t.player.paused() === true;
+        t.clock(16000);
+        const over = t.hub.changing() === 0, after = t.player.paused();
+        g.release();
+        await turns();
+        check('a paused file, then Next, the move over unseen: the player isn\'t paused', between && shown && over && after === false, { between, shown, over, after });
+        done(t, 'paused, then Next, the move over unseen');
+    }
+    {
+        // The move's item plays in another player (a song, in Jellyfin's own): paused while it loads, not once it plays.
+        const A1 = book('a1', 30), S1 = { Id: 's1', Name: 'Song', Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' }, g = gatedNext('s1');
+        const t = await setup({ items: { a1: A1 }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A1, S1] });
+        await turns();
+        t.media.advance(t.el(), 5);
+        t.pm.playPause();
+        await turns();
+        t.pm.nextTrack();
+        await turns();
+        const shown = t.hub.item() === null && t.pm.jellyfinPlays.length === 0 && t.player.paused() === true;
+        g.release();
+        await turns();
+        check('a paused file, then Next to a song in Jellyfin\'s own player: paused while the song loads, not once it plays', shown && t.pm.jellyfinPlays.join() === 's1'
+            && t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer && t.player.paused() === false, { shown, song: t.pm.jellyfinPlays, after: t.player.paused() });
+        done(t, 'paused, then Next to a song');
+    }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a Stop or a Pause as a book's file comes
     // jellyfin-web 12.4 sends a Stop or a Pause to the player named, or to the current one (`playbackmanager.js` stop,

@@ -396,6 +396,7 @@
             finalAt = atMs != null ? atMs : placeMs();
             stopping = true;
             pausedAt = 0;
+            heldOver = el.paused; // see "a pause between two files"
             el.pause();
             clearElement();
             try {
@@ -629,6 +630,7 @@
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
             supersede(seeksMade, true);
             startAskedAt = Date.now();
+            heldOver = false;
             afterOther = !!leftBehind(watchedPm);
         }
 
@@ -853,7 +855,7 @@
         };
 
         self.paused = function () {
-            return el && opts ? el.paused : kept();
+            return el && opts ? el.paused : pausedBetween();
         };
 
         // Jellyfin's own speed controls (its menu, the speed keys, a remote's command): kept for the book by DogEar.
@@ -1463,7 +1465,7 @@
         // A move begins (playbackManager.play is watched in "changes of item"): a Stop before it no longer holds a play
         // back, save that of the item it named.
         function beginMove() {
-            kept(); // a Pause whose change or move is over goes now (see "a pause between two files")
+            pausedBetween(); // a Pause whose change or move is over goes now (see "a pause between two files")
             move = { at: Date.now(), stopped: false };
             return move;
         }
@@ -1650,16 +1652,36 @@
         // its stream changes too, until that move ends or a newer one begins (DogEar's hand-over at a book's skipped
         // end credits pauses it, then plays the queue's entry). A play takes it back; the change's end, a Stop, a new
         // play, or the change over unseen (at the next move) forgets it.
+        //
+        // A file paused before a move (Next, a queue entry, a new play) is stopped for it paused, and the bar and the
+        // lock screen go on showing Play while this player holds nothing. The next file plays all the same, as after
+        // Jellyfin's own players' Next, unless the move is DogEar's own start in another file of the book: DogEar keeps
+        // that Pause itself and pauses the file as it comes (audiobooks.js startMove), and hears of a Play only through
+        // this player's 'unpause' (its watchPauseBetween). With no Pause kept here, paused() said false there, so the
+        // bar's button was a Pause (playPause, line 4094) and the lock screen's or a headset's Play fired nothing: the
+        // listener's Play was lost and the file came paused (dogear-play-between-files-after-paused-move). So this
+        // player stays paused between the two files (heldOver) while a move is under way with no Stop: a Play there
+        // takes it back and is told. No file starts paused for it.
         var pauseNext = false, startPaused = false; // the kept Pause: true between two files, or the move it's taken in
+        var heldOver = false; // the file last stopped was paused: this player is, between two files (pausedBetween)
 
         // A pause (paused) or play between two files, kept and told; false when not between two files.
         function betweenFiles(paused) {
-            if (opts || !(paused ? changeUnderWay() : kept())) {
+            if (opts || !(paused ? changeUnderWay() : pausedBetween())) {
                 return false;
             }
             pauseNext = paused;
+            heldOver = false;
             fire(paused ? 'pause' : 'unpause');
             return true;
+        }
+
+        // Whether this player, holding nothing, is paused: a Pause is kept for the file that comes, or the file last
+        // stopped was paused and a move is under way, not ended by a Stop.
+        function pausedBetween() {
+            var m = moveUnderWay();
+            heldOver = heldOver && !!m && !m.stopped;
+            return kept() || heldOver;
         }
 
         // Whether a Pause is kept: one taken in a move while that move is under way, one taken between two files while
