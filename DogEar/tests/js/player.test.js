@@ -2724,7 +2724,7 @@ run(async () => {
         // A stop naming this player while another player is current (Jellyfin's own, left with nothing loaded as a
         // book's file comes after a song) isn't the user's Stop: nothing that follows the current player names this one
         // then. The book goes on.
-        const B = book('b2', 20), S = { Id: 's1', Name: 'Song', Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' }, g = gatedNext('b2');
+        const B = book('b2', 20), S = song('s1'), g = gatedNext('b2');
         const t = await setup({ items: { a1: book('a1', 30), b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [book('a1', 30)] }); // this player's first play: it watches playbackManager from here
         await turns();
@@ -2747,7 +2747,7 @@ run(async () => {
     // Fixes' to repair), and this player's stop is never called; before nextTrack has run, Jellyfin keeps its queue too,
     // and goes on all the same. Either way the book's file, arriving, isn't played, and the change is over with it.
     for (const when of ['before nextTrack', 'PlaybackInfo on its way']) {
-        const A = book('a1', 30), B = book('b2', 20), S = { Id: 's1', Name: 'Song', Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' }, g = gatedNext('b2');
+        const A = book('a1', 30), B = book('b2', 20), S = song('s1'), g = gatedNext('b2');
         const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [A] }); // this player's first play: it watches playbackManager from here
         await turns();
@@ -3957,7 +3957,7 @@ run(async () => {
     {
         // A Pause after Next, 5 s into the file, whose item another player plays (a song, in Jellyfin's own player): that
         // player's start ends the move, and the Pause with it.
-        const A1 = book('a1', 30), A2 = book('a2', 30), S = { Id: 's1', Name: 'Song', Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' };
+        const A1 = book('a1', 30), A2 = book('a2', 30), S = song('s1');
         const t = await setup({ items: { a1: A1, a2: A2 }, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [A1, S, A2] });
         await turns();
@@ -4522,7 +4522,7 @@ run(async () => {
     }
     {
         // The move's item plays in another player (a song, in Jellyfin's own): paused while it loads, not once it plays.
-        const A1 = book('a1', 30), S1 = { Id: 's1', Name: 'Song', Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' }, g = gatedNext('s1');
+        const A1 = book('a1', 30), S1 = song('s1'), g = gatedNext('s1');
         const t = await setup({ items: { a1: A1 }, profile: g.profile, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [A1, S1] });
         await turns();
@@ -5780,7 +5780,7 @@ run(async () => {
     }
     {
         // Between two items of Jellyfin's own player (songs after a book), the key is left to jellyfin-web: nothing kept here.
-        const A = book('a1', 30), song = id => ({ Id: id, Name: 'Song', Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' }), g = gatedNext('s2');
+        const A = book('a1', 30), g = gatedNext('s2');
         const t = await setup({ items: { a1: A }, profile: g.profile, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [A] });
         await turns();
