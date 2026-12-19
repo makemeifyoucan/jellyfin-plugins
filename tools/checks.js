@@ -9,7 +9,8 @@
 // keep a stuck run going. onRejection(e, lastCheck), when given, takes each promise rejected with nothing to catch
 // it that Node reports before main has returned, instead of the FAIL line below: a suite that counts one as an error
 // of the page open at the time (its own 'no errors' check) keeps that count and meaning. One reported after (made in
-// main's last turn, say: no check of the suite's can count it any more), or one onRejection throws on, is still a FAIL.
+// main's last turn, say: no check of the suite's can count it any more), or one onRejection throws on, is still a FAIL,
+// whatever was rejected or thrown.
 const util = require('util');
 
 let made = false;
@@ -33,13 +34,20 @@ function checks({ onPass = () => {}, onRejection } = {}) {
     }
     // A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a
     // failed check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
-    const unhandled = e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, (e && e.stack) || e);
+    // Its stack when it has one. A value whose stack can't be read (a getter that throws, a revoked Proxy) is shown as
+    // util.inspect shows it, or named: a throw here would leave the listener, and Node would end the run with no summary.
+    const stackOf = e => {
+        try { return (e && e.stack) || e; } catch (ignored) {
+            try { return util.inspect(e, ONE_LINE); } catch (again) { return '(a value that cannot be read)'; }
+        }
+    };
+    const unhandled = e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, stackOf(e));
     process.on('unhandledRejection', e => {
         if (!onRejection || ended) { unhandled(e); return; }
         const after = lastCheck;
         try { onRejection(e, after); } catch (thrown) {
             unhandled(e);
-            check(`onRejection handles it, after "${after}"`, false, (thrown && thrown.stack) || thrown);
+            check(`onRejection handles it, after "${after}"`, false, stackOf(thrown));
         }
     });
     // A run that stops before its end (a test awaiting a promise nothing settles, with no timer left) would exit 0 with no
