@@ -6984,9 +6984,12 @@
     // for requests, which are many. A Request object passed to fetch is left as it is (jellyfin-web passes URLs), and so
     // is an init with members it inherits (a Request as the init), which a copy would lose; so is WebSocket on a browser
     // without Proxy.
-    // Checking: a server socket, or an API client request (its "MediaBrowser" Authorization header), made while the
-    // languages differ is the situation. Carrying a language of jellyfin-web's own (a culture parameter, an
-    // Accept-Language) is a clean pass; none is the bug (and the display language is added, as the fix always does).
+    // Checking: a server socket, or an API client request, made while the languages differ is the situation. A request
+    // is the API client's by its Authorization header, "MediaBrowser" with the app and device it names besides the token
+    // (jellyfin-apiclient 1.11.0 setRequestHeaders: Client, Device, DeviceId, Version, Token); a plugin script's own
+    // fetch carries the token alone ("MediaBrowser Token=..."), and tells nothing of jellyfin-web. Carrying a language of
+    // jellyfin-web's own (a culture parameter, an Accept-Language) is a clean pass; none is the bug (and the display
+    // language is added, as the fix always does).
     // Watching (off): the bug is reported, and that socket or request already gets the language.
     var uiLanguageRequests = ''; // the display language requests were last counted for, on this page
 
@@ -7079,7 +7082,7 @@
             return null; // elsewhere, the web client's own files, or an init a copy would lose members of
         }
         var headers = init && init.headers;
-        var apiClient = /^MediaBrowser /i.test(headerOf(headers, 'authorization') || '');
+        var apiClient = /^MediaBrowser .*\bDeviceId="/i.test(headerOf(headers, 'authorization') || '');
         if (headerOf(headers, 'accept-language') !== null) {
             if (apiClient) {
                 evidence('ui-language', 'clean', 'jellyfin-web\'s API client sent a language of its own');

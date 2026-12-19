@@ -359,10 +359,11 @@ What counts, for each fix:
   query not in the cache when refused tells nothing. Such refusals come mostly while signing out, and when a sign-in is
   ended from another device.
 - `ui-language`: a WebSocket opened to the server's `/socket`, or a request from jellyfin-web's API client (its
-  `MediaBrowser` Authorization header) to the server's API, while the display language isn't the browser's. Carrying a
-  language of jellyfin-web's own (a `culture` or `ui-culture` parameter, an `Accept-Language`) is a clean pass; none is
-  the bug (and the display language is added, as the fix always does). Other requests (a plugin page's own `fetch`) are
-  given the language but tell nothing, and nothing is looked at while the two languages agree.
+  `MediaBrowser` Authorization header, naming its `DeviceId` besides the token) to the server's API, while the display
+  language isn't the browser's. Carrying a language of jellyfin-web's own (a `culture` or `ui-culture` parameter, an
+  `Accept-Language`) is a clean pass; none is the bug (and the display language is added, as the fix always does). Other
+  requests (a plugin script's own `fetch`, with no Authorization header or one carrying the token alone) are given the
+  language but tell nothing, and nothing is looked at while the two languages agree.
 - `movie-posters`: Movie cards drawn on a movies library's Movies tab in the modern layout, with an image type Jellyfin
   leaves to its Auto shape (Primary, or none saved), noticed through a style animation of the script's. Square cards are
   the bug (and drawn as posters, as the fix always does). Poster cards are a clean pass where Auto would have made

@@ -9822,6 +9822,25 @@ async function speedChanges(fixes, opts = {}) {
         check('0.17 ui-language check: the languages agree: nothing told or changed', checksOf(same) === '' && same.sockets[0].url === 'ws://srv/socket?ApiKey=token' && same.count() === 0);
     });
     test('ui-language', async check => {
+        // Checking: a plugin script's own fetch carries the token alone (DogEar's cover upload, Server Control
+        // Interface's requests), not the app and device jellyfin-apiclient names: it tells nothing of jellyfin-web,
+        // with a language of its own or without (and then it is repaired).
+        const p = await uiPage('f=&c=ui-language');
+        const own = { headers: { Authorization: 'MediaBrowser Token="token"', 'Accept-Language': 'fr' } };
+        await p.w.fetch('http://srv/Audiobooks/Cover', own);
+        await p.w.fetch('http://srv/Audiobooks/Cover', { headers: { Authorization: 'MediaBrowser Token="token"' } });
+        await p.w.fetch('http://srv/ServerControl/Sessions', { headers: [['accept', 'application/json'], ['authorization', 'mediabrowser token="token"']] });
+        await wait(0);
+        check('ui-language check: a plugin\'s fetch with the token alone: nothing told; repaired where it has no language', checksOf(p) === '' && p.requests[0].init === own &&
+            p.sentLanguage(p.requests[1]) === 'fr' && p.sentLanguage(p.requests[2]) === 'fr' && p.count() === 1, checksOf(p));
+        // Watching (off): the same fetch doesn't bring the fix back.
+        const watched = await uiPage('f=&w=ui-language');
+        const init = { headers: { Authorization: 'MediaBrowser Token="token"' } };
+        await watched.w.fetch('http://srv/Audiobooks/Cover', init);
+        await wait(0);
+        check('ui-language watch: a plugin\'s fetch with the token alone: nothing told or changed, still watching', !watched.posts.length && modeOf(watched.w, 'ui-language') === 'watch' && watched.requests[0].init === init);
+    });
+    test('ui-language', async check => {
         // Watching (off): a Jellyfin that sends the language: nothing told or changed, still watching; another request
         // isn't touched either until the bug shows.
         const fixed = await uiPage('f=&w=ui-language');
