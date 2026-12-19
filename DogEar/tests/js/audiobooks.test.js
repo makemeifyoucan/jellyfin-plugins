@@ -8821,6 +8821,22 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- after a book, an AudioBook file of no book DogEar knows, with the book's player open on Now Playing
+    {
+        const NO_BOOK = 'dddd4444dddd4444dddd4444dddd4444';
+        const { w, doc, pm, itemFor } = await setup('#/home', { __items: { [NO_BOOK]: { Name: 'Not a book' } } });
+        await addAudio(w, A1, 60);
+        await wait(1300);
+        await openQueue(w);
+        const before = (doc.querySelector('.abp-player .abp-title') || {}).textContent;
+        await pm.play({ items: [itemFor(NO_BOOK)] });
+        await wait(6000);
+        const bar = doc.querySelector('.nowPlayingBarInfoContainer').title;
+        check('no book after a book, its player open on Now Playing: the player and the bar let go of the book (dogear-player-stays-for-unknown-file)',
+            before === 'Project Hail Mary' && !doc.querySelector('.abp-player') && bar !== 'Open the audiobook player', { before, player: !!doc.querySelector('.abp-player'), bar });
+        w.close();
+    }
+
     // ---------------- another book's file whose details fail to load (the server restarting): not shown as the last book,
     // and picked up while it plays once the server answers again
     {
