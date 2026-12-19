@@ -8870,7 +8870,10 @@ run(async () => {
         // 3000 px of cards in a 1000 px row, where the row is laid out; and Jellyfin's tabs: Home's holds the sections,
         // Favorites' its rows, and the one showing is-active.
         const before = d => {
-            const proto = d.defaultView.HTMLElement.prototype, laidOut = e => !e.closest('.hide, .pageTabContent:not(.is-active)');
+            // Not laid out: on a page Jellyfin hides, in a tab that isn't showing, and under a page of DogEar's (its
+            // abp-cover hides Jellyfin's pages: audiobooks.css).
+            const proto = d.defaultView.HTMLElement.prototype;
+            const laidOut = e => !e.closest('.hide, .pageTabContent:not(.is-active)') && !(d.documentElement.classList.contains('abp-cover') && e.closest('.homePage'));
             Object.defineProperty(proto, 'scrollWidth', { get() { return laidOut(this) ? 3000 : 0; }, configurable: true });
             Object.defineProperty(proto, 'clientWidth', { get() { return laidOut(this) ? 1000 : 0; }, configurable: true });
             const page = d.querySelector('.page');
@@ -8899,6 +8902,17 @@ run(async () => {
         check('row arrows: a home row drawn again behind the Favorites tab', !!doc.querySelector('.abp-shelf-cl .abp-card[data-book="book7"]'));
         await showTab('homeTab');
         check('row arrows: ... shows them once the Home tab shows', arrows('.abp-shelf-cl'));
+        // The same under a page of DogEar's over home (a book's page, the book marked played there): the row is drawn
+        // again where it measures as empty, and is measured once the page closes.
+        doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardText-first').click();
+        await wait(150);
+        routes['Audiobooks/Home'].ContinueListening = [single.Book, artemis];
+        doc.querySelector('.abp-book [data-act="played"]').click();
+        await wait(400);
+        check('row arrows: a home row drawn again under a book\'s page', doc.documentElement.classList.contains('abp-cover') && doc.querySelector('.abp-shelf-cl .abp-card').getAttribute('data-book') === 'book1');
+        w.history.back();
+        await wait(1300);
+        check('row arrows: ... shows them once that page is closed', !doc.querySelector('.abp-book') && arrows('.abp-shelf-cl'));
         w.close();
     }
 
@@ -9068,6 +9082,11 @@ run(async () => {
         answers['/Chapters'] = refusal(400, JSON.stringify('Each file keeps at least one chapter.'));
         await rename('Two');
         check('reasons: a reason sent as a JSON string is shown as its text', lastToast() === 'Each file keeps at least one chapter.', lastToast());
+        // DogEar's own JSON answer (a refused Combine's shape): its Message, whatever its length (a path in it).
+        const long = 'Could not read the book\'s files: ' + '/media/audiobooks/a long folder name'.repeat(10);
+        answers['/Chapters'] = refusal(400, JSON.stringify({ State: 'failed', Message: long }));
+        await rename('Long');
+        check('reasons: the Message of a JSON answer is shown whole, also past 300 characters', long.length > 300 && lastToast() === long, lastToast());
         const own = [];
         for (const [status, body] of [[400, '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred."}'], [502, '<html><body>Bad gateway</body></html>'],
             [500, 'Error processing request.'], [400, ''], [500, 'x'.repeat(400)]]) {

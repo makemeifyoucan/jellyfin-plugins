@@ -3787,7 +3787,10 @@
             text = String(text || '').trim();
             try {
                 var sent = JSON.parse(text);
-                text = String((sent && sent.Message) || (typeof sent === 'string' ? sent : text));
+                if (sent && sent.Message) {
+                    return String(sent.Message); // DogEar's own words, whatever their length (a path in them)
+                }
+                text = typeof sent === 'string' ? sent : text;
             } catch (e) { /* plain text */ }
             return text.length > 300 || /^[{[<]|^Error processing request/.test(text) ? '' : text;
         }, function () { return ''; });
@@ -5046,11 +5049,15 @@
         };
     }
 
-    // A row's new markup has its arrows hidden (scrollButtonsHtml) until the row is measured, and a row drawn on a
-    // page or in a tab that doesn't show measures as empty: each row drawn since its last measure is measured once it
-    // shows. After each draw, and from watchFavorites (each second and at DOM changes: a tab switch changes only
-    // classes); nothing is read from the layout while no row waits.
+    // A row's new markup has its arrows hidden (scrollButtonsHtml) until the row is measured, and a row drawn where
+    // it doesn't show measures as empty (on a page Jellyfin hides, in a tab that isn't showing, or under one of
+    // DogEar's own pages, which hide Jellyfin's: abp-cover in audiobooks.css): each row drawn since its last measure is
+    // measured once it shows. After each draw, and from watchFavorites (each second and at DOM changes: a tab switch
+    // and a page of DogEar's closing change only classes); nothing is read from the layout while no row waits.
     function measureShelves() {
+        if (document.documentElement.classList.contains('abp-cover')) {
+            return;
+        }
         Object.keys(shelves).forEach(function (key) {
             var shelf = shelves[key];
             if (shelf && shelf.__abpUnmeasured && shelf.isConnected && isShown(shelf)) {
