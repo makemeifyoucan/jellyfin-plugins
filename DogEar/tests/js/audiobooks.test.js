@@ -514,6 +514,7 @@ function doneMarks(rows) { return [...rows].map(r => r.classList.contains('abp-d
 async function pick(doc, id) { [...doc.querySelectorAll('.abp-menu')].pop().querySelector('[data-id="' + id + '"]').click(); await wait(80); }
 // The open player's sleep timer: '30' (minutes) or 'chapter'.
 async function setSleep(doc, id) { doc.querySelector('.abp-player [data-act="sleep"]').click(); await wait(20); await pick(doc, id); }
+async function setSpeed(doc, id) { doc.querySelector('.abp-player [data-act="speed"]').click(); await wait(20); await pick(doc, id); }
 
 // Jellyfin's now-playing bar as nowPlayingBar.js and emby-slider drive it: the slider sends valueset for each value set
 // by script (emby-input makes every input's value setter send it), its change seeks by percent
@@ -10206,13 +10207,8 @@ run(async () => {
     // book and shown, and Play starts it at that speed (found: dropped without a word, the menu still at 1×).
     {
         const t = await stoppedBook();
-        const pickSpeed = async name => {
-            t.player().querySelector('[data-act="speed"]').click();
-            await wait(20);
-            [...t.doc.querySelectorAll('.abp-menu .actionSheetMenuItem')].find(b => b.textContent === name).click();
-            await wait(300);
-        };
-        await pickSpeed('2×');
+        await setSpeed(t.doc, '2');
+        await wait(300);
         const saved = settingsPosts(t.calls).pop();
         Object.assign(t.routes, withSettings({ Speed: 2 })); // as the server has it now
         const label = t.player().querySelector('[data-act="speed"]').textContent.trim();
@@ -10248,9 +10244,7 @@ run(async () => {
         const t = await stoppedBook({ __play: plan => wait(1500).then(() => plan) });
         t.player().querySelector('[data-act="play"]').click();
         await wait(300);
-        t.player().querySelector('[data-act="speed"]').click();
-        await wait(20);
-        [...t.doc.querySelectorAll('.abp-menu .actionSheetMenuItem')].find(b => b.textContent === '2×').click();
+        await setSpeed(t.doc, '2');
         await waitFor(() => !!t.hub.element() && !t.hub.element().paused, 6000);
         await wait(1500);
         const label = t.player().querySelector('[data-act="speed"]').textContent.trim();

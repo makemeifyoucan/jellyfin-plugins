@@ -1362,9 +1362,7 @@
         }
         api.post('Books/' + d.Book.Id + '/Finished', { played: true }).catch(function () {}).then(function () {
             if (next) {
-                var started = playBook(next.Id, {});
-                state.planned.auto = true; // see otherStart
-                return started.then(function () { toast('Now playing: ' + next.Title); });
+                return playBook(next.Id, { auto: true }).then(function () { toast('Now playing: ' + next.Title); }); // otherStart
             }
         }).then(refreshShelfSoon);
     }
@@ -1691,7 +1689,7 @@
             });
             return loadDetail(bookId).then(function () {}, function () { toast('Could not start playback'); });
         }
-        var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null }; // see planPending
+        var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null, auto: !!opts.auto }; // see planPending
         // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
         var chosen = here && opts.chapterIndex != null && state.detail.Chapters[opts.chapterIndex];
         var there = chosen ? { file: chosen.FileIndex, pos: chosen.StartTicks }
@@ -1778,10 +1776,8 @@
                 // the start's play failed (what plays is still the last book's: look shows it again)
             }
             // A speed picked since this start was asked (setRate, with no file yet) isn't in these details: it stays.
-            var old = state.detail;
-            if (old && old.settingsAt > start.pressedAt && detailIs(d.Book.Id)) {
-                d.Settings = old.Settings;
-                d.settingsAt = old.settingsAt;
+            if (detailIs(d.Book.Id) && state.detail.settingsAt > start.pressedAt) {
+                d.Settings = state.detail.Settings;
             }
             state.detail = d;
             state.fileIndex = plan.StartIndex || 0;
@@ -2354,7 +2350,7 @@
         creditsPick(d);
         var c = currentChapter(), next = c && chapters()[c.Index + 1], credits = skippedCreditsStart(d);
         var there = credits >= 0 && bookPos() >= credits - TICKS; // a paused book waiting at their start
-        if (credits >= 0 && (there || (next && next.BookStartTicks >= credits))) {
+        if (there || (credits >= 0 && next && next.BookStartTicks >= credits)) {
             // The end credits, skipped: the book ends there. On a device controlled from here DogEar ends it as the
             // seek to their start lands, before any of them plays (the look that each landing brings, onSeeked). A
             // paused book goes to their start and stays paused, to end at Play (the next book would start playing:
