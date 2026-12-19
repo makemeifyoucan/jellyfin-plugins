@@ -75,6 +75,25 @@ public static class DataHold
         }
     }
 
+    /// <summary>
+    /// Runs <paramref name="wait"/> under the registry's lock when <paramref name="held"/> is true then, and says whether it
+    /// did: no file can read, and the hold end, between the check and what <paramref name="wait"/> does (subscribe to
+    /// <see cref="Waiting"/>, say).
+    /// </summary>
+    public static bool IfHeld(Func<bool> held, Action wait)
+    {
+        lock (Lock)
+        {
+            if (!held())
+            {
+                return false;
+            }
+
+            wait();
+            return true;
+        }
+    }
+
     internal static void Join(JsonFile file)
     {
         lock (Lock)

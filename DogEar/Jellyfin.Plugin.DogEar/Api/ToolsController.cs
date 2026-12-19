@@ -144,6 +144,11 @@ public sealed class ToolsController : DogEarControllerBase
         }
 
         var refusal = new CombineStatusDto { State = "failed", Message = why };
-        return why == M4bCombiner.DeleteFailed ? StatusCode(500, refusal) : Conflict(refusal);
+        return why switch
+        {
+            M4bCombiner.DeleteFailed => StatusCode(500, refusal),
+            M4bCombiner.ChangeUnderWay => StatusCode(503, refusal), // try again later: nothing is wrong with the book
+            _ => Conflict(refusal)
+        };
     }
 }

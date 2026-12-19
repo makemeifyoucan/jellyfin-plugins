@@ -199,8 +199,31 @@ static class TwoCopies
         var progressFile = Path.Combine(asideDir, "plugins", "configurations", "Audiobooks", "progress.json");
         Directory.CreateDirectory(Path.GetDirectoryName(progressFile)!);
         File.WriteAllText(progressFile, "{}");
+        // A change stopped in its commit, on record, its pending list held at start: a copy that stands aside never cleans
+        // up after it, before or after the list reads (the running copy does).
+        var asideBook = Path.Combine(asideDir, "media", "Late Aside");
+        Directory.CreateDirectory(Path.Combine(asideBook, ".audiobooks-originals"));
+        File.WriteAllText(Path.Combine(asideBook, ".audiobooks-originals", "01 One.mp3"), "audio one");
+        File.WriteAllText(Path.Combine(asideBook, "02 Two.mp3"), "audio two");
+        File.WriteAllText(Path.Combine(asideBook, "01 One.m4b"), "new one");
+        File.WriteAllText(Path.Combine(asideBook, "02 Two.m4b.abp-partial"), "half of new two");
+        var asideRecord = new
+        {
+            Folder = asideBook,
+            Work = Path.Combine(asideDir, "work"),
+            Partials = new[] { Path.Combine(asideBook, "01 One.m4b.abp-partial"), Path.Combine(asideBook, "02 Two.m4b.abp-partial") },
+            Finals = new[] { Path.Combine(asideBook, "01 One.m4b"), Path.Combine(asideBook, "02 Two.m4b") },
+            Committing = true,
+            Originals = new[] { "01 One.mp3", "02 Two.mp3" }.Select(f => new { From = Path.Combine(asideBook, f), To = Path.Combine(asideBook, ".audiobooks-originals", f) }).ToArray()
+        };
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(progressFile)!, "combine-running.json"), System.Text.Json.JsonSerializer.Serialize(asideRecord));
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(progressFile)!, "combine-pending.json"), "[]");
         var before = Files(asideDir);
+        var asidePendingHold = new FileStream(Path.Combine(Path.GetDirectoryName(progressFile)!, "combine-pending.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         var copyC = new PluginCopy("DogEar C").LoadPlugin(pluginDll);
+        var asideFileType = copyC.GetType("Jellyfin.Plugin.DogEar.Storage.JsonFile");
+        asideFileType?.GetProperty("ReadAgainFirst")?.SetValue(null, TimeSpan.FromMilliseconds(50));
+        asideFileType?.GetProperty("ReadAgainEvery")?.SetValue(null, TimeSpan.FromMilliseconds(100));
         var linesC = new List<string>();
         var pluginC = NewPlugin(copyC, PathsIn(asideDir), jellyfinSerializer, manager, linesC); // Jellyfin runs A
         In(copyC, typeof(NewUserConsumer)).GetProperty(nameof(NewUserConsumer.Delay))!.SetValue(null, TimeSpan.FromMilliseconds(10));
@@ -247,7 +270,13 @@ static class TwoCopies
         check("copies: standing aside, its metadata provider looks nothing up and offers no images, nor an Audible id or link",
             !metadata.HasMetadata && !found.Any() && !((IRemoteImageProvider)provider).Supports(book) && !audibleId.Supports(book) && !audibleLink.GetExternalUrls(book).Any()
             && aside.Lookups.Count == 0, aside.Lookups.Count.ToString());
-        await Task.Delay(300); // past the new user's delay
+        asidePendingHold.Dispose(); // read again: the hold ends
+        await Task.Delay(300); // past the new user's delay, and the pending list's read again
+        check("copies: standing aside with a combine file held, it never cleans up after a stopped change",
+            File.Exists(Path.Combine(asideBook, ".audiobooks-originals", "01 One.mp3")) && File.Exists(Path.Combine(asideBook, "01 One.m4b"))
+            && File.Exists(Path.Combine(Path.GetDirectoryName(progressFile)!, "combine-running.json")), null);
+        asideFileType?.GetProperty("ReadAgainFirst")?.SetValue(null, TimeSpan.FromSeconds(2));
+        asideFileType?.GetProperty("ReadAgainEvery")?.SetValue(null, TimeSpan.FromSeconds(30));
         await asideApp.StopAsync();
         await asideApp.DisposeAsync(); // its stores save what changed as they go
         check("copies: standing aside, it writes nothing (settings, progress, scan state) and changes no user's home settings",

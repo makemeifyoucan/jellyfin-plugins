@@ -4407,6 +4407,307 @@ index.Invalidate();
 SetStatic(JsonFileType, "ReadAgainFirst", readAgainFirst);
 SetStatic(JsonFileType, "ReadAgainEvery", readAgainEvery);
 
+// ---------- the combine's two files: the cleanup after a stopped change waits until both read (R4)
+// A change stopped in its commit: one original moved aside, its new file placed, the other still a partial file. Its
+// cleanup puts the original back and deletes the new file (PutBack).
+SetStatic(JsonFileType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
+SetStatic(JsonFileType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
+const string CombinerType = "Jellyfin.Plugin.DogEar.Combine.M4bCombiner";
+const string ChangeUnderWay = "A change is running, or the cleanup after a stopped one is due: try again when it ends.";
+var holdEnds = 0; // hold's ends whose handlers have all run (Ended is raised last)
+Action countEnd = () => Interlocked.Increment(ref holdEnds);
+Jellyfin.Plugin.DogEar.Storage.DataHold.Ended += countEnd;
+var failingProbe = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "/bin/false" : m.Name == "SupportsEncoder" ? true : Common(m, a));
+M4bCombiner LateCombiner(string dir, MediaBrowser.Controller.MediaEncoding.IMediaEncoder? with = null) =>
+    new(index, svc, store, overrides, usersAll, userDataMgr, with ?? encoder, libMonitor, sessions, PathsAt(dir), NullLogger<M4bCombiner>.Instance);
+T Inside<T>(object o, string field) => (T)o.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(o)!;
+int JobLock(M4bCombiner c) => Inside<SemaphoreSlim>(c, "_one").CurrentCount;
+bool RunningUnread(M4bCombiner c) => Inside<Jellyfin.Plugin.DogEar.Storage.JsonFile>(c, "_runningFile").Unread;
+bool Listens(object source, string name, object target) =>
+    (source.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(source) as Delegate)?.GetInvocationList().Any(d => d.Target == target) == true;
+bool AtHoldEnd(M4bCombiner c) =>
+    (typeof(Jellyfin.Plugin.DogEar.Storage.DataHold).GetField("Waiting", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null) as Delegate)?.GetInvocationList().Any(d => d.Target == c) == true;
+(string Dir, string[] Originals, string[] Finals, string[] Partials, string Work) StoppedInCommit(string name)
+{
+    var b = KilledBook(name);
+    Directory.CreateDirectory(Path.Combine(b.Dir, M4bCombiner.OriginalsFolder));
+    File.WriteAllText(Path.Combine(b.Dir, M4bCombiner.OriginalsFolder, ".ignore"), string.Empty);
+    File.Move(b.Originals[0], Path.Combine(b.Dir, M4bCombiner.OriginalsFolder, Path.GetFileName(b.Originals[0])));
+    File.WriteAllText(b.Finals[0], "new one");
+    File.WriteAllText(b.Partials[1], "half of new two");
+    return b;
+}
+
+bool PutBack((string Dir, string[] Originals, string[] Finals, string[] Partials, string Work) b) => b.Originals.All(File.Exists) && !File.Exists(b.Finals[0]);
+Book BookOf(string dir, IEnumerable<string> files)
+{
+    var items = files.Select(f => (BaseItem)new AudioBook { Id = Guid.NewGuid(), Path = f, RunTimeTicks = TimeSpan.FromMinutes(1).Ticks }).ToList();
+    return new Book { Key = dir, Id = items[0].Id, LibraryId = libId, Representative = items[0], Files = items, Title = Path.GetFileName(dir), FolderTitle = Path.GetFileName(dir), FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = items.Select(_ => (FileKey?)null).ToList() };
+}
+
+// combine-running.json held at start: the cleanup waits, and runs once the file reads.
+var runHeld = StoppedInCommit("Late Running Held");
+var runHeldDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(runHeld, true))));
+var runHeldHold = Hold(runHeldDir, "combine-running.json");
+var runHeldCombiner = LateCombiner(runHeldDir);
+await runHeldCombiner.StartAsync(default);
+var runHeldWaited = !PutBack(runHeld) && JobLock(runHeldCombiner) == 0;
+runHeldHold.Dispose();
+var runHeldRan = Soon(() => PutBack(runHeld) && !File.Exists(DataFile(runHeldDir, "combine-running.json")) && JobLock(runHeldCombiner) == 1);
+Check("combine files: combine-running.json held at start: the cleanup waits, holding the job lock, and runs once the file reads",
+    runHeldWaited && runHeldRan && KeptAside(runHeldDir, "combine-running.json").Length == 0, $"{runHeldWaited} {runHeldRan} {PutBack(runHeld)} {JobLock(runHeldCombiner)}");
+await runHeldCombiner.StopAsync(default);
+Release(runHeldCombiner);
+
+// combine-pending.json held, combine-running.json readable with a job stopped in its commit, its migration (which
+// replaced an earlier one) in the pending list: the cleanup waits for the list, Delete originals is refused meanwhile.
+var pendHeld = StoppedInCommit("Late Pending Held");
+var pendHeldJob = KilledJob(pendHeld, true);
+var pendEarlier = new M4bCombiner.PendingMigration { Id = Guid.NewGuid(), NewPaths = new() { pendHeld.Finals[0] }, OldBookId = Guid.NewGuid() };
+var pendNewer = new M4bCombiner.PendingMigration { Id = pendHeldJob.Migration, NewPaths = pendHeld.Finals.ToList(), OldBookId = Guid.NewGuid(), Replaced = { pendEarlier } };
+var pendHeldDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(pendHeldJob)), ("combine-pending.json", JsonSerializer.Serialize(new[] { pendNewer })));
+var pendHeldHold = Hold(pendHeldDir, "combine-pending.json");
+var pendHeldCombiner = LateCombiner(pendHeldDir);
+await pendHeldCombiner.StartAsync(default);
+var pendHeldWhy = pendHeldCombiner.DeleteOriginals(BookOf(pendHeld.Dir, new[] { pendHeld.Finals[0] }));
+var pendHeldWaited = !PutBack(pendHeld) && File.Exists(Path.Combine(pendHeld.Dir, M4bCombiner.OriginalsFolder, Path.GetFileName(pendHeld.Originals[0])));
+pendHeldHold.Dispose();
+var pendHeldRan = Soon(() => PutBack(pendHeld) && !File.Exists(DataFile(pendHeldDir, "combine-running.json")) && JobLock(pendHeldCombiner) == 1);
+var pendHeldLeft = ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(pendHeldDir), "combine-pending.json");
+Check("combine files: combine-pending.json held: the originals stay aside and Delete originals is refused with its own reason; once it reads, the cleanup puts them back, forgets the undone migration and puts back the one it replaced, which then runs at rebuilds",
+    pendHeldWhy == ChangeUnderWay && pendHeldWaited && pendHeldRan && pendHeldLeft is [{ } pendBack] && pendBack.Id == pendEarlier.Id && Listens(index, "Rebuilt", pendHeldCombiner),
+    $"{pendHeldWhy} {pendHeldWaited} {pendHeldRan} {pendHeldLeft?.Count}");
+await pendHeldCombiner.StopAsync(default);
+Release(pendHeldCombiner);
+
+// Delete originals of one book while another book's change runs (its probe held): refused, 503, with its own reason.
+var slowProbeDir = Directory.CreateTempSubdirectory("abp-slow-probe").FullName;
+var slowProbe = Path.Combine(slowProbeDir, "ffprobe");
+File.WriteAllText(slowProbe, $"#!/bin/sh\ntouch '{slowProbeDir}/started'\nwhile [ ! -f '{slowProbeDir}/go' ]; do sleep 0.05; done\nexit 1\n");
+if (!OperatingSystem.IsWindows())
+{
+    File.SetUnixFileMode(slowProbe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+}
+
+var slowProbeEncoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? slowProbe : m.Name == "SupportsEncoder" ? true : Common(m, a));
+var jobCombiner = LateCombiner(DataDirWith(), slowProbeEncoder);
+await jobCombiner.StartAsync(default);
+var jobBookFiles = KilledBook("Change Running");
+var jobBook = BookOf(jobBookFiles.Dir, jobBookFiles.Originals);
+var jobStarted = await jobCombiner.StartAsync(jobBook, true, AudioFormat.Aac, default) is null && Soon(() => File.Exists(Path.Combine(slowProbeDir, "started")), 5000);
+var jobTools = new ToolsController(svc, new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance), newsLookup, news, jobCombiner, users) { ControllerContext = controller.ControllerContext };
+var duringJob = jobTools.DeleteOriginals(holdBook.Id);
+File.WriteAllText(Path.Combine(slowProbeDir, "go"), string.Empty);
+Soon(() => jobCombiner.Status(jobBook.Id).State == "failed", 5000);
+Check("combine files: Delete originals of one book during another book's change answers 503 with its own reason",
+    jobStarted && Code(duringJob) == 503 && MessageOf(duringJob) == ChangeUnderWay, $"{jobStarted} {Code(duringJob)} {MessageOf(duringJob)}");
+await jobCombiner.StopAsync(default);
+Release(jobCombiner);
+
+// combine-running.json Unavailable at start, read by its timer, then Missing at the cleanup's own read: the cleanup stays
+// due and runs once it reads, and the read after that Missing waits the longer interval.
+SetStatic(JsonFileType, "ReadAgainEvery", TimeSpan.FromMilliseconds(1500));
+var onceGone = StoppedInCommit("Late Missing Once");
+var onceGoneJson = JsonSerializer.Serialize(KilledJob(onceGone, true));
+var onceGoneDir = DataDirWith(("combine-running.json", onceGoneJson));
+var onceGonePath = DataFile(onceGoneDir, "combine-running.json");
+var onceGoneHold = Hold(onceGoneDir, "combine-running.json");
+var onceGoneCombiner = LateCombiner(onceGoneDir);
+await onceGoneCombiner.StartAsync(default);
+var onceGoneDeleted = 0;
+SetStatic(JsonFileType, "AfterReadAgainRead", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f =>
+{
+    if (f.Path == onceGonePath && Interlocked.Exchange(ref onceGoneDeleted, 1) == 0)
+    {
+        File.Delete(onceGonePath); // after the timer's read, before the cleanup's
+    }
+}));
+var onceGoneEnds = holdEnds;
+onceGoneHold.Dispose();
+var onceGoneDue = Soon(() => holdEnds > onceGoneEnds) && RunningUnread(onceGoneCombiner) && JobLock(onceGoneCombiner) == 0 && AtHoldEnd(onceGoneCombiner) && !PutBack(onceGone);
+File.WriteAllText(onceGonePath, onceGoneJson);
+var onceGoneEarly = Soon(() => PutBack(onceGone), 700);
+var onceGoneRan = Soon(() => PutBack(onceGone) && !File.Exists(onceGonePath) && JobLock(onceGoneCombiner) == 1, 4000);
+SetStatic(JsonFileType, "AfterReadAgainRead", null);
+SetStatic(JsonFileType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
+Check("combine files: a Missing at the cleanup's own read keeps it due, read again at the longer interval, and it runs once the record reads",
+    onceGoneDue && !onceGoneEarly && onceGoneRan, $"{onceGoneDue} {onceGoneEarly} {onceGoneRan}");
+await onceGoneCombiner.StopAsync(default);
+Release(onceGoneCombiner);
+
+// The last file reading between StartAsync's check and its subscription (a test hook) still runs the cleanup.
+var between = StoppedInCommit("Late Between");
+var betweenDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(between, true))));
+var betweenHold = Hold(betweenDir, "combine-running.json");
+M4bCombiner? betweenCombiner = null;
+betweenCombiner = LateCombiner(betweenDir);
+SetStatic(CombinerType, "BeforeCleanUpCheck", new Action(() =>
+{
+    betweenHold.Dispose();
+    Soon(() => !RunningUnread(betweenCombiner));
+}));
+await betweenCombiner.StartAsync(default);
+SetStatic(CombinerType, "BeforeCleanUpCheck", null);
+betweenHold.Dispose();
+Check("combine files: a record that reads between the start's check and its subscription is cleaned up at once",
+    PutBack(between) && JobLock(betweenCombiner) == 1 && !AtHoldEnd(betweenCombiner) && Listens(index, "Rebuilt", betweenCombiner), $"{PutBack(between)} {JobLock(betweenCombiner)}");
+await betweenCombiner.StopAsync(default);
+Release(betweenCombiner);
+
+// A stopped and disposed combiner runs nothing at a later hold's end.
+var stopped = StoppedInCommit("Late Stopped");
+var stoppedDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(stopped, true))));
+var stoppedHold = Hold(stoppedDir, "combine-running.json");
+var stoppedCombiner = LateCombiner(stoppedDir);
+await stoppedCombiner.StartAsync(default);
+await stoppedCombiner.StopAsync(default);
+var stoppedLeft = !AtHoldEnd(stoppedCombiner);
+Release(stoppedCombiner);
+stoppedHold.Dispose();
+var stoppedOther = Holding("progress.json");
+var stoppedEnds = holdEnds;
+stoppedOther.Hold.Dispose();
+var stoppedEnded = Soon(() => holdEnds > stoppedEnds);
+stoppedOther.Made.Dispose();
+Check("combine files: a stopped and disposed combiner runs nothing at a later hold's end",
+    stoppedLeft && stoppedEnded && !PutBack(stopped) && File.Exists(DataFile(stoppedDir, "combine-running.json")), $"{stoppedLeft} {stoppedEnded} {PutBack(stopped)}");
+
+// A StopAsync, or a Dispose with no StopAsync, while the late cleanup holds _pendingLock (a test hook inside it): it
+// subscribes nothing and lets go of nothing after.
+foreach (var disposing in new[] { false, true })
+{
+    var inside = StoppedInCommit(disposing ? "Late Disposed Inside" : "Late Stopped Inside");
+    var insideDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(inside, true))));
+    var insideHold = Hold(insideDir, "combine-running.json");
+    var insideCombiner = LateCombiner(insideDir);
+    await insideCombiner.StartAsync(default);
+    SetStatic(CombinerType, "InsideLateCleanUpLock", new Action(() =>
+    {
+        if (disposing)
+        {
+            insideCombiner.Dispose();
+        }
+        else
+        {
+            insideCombiner.StopAsync(default).GetAwaiter().GetResult();
+        }
+    }));
+    var insideEnds = holdEnds;
+    insideHold.Dispose();
+    var insideEnded = Soon(() => holdEnds > insideEnds);
+    SetStatic(CombinerType, "InsideLateCleanUpLock", null);
+    Check($"combine files: a {(disposing ? "Dispose with no StopAsync" : "StopAsync")} while the late cleanup holds its lock leaves it subscribing nothing and letting go of nothing",
+        insideEnded && PutBack(inside) && !Listens(index, "Rebuilt", insideCombiner) && !AtHoldEnd(insideCombiner) && JobLock(insideCombiner) == 0,
+        $"{insideEnded} {PutBack(inside)} {Listens(index, "Rebuilt", insideCombiner)} {JobLock(insideCombiner)}");
+    Release(insideCombiner);
+}
+
+// combine-pending.json held at start with no combine-running.json: once it reads, the cleanup finds nothing, lets go of
+// the job lock, and a combine runs (to its probe, which fails here).
+var nothingDir = DataDirWith(("combine-pending.json", "[]"));
+var nothingHold = Hold(nothingDir, "combine-pending.json");
+var nothingCombiner = LateCombiner(nothingDir, failingProbe);
+await nothingCombiner.StartAsync(default);
+var nothingHeld = JobLock(nothingCombiner) == 0;
+nothingHold.Dispose();
+var nothingLet = Soon(() => JobLock(nothingCombiner) == 1 && Listens(index, "Rebuilt", nothingCombiner));
+var nothingBookFiles = KilledBook("Late Nothing To Clean");
+var nothingBook = BookOf(nothingBookFiles.Dir, nothingBookFiles.Originals);
+await nothingCombiner.StartAsync(nothingBook, true, AudioFormat.Aac, default);
+var nothingRan = Soon(() => nothingCombiner.Status(nothingBook.Id).State == "failed", 5000);
+Check("combine files: combine-pending.json held with no record: once it reads, the cleanup finds nothing, lets go of the job lock, and a combine runs",
+    nothingHeld && nothingLet && nothingRan, $"{nothingHeld} {nothingLet} {nothingCombiner.Status(nothingBook.Id).State}");
+await nothingCombiner.StopAsync(default);
+Release(nothingCombiner);
+
+// A hold that begins and ends again while the late cleanup runs doesn't run it twice.
+var twice = StoppedInCommit("Late Twice");
+var twiceDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(twice, true))));
+var twiceHold = Hold(twiceDir, "combine-running.json");
+var twiceCombiner = LateCombiner(twiceDir);
+await twiceCombiner.StartAsync(default);
+var twiceRuns = 0;
+(IDisposable Made, FileStream Hold, string Dir)? twiceAgain = null;
+SetStatic(CombinerType, "InsideLateCleanUpLock", new Action(() =>
+{
+    if (Interlocked.Increment(ref twiceRuns) == 1)
+    {
+        twiceAgain = Holding("progress.json"); // the hold begins again,
+        twiceAgain.Value.Hold.Dispose();     // and ends once the store reads
+    }
+}));
+var twiceEnds = holdEnds;
+twiceHold.Dispose();
+var twiceEnded = Soon(() => holdEnds >= twiceEnds + 2, 5000);
+SetStatic(CombinerType, "InsideLateCleanUpLock", null);
+twiceAgain?.Made.Dispose();
+Check("combine files: a hold that begins and ends again while the late cleanup runs doesn't run it twice",
+    twiceEnded && twiceRuns == 1 && PutBack(twice) && JobLock(twiceCombiner) == 1, $"{twiceEnded} {twiceRuns} {JobLock(twiceCombiner)}");
+await twiceCombiner.StopAsync(default);
+Release(twiceCombiner);
+
+// The late cleanup's own read of combine-running.json failing (the opener, after the timer's read): the job lock stays
+// held and the hold on, and the cleanup runs at the next hold's end.
+var readFails = StoppedInCommit("Late Read Fails");
+var readFailsDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(readFails, true))));
+var readFailsPath = DataFile(readFailsDir, "combine-running.json");
+var readFailsHold = Hold(readFailsDir, "combine-running.json");
+var readFailsCombiner = LateCombiner(readFailsDir);
+await readFailsCombiner.StartAsync(default);
+var readFailing = 0;
+SetStatic(StoredReadType, "Opener", new Func<string, Stream>(path => readFailing == 2 && path == readFailsPath ? throw new IOException("test: the cleanup's read fails") : originalOpener!(path)));
+SetStatic(JsonFileType, "AfterReadAgainRead", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f =>
+{
+    if (f.Path == readFailsPath)
+    {
+        Interlocked.CompareExchange(ref readFailing, 2, 0); // the timer's read went through: the next one fails
+    }
+}));
+var readFailsEnds = holdEnds;
+readFailsHold.Dispose();
+var readFailsKept = Soon(() => holdEnds > readFailsEnds) && RunningUnread(readFailsCombiner) && JobLock(readFailsCombiner) == 0
+    && Jellyfin.Plugin.DogEar.Storage.DataHold.Held && AtHoldEnd(readFailsCombiner) && !PutBack(readFails);
+SetStatic(JsonFileType, "AfterReadAgainRead", null);
+readFailing = 1;
+var readFailsRan = Soon(() => PutBack(readFails) && JobLock(readFailsCombiner) == 1 && !Jellyfin.Plugin.DogEar.Storage.DataHold.Held);
+SetStatic(StoredReadType, "Opener", originalOpener);
+Check("combine files: the late cleanup's own read failing keeps the job lock and the hold, and the cleanup runs at the next hold's end",
+    readFailsKept && readFailsRan, $"{readFailsKept} {readFailsRan}");
+await readFailsCombiner.StopAsync(default);
+Release(readFailsCombiner);
+
+// combine-running.json held at start, then gone: Missing twice is believed, the cleanup cleans nothing up, a combine runs
+// and a pending migration applies (at the hold's end's rebuild).
+var twiceGone = StoppedInCommit("Late Missing Twice");
+var twiceGoneItem = Ab($"{Root}/Held Author/Late Missing Book/late-missing.m4b", 40, mixed: false, name: "Late Missing Book");
+twiceGoneItem.Size = 88_000_003;
+var twiceGoneListener = new User("late-listener", "Default", "Default");
+var twiceGoneMigration = new M4bCombiner.PendingMigration { NewPath = twiceGoneItem.Path, NewPaths = new() { twiceGoneItem.Path }, OldBookId = Guid.NewGuid(), OldFileIds = new() { Guid.NewGuid() } };
+twiceGoneMigration.Positions.Add(new M4bCombiner.PendingPosition { UserId = twiceGoneListener.Id, Finished = true, LastActivityUtc = DateTime.UtcNow });
+var twiceGoneDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(twiceGone, true))), ("combine-pending.json", JsonSerializer.Serialize(new[] { twiceGoneMigration })));
+var twiceGoneHold = Hold(twiceGoneDir, "combine-running.json");
+var twiceGoneCombiner = LateCombiner(twiceGoneDir, failingProbe);
+await twiceGoneCombiner.StartAsync(default);
+allItems.Add(twiceGoneItem);
+index.Invalidate();
+File.Delete(DataFile(twiceGoneDir, "combine-running.json"));
+twiceGoneHold.Dispose();
+var twiceGoneLet = Soon(() => !RunningUnread(twiceGoneCombiner) && JobLock(twiceGoneCombiner) == 1);
+var twiceGoneApplied = Soon(() => store.Get(twiceGoneListener.Id, twiceGoneItem.Id) is { F: true });
+var twiceGoneBookFiles = KilledBook("Late Missing Twice Next");
+var twiceGoneBook = BookOf(twiceGoneBookFiles.Dir, twiceGoneBookFiles.Originals);
+await twiceGoneCombiner.StartAsync(twiceGoneBook, true, AudioFormat.Aac, default);
+var twiceGoneRan = Soon(() => twiceGoneCombiner.Status(twiceGoneBook.Id).State == "failed", 5000);
+Check("combine files: a record believed missing (twice in a row) cleans nothing up, then a combine runs and a pending migration applies",
+    twiceGoneLet && !PutBack(twiceGone) && twiceGoneApplied && twiceGoneRan, $"{twiceGoneLet} {PutBack(twiceGone)} {twiceGoneApplied} {twiceGoneRan}");
+await twiceGoneCombiner.StopAsync(default);
+Release(twiceGoneCombiner);
+allItems.Remove(twiceGoneItem);
+index.Invalidate();
+Jellyfin.Plugin.DogEar.Storage.DataHold.Ended -= countEnd;
+SetStatic(JsonFileType, "ReadAgainFirst", readAgainFirst);
+SetStatic(JsonFileType, "ReadAgainEvery", readAgainEvery);
+
 // What lived for the rest of the run, after its last use (the shared fixtures, read at the start, live on).
 Release(scanState, news, combiner, killedData, killedPending, slowState);
 await TwoCopies.Run(Check);

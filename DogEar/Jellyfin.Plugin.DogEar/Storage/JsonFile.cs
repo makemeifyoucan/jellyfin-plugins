@@ -67,7 +67,7 @@ public sealed class JsonFile : IDisposable
         Read,
         Fresh,         // no file (believed), or a broken one moved aside: the store started fresh
         Unavailable,
-        MissingOnce,   // a first Missing after an unread answer: not believed yet
+        MissingOnce,   // a first Missing after an unread answer, or at a Reread after a Read: not believed yet
         CorruptKept,   // broken, and not moved aside (it couldn't be, or this copy stands aside)
     }
 
@@ -100,6 +100,32 @@ public sealed class JsonFile : IDisposable
         where T : class
     {
         var outcome = Look<T>(options, again: false, out var value);
+        if (outcome != Outcome.Unread)
+        {
+            lock (_writeLock)
+            {
+                SetAnswer(outcome == Outcome.Read ? Answer.Read : Answer.Fresh);
+            }
+        }
+
+        return outcome == Outcome.Read ? value : null;
+    }
+
+    /// <summary>
+    /// Reads the file once more after it was read (the cleanup after a stopped change, which reads its record again when
+    /// it runs late): its data when it reads; null when there is nothing (a fresh start, not read again: no record);
+    /// otherwise null, with the file unread again. A Missing here is not believed at once: it is a first Missing, read
+    /// again 30 seconds later.
+    /// </summary>
+    public T? Reread<T>(JsonSerializerOptions? options = null)
+        where T : class
+    {
+        if (_answer == Answer.Fresh)
+        {
+            return null;
+        }
+
+        var outcome = Look<T>(options, again: false, out var value, missingAfterRead: true);
         if (outcome != Outcome.Unread)
         {
             lock (_writeLock)
@@ -253,7 +279,7 @@ public sealed class JsonFile : IDisposable
 
     // Reads the file by the read rule. Records the answers that keep it unread; a Read or a fresh start is returned for
     // the caller to record with the store's data. A broken file is moved aside here.
-    private Outcome Look<T>(JsonSerializerOptions? options, bool again, out T? value)
+    private Outcome Look<T>(JsonSerializerOptions? options, bool again, out T? value, bool missingAfterRead = false)
         where T : class
     {
         value = null;
@@ -282,8 +308,10 @@ public sealed class JsonFile : IDisposable
                     return GiveUp(); // the running copy may have moved it aside and saved its own
                 }
 
-                // After an unread answer only a second Missing in a row is believed.
-                return _answer is Answer.Unavailable or Answer.CorruptKept ? KeepUnread(Answer.MissingOnce) : Outcome.Fresh;
+                // After an unread answer (or, for Reread, a Read) only a second Missing in a row is believed.
+                return _answer is Answer.Unavailable or Answer.CorruptKept || (missingAfterRead && _answer == Answer.Read)
+                    ? KeepUnread(Answer.MissingOnce)
+                    : Outcome.Fresh;
             case StoredAnswer.Corrupt:
                 return Broken(error!, again);
             default:
