@@ -2845,7 +2845,8 @@ run(async () => {
         let answer;
         w.fetch = (url, init) => { fetched.push({ url, init }); return answer ? w.Promise.resolve(answer) : w.Promise.reject(new TypeError('Failed to fetch')); };
         w.ApiClient.ajax = ajax;
-        w.URL.createObjectURL = () => 'blob:picked'; // a browser's (jsdom has none): a picked file's preview
+        w.URL.createObjectURL = () => 'blob:picked'; // a browser's (jsdom has none): a picked file's preview,
+        w.URL.revokeObjectURL = () => {}; // and its release
         const dialog = again.closest('.formDialog'), cover = again.querySelector('[name="cover"]'), address = again.querySelector('[name="coverUrl"]');
         let emptied = 0; // the times the page emptied the file input (jsdom's holds no file to lose)
         Object.defineProperty(cover, 'value', { get: () => '', set: v => { emptied += v === '' ? 1 : 0; }, configurable: true });
@@ -3827,7 +3828,7 @@ run(async () => {
         w.ApiClient.ajax = req => {
             if (req.type === 'POST' && /\/Combine$/.test(req.url)) {
                 calls.push({ type: 'POST', path: 'Audiobooks/Books/book1/Combine', body: JSON.parse(req.data), dataType: req.dataType });
-                return Promise.reject({ status: 400, json: () => Promise.resolve({ State: 'failed', Message: 'The book is playing. Stop it first.' }) });
+                return Promise.reject({ status: 400, text: () => Promise.resolve(JSON.stringify({ State: 'failed', Message: 'The book is playing. Stop it first.' })) }); // a response's body, as text
             }
             return ajax(req);
         };
@@ -8845,6 +8846,630 @@ run(async () => {
         w.close();
     }
 
+    // ================================================================ Wave 2: the UI part's fixes
+
+    // A book's page from its card on home, then an item of its "more" menu; the prompt on top, submitted with a text.
+    const bookMenu = async (doc, id) => {
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, id);
+        await wait(150);
+    };
+    const submitPrompt = async (doc, text, settle = 300) => {
+        const form = [...doc.querySelectorAll('.abp-prompt form')].pop();
+        form.querySelector('input').value = text;
+        form.dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
+        await wait(settle);
+    };
+
+    // ---------------- a row drawn again keeps its arrows (dogear-row-arrows-lost-after-redraw): the Favorites tab's row,
+    // which nothing measured after its draw, and a home row drawn again while the Home tab doesn't show, measured once
+    // it shows (a tab switch changes only classes).
+    {
+        // 3000 px of cards in a 1000 px row, where the row is laid out; and Jellyfin's tabs: Home's holds the sections,
+        // Favorites' its rows, and the one showing is-active.
+        const before = d => {
+            // Not laid out: on a page Jellyfin hides, in a tab that isn't showing, and under a page of DogEar's (its
+            // abp-cover hides Jellyfin's pages: audiobooks.css).
+            const proto = d.defaultView.HTMLElement.prototype;
+            const laidOut = e => !e.closest('.hide, .pageTabContent:not(.is-active)') && !(d.documentElement.classList.contains('abp-cover') && e.closest('.homePage'));
+            Object.defineProperty(proto, 'scrollWidth', { get() { return laidOut(this) ? 3000 : 0; }, configurable: true });
+            Object.defineProperty(proto, 'clientWidth', { get() { return laidOut(this) ? 1000 : 0; }, configurable: true });
+            const page = d.querySelector('.page');
+            page.classList.add('homePage');
+            page.innerHTML = '<div class="pageTabContent is-active" id="homeTab">' + page.innerHTML + '</div><div class="pageTabContent" id="favoritesTab">' +
+                '<div class="sections"><div class="verticalSection"><a href="#/list?serverId=srv1&type=Book&IsFavorite=true">Books</a></div></div></div>';
+        };
+        const { w, doc, routes } = await setup('#/home', { __before: before });
+        await wait(900);
+        const arrows = sel => { const box = doc.querySelector(sel + ' .abp-scrollbuttons'); return !!box && !box.classList.contains('hide'); };
+        const showTab = async id => {
+            doc.querySelectorAll('.pageTabContent').forEach(tab => tab.classList.toggle('is-active', tab.id === id));
+            await wait(1300);
+        };
+        const artemis = Object.assign({}, single.Book, { Id: 'book7', Title: 'Artemis' });
+        check('row arrows: a home row that overflows shows them', arrows('.abp-shelf-cl'));
+        await showTab('favoritesTab');
+        check('row arrows: the Favorites tab\'s Audiobooks row shows them once drawn', !!doc.querySelector('#favoritesTab .abp-shelf-fav .abp-card') && arrows('.abp-shelf-fav'));
+        // A favourite changed there: the Favorites row is drawn again, and so are the home rows behind the tab, where
+        // they measure as empty; those are measured again once the Home tab shows.
+        routes['Audiobooks/Books'] = [multi.Book, single.Book, artemis];
+        routes['Audiobooks/Home'].ContinueListening = [artemis, single.Book];
+        doc.querySelector('.abp-shelf-fav .abp-card[data-book="book1"] [data-card-act="favorite"]').click();
+        await wait(400);
+        check('row arrows: ... and after it is drawn again', doc.querySelectorAll('.abp-shelf-fav .abp-card').length === 3 && arrows('.abp-shelf-fav'));
+        check('row arrows: a home row drawn again behind the Favorites tab', !!doc.querySelector('.abp-shelf-cl .abp-card[data-book="book7"]'));
+        await showTab('homeTab');
+        check('row arrows: ... shows them once the Home tab shows', arrows('.abp-shelf-cl'));
+        // The window resized while the Favorites tab shows (a video gone full screen, say): the home rows, measured
+        // then by the resize, aren't laid out; they keep their arrows, or get them back once the Home tab shows.
+        await showTab('favoritesTab');
+        w.dispatchEvent(new w.Event('resize'));
+        await showTab('homeTab');
+        check('row arrows: a resize while the Home tab doesn\'t show leaves its rows their arrows', arrows('.abp-shelf-cl') && arrows('.abp-shelf-ra'));
+        // A row that shows by its classes and has no width all the same (hidden by a theme's CSS, say) is measured
+        // once, not at each second from then on.
+        const cl = doc.querySelector('.abp-shelf-cl');
+        let reads = 0;
+        Object.defineProperty(cl.querySelector('.abp-scroller'), 'clientWidth', { get() { reads++; return 0; }, configurable: true });
+        w.dispatchEvent(new w.Event('resize'));
+        const atResize = reads;
+        await wait(5000);
+        check('row arrows: a row with no width where it should show is measured once more, not each second', atResize === 1 && reads === 2, { atResize, reads });
+        delete cl.querySelector('.abp-scroller').clientWidth;
+        w.dispatchEvent(new w.Event('resize'));
+        // The same under a page of DogEar's over home (a book's page, the book marked played there): the row is drawn
+        // again where it measures as empty, and is measured once the page closes.
+        doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardText-first').click();
+        await wait(150);
+        routes['Audiobooks/Home'].ContinueListening = [single.Book, artemis];
+        doc.querySelector('.abp-book [data-act="played"]').click();
+        await wait(400);
+        check('row arrows: a home row drawn again under a book\'s page', doc.documentElement.classList.contains('abp-cover') && doc.querySelector('.abp-shelf-cl .abp-card').getAttribute('data-book') === 'book1');
+        w.history.back();
+        await wait(1300);
+        check('row arrows: ... shows them once that page is closed', !doc.querySelector('.abp-book') && arrows('.abp-shelf-cl'));
+        w.close();
+    }
+
+    // ---------------- a row drawn again stays where it was scrolled, and what had the focus in it has it again
+    // (dogear-row-redraw-resets-scroll): while anything plays Continue Listening is drawn again about every 30 s, as
+    // its cards carry the progress. TV layout (the card is the button a remote moves to), then a mouse layout.
+    for (const tv of [true, false]) {
+        const subs = [];
+        const { w, doc, routes } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '', __api: () => ({ subscribe: (types, fn) => { subs.push(fn); return () => {}; } }) });
+        await wait(900);
+        const name = 'row redraw (' + (tv ? 'TV' : 'mouse') + '): ';
+        const cl = doc.querySelector('.abp-shelf-cl');
+        const heard = percent => { routes['Audiobooks/Home'].ContinueListening[0].Progress.Percent = percent; };
+        const redraw = async () => { subs.forEach(fn => fn({ MessageType: 'UserDataChanged', Data: {} })); await wait(31000); };
+        const focused = () => doc.activeElement;
+        const firstRow = cl.querySelector('.abp-scroller');
+        firstRow.scrollLeft = 640;
+        const pressed = tv ? '.abp-card[data-book="book9"]' : '.abp-card[data-book="book9"] [data-card-act="favorite"]';
+        cl.querySelector(pressed).focus();
+        heard(41.25);
+        await redraw();
+        const row = cl.querySelector('.abp-scroller');
+        check(name + 'the row was drawn again', row !== firstRow && /41\.25%/.test(cl.innerHTML));
+        check(name + 'it is scrolled as far as before', row.scrollLeft === 640, row.scrollLeft);
+        check(name + 'the same book\'s card (or its button) has the focus again', focused() === cl.querySelector(pressed) && focused().isConnected, focused().outerHTML.slice(0, 120));
+        // The focused card's book gone from the row (finished on another device): the card now in its place.
+        routes['Audiobooks/Home'].ContinueListening.pop();
+        await redraw();
+        check(name + 'its book gone from the row: the card now in its place has the focus', !cl.querySelector('[data-book="book9"]') && focused().closest('.abp-card') === cl.querySelector('.abp-card[data-book="book1"]'), focused().outerHTML.slice(0, 120));
+        // A card's menu open (a long press) while the row is drawn again: closed, the focus is on that book's new card.
+        if (tv) {
+            const card = () => cl.querySelector('.abp-card[data-book="book1"]');
+            const old = card();
+            old.focus();
+            old.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+            await wait(50);
+            heard(41.5);
+            await redraw();
+            const open = !!doc.querySelector('.abp-menu') && card() !== old;
+            w.history.back();
+            await wait(250);
+            check(name + 'a card\'s menu closed after the row was drawn again under it: the book\'s new card has the focus', open && !doc.querySelector('.abp-menu') && focused() === card(), focused().outerHTML.slice(0, 120));
+        }
+        // The row's title, and focus outside the row: the first has it again, the second is left alone.
+        cl.querySelector('[data-act="browse"]').focus();
+        heard(42.5);
+        await redraw();
+        check(name + 'the row\'s title has the focus again', /42\.5%/.test(cl.innerHTML) && focused() === cl.querySelector('[data-act="browse"]'));
+        const other = doc.querySelector('.abp-shelf-ra ' + (tv ? '.abp-card' : '[data-card-act="play"]'));
+        other.focus();
+        heard(43.75);
+        await redraw();
+        check(name + 'focus in another row stays there', /43\.75%/.test(cl.innerHTML) && focused() === other);
+        w.close();
+    }
+
+    // ---------------- TV layout: a menu or dialog of DogEar's takes the remote's focus as it opens and gives it back to
+    // the button that opened it as it closes, as Jellyfin's do (dogear-tv-dialog-focus). In the other layouts the focus
+    // is left alone.
+    for (const tv of [true, false]) {
+        const { w, doc } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '' });
+        await wait(900);
+        const name = 'dialog focus (' + (tv ? 'TV' : 'mouse') + '): ';
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        const more = doc.querySelector('.abp-book [data-act="more"]');
+        more.focus();
+        more.click();
+        await wait(50);
+        const menu = doc.querySelector('.abp-menu');
+        check(name + (tv ? 'an open menu\'s first item has the focus' : 'an open menu leaves the focus where it was'),
+            tv ? doc.activeElement === menu.querySelector('.actionSheetMenuItem') : doc.activeElement === more, doc.activeElement.outerHTML.slice(0, 100));
+        w.history.back();
+        await wait(250);
+        check(name + 'closed with Back: the button that opened it has the focus', !doc.querySelector('.abp-menu') && doc.activeElement === more, doc.activeElement.outerHTML.slice(0, 100));
+        // A pick that opens a dialog (Edit metadata): the dialog takes the focus in turn, past its header's Back, and
+        // gives it back to the menu's button.
+        more.click();
+        await wait(50);
+        await pick(doc, 'edit');
+        await wait(400);
+        const form = doc.querySelector('.abp-dialog.formDialog');
+        check(name + 'a pick opens a form', !!form && !doc.querySelector('.abp-menu'));
+        if (tv) {
+            check(name + 'the form has the focus, on its first control after Back', form.contains(doc.activeElement) && !doc.activeElement.classList.contains('btnCancel'), doc.activeElement.outerHTML.slice(0, 100));
+        }
+        form.querySelector('.btnCancel').click();
+        await wait(250);
+        check(name + 'the form closed: the menu\'s button has the focus again', !doc.querySelector('.abp-dialog.formDialog') && doc.activeElement === more, doc.activeElement.outerHTML.slice(0, 100));
+        w.close();
+    }
+
+    // ---------------- the player's slider (dogear-slider-drag-stuck): a drag let go where it began sends no 'change', and
+    // the slider then stood still; and a drag let go after the book has played on into the next chapter seeks in the
+    // chapter the drag began in, the one the slider shows
+    {
+        const { w, doc, pm } = await setup('#/home');
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 5 * 60); // chapter 1 of three, 10:00 each
+        await wait(1300);
+        await openQueue(w);
+        const slider = doc.querySelector('.abp-player input[type="range"]'), elapsed = () => doc.querySelector('.abp-player .abp-t-el').textContent;
+        const fire = type => slider.dispatchEvent(new w.Event(type, { bubbles: true }));
+        check('slider: follows the book, half way into chapter 1', slider.value === '500' && elapsed() === '5:00', slider.value + ' ' + elapsed());
+        // Dragged to 8:00 and back to 5:00, then let go: 'input' at each move, no 'change'.
+        slider.value = '800';
+        fire('input');
+        playTo(w, a, 6 * 60);
+        await wait(1100);
+        check('slider: stays where it is dragged while held', slider.value === '800' && elapsed() === '8:00', slider.value + ' ' + elapsed());
+        slider.value = '500';
+        fire('input');
+        fire('pointerup');
+        playTo(w, a, 7 * 60);
+        await wait(1100);
+        check('slider: let go where the drag began (no change event), it follows the book again', slider.value === '700' && elapsed() === '7:00' && pm.msSeeks.length === 0, slider.value + ' ' + elapsed());
+        // A touch the browser takes over as a scroll, and focus lost while held: the same.
+        for (const end of ['pointercancel', 'blur']) {
+            playTo(w, a, 7 * 60);
+            slider.value = '100';
+            fire('input');
+            fire(end);
+            playTo(w, a, 7 * 60 + 6);
+            await wait(1100);
+            check('slider: a drag ended by ' + end + ' is let go too', slider.value === '710', slider.value);
+        }
+        // Let go off the slider (the pointer moved away while held): the release goes to what is under it.
+        playTo(w, a, 7 * 60 + 6);
+        slider.value = '100';
+        fire('input');
+        doc.body.dispatchEvent(new w.Event('pointerup', { bubbles: true }));
+        playTo(w, a, 7 * 60 + 12);
+        await wait(1100);
+        check('slider: a drag let go off the slider is let go too', slider.value === '720', slider.value);
+        // Held at 9:00 of chapter 1 while the book plays on into chapter 2 (at 10:00), then let go there.
+        slider.value = '900';
+        fire('input');
+        playTo(w, a, 10 * 60 + 30);
+        await wait(1100);
+        check('slider: held, the time shown stays the dragged chapter\'s', slider.value === '900' && elapsed() === '9:00', slider.value + ' ' + elapsed());
+        slider.value = '950';
+        fire('input');
+        fire('pointerup');
+        fire('change');
+        await wait(600);
+        check('slider: let go after the book reached the next chapter: the seek is in the chapter the drag began in (9:30, not 19:30)',
+            Math.abs(a.currentTime - 9.5 * 60) < 2, a.currentTime);
+        w.close();
+    }
+
+    // ---------------- a refusal shows the server's reason (dogear-page-server-reasons, dogear-edit-reasons-dropped): a
+    // chapter save, a cover, the edit dialog's fields, Identify's apply and Delete original files said only the page's
+    // own words; and a refused chapter save loads the book again (the list edited may be an old one)
+    {
+        const { w, calls, doc } = await setup('#/home');
+        // A response as Jellyfin's ApiClient and fetch fail with: its status, and its body read once.
+        const refusal = (status, body) => { let read = false; return { ok: false, status, text: () => (read ? Promise.reject(new TypeError('body used')) : (read = true, Promise.resolve(body))) }; };
+        const answers = {}; // a path's end -> the refusal for its next request
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => {
+            const key = Object.keys(answers).find(k => new RegExp(k + '$').test(req.url.split('?')[0]));
+            if (!key) {
+                return ajax(req);
+            }
+            const r = answers[key];
+            delete answers[key];
+            calls.push({ type: req.type, path: 'refused:' + key });
+            return Promise.reject(r);
+        };
+        const toasts = () => [...doc.querySelectorAll('.toast')].map(t => t.textContent);
+        const lastToast = () => toasts().pop();
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60, { paused: true });
+        await wait(1300);
+        await openQueue(w);
+        const rename = async title => {
+            doc.querySelector('.abp-player .abp-chapter-list [data-chapter-menu="2"]').click();
+            await wait(50);
+            await pick(doc, 'rename');
+            await submitPrompt(doc, title);
+        };
+        const loads = () => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book1').length;
+        const stale = 'The chapters changed while these were edited: reload the book and edit them again';
+        let before = loads();
+        answers['/Chapters'] = refusal(400, stale);
+        await rename('One');
+        check('reasons: a refused chapter save shows the server\'s reason', lastToast() === stale, lastToast());
+        check('reasons: ... and loads the book again', loads() > before, loads() - before);
+        // The same as a JSON string (a server that formats text so), and answers that aren't a sentence for the
+        // listener: a validation error's JSON, a proxy's page, Jellyfin's text for any failed request, no body.
+        answers['/Chapters'] = refusal(400, JSON.stringify('Each file keeps at least one chapter.'));
+        await rename('Two');
+        check('reasons: a reason sent as a JSON string is shown as its text', lastToast() === 'Each file keeps at least one chapter.', lastToast());
+        // DogEar's own JSON answer (a refused Combine's shape): its Message, whatever its length (a path in it).
+        const long = 'Could not read the book\'s files: ' + '/media/audiobooks/a long folder name'.repeat(10);
+        answers['/Chapters'] = refusal(400, JSON.stringify({ State: 'failed', Message: long }));
+        await rename('Long');
+        check('reasons: the Message of a JSON answer is shown whole, also past 300 characters', long.length > 300 && lastToast() === long, lastToast());
+        const own = [];
+        for (const [status, body] of [[400, '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred."}'], [502, '<html><body>Bad gateway</body></html>'],
+            [500, 'Error processing request.'], [400, ''], [500, 'x'.repeat(400)]]) {
+            answers['/Chapters'] = refusal(status, body);
+            await rename('T' + own.length);
+            own.push(lastToast());
+        }
+        check('reasons: an answer that isn\'t a sentence for the listener leaves the page\'s own words',
+            own.join('|') === 'These chapters can\'t be saved|Could not save the chapters|Could not save the chapters|These chapters can\'t be saved|Could not save the chapters', own.join('|'));
+        // Not DogEar's answer: a proxy's status with a short text, and JSON that is no sentence.
+        const notOurs = [];
+        for (const [status, body] of [[502, 'error code: 502'], [400, 'true'], [400, '123'], [400, '["a"]']]) {
+            answers['/Chapters'] = refusal(status, body);
+            await rename('N' + notOurs.length);
+            notOurs.push(lastToast());
+        }
+        check('reasons: a proxy\'s short text and bare JSON leave the page\'s own words',
+            notOurs.join('|') === 'Could not save the chapters|These chapters can\'t be saved|These chapters can\'t be saved|These chapters can\'t be saved', notOurs.join('|'));
+        before = loads();
+        answers['/Chapters'] = { status: 500 };
+        await rename('Three');
+        check('reasons: a failure that isn\'t a refusal (no 400) doesn\'t load the book again', lastToast() === 'Could not save the chapters' && loads() === before, lastToast() + ' ' + (loads() - before));
+
+        // The edit dialog: the cover's reason after "Saved, but not the cover", the fields' in place of "Could not save changes".
+        const openEditor = async () => {
+            doc.querySelector('.abp-player [data-act="more"]').click();
+            await wait(50);
+            await pick(doc, 'edit');
+            await wait(150);
+            return [...doc.querySelectorAll('.abp-edit.formDialog form')].pop();
+        };
+        const form = await openEditor();
+        const save = async () => { form.dispatchEvent(new w.Event('submit', { cancelable: true })); await wait(300); };
+        form.querySelector('[name="coverUrl"]').value = 'ftp://example.org/c.jpg';
+        answers['/ImageUrl'] = refusal(400, 'Enter an http(s) image address');
+        await save();
+        check('reasons: a refused cover shows the server\'s reason after the page\'s words', lastToast() === 'Saved, but not the cover: Enter an http(s) image address', lastToast());
+        form.querySelector('[name="coverUrl"]').value = '';
+        const disk = 'DogEar couldn\'t save the book\'s edits to disk (see the server log); they apply until the server restarts';
+        answers['/Edit'] = refusal(500, disk);
+        await save();
+        check('reasons: the edit dialog\'s fields refused: the server\'s reason, the dialog still open with Save enabled',
+            lastToast() === disk && !!form.isConnected && !form.querySelector('[type=submit]').disabled, lastToast());
+        form.closest('.formDialog').querySelector('.btnCancel').click();
+        await wait(300);
+        w.close();
+    }
+
+    // ---------------- the edit dialog, a cover that saved and fields that didn't (dogear-edit-fields-fail-after-cover):
+    // it said only "Could not save changes", the pages kept the old cover, and the next Save sent the cover again
+    for (const kind of ['file', 'address']) {
+        const { w, calls, doc } = await setup('#/home');
+        await wait(900);
+        await bookMenu(doc, 'edit');
+        const form = doc.querySelector('.abp-edit.formDialog form'), cover = form.querySelector('[name="cover"]'), address = form.querySelector('[name="coverUrl"]');
+        const uploads = [];
+        w.fetch = (url, init) => { uploads.push(init.body); return w.Promise.resolve({ ok: true, status: 204 }); };
+        w.URL.createObjectURL = () => 'blob:picked';
+        w.URL.revokeObjectURL = () => {};
+        const png = new w.File([new Uint8Array([0x89, 0x50, 0x4E, 0x47])], 'cover.png', { type: 'image/png' });
+        if (kind === 'file') {
+            Object.defineProperty(cover, 'files', { value: [png], configurable: true });
+            cover.dispatchEvent(new w.Event('change'));
+        } else {
+            address.value = 'https://example.org/c.jpg';
+        }
+        const ajax = w.ApiClient.ajax;
+        let refuse = true;
+        w.ApiClient.ajax = req => (refuse && /\/Edit$/.test(req.url) ? Promise.reject({ status: 500 }) : ajax(req));
+        const covers = () => uploads.length + calls.filter(c => c.path === 'Audiobooks/Books/book1/ImageUrl').length;
+        const loads = () => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Home').length;
+        const save = async () => {
+            const before = new Set(doc.querySelectorAll('.toast'));
+            form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+            await wait(400);
+            return [...doc.querySelectorAll('.toast')].filter(t => !before.has(t)).map(t => t.textContent).join('|');
+        };
+        const name = 'edit, a cover ' + (kind === 'file' ? 'uploaded' : 'by address') + ' saved and the fields refused: ';
+        const rows = loads();
+        const said = await save();
+        check(name + 'the dialog says so and stays open', said === 'Cover saved, but not the other changes' && covers() === 1 && form.isConnected && !form.querySelector('[type=submit]').disabled, said + ' ' + covers());
+        check(name + 'the pages are drawn again, with the new cover', loads() > rows, loads() - rows);
+        refuse = false;
+        const saidAgain = await save();
+        await wait(400);
+        check(name + 'the next Save sends the fields alone, not the cover again', saidAgain === 'Saved' && covers() === 1 && !doc.querySelector('.abp-edit.formDialog'), saidAgain + ' ' + covers());
+        w.close();
+    }
+
+    // ---------------- the edit dialog while a Save is on its way (dogear-cover-choice-during-save): the cover's file input
+    // and address take nothing more (a cover picked then was shown, never sent, and the dialog closed saying Saved);
+    // both take a choice again after a Save that leaves the dialog open
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        await bookMenu(doc, 'edit');
+        const form = doc.querySelector('.abp-edit.formDialog form'), cover = form.querySelector('[name="cover"]'), address = form.querySelector('[name="coverUrl"]');
+        const ajax = w.ApiClient.ajax;
+        let answer;
+        w.ApiClient.ajax = req => (/\/ImageUrl$/.test(req.url) ? new Promise((resolve, reject) => { answer = { resolve, reject }; }) : ajax(req));
+        const state = () => [cover.disabled, address.disabled, form.querySelector('[type=submit]').disabled].join();
+        // A browser takes the focus off a control as it is disabled (jsdom leaves it there): the address field's
+        // setter does so here.
+        const disabled = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'disabled');
+        Object.defineProperty(address, 'disabled', { get() { return disabled.get.call(this); }, set(on) { if (on && doc.activeElement === this) { this.blur(); } disabled.set.call(this, on); }, configurable: true });
+        address.value = 'https://example.org/c.jpg';
+        address.focus(); // Enter in the address field submits the form
+        form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(100);
+        check('edit, a Save on its way: the cover\'s file input, its address and Save are disabled', state() === 'true,true,true' && doc.activeElement !== address, state());
+        answer.reject({ status: 500 });
+        await wait(300);
+        check('edit, ... the cover not saved: all three enabled again', form.isConnected && state() === 'false,false,false', state());
+        check('edit, ... and the address field, which had the focus, has it again', doc.activeElement === address, doc.activeElement.outerHTML.slice(0, 80));
+        w.close();
+    }
+
+    // ---------------- the edit dialog's cover preview releases a picked file (dogear-cover-preview-blob-leak): its blob
+    // address held the file in memory until the page unloaded
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        await bookMenu(doc, 'edit');
+        const form = doc.querySelector('.abp-edit.formDialog form'), cover = form.querySelector('[name="cover"]');
+        let made = 0;
+        const released = [];
+        w.URL.createObjectURL = () => 'blob:' + (++made);
+        w.URL.revokeObjectURL = url => released.push(url);
+        const pickFile = file => {
+            Object.defineProperty(cover, 'files', { value: file ? [file] : [], configurable: true });
+            cover.dispatchEvent(new w.Event('change'));
+        };
+        const preview = () => (form.querySelector('.abp-edit-image img') || {}).src;
+        pickFile(new w.File(['a'], 'a.png'));
+        check('cover preview: a picked file shows through a blob address, nothing released yet', preview() === 'blob:1' && released.length === 0, preview() + ' ' + released);
+        pickFile(new w.File(['b'], 'b.png'));
+        check('cover preview: another pick releases the first', preview() === 'blob:2' && released.join() === 'blob:1', preview() + ' ' + released);
+        pickFile(null);
+        check('cover preview: a pick taken back releases it', released.join() === 'blob:1,blob:2', String(released));
+        pickFile(new w.File(['c'], 'c.png'));
+        form.closest('.formDialog').querySelector('.btnCancel').click();
+        await wait(400);
+        check('cover preview: the dialog closed releases the last, each once', !doc.querySelector('.abp-edit.formDialog') && released.join() === 'blob:1,blob:2,blob:3', String(released));
+        w.close();
+    }
+
+    // ---------------- from a device controlling another at 1.1x, the place sent with Add bookmark, Add chapter here and
+    // Move start here is in whole ticks (dogear-remote-fractional-ticks): worked out from the other device's last report
+    // and its speed, it often had a fraction, which the server refuses (its ticks are long)
+    {
+        const subs = [];
+        const { w, calls, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        const session = { Id: 'sessB', NowPlayingItem: { Id: A1 }, LastPlaybackCheckIn: 'report 1', PlayState: { PositionTicks: 12 * MIN, IsPaused: false } };
+        pm.setActivePlayer(sessionPlayer(() => session), sessionTarget('sessB', ['SendKey', 'SendString', 'DisplayMessage']));
+        await wait(1300);
+        await openQueue(w);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 12 * MIN, paused: false, rate: 1.1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        const whole = n => typeof n === 'number' && Number.isInteger(n) && n > 12 * MIN;
+        // The place has a fraction at most moments, not at all: several, a few ms apart (0.1 ms of page time at 1.1x is
+        // 1100 ticks; 1 ms is 11000: whole. The reports' own times make the fractions).
+        const places = [];
+        w.Date.now = (now => () => now() + 0.37)(w.Date.now.bind(w.Date)); // a clock between whole milliseconds, as performance-based ones are
+        const submit = text => submitPrompt(doc, text, 300);
+        for (let i = 0; i < 4; i++) {
+            await wait(137);
+            doc.querySelector('.abp-player [data-act="bookmark"]').click();
+            await wait(50);
+            await submit('note');
+        }
+        posted(calls, 'Audiobooks/Books/book1/Bookmarks').forEach(c => places.push(c.body.PositionTicks));
+        check('remote at 1.1x: Add bookmark sends whole ticks', places.length === 4 && places.every(whole), JSON.stringify(places));
+        doc.querySelector('.abp-player [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'chapter');
+        await submit('New');
+        const added = posted(calls, 'Audiobooks/Books/book1/Chapters').map(c => c.body.Chapters.find(x => x.Title === 'New'))[0];
+        check('remote at 1.1x: Add chapter here sends whole ticks', !!added && whole(added.StartTicks), JSON.stringify(added));
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter-menu="1"]').click();
+        await wait(50);
+        await pick(doc, 'move');
+        await wait(200);
+        const moved = posted(calls, 'Audiobooks/Books/book1/Chapters').map(c => c.body.Chapters).pop();
+        check('remote at 1.1x: Move start here sends whole ticks', !!moved && moved.length === 3 && whole(moved[1].StartTicks), JSON.stringify(moved && moved[1]));
+        w.close();
+    }
+
+    // ---------------- Identify shows the newest search's results (dogear-identify-stale-search): the search of the book's
+    // own title, made as the dialog opens, answering after the admin's own search took its place
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        const held = []; // each search's query, and its answer to give
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => (/Metadata\/Search/.test(url)
+            ? new Promise((resolve, reject) => held.push({ title: new URL(url).searchParams.get('title'), resolve, reject })) : getJSON(url));
+        const result = title => [{ Source: 'Audible', Id: title, Title: title, Authors: ['A'], Narrators: [], Score: 0.9 }];
+        await bookMenu(doc, 'match');
+        const dialog = doc.querySelector('.abp-match'), shown = () => dialog.querySelector('.abp-results').textContent;
+        const typed = async title => {
+            dialog.querySelector('[name=t]').value = title;
+            dialog.querySelector('form').dispatchEvent(new w.Event('submit', { cancelable: true }));
+            await wait(50);
+        };
+        await typed('Artemis');
+        check('identify: the dialog\'s own search, then the admin\'s, both on their way', held.map(h => h.title).join() === 'Project Hail Mary,Artemis' && /Searching/.test(shown()), held.map(h => h.title).join());
+        held[1].resolve(result('Artemis'));
+        await wait(50);
+        held[0].resolve(result('Project Hail Mary'));
+        await wait(50);
+        check('identify: the older search answering last doesn\'t take the newer one\'s place', /Artemis/.test(shown()) && !/Project Hail Mary/.test(shown()), shown());
+        // The pick is from the list shown.
+        dialog.querySelector('[data-result="0"]').click();
+        await wait(100);
+        check('identify: the row picked is the one shown', /Use "Artemis"/.test(doc.querySelector('.abp-confirm').textContent), doc.querySelector('.abp-confirm').textContent);
+        doc.querySelector('.abp-confirm [data-id="cancel"]').click();
+        await wait(200);
+        // An older search failing, or answering, while a newer one is on its way: "Searching…" stays.
+        await typed('Dune');
+        await typed('Dune Messiah');
+        held[2].reject({ status: 500 });
+        await wait(50);
+        check('identify: an older search failing leaves the newer one searching', /Searching/.test(shown()) && !/failed/.test(shown()), shown());
+        held[3].reject({ status: 500 });
+        await wait(50);
+        check('identify: the newest search failing says so', /Search failed/.test(shown()), shown());
+        w.close();
+    }
+
+    // ---------------- a confirm prompt shows a title as text (dogear-confirm-title-html): Jellyfin's own confirm takes its
+    // text as HTML, so markup in a book's title was rendered and an image in it fetched. Jellyfin's confirm here puts
+    // the text in as jellyfin-web's dialog does (innerHTML).
+    {
+        const shown = [];
+        const titled = JSON.parse(JSON.stringify(single));
+        titled.Book.Title = 'Dune <img src="/web/probe-image.png"> <u>under</u> <Prologue> & more';
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1': titled, 'Audiobooks/Home': { ContinueListening: [titled.Book], RecentlyAdded: [] },
+            __deps: { confirm: o => { const box = doc.createElement('div'); box.innerHTML = o.text; shown.push(box); return Promise.reject(); } } });
+        await wait(900);
+        await bookMenu(doc, 'restart');
+        const box = shown[0];
+        check('confirm: asked through Jellyfin\'s own confirm', shown.length === 1, shown.length);
+        check('confirm: a title with markup is shown as its text, no element made of it', !!box && box.children.length === 0 && box.textContent.includes(titled.Book.Title), box && box.innerHTML);
+        w.close();
+    }
+
+    // ---------------- three low findings of the review before 0.9.7.0 (dogear-audiobooks-review-low 4, 6 and 7)
+    // 4: a page opened again by Forward is closed the way Back would: its history entry isn't left behind
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        const chain = () => ((w.history.state || {}).usr || {}).abp || [];
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        w.history.back();
+        await wait(250);
+        w.history.forward();
+        await wait(250);
+        check('forward: the book page is open again, at its history entry', !!doc.querySelector('.abp-book') && chain().length === 1, chain().length);
+        doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await wait(250);
+        check('forward: closed with Escape, the history is back at the entry before it', !doc.querySelector('.abp-book') && chain().length === 0, chain().length);
+        w.close();
+    }
+    // 6: the library page with a group named like something every object has
+    {
+        const books = ['constructor', '__proto__', 'toString'].map((name, i) => Object.assign({}, single.Book, { Id: 'named' + i, Title: 'Book ' + i, Author: name }));
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books': books });
+        await wait(900);
+        doc.querySelector('.abp-shelf [data-act="browse"]').click();
+        await wait(400);
+        const names = [...doc.querySelectorAll('.abp-browser .abp-group-title')].map(g => g.getAttribute('data-group')).sort().join();
+        check('library page: authors named "constructor", "__proto__" and "toString" are groups like any other', names === '__proto__,constructor,toString', names || doc.querySelector('.abp-browser').textContent.slice(0, 80));
+        w.close();
+    }
+    // 7: Identify shows book 0 of a series with its number
+    {
+        const results = [{ Source: 'Audible', Id: 'a', Title: 'Prequel', Authors: ['A'], Narrators: [], Score: 0.9, Series: 'Saga', SeriesIndex: 0 },
+            { Source: 'Audible', Id: 'b', Title: 'Alone', Authors: ['A'], Narrators: [], Score: 0.8, Series: 'Saga', SeriesIndex: null }];
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1/Metadata/Search': results });
+        await wait(900);
+        await bookMenu(doc, 'match');
+        const rows = [...doc.querySelectorAll('.abp-match .abp-result')].map(r => r.textContent);
+        check('identify: book 0 of a series shows its number; a book with none shows the series alone', rows.length === 2 && /Saga #0 /.test(rows[0]) && /Saga · match/.test(rows[1]), rows.join(' | '));
+        w.close();
+    }
+
+    // ---------------- the player follows an edit made while the book is paused (dogear-player-chapters-stale): its chapter
+    // list kept the old rows after a rename, a delete or an add away from the chapter playing (nothing its redraw looks
+    // at had changed), and its title, author line and cover stayed until another book played. The fake server gives
+    // back what was saved.
+    {
+        const book = JSON.parse(JSON.stringify(single));
+        book.Book.ImageTag = 'tag1';
+        const { w, doc, routes } = await setup('#/home', { 'Audiobooks/Books/book1': book });
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => {
+            if (/\/Chapters$/.test(req.url)) {
+                const d = routes['Audiobooks/Books/book1'], list = JSON.parse(req.data).Chapters.slice().sort((x, y) => x.StartTicks - y.StartTicks);
+                d.Chapters = list.map((c, i) => ({ Index: i, Title: c.Title, FileIndex: 0, ItemId: d.Files[0].ItemId, StartTicks: c.StartTicks, BookStartTicks: c.StartTicks,
+                    DurationTicks: (i + 1 < list.length ? list[i + 1].StartTicks : 30 * MIN) - c.StartTicks }));
+            }
+            return ajax(req);
+        };
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60, { paused: true });
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        const rows = () => [...player.querySelectorAll('.abp-chapter-list [data-chapter]')].map(r => r.querySelector('.listItemBodyText').textContent).join('|');
+        const menuOf = async index => { player.querySelector('.abp-chapter-list [data-chapter-menu="' + index + '"]').click(); await wait(50); };
+        const submit = text => submitPrompt(doc, text, 400);
+        check('player, paused in chapter 2: its three chapters', rows() === 'Chapter 1|Chapter 2|Chapter 3', rows());
+        await menuOf(1);
+        await pick(doc, 'rename');
+        await submit('The Petrova Line');
+        check('player, paused: the chapter playing renamed shows', rows() === 'Chapter 1|The Petrova Line|Chapter 3', rows());
+        await menuOf(2);
+        await pick(doc, 'rename');
+        await submit('Astrophage');
+        check('player, paused: another chapter renamed shows', rows() === 'Chapter 1|The Petrova Line|Astrophage', rows());
+        await menuOf(2);
+        await pick(doc, 'delete');
+        doc.querySelector('.abp-confirm [data-id="ok"]').click();
+        await wait(400);
+        check('player, paused: a chapter deleted goes from the list', rows() === 'Chapter 1|The Petrova Line', rows());
+        // Edit metadata from the player's menu: the title, the author line and the cover.
+        const head = () => [player.querySelector('.abp-title').textContent, player.querySelector('.nowPlayingArtist [data-act="info"]').textContent,
+            /tag=(\w+)/.exec(player.querySelector('.abp-player-cover').src)[1]].join(' | ');
+        const cover = player.querySelector('.abp-player-cover'), favourite = player.querySelector('[data-act="favorite"]');
+        check('player: the book\'s title, author and cover', head() === 'Project Hail Mary | Andy Weir | tag1', head());
+        const edited = routes['Audiobooks/Books/book1'];
+        Object.assign(edited.Book, { Title: 'Hail Mary', Author: 'A. Weir', Series: 'Standalones', SeriesIndex: 2, ImageTag: 'tag2' });
+        player.querySelector('[data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'edit');
+        await wait(150);
+        doc.querySelector('.abp-edit.formDialog form').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(700);
+        check('player, paused: an edit of the book shows in its title, author line and cover', head() === 'Hail Mary | A. Weir \u00b7 Standalones #2 | tag2', head());
+        check('player: ... drawn in place, the page not built again', player.querySelector('.abp-player-cover') === cover && player.querySelector('[data-act="favorite"]') === favourite);
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 
@@ -8902,6 +9527,33 @@ run(async () => {
         await wait(1500);
         check('paused, DogEar\'s Next, then its Play while the player holds nothing: the next file plays', empty && hub.item().Id === multiFiles[1].ItemId
             && !hub.element().paused && button().title === 'Pause', { empty, item: hub.item() && hub.item().Id, paused: hub.element().paused, title: button().title });
+        w.close();
+    }
+    for (const [how, press] of [
+        ['the bar\'s button (playPause)', t => t.pm.playPause()],
+        ['the lock screen\'s or a headset\'s Play (unpause)', t => t.pm.unpause()],
+        ['the bar\'s button naming DogEar\'s player', t => t.pm.playPause(t.hub.player)],
+        ['the media session\'s Play, naming DogEar\'s player', t => t.pm.unpause(t.hub.player)]
+    ]) {
+        // And Jellyfin's own Play there (dogear-play-between-files-after-paused-move): DogEar's player, holding nothing,
+        // is paused as the file the move stopped was (player.js "a pause between two files"), so the press is a Play
+        // and fires its 'unpause', which takes the kept Pause back (watchPauseBetween): the file plays as it comes.
+        const t = await setup('#/home', { __play: placedPlay, __pm: { delay: 1000 } });
+        const { w, doc, hub, pm } = t;
+        await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const button = () => doc.querySelector('.abp-player [data-act="play"]');
+        button().click();
+        await wait(500);
+        doc.querySelector('.abp-player [data-act="next"]').click();
+        await waitFor(() => !hub.item(), 5000);
+        const empty = !hub.item() && pm.getCurrentPlayer() === hub.player, shown = pm.paused() === true;
+        press(t);
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[1].ItemId, 6000);
+        await wait(1500);
+        check(`paused, DogEar's Next, then ${how} while the player holds nothing: the next file plays`, empty && shown && hub.item().Id === multiFiles[1].ItemId
+            && !hub.element().paused && button().title === 'Pause', { empty, shown, item: hub.item() && hub.item().Id, paused: hub.element().paused, title: button().title });
         w.close();
     }
     {
