@@ -711,11 +711,16 @@
         state.playing = false;
         state.pickedBook = null;
         state.resolving = true;
+        // The file is no book's, or its look-up failed: the book shown before it goes, with its sound and its timer. Not
+        // one shown since (a start of DogEar's after a Stop, its details come before this answer): that one is playing.
+        var was = state.detail;
         resolveItem(id).then(function (bookId) {
             if (!bookId) {
-                state.detail = null;
-                plainSound();
-                clearSleep(); // a book's timer, not this one's
+                if (state.detail === was) {
+                    state.detail = null;
+                    plainSound();
+                    clearSleep(); // a book's timer, not this one's
+                }
                 if (bookId === null) {
                     retryResolve(id);
                 }
@@ -732,7 +737,7 @@
                 }
             });
         }).catch(function (err) {
-            state.detail = null;
+            state.detail = state.detail === was ? null : state.detail;
             if (!notFound(err)) {
                 retryResolve(id);
             }

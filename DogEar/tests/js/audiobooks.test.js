@@ -10169,6 +10169,33 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- a file's look-up answering late, another book started by then (dogear-late-resolve-clears-book):
+    // an AudioBook file of no book DogEar knows plays, its look-up slow (4 s); Stop, then book 1 started from its page;
+    // the look-up answers "not a book", or fails: book 1's details, which its start brought, stay (found: they were
+    // dropped, and the file playing looked up and its book asked for again).
+    for (const how of ['not a book', 'failing']) {
+        const NO_BOOK = 'dddd4444dddd4444dddd4444dddd4444';
+        const t = await setup('#/home', { __items: { [NO_BOOK]: { Name: 'Not a book' } } });
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => (url.includes('Resolve/' + NO_BOOK)
+            ? wait(4000).then(() => (how === 'failing' ? Promise.reject(Object.assign(new Error('500'), { status: 500 })) : getJSON(url))) : getJSON(url));
+        await t.pm.play({ items: [t.itemFor(NO_BOOK)] });
+        await wait(1000);
+        t.pm.stop();
+        await wait(500);
+        t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(500);
+        t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        await wait(1000);
+        const asks = () => t.calls.filter(c => c.type === 'GET' && (c.path === 'Audiobooks/Resolve/' + A1 || c.path === 'Audiobooks/Books/book1')).length;
+        const before = asks();
+        await wait(4000); // the look-up has answered
+        await openQueue(t.w);
+        check('a look-up of an earlier file ' + how + ' after book 1\'s start: its details stay (nothing asked again), and it is shown',
+            asks() === before && playerTitle(t) === 'Project Hail Mary' && playingItem(t) === A1, { before, after: asks(), title: playerTitle(t) });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
