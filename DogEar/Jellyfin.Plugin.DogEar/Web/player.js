@@ -588,8 +588,8 @@
         }
 
         // jellyfin-web's seeks for this player (playbackManager.seek: the one it names, else the current one), from its
-        // first play on. They go on as they are, but for one naming no player or a left-behind one while this player's
-        // file is on its way: passed on naming this player (see "a pause as a file comes").
+        // first play on. They go on as they are, but for one naming no player while this player's file is on its way:
+        // passed on naming this player (see "a pause as a file comes").
         function watchSeeks() {
             var pm = deps.playbackManager;
             if (seeksWatched || !pm || typeof pm.seek !== 'function') {
@@ -599,7 +599,9 @@
             var seek = pm.seek;
             pm.seek = function (ticks, player) {
                 var t = Number(ticks), args = arguments;
-                if (pauseIsMine(pm, player, true)) { // its file on its way (see "a pause as a file comes")
+                // Naming none only: one naming the left-behind player (the bar's slider, seekPercent) was worked out from
+                // that empty player (0), and goes on as it came. fastForward and rewind come here named already.
+                if (!player && pauseIsMine(pm, player, true)) { // its file on its way (see "a pause as a file comes")
                     player = self;
                     args = [ticks, self];
                 }
@@ -714,7 +716,7 @@
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
                 started();
-                return overtaken(streamInfo) ? (tellStart(streamInfo, 'interrupted', asked), unanswered(streamInfo)) : tellStart(streamInfo, 'started', asked);
+                return emptied(streamInfo) ? (tellStart(streamInfo, 'interrupted', asked), unanswered(streamInfo)) : tellStart(streamInfo, 'started', asked);
             }, function (e) {
                 var name = ((e && e.name) || '').toLowerCase();
                 if (name === 'notallowederror' || name === 'aborterror') {
@@ -1638,6 +1640,12 @@
             return gaveWay === streamInfo || (!streamChange(streamInfo) && ((m && m.stopped) || endedFor(streamInfo.item)));
         }
 
+        // Whether a play() that resolved was overtaken and its element emptied: one whose stream is still this player's
+        // wasn't emptied (the Stop went to another player, a video player or a reader left current) and is a start.
+        function emptied(streamInfo) {
+            return gaveWay === streamInfo || (opts !== streamInfo && overtaken(streamInfo));
+        }
+
         // Whether a change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES) named the item a play() brings:
         // the item itself, or, until a play is asked of playbackManager after that Stop (old), one with its Id.
         // jellyfin-web may hand play() a copy of the item it named (getItemOfMediaSource, for an item with alternate
@@ -1861,12 +1869,13 @@
         // Jellyfin's Pause and Play go to the player named or the current one (`playbackmanager.js` 12.4 lines
         // 4088-4118). While this player's file is on its way, none is current, or Jellyfin's own is with nothing loaded
         // (leftBehind), and the Pause is lost. It is passed on naming this player then: kept as between two files before
-        // play() arrives (once the move's profile was asked here), the element paused while the file loads. So is a
-        // speed (setPlaybackRate, 4120-4127: kept for the file), and, once the file's play() has come, a skip
-        // (fastForward and rewind, 3974-3995: with no player they throw, and with Jellyfin's they seek it) and a seek
-        // (watchSeeks): the keyboard's keys and another device's commands (dogear-seek-rate-while-loading-lost).
+        // play() arrives (once the move's profile was asked here), the element paused while the file loads. So, once the
+        // file's play() has come, are a speed (setPlaybackRate, 4120-4127), a skip (fastForward and rewind, 3974-3995: with
+        // no player they throw, and with Jellyfin's they seek it) and a seek naming none (watchSeeks): the keyboard's keys
+        // and another device's commands (dogear-seek-rate-while-loading-lost). A speed before then would be undone by
+        // audiobooks.js, which puts the book's saved speed back as its file comes (applySavedRate): a limit.
         // [name, the player's argument, whether it waits for the file's play()]
-        var PASSED_ON = [['pause', 0], ['unpause', 0], ['playPause', 0], ['setPlaybackRate', 1], ['fastForward', 0, true], ['rewind', 0, true]];
+        var PASSED_ON = [['pause', 0], ['unpause', 0], ['playPause', 0], ['setPlaybackRate', 1, true], ['fastForward', 0, true], ['rewind', 0, true]];
         function watchPause(pm) {
             PASSED_ON.forEach(function (w) {
                 var fn = pm[w[0]];

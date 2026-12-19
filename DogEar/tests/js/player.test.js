@@ -5288,6 +5288,35 @@ run(async () => {
             { item: t.hub.item() && t.hub.item().Id, cur: who(t) });
         done(t, 'stop: a song, then a book, as its file loads, play() resolved');
     }
+    {
+        // ... but a Stop that went to another player (Jellyfin's video player or a reader left current with nothing
+        // loaded, which isn't left behind): the book's element isn't emptied, and its play() resolving is a start.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
+        const starts = [];
+        t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        t.pm.jellyfinPlayer.id = 'htmlvideoplayer';
+        const held = heldPlay(t);
+        t.pm.play({ items: [B] });
+        await turns();
+        held.restore();
+        const loading = t.hub.item() === B && who(t) === 'jellyfin' && !!held.resolve;
+        await t.pm.stop();
+        await turns();
+        const kept = t.el().getAttribute('src') !== null;
+        t.media.metadata(t.el(), 1200);
+        held.resolve();
+        await turns(10);
+        check('a Stop that goes to Jellyfin\'s video player left current as a book\'s file loads, the book\'s play() resolving: a start, reported',
+            loading && kept && last(starts) === 'b2 started' && reportsOf(t, 'start', 'b2').length === 1 && who(t) === 'dogear',
+            { loading, kept, starts, cur: who(t) });
+        done(t, 'stop: to another player as a book\'s file loads, play() resolved');
+    }
     for (const how of ['naming no player', 'naming Jellyfin\'s player']) {
         // The same at once after the book was sought (DogEar's seek, a change of stream asked before its element can
         // seek): without the fix the Stop was lost, the seek dropped, and the book played from its start.
@@ -5631,6 +5660,37 @@ run(async () => {
             && t.el().playbackRate === rate && last(starts) === 'b2 started' && reportsOf(t, 'start', 'b2').length === 1,
             { loading, threw, cur: who(t), time: t.el().currentTime, rate: t.el().playbackRate, starts, item: t.hub.item() && t.hub.item().Id });
         done(t, `seek or speed as a file comes: ${after}, ${how}`);
+    }
+    {
+        // A seek naming Jellyfin's left-behind player (the bar's slider: seekPercent works out its ticks from that empty
+        // player, 0, playbackmanager.js 12.4 lines 4011-4017) isn't the book's: it goes on as it came, and the book plays
+        // from where it was started.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
+        const seek = t.pm.seek; // the fake's changes this player's stream whoever is named; 12.4's throws for that empty one
+        t.pm.seek = function (ticks, p) {
+            if ((p || this._currentPlayer) === this.jellyfinPlayer) {
+                throw new Error('player cannot be null'); // canPlayerSeek, with no stream (playbackmanager.js 12.4 1686-1694)
+            }
+            return seek.apply(this, arguments);
+        };
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        t.pm.play({ items: [B], startPositionTicks: 5 * MIN });
+        await turns();
+        const loading = t.hub.item() === B && t.el().readyState === 0 && who(t) === 'jellyfin';
+        try { t.pm.seek(0, t.pm.jellyfinPlayer); } catch (e) { /* lost, as jellyfin-web loses it */ }
+        await turns();
+        t.media.metadata(t.el(), 1200);
+        await turns();
+        t.clock(2000);
+        await turns();
+        check('after a song, a seek naming Jellyfin\'s left-behind player while a book\'s file loads: not taken here, the book plays from its start place',
+            loading && t.hub.item() === B && who(t) === 'dogear' && near(t.el().currentTime, 300, 2), { loading, cur: who(t), time: t.el().currentTime });
+        done(t, 'seek or speed as a file comes: a seek naming the left-behind player');
     }
     {
         // A song playing: a speed naming none goes to Jellyfin's player, as it came.
