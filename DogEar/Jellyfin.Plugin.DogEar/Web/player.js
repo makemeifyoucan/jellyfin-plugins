@@ -1332,12 +1332,6 @@
             return latest > 0 ? latest + PLAY_SETTLES : 0;
         }
 
-        // Whether a play asked of playbackManager is under way (a Stop forgets those asked before it: endChange).
-        function changeByPlay() {
-            changeUnderWay();
-            return playsUnderWay.length > 0;
-        }
-
         // A change of item past its stop (changeAt, forgotten after PLAY_SETTLES), not just a play asked for.
         function changePastStop() {
             changeUnderWay();
@@ -1398,7 +1392,7 @@
             events.on(pm, 'playbackstop', function (e, info) {
                 if (info && info.nextItem) {
                     changeAt = Date.now();
-                    named = info.nextItem.item || info.nextItem; // the item, where the stop names the queue's entry
+                    named = info.nextItem.item || info.nextItem;
                     letGoChange = stoppedForAnother(pm, info);
                 }
             });
@@ -1499,7 +1493,8 @@
             if (m) {
                 m.stopped = true;
             }
-            if (changeAt && named) {
+            if (changeAt) {
+                endedFor(); // forgets those over 15 s old
                 stopEnded.push({ item: named, at: lastStop });
             }
             changeAt = 0;
@@ -1516,34 +1511,36 @@
         // A play a Stop overtook on its way (a change of the stream playing is "a stop during a stream change"'s).
         function overtaken(streamInfo) {
             var m = moveUnderWay();
-            return (!!m && m.stopped && !streamChange(streamInfo)) || endedFor(streamInfo.item) >= 0;
+            return (!!m && m.stopped && !streamChange(streamInfo)) || endedFor(streamInfo.item);
         }
 
-        // Which change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES) named the item a play() brings,
-        // -1 for none: the item itself, or one with its Id while no play asked of playbackManager since that Stop is
-        // under way. jellyfin-web may hand play() a copy of the item it named (getItemOfMediaSource, for an item with
-        // alternate versions: playbackmanager.js 12.4 lines 2988-3008; a book has one version on Jellyfin's own server,
-        // Audio.cs 150-151 at 12.4, so only a media source another plugin adds makes one). A book picked again after
-        // the Stop comes as an item fetched anew, with the same Id: its play is under way, and it plays.
-        function endedFor(item) {
-            var now = Date.now(), byId = !!item && !changeByPlay();
+        // Whether a change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES) named the item a play() brings:
+        // the item itself, or one with its Id while no play asked of playbackManager since that Stop is under way (the
+        // Stop forgot those asked before it: endChange). jellyfin-web may hand play() a copy of the item it named
+        // (getItemOfMediaSource, for an item with alternate versions: playbackmanager.js 12.4 lines 2988-3008; a book
+        // has one version on Jellyfin's own server, Audio.cs 150-151 at 12.4, so only a media source another plugin
+        // adds makes one). A book picked again after the Stop comes as an item fetched anew, with the same Id: its play
+        // is under way, and it plays. take: its play has come, and the change is forgotten.
+        function endedFor(item, take) {
+            changeUnderWay(); // forgets the plays asked over 15 s ago
+            var now = Date.now(), byId = !!item && !playsUnderWay.length;
             stopEnded = stopEnded.filter(function (s) { return now - s.at < PLAY_SETTLES; });
             for (var i = 0; i < stopEnded.length; i++) {
                 if (stopEnded[i].item === item || (byId && stopEnded[i].item.Id === item.Id)) {
-                    return i;
+                    if (take) {
+                        stopEnded.splice(i, 1);
+                    }
+                    return true;
                 }
             }
-            return -1;
+            return false;
         }
 
         function unanswered(streamInfo) {
             log('play after a stop between two items: not played', { item: streamInfo.item && streamInfo.item.Id });
-            var i = endedFor(streamInfo.item);
-            if (i >= 0) {
-                stopEnded.splice(i, 1); // its play has come
-            }
-            // By Id too: the play() may have brought a copy of the item named.
-            if (changeAt && streamInfo.item && named && streamInfo.item.Id === named.Id) {
+            endedFor(streamInfo.item, true);
+            // By Id always: the play() may have brought a copy of the item named, and it has been refused already.
+            if (changeAt && streamInfo.item && streamInfo.item.Id === named.Id) {
                 changeAt = 0; // the change of item that named it is over with it (a stop of Jellyfin's after the Stop)
             }
             self.streamInfo = opts;
@@ -1606,12 +1603,12 @@
             }
             pm.stop = function (player) {
                 var m = moveUnderWay(), cur = pm._currentPlayer, letGoStop = (!player || player === self) && letGoUnderWay(pm);
-                var none = !player || (player === self && !cur && !!m && (opts ? !errorsLive : m.mine && !m.stopped));
-                var bound = changePastStop() && !!named && !self.canPlayItem(named); // a play past its stop, another player's
+                var none = !player || (player === self && !cur && !!m && pauseIsMine(pm)); // its file on its way, as for a Pause
+                var bound = changePastStop() && !self.canPlayItem(named); // a play past its stop, another player's
                 stopAsked = none || player === cur || letGoStop ? endChange() : false;
                 var toSelf = letGoStop || ((none || player === cur) && (!cur || afterOther && leftBehind(pm)) && !!opts && !errorsLive && overtaken(opts));
                 try {
-                    return toSelf ? stop.call(this, self) : none ? stop.call(this) : stop.apply(this, arguments);
+                    return stop.apply(this, toSelf ? [self] : none ? [] : arguments);
                 } finally {
                     stopAsked = false;
                     if (!bound && (toSelf || (m && m.mine && m.stopped && !opts))) { // its play() refused when it comes
