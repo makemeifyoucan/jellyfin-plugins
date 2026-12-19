@@ -359,10 +359,11 @@ What counts, for each fix:
   query not in the cache when refused tells nothing. Such refusals come mostly while signing out, and when a sign-in is
   ended from another device.
 - `ui-language`: a WebSocket opened to the server's `/socket`, or a request from jellyfin-web's API client (its
-  `MediaBrowser` Authorization header) to the server's API, while the display language isn't the browser's. Carrying a
-  language of jellyfin-web's own (a `culture` or `ui-culture` parameter, an `Accept-Language`) is a clean pass; none is
-  the bug (and the display language is added, as the fix always does). Other requests (a plugin page's own `fetch`) are
-  given the language but tell nothing, and nothing is looked at while the two languages agree.
+  `MediaBrowser` Authorization header, naming its `DeviceId` besides the token) to the server's API, while the display
+  language isn't the browser's. Carrying a language of jellyfin-web's own (a `culture` or `ui-culture` parameter, an
+  `Accept-Language`) is a clean pass; none is the bug (and the display language is added, as the fix always does). Other
+  requests (a plugin script's own `fetch`, with no Authorization header or one carrying the token alone) are given the
+  language but tell nothing, and nothing is looked at while the two languages agree.
 - `movie-posters`: Movie cards drawn on a movies library's Movies tab in the modern layout, with an image type Jellyfin
   leaves to its Auto shape (Primary, or none saved), noticed through a style animation of the script's. Square cards are
   the bug (and drawn as posters, as the fix always does). Poster cards are a clean pass where Auto would have made
@@ -433,15 +434,17 @@ latest detail, so *Stepped in* counts every time (the counts are kept in
 loaded before 0.24 send each fix on its own to `POST /WebClientFixes/Applied`, which stays. Each device also reports
 what a check saw to `POST /WebClientFixes/Checked` (`clean`, `bug` or `fixed`; `native` and `jellyfin-own`, which the
 subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a device runs the script it loaded until its
-page reloads); the device and app names come from its sign-in. A report waits for that sign-in however long it takes (a
+page reloads); the device and app names are Jellyfin's for the request (its Authorization header's, else its sign-in's:
+any signed-in user can name another device). A report waits for the page to sign in however long it takes (a
 fix may step in on the sign-in page); one the server didn't take (restarting, or out of reach) goes again a minute later,
 a count with the next report and a check's result up to ten times; an answer of 4xx is final (the server still counts
 the fixes it knows in a report it refuses for one it doesn't). A report of a fix made on the server alone
 (`app-script-cache`, `sessions-hardware`, `library-add-scan`, `playing-favorite`: `OnServer` in the catalogue) is
 refused with 400 and recorded nowhere: those count and check themselves, and today's script sends none, so it could only
 be forged (or come from a page still running a script up to 0.17.0, which checked playing-favorite on the device: refused
-on purpose). For a fix switched off, a page loaded before the switch
-still runs it: its steps still count, but the server takes no check result for it. The settings page reads `GET /WebClientFixes/Status`
+on purpose). So is a clean pass of `parental-refusal` (`CleanOnServer` in the catalogue): the server records its clean
+passes, so a device's could only be forged. For a fix switched off, a page loaded before the switch still runs it: its
+steps still count, but the server takes no check result for it. The settings page reads `GET /WebClientFixes/Status`
 (each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) into
 the row whose `data-fix` is the fix's id, and turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins
 only).
@@ -506,7 +509,7 @@ has a requirement with `ValidateParentalSchedule` on: Jellyfin's default and per
 administrator-only ones or `IgnoreParentalControl`; worked out once an endpoint), to a user who isn't an administrator,
 whose schedule rules now out and who isn't refused for being remote, gets `X-Application-Error-Code: ParentalControl`, exposed to a request from another origin (`Access-Control-Expose-Headers`: Jellyfin's CORS lets any origin in and exposes no header, so a jellyfin-web hosted elsewhere couldn't read the code). The user is looked up only for
 such a 403. It counts in *Stepped in* (a device's refusals once a minute: one refused page sends a dozen requests) and
-records its checks itself, with the device from the session's sign-in. The report endpoints (`Applied`, `Checked`) take
+records its checks itself, with the device Jellyfin's claims give for the refused request. The report endpoints (`Applied`, `Checked`) take
 reports from users outside their access schedule, so a refused device can still report.
 
 `playing-favorite` works there alone (`Web/PlayingFavorite.cs`, a hosted service; no section in `fixes.js`). It hears
@@ -579,7 +582,8 @@ counts the libraries whose scan was asked for, each for the device that added it
 2. **Write the fix in `Web/fixes.js`** as its own section, in its group (the settings page's order, as in `Fixes.cs`).
    A fix only the server can make goes in `Web/` instead, as a class of its own registered in `PluginServiceRegistrator`
    that counts its steps and records its checks itself (`playing-favorite`'s `PlayingFavorite.cs`), and its catalogue
-   entry gets `OnServer: true` (devices' reports of it are refused). In a section:
+   entry gets `OnServer: true` (devices' reports of it are refused). A fix with a section whose clean passes only the
+   server can see (`parental-refusal`) gets `CleanOnServer: true` (a device's clean of it is refused). In a section:
    - a comment with the symptom, the cause (file and function), and the issue link if one exists
    - a short id such as `queue-shuffle`, and at the end of the section `FIXES['<id>'] = function () { ... }`, which
      installs the fix's hooks (it runs once at start-up when the fix is on: switched on, checked or watched); install

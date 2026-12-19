@@ -541,11 +541,11 @@ Check("retire: an unreadable file: every fix as its switch says, and a warning",
 var apiRetirement = Retirement("api", logger: NullLogger.Instance);
 apiRetirement.OnStartup(new Version(12, 4, 0), conf);
 apiRetirement.OnStartup(new Version(12, 5, 0), conf);
-FixesController Controller(FixLog l)
+FixesController Controller(FixLog l, FixRetirement? retirement = null)
 {
     var ctx = new DefaultHttpContext();
     ctx.User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "listener"), new Claim("Jellyfin-Device", "Test Phone"), new Claim("Jellyfin-DeviceId", "test-device-id"), new Claim("Jellyfin-Client", "Jellyfin Android") }, "test"));
-    return new FixesController(l, apiRetirement) { ControllerContext = new ControllerContext { HttpContext = ctx } };
+    return new FixesController(l, retirement ?? apiRetirement) { ControllerContext = new ControllerContext { HttpContext = ctx } };
 }
 
 var log2 = new FixLog(NullLogger<FixLog>.Instance);
@@ -579,6 +579,12 @@ Check("api: a fix made on the server alone: a device's check, step-in or step-in
     && Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "app-script-cache" } }) is BadRequestResult
     && Controller(log2).Checked(new CheckedReport { Fix = "playing-favorite", Result = "clean" }) is BadRequestResult
     && ServerOnlyState() == serverOnlyBefore, $"{serverOnlyBefore} -> {ServerOnlyState()}");
+// pr has every fix on and checked since its upgrade. parental-refusal's clean passes are the server's to record
+// (ParentalRefusal.cs), so a device's, which could only be forged, isn't taken.
+var parentalBefore = S(pr, "parental-refusal");
+var parentalClean = Controller(log2, pr).Checked(new CheckedReport { Fix = "parental-refusal", Result = "clean" });
+Check("api: parental-refusal's clean passes are the server's: a device's clean -> 400, not counted", parentalBefore.Mode == FixMode.Checking && parentalClean is BadRequestResult && S(pr, "parental-refusal") is { Mode: FixMode.Checking } parentalAfter && parentalAfter.Clean == parentalBefore.Clean, $"{parentalClean.GetType().Name} {parentalBefore.Mode} {parentalBefore.Clean} -> {S(pr, "parental-refusal").Mode} {S(pr, "parental-refusal").Clean}");
+Check("api: parental-refusal's step-in and its bug are still a device's to report", Controller(log2, pr).Applied(new AppliedReport { Fix = "parental-refusal" }) is NoContentResult && Controller(log2, pr).Checked(new CheckedReport { Fix = "parental-refusal", Result = "bug" }) is NoContentResult && S(pr, "parental-refusal").Mode == FixMode.Active, S(pr, "parental-refusal").Mode.ToString());
 var staleBefore = Count3("stale-player");
 Check("api: a step-ins report naming a fix made on the server alone and a device's: 400, the device's still counted", Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "stale-player" } }) is BadRequestResult && Count3("stale-player") == staleBefore + 1 && Count3("sessions-hardware") == 0, $"{Count3("stale-player") - staleBefore}");
 Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-audio").Reason!.Contains("on Test Phone: the audio output was still suspended", StringComparison.Ordinal), S(apiRetirement, "wake-audio").Reason);
@@ -631,6 +637,10 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
 var serverOnly = new[] { "playing-favorite", "app-script-cache", "sessions-hardware", "library-add-scan" };
 Check("catalogue: the fixes made on the server alone are those marked OnServer", string.Join(",", FixCatalog.All.Where(f => f.OnServer).Select(f => f.Id).Order(StringComparer.Ordinal)) == string.Join(",", serverOnly.Order(StringComparer.Ordinal)));
+// A fix checked by clean passes whose section in fixes.js sends none has them recorded by the server (CleanOnServer),
+// and only such a fix: a device's clean of it is refused, so one marked by mistake could never be switched off.
+var noCleanInScript = FixCatalog.All.Where(f => f.Checks == FixCatalog.Evidence && !f.OnServer && f.Waiting is null && !source.Contains($"evidence('{f.Id}', 'clean'", StringComparison.Ordinal)).Select(f => f.Id);
+Check("catalogue: the fixes whose clean passes the server records (CleanOnServer) are those checked by clean passes whose section sends none", string.Join(",", FixCatalog.All.Where(f => f.CleanOnServer).Select(f => f.Id)) == string.Join(",", noCleanInScript) && FixCatalog.Find("parental-refusal")!.CleanOnServer, string.Join(",", noCleanInScript));
 var scriptFixes = string.Join(",", System.Text.RegularExpressions.Regex.Matches(source, @"^    FIXES\['([a-z-]+)'\] = ", System.Text.RegularExpressions.RegexOptions.Multiline).Select(m => m.Groups[1].Value));
 Check("catalogue: fixes.js has every fix once, in catalogue order, but those on the server alone", scriptFixes == string.Join(",", AllIds.Split(',').Except(serverOnly)), scriptFixes);
 // The size guard: every device downloads the script once a version and reads all of it on every page load, every fix
