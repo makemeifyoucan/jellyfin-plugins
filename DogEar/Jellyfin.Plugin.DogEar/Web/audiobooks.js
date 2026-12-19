@@ -4182,12 +4182,11 @@
         if (!isTvLayout()) {
             return;
         }
-        // What had the focus: the element, what it is (its key, inside its card or row's) and what it is in, should it
-        // be drawn again while the dialog is open (a home row every 30 s while a book plays, the chapter list).
-        var from = d.opener = document.activeElement, keyed = from.closest('[data-book], [data-series], [data-chapter], [data-bm]');
-        d.openerKey = (keyed && keyed !== from ? keyOf(keyed) + ' ' : '') + keyOf(from);
+        // What had the focus, and what it is in, should it be drawn again while the dialog is open (a home row every
+        // 30 s while a book plays, the chapter list).
+        d.opener = document.activeElement;
         d.openerIn = [];
-        for (var p = from.parentNode; p && p !== document; p = p.parentNode) {
+        for (var p = d.opener.parentNode; p && p !== document; p = p.parentNode) {
             d.openerIn.push(p);
         }
         var list = d.el.querySelectorAll('button:not(:disabled), input:not([type="range"]):not([type="file"]):not(:disabled), textarea, select, a[href], .focusable');
@@ -4202,11 +4201,14 @@
     // the same thing in the nearest of its containers still on the page.
     function giveFocusBack(d) {
         var to = d.opener;
-        if (to && !to.isConnected && d.openerKey) {
+        if (to && !to.isConnected) {
+            // What it is: its key, inside its card or row's (the removed markup still holds both).
+            var keyed = to.closest('[data-book], [data-series], [data-chapter], [data-bm]');
+            var key = (keyed && keyed !== to ? keyOf(keyed) + ' ' : '') + keyOf(to);
             var host = d.openerIn.filter(function (p) { return p.isConnected; })[0];
-            to = host && host.querySelector(d.openerKey);
+            to = key && host && host.querySelector(key);
         }
-        if (to && to.isConnected && to !== document.body) {
+        if (to && to !== document.body) {
             to.focus();
         }
         d.opener = d.openerIn = null;
