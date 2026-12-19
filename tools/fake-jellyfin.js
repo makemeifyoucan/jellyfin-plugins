@@ -199,7 +199,7 @@
  * VideoCodec (h264), IsRemote, Path, SupportsTranscoding}: a remote source (IsRemote) with an http
  * Path that direct-plays starts from that address, another origin (createStreamInfo's enableDirectPlay); without one,
  * or in a change of stream, from the server's.
- * Options: delay (ms of each server round trip, default 0), errorDelay (the real one waits 100 ms before handling a
+ * Options: delay (ms of each server round trip, default 0), hold (the gates held from the start), errorDelay (the real one waits 100 ms before handling a
  * rejected play(); default 100), library (id → item, for play({ids}) and what queue translates), episodes and folders
  * (above), remotePlayers (other devices' players, by name, for trySetActivePlayer and setActivePlayer).
  * Records: reports ({kind: start|progress|stopped, event, via, ItemId, PositionTicks, IsPaused, PlayMethod, ...}),
@@ -209,6 +209,14 @@
  * ({type, retried, ticks}), messages (error messages shown), playbackInfos (server answers), profiles, percentSeeks and
  * msSeeks (calls to seekPercent and seekMs: the now-playing bar's slider, the media session's seekto, the Android app's
  * notification; each goes on to seek, unless it names another player or nothing plays).
+ *
+ * Gates: six of the server round trips have a name, so that a test can hold one and let it go in its own order:
+ * items (pm.play: fetching and translating the items, 2134-2145), precheck (playInternal: runInterceptors and
+ * detectBitrate, 2400 and 2407), playbackInfo (the user, the source item and the PlaybackInfo before player.play, 2683
+ * and 2738), user (getCurrentUser before nextTrack at an end, 3597, in both players' paths), changeInfo (a change of
+ * stream's PlaybackInfo, 1757) and stopEncoding (stopActiveEncodings before its new source, 1791; the call after it,
+ * 1794, which 12.4 doesn't wait for, has no name). pm.hold, pm.unhold, pm.release and pm.held: section "gates". A
+ * round trip whose gate isn't held runs as before, on a timer of options.delay.
  *
  * makeDeps(window, pm, extra): events, loading, appSettings (get/set over a Map of strings; extra.settings),
  * playbackManager, globalize, appHost (supports(f) from extra.features, getDeviceProfile() resolving extra.profile, the
@@ -734,7 +742,23 @@ function makePlaybackManager(window, player, options) {
     options = options || {};
     const Events = eventsOf(window);
     const base = 'http://srv/';
-    const later = v => new window.Promise(resolve => window.setTimeout(() => resolve(v), options.delay || 0));
+    // A server round trip, on a timer of options.delay; a named one waits instead while its gate is held (Gates, below).
+    const gates = { items: null, precheck: null, playbackInfo: null, user: null, changeInfo: null, stopEncoding: null };
+    const gateOf = name => {
+        if (!Object.prototype.hasOwnProperty.call(gates, name)) {
+            throw new Error('no gate named ' + name);
+        }
+        return name;
+    };
+    Object.keys(gates).forEach(name => { gates[name] = { held: false, waiting: [] }; });
+    (options.hold || []).forEach(name => { gates[gateOf(name)].held = true; });
+    const later = (v, gate) => new window.Promise((resolve, reject) => {
+        if (gate && gates[gate].held) {
+            gates[gate].waiting.push({ resolve: () => resolve(v), reject });
+        } else {
+            window.setTimeout(() => resolve(v), options.delay || 0);
+        }
+    });
     const errorDelay = options.errorDelay != null ? options.errorDelay : 100;
     let current = null;          // _currentPlayer
     let target = null;           // currentTargetInfo's id, kept apart from _currentPlayer
@@ -1149,7 +1173,7 @@ function makePlaybackManager(window, player, options) {
     // stopped (promise), its device profile, the server's PlaybackInfo, then its play().
     function playOn(p, promise, item, playOptions, onStarted) {
         const startPosition = playOptions.startPositionTicks;
-        return window.Promise.all([promise, p.getDeviceProfile(item), later()]).then(r => {
+        return window.Promise.all([promise, p.getDeviceProfile(item), later(undefined, 'playbackInfo')]).then(r => {
             p = attachedOr(p);
             const profile = r[1];
             pm.profiles.push(profile);
@@ -1175,7 +1199,7 @@ function makePlaybackManager(window, player, options) {
     }
     function playInternal(item, playOptions, onStarted) {
         playOptions.fullscreen = playOptions.fullscreen !== false;
-        return later().then(() => {
+        return later(undefined, 'precheck').then(() => {
             // an item a list does not model: thrown before the play begins, so it is no rejected play (nothing is
             // cancelled), only a failed one
             const refused = listed && unmodelled(item);
@@ -1268,7 +1292,7 @@ function makePlaybackManager(window, player, options) {
         } else if (newPlayer) {
             // apiClient.getCurrentUser() first: a video only with the user's EnableNextEpisodeAutoPlay. When another player
             // takes the next item, a second 'playbackstop' follows, naming the queue's entry ({item, index}), not the item.
-            later().then(() => {
+            later(undefined, 'user').then(() => {
                 if (options.nextEpisodeAutoPlay !== false || info.nextMediaType !== 'Video') {
                     pm.nextTrack();
                     if (newPlayer.isAnother()) {
@@ -1316,7 +1340,7 @@ function makePlaybackManager(window, player, options) {
         pm.changes.push(record);
         const item = dataOf.item(p); // self.currentItem, 1725
         const playSessionId = p.streamInfo.playSessionId;
-        p.getDeviceProfile(item, { isRetry: params.EnableDirectPlay === false }).then(later).then(profile => {
+        p.getDeviceProfile(item, { isRetry: params.EnableDirectPlay === false }).then(profile => later(profile, 'changeInfo')).then(profile => {
             p = attachedOr(p);
             if (ticks) {
                 ticks = parseInt(ticks, 10);
@@ -1329,7 +1353,8 @@ function makePlaybackManager(window, player, options) {
             p.isChangingStream = true;
             const set = () => setSrcIntoPlayer(attachedOr(p), streamInfo);
             if (p.streamInfo && playSessionId) {
-                later().then(() => set().then(later, later)); // stopActiveEncodings before and after
+                // stopActiveEncodings before (12.4 waits for it) and after (12.4 doesn't: no gate)
+                later(undefined, 'stopEncoding').then(() => set().then(later, later));
             } else {
                 set();
             }
@@ -1366,6 +1391,32 @@ function makePlaybackManager(window, player, options) {
         pm.index = -1;
         repeatMode = 'RepeatNone';
     }
+
+    // ---- gates: a test holds a server round trip and lets it go
+    // pm.hold(name) holds the gate's round trips from now on (options.hold: from the start), pm.unhold(name) stops
+    // holding it; a step already waiting stays until it is released. pm.release(name) lets the oldest waiting step go on
+    // at once; pm.release(name, error) fails it, only where 12.4 handles the failure: items (pm.play's promise rejects)
+    // and playbackInfo (on to onPlaybackRejection, 2409-2410). precheck stands for two calls 12.4 fails differently
+    // (runInterceptors, detectBitrate: 2400-2412), and 12.4 puts no handler on the promises behind user, changeInfo and
+    // stopEncoding (3597, 1757, 1791). pm.held(name) counts the waiting steps. An unknown name throws.
+    pm.hold = name => { gates[gateOf(name)].held = true; };
+    pm.unhold = name => { gates[gateOf(name)].held = false; };
+    pm.held = name => gates[gateOf(name)].waiting.length;
+    pm.release = function (name, error) {
+        const gate = gates[gateOf(name)];
+        if (arguments.length > 1 && name !== 'items' && name !== 'playbackInfo') {
+            throw new Error('a failed ' + name + ' is not modelled');
+        }
+        const step = gate.waiting.shift();
+        if (!step) {
+            throw new Error('nothing waits at ' + name);
+        }
+        if (arguments.length > 1) {
+            step.reject(error);
+        } else {
+            step.resolve();
+        }
+    };
 
     // ---- what the rest of jellyfin-web calls
     // initMediaPlayer (3717-3762): the player marked local, its currentState, its events heard. With a list each
@@ -1516,7 +1567,7 @@ function makePlaybackManager(window, player, options) {
                 removeCurrentPlayer(own);
                 return;
             }
-            later().then(() => {
+            later(undefined, 'user').then(() => {
                 pm.nextTrack();
                 if (takes(nextItem.item, nextItem.item.playOptions)) { // the next item in another player: named again, its queue entry
                     const again = { player: own, state: {}, nextItem, nextMediaType: info.nextMediaType };
@@ -1588,7 +1639,7 @@ function makePlaybackManager(window, player, options) {
             return window.Promise.reject(refused);
         }
         first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method };
-        return later().then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));
+        return later(undefined, 'items').then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));
     };
     // What jellyfin-web queues for the items given, by the first one's type (translateItemsForPlayback,
     // `playbackmanager.js:1824`): a lone Episode, the series' episodes from it on (getEpisodePlaybackPromise, 2056); a
