@@ -296,8 +296,14 @@ public sealed class RenameTracker : IHostedService
         return moved;
     }
 
+    // Not while DogEar holds its work (Storage.DataHold): the hold's end reads the index, whose rebuild runs it.
     private void OnRebuilt(object? sender, EventArgs e)
     {
+        if (Storage.DataHold.Held)
+        {
+            return;
+        }
+
         _ = Task.Run(async () =>
         {
             try

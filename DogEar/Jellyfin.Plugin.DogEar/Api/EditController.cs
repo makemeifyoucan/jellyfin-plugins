@@ -38,9 +38,9 @@ public sealed class EditController : DogEarControllerBase
     public async Task<ActionResult> SaveEdit([FromRoute] Guid id, [FromBody] EditRequest request, CancellationToken ct)
     {
         var (_, book, error) = Resolve(id);
-        if (error is not null)
+        if ((error ?? WhileHeld()) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         await Books.EditAsync(book!, request, ct).ConfigureAwait(false);
@@ -53,9 +53,9 @@ public sealed class EditController : DogEarControllerBase
     public ActionResult SaveChapters([FromRoute] Guid id, [FromBody] ChaptersEditRequest request)
     {
         var (_, book, error) = Resolve(id);
-        if (error is not null)
+        if ((error ?? WhileHeld()) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         return Books.EditChapters(book!, request.Chapters ?? new List<ChapterEditDto>()) is { } why ? BadRequest(why) : Saved();
@@ -68,9 +68,9 @@ public sealed class EditController : DogEarControllerBase
     public async Task<ActionResult> UploadImage([FromRoute] Guid id, CancellationToken ct)
     {
         var (_, book, error) = Resolve(id);
-        if (error is not null)
+        if ((error ?? WhileHeld()) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         // Streamed to the cover's kept copy as it arrives (the size limit applies while reading). Its first bytes say
@@ -84,9 +84,9 @@ public sealed class EditController : DogEarControllerBase
     public async Task<ActionResult> ImageFromUrl([FromRoute] Guid id, [FromBody] ImageUrlRequest request, CancellationToken ct)
     {
         var (_, book, error) = Resolve(id);
-        if (error is not null)
+        if ((error ?? WhileHeld()) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
@@ -104,9 +104,9 @@ public sealed class EditController : DogEarControllerBase
     public async Task<ActionResult<IEnumerable<SearchResultDto>>> SearchMetadata([FromRoute] Guid id, [FromQuery] string? title, [FromQuery] string? author, CancellationToken ct)
     {
         var (_, book, error) = Resolve(id);
-        if (error is not null)
+        if ((error ?? WhileHeld(lookup: true)) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         var results = await _metadata.SearchAsync(
@@ -137,9 +137,9 @@ public sealed class EditController : DogEarControllerBase
     public async Task<ActionResult> ApplyMetadata([FromRoute] Guid id, [FromBody] MatchRequest request, CancellationToken ct)
     {
         var (_, book, error) = Resolve(id);
-        if (error is not null)
+        if ((error ?? WhileHeld(lookup: true)) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         var c = await _metadata.GetByMatchIdAsync(request.Source + ":" + request.Id, ct).ConfigureAwait(false);

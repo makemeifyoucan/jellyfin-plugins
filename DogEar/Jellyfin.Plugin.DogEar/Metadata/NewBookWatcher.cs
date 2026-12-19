@@ -46,21 +46,31 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
         }
 
         _library.ItemAdded += OnItemAdded;
+        Storage.DataHold.Ended += OnHoldEnded;
         return Task.CompletedTask;
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _library.ItemAdded -= OnItemAdded;
+        Storage.DataHold.Ended -= OnHoldEnded;
         _timer.Change(Timeout.Infinite, Timeout.Infinite);
         return Task.CompletedTask;
     }
 
     public void Dispose() => _timer.Dispose();
 
-    /// <summary>Processes whatever is pending now (also used by tests).</summary>
+    /// <summary>
+    /// Processes whatever is pending now (also used by tests). Not while the settings or a data file can't be read
+    /// (Storage.DataHold): the queue is kept, and the hold's end processes it.
+    /// </summary>
     public async Task<int> FlushAsync()
     {
+        if (Storage.DataHold.LookupsHeld)
+        {
+            return 0;
+        }
+
         var ids = _pending.Keys.ToList();
         foreach (var id in ids)
         {
@@ -96,6 +106,8 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
 
         return processed;
     }
+
+    private void OnHoldEnded() => _ = FlushAsync();
 
     private void OnItemAdded(object? sender, ItemChangeEventArgs e)
     {

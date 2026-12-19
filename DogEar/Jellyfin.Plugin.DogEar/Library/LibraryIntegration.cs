@@ -44,6 +44,7 @@ public sealed class LibraryIntegration : IHostedService
         }
 
         Plugin.Uninstalling += OnUninstalling;
+        Storage.DataHold.Ended += OnHoldEnded;
 
         // Libraries may not be loaded the instant the server starts; give it a moment.
         _ = Task.Delay(TimeSpan.FromSeconds(20), cancellationToken).ContinueWith(_ => ApplyAsync(), TaskScheduler.Default);
@@ -58,6 +59,7 @@ public sealed class LibraryIntegration : IHostedService
         }
 
         Plugin.Uninstalling -= OnUninstalling;
+        Storage.DataHold.Ended -= OnHoldEnded;
         return Task.CompletedTask;
     }
 
@@ -65,10 +67,11 @@ public sealed class LibraryIntegration : IHostedService
     /// Brings every user's "exclude from latest" list in line with the plugin setting. Not in a copy of the plugin that
     /// stands aside (a new user's, say): it would save its own settings, as they were when it started, over the file.
     /// Nor on the defaults the plugin runs on while its settings file couldn't be read (Plugin.SettingsUnread): they
-    /// would keep every Books library out of every user's Recently Added.
+    /// would keep every Books library out of every user's Recently Added. Nor while DogEar holds its work
+    /// (Storage.DataHold): the hold's end runs it.
     /// </summary>
     public Task ApplyAsync() =>
-        Plugin.Instance is { } plugin && !Plugin.StandsAside && !plugin.SettingsUnread
+        Plugin.Instance is { } plugin && !Plugin.StandsAside && !plugin.SettingsUnread && !Storage.DataHold.Held
             ? ApplyAsync(() => plugin.Configuration, plugin.SaveExcludedForUsers, removeAll: false)
             : Task.CompletedTask;
 
@@ -171,6 +174,8 @@ public sealed class LibraryIntegration : IHostedService
         _index.Invalidate();
         _ = ApplyAsync();
     }
+
+    private void OnHoldEnded() => _ = ApplyAsync();
 
     // Jellyfin's uninstall doesn't wait for anything, so this finishes before returning.
     private void OnUninstalling(object? sender, EventArgs e)

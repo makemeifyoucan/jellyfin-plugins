@@ -51,6 +51,7 @@ public sealed partial class BookIndex : IDisposable
         _libraryManager.ItemAdded += OnLibraryChanged;
         _libraryManager.ItemRemoved += OnLibraryChanged;
         _libraryManager.ItemUpdated += OnLibraryChanged;
+        Storage.DataHold.Ending += OnHoldEnding;
     }
 
     /// <summary>
@@ -156,6 +157,22 @@ public sealed partial class BookIndex : IDisposable
         _libraryManager.ItemAdded -= OnLibraryChanged;
         _libraryManager.ItemRemoved -= OnLibraryChanged;
         _libraryManager.ItemUpdated -= OnLibraryChanged;
+        Storage.DataHold.Ending -= OnHoldEnding;
+    }
+
+    // Once every data file reads, the index is read again: the edits read show, and Rebuilt runs what waited (the pending
+    // migrations, RenameTracker), with no library change or request needed.
+    private void OnHoldEnding()
+    {
+        try
+        {
+            Invalidate();
+            GetBooks();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar: could not rebuild the book index after its data could be read again");
+        }
     }
 
     // Scans of other libraries raise thousands of these; only changes inside the audiobook folders matter.

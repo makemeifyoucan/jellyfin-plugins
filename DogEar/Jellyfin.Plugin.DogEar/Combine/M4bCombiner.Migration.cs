@@ -104,9 +104,17 @@ public sealed partial class M4bCombiner
 
     private void OnRebuilt(object? sender, EventArgs e) => _ = ApplyPendingAsync(_index.GetBooks());
 
-    /// <summary>Moves progress and bookmarks to new files that are now in the library.</summary>
+    /// <summary>
+    /// Moves progress and bookmarks to new files that are now in the library. Not while DogEar holds its work
+    /// (Storage.DataHold): the hold's end reads the index, whose rebuild runs it.
+    /// </summary>
     public async Task<int> ApplyPendingAsync(IEnumerable<Book> books)
     {
+        if (Storage.DataHold.Held)
+        {
+            return 0;
+        }
+
         List<PendingMigration> todo;
         lock (_pendingLock)
         {

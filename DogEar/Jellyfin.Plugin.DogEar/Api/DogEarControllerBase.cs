@@ -4,6 +4,7 @@ using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Book = Jellyfin.Plugin.DogEar.Library.Book;
 
@@ -39,6 +40,23 @@ public abstract class DogEarControllerBase : ControllerBase
         Guid.TryParse(User.FindFirst(UserIdClaim)?.Value, out var id) ? Users.GetUserById(id) : null;
 
     protected (User? User, Book? Book, ActionResult? Error) Resolve(Guid id) => Resolve(id, out _);
+
+    /// <summary>
+    /// A 503 for a request that would act outside DogEar's own files while it holds its work (Storage.DataHold), before
+    /// anything is written; null otherwise. <paramref name="lookup"/>: a metadata lookup, held while the settings are
+    /// unread for any reason too.
+    /// </summary>
+    protected ActionResult? WhileHeld(bool lookup = false)
+    {
+        if (Storage.DataHold.Held)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new MessageDto { Message = Storage.DataHold.Message });
+        }
+
+        return lookup && Storage.DataHold.LookupsHeld
+            ? StatusCode(StatusCodes.Status503ServiceUnavailable, new MessageDto { Message = Storage.DataHold.SettingsMessage })
+            : null;
+    }
 
     /// <summary>
     /// As <see cref="Resolve(Guid)"/>, with the user's library ids the book was checked against (null when there was no

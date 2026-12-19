@@ -56,6 +56,8 @@ public sealed class JsonFile : IDisposable
         {
             _answer = Answer.Unavailable;
         }
+
+        DataHold.Join(this); // the hold asks it for Unread (DataHold)
     }
 
     // The file's last answer. Read and Fresh are set only where a store's data is set with them (Read<T>, Settle).
@@ -226,6 +228,7 @@ public sealed class JsonFile : IDisposable
             _disposed = true;
         }
 
+        DataHold.Leave(this);
         lock (_timerLock)
         {
             _timer?.Dispose();
@@ -335,11 +338,11 @@ public sealed class JsonFile : IDisposable
         return Outcome.Unread;
     }
 
-    // Under _writeLock.
+    // Under _writeLock. The change is made under the hold's lock too, which decides whether it ended the hold.
     private void SetAnswer(Answer answer)
     {
         var wasUnread = Unread;
-        _answer = answer;
+        DataHold.Change(() => _answer = answer);
         if (Unread)
         {
             Arm();

@@ -263,9 +263,9 @@ public sealed class BooksController : DogEarControllerBase
     public ActionResult SetPosition([FromRoute] Guid id, [FromBody] PositionRequest request)
     {
         var (user, book, error) = Resolve(id);
-        if (error is not null)
+        if ((error ?? WhileHeld()) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         Books.SetPosition(book!, user!, request.BookPositionTicks);
@@ -280,9 +280,10 @@ public sealed class BooksController : DogEarControllerBase
     public ActionResult MarkFinished([FromRoute] Guid id, [FromQuery] bool played = false)
     {
         var (user, book, error) = Resolve(id);
-        if (error is not null)
+        // The player's own finish is playback, never held: the player ignores its failure, so a 503 would lose that listen.
+        if ((error ?? (played ? null : WhileHeld())) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         Books.MarkFinished(book!, user!, byHand: !played);
@@ -293,9 +294,9 @@ public sealed class BooksController : DogEarControllerBase
     public ActionResult ResetProgress([FromRoute] Guid id)
     {
         var (user, book, error) = Resolve(id);
-        if (error is not null)
+        if ((error ?? WhileHeld()) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         Books.MarkUnplayed(book!, user!);

@@ -4245,6 +4245,168 @@ Check("stored data: combine-pending.json held at start is left in place, not mov
 SetStatic(JsonFileType, "ReadAgainFirst", readAgainFirst);
 SetStatic(JsonFileType, "ReadAgainEvery", readAgainEvery);
 
+// ---------- what DogEar holds while a data file can't be read: what acts outside its own files waits, playback goes on (R4)
+// The held store is one of a data folder of its own: the hold is the plugin's whole.
+SetStatic(JsonFileType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
+SetStatic(JsonFileType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
+var holdCounter = new CountingHandler(); // every lookup the metadata sources make
+var holdHttp = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(holdCounter, disposeHandler: false));
+var holdMeta = new BookMetadataService(new AudibleSource(holdHttp, NullLogger<AudibleSource>.Instance), new ITunesSource(holdHttp, NullLogger<ITunesSource>.Instance),
+    new OpenLibrarySource(holdHttp, NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(holdHttp, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance);
+var holdEdits = new EditController(svc, users, holdMeta) { ControllerContext = controller.ControllerContext };
+var holdTools = new ToolsController(svc, new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance), newsLookup, news, combiner, users) { ControllerContext = controller.ControllerContext };
+int Code(object? result)
+{
+    var action = result is Microsoft.AspNetCore.Mvc.Infrastructure.IConvertToActionResult convert ? convert.Convert() : result;
+    return action is Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult { StatusCode: { } code } ? code : 200;
+}
+
+string? MessageOf(object? result) =>
+    ((result is Microsoft.AspNetCore.Mvc.Infrastructure.IConvertToActionResult convert ? convert.Convert() : result) as Microsoft.AspNetCore.Mvc.ObjectResult)?.Value is { } body
+        ? body.GetType().GetProperty("Message")?.GetValue(body) as string
+        : null;
+
+// A data file held at start, in a folder of its own, with the store or combiner that reads it.
+(IDisposable Made, FileStream Hold, string Dir) Holding(string name)
+{
+    var dir = DataDirWith((name, name == "combine-running.json" ? "{}" : name.StartsWith("combine", StringComparison.Ordinal) ? "[]" : "{}"));
+    var hold = Hold(dir, name);
+    IDisposable made = name switch
+    {
+        "overrides.json" => new BookOverrides(PathsAt(dir), NullLogger<BookOverrides>.Instance),
+        "progress.json" => new ProgressStore(PathsAt(dir), NullLogger<ProgressStore>.Instance),
+        _ => new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, PathsAt(dir), NullLogger<M4bCombiner>.Instance),
+    };
+    if (made is M4bCombiner started)
+    {
+        started.StartAsync(default).GetAwaiter().GetResult(); // reads combine-running.json
+    }
+
+    return (made, hold, dir);
+}
+
+// Disposed before the hold is let go: a file disposed while unread runs no hold's end.
+void LetGo((IDisposable Made, FileStream Hold, string Dir) held)
+{
+    held.Made.Dispose();
+    held.Hold.Dispose();
+}
+
+// A book the test's user can open now, as the late checks' controllers see it.
+var holdBook = index.GetBooks().First(b => b.Files.Count == 1 && svc.CanAccess(b, user));
+var holdItem = holdBook.Representative;
+var overviewBefore = holdItem.Overview;
+var heldEdits = Holding("overrides.json");
+var heldEdit = await holdEdits.SaveEdit(holdBook.Id, new EditRequest { Title = holdBook.Title, Overview = "Edited while held" }, default);
+LetGo(heldEdits);
+Check("hold: with overrides.json unread, an edit answers 503 with its reason, and Jellyfin's item is untouched",
+    Code(heldEdit) == 503 && MessageOf(heldEdit) == "DogEar can't read its saved data just now; try again in a minute" && holdItem.Overview == overviewBefore,
+    $"{Code(heldEdit)} {MessageOf(heldEdit)} {holdItem.Overview}");
+
+var heldPlaces = Holding("progress.json");
+var heldCombine = await holdTools.StartCombine(holdBook.Id, new CombineRequest { OneFile = true }, default);
+var heldMarked = controller.MarkFinished(holdBook.Id, played: false);
+var heldPosition = controller.SetPosition(holdBook.Id, new PositionRequest { BookPositionTicks = 1 });
+var heldUnmarked = controller.ResetProgress(holdBook.Id);
+LetGo(heldPlaces);
+Check("hold: with progress.json unread, a combine is refused before any file moves, and Mark played, Set position and Mark unplayed by hand answer 503",
+    Code(heldCombine) == 503 && MessageOf(heldCombine) is not null && Code(heldMarked) == 503 && Code(heldPosition) == 503 && Code(heldUnmarked) == 503
+    && combiner.Status(holdBook).State == "none", $"{Code(heldCombine)} {Code(heldMarked)} {Code(heldPosition)} {Code(heldUnmarked)}");
+
+var heldPending = Holding("combine-pending.json");
+var heldPendingCombine = await holdTools.StartCombine(holdBook.Id, new CombineRequest { OneFile = true }, default);
+LetGo(heldPending);
+var heldRunning = Holding("combine-running.json");
+var heldDelete = holdTools.DeleteOriginals(holdBook.Id);
+LetGo(heldRunning);
+Check("hold: with a combine file unread, a combine and a Delete originals answer 503",
+    Code(heldPendingCombine) == 503 && Code(heldDelete) == 503, $"{Code(heldPendingCombine)} {Code(heldDelete)}");
+var afterDisposed = await holdEdits.SearchMetadata(holdBook.Id, null, null, default);
+Check("hold: a held store disposed holds nothing after", Code(afterDisposed) == 200, Code(afterDisposed).ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+// Settings that can't be read: what looks things up on them doesn't run on the defaults (gap 1).
+var lookupsBefore = holdCounter.Count;
+var unreadSettingsDir = Directory.CreateTempSubdirectory("abp-settings").FullName;
+File.WriteAllText(Path.Combine(unreadSettingsDir, "Jellyfin.Plugin.DogEar.xml"), "<PluginConfiguration><SkipBackSeconds>");
+var unreadSettingsPlugin = new Jellyfin.Plugin.DogEar.Plugin(Fake<IApplicationPaths>.Create((m, a) => m.Name is "get_PluginConfigurationsPath" or "get_PluginsPath" ? unreadSettingsDir : Common(m, a)),
+    xmlFiles, Fake<MediaBrowser.Common.Plugins.IPluginManager>.Create(Common), NullLogger<Jellyfin.Plugin.DogEar.Plugin>.Instance);
+var holdState = new ScanState(PathsAt(DataDirWith()), NullLogger<ScanState>.Instance);
+var holdProcessor = new BookProcessor(holdMeta, overrides, chapterMgr, holdState, NullLogger<BookProcessor>.Instance);
+var holdScan = new AudiobookScanTask(index, holdProcessor, holdState, NullLogger<AudiobookScanTask>.Instance);
+await holdScan.ExecuteAsync(new Progress<double>(), default);
+await holdScan.Run(new Progress<double>(), default);
+var holdWatcher = new NewBookWatcher(library, index, holdProcessor, NullLogger<NewBookWatcher>.Instance);
+await holdWatcher.StartAsync(default);
+var heldNewItem = Ab($"{Root}/Held Author/Held New Book/held.m4b", 50, mixed: false, name: "Held New Book");
+heldNewItem.Size = 88_000_001;
+allItems.Add(heldNewItem);
+index.Invalidate();
+Raise("ItemAdded", new ItemChangeEventArgs { Item = heldNewItem });
+var flushedWhileUnread = await holdWatcher.FlushAsync();
+var provider = new AudioBookProvider(holdMeta, index, covers, NullLogger<AudioBookProvider>.Instance);
+var providerMeta = await provider.GetMetadata(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
+var providerFound = await provider.GetSearchResults(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
+var providerImages = await provider.GetImages(phm, default);
+var unreadSearch = await holdEdits.SearchMetadata(holdBook.Id, null, null, default);
+var unreadApply = await holdEdits.ApplyMetadata(holdBook.Id, new MatchRequest { Source = "openlibrary", Id = "OL1W" }, default);
+var lookupsWhileUnread = holdCounter.Count - lookupsBefore;
+typeof(Jellyfin.Plugin.DogEar.Plugin).GetProperty(nameof(Jellyfin.Plugin.DogEar.Plugin.Instance))!.SetValue(null, dogEarPlugin);
+Release(unreadSettingsPlugin);
+Check("hold: settings that can't be read: the scan task, the post-scan run and a book added look nothing up, the provider answers nothing, and the editor's search and apply answer 503",
+    lookupsWhileUnread == 0 && flushedWhileUnread == 0 && !providerMeta.HasMetadata && !providerFound.Any() && !providerImages.Any() && Code(unreadSearch) == 503 && Code(unreadApply) == 503,
+    $"{lookupsWhileUnread} {flushedWhileUnread} {providerMeta.HasMetadata} {Code(unreadSearch)} {Code(unreadApply)}");
+await holdWatcher.FlushAsync(); // the book added, once the settings read
+allItems.Remove(heldNewItem);
+index.Invalidate();
+
+// Held work runs when the hold ends, with no request: a book added is processed, a pending migration applies (the
+// hold's end reads the index), a user added gets the Recently Added exclusion.
+var endItem = Ab($"{Root}/Held Author/Held End Book/held-end.m4b", 40, mixed: false, name: "Held End Book");
+endItem.Size = 88_000_002;
+var endPendingDir = DataDirWith();
+var endPending = new M4bCombiner.PendingMigration { NewPath = endItem.Path, NewPaths = new() { endItem.Path }, OldBookId = Guid.NewGuid(), OldFileIds = new() { Guid.NewGuid() } };
+var endListener = new User("end-listener", "Default", "Default");
+endPending.Positions.Add(new M4bCombiner.PendingPosition { UserId = endListener.Id, Finished = true, LastActivityUtc = DateTime.UtcNow });
+WriteOnce(PathsAt(endPendingDir), "combine-pending.json", JsonSerializer.Serialize(new[] { endPending }));
+var endCombiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, PathsAt(endPendingDir), NullLogger<M4bCombiner>.Instance);
+await endCombiner.StartAsync(default);
+var endNewcomer = new User("end-newcomer", "Default", "Default");
+var endNewcomerConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var endUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { endNewcomer },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = endNewcomerConfig },
+    "UpdateConfigurationAsync" => Record(() => endNewcomerConfig = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var endIntegration = new LibraryIntegration(endUsers, index, NullLogger<LibraryIntegration>.Instance);
+var endHeld = Holding("progress.json");
+using var endStarting = new CancellationTokenSource();
+endStarting.Cancel(); // its start's pass comes at once, held
+await endIntegration.StartAsync(endStarting.Token);
+var chapterReadsAtHold = chapterReads; // a one-file book added is processed for its chapters
+allItems.Add(endItem);
+index.Invalidate();
+index.GetBooks(); // a rebuild while held: the migration waits
+Raise("ItemAdded", new ItemChangeEventArgs { Item = endItem });
+var endFlushed = await holdWatcher.FlushAsync();
+await new NewUserConsumer(endIntegration, NullLogger<NewUserConsumer>.Instance).OnEvent(new Jellyfin.Data.Events.Users.UserCreatedEventArgs(endNewcomer));
+await Task.Delay(300);
+var whileHeld = (endFlushed, chapterReads - chapterReadsAtHold, store.Get(endListener.Id, endItem.Id) is null, endNewcomerConfig.LatestItemsExcludes.Length);
+endHeld.Hold.Dispose(); // read again: the hold ends
+var endRan = Soon(() => store.Get(endListener.Id, endItem.Id) is { F: true } && endNewcomerConfig.LatestItemsExcludes.Contains(libId) && chapterReads > chapterReadsAtHold, 5000);
+Check("hold: while held a book added, a pending migration and a new user wait; once the file reads each runs, with no request",
+    whileHeld == (0, 0, true, 0) && endRan,
+    $"{whileHeld} {store.Get(endListener.Id, endItem.Id)?.F} {string.Join(",", endNewcomerConfig.LatestItemsExcludes)} {chapterReads - chapterReadsAtHold}");
+endHeld.Made.Dispose();
+await endIntegration.StopAsync(default);
+await holdWatcher.StopAsync(default);
+Release(endCombiner, holdWatcher, holdState);
+allItems.Remove(endItem);
+index.Invalidate();
+SetStatic(JsonFileType, "ReadAgainFirst", readAgainFirst);
+SetStatic(JsonFileType, "ReadAgainEvery", readAgainEvery);
+
 // What lived for the rest of the run, after its last use (the shared fixtures, read at the start, live on).
 Release(scanState, news, combiner, killedData, killedPending, slowState);
 await TwoCopies.Run(Check);

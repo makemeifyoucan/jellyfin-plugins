@@ -69,9 +69,9 @@ public sealed class ToolsController : DogEarControllerBase
         CancellationToken ct)
     {
         var (_, book, error) = Resolve(id);
-        if (error is not null)
+        if ((error ?? WhileHeld()) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         request ??= new CombineRequest();
@@ -130,9 +130,9 @@ public sealed class ToolsController : DogEarControllerBase
     public ActionResult DeleteOriginals([FromRoute] Guid id)
     {
         var (_, book, error) = Resolve(id);
-        if (error is not null)
+        if ((error ?? WhileHeld()) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         // The reason goes to the page, which shows it (audiobooks.js toastWhy): a bare 404 left the admin guessing

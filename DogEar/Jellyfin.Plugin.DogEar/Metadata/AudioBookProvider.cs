@@ -17,7 +17,9 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// Plugs the key-free sources into Jellyfin's normal metadata pipeline for AudioBook items, so Refresh Metadata and
 /// the Identify dialog work. Enable "DogEar" under the library's AudioBook metadata/image fetchers. In a copy of the
 /// plugin that stands aside (see the remarks on <see cref="Plugin"/>), it finds nothing and offers no images, so each
-/// book is looked up once, by the other copy's.
+/// book is looked up once, by the other copy's. Nor while DogEar can't read its settings or data
+/// (<see cref="Storage.DataHold.LookupsHeld"/>): a refresh then writes nothing through DogEar, which would look up on the
+/// default sources.
 /// </summary>
 public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongInfo>, IRemoteImageProvider, IHasOrder
 {
@@ -40,7 +42,7 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
 
     public async Task<IEnumerable<RemoteSearchResult>> GetSearchResults(SongInfo searchInfo, CancellationToken cancellationToken)
     {
-        if (Plugin.StandsAside)
+        if (Plugin.StandsAside || Storage.DataHold.LookupsHeld)
         {
             return Array.Empty<RemoteSearchResult>();
         }
@@ -73,7 +75,7 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
     public async Task<MetadataResult<AudioBook>> GetMetadata(SongInfo info, CancellationToken cancellationToken)
     {
         var result = new MetadataResult<AudioBook>();
-        if (Plugin.StandsAside)
+        if (Plugin.StandsAside || Storage.DataHold.LookupsHeld)
         {
             return result;
         }
@@ -124,6 +126,11 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
     public async Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, CancellationToken cancellationToken)
     {
         var list = new List<RemoteImageInfo>();
+        if (Storage.DataHold.LookupsHeld)
+        {
+            return list;
+        }
+
         var (title, author) = Describe(item.Path, item.Name, null);
         var ids = item.ProviderIds ?? new Dictionary<string, string>();
 
