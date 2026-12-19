@@ -2149,11 +2149,13 @@
         // play is counted too (the player's first play() would come too late for it).
         hub.watch = watchPlaybackManager;
 
-        // Whether a play or a move in Jellyfin's queue (Next, Previous, a queue entry picked) asked of playbackManager
-        // is under way, a Stop since or not: the player is on its way to another item, until that one started, went
-        // elsewhere or failed.
+        // When the play or move in Jellyfin's queue (Next, Previous, a queue entry picked) asked of playbackManager that
+        // is under way was asked (Date.now's ms), a Stop since or not, 0 when none is: the player is on its way to another
+        // item, until that one started, went elsewhere or failed. A Next or Previous DogEar takes as a chapter move
+        // counts too, until it settles.
         hub.moving = function () {
-            return !!moveUnderWay();
+            var m = moveUnderWay();
+            return m ? m.at : 0;
         };
 
         if (typeof hub.ready === 'function') {

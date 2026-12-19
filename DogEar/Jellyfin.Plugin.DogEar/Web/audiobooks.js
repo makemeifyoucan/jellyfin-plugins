@@ -1252,12 +1252,13 @@
         // look has seen it at rest there, paused, on its own file, and a Stop was asked for since (not Jellyfin
         // taking the player for something else, a stream lost, or a start that never came: nobody pressed Stop),
         // with the place still there (a move back within the file since: seekInFile, onSeeked), and no play or move
-        // asked of playbackManager under way (hub.moving: Jellyfin's own play of one of its files or pick in its queue,
-        // still on its way to its stop; past it, the stop names the next item and ends the rest too:
-        // hookPlaybackEvents). One that failed or went elsewhere is over: the book never left.
+        // asked of playbackManager under way since it came to rest (hub.moving: Jellyfin's own play of one of its files
+        // or pick in its queue, still on its way to its stop; past it, the stop names the next item and ends the rest
+        // too: hookPlaybackEvents). One that failed or went elsewhere is over: the book never left. One asked before the
+        // rest is what brought the book there (Jellyfin's own Next, taken as a chapter move: nextChapter).
         var d = state.detail, rest = state.creditsRest;
         var waited = !!d && !!rest && rest.book === d.Book.Id && hub.lastStop() > rest.at && fileIndexOf(state.itemId) >= 0
-            && atSkippedCredits(skippedCreditsStart(d)) && !hub.moving();
+            && atSkippedCredits(skippedCreditsStart(d)) && !(hub.moving() > rest.at);
         state.creditsRest = null;
         state.playing = false;
         state.paused = true;

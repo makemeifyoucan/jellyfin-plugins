@@ -11464,6 +11464,27 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- one more review round (high) over the playback lane's work, on Will's choice
+    {
+        // Paused, moved to the skipped end credits by Jellyfin's own Next (the lock screen, a headset, the now-playing
+        // bar: playbackManager.nextTrack, which DogEar takes as a chapter move), then Stop 5 s on: finished (found: left
+        // unfinished, the Next counted as a move still under way for 15 s).
+        const t = await setup('#/home', CRED_ROUTES);
+        await addAudio(t.w, CRED, 20 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.pm.nextTrack();
+        await wait(5000);
+        const rests = !!t.hub.element() && t.hub.element().paused && !finished(t.calls);
+        t.pm.stop();
+        await wait(3000);
+        check('paused, Jellyfin\'s own Next into the skipped end credits, then Stop 5 s on: finished', rests && finished(t.calls) === 1 && !t.hub.item(),
+            { rests, finished: finished(t.calls) });
+        t.w.close();
+    }
+
     // ---------------- DogEar's Stop of a start on its way, then the listener's own play of that start's file
     // (dogear-play-after-stopped-start-stopped): book 2's Part 1 plays, Part 3 is tapped in the chapter list, the server
     // has answered, DogEar's Stop; 2 s on Jellyfin plays Part 3 (the item page's Play): it plays (found: stopped as the
