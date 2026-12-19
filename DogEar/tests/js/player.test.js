@@ -2920,6 +2920,55 @@ run(async () => {
         { loading, dropped, jellyfin: t.pm.jellyfinPlays, failed: t.pm.failedPlays });
         done(t, 'song then book: a song picked, then Stop');
     }
+    {
+        // A book picked while a song plays, then a song picked before jellyfin-web goes on with the book (its network
+        // checks: playInternal, lines 2385-2410). The book's change stops the song with Jellyfin's fade-out, 0.7 s
+        // (htmlAudioPlayer/plugin.js 12.4 lines 236-268: stop(true), not on a TV), and asks this player's profile, which
+        // notes the latest move, the song's, as this player's. The song's change comes during the fade: its stop(false)
+        // cancels it (cancelFadeTimeout, so the book's change never goes on) and empties Jellyfin's player. A Stop then,
+        // before the song's play() comes: the song's play, past its onPlaybackChanging, is bound for that player, so it
+        // isn't dropped (root CLAUDE.md, One plugin per conversation; dogear-drop-during-fade-song). The shared fake's
+        // player stops at once: the fade is added here.
+        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
+        const B = book('b2', 20), S2 = song('s2');
+        const t = await setup({ items: { a1: book('a1', 30), b2: B }, pm: { jellyfinPlayer: true, delay: 50 } });
+        const own = t.pm.jellyfinPlayer, stopNow = own.stop, changes = [];
+        let fade = null, cancelled = 0, atStop = null;
+        own.stop = function (destroyPlayer) {
+            if (fade) {
+                clearTimeout(fade); // the fade's promise never settles
+                fade = null;
+                cancelled++;
+            }
+            if (destroyPlayer && own.element && own.src) {
+                return new t.w.Promise(resolve => { fade = setTimeout(() => { fade = null; resolve(stopNow.call(own, destroyPlayer)); }, 700); });
+            }
+            return stopNow.call(own, destroyPlayer);
+        };
+        await t.pm.play({ items: [book('a1', 30)] }); // this player's first play: it watches playbackManager from here
+        await turns(80);
+        await t.pm.play({ items: [song('s1')] });
+        await turns(80);
+        t.deps.events.on(t.pm, 'playerchange', (e, player) => changes.push(player ? player.id : null));
+        t.deps.events.on(t.pm, 'playbackstop', (e, info) => {
+            if (info.nextItem === S2 && !atStop) {
+                atStop = { emptied: t.pm.getCurrentPlayer() === own && !t.pm.currentItem(own), cancelled, plays: t.pm.jellyfinPlays.join() };
+                t.pm.stop(); // before the song's play() comes (that player holds nothing: no fade)
+                atStop.current = t.pm.getCurrentPlayer() === own;
+            }
+        });
+        t.pm.play({ items: [B] }).catch(() => {});
+        await new Promise(r => setTimeout(r, 20));
+        t.pm.play({ items: [S2] }).catch(() => {});
+        await new Promise(r => setTimeout(r, 1500));
+        await turns(80);
+        check('a book, then a song picked before the book goes on, the song\'s change during the book\'s fade-out, then Stop: Jellyfin\'s player, '
+            + 'which the song\'s play is bound for, isn\'t dropped', !!atStop && atStop.emptied && atStop.cancelled === 1 && atStop.plays === 's1' && atStop.current
+            && changes.length === 0 && logged(t, 'let go of a player left with nothing loaded').length === 0 && t.pm.jellyfinPlays.join() === 's1,s2'
+            && t.pm.getCurrentPlayer() === own && t.hub.item() === null && t.pm.failedPlays.length === 0,
+        { atStop, changes, jellyfin: t.pm.jellyfinPlays, failed: t.pm.failedPlays, letGo: logged(t, 'let go of a player left with nothing loaded').length });
+        done(t, 'book, song during its fade-out, then Stop');
+    }
     for (const when of ['its stopped play() still on its way', 'its stopped play() refused already']) {
         // A song ends with a book queued, Stop before nextTrack, and the book picked again within the 15 s: a new play,
         // whose item is fetched anew (the same Id, another object). The stopped play() isn't played; the pick's is.

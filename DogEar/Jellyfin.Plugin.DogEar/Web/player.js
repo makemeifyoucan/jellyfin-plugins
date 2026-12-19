@@ -1585,7 +1585,10 @@
         // The same while this player's file loads after a song: a Stop naming none, or Jellyfin's player left current
         // (leftBehind), would find nothing to stop there. It goes to this player, and that player is let go; before the
         // file's play() arrives (its move noted as this player's), that player is let go at the Stop, so a play picked
-        // before the refused play() comes doesn't throw there (3617). Not for the
+        // before the refused play() comes doesn't throw there (3617). Not while a change of item past its stop names
+        // another player's item (`bound`): that play, past its onPlaybackChanging, is bound for the player and goes on
+        // after the Stop (a song picked before a book picked just before it went on, whose profile, asked here, noted
+        // the song's move as this player's: dogear-drop-during-fade-song). Not for the
         // page's first book, nor once its move is over 15 s old: no move is known then (playbackManager is watched from
         // this player's first play() on, and a move is forgotten after PLAY_SETTLES), and the Stop is lost (a limit,
         // dogear-stop-while-loading-limits).
@@ -1604,13 +1607,14 @@
             pm.stop = function (player) {
                 var m = moveUnderWay(), cur = pm._currentPlayer, letGoStop = (!player || player === self) && letGoUnderWay(pm);
                 var none = !player || (player === self && !cur && !!m && (opts ? !errorsLive : m.mine && !m.stopped));
+                var bound = changePastStop() && !!named && !self.canPlayItem(named); // a play past its stop, another player's
                 stopAsked = none || player === cur || letGoStop ? endChange() : false;
                 var toSelf = letGoStop || ((none || player === cur) && (!cur || afterOther && leftBehind(pm)) && !!opts && !errorsLive && overtaken(opts));
                 try {
                     return toSelf ? stop.call(this, self) : none ? stop.call(this) : stop.apply(this, arguments);
                 } finally {
                     stopAsked = false;
-                    if (toSelf || (m && m.mine && m.stopped && !opts)) { // its play() refused when it comes: let go now
+                    if (!bound && (toSelf || (m && m.mine && m.stopped && !opts))) { // its play() refused when it comes
                         letGoOther(pm);
                     }
                 }
