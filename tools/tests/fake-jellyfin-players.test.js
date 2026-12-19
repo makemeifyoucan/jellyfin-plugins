@@ -14,6 +14,7 @@
 //   The audio player: the page's own element; under the fake playbackManager
 //   The video player: stop(false) twice; stop(true) destroys; a fullscreen play and one that is not; the saved volume;
 //   what it supports; both players under the fake playbackManager
+//   Both players: what is their own. The audio player: normalization. The video player: an FLV
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -426,11 +427,60 @@ async function bothPlayersUnderTheManager() {
     ]);
 }
 
+// ---- both players: what is their own
+
+// A 91-273 and V 241-1233: what 12.4's constructor or class fields set is the player's own (audio: play, stop, destroy;
+// video: the fields and the handlers); the other methods are its class's, so a wrapper set on the player and then
+// deleted (as Web Client Fixes' endReload does) finds the class's again.
+async function whatIsTheirOwn() {
+    const own = (p, names) => names.filter(n => Object.prototype.hasOwnProperty.call(p, n));
+    const names = ['name', 'id', 'isFetching', 'play', 'stop', 'destroy', 'currentSrc', 'currentTime', 'supports', 'onEnded', 'onError'];
+    const audio = page().player, video = videoPage().player;
+    const classCurrentTime = video.currentTime;
+    video.currentTime = () => 'wrapped';
+    delete video.currentTime;
+    pinned("both players: their own properties as 12.4's, the rest their class's", [
+        own(audio, names), own(video, names), video.currentTime === classCurrentTime && typeof video.currentTime === 'function'
+    ], [['name', 'id', 'play', 'stop', 'destroy'], ['name', 'id', 'isFetching', 'onEnded', 'onError'], true]);
+}
+
+// ---- the audio player: normalization
+
+// A 117-155, A 302-318: by default ('TrackGain') the element goes through a gain node on an AudioContext, once, the
+// gain 10^(dB/20) of the item's NormalizationGain (else the album's), 1 with none; 'Off' leaves the element alone.
+async function normalization() {
+    const t = page();
+    await playing(t, { item: Object.assign(song('s1'), { NormalizationGain: -6 }) });
+    const first = t.player.normalizationGain;
+    await t.player.stop(false);
+    await playing(t);
+    const t2 = page(null, { normalization: 'Off' });
+    await playing(t2);
+    pinned('audio: normalization: a gain node once, the item\'s gain, 1 with none; none when Off', [
+        t.media.audio.sources, Math.abs(first - Math.pow(10, -6 / 20)) < 1e-12, t.player.normalizationGain,
+        t.player.gainNode.gain.value, t2.media.audio.sources, 'gainNode' in t2.player
+    ], [1, true, 1, 1, 0, false]);
+}
+
+// ---- the video player: an FLV
+
+// V 649-650: a direct play of an FLV goes to flv.js, which is not modelled: the play is refused; a transcode isn't.
+async function videoFlv() {
+    const t = videoPage();
+    const flv = await t.player.play(videoInfo('s1', { mediaSource: { Id: 's1', IsRemote: false, Container: 'flv' } }))
+        .then(() => 'played', e => e.message);
+    const t2 = videoPage();
+    const transcoded = await t2.player.play(videoInfo('s1', { playMethod: 'Transcode', mediaSource: { Id: 's1', IsRemote: false, Container: 'flv' } }))
+        .then(() => 'played', e => e.message);
+    pinned('video: a direct play of an FLV is refused (flv.js); a transcode plays', [flv, transcoded],
+        ['flv.js is not modelled (V 649-650)', 'played']);
+}
+
 // ---- the run
 
 const SECTIONS = [stopTrueFades, nothingPassedOnWhileFading, aFadeCutShort, destroyBeforeAnyPlay, noFadeOnATv, aStartPosition,
     aRefusedPlay, theElementsErrors, thePagesOwnElement, underTheManager, videoStopFalseTwice, videoStopTrueDestroys,
-    videoFullscreenOrNot, videoSavedVolume, videoSupports, bothPlayersUnderTheManager];
+    videoFullscreenOrNot, videoSavedVolume, videoSupports, bothPlayersUnderTheManager, whatIsTheirOwn, normalization, videoFlv];
 
 run(async () => {
     for (const section of SECTIONS) {

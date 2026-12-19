@@ -7,27 +7,32 @@
  *   makeHtmlVideoPlayer(window, deps): src/plugins/htmlVideoPlayer/plugin.js
  *
  * on the media helper's functions (src/components/htmlMediaHelper.js), on their element paths. Comments cite those files
- * at v12.4: A for the audio player, V for the video player, H for the helper. Each player runs on the page's media elements (the fake media of
- * installFakeMedia), takes the saved volume and the device profile from deps (makeDeps: appSettings, appHost), and sets
- * every timer through window.setTimeout, so the virtual clock drives a fade. 12.4 keeps the fade's timer and the list
- * of features in module variables, one of each for a page (A 16, A 603); a fake player keeps them itself, so that two
- * windows in one test share nothing. deps.appHost.supports is asked with 12.4's feature names (physicalvolumecontrol).
- * Of 12.4's browser object a player knows only tv (options.tv: no fade, A 47-51); every other test of it answers no.
+ * at v12.4: A for the audio player, V for the video player, H for the helper. Each player runs on the page's media
+ * elements (the fake media of installFakeMedia), takes the saved volume and the device profile from deps (makeDeps:
+ * appSettings, appHost), and sets every timer through window.setTimeout, so the virtual clock drives a fade. 12.4 keeps
+ * the fade's timer and the list of features in module variables, one of each for a page (A 16, A 603); a fake player
+ * keeps them itself, so that two windows in one test share nothing. deps.appHost.supports is asked with 12.4's feature
+ * names (physicalvolumecontrol, htmlvideoautoplay). What 12.4's constructor or class fields set is the player's own
+ * property; every other method is on the player's prototype, as on 12.4's class.
  *
- * What a player is: a browser without hls.js (no window.MediaSource, iOS, Tizen or webOS: H 42-54), so a stream always
- * takes the element's own path, without the HEAD request 12.4 sends first where hls.js may play (A 63-88).
- * Absent, so that a test that goes on to use one fails at once: hls.js and its choice (A 53-88, A 177-198), audio
- * normalization (A 117-155, A 302-318), AirPlay (A 422-424, A 567-592), the audio session type (A 173-175), the CORS
- * credentials setting (A 201) and the default profile (A 12-14: deps.appHost always has getDeviceProfile). The helper's
- * three destroy functions (H 221-260), which find nothing to destroy without hls.js, flv.js or a cast player, are left
- * out, and so is every branch only those reach. supports() answers from 12.4's list: PlaybackRate when an audio
- * element's playbackRate is a number, and AirPlay only in Safari (A 605-618).
+ * What a player is: a desktop browser that isn't Safari, without hls.js (no window.MediaSource: H 42-54). Of 12.4's
+ * browser object a player knows only tv (options.tv: no fade, A 47-51); every other test of it answers no. So a stream
+ * always takes the element's own path, without the HEAD request 12.4 sends first where hls.js may play (A 63-88), and
+ * the parts only such browsers reach behave as there: no hls.js (A 53-88, A 177-198), no audio session type
+ * (A 173-175), no Safari gain (A 148-151). The audio player's normalization runs as 12.4's (A 117-155, A 302-318), by
+ * options.normalization ('TrackGain' by default, as userSettings; 'AlbumGain'; 'Off'). The CORS credentials setting is
+ * off (A 201, V 654: config.json's includeCorsCredentials), and deps.appHost always has getDeviceProfile, so the
+ * default profile (A 12-14, V 1940) is never reached. The helper's three destroy functions (H 221-260), which find
+ * nothing to destroy without hls.js, flv.js or a cast player, are left out. Methods left out are absent, so that a test
+ * that calls one fails at once: AirPlay's (A 422-424, A 567-592) and those listed below. supports() answers from 12.4's
+ * list: PlaybackRate when an audio element's playbackRate is a number, and AirPlay only in Safari (A 605-618).
  *
- * The video player leaves out the same parts where V has them, and also flv.js, subtitles and tracks, aspect ratio,
- * picture in picture, brightness, the browser's fullscreen mode, the zoom animation, the stylesheet import, the loading
- * indicator, the backdrop transparency, the click and double-click handlers, and the check for a video without a
- * picture (ensureValidVideo, V 1148-1162), which on the fake element (no picture size) would report every video whose
- * source has a run time. Its supports() answers PlaybackRate, SetBrightness, SetAspectRatio and SecondarySubtitles
+ * The video player leaves out subtitles and tracks, aspect ratio, picture in picture, brightness and AirPlay (absent
+ * methods); the browser's fullscreen mode, the zoom animation, the stylesheet import, the loading indicator, the
+ * backdrop transparency, the click and double-click handlers and the OSD page (calls dropped); and the check for a
+ * video without a picture (ensureValidVideo, V 1148-1162), which on the fake element (no picture size) would report
+ * every video whose source has a run time. A direct play of an FLV, which 12.4 gives flv.js (V 649-650), is refused:
+ * the play rejects. Its supports() answers PlaybackRate, SetBrightness, SetAspectRatio and SecondarySubtitles
  * (V 1946-1976); the last three name parts that are absent.
  */
 const { eventsOf } = require('./fake-jellyfin');
@@ -145,6 +150,8 @@ function makeHtmlAudioPlayer(window, deps, options) {
     const Events = eventsOf(window);
     const h = mediaHelper(deps, Events);
     const tv = !!(options && options.tv);
+    // userSettings.selectAudioNormalization() (userSettings.js 218-224): 'TrackGain' by default, 'AlbumGain' or 'Off'
+    const normalization = (options && options.normalization) || 'TrackGain';
     let fadeTimeout = null, supportedFeatures = null;
 
     // A 17-37: the volume down by 0.15 at once, and again every 100 ms until it is 0
@@ -172,10 +179,14 @@ function makeHtmlAudioPlayer(window, deps, options) {
     }
     const supportsFade = () => !tv; // A 47-51
 
-    const self = {
+    // 12.4's class: what its constructor sets is the player's own (the fields, play, stop, destroy); the other methods
+    // are its class's (A 406-618), here a prototype of the player's own, so that a wrapper set on the player and then
+    // deleted finds the class's method again, as in 12.4
+    const proto = {};
+    const self = Object.assign(Object.create(proto), {
         name: 'Html Audio Player', type: 'mediaplayer', id: 'htmlaudioplayer', // A 94-96
         priority: 1 // A 99
-    };
+    });
 
     self.play = function (playOptions) { // A 101-109
         self._started = false;
@@ -185,12 +196,33 @@ function makeHtmlAudioPlayer(window, deps, options) {
         return setCurrentSrc(elem, playOptions);
     };
 
-    // A 111-213, the plain element path (A 198-212): no hls.js, no normalization, no audio session; the start
-    // position as a #t= fragment (A 156-160)
+    // A 111-213, the plain element path (A 198-212): no hls.js, no audio session; the start position as a #t=
+    // fragment (A 156-160)
     function setCurrentSrc(elem, playOptions) {
         unBindEvents(elem);
         bindEvents(elem);
         let val = playOptions.url;
+        // A 117-155: audio normalization, a turn later (userSettings' import), on by default ('TrackGain',
+        // userSettings.js 223): the element goes through a Web Audio gain node once, on the page's AudioContext
+        // (installFakeMedia's), the gain the item's or the album's
+        window.Promise.resolve().then(() => {
+            let normalizationGain;
+            if (normalization === 'TrackGain') {
+                normalizationGain = playOptions.item.NormalizationGain ?? playOptions.mediaSource.albumNormalizationGain;
+            } else if (normalization === 'AlbumGain') {
+                normalizationGain = playOptions.mediaSource.albumNormalizationGain ?? playOptions.item.NormalizationGain;
+            } else {
+                return;
+            }
+            if (!self.gainNode) {
+                addGainElement(elem);
+                if (!self.gainNode) {
+                    return;
+                }
+            }
+            self.normalizationGain = normalizationGain ? Math.pow(10, normalizationGain / 20) : 1;
+            self.gainNode.gain.value = self.normalizationGain;
+        }).catch(() => {});
         const seconds = (playOptions.playerStartPositionTicks || 0) / 10000000;
         if (seconds) {
             val += '#t=' + seconds;
@@ -203,11 +235,25 @@ function makeHtmlAudioPlayer(window, deps, options) {
         // enableHlsPlayer rejects where hls.js isn't used (A 63-66), so the plain path runs a turn later (A 176, A 198)
         return window.Promise.reject().then(null, () => {
             elem.autoplay = true;
-            return h.applySrc(window, elem, val).then(() => {
+            // A 201: the CORS credentials setting is off, read a turn later (webSettings.js getIncludeCorsCredentials)
+            return window.Promise.resolve(false).then(() => h.applySrc(window, elem, val)).then(() => {
                 self._currentSrc = val;
                 return h.playWithPromise(window, elem, onError);
             });
         });
+    }
+
+    function addGainElement(elem) { // A 302-318: a failure leaves the player without a gain node
+        try {
+            const audioCtx = new window.AudioContext();
+            const source = audioCtx.createMediaElementSource(elem);
+            const gainNode = audioCtx.createGain();
+            source.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            self.gainNode = gainNode;
+        } catch (e) {
+            // 12.4 logs it and goes on
+        }
     }
 
     function bindEvents(elem) { // A 215-223
@@ -326,10 +372,10 @@ function makeHtmlAudioPlayer(window, deps, options) {
     }
 
     // The small methods, A 406-420 and A 426-565
-    self.currentSrc = () => self._currentSrc;
-    self.canPlayMediaType = mediaType => (mediaType || '').toLowerCase() === 'audio';
-    self.getDeviceProfile = item => deps.appHost.getDeviceProfile(item);
-    self.currentTime = function (val) {
+    proto.currentSrc = () => self._currentSrc;
+    proto.canPlayMediaType = mediaType => (mediaType || '').toLowerCase() === 'audio';
+    proto.getDeviceProfile = item => deps.appHost.getDeviceProfile(item);
+    proto.currentTime = function (val) {
         const mediaElement = self._mediaElement;
         if (mediaElement) {
             if (val != null) {
@@ -344,14 +390,14 @@ function makeHtmlAudioPlayer(window, deps, options) {
         }
         return undefined;
     };
-    self.duration = function () {
+    proto.duration = function () {
         const mediaElement = self._mediaElement;
         if (mediaElement && h.isValidDuration(mediaElement.duration)) {
             return mediaElement.duration * 1000;
         }
         return null;
     };
-    self.seekable = function () {
+    proto.seekable = function () {
         const mediaElement = self._mediaElement;
         if (!mediaElement) {
             return undefined;
@@ -369,42 +415,42 @@ function makeHtmlAudioPlayer(window, deps, options) {
         }
         return false;
     };
-    self.getBufferedRanges = () => (self._mediaElement ? h.getBufferedRanges(self, self._mediaElement) : []);
-    self.pause = () => {
+    proto.getBufferedRanges = () => (self._mediaElement ? h.getBufferedRanges(self, self._mediaElement) : []);
+    proto.pause = () => {
         if (self._mediaElement) {
             self._mediaElement.pause();
         }
     };
-    self.resume = () => self.unpause();
-    self.unpause = () => {
+    proto.resume = () => self.unpause();
+    proto.unpause = () => {
         if (self._mediaElement) {
             self._mediaElement.play();
         }
     };
-    self.paused = () => (self._mediaElement ? self._mediaElement.paused : false);
-    self.setPlaybackRate = value => {
+    proto.paused = () => (self._mediaElement ? self._mediaElement.paused : false);
+    proto.setPlaybackRate = value => {
         if (self._mediaElement) {
             self._mediaElement.playbackRate = value;
         }
     };
-    self.getPlaybackRate = () => (self._mediaElement ? self._mediaElement.playbackRate : null);
-    self.setVolume = val => {
+    proto.getPlaybackRate = () => (self._mediaElement ? self._mediaElement.playbackRate : null);
+    proto.setVolume = val => {
         if (self._mediaElement) {
             self._mediaElement.volume = Math.pow(val / 100, 3);
         }
     };
-    self.getVolume = () => (self._mediaElement
+    proto.getVolume = () => (self._mediaElement
         ? Math.min(Math.round(Math.pow(self._mediaElement.volume, 1 / 3) * 100), 100) : undefined);
-    self.volumeUp = () => self.setVolume(Math.min(self.getVolume() + 2, 100));
-    self.volumeDown = () => self.setVolume(Math.max(self.getVolume() - 2, 0));
-    self.setMute = mute => {
+    proto.volumeUp = () => self.setVolume(Math.min(self.getVolume() + 2, 100));
+    proto.volumeDown = () => self.setVolume(Math.max(self.getVolume() - 2, 0));
+    proto.setMute = mute => {
         if (self._mediaElement) {
             self._mediaElement.muted = mute;
         }
     };
-    self.isMuted = () => (self._mediaElement ? self._mediaElement.muted : false);
+    proto.isMuted = () => (self._mediaElement ? self._mediaElement.muted : false);
     // A 594-600, A 603, A 605-618: PlaybackRate when an audio element's playbackRate is a number; AirPlay is Safari's
-    self.supports = feature => {
+    proto.supports = feature => {
         if (!supportedFeatures) {
             supportedFeatures = typeof document.createElement('audio').playbackRate === 'number' ? ['PlaybackRate'] : [];
         }
@@ -425,16 +471,20 @@ function makeHtmlVideoPlayer(window, deps) {
     let mediaElement = null, videoDialog = null, currentSrc = null, started = false, currentTime = null;
     let supportedFeatures = null;
 
-    const self = {
+    // 12.4's class: the fields and the handlers (class fields, V 1012-1233) are the player's own; every method, play,
+    // stop and destroy included, is its class's, here a prototype of the player's own (as for the audio player)
+    const proto = {};
+    const self = Object.assign(Object.create(proto), {
         name: 'Html Video Player', type: 'mediaplayer', id: 'htmlvideoplayer', // V 379, V 241, V 245
-        priority: 1 // V 251
-    };
+        priority: 1, // V 251
+        isFetching: false // V 255
+    });
 
-    self.currentSrc = () => currentSrc; // V 383-385
+    proto.currentSrc = () => currentSrc; // V 383-385
 
     // V 502-521: no subtitles or aspect ratio; updateVideoUrl (V 519) resolves at once off iOS and macOS (V 475, V 498),
     // a turn kept here
-    self.play = function (playOptions) {
+    proto.play = function (playOptions) {
         started = false;
         currentTime = null;
         return createMediaElement(playOptions)
@@ -444,6 +494,9 @@ function makeHtmlVideoPlayer(window, deps) {
     // V 593-666, the plain element path (V 651-665): no hls.js, flv.js, tracks or CORS credentials setting
     function setCurrentSrc(elem, playOptions) {
         elem.removeEventListener('error', onError);
+        if (playOptions.playMethod !== 'Transcode' && (playOptions.mediaSource.Container || '').toUpperCase() === 'FLV') {
+            return window.Promise.reject(new Error('flv.js is not modelled (V 649-650)'));
+        }
         let val = playOptions.url;
         const seconds = (playOptions.playerStartPositionTicks || 0) / 10000000; // V 600-602
         if (seconds) {
@@ -464,7 +517,7 @@ function makeHtmlVideoPlayer(window, deps) {
 
     // V 942-961: the helper's ended function runs whenever there is an element, with a source or not, and leaves
     // currentSrc as it was (it clears _currentSrc, which this player doesn't read)
-    self.stop = function (destroyPlayer) {
+    proto.stop = function (destroyPlayer) {
         const elem = mediaElement;
         if (elem) {
             if (currentSrc) {
@@ -479,7 +532,7 @@ function makeHtmlVideoPlayer(window, deps) {
     };
 
     // V 963-1006: the element and its container leave the page
-    self.destroy = function () {
+    proto.destroy = function () {
         document.body.classList.remove('hide-scroll');
         const videoElement = mediaElement;
         if (videoElement) {
@@ -583,20 +636,22 @@ function makeHtmlVideoPlayer(window, deps) {
         }
     }
 
+    Object.assign(self, { onEnded, onTimeUpdate, onVolumeChange, onPlaying, onPlay, onPause, onWaiting, onError });
+
     // The small methods, V 1907-2310
-    self.canPlayMediaType = mediaType => (mediaType || '').toLowerCase() === 'video';
-    self.supportsPlayMethod = (playMethod, item) => (deps.appHost.supportsPlayMethod
+    proto.canPlayMediaType = mediaType => (mediaType || '').toLowerCase() === 'video';
+    proto.supportsPlayMethod = (playMethod, item) => (deps.appHost.supportsPlayMethod
         ? deps.appHost.supportsPlayMethod(playMethod, item) : true);
-    self.getDeviceProfile = (item, options) => deps.appHost.getDeviceProfile(item, options);
+    proto.getDeviceProfile = (item, options) => deps.appHost.getDeviceProfile(item, options);
     // V 1946-1976: no picture in picture or AirPlay here (no Safari, and jsdom has none of what V 1950-1959 looks for)
-    self.supports = feature => {
+    proto.supports = feature => {
         if (!supportedFeatures) {
             supportedFeatures = typeof document.createElement('video').playbackRate === 'number' ? ['PlaybackRate'] : [];
             supportedFeatures.push('SetBrightness', 'SetAspectRatio', 'SecondarySubtitles');
         }
         return supportedFeatures.indexOf(feature) !== -1;
     };
-    self.currentTime = function (val) {
+    proto.currentTime = function (val) {
         if (mediaElement) {
             if (val != null) {
                 mediaElement.currentTime = val / 1000;
@@ -609,13 +664,13 @@ function makeHtmlVideoPlayer(window, deps) {
         }
         return undefined;
     };
-    self.duration = function () {
+    proto.duration = function () {
         if (mediaElement && h.isValidDuration(mediaElement.duration)) {
             return mediaElement.duration * 1000;
         }
         return null;
     };
-    self.seekable = function () {
+    proto.seekable = function () {
         if (!mediaElement) {
             return undefined;
         }
@@ -632,42 +687,42 @@ function makeHtmlVideoPlayer(window, deps) {
         }
         return false;
     };
-    self.pause = () => {
+    proto.pause = () => {
         if (mediaElement) {
             mediaElement.pause();
         }
     };
-    self.resume = () => self.unpause();
-    self.unpause = () => {
+    proto.resume = () => self.unpause();
+    proto.unpause = () => {
         if (mediaElement) {
             mediaElement.play();
         }
     };
-    self.paused = () => (mediaElement ? mediaElement.paused : false);
-    self.setPlaybackRate = value => {
+    proto.paused = () => (mediaElement ? mediaElement.paused : false);
+    proto.setPlaybackRate = value => {
         if (mediaElement) {
             mediaElement.playbackRate = value;
         }
     };
-    self.getPlaybackRate = () => (mediaElement ? mediaElement.playbackRate : null);
-    self.getSupportedPlaybackRates = () => [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4] // V 2186-2221
+    proto.getPlaybackRate = () => (mediaElement ? mediaElement.playbackRate : null);
+    proto.getSupportedPlaybackRates = () => [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4] // V 2186-2221
         .map(id => ({ name: (id === 4 ? '4.0' : String(id)) + 'x', id }));
-    self.setVolume = val => {
+    proto.setVolume = val => {
         if (mediaElement) {
             mediaElement.volume = Math.pow(val / 100, 3);
         }
     };
-    self.getVolume = () => (mediaElement
+    proto.getVolume = () => (mediaElement
         ? Math.min(Math.round(Math.pow(mediaElement.volume, 1 / 3) * 100), 100) : undefined);
-    self.volumeUp = () => self.setVolume(Math.min(self.getVolume() + 2, 100));
-    self.volumeDown = () => self.setVolume(Math.max(self.getVolume() - 2, 0));
-    self.setMute = mute => {
+    proto.volumeUp = () => self.setVolume(Math.min(self.getVolume() + 2, 100));
+    proto.volumeDown = () => self.setVolume(Math.max(self.getVolume() - 2, 0));
+    proto.setMute = mute => {
         if (mediaElement) {
             mediaElement.muted = mute;
         }
     };
-    self.isMuted = () => (mediaElement ? mediaElement.muted : false);
-    self.getBufferedRanges = () => (mediaElement ? h.getBufferedRanges(self, mediaElement) : []); // V 2305-2310
+    proto.isMuted = () => (mediaElement ? mediaElement.muted : false);
+    proto.getBufferedRanges = () => (mediaElement ? h.getBufferedRanges(self, mediaElement) : []); // V 2305-2310
     return self;
 }
 
