@@ -137,8 +137,7 @@
  *   setActivePlayer and trySetActivePlayer take a listed player, or its name
  *   (814-818, 835-839), and refuse any other player the same way ("a player that is not in the list"). So does every
  *   public method that takes a player, given one that is not in the list, before it does anything (one left out, or
- *   a null, is as the list below says): 12.4 would work on that player, and hand the call to another device's, or to
- *   one that manages its own queue (seek 1668-1670, nextTrack 3212-3214, getPlayerState 2188-2190).
+ *   a null, is as the list below says).
  * - The manager's own reads of a player's state (for a start, progress, a play over it, a stop). Without: read
  *   directly. With: through pm.getPlayerState, as 12.4's (3388, 3777, 3615, 3544): a wrapper on it sees each read,
  *   and what it returns is what is reported. getPlayerState itself takes an item and a media source, and else asks
@@ -1832,9 +1831,9 @@ function makePlaybackManager(window, player, options) {
         };
         // the ten-second progress timer's tick (3343-3346), for each player whose timer runs, current or not
         pm.progress = () => ticking.forEach(p => sendProgressUpdate(p, 'timeupdate'));
-        // Each method that takes a player (those above, and the shared ones), by where it takes it: one that is not in
-        // the list is refused before the method runs. 12.4 would work on that player (pause, 4108-4112), and hand the
-        // call to another device's or to one with a queue of its own (seek 1668-1670, nextTrack 3212-3214,
+        // Each method that takes a player in 12.4 (those above, and the shared ones), by where it takes it: one that
+        // is not in the list is refused before the method runs. 12.4 would work on that player (pause, 4108-4112), and
+        // hand the call to another device's or to one with a queue of its own (seek 1668-1670, nextTrack 3212-3214,
         // getPlayerState 2188-2190, getCurrentPlaylistIndex 3161-3163), which a list does not model.
         [['currentItem', 'currentMediaSource', 'playMethod', 'getPlaylist', 'isPlaying', 'isPlayingVideo',
             'isPlayingAudio', 'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates',

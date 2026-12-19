@@ -1281,10 +1281,10 @@ async function aListedPlayersErrors() {
     await turns();
     t.since();
     let rejections = 1;
+    t.by.audio.failing = () => rejections-- > 0;
     const play = t.by.audio.play;
-    t.by.audio.play = function (streamInfo) {
+    t.by.audio.play = function () {
         t.Events.trigger(t.by.audio, 'stopped');
-        t.by.audio.failing = () => rejections-- > 0;
         return play.apply(this, arguments);
     };
     t.pm.seek(1200000000);
@@ -1952,17 +1952,15 @@ async function whatIsRefused() {
 
 // ---- a list: a player that is not in the list, given to a method
 
-// 12.4 works on the player a method is given (pause, 4108-4112), and hands the call to another device's player or to
-// one that manages its own queue (seek 1668-1670, nextTrack 3212-3214, getPlayerState 2188-2190), which a list does
-// not model: every public method that takes a player (12.4's signatures, by where the player goes) refuses one that
-// is not in the list, as setActivePlayer does, and nothing happens.
+// Every public method that takes a player in 12.4 (its signatures, by where the player goes: a list of its own, not
+// the fake's table) refuses one that is not in the list, as setActivePlayer does, and nothing happens. The manager's
+// other methods are pinned by name: a new one that takes a player belongs in both lists.
 async function aPlayerNotInTheListGiven() {
     const t = setupList([AUDIO]);
     await t.pm.play({ items: [book('b1'), book('b2')] });
     await turns();
     t.since();
     const stray = { name: 'stray', isLocalPlayer: true };
-    const second = t.pm.playlist[1].PlaylistItemId;
     const takesPlayer = [
         ['currentItem', 'currentMediaSource', 'playMethod', 'getPlaylist', 'isPlaying', 'isPlayingVideo', 'isPlayingAudio',
             'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates', 'getPlaybackRate', 'getVolume',
@@ -1972,19 +1970,18 @@ async function aPlayerNotInTheListGiven() {
         ['isPlayingMediaType', 'setPlaybackRate', 'setVolume', 'setMute', 'seek', 'seekRelative', 'seekPercent', 'seekMs',
             'setCurrentPlaylistItem', 'removeFromPlaylist', 'queue', 'queueNext', 'setRepeatMode'],
         ['movePlaylistItem']];
-    const first = { isPlayingMediaType: 'Audio', setCurrentPlaylistItem: second, removeFromPlaylist: [second],
-        queue: { items: [book('b3')] }, queueNext: { items: [book('b3')] }, setRepeatMode: 'RepeatAll', movePlaylistItem: second };
     const refused = 'not modelled: a player that is not in the list (stray)';
     const answers = [];
     takesPlayer.forEach((names, at) => names.forEach(name => {
-        const args = [name in first ? first[name] : 1, 0].slice(0, at).concat(stray);
-        const answer = thrown(() => t.pm[name](...args));
+        const answer = thrown(() => t.pm[name](...[1, 0].slice(0, at), stray));
         if (answer !== refused) {
             answers.push(`${name}: ${answer}`);
         }
     }));
-    answers.push(`${[].concat(...takesPlayer).length - answers.length} methods: ${refused}`);
-    const remote = { name: 'Chromecast', isLocalPlayer: false, nextTrack() {}, getPlayerState: () => ({}) };
+    const all = [].concat(...takesPlayer);
+    answers.push(`${all.length - answers.length} methods: ${refused}`,
+        'the other methods: ' + Object.keys(t.pm).filter(k => typeof t.pm[k] === 'function' && !all.includes(k)).join());
+    const remote = { name: 'Chromecast', isLocalPlayer: false };
     const exo = { name: 'exo', isLocalPlayer: true, getPlaylist: () => Promise.resolve([]) };
     answers.push(`nextTrack(another device's): ${thrown(() => t.pm.nextTrack(remote))}`,
         `seek(ticks, another device's): ${thrown(() => t.pm.seek(5, remote))}`,
@@ -1993,6 +1990,7 @@ async function aPlayerNotInTheListGiven() {
     await turns();
     pinned('a list: a player that is not in the list, given to a method, is refused', answers.concat(t.since()), [
         '41 methods: not modelled: a player that is not in the list (stray)',
+        'the other methods: setActivePlayer,trySetActivePlayer,getPlayerInfo,attach,jellyfinEnded,play,getCurrentPlayer,progress,getPlayers',
         "nextTrack(another device's): not modelled: another device's player (Chromecast)",
         "seek(ticks, another device's): not modelled: another device's player (Chromecast)",
         'getPlaylist(one with its own queue): not modelled: a player that manages its own queue (exo)',
