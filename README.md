@@ -98,7 +98,7 @@ names (only the plugin folders `JELLYFIN_LIVE_PLUGINS` names, when set, removing
 removes every other plugin in its data folder, and a name that is no plugin folder, or a missing zip for a plugin to
 install, stops it before it downloads or stops anything); it lists the plugins that loaded. A start runs only under
 the build lock (`tools/build-lock.sh`), taken around the whole check, which stops the server however it ends:
-`flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c
+`flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c
 'trap "./tools/live-server.sh stop" EXIT; ./tools/live-server.sh && ...'` (the main checkout's `.git`, from a worktree
 too). Outside it, the script refuses and prints that command. `build.sh`, `dev-check.sh`,
 `ServerControlInterface/tools/live-two-copies.sh` and `live-server.sh stop` take the lock themselves
@@ -142,7 +142,7 @@ plugin loading, how `index.html` is served). A plugin built for 12 loads on a ne
 ./build.sh --no-tests                                 # the zips, as users install them
 ./tools/dev-check.sh 13.0-rc1                         # or unstable, unstable-<YYYYMMDDHH>
 export JELLYFIN_VERSION=13.0-rc1 JELLYFIN_LIVE_DIR=/tmp/jellyfin-live-13.0-rc1   # a plugin's own checks on it, alone:
-flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
     'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=DogEar; ./tools/live-server.sh && <checks>'
 unset JELLYFIN_VERSION JELLYFIN_LIVE_DIR              # back to the stable server
 ```
