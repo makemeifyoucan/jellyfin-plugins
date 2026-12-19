@@ -74,7 +74,7 @@ const PROFILE = {
 function standIn(window, Events, log, tag, more) {
     const p = {
         name: 'Pin Player', id: 'pinplayer', ms: 0, length: 600, volume: 100, muted: false, isPaused: false, rate: 1, src: null,
-        failing: null, canSeek: true, noProfile: false, playedAt: [],
+        failing: null, canSeek: true, noProfile: false,
         canPlayMediaType: type => type === 'Audio',
         canPlayItem: item => !item.notMine,
         getDeviceProfile(item, options) {
@@ -82,7 +82,6 @@ function standIn(window, Events, log, tag, more) {
             return p.noProfile ? window.Promise.reject(new Error('the stand-in has no profile')) : window.Promise.resolve(PROFILE);
         },
         play(streamInfo) {
-            p.playedAt.push(Date.now());
             log(`${tag} play ${streamInfo.item.Id} ${streamInfo.playMethod} from ${streamInfo.playerStartPositionTicks || 0}`);
             if (p.failing && p.failing(streamInfo)) {
                 return window.Promise.reject(new Error('the stand-in cannot play it'));
@@ -608,28 +607,39 @@ async function methodsWithNoCurrentPlayer() {
 
 // options.delay is each server round trip: a play has three before the player's play() (the items, the checks before
 // PlaybackInfo, PlaybackInfo), and an end with a next item one more before the next play begins.
-// Counted in whole round trips, so that timers that fire a little late (the virtual clock's switches, real time) do
-// not fail it: 150 to 199 ms is three.
-const waits = ms => Math.floor(ms / 50);
+// Counted as the fake's waits of that length begun before each play(), not in time: a timer that fires late (the
+// virtual clock's switches, real time) does not change the count.
 async function theWaitsOfAPlay() {
-    const t = setup({ delay: 50 });
-    const start = Date.now();
+    const delay = 50;
+    const t = setup({ delay });
+    let trips = 0;
+    const setTimeout = t.window.setTimeout;
+    t.window.setTimeout = function (fn, ms) {
+        trips += ms === delay ? 1 : 0;
+        return setTimeout.apply(this, arguments);
+    };
+    const tripsAt = [];
+    const play = t.player.play;
+    t.player.play = function () {
+        tripsAt.push(trips);
+        return play.apply(this, arguments);
+    };
     t.pm.play({ items: [book('b1'), book('b2')] });
     await sleep(1000);
-    check('the waits of a play, with delay 50: play() is called three round trips after the play', waits(t.player.playedAt[0] - start) === 3, t.player.playedAt[0] - start);
-    const end = Date.now();
+    check('the waits of a play, with delay 50: play() is called three round trips after the play', tripsAt[0] === 3, tripsAt);
+    const end = trips;
     t.player.unload();
     await sleep(1000);
-    check('the waits of a play, with delay 50: the next item plays three round trips after the end', waits(t.player.playedAt[1] - end) === 3, t.player.playedAt[1] - end);
+    check('the waits of a play, with delay 50: the next item plays three round trips after the end', tripsAt[1] - end === 3, tripsAt);
     t.player.canSeek = false;
     await t.pm.stop();
     await sleep(1000);
     t.pm.play({ items: [flac('f1')] });
     await sleep(1000);
-    const seek = Date.now();
+    const seek = trips;
     t.pm.seek(1200000000);
     await sleep(1000);
-    check('the waits of a play, with delay 50: a change of stream plays two round trips after the seek', waits(t.player.playedAt[3] - seek) === 2, t.player.playedAt[3] - seek);
+    check('the waits of a play, with delay 50: a change of stream plays two round trips after the seek', tripsAt[3] - seek === 2, tripsAt);
 }
 
 // ---- a player attached later

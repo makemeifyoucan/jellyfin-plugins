@@ -150,8 +150,8 @@
  * here). options.appHost (makeDeps' appHost): setVolume and getVolume leave a device with physical volume control
  * alone (appHost.supports('physicalvolumecontrol'): getVolume answers 1); without the option there is none. pm.player
  * is null; pm.progress() is the tick of each player's own progress timer, which runs from its play's start to its stop
- * or a play over it (3400, 3541, 3622): it reports for a player that plays, the current one or not. The other queue methods, the
- * records and the fake server are the same in both.
+ * or a play over it (3400, 3541, 3622): it reports for a player that plays, the current one or not. The other queue
+ * methods, the records and the fake server are the same in both.
  * Without a list, these stay other than 12.4's, as DogEar's suites use them: a next item the one player does not take
  * goes on to nextTrack (above); and with no current player getPlayerState, duration, getCurrentTicks and currentTime
  * answer for the attached player, seekPercent and seekMs go no further, increasePlaybackRate and decreasePlaybackRate
@@ -719,8 +719,7 @@ function makePlaybackManager(window, player, options) {
     };
     let playlistItems = 0;
     let repeatMode = 'RepeatNone';
-    // The players whose ten-second progress timer runs: from a play's start to its stop or a play over it (3400, 3541,
-    // 3622). pm.progress() is their tick with a list.
+    // The players whose progress timer runs (the header's pm.progress()); not read without a list.
     const ticking = new Set();
     // options.players: a list of local players in place of the one player (the header's table).
     const listed = options.players != null;
@@ -906,27 +905,25 @@ function makePlaybackManager(window, player, options) {
         }
         return p.streamInfo.playMethod === 'Transcode' ? false : p.duration();
     }
+    // A player's data (getPlayerData's streamInfo, 2163-2179), by key.
+    const held = (p, key) => (p.streamInfo ? p.streamInfo[key] : null);
     // What getPlayerState reads of a player besides its own answers: from its player data without a list; with one,
-    // through the manager's methods, as 12.4's does (self.currentItem, currentMediaSource, getPlaybackRate,
-    // getBufferedRanges and playMethod: 2192-2193, 2211, 2216, 2218), which ask a player that can tell and are seen by
-    // a wrapper.
+    // through the manager's methods (the header's table: 2192-2193, 2211, 2216, 2218).
     const dataOf = listed ? {
         item: p => pm.currentItem(p), source: p => pm.currentMediaSource(p), rate: p => pm.getPlaybackRate(p),
         ranges: p => pm.getBufferedRanges(p), method: p => pm.playMethod(p)
     } : {
-        item: p => (p.streamInfo ? p.streamInfo.item : null), source: p => (p.streamInfo ? p.streamInfo.mediaSource : null),
-        rate: p => (p.getPlaybackRate ? p.getPlaybackRate() : null), ranges: p => (p.getBufferedRanges ? p.getBufferedRanges() : []),
-        method: p => (p.streamInfo ? p.streamInfo.playMethod : null)
+        item: p => held(p, 'item'), source: p => held(p, 'mediaSource'), method: p => held(p, 'playMethod'),
+        rate: p => (p.getPlaybackRate ? p.getPlaybackRate() : null), ranges: p => (p.getBufferedRanges ? p.getBufferedRanges() : [])
     };
     // getPlayerState (2181-2244): for the item and the media source given, else the player's.
     function getPlayerState(p, item, source) {
-        const si = p.streamInfo;
         item = item || dataOf.item(p);
         source = source || dataOf.source(p);
         const ps = {
             VolumeLevel: p.getVolume(), IsMuted: p.isMuted(), IsPaused: p.paused(), PositionTicks: getCurrentTicks(p),
             PlaybackRate: dataOf.rate(p), BufferedRanges: dataOf.ranges(p),
-            PlayMethod: dataOf.method(p), PlaySessionId: si ? si.playSessionId : null
+            PlayMethod: dataOf.method(p), PlaySessionId: held(p, 'playSessionId')
         };
         const state = { PlayState: ps };
         if (source) {
@@ -970,7 +967,7 @@ function makePlaybackManager(window, player, options) {
         Events.trigger(p, 'playbackstart', [state]);
         Events.trigger(pm, 'playbackstart', [p, state]);
         streamInfo.started = true;
-        ticking.add(p);
+        ticking.add(p); // 3400
     }
     // cancelPlayback (playbackmanager.js 2419-2428): the current player, whichever it is, destroyed and removed. For a
     // refused play (onPlaybackRejection) and for an item no player takes (playAfterBitrateDetect, 2650-2657).
@@ -1108,7 +1105,7 @@ function makePlaybackManager(window, player, options) {
     function onPlaybackChanging(activePlayer, newPlayer, newItem) {
         const state = activePlayer === own ? {} : stateOf(activePlayer);
         void pm.currentItem(current).ServerId;
-        ticking.delete(activePlayer);
+        ticking.delete(activePlayer); // 3622
         if (activePlayer === own) {
             return own.changing(newItem, newPlayer === own);
         }
@@ -1143,7 +1140,7 @@ function makePlaybackManager(window, player, options) {
         if (player.isChangingStream) {
             return;
         }
-        ticking.delete(player);
+        ticking.delete(player); // 3541
         const state = stateOf(player);
         const streamInfo = player.streamInfo;
         const errorOccurred = displayErrorCode && typeof displayErrorCode === 'string';
@@ -1253,8 +1250,7 @@ function makePlaybackManager(window, player, options) {
     }
 
     // ---- the queue (playqueuemanager.js)
-    // The manager's own read of the next entry. With a list it asks pm._playQueueManager, as 12.4's does (3550, 3216),
-    // so a suite that replaces getNextItemInfo decides what is next.
+    // The manager's own read of the next entry: through the manager with a list (3550, 3216), as stateOf.
     const nextEntry = () => (listed ? pm._playQueueManager.getNextItemInfo() : nextItemInfo());
     function nextItemInfo() {
         let i = repeatMode === 'RepeatOne' ? pm.index : pm.index + 1;
@@ -1626,7 +1622,7 @@ function makePlaybackManager(window, player, options) {
             if (!p.name) { // getPlayerData (2163-2179) keeps a player's data by its name
                 throw new Error('player name cannot be null');
             }
-            return p.streamInfo ? p.streamInfo[key] : null;
+            return held(p, key);
         };
     }
     pm.currentItem = ofPlayer('currentItem', 'item');
