@@ -616,6 +616,7 @@
             var m = !options && !opts && self.canPlayItem(item) && moveUnderWay();
             if (m) {
                 m.mine = true; // a start's profile: its file is on its way here (see "a pause as a file comes")
+                ownMove = m;
             }
             if (options && opts) {
                 changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry });
@@ -640,8 +641,8 @@
                 self.streamInfo = opts; // jellyfin-web set it before play(): given back, so it reports nothing for it
                 return Promise.resolve();
             }
-            if (overtaken(streamInfo)) {
-                return unanswered(streamInfo); // a play a Stop overtook on its way (see "a stop between two items")
+            if (overtaken(streamInfo) || yields(streamInfo)) {
+                return unanswered(streamInfo); // a Stop overtook it on its way, or another player plays by now
             }
             var a = element();
             watchPlaybackManager();
@@ -706,7 +707,7 @@
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
                 started();
-                tellStart(streamInfo, 'started', asked);
+                return gaveWay === streamInfo ? unanswered(streamInfo) : tellStart(streamInfo, 'started', asked);
             }, function (e) {
                 var name = ((e && e.name) || '').toLowerCase();
                 if (name === 'notallowederror' || name === 'aborterror') {
@@ -1369,6 +1370,7 @@
                         move = null; // its new item started, or went elsewhere, or it failed
                     }
                 };
+                m.settle = settled; // see endMove
                 // Resolved, it is taken to have landed the change of item announced since it was asked, unless a newer
                 // move is under way (that one's). Failed, it announced none: a play fails only before its stop
                 // (playInternal catches every failure after it, 12.4 lines 2412-2416).
@@ -1425,33 +1427,68 @@
 
         // A book started with no player current (from idle: a player becomes current only as its start is reported,
         // `playbackmanager.js` 12.4 line 3366) is stopped by no play picked meanwhile: that play finds no player to stop
-        // (onPlaybackChanging, lines 3615-3650), and plays in its own player. The file, once loaded, would play along
-        // with it, and its start, reported last, would make this player the current one: the other item would play on
-        // with no player jellyfin-web follows, out of reach of Stop and Pause. Jellyfin's own audio items share one
-        // player and one element, so the item that reaches the player last replaces the other; here the one whose
-        // start is reported first does, whichever was picked first: a file still loading as another local player's
-        // start is reported, that player now current, ends its load. Its play() is left unanswered (see "a stop between
-        // two items": jellyfin-web would report a start for it and make this player current), and nothing is fired: a
-        // 'stopped' would have jellyfin-web reset the queue of the item that plays (onPlaybackStopped with nothing
-        // next). The other player isn't touched. A theme song that starts there counts as any other item.
-        var gaveWay = null; // the stream whose load ended so: its play(), aborted, isn't answered
+        // (onPlaybackChanging, lines 3615-3650), and plays in its own player. The book's file would play along with it,
+        // and its start, reported last, would make this player the current one: the other item would play on with no
+        // player jellyfin-web follows, out of reach of Stop and Pause. Jellyfin's own audio items share one player and
+        // one element, so the item that reaches the player last replaces the other. Here the book gives way, whichever
+        // was picked first, while another local player is current and holds an item (after a change of item that
+        // stopped it for the book, it holds none):
+        //  - a file still loading as that player's start is reported ends its load (giveWay);
+        //  - a file's play() that arrives then isn't played (yields): a book waits for the server's PlaybackInfo and a
+        //    song doesn't, so a song picked just after a book has often started by then.
+        // Either way the play() is left unanswered (see "a stop between two items": jellyfin-web would report a start
+        // for it and make this player current), whether the emptied element rejects it or, just ready, resolves it;
+        // nothing is fired (a 'stopped' would have jellyfin-web reset the queue of the item that plays:
+        // onPlaybackStopped with nothing next); and the book's own play is no longer under way (its move, the one noted
+        // last as this player's, where the play was asked of playbackManager), while any other play is. The other
+        // player isn't touched. Limits: a theme song that starts there counts as any other item; and jellyfin-web reports a start,
+        // with the player made current and holding the item, for a play() that failed too (lines 2775-2778), so a book
+        // may give way to an item that then fails, and nothing plays.
+        var gaveWay = null; // the stream that gave way: its play() isn't answered
+        var ownMove = null; // the move noted last as this player's (getDeviceProfile): the book's own, where it has one
+
+        // Another local player, current and holding an item.
+        function elsewhere(pm) {
+            try {
+                var cur = pm && pm._currentPlayer;
+                return !!cur && cur !== self && !!cur.isLocalPlayer && !!pm.currentItem(cur);
+            } catch (e) {
+                return false;
+            }
+        }
+
+        // The book's own play is over: no file is on its way here (see "a pause as a file comes"), and its play, which
+        // never settles now, isn't under way (see "changes of item").
+        function endMove(m) {
+            if (m && m.mine) {
+                m.mine = false;
+                if (m.settle) {
+                    m.settle();
+                }
+            }
+        }
 
         function giveWay(pm, player) {
-            if (!opts || errorsLive || !player || player === self || !player.isLocalPlayer || pm._currentPlayer !== player) {
+            if (!opts || errorsLive || pm._currentPlayer !== player || !elsewhere(pm)) {
                 return;
             }
             log('another player started as the file loaded: not played', { item: opts.item && opts.item.Id });
-            var m = moveUnderWay();
-            if (m) {
-                m.mine = false; // no file is on its way here any more (see "a pause as a file comes")
-            }
-            playsUnderWay = []; // the file's own play never settles now: the change of item is over with this start
+            endMove(ownMove);
             gaveWay = opts;
             opts = null;
-            self.streamInfo = null;
             heldOver = false;
             el.pause();
             clearElement();
+        }
+
+        function yields(streamInfo) {
+            if (streamChange(streamInfo) || !elsewhere(deps.playbackManager)) {
+                return false;
+            }
+            log('another player plays as the file comes: not played', { item: streamInfo.item && streamInfo.item.Id });
+            endMove(ownMove);
+            gaveWay = streamInfo;
+            return true;
         }
 
         // What a report of playbackManager's does first (see watchPlaybackManager).
@@ -1580,15 +1617,16 @@
         }
 
         function unanswered(streamInfo) {
-            if (gaveWay === streamInfo) {
+            var way = gaveWay === streamInfo; // see "a start elsewhere as a file loads": no Stop, nothing left behind
+            if (way) {
                 gaveWay = null;
-                return new Promise(noop); // see "a start elsewhere as a file loads": all else is done there
-            }
-            log('play after a stop between two items: not played', { item: streamInfo.item && streamInfo.item.Id });
-            endedFor(streamInfo.item, true);
-            // By Id always: the play() may have brought a copy of the item named, and it has been refused already.
-            if (changeAt && streamInfo.item && streamInfo.item.Id === named.Id) {
-                changeAt = 0; // the change of item that named it is over with it (a stop of Jellyfin's after the Stop)
+            } else {
+                log('play after a stop between two items: not played', { item: streamInfo.item && streamInfo.item.Id });
+                endedFor(streamInfo.item, true);
+                // By Id always: the play() may have brought a copy of the item named, and it has been refused already.
+                if (changeAt && streamInfo.item && streamInfo.item.Id === named.Id) {
+                    changeAt = 0; // the change of item that named it is over with it (a stop of Jellyfin's after the Stop)
+                }
             }
             self.streamInfo = opts;
             if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
@@ -1606,7 +1644,7 @@
             // the player is dropped then, and that change's start makes it current again; and a newer change to a
             // reader's item or a URL that fails reports nothing (lines 2659-2672): the player stays current with
             // nothing loaded, as with no plugin (Jellyfin's bug, Web Client Fixes').
-            if (!changePastStop()) {
+            if (!way && !changePastStop()) {
                 letGoOther(watchedPm);
             }
             return new Promise(noop);

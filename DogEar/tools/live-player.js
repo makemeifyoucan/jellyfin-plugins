@@ -925,8 +925,10 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             // start made DogEar's player current, and the song played on out of reach). Then Stop: the song's player's,
             // with nothing of DogEar's stopped (not a Stop during the song's move to its next one: with no book on its
             // way that is Jellyfin's player's own, and the next song plays after it). And the book started again plays.
-            {
-                const c = await bookComes(false, 'file');
+            // The same with the book's PlaybackInfo held, so its play() arrives once the song plays (a song asks none
+            // and often starts first): it isn't played.
+            for (const at of ['file', 'info']) {
+                const c = await bookComes(false, at);
                 const logAt = playerLog.length;
                 await start(songs.slice(1));
                 const song = await songPlays().then(() => true, () => false);
@@ -936,7 +938,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 const songOn = () => page.evaluate(() => { const o = document.querySelector('audio.mediaPlayerAudio'); return !!o && !o.paused; });
                 const after = await state(), still = await songOn();
                 const starts = bookStarts(c);
-                check('a book\'s file loads from idle, a song is picked and plays, then the file comes: the song alone plays, no start reported for the book',
+                check(`a book started from idle (held at its ${at}), a song is picked and plays, then the book comes: the song alone plays, no start reported for the book`,
                     c.ready && c.before.player === null && song && mid.player === 'htmlaudioplayer' && !!mid.el && !mid.el.src && after.player === 'htmlaudioplayer'
                     && !!after.el && !after.el.src && after.el.paused && still && starts.length === 0, { ready: c.ready, before: c.before, song, mid, after, still, starts });
                 await call('stop', false);

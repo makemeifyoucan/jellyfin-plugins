@@ -64,11 +64,13 @@ more.
   stays current with nothing loaded, as it does with no plugin installed (Jellyfin's bug, wcf-reader-fail-left-player).
   `leftBehind` names only Jellyfin's audio player (jellyfin-web's `htmlaudioplayer`, the desktop app's
   `mpvaudioplayer`), not its video player or readers.
-- A book's file still loading in `player.js` with no player current (a start from idle: a player becomes current only
-  as its start is reported, `playbackmanager.js` 12.4 line 3366) ends its load when another local player's start is
-  reported and that player is now the current one (`giveWay`, *a start elsewhere as a file loads*): its `play()` is
-  left unanswered and nothing is fired, so the two never play together, whichever was picked first. It doesn't act on
-  that player. A theme song that starts there counts as any other item.
+- A book started in `player.js` with no player current (from idle: a player becomes current only as its start is
+  reported, `playbackmanager.js` 12.4 line 3366) gives way to an item another local player plays, whichever was picked
+  first (*a start elsewhere as a file loads*): its file still loading ends its load when that player's start is
+  reported (`giveWay`), and its `play()` arriving while that player is current and holds an item isn't played
+  (`yields`). The `play()` is left unanswered and nothing is fired, so the two don't play together. It doesn't act on
+  that player. Limits: a theme song that starts there counts as any other item, and jellyfin-web reports a start for
+  a play that failed too (lines 2775-2778), so a book may give way to an item that then fails, and nothing plays.
 - Between two files `player.js` holds nothing and still answers `paused()`, which Jellyfin's bar, lock screen and
   headset controls go by: true for a Pause kept for the file that comes (`pauseNext`: that file starts paused), and for
   a file that was paused when a move stopped it, while a move is under way with no Stop (`heldOver`: no file starts
