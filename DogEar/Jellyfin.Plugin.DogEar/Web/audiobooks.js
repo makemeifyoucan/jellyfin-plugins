@@ -1194,8 +1194,12 @@
             return; // no book played on this device (the one shown can be another device's), or its stop was handled
         }
         // A paused book waiting at its skipped end credits (to end at Play or at Next: nextChapter) is over at a Stop
-        // too: nothing of it is left to hear (Will's choice, 19 Dec; it was left unfinished at about 100%).
-        var d = state.detail, waited = !!d && fileIndexOf(state.itemId) >= 0 && !!pauseKept() && atSkippedCredits(skippedCreditsStart(d));
+        // too: nothing of it is left to hear (Will's choice, 19 Dec; it was left unfinished at about 100%). Only once
+        // it has come to rest there, paused: not while a paused move is still on its way (into them, its file may never
+        // come and nobody pressed Stop; out of them, the place is still the credits'), which holds its Pause in the
+        // plan until the file plays (pauseAsTapped).
+        var d = state.detail, waited = !!d && fileIndexOf(state.itemId) >= 0 && state.playing && state.paused && !state.planned.pause
+            && !planPending() && atSkippedCredits(skippedCreditsStart(d));
         state.playing = false;
         state.paused = true;
         state.planned.pause = null;
@@ -1377,7 +1381,12 @@
             askStop();
             toast('Finished: ' + d.Book.Title);
         }
-        api.post('Books/' + d.Book.Id + '/Finished', { played: true }).catch(function () {}).then(function () {
+        api.post('Books/' + d.Book.Id + '/Finished', { played: true }).catch(function () {
+            // Not marked, and stopped (onStopped's Stop at skipped end credits): Play or Next from there may end it again.
+            if (!state.playing && state.endHandledFor === d.Book.Id) {
+                state.endHandledFor = null;
+            }
+        }).then(function () {
             if (next) {
                 return playBook(next.Id, { auto: true }).then(function () { toast('Now playing: ' + next.Title); }); // otherStart
             }

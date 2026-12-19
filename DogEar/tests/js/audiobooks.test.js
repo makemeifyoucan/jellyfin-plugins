@@ -10471,6 +10471,72 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- review round 1 (xhigh) of that fix: only a book come to rest at its skipped end credits is over
+    {
+        // Paused in Part 2, Next into the end credits' file, whose stream can't be had (Jellyfin gives up with no
+        // stop): nobody pressed Stop, and the book is not finished (found: marked finished as the empty player was seen).
+        const t = await setup('#/home', { ...CRED_ROUTES, ...SPLIT_ROUTES, __play: placedPlay });
+        await addAudio(t.w, SPLIT_IDS[1], 4 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.pmOptions.answer = item => { if (item.Id === SPLIT_IDS[2]) { throw new Error('PlaybackInfo failed'); } };
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(6000);
+        check('the credits book paused, Next into its end credits\' file, which can\'t be played: not finished', !finished(t.calls), { finished: finished(t.calls), item: playingItem(t) });
+        t.w.close();
+    }
+    for (const [what, first, then] of [
+        ['waiting at its skipped end credits, Previous, then Stop before the chapter before plays', true, '[data-act="prev"]'],
+        ['paused before them, Next, then Stop before the credits\' file comes', false, '[data-act="next"]']
+    ]) {
+        // A Stop while a paused move is still on its way: the book hasn't come to rest at its end credits (found: the
+        // move out of them finished the book, judged by the file still loaded).
+        const t = await setup('#/home', { ...CRED_ROUTES, ...SPLIT_ROUTES, __play: placedPlay });
+        await addAudio(t.w, SPLIT_IDS[1], 4 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        if (first) {
+            t.doc.querySelector('.abp-player [data-act="next"]').click();
+            await wait(5000);
+        }
+        const item = playingItem(t);
+        t.doc.querySelector('.abp-player ' + then).click();
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-act="stop"]').click();
+        await wait(4000);
+        check('the credits book paused, ' + what + ': not finished, nothing playing', item === SPLIT_IDS[first ? 2 : 1] && !finished(t.calls) && !t.hub.item(),
+            { item, finished: finished(t.calls), now: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // The Stop's Finished refused by the server (it restarts): Next on the stopped player still finishes the book,
+        // as it does for any stopped book (found: the book counted as ended on this page, and nothing could end it).
+        const t = await setup('#/home', CRED_ROUTES);
+        const ajax = t.w.ApiClient.ajax;
+        let refuse = true;
+        t.w.ApiClient.ajax = req => (refuse && /\/Finished$/.test(req.url.split('?')[0]) ? (ajax(req), REFUSED()) : ajax(req));
+        await addAudio(t.w, CRED, 20 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(5000);
+        t.doc.querySelector('.abp-player [data-act="stop"]').click();
+        await wait(3000);
+        const refused = finished(t.calls);
+        refuse = false;
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(3000);
+        check('the Stop at skipped end credits, its Finished refused, then Next on the stopped player: the book is finished (sent again)',
+            refused === 1 && finished(t.calls) === 2, { refused, finished: finished(t.calls), t: t.hub.element() && t.hub.element().currentTime });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
