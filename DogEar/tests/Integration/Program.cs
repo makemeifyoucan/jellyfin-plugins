@@ -367,6 +367,47 @@ Raise("PlaybackProgress", Prog(ch[0], 0.05));
 rp = svc.GetResume(mist, user);
 Check("near-zero report keeps a finished file finished", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks && store.Get(user.Id, ch[0].Id)!.F, $"{rp.FileIndex} {rp.PositionTicks}");
 
+// Paused during the wait (seen live on 12.4): the jump is a new play, which jellyfin-web plays, so it would undo the
+// Pause. It waits while the session's latest report says file 1 is paused, and goes when file 1 plays again; any other
+// stop drops it (dogear-autoresume-replan-drops-pause). Jellyfin keeps the session's state from its reports
+// (SessionManager.UpdateNowPlayingItem): set here by hand, as the fake session manager keeps nothing.
+PlaybackProgressEventArgs Paused(BaseItem item) { var p = Prog(item, 0.01); p.IsPaused = true; return p; }
+foreach (var how in new[] { "played again", "stopped" })
+{
+    sentPlay.Clear();
+    svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
+    session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id };
+    Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+    session.PlayState.IsPaused = true;
+    Raise("PlaybackProgress", Paused(ch[0]));
+    await Task.Delay(500);
+    var held = sentPlay.Count == 0;
+    Raise("PlaybackProgress", Paused(ch[0])); // still paused: still held
+    session.PlayState.IsPaused = false;
+    if (how == "stopped")
+    {
+        Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
+    }
+
+    Raise("PlaybackProgress", Prog(ch[0], 0.02));
+    bool jumped;
+    if (how == "played again")
+    {
+        jumped = Sent(() => sentPlay.Count > 0);
+    }
+    else
+    {
+        await Task.Delay(500);
+        jumped = sentPlay.Count == 0; // none came
+    }
+
+    Check($"folder play paused during the wait: no jump while paused, and {(how == "played again" ? "the jump at Play" : "none after a stop")}",
+        held && jumped && (how == "stopped" || (sentPlay.Count == 1 && sentPlay[0].StartIndex == 1 && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks)),
+        $"{held} {sentPlay.Count}");
+}
+
+session.NowPlayingItem = null;
+
 // natural advance to the next file shouldn't trigger anything
 sentPlay.Clear(); sentState.Clear();
 svc.ConsumeIntent(user.Id, ch[2].Id); // the jump's plan marked file 3 as its own for 30 s: a file's length later, gone
