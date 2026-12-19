@@ -3758,6 +3758,32 @@
         return book.FileCount > 1 ? 'Combine or convert' : 'Convert format';
     }
 
+    // Why the server refused, in its own words, or '': Jellyfin's ApiClient and api.upload fail with the response, and
+    // DogEar's server answers a refusal with a sentence for the listener ("The chapters changed while these were edited
+    // ...: reload the book and edit them again", "Send a JPEG, PNG, GIF or WebP image"), as text or as a JSON string.
+    // Not shown: an answer that isn't a sentence (a validation error's JSON, a proxy's HTML page), and Jellyfin's own
+    // text for any failed request (jellyfin-server 12.4 ExceptionMiddleware.cs 96-98).
+    function reasonOf(err) {
+        var read = null;
+        try {
+            read = err && typeof err.text === 'function' && err.text();
+        } catch (e) { /* read already */ }
+        return Promise.resolve(read || '').then(function (text) {
+            text = String(text || '').trim();
+            if (text[0] === '"') {
+                try {
+                    text = String(JSON.parse(text));
+                } catch (e) { /* as it came */ }
+            }
+            return !text || text.length > 300 || /^[{[<]|^Error processing request/.test(text) ? '' : text;
+        }, function () { return ''; });
+    }
+
+    // A failure's toast: the server's reason when it gave one, else the page's own words.
+    function toastWhy(err, fallback) {
+        return reasonOf(err).then(function (why) { toast(why || fallback); });
+    }
+
     // ------------------------------------------------------------------ history: pages and dialogs
 
     var screens = [];       // open plugin pages, bottom to top: {key, kind, arg, el, bound, entry}
@@ -5630,7 +5656,11 @@
             toast(done);
             bookChanged(id);
         }, function (err) {
-            toast(err && err.status === 400 ? 'These chapters can\'t be saved' : 'Could not save the chapters');
+            var refused = err && err.status === 400;
+            if (refused) {
+                bookChanged(id); // the list edited may be an old one (changed on another device): the book's own again
+            }
+            return toastWhy(err, refused ? 'These chapters can\'t be saved' : 'Could not save the chapters');
         });
     }
 
@@ -6729,14 +6759,14 @@
                         : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
                 }).then(function () {}, function (e) { return e || 1; }).then(function (coverFailed) {
                     return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
-                        toast(coverFailed ? 'Saved, but not the cover' : 'Saved');
                         detailCache = {}; // its title, series and author show on other books' pages too
                         if (coverFailed) saveBtn.disabled = false; else closeDialog(d);
                         bookChanged(book.Id);
+                        return coverFailed ? reasonOf(coverFailed).then(function (why) { toast('Saved, but not the cover' + (why ? ': ' + why : '')); }) : toast('Saved');
                     });
-                }).then(null, function () {
+                }).then(null, function (err) {
                     saveBtn.disabled = false;
-                    toast('Could not save changes');
+                    return toastWhy(err, 'Could not save changes');
                 });
             });
         }, function () {
@@ -6800,7 +6830,7 @@
                     toast('Metadata updated');
                     closeDialog(d);
                     bookChanged(book.Id);
-                }, function () { toast('Could not apply that match'); });
+                }, function (err) { toastWhy(err, 'Could not apply that match'); });
             });
         });
         search();
@@ -6971,7 +7001,7 @@
                     api.del('Books/' + book.Id + '/Originals').then(function () {
                         toast('Original files deleted');
                         api.get('Books/' + book.Id + '/Combine').then(show);
-                    }, function () { toast('Could not delete the original files'); });
+                    }, function (err) { toastWhy(err, 'Could not delete the original files'); });
                 });
             }
         });

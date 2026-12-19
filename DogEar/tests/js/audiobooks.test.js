@@ -9009,6 +9009,90 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a refusal shows the server's reason (dogear-page-server-reasons, dogear-edit-reasons-dropped): a
+    // chapter save, a cover, the edit dialog's fields, Identify's apply and Delete original files said only the page's
+    // own words; and a refused chapter save loads the book again (the list edited may be an old one)
+    {
+        const { w, calls, doc } = await setup('#/home');
+        // A response as Jellyfin's ApiClient and fetch fail with: its status, and its body read once.
+        const refusal = (status, body) => { let read = false; return { ok: false, status, text: () => (read ? Promise.reject(new TypeError('body used')) : (read = true, Promise.resolve(body))) }; };
+        const answers = {}; // a path's end -> the refusal for its next request
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => {
+            const key = Object.keys(answers).find(k => new RegExp(k + '$').test(req.url.split('?')[0]));
+            if (!key) {
+                return ajax(req);
+            }
+            const r = answers[key];
+            delete answers[key];
+            calls.push({ type: req.type, path: 'refused:' + key });
+            return Promise.reject(r);
+        };
+        const toasts = () => [...doc.querySelectorAll('.toast')].map(t => t.textContent);
+        const lastToast = () => toasts().pop();
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60, { paused: true });
+        await wait(1300);
+        await openQueue(w);
+        const rename = async title => {
+            doc.querySelector('.abp-player .abp-chapter-list [data-chapter-menu="2"]').click();
+            await wait(50);
+            await pick(doc, 'rename');
+            const form = doc.querySelector('.abp-prompt form');
+            form.querySelector('input').value = title;
+            form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+            await wait(300);
+        };
+        const loads = () => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book1').length;
+        const stale = 'The chapters changed while these were edited: reload the book and edit them again';
+        let before = loads();
+        answers['/Chapters'] = refusal(400, stale);
+        await rename('One');
+        check('reasons: a refused chapter save shows the server\'s reason', lastToast() === stale, lastToast());
+        check('reasons: ... and loads the book again', loads() > before, loads() - before);
+        // The same as a JSON string (a server that formats text so), and answers that aren't a sentence for the
+        // listener: a validation error's JSON, a proxy's page, Jellyfin's text for any failed request, no body.
+        answers['/Chapters'] = refusal(400, JSON.stringify('Each file keeps at least one chapter.'));
+        await rename('Two');
+        check('reasons: a reason sent as a JSON string is shown as its text', lastToast() === 'Each file keeps at least one chapter.', lastToast());
+        const own = [];
+        for (const [status, body] of [[400, '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred."}'], [502, '<html><body>Bad gateway</body></html>'],
+            [500, 'Error processing request.'], [400, ''], [500, 'x'.repeat(400)]]) {
+            answers['/Chapters'] = refusal(status, body);
+            await rename('T' + own.length);
+            own.push(lastToast());
+        }
+        check('reasons: an answer that isn\'t a sentence for the listener leaves the page\'s own words',
+            own.join('|') === 'These chapters can\'t be saved|Could not save the chapters|Could not save the chapters|These chapters can\'t be saved|Could not save the chapters', own.join('|'));
+        before = loads();
+        answers['/Chapters'] = { status: 500 };
+        await rename('Three');
+        check('reasons: a failure that isn\'t a refusal (no 400) doesn\'t load the book again', lastToast() === 'Could not save the chapters' && loads() === before, lastToast() + ' ' + (loads() - before));
+
+        // The edit dialog: the cover's reason after "Saved, but not the cover", the fields' in place of "Could not save changes".
+        const openEditor = async () => {
+            doc.querySelector('.abp-player [data-act="more"]').click();
+            await wait(50);
+            await pick(doc, 'edit');
+            await wait(150);
+            return [...doc.querySelectorAll('.abp-edit.formDialog form')].pop();
+        };
+        const form = await openEditor();
+        const save = async () => { form.dispatchEvent(new w.Event('submit', { cancelable: true })); await wait(300); };
+        form.querySelector('[name="coverUrl"]').value = 'ftp://example.org/c.jpg';
+        answers['/ImageUrl'] = refusal(400, 'Enter an http(s) image address');
+        await save();
+        check('reasons: a refused cover shows the server\'s reason after the page\'s words', lastToast() === 'Saved, but not the cover: Enter an http(s) image address', lastToast());
+        form.querySelector('[name="coverUrl"]').value = '';
+        const disk = 'DogEar couldn\'t save the book\'s edits to disk (see the server log); they apply until the server restarts';
+        answers['/Edit'] = refusal(500, disk);
+        await save();
+        check('reasons: the edit dialog\'s fields refused: the server\'s reason, the dialog still open with Save enabled',
+            lastToast() === disk && !!form.isConnected && !form.querySelector('[type=submit]').disabled, lastToast());
+        form.closest('.formDialog').querySelector('.btnCancel').click();
+        await wait(300);
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 
