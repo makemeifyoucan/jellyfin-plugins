@@ -11296,6 +11296,69 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- review round 4 (high) of that fix: Jellyfin's own move away from the credits, and the book back
+    // after another one
+    for (const [delay, after, where] of [[1500, 300, 'before Jellyfin has stopped the book'], [400, 1000, 'once Jellyfin has stopped the book for it']]) {
+        // Jellyfin's own play of the book's file from its first minute while the book rests there (its item page, a
+        // queue entry, another client), then Stop before it plays: the listener had left the credits, and the book is
+        // not finished (found: finished; only DogEar's own starts and seeks ended the rest).
+        const t = await restingAtCredits();
+        t.pmOptions.delay = delay;
+        t.pm.play({ items: [t.itemFor(CRED)], startPositionTicks: MIN }).catch(() => {});
+        await wait(after);
+        const loaded = !!t.hub.item();
+        t.pm.stop();
+        await wait(4000);
+        check(`the credits book at rest at its skipped end credits, Jellyfin's own play of its file, then Stop ${where}: not finished`,
+            t.rests && loaded === (delay > 1000) && !finished(t.calls), { rests: t.rests, loaded, finished: finished(t.calls), item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // The same by a pick in Jellyfin's queue (the book's file again, from its start: a move, not a play), Stop once
+        // Jellyfin has stopped the book for it: its stop named the item that comes, and the rest was over.
+        const t = await restingAtCredits();
+        t.pmOptions.delay = 400;
+        const entry = (await t.pm.getPlaylist())[0];
+        Promise.resolve(t.pm.setCurrentPlaylistItem(entry.PlaylistItemId)).catch(() => {});
+        await wait(600);
+        const loaded = !!t.hub.item();
+        t.pm.stop();
+        await wait(4000);
+        check('the credits book at rest at its skipped end credits, its entry picked in Jellyfin\'s queue, then Stop once Jellyfin has stopped the book for it: not finished',
+            t.rests && !loaded && !finished(t.calls), { rests: t.rests, loaded, finished: finished(t.calls), item: playingItem(t) });
+        t.w.close();
+    }
+    for (const own of [true, false]) {
+        // After the Stop there marked the book finished, another book plays; then the book comes back 10 s before its
+        // end credits with no stop between, by DogEar's Play on its page or by Jellyfin's own play of its file: it ends
+        // at them again and the next book starts (found: its end still counted as handled, as nothing had stopped).
+        const PAGE5 = 'fedc0000000000000000000000000005';
+        let late = false;
+        const t = await restingAtCredits({ ['Audiobooks/Locate/' + PAGE5]: { LibraryId: 'abc00000000000000000000000000001', BookId: 'book5', Author: 'A' },
+            __play: plan => (late && plan.BookId === 'book5' ? Object.assign(plan, { StartPositionTicks: (28 * 60 - 10) * TICKS }) : plan) });
+        t.doc.querySelector('.abp-player [data-act="stop"]').click();
+        await wait(3000);
+        const stopped = finished(t.calls);
+        await addAudio(t.w, B1, 60); // another book plays
+        await wait(1500);
+        const other = playingItem(t) === B1;
+        late = true;
+        if (own) {
+            t.w.location.hash = '#/details?id=' + PAGE5 + '&serverId=srv1';
+            await wait(800);
+            t.doc.querySelector('.abp-book [data-act="resume"]').click();
+            await waitFor(() => playingItem(t) === CRED && !t.hub.element().paused, 6000);
+        } else {
+            await addAudio(t.w, CRED, 28 * 60 - 10);
+        }
+        await wait(1500);
+        playTo(t.w, t.hub.element(), 28 * 60 + 0.5);
+        await wait(3000);
+        check(`the Stop at skipped end credits, another book, then the book again by ${own ? 'DogEar\'s Play' : 'Jellyfin\'s own play'} 10 s before them: it ends there again, the next book started`,
+            t.rests && other && stopped === 1 && finished(t.calls) === 2 && nextStarted(t.calls) === 1, { rests: t.rests, other, stopped, finished: finished(t.calls), next: nextStarted(t.calls) });
+        t.w.close();
+    }
+
     // ---------------- DogEar's Stop of a start on its way, then the listener's own play of that start's file
     // (dogear-play-after-stopped-start-stopped): book 2's Part 1 plays, Part 3 is tapped in the chapter list, the server
     // has answered, DogEar's Stop; 2 s on Jellyfin plays Part 3 (the item page's Play): it plays (found: stopped as the
