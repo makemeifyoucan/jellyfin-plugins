@@ -383,10 +383,14 @@
         var later = function () {
             return out.got && out.got.k > k;
         };
+        var asked = Date.now();
         var p = out.p = api.get('Books/' + bookId).then(function (d) {
             if (newest()) {
                 cache[bookId] = { t: Date.now(), detail: d };
                 detailArrived(bookId, d);
+                if (cache === detailCache) {
+                    sleepPrefsArrived(d, asked);
+                }
             }
             if (!later()) {
                 out.got = { k: k, d: d };
@@ -1402,7 +1406,8 @@
             }
         }).then(function () {
             if (next) {
-                return playBook(next.Id, { auto: true }).then(function () { toast('Now playing: ' + next.Title); }); // otherStart
+                // otherStart. Told only when its start was sent (playBook): a failed one has told why.
+                return playBook(next.Id, { auto: true }).then(function (sent) { return sent && toast('Now playing: ' + next.Title); });
             }
         }).then(refreshShelfSoon);
     }
@@ -1664,18 +1669,25 @@
 
     var SLOW_MS = 3000;
     var RESPONSE_EVENTS = { Seek: ['seeked'], Stop: ['emptied', 'pause'] };
+    var STALE_MS = 30000;
     var awaiting = null; // {command, at}
 
+    // Only while the player holds a file: with nothing loaded no event answers (a second tap on Stop), and the next
+    // pause, minutes later, would be told as a slow stop.
     function expectResponse(command) {
-        awaiting = RESPONSE_EVENTS[command] ? { command: command, at: Date.now() } : null;
+        awaiting = RESPONSE_EVENTS[command] && audioEl() ? { command: command, at: Date.now() } : null;
     }
 
+    // An event over 30 s after the command isn't its answer (the command had none): nothing is told.
     function responded(eventName) {
         if (!awaiting || RESPONSE_EVENTS[awaiting.command].indexOf(eventName) < 0) {
             return;
         }
         var ms = Date.now() - awaiting.at, command = awaiting.command;
         awaiting = null;
+        if (ms > STALE_MS) {
+            return;
+        }
         diag('responded', { c: command, ms: ms });
         if (ms > SLOW_MS) {
             sendDiagnostics('slow ' + command.toLowerCase() + ': ' + Math.round(ms / 100) / 10 + ' s');
@@ -1718,17 +1730,24 @@
             state.pickedBook = null; // the device controlled from here has it
             // DogEar on the device controlled from here starts it, as it would from its own player, and reports it.
             var to = remote, name = to.name || 'the other device', asked = to.asked = normId(bookId);
-            sendRemote(to.id, 'play', { tab: to.tab, book: bookId, opts: opts }).then(function (s) {
+            var sent = sendRemote(to.id, 'play', { tab: to.tab, book: bookId, opts: opts }).then(function (s) {
                 if (s !== 'sent') {
-                    return remote === to && toast('Could not start playback on ' + name); // none once userChanged
+                    if (remote === to) {
+                        toast('Could not start playback on ' + name); // none once userChanged
+                    }
+                    return false;
                 }
                 setTimeout(function () {
                     if (remote === to && to.asked === asked && !(to.last && normId(to.last.book) === asked)) {
                         toast('The book didn\'t start on ' + name);
                     }
                 }, 15000);
+                return true;
             });
-            return loadDetail(bookId).then(function () {}, function () { toast('Could not start playback'); });
+            return loadDetail(bookId).then(function () { return sent; }, function () {
+                toast('Could not start playback');
+                return false;
+            });
         }
         var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null, auto: !!opts.auto }; // see planPending
         // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
@@ -1770,15 +1789,17 @@
             planned.at = 0;
             tickSoon();
             toast('Could not start playback');
+            return false;
         });
     }
 
     // The server's answer to a start playBook asked for (start: its record planned, opts, the local player pm or none,
-    // send, the book's details on their way, pressedAt, overtaken): played here, or the error told.
+    // send, the book's details on their way, pressedAt, overtaken): played here, or the error told. Its promise tells
+    // whether the start was sent, as playBook's does (bookEnded).
     function planAnswered(start, plan) {
         var planned = start.planned, opts = start.opts, pm = start.pm, overtaken = start.overtaken;
         if (overtaken()) {
-            return; // a newer start was asked for meanwhile, or a Stop or the book's end overtook this one
+            return false; // a newer start was asked for meanwhile, or a Stop or the book's end overtook this one
         }
         if (!plan || plan.Error || !plan.ItemIds) {
             planned.at = 0; // nothing to wait for: where the player is counts again
@@ -1790,7 +1811,7 @@
             } else {
                 toast('Could not start playback'); // an answer with no files (DogEar's server always names them)
             }
-            return;
+            return false;
         }
         planned.file = normId(plan.ItemIds[plan.StartIndex || 0]);
         planned.same = planned.file === playingId();
@@ -1813,8 +1834,8 @@
         });
         return start.detail.then(function (d) {
             if (overtaken() || planned.failed) {
-                return; // a newer start was asked for meanwhile (the place and the sleep timer are its own), a Stop, or
-                // the start's play failed (what plays is still the last book's: look shows it again)
+                return false; // a newer start was asked for meanwhile (the place and the sleep timer are its own), a Stop,
+                // or the start's play failed (what plays is still the last book's: look shows it again)
             }
             // A speed picked since this start was asked (setRate, with no file yet), or whose save the server hadn't
             // answered by then, may not be in these details: it stays.
@@ -1839,6 +1860,7 @@
                 sleepJumped(); // a start at another place (a seek across files, a bookmark)
             }
             render();
+            return true;
         });
     }
 
@@ -2612,13 +2634,25 @@
     // same on every device, offered first in the timer's menu.
     var sleepPrefs = { loaded: false, timer: null, bedtime: null };
 
-    // From the first book detail that has them; changed here after that.
+    // From the first book detail that has them, should none have arrived yet (sleepPrefsArrived); changed here too.
     function sleepPrefsFrom(d) {
-        var st = d && d.Settings;
-        if (st && !sleepPrefs.loaded) {
-            sleepPrefs = { loaded: true, timer: st.SleepTimer || null, bedtime: st.BedtimeHour >= 0 ? st.BedtimeHour : null };
+        if (!sleepPrefs.loaded) {
+            sleepPrefsArrived(d, Infinity);
         }
         return sleepPrefs;
+    }
+
+    // They are taken from each book's details as they arrive fresh from the server (loadDetail; asked: when it was asked
+    // for them), so a bedtime set or turned off on another device reaches a page left open for days (a TV, the desktop
+    // app). Not from details asked for before the server answered a save from here (settingsChanged): they may not hold
+    // it. The same object throughout: the bedtime menu keeps it while it is open.
+    function sleepPrefsArrived(d, asked) {
+        var st = d && d.Settings, c = settingsChanged;
+        if (st && !(c && c.at > asked)) {
+            sleepPrefs.loaded = true;
+            sleepPrefs.timer = st.SleepTimer || null;
+            sleepPrefs.bedtime = st.BedtimeHour >= 0 ? st.BedtimeHour : null;
+        }
     }
 
     function sleepChoiceName(choice) {
@@ -7593,10 +7627,14 @@
             // Signed out and in between two of watchRemote's looks, which see Jellyfin's same choice of device: the last
             // user's control of it and its book go. No bye: the new user's token would send it for the last user's watch.
             leaveRemote(true);
-            if (!state.itemId) {
-                state.detail = null;
-                render();
-            }
+        }
+        // The last user's book goes too, with what was theirs in it (speed, a credits chapter picked, the sleep timer),
+        // unless it plays here: a file of it the new user plays from Jellyfin's pages is looked up as theirs.
+        if (!state.itemId) {
+            state.detail = null;
+            state.creditsAllowed = null;
+            clearSleep();
+            render();
         }
         earlyHome = null;
         shelfAt = 0;

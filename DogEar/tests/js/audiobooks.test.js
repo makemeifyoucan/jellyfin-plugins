@@ -11319,6 +11319,120 @@ run(async () => {
         t.w.close();
     }
 
+    // ================================================================ the review before 0.9.7.0: its low findings 1, 2, 3
+    // and 5 (dogear-audiobooks-review-low)
+
+    // ---------------- 1. the bedtime hour and the last timer set on another device reach a page left open: taken from
+    // each book's details as they arrive (found: only from the first details of the page's life). Not from details asked
+    // for before a save from here was answered.
+    {
+        const t = await setup('#/home', withSettings({ SleepTimer: '30', BedtimeHour: -1 }));
+        await addAudio(t.w, A1, 12 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        const bedtime = async () => {
+            t.doc.querySelector('.abp-player [data-act="sleep"]').click();
+            await wait(50);
+            const menu = [...t.doc.querySelectorAll('.abp-menu')].pop(), text = menu.querySelector('[data-id="bedtime"]').textContent;
+            const first = menu.querySelector('[data-id]').getAttribute('data-id');
+            t.w.history.back();
+            await wait(200);
+            return first + ' ' + text.replace(/\s+/g, ' ').trim();
+        };
+        const before = await bedtime();
+        t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { SleepTimer: '45', BedtimeHour: 22 } }); // on another device
+        await wait(16000); // the copy kept is over 15 s old
+        t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        await openQueue(t.w);
+        const after = await bedtime();
+        check('sleep settings changed on another device: the next details of a book bring them to a page left open',
+            /^30 .*Off/.test(before) && /^45 .*From 22:00/.test(after), before + ' | ' + after);
+        // Details asked for (answering in 1 s), then the bedtime turned off here: the old answer doesn't put it back.
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => { const r = getJSON(url); return /\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) ? r.then(x => wait(1000).then(() => x)) : r; };
+        await wait(16000);
+        t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1&again=1';
+        await wait(300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="sleep"]').click();
+        await wait(50);
+        await pick(t.doc, 'bedtime');
+        await pick(t.doc, 'off');
+        await wait(1500);
+        const kept = await bedtime();
+        check('... not from details asked for before a change saved here was answered', /Off/.test(kept) && settingsPosts(t.calls).some(b => /"BedtimeHour":-1/.test(b)), kept);
+        t.w.close();
+    }
+
+    // ---------------- 2. the book's end, the next book's start refused: no "Now playing" (found: told on every path)
+    {
+        const toasts = [];
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __deps: { toast: text => toasts.push(text) },
+            __play: (plan) => (plan.BookId === 'book6' ? { Error: 'no-session' } : plan) }));
+        const a = await addAudio(t.w, CRED, 28 * 60 - 6);
+        await wait(300);
+        await seekTo(t.w, a, 28 * 60 + 1, () => finished(t.calls) === 1 && nextStarted(t.calls) === 1);
+        await wait(1500);
+        check('the book\'s end, the next book\'s start refused: its error told, not "Now playing"',
+            finished(t.calls) === 1 && nextStarted(t.calls) === 1 && toasts.some(x => /Could not start playback/.test(x)) && !toasts.some(x => /Now playing/.test(x)), toasts.join(' | '));
+        t.w.close();
+    }
+    {
+        const toasts = [];
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __deps: { toast: text => toasts.push(text) } }));
+        const a = await addAudio(t.w, CRED, 28 * 60 - 6);
+        await wait(300);
+        await seekTo(t.w, a, 28 * 60 + 1, () => finished(t.calls) === 1 && nextStarted(t.calls) === 1);
+        await wait(1500);
+        check('the book\'s end, the next book started: "Now playing" told', toasts.some(x => /Now playing: Saga Book Two/.test(x)), toasts.join(' | '));
+        t.w.close();
+    }
+
+    // ---------------- 3. a Stop with nothing loaded (while a play is on its way), then a pause seconds later: no "slow
+    // stop" told (found: the Stop waited for an answer for ever); nor after a Stop that nothing answered within 30 s
+    {
+        const slow = t => t.calls.filter(c => c.path === 'Audiobooks/Diagnostics').map(c => c.body.Reason);
+        const t = await stoppedBook({ __pm: { delay: 3000 } });
+        t.pm.play({ items: [t.itemFor(A1)] }).catch(() => {}); // on its way: the player holds nothing yet
+        await wait(200);
+        const empty = !t.hub.item();
+        t.player().querySelector('[data-act="stop"]').click();
+        await wait(8000);
+        const a = await addAudio(t.w, A1, 60);
+        await wait(1300);
+        t.w.__t.pm.pause();
+        await wait(500);
+        check('a Stop with nothing loaded, a pause 10 s on: no slow stop told', empty && a.paused && !slow(t).length, slow(t).join(' | '));
+        t.w.close();
+
+        const u = await setup('#/home');
+        const b = await addAudio(u.w, A1, 60);
+        await wait(1300);
+        await openQueue(u.w);
+        u.pm.stop = () => Promise.resolve(); // a Stop nothing answers
+        u.doc.querySelector('.abp-player [data-act="stop"]').click();
+        await wait(40000);
+        u.w.__t.pm.pause();
+        await wait(500);
+        check('a Stop nothing answered, a pause 40 s on: not told as a slow stop', b.paused && !slow(u).length, slow(u).join(' | '));
+        u.w.close();
+    }
+
+    // ---------------- 5. someone else signs in without a reload, then plays a file of the last user's book from
+    // Jellyfin's page: their own settings apply (found: the last user's speed, kept with the book's details)
+    {
+        const t = await stoppedBook(withSettings({ Speed: 1.75 }));
+        t.w.ApiClient.getCurrentUserId = () => 'user2';
+        t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { Speed: 1.25 } });
+        t.w.location.hash = '#/home?u=2';
+        await wait(1000);
+        const a = await addAudio(t.w, A1, 60);
+        await wait(1300);
+        check('user switch: a file of the last user\'s book plays at the new user\'s speed', a.playbackRate === 1.25, a.playbackRate);
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
