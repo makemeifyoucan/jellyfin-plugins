@@ -71,7 +71,7 @@
         paused: true,
         playing: false,        // something from a book is loaded in the player
         planned: { at: 0 },    // the last start playBook asked for, its record (planPending, keepPause, watchStart)
-        resolving: false,      // the playing file's book is being loaded
+        resolving: null,       // the id of the playing file whose book is being loaded
         creditsAllowed: null,  // {book, index}: a credits chapter the listener picked on purpose (creditsPick)
         pickedBook: null,      // {id, file, pos}: the stopped book whose place was picked since its stop, and its place before
                                // (stoppedHere, dropPick)
@@ -665,8 +665,8 @@
         pauseAsTapped();
 
         var id = playingId();
-        if (state.resolving) {
-            return;
+        if (state.resolving && state.resolving === id) {
+            return; // another file playing meanwhile is looked up at once; the older answer goes nowhere (resolveNewFile)
         }
 
         // A failed look-up is tried again 5 s on, or at once with a newer answer for its book (loadDetail).
@@ -745,27 +745,32 @@
     // until this one's are known (applySavedRate, applySavedBoost), plain if it turns out to be none.
     // known: the book's details, a newer answer after this file's look-up failed (a forced request would ask again).
     // came: the file is new to the player (its book may end again: endAgain), not one that never left it, looked up again.
+    // Its answer acts only while the file is still the one followed (mine): a slow one (a weak network) for a file that
+    // another has replaced since changes nothing.
     function resolveNewFile(id, known, came) {
         state.playing = false;
         state.pickedBook = null;
-        state.resolving = true;
+        state.resolving = id;
+        var mine = function () {
+            return state.itemId === id;
+        };
         // The file is no book's, or its look-up failed: the book shown before it goes, with its sound and its timer. Not
         // one a start of DogEar's since has shown (after a Stop, its details come before this answer): that one plays.
         var plan = state.planned;
         resolveItem(id).then(function (bookId) {
             if (!bookId) {
-                if (state.planned === plan) {
+                if (state.planned === plan && mine()) {
                     state.detail = null;
                     plainSound();
                     clearSleep(); // a book's timer, not this one's
                 }
-                if (bookId === null) {
+                if (bookId === null && mine()) {
                     retryResolve(id);
                 }
                 return;
             }
             return (known ? Promise.resolve(known) : loadDetail(bookId, true)).then(function (d) {
-                if (state.itemId === id) {
+                if (mine()) {
                     state.detail = d;
                     state.fileIndex = Math.max(0, fileIndexOf(id));
                     state.pos = 0; // not the last book's place, should the player let go of the file unread
@@ -778,6 +783,9 @@
                 }
             });
         }).catch(function (err) {
+            if (!mine()) {
+                return;
+            }
             if (state.planned === plan) {
                 state.detail = null;
             }
@@ -785,7 +793,9 @@
                 retryResolve(id);
             }
         }).then(function () {
-            state.resolving = false;
+            if (state.resolving === id) {
+                state.resolving = null;
+            }
             tick(); // show the real position straight away
         });
     }

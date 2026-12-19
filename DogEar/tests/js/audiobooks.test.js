@@ -11696,6 +11696,38 @@ run(async () => {
         t.w.close();
     }
 
+    // ================================================================ a slow look-up of one file, then another file plays
+    // (dogear-slow-lookup-holds-next-look)
+    for (const after of ['book', 'no book', 'failed']) {
+        // Book 2's file starts, its look-up (Resolve) slow (10 s); a second later the listener plays book 1's file from
+        // Jellyfin's pages: book 1 is looked up at once and shown, at its speed; book 2's late answer changes nothing
+        // (found: book 1 waited for book 2's answer, ~9 s with nothing of it shown). Also when that late answer says
+        // the file is no book's, or fails.
+        const t = await setup('#/home', withSettings({ Speed: 1.5 }));
+        await wait(500);
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => {
+            if (!new URL(url).pathname.endsWith('/Audiobooks/Resolve/' + B1)) {
+                return getJSON(url);
+            }
+            return wait(10000).then(() => (after === 'book' ? getJSON(url) : after === 'no book' ? Promise.reject(Object.assign(new Error('404'), { status: 404 }))
+                : REFUSED()));
+        };
+        await addAudio(t.w, B1, 60);
+        await wait(1000);
+        const a = await addAudio(t.w, A1, 60);
+        await wait(1500);
+        const asked = t.calls.some(c => c.path === 'Audiobooks/Resolve/' + A1 || c.path === 'Audiobooks/Books/book1');
+        await openQueue(t.w);
+        const title = () => (t.doc.querySelector('.abp-player .abp-title') || {}).textContent || '';
+        const early = title(), rate = a.playbackRate;
+        await wait(10000); // book 2's answer comes
+        const late = title();
+        check(`a slow look-up of one file (its answer: ${after}), then another book's file plays: looked up at once, shown, at its speed; the late answer changes nothing`,
+            asked && /Project Hail Mary/.test(early) && rate === 1.5 && /Project Hail Mary/.test(late) && a.playbackRate === 1.5, { asked, early, rate, late, after: a.playbackRate });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
