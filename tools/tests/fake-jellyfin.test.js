@@ -5,20 +5,28 @@
 // holds the fake against 12.4). A change to the fake that is meant to keep its behaviour leaves every line as it is.
 // One that is meant to change it changes the lines it means to, in the same commit: a failed check prints the whole
 // trace it got, ready to compare and copy.
-// The player here is a small stand-in that keeps its own state and uses no media element, so a change to the fake's
+// The players here are small stand-ins that keep their own state and use no media element, so a change to the fake's
 // media element moves nothing in this file.
+// The first half is the manager around one player (the second argument), the second half the manager with a list of
+// players (options.players), which follows jellyfin-web 12.4's playbackmanager.js: its lines were read against that
+// file, and a comment cites the line where one matters.
 // npm ci (once, at the repository root), then: node tools/tests/fake-jellyfin.test.js
 // FAKE_JELLYFIN=<file>: another copy of the fake (an older one, to see what a change moved).
 // A new section: a function of its own under a "// ---- " header, added to SECTIONS at the end and to this map.
 //
 // Map of the sections, in order:
-//   shared helpers (turns, the items, the stand-in player, the trace, setup, pinned)
+//   shared helpers (turns, the items, the stand-in player, the trace, the pages, pinned, called)
 //   One player (the second argument):
 //     a play; stop(); a queue of two played through; a play over a playing item; a seek the player does itself; a seek
 //     that changes the stream; a play that fails; an item the player does not take; a next item the player does not
 //     take; the public methods with no current player; the waits of a play; a player attached later
 //   The stand-ins (options.jellyfinPlayer, options.videoPlayer):
 //     Jellyfin's own player; the Android app's video player
+//   A list of players (options.players):
+//     the order by priority; the player for an item; from one player to another and back; a queue across two players;
+//     a next item nobody takes; a first item nobody takes; a play rejected on its way; a stop from a player that is
+//     not current; the progress timer's tick; the public methods (no current player, the current one, another given,
+//     a null given); physical volume control; what is refused
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -49,16 +57,17 @@ const PROFILE = {
 // HTML player's currentTime()), a source while it holds one, and 'stopped' when a stop or an end takes the source away
 // (an HTML player's onEndedInternal). It takes Audio items, but for one marked notMine. Every call that matters goes
 // into the trace under its tag. Switches a test sets: failing (a function of the stream info: its play rejects),
-// canSeek (false: playbackManager has to change the stream to seek).
-function standIn(window, Events, log, tag) {
+// canSeek (false: playbackManager has to change the stream to seek), noProfile (its device profile rejects).
+// more: properties of its own, over these (a name, an id, a priority, what it takes).
+function standIn(window, Events, log, tag, more) {
     const p = {
         name: 'Pin Player', id: 'pinplayer', ms: 0, length: 600, volume: 100, muted: false, isPaused: false, rate: 1, src: null,
-        failing: null, canSeek: true, playedAt: [],
+        failing: null, canSeek: true, noProfile: false, playedAt: [],
         canPlayMediaType: type => type === 'Audio',
         canPlayItem: item => !item.notMine,
         getDeviceProfile(item, options) {
             log(`${tag} getDeviceProfile ${item.Id}${options && options.isRetry ? ' (a retry)' : ''}`);
-            return window.Promise.resolve(PROFILE);
+            return p.noProfile ? window.Promise.reject(new Error('the stand-in has no profile')) : window.Promise.resolve(PROFILE);
         },
         play(streamInfo) {
             p.playedAt.push(Date.now());
@@ -111,7 +120,7 @@ function standIn(window, Events, log, tag) {
         getSupportedPlaybackRates: () => [{ id: 0.5 }, { id: 1 }, { id: 1.5 }],
         getBufferedRanges: () => []
     };
-    return p;
+    return Object.assign(p, more);
 }
 
 // The trace: playbackManager's events, its reports to the server and its messages, in the order they come, beside the
@@ -139,30 +148,59 @@ function traced(pm, Events, log, tags) {
     record(pm.jellyfinPlays, id => `Jellyfin's player plays ${id}`);
 }
 
-// A page with the fake's playbackManager and the stand-in as its one player (attach false: made without it).
-function setup(options, attach) {
+// A page: its window, its trace, and stand-ins made under a tag (add), each with its own 'playbackstart' and
+// 'playbackstop' in the trace. manage(pm) puts the manager's lines in the trace too and gives since(): what has
+// happened since the last call, and the state it left (the current player and the queue).
+function page() {
     const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
     const window = dom.window;
     const Events = eventsOf(window);
     const trace = [];
     const log = line => trace.push(line);
-    const player = standIn(window, Events, log, 'pin');
-    Events.on(player, 'playbackstart', (e, state) => log(`pin playbackstart: ${state.NowPlayingItem.Id}`));
-    Events.on(player, 'playbackstop', (e, state) => log(`pin playbackstop: ${state.NowPlayingItem ? state.NowPlayingItem.Id : 'nothing'}`));
-    const pm = makePlaybackManager(window, attach === false ? null : player, Object.assign({ errorDelay: 0 }, options));
-    const tags = new Map([[player, 'pin']]);
-    if (pm.jellyfinPlayer) {
-        tags.set(pm.jellyfinPlayer, "Jellyfin's");
-    }
-    traced(pm, Events, log, tags);
-    // What has happened since the last call, and the state it left: the current player and the queue.
-    const since = () => {
-        const lines = trace.splice(0);
-        lines.push(`(current: ${pm.getCurrentPlayer() ? tags.get(pm.getCurrentPlayer()) : 'none'}; queue: ${pm.playlist.map(i => i.Id).join() || 'empty'} at ${pm.index})`);
-        return lines;
+    const tags = new Map();
+    const add = (tag, more) => {
+        const p = standIn(window, Events, log, tag, more);
+        tags.set(p, tag);
+        Events.on(p, 'playbackstart', (e, state) => log(`${tag} playbackstart: ${state.NowPlayingItem.Id}`));
+        Events.on(p, 'playbackstop', (e, state) => log(`${tag} playbackstop: ${state.NowPlayingItem ? state.NowPlayingItem.Id : 'nothing'}`));
+        return p;
     };
-    return { window, Events, player, pm, log, since };
+    const manage = pm => {
+        if (pm.jellyfinPlayer) {
+            tags.set(pm.jellyfinPlayer, "Jellyfin's");
+        }
+        traced(pm, Events, log, tags);
+        return () => {
+            const lines = trace.splice(0);
+            lines.push(`(current: ${pm.getCurrentPlayer() ? tags.get(pm.getCurrentPlayer()) : 'none'}; queue: ${pm.playlist.map(i => i.Id).join() || 'empty'} at ${pm.index})`);
+            return lines;
+        };
+    };
+    return { window, Events, log, tags, add, manage };
 }
+
+// A page with the fake's playbackManager and the stand-in as its one player (attach false: made without it).
+function setup(options, attach) {
+    const t = page();
+    const player = t.add('pin');
+    const pm = makePlaybackManager(t.window, attach === false ? null : player, Object.assign({ errorDelay: 0 }, options));
+    return Object.assign(t, { player, pm, since: t.manage(pm) });
+}
+
+// A page with a list of players: each a stand-in under its tag (its name and id too), with what is given for it.
+// audio and video are the two most sections use: one takes Audio items, the other Video items. The server answers
+// DirectPlay for every item (options.answer), so that a video's play does not depend on how the fake server answers
+// for videos.
+function setupList(specs, options) {
+    const t = page();
+    const players = specs.map(([tag, more]) => t.add(tag, Object.assign({ name: tag, id: tag }, more)));
+    const pm = makePlaybackManager(t.window, null, Object.assign({ players, errorDelay: 0, answer: () => 'DirectPlay' }, options));
+    const by = {};
+    players.forEach(p => { by[p.name] = p; });
+    return Object.assign(t, { players, by, pm, since: t.manage(pm) });
+}
+const AUDIO = ['audio', {}];
+const VIDEO = ['video', { canPlayMediaType: type => type === 'Video' }];
 
 // One check: the lines a scenario gave are the lines written here. A failure prints what it gave.
 function pinned(name, got, expected) {
@@ -462,11 +500,12 @@ async function aNextItemThePlayerDoesNotTake() {
 // the same through duration and seek (4012, 4021); increasePlaybackRate and decreasePlaybackRate throw a TypeError,
 // where 12.4's do nothing (1117, 1136); getVolume returns nothing, where 12.4's returns 1 (1198).
 // Each as a line: what it returned, or what it threw (an Error's message; of another kind, its name, as its message
-// is Node's own wording).
+// is Node's own wording). An item or a media source in what it returned is written as its id.
+const byId = (key, value) => (value && typeof value === 'object' && value.Id ? '<' + value.Id + '>' : value);
 function called(pm, name, ...args) {
     try {
         const value = pm[name](...args);
-        return `${name}: ${value && typeof value.then === 'function' ? 'a promise' : JSON.stringify(value)}`;
+        return `${name}: ${value && typeof value.then === 'function' ? 'a promise' : JSON.stringify(value, byId)}`;
     } catch (e) {
         return `${name}: throws ${e.name === 'Error' ? JSON.stringify(e.message) : e.name}`;
     }
@@ -698,11 +737,679 @@ async function theVideoPlayer() {
     ]);
 }
 
+// ---- a list: the order by priority
+
+// initMediaPlayer (playbackmanager.js v12.4 lines 3717-3721) sorts the list each time a player joins it.
+async function theOrderByPriority() {
+    const t = setupList([['c', { priority: 2 }], ['a', { priority: -1 }], ['b', {}], ['b2', { priority: 0 }]]);
+    const order = () => t.pm.getPlayers().map(p => p.name).join();
+    check('a list: by priority, lowest first, equal ones in the order given', order() === 'a,b,b2,c', order());
+    check('a list: each player is set up (local, an empty currentState)',
+        t.players.every(p => p.isLocalPlayer === true && JSON.stringify(p.currentState) === '{}'));
+    check('a list: pm.player is null, and getPlayers() is one list', t.pm.player === null && t.pm.getPlayers() === t.pm.getPlayers());
+    const first = t.add('first', { name: 'first', id: 'first', priority: -5 }), last = t.add('last', { name: 'last', id: 'last' });
+    check('a list: pm.attach returns the manager', t.pm.attach(first) === t.pm);
+    t.pm.attach(last);
+    check('a list: pm.attach puts a player in by its priority, after its equals', order() === 'first,a,b,b2,last,c', order());
+    check('a list: an attached player is set up too', first.isLocalPlayer === true && JSON.stringify(first.currentState) === '{}');
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    t.since();
+    first.ms = 2000;
+    first.pause();
+    pinned('a list: an attached player gets the play, and its pause is reported', t.since(), [
+        'report progress: b1 at 20000000, paused, on pause',
+        '(current: first; queue: b1 at 0)'
+    ]);
+}
+
+// ---- a list: the player for an item
+
+// getPlayer (3054-3070): canPlayMediaType, then canPlayItem if the player has one. Every player is asked, as 12.4's
+// filter asks them; the first by priority that takes the item plays it.
+async function thePlayerForAnItem() {
+    const asked = [];
+    const asks = (tag, takes) => (item, playOptions) => {
+        asked.push(`${tag} is asked for ${item.Id}${playOptions ? '' : ', with no play options'}`);
+        return takes(item);
+    };
+    const t = setupList([
+        ['plain', { priority: 3, canPlayItem: undefined }],
+        ['picky', { priority: 1, canPlayItem: asks('picky', item => !item.notMine) }],
+        ['other', { priority: 2, canPlayItem: asks('other', item => !!item.forOther) }]]);
+    const played = async item => {
+        await t.pm.play({ items: [item] });
+        await turns();
+        return asked.splice(0).concat(t.since().filter(line => / play |current/.test(line)));
+    };
+    pinned('a list: the first player by priority that takes the item', await played(book('b1')), [
+        'picky is asked for b1',
+        'other is asked for b1',
+        'picky play b1 DirectPlay from 0',
+        '(current: picky; queue: b1 at 0)'
+    ]);
+    pinned('a list: the next one that takes it, when the first does not', await played(book('b2', { notMine: true, forOther: true })), [
+        'picky is asked for b2',
+        'other is asked for b2',
+        'other play b2 DirectPlay from 0',
+        '(current: other; queue: b2 at 0)'
+    ]);
+    pinned('a list: a player without canPlayItem takes an item by its media type', await played(book('b3', { notMine: true })), [
+        'picky is asked for b3',
+        'other is asked for b3',
+        'plain play b3 DirectPlay from 0',
+        '(current: plain; queue: b3 at 0)'
+    ]);
+    pinned('a list: a media type nobody plays (canPlayItem is not asked)', await played(video('v1')), [
+        '(current: none; queue: b3 at 0)'
+    ]);
+}
+
+// ---- a list: from one player to another and back
+
+async function fromOnePlayerToAnother() {
+    const t = setupList([AUDIO, VIDEO]);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    pinned('a list: a play with no current player', t.since(), [
+        'audio getDeviceProfile b1',
+        'audio play b1 DirectPlay from 0',
+        'pm playerchange: audio, was none',
+        'report start: b1 at 0',
+        'audio playbackstart: b1',
+        'pm playbackstart: audio, b1',
+        '(current: audio; queue: b1 at 0)'
+    ]);
+    t.by.audio.ms = 3000;
+    await t.pm.play({ items: [video('v1')] });
+    await turns();
+    // stop(true) on the player that is left (3628-3630), a 'playbackstop' that names the new item (3643-3648), then
+    // the new item's player becomes the current one as its play starts
+    pinned('a list: audio to video', t.since(), [
+        'audio stop(true)',
+        'audio destroy',
+        'video getDeviceProfile v1',
+        'report stopped: b1 at 30000000, changing',
+        'pm playbackstop: audio, b1, next v1',
+        'video play v1 DirectPlay from 0',
+        'pm playerchange: video, was audio',
+        'report start: v1 at 0',
+        'video playbackstart: v1',
+        'pm playbackstart: video, v1',
+        '(current: video; queue: v1 at 0)'
+    ]);
+    await t.pm.play({ items: [book('b2')] });
+    await turns();
+    pinned('a list: video back to audio', t.since(), [
+        'video stop(true)',
+        'video destroy',
+        'audio getDeviceProfile b2',
+        'report stopped: v1 at 0, changing',
+        'pm playbackstop: video, v1, next b2',
+        'audio play b2 DirectPlay from 0',
+        'pm playerchange: audio, was video',
+        'report start: b2 at 0',
+        'audio playbackstart: b2',
+        'pm playbackstart: audio, b2',
+        '(current: audio; queue: b2 at 0)'
+    ]);
+    await t.pm.play({ items: [book('b3')] });
+    await turns();
+    // the new item is the current player's own too: stop(false) (3625-3627)
+    pinned('a list: the same player twice', t.since(), [
+        'audio stop(false)',
+        'audio getDeviceProfile b3',
+        'report stopped: b2 at 0, changing',
+        'pm playbackstop: audio, b2, next b3',
+        'audio play b3 DirectPlay from 0',
+        'report start: b3 at 0',
+        'audio playbackstart: b3',
+        'pm playbackstart: audio, b3',
+        '(current: audio; queue: b3 at 0)'
+    ]);
+}
+
+// ---- a list: a queue across two players
+
+const nextEntry = pm => {
+    const next = pm._playQueueManager.getNextItemInfo();
+    return next ? `${next.item.Id}@${next.index}` : 'none';
+};
+async function aQueueAcrossTwoPlayers() {
+    const t = setupList([AUDIO, VIDEO]);
+    await t.pm.play({ items: [book('b1'), video('v1')] });
+    await turns();
+    t.since();
+    check("a list: _playQueueManager.getNextItemInfo() is the queue's next entry", nextEntry(t.pm) === 'v1@1', nextEntry(t.pm));
+    t.by.audio.ms = 600000;
+    t.by.audio.unload();
+    await turns();
+    // Three 'playbackstop' events, in 12.4's order: the end's (3580-3581), the one that names the queue's entry
+    // because the next item is another player's (3601-3608), and onPlaybackChanging's (3643-3648)
+    pinned("a list: an item ends, and the next is another player's", t.since(), [
+        'report stopped: b1 at 6000000000, stopped',
+        'audio playbackstop: b1',
+        'pm playbackstop: audio, b1, next v1',
+        'pm playbackstop: audio, b1, next v1@1',
+        'audio stop(true)',
+        'audio destroy',
+        'video getDeviceProfile v1',
+        'report stopped: b1 at 6000000000, changing',
+        'pm playbackstop: audio, b1, next v1',
+        'video play v1 DirectPlay from 0',
+        'pm playerchange: video, was audio',
+        'report start: v1 at 0',
+        'video playbackstart: v1',
+        'pm playbackstart: video, v1',
+        '(current: video; queue: b1,v1 at 1)'
+    ]);
+    check('a list: _playQueueManager.getNextItemInfo() with nothing next', nextEntry(t.pm) === 'none', nextEntry(t.pm));
+    t.by.video.unload();
+    await turns();
+    pinned('a list: the last item ends', t.since(), [
+        'report stopped: v1 at 0, stopped',
+        'video playbackstop: v1',
+        'pm playbackstop: video, v1, next nothing',
+        'video destroy',
+        'pm playerchange: none, was video',
+        '(current: none; queue: empty at -1)'
+    ]);
+    // a Video goes on only with the user's EnableNextEpisodeAutoPlay (3597-3599): without it nothing more happens, and
+    // the player that ended stays the current one (it is destroyed only when no player takes the next item)
+    const off = setupList([AUDIO, VIDEO], { nextEpisodeAutoPlay: false });
+    await off.pm.play({ items: [book('b1'), video('v1')] });
+    await turns();
+    off.since();
+    off.by.audio.unload();
+    await turns();
+    pinned('a list: a video next, with nextEpisodeAutoPlay off', off.since(), [
+        'report stopped: b1 at 0, stopped',
+        'audio playbackstop: b1',
+        'pm playbackstop: audio, b1, next v1',
+        '(current: audio; queue: b1,v1 at 0)'
+    ]);
+}
+
+// ---- a list: a next item nobody takes
+
+// 12.4 (3583-3590): the next item's player is looked up; with none the stopped player is destroyed and is no longer
+// the current one, nothing plays, and the queue is kept (it is reset only with nothing next, 3576-3578).
+async function aNextItemNobodyTakes() {
+    const t = setupList([AUDIO]);
+    await t.pm.play({ items: [book('b1'), video('v1')] });
+    await turns();
+    t.since();
+    t.by.audio.ms = 600000;
+    t.by.audio.unload();
+    await turns();
+    pinned('a list: an item ends, and nobody takes the next', t.since(), [
+        'report stopped: b1 at 6000000000, stopped',
+        'audio playbackstop: b1',
+        'pm playbackstop: audio, b1, next v1',
+        'audio destroy',
+        'pm playerchange: none, was audio',
+        '(current: none; queue: b1,v1 at 0)'
+    ]);
+}
+
+// ---- a list: a first item nobody takes
+
+// 12.4 (2651-2658, cancelPlayback 2419-2428): the current player, if there is one, destroyed and no longer current,
+// 'playbackcancelled', the message ErrorPlayerNotFound.
+async function aFirstItemNobodyTakes() {
+    const t = setupList([AUDIO]);
+    await t.pm.play({ items: [video('v1')] });
+    await turns();
+    pinned('a list: an item nobody takes, with no current player', t.since(), [
+        'pm playbackcancelled',
+        'message ErrorPlayerNotFound',
+        '(current: none; queue: empty at -1)'
+    ]);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    t.since();
+    await t.pm.play({ items: [video('v2')] });
+    await turns();
+    pinned('a list: an item nobody takes, over a playing item', t.since(), [
+        'audio stop(true)',
+        'audio destroy',
+        'report stopped: b1 at 0, changing',
+        'pm playbackstop: audio, b1, next v2',
+        'audio destroy',
+        'pm playerchange: none, was audio',
+        'pm playbackcancelled',
+        'message ErrorPlayerNotFound',
+        '(current: none; queue: b1 at 0)'
+    ]);
+    const none = setupList([]);
+    await none.pm.play({ items: [book('b1')] });
+    await turns();
+    pinned('an empty list: nobody takes anything', none.since(), [
+        'pm playbackcancelled',
+        'message ErrorPlayerNotFound',
+        '(current: none; queue: empty at -1)'
+    ]);
+}
+
+// ---- a list: a play rejected on its way
+
+// A device profile that rejects fails the play before the player's play() (onPlaybackRejection, 2436-2452): the
+// current player, whichever it is, destroyed and no longer current (cancelPlayback), then the message ErrorDefault.
+async function aPlayRejectedOnItsWay() {
+    const t = setupList([AUDIO, VIDEO]);
+    t.by.video.noProfile = true;
+    await t.pm.play({ items: [video('v1')] });
+    await turns();
+    pinned('a list: a device profile that rejects, with no current player', t.since(), [
+        'video getDeviceProfile v1',
+        'pm playbackcancelled',
+        'message ErrorDefault',
+        'a play fails inside playInternal: v1',
+        '(current: none; queue: empty at -1)'
+    ]);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    t.since();
+    await t.pm.play({ items: [video('v2')] });
+    await turns();
+    pinned('a list: a device profile that rejects, over a playing item', t.since(), [
+        'audio stop(true)',
+        'audio destroy',
+        'video getDeviceProfile v2',
+        'report stopped: b1 at 0, changing',
+        'pm playbackstop: audio, b1, next v2',
+        'audio destroy',
+        'pm playerchange: none, was audio',
+        'pm playbackcancelled',
+        'message ErrorDefault',
+        'a play fails inside playInternal: v2',
+        '(current: none; queue: b1 at 0)'
+    ]);
+}
+
+// ---- a list: a stop from a player that is not current
+
+// onPlaybackStopped runs for the player that reports the stop (3535). With nothing next that player is destroyed
+// (3586-3590), and removeCurrentPlayer leaves a current player that has another id (945-951).
+async function aStopFromAPlayerNotCurrent() {
+    const t = setupList([AUDIO, VIDEO]);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    t.since();
+    t.by.video.src = 'something left over';
+    t.by.video.unload();
+    await turns();
+    pinned("a list: another player's stop, with nothing next in the queue", t.since(), [
+        'video playbackstop: nothing',
+        'pm playbackstop: video, nothing, next nothing',
+        'video destroy',
+        '(current: audio; queue: empty at -1)'
+    ]);
+    check('a list: the current player still plays its item',
+        t.pm.getCurrentPlayer() === t.by.audio && t.pm.isPlaying() && t.pm.currentItem(t.by.audio).Id === 'b1');
+}
+
+// ---- a list: the progress timer's tick
+
+async function theProgressTick() {
+    const t = setupList([AUDIO, VIDEO]);
+    t.pm.progress();
+    pinned('a list: pm.progress() with no current player', t.since(), [
+        '(current: none; queue: empty at -1)'
+    ]);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    t.since();
+    t.by.audio.ms = 4000;
+    t.pm.progress();
+    pinned('a list: pm.progress() with a current player', t.since(), [
+        'report progress: b1 at 40000000, on timeupdate',
+        '(current: audio; queue: b1 at 0)'
+    ]);
+    // a player's own events are reported for that player (3659-3677): one with nothing loaded has nothing to report
+    t.by.video.pause();
+    t.by.audio.pause();
+    pinned("a list: each player's pause, reported for the player it is on", t.since(), [
+        'report progress: b1 at 40000000, paused, on pause',
+        '(current: audio; queue: b1 at 0)'
+    ]);
+}
+
+// ---- a list: the public methods
+
+// Each method of the fake's header, from its 12.4 body, with the arguments given after its own: none, a player, or
+// null. stop comes last. A stand-in's state, to see which player a call reached.
+function listMethods(pm, ...player) {
+    const c = (name, ...args) => called(pm, name, ...args, ...player);
+    return [c('getPlayerState'), c('currentItem'), c('currentMediaSource'), c('playMethod'), c('duration'), c('getCurrentTicks'),
+        c('currentTime'), c('isPlaying'), c('isPlayingMediaType', 'Audio'), c('isPlayingVideo'), c('isPlayingAudio'), c('paused'),
+        c('pause'), c('unpause'), c('playPause'), c('setPlaybackRate', 1.5), c('getPlaybackRate'), c('increasePlaybackRate'),
+        c('decreasePlaybackRate'), c('getSupportedPlaybackRates'), c('setVolume', 40), c('getVolume'), c('setMute', true),
+        c('isMuted'), c('getBufferedRanges'), c('seek', 100000000), c('seekRelative', 100000000), c('seekPercent', 50),
+        c('seekMs', 1000), called(pm, 'progress'), c('stop')];
+}
+const stateOf = p => `${p.name}: at ${p.ms} ms, volume ${p.volume}${p.muted ? ', muted' : ''}${p.isPaused ? ', paused' : ''}, rate ${p.rate}, ${p.src ? 'something' : 'nothing'} loaded`;
+// The audio player current, 5 s into b1.
+async function playing() {
+    const t = setupList([AUDIO, VIDEO]);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    t.since();
+    t.by.audio.ms = 5000;
+    t.after = () => t.since().concat(stateOf(t.by.audio), stateOf(t.by.video));
+    return t;
+}
+async function theListsMethods() {
+    const none = setupList([AUDIO, VIDEO]);
+    pinned('a list: the public methods with no current player', listMethods(none.pm), [
+        'getPlayerState: throws "player cannot be null"',
+        'currentItem: throws "player cannot be null"',
+        'currentMediaSource: throws "player cannot be null"',
+        'playMethod: throws "player cannot be null"',
+        'duration: throws "player cannot be null"',
+        'getCurrentTicks: throws "player cannot be null"',
+        'currentTime: throws "player cannot be null"',
+        'isPlaying: false',
+        'isPlayingMediaType: false',
+        'isPlayingVideo: false',
+        'isPlayingAudio: false',
+        'paused: undefined',
+        'pause: undefined',
+        'unpause: undefined',
+        'playPause: undefined',
+        'setPlaybackRate: undefined',
+        'getPlaybackRate: null',
+        'increasePlaybackRate: undefined',
+        'decreasePlaybackRate: undefined',
+        'getSupportedPlaybackRates: []',
+        'setVolume: undefined',
+        'getVolume: 1',
+        'setMute: undefined',
+        'isMuted: false',
+        'getBufferedRanges: []',
+        'seek: throws "player cannot be null"',
+        'seekRelative: throws "player cannot be null"',
+        'seekPercent: throws "player cannot be null"',
+        'seekMs: throws "player cannot be null"',
+        'progress: undefined',
+        'stop: a promise'
+    ]);
+    pinned('a list: the public methods with no current player: nothing reaches a player or the server',
+        none.since().concat(stateOf(none.by.audio), stateOf(none.by.video)), [
+        '(current: none; queue: empty at -1)',
+        'audio: at 0 ms, volume 100, rate 1, nothing loaded',
+        'video: at 0 ms, volume 100, rate 1, nothing loaded'
+    ]);
+    let t = await playing();
+    pinned('a list: the public methods with a current player', listMethods(t.pm), [
+        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":50000000,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":"DirectPlay","PlaySessionId":"","MediaSourceId":"b1","CanSeek":true},"NowPlayingItem":"<b1>","MediaSource":"<b1>"}',
+        'currentItem: throws "player cannot be null"',
+        'currentMediaSource: throws "player cannot be null"',
+        'playMethod: throws "player cannot be null"',
+        'duration: 6000000000',
+        'getCurrentTicks: throws "player cannot be null"',
+        'currentTime: 5000',
+        'isPlaying: true',
+        'isPlayingMediaType: true',
+        'isPlayingVideo: false',
+        'isPlayingAudio: true',
+        'paused: false',
+        'pause: undefined',
+        'unpause: undefined',
+        'playPause: undefined',
+        'setPlaybackRate: undefined',
+        'getPlaybackRate: 1.5',
+        'increasePlaybackRate: undefined',
+        'decreasePlaybackRate: undefined',
+        'getSupportedPlaybackRates: [{"id":0.5},{"id":1},{"id":1.5}]',
+        'setVolume: undefined',
+        'getVolume: 40',
+        'setMute: undefined',
+        'isMuted: true',
+        'getBufferedRanges: []',
+        'seek: undefined',
+        'seekRelative: undefined',
+        'seekPercent: undefined',
+        'seekMs: undefined',
+        'progress: undefined',
+        'stop: a promise'
+    ]);
+    await turns();
+    pinned('a list: the public methods with a current player: what they did', t.after(), [
+        'report progress: b1 at 50000000, paused, on pause',
+        'report progress: b1 at 50000000, on unpause',
+        'report progress: b1 at 50000000, paused, on pause',
+        'report progress: b1 at 50000000, paused, on volumechange',
+        'report progress: b1 at 50000000, paused, on volumechange',
+        'pm asks the player to seek to 100000000',
+        'audio currentTime(10000)',
+        'pm asks the player to seek to 200000000',
+        'audio currentTime(20000)',
+        'pm asks the player to seek to 3000000000',
+        'audio currentTime(300000)',
+        'pm asks the player to seek to 10000000',
+        'audio currentTime(1000)',
+        'report progress: b1 at 10000000, paused, on timeupdate',
+        'audio stop(true)',
+        'report stopped: b1 at 10000000, paused, stopped',
+        'audio playbackstop: b1',
+        'pm playbackstop: audio, b1, next nothing',
+        'audio destroy',
+        'pm playerchange: none, was audio',
+        'audio destroy',
+        '(current: none; queue: empty at -1)',
+        'audio: at 1000 ms, volume 40, muted, paused, rate 1, nothing loaded',
+        'video: at 0 ms, volume 100, rate 1, nothing loaded'
+    ]);
+    t = await playing();
+    pinned('a list: the public methods with another player given', listMethods(t.pm, t.by.video), [
+        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":0,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":null,"PlaySessionId":null},"MediaSource":null}',
+        'currentItem: null',
+        'currentMediaSource: null',
+        'playMethod: null',
+        'duration: 6000000000',
+        'getCurrentTicks: 0',
+        'currentTime: 0',
+        'isPlaying: false',
+        'isPlayingMediaType: false',
+        'isPlayingVideo: false',
+        'isPlayingAudio: false',
+        'paused: false',
+        'pause: undefined',
+        'unpause: undefined',
+        'playPause: undefined',
+        'setPlaybackRate: undefined',
+        'getPlaybackRate: 1.5',
+        'increasePlaybackRate: undefined',
+        'decreasePlaybackRate: undefined',
+        'getSupportedPlaybackRates: [{"id":0.5},{"id":1},{"id":1.5}]',
+        'setVolume: undefined',
+        'getVolume: 40',
+        'setMute: undefined',
+        'isMuted: true',
+        'getBufferedRanges: []',
+        'seek: throws TypeError',
+        'seekRelative: throws TypeError',
+        'seekPercent: throws TypeError',
+        'seekMs: throws TypeError',
+        'progress: undefined',
+        'stop: a promise'
+    ]);
+    await turns();
+    pinned('a list: the public methods with another player given: what they did', t.after(), [
+        'report progress: b1 at 50000000, on timeupdate',
+        'video stop(true)',
+        'video destroy',
+        '(current: audio; queue: b1 at 0)',
+        'audio: at 5000 ms, volume 100, rate 1, something loaded',
+        'video: at 0 ms, volume 40, muted, paused, rate 1, nothing loaded'
+    ]);
+    // A null given: the methods that write player || _currentPlayer fall back to the current player, those with a
+    // default parameter reach none (the fake's header lists which is which)
+    t = await playing();
+    pinned('a list: the public methods with a null given', listMethods(t.pm, null), [
+        'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":50000000,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":"DirectPlay","PlaySessionId":"","MediaSourceId":"b1","CanSeek":true},"NowPlayingItem":"<b1>","MediaSource":"<b1>"}',
+        'currentItem: throws "player cannot be null"',
+        'currentMediaSource: throws "player cannot be null"',
+        'playMethod: throws "player cannot be null"',
+        'duration: 6000000000',
+        'getCurrentTicks: throws "player cannot be null"',
+        'currentTime: throws "player cannot be null"',
+        'isPlaying: true',
+        'isPlayingMediaType: true',
+        'isPlayingVideo: false',
+        'isPlayingAudio: true',
+        'paused: undefined',
+        'pause: undefined',
+        'unpause: undefined',
+        'playPause: undefined',
+        'setPlaybackRate: undefined',
+        'getPlaybackRate: null',
+        'increasePlaybackRate: undefined',
+        'decreasePlaybackRate: undefined',
+        'getSupportedPlaybackRates: [{"id":0.5},{"id":1},{"id":1.5}]',
+        'setVolume: undefined',
+        'getVolume: 40',
+        'setMute: undefined',
+        'isMuted: false',
+        'getBufferedRanges: []',
+        'seek: undefined',
+        'seekRelative: undefined',
+        'seekPercent: undefined',
+        'seekMs: undefined',
+        'progress: undefined',
+        'stop: a promise'
+    ]);
+    await turns();
+    pinned('a list: the public methods with a null given: what they did', t.after(), [
+        'report progress: b1 at 50000000, on volumechange',
+        'pm asks the player to seek to 100000000',
+        'audio currentTime(10000)',
+        'pm asks the player to seek to 200000000',
+        'audio currentTime(20000)',
+        'pm asks the player to seek to 3000000000',
+        'audio currentTime(300000)',
+        'pm asks the player to seek to 10000000',
+        'audio currentTime(1000)',
+        'report progress: b1 at 10000000, on timeupdate',
+        'audio stop(true)',
+        'report stopped: b1 at 10000000, stopped',
+        'audio playbackstop: b1',
+        'pm playbackstop: audio, b1, next nothing',
+        'audio destroy',
+        'pm playerchange: none, was audio',
+        'audio destroy',
+        '(current: none; queue: empty at -1)',
+        'audio: at 1000 ms, volume 40, rate 1, nothing loaded',
+        'video: at 0 ms, volume 100, rate 1, nothing loaded'
+    ]);
+}
+
+// ---- a list: physical volume control
+
+// supportsPhysicalVolumeControl (50-52): on such a device setVolume leaves the player alone and getVolume answers 1
+// (1183-1199). options.appHost says whether it is one.
+async function physicalVolumeControl() {
+    const t = setupList([AUDIO], { appHost: { supports: feature => feature === 'physicalvolumecontrol' } });
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    t.pm.setVolume(40);
+    check('a list: physical volume control: setVolume leaves the player alone, getVolume answers 1',
+        t.by.audio.volume === 100 && t.pm.getVolume() === 1, [t.by.audio.volume, t.pm.getVolume()]);
+    const without = setupList([AUDIO], { appHost: { supports: () => false } });
+    await without.pm.play({ items: [book('b1')] });
+    await turns();
+    without.pm.setVolume(40);
+    check('a list: no physical volume control: the player\'s own volume',
+        without.by.audio.volume === 40 && without.pm.getVolume() === 40, [without.by.audio.volume, without.pm.getVolume()]);
+}
+
+// ---- a list: what is refused
+
+const thrown = fn => {
+    try {
+        fn();
+        return 'nothing thrown';
+    } catch (e) {
+        return e.message;
+    }
+};
+const rejected = promise => promise.then(() => 'resolved', e => e.message);
+async function whatIsRefused() {
+    const t = page();
+    const a = t.add('a', { name: 'a', id: 'a' });
+    const remote = { name: 'Chromecast', isLocalPlayer: false };
+    const queueing = t.add('q', { name: 'ExoPlayer', id: 'q', getPlaylist: () => [] });
+    const made = (second, options) => thrown(() => makePlaybackManager(t.window, second, options));
+    pinned('a list: what the manager refuses as it is made', [
+        made(a, { players: [] }),
+        made(undefined, { players: [] }),
+        made(null, { players: { a } }),
+        made(null, { players: [], jellyfinPlayer: true }),
+        made(null, { players: [], videoPlayer: { name: 'ExoPlayer' } }),
+        made(null, { players: [], remotePlayers: [remote] }),
+        made(null, { players: [a, remote] }),
+        made(null, { players: [queueing] })
+    ], [
+        'with options.players the second argument must be null',
+        'with options.players the second argument must be null',
+        'options.players must be an array',
+        'options.jellyfinPlayer cannot be used with options.players',
+        'options.videoPlayer cannot be used with options.players',
+        'options.remotePlayers cannot be used with options.players',
+        "not modelled: another device's player (Chromecast)",
+        'not modelled: a player that manages its own queue (ExoPlayer)'
+    ]);
+    const pm = makePlaybackManager(t.window, null, { players: [a], errorDelay: 0 });
+    const since = t.manage(pm);
+    pinned('a list: the players it refuses later', [
+        thrown(() => pm.attach(remote)),
+        thrown(() => pm.attach(queueing)),
+        thrown(() => pm.setActivePlayer(remote, { id: 'tv' })),
+        thrown(() => pm.trySetActivePlayer(remote, { id: 'tv' })),
+        thrown(() => pm.setActivePlayer('Chromecast', { id: 'tv' })),
+        `players: ${pm.getPlayers().map(p => p.name).join()}`
+    ].concat(since()), [
+        "not modelled: another device's player (Chromecast)",
+        'not modelled: a player that manages its own queue (ExoPlayer)',
+        "not modelled: another device's player (Chromecast)",
+        "not modelled: another device's player (Chromecast)",
+        'null player',
+        'players: a',
+        '(current: none; queue: empty at -1)'
+    ]);
+    const byUrl = { Name: 'A radio', Url: 'http://radio/stream.mp3', MediaType: 'Audio' };
+    const ebook = { Id: 'e1', Name: 'An ebook', Type: 'Book', MediaType: 'Book', ServerId: 'srv1' };
+    pinned('a list: the items pm.play refuses', [
+        await rejected(pm.play({ items: [byUrl] })),
+        await rejected(pm.play({ items: [ebook] })),
+        await rejected(pm.play({ items: [book('b1'), ebook] }))
+    ].concat(since()), [
+        'not modelled: an item without an Id',
+        'not modelled: a Book (e1)',
+        'not modelled: a Book (e1)',
+        '(current: none; queue: empty at -1)'
+    ]);
+    // One that reaches a play through the queue: nothing plays, and the play is in failedPlays
+    await pm.play({ items: [book('b1')] });
+    await turns();
+    since();
+    await pm.queue({ items: [ebook] });
+    pm.setCurrentPlaylistItem(ebook.PlaylistItemId);
+    await turns();
+    pinned('a list: a Book that reaches a play through the queue', since(), [
+        'a play fails inside playInternal: e1',
+        '(current: a; queue: b1,e1 at 0)'
+    ]);
+}
+
 // ---- the run
 
 const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlayerDoes, aSeekThatChangesTheStream, aPlayThatFails,
     anItemThePlayerDoesNotTake, aNextItemThePlayerDoesNotTake, methodsWithNoCurrentPlayer, theWaitsOfAPlay, aPlayerAttachedLater,
-    jellyfinsOwnPlayer, theVideoPlayer];
+    jellyfinsOwnPlayer, theVideoPlayer,
+    theOrderByPriority, thePlayerForAnItem, fromOnePlayerToAnother, aQueueAcrossTwoPlayers, aNextItemNobodyTakes, aFirstItemNobodyTakes,
+    aPlayRejectedOnItsWay, aStopFromAPlayerNotCurrent, theProgressTick, theListsMethods, physicalVolumeControl, whatIsRefused];
 
 run(async () => {
     for (const section of SECTIONS) {
