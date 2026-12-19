@@ -4938,6 +4938,35 @@ Thread.Sleep(600);
 var disposedApplied = disposedSettings.Configuration.SkipBackSeconds == 17 || !disposedSettings.SettingsUnread;
 BackToSharedPlugin(disposedSettings);
 Check("settings: a disposed instance reads nothing again and applies nothing", disposedSettings is IDisposable && !disposedApplied, disposedApplied.ToString());
+// ---------- the settings' save (gaps 5 and 6)
+// Broken settings, no copy: a save of the wrong type throws and leaves them unread.
+var wrongTypeDir = SettingsDir(null);
+File.WriteAllText(SettingsAt(wrongTypeDir), "<PluginConfiguration><SkipBackSeconds>");
+var wrongType = SettingsPlugin(wrongTypeDir);
+Exception? wrongTypeError = null;
+try
+{
+    wrongType.UpdateConfiguration(new MediaBrowser.Model.Plugins.BasePluginConfiguration());
+}
+catch (Exception ex)
+{
+    wrongTypeError = ex;
+}
+
+var wrongTypeStillUnread = wrongType.SettingsUnread;
+BackToSharedPlugin(wrongType);
+Check("settings: a save of the wrong type throws and leaves broken settings unread",
+    wrongTypeError is InvalidCastException && wrongTypeStillUnread && File.ReadAllText(SettingsAt(wrongTypeDir)) == "<PluginConfiguration><SkipBackSeconds>", wrongTypeError?.GetType().Name);
+
+// A ConfigurationChanged handler that saves from another thread finishes (it waited on the save lock it was raised under).
+var handlerSavesDir = SettingsDir(17);
+var handlerSaves = SettingsPlugin(handlerSavesDir);
+bool? handlerSaved = null;
+handlerSaves.ConfigurationChanged += (_, _) => handlerSaved = Task.Run(() => handlerSaves.SaveConfiguration()).Wait(2000);
+handlerSaves.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { SkipBackSeconds = 21 });
+BackToSharedPlugin(handlerSaves);
+Check("settings: a ConfigurationChanged handler that saves from another thread finishes", handlerSaved == true, handlerSaved?.ToString());
+
 SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromSeconds(2));
 SetStatic(PluginType, "ReadAgainEvery", TimeSpan.FromSeconds(30));
 

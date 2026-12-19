@@ -324,11 +324,20 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
     /// (`MediaBrowser.Common/Plugins/BasePluginOfT.cs:167-169`, the lock at `:145`), so two changes at once could leave
     /// the file with one and the plugin with the other. Recently Added's record stays the plugin's: the settings page
     /// sends back the record it read, which a pass may have changed since (a page read during a pass). Refused while the
-    /// settings can't be read for now (<see cref="SettingsHeld"/>): the page shows the error.
+    /// settings can't be read for now (<see cref="SettingsHeld"/>): the page shows the error. Settings of another type
+    /// are refused before anything changes (Jellyfin's cast came after its settings were marked chosen). ConfigurationChanged
+    /// is raised after the lock, as Jellyfin raises it after its save: a handler that saves from another thread (the
+    /// Recently Added pass) doesn't wait on the lock it is raised under.
     /// </summary>
     /// <param name="configuration">The settings.</param>
     public override void UpdateConfiguration(BasePluginConfiguration configuration)
     {
+        ArgumentNullException.ThrowIfNull(configuration);
+        if (configuration is not PluginConfiguration settings)
+        {
+            throw new InvalidCastException("These aren't DogEar's settings: " + configuration.GetType().FullName);
+        }
+
         lock (_saveLock)
         {
             if (SettingsHeld)
@@ -336,16 +345,16 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
                 throw new InvalidOperationException(SaveRefused);
             }
 
-            if (configuration is PluginConfiguration settings)
-            {
-                settings.ExcludedForUsers = Configuration.ExcludedForUsers;
-            }
+            settings.ExcludedForUsers = Configuration.ExcludedForUsers;
 
-            // Settings someone chose: the file takes them, and they apply (ConfigurationChanged, below). From broken
-            // settings this ends what they held (Storage.DataHold.LookupsHeld).
+            // Settings someone chose: the file takes them, and they apply. From broken settings this ends what they held
+            // (Storage.DataHold.LookupsHeld).
+            Configuration = settings;
             Storage.DataHold.Change(() => _answer = SettingsAnswer.Read);
-            base.UpdateConfiguration(configuration);
+            SaveConfiguration(settings);
         }
+
+        ConfigurationChanged?.Invoke(this, settings);
     }
 
     // Says once that this copy stands aside, and how to keep either version. At its next restart Jellyfin keeps the
