@@ -210,21 +210,20 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             return "This book has no original files to delete.";
         }
 
+        // A change's originals still to put back (KeepUndo): its reason says what to do, so it comes first.
+        if (StuckJob()?.Folder == book.FolderPath)
+        {
+            return Stuck();
+        }
+
         // Only once every file of the book is in place: right after a change Jellyfin still lists the old files until
-        // it has scanned the folder again (about a minute, seen live on 12.4), and after a failed change the originals
-        // folder may still hold a file that couldn't be put back.
+        // it has scanned the folder again (about a minute, seen live on 12.4); or a file went missing some other way.
         if (book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)))
         {
-            return "Jellyfin hasn't caught up with the book's new files yet: try again in a minute.";
+            return "One of the book's files isn't where Jellyfin lists it: right after a change, try again once Jellyfin has scanned the book (about a minute).";
         }
 
-        if (Busy(Status(book.Id)))
-        {
-            return "A change of this book is running: try again when it ends.";
-        }
-
-        // A change's originals still to put back (KeepUndo), past a rescan.
-        return StuckJob()?.Folder == book.FolderPath ? Stuck() : null;
+        return Busy(Status(book.Id)) ? "A change of this book is running: try again when it ends." : null;
     }
 
     /// <summary>The reason <see cref="DeleteOriginals"/> gives when the files couldn't be deleted (the server log says why).</summary>

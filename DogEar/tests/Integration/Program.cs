@@ -512,6 +512,52 @@ var noneAutomated = sentPlay.Count == 0;
 session.PlayState.IsPaused = false;
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play paused during the wait: Jellyfin's automated report isn't Play", heldTillAutomated && noneAutomated && JumpedTo(1), $"{heldTillAutomated} {noneAutomated} {sentPlay.Count}");
+
+// The client's own paused report counts, not the session's state, which Jellyfin's automated report from before the
+// Pause can set back to playing (SessionInfo.OnProgressTimerCallback, 12.4).
+sentPlay.Clear(); sentState.Clear();
+svc.ConsumeIntent(user.Id, ch[0].Id);
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id };
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+session.PlayState.IsPaused = false; // as the automated tick left it
+Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
+await Task.Delay(500);
+var heldOwnReport = sentPlay.Count == 0;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: held on the client's own paused report", heldOwnReport && JumpedTo(1), $"{heldOwnReport} {sentPlay.Count}");
+
+// A client whose first report after Play comes 10 s later still gets the jump.
+var heldTillLateReport = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 4.0 / 60, paused: true));
+Raise("PlaybackProgress", Prog(ch[0], 14.0 / 60));
+Check("folder play paused during the wait: the jump at a Play first reported 10 s later, that report not the place",
+    heldTillLateReport && JumpedTo(1) && store.Get(user.Id, ch[0].Id)!.F, $"{heldTillLateReport} {sentPlay.Count} {store.Get(user.Id, ch[0].Id)?.P}");
+
+// Released from a pause at 0:08, the jump's own Stop of file 1 comes past 10 s: file 1 stays finished.
+var heldAt8 = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60, paused: true));
+Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60));
+var jumpedAt8 = JumpedTo(1);
+Raise("PlaybackStopped", Stop(ch[0], 10.8 / 60));
+Check("folder play paused during the wait: the jump's own Stop of file 1 past 10 s keeps it finished",
+    heldAt8 && jumpedAt8 && store.Get(user.Id, ch[0].Id)!.F, $"{heldAt8} {jumpedAt8} {store.Get(user.Id, ch[0].Id)?.P}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+
+// File 1 with no record at all, and Jellyfin's idle Stop with no position: still no place for file 1.
+store.Remove(user.Id, new[] { ch[0].Id });
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(2).Ticks, false);
+var heldNoPosition = await PausedDuringWait();
+Raise("PlaybackStopped", Stop(ch[0], null));
+var placeAfterStop = svc.GetResume(mist, user).FileIndex;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+var jumpedNoPosition = JumpedTo(1);
+Check("folder play paused during the wait: an idle Stop with no position doesn't make file 1 the place",
+    heldNoPosition && placeAfterStop == 1 && jumpedNoPosition, $"{heldNoPosition} {placeAfterStop} {sentPlay.Count}");
+// Play's own report isn't written as the place either: if the jump never lands, the place is still file 2.
+Check("folder play paused during the wait: Play's report isn't written as the place", svc.GetResume(mist, user).FileIndex == 1, svc.GetResume(mist, user).FileIndex.ToString());
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
 session.NowPlayingItem = null;
@@ -1245,7 +1291,7 @@ var singleNew = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Re
 // originals stay, and the page is told why (dogear-page-server-reasons).
 var notCaughtUp = combiner.CannotDeleteOriginals(combBook);
 Check("combine: delete originals refused, with its reason, while Jellyfin still lists the old files",
-    notCaughtUp == "Jellyfin hasn't caught up with the book's new files yet: try again in a minute." && combiner.DeleteOriginals(combBook) == notCaughtUp && Directory.Exists(origDir), notCaughtUp);
+    notCaughtUp == "One of the book's files isn't where Jellyfin lists it: right after a change, try again once Jellyfin has scanned the book (about a minute)." && combiner.DeleteOriginals(combBook) == notCaughtUp && Directory.Exists(origDir), notCaughtUp);
 Check("combine: delete originals", combiner.CannotDeleteOriginals(singleNew) is null && combiner.DeleteOriginals(singleNew) is null && !Directory.Exists(origDir));
 Check("combine: no originals left to delete, said so", combiner.CannotDeleteOriginals(singleNew) == "This book has no original files to delete.");
 Check("ffmetadata escaping", FfTools.Escape("a=b;c#d\\e\nf") == "a\\=b\\;c\\#d\\\\e\\\nf" && FfTools.ConcatList(new[] { "/x/it's.mp3" }).Contains("file '/x/it'\\''s.mp3'"));
