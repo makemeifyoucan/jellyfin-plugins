@@ -2907,10 +2907,10 @@
                         return;
                     }
                     if (nav) {
-                        var at = currentChapter().Index, to = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
-                        if (!chapters()[to]) {
-                            return nextChapter(); // from its skipped end credits: no chapter to keep the queue's order to
+                        if (next && atSkippedCredits(skippedCreditsStart(state.detail))) {
+                            return nextChapter(); // waiting at its skipped end credits: the book ends, whatever is queued
                         }
+                        var at = currentChapter().Index, to = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
                         return inQueueOrder(pm, next, to).then(function (ours) {
                             return !ours ? orig.apply(pm, args) : next ? nextChapter() : goChapter(to);
                         });

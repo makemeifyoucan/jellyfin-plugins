@@ -10328,6 +10328,26 @@ run(async () => {
             empty && playingItem(t) === B1 && t.hub.element().playbackRate === 2 && /2/.test(label), { empty, rate: t.hub.element().playbackRate, label });
         t.w.close();
     }
+    {
+        // Part 2 of that book in Jellyfin's queue with a song after it, paused half a second before its skipped end
+        // credits (the next file's): Jellyfin's Next ends the book there, as DogEar's does, and the song plays (found by
+        // /simplify of round 2's fixes: jellyfin-web's own Next, the song playing and the book never finished).
+        const t = await setup('#/home', { ...CRED_ROUTES, ...SPLIT_ROUTES, 'Audiobooks/Books/book5': { ...SPLIT, HasEmbeddedChapters: false }, __play: placedPlay, __pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [t.itemFor(SPLIT_IDS[1]), t.itemFor(SONG)], startPositionTicks: 280 * TICKS });
+        await turns();
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        playTo(t.w, t.hub.element(), 299.5);
+        await wait(300);
+        const paused = t.hub.element().paused && !finished(t.calls);
+        t.pm.nextTrack();
+        await wait(4000);
+        check('chapters as files, paused within a second of skipped end credits, a song queued after the file: Jellyfin\'s Next ends the book there (finished once), the song playing',
+            paused && finished(t.calls) === 1 && songPlays(t), { paused, finished: finished(t.calls), item: playingItem(t), song: t.pm.jellyfinPlays });
+        t.w.close();
+    }
 
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
