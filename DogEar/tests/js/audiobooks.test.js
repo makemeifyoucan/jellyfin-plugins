@@ -9316,6 +9316,52 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- three low findings of the review before 0.9.7.0 (dogear-audiobooks-review-low 4, 6 and 7)
+    // 4: a page opened again by Forward is closed the way Back would: its history entry isn't left behind
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        const chain = () => ((w.history.state || {}).usr || {}).abp || [];
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        w.history.back();
+        await wait(250);
+        w.history.forward();
+        await wait(250);
+        check('forward: the book page is open again, at its history entry', !!doc.querySelector('.abp-book') && chain().length === 1, chain().length);
+        doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await wait(250);
+        check('forward: closed with Escape, the history is back at the entry before it', !doc.querySelector('.abp-book') && chain().length === 0, chain().length);
+        w.close();
+    }
+    // 6: the library page with a group named like something every object has
+    {
+        const books = ['constructor', '__proto__', 'toString'].map((name, i) => Object.assign({}, single.Book, { Id: 'named' + i, Title: 'Book ' + i, Author: name }));
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books': books });
+        await wait(900);
+        doc.querySelector('.abp-shelf [data-act="browse"]').click();
+        await wait(400);
+        const names = [...doc.querySelectorAll('.abp-browser .abp-group-title')].map(g => g.getAttribute('data-group')).sort().join();
+        check('library page: authors named "constructor", "__proto__" and "toString" are groups like any other', names === '__proto__,constructor,toString', names || doc.querySelector('.abp-browser').textContent.slice(0, 80));
+        w.close();
+    }
+    // 7: Identify shows book 0 of a series with its number
+    {
+        const results = [{ Source: 'Audible', Id: 'a', Title: 'Prequel', Authors: ['A'], Narrators: [], Score: 0.9, Series: 'Saga', SeriesIndex: 0 },
+            { Source: 'Audible', Id: 'b', Title: 'Alone', Authors: ['A'], Narrators: [], Score: 0.8, Series: 'Saga', SeriesIndex: null }];
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1/Metadata/Search': results });
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'match');
+        await wait(200);
+        const rows = [...doc.querySelectorAll('.abp-match .abp-result')].map(r => r.textContent);
+        check('identify: book 0 of a series shows its number; a book with none shows the series alone', rows.length === 2 && /Saga #0 /.test(rows[0]) && /Saga · match/.test(rows[1]), rows.join(' | '));
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 

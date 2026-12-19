@@ -3960,6 +3960,10 @@
         }
         if (!s.bound && !opts.replay) {
             pushEntry(s);
+        } else if (opts.replay) {
+            // Opened again by Forward (syncHistory): the history has its entry, so closing it goes back there. Without
+            // this a close dropped the page with the entry left behind, and the next Back landed on the same page.
+            s.entry = true;
         }
         SCREENS[kind](s);
         return s;
@@ -5910,7 +5914,9 @@
             st.shownKeys = [];
             return;
         }
-        var groups = {}, order = [];
+        // No prototype: an author, series, narrator or genre named "constructor" or "__proto__" is a group like any
+        // other (in a plain object it met Object's own, and the page stayed blank).
+        var groups = Object.create(null), order = [];
         list.forEach(function (b) {
             groupKeys(b, st.group).forEach(function (key) {
                 if (!groups[key]) {
@@ -6854,7 +6860,7 @@
                             '<div class="listItemBodyText">' + esc(r.Title) + (r.Subtitle ? ': ' + esc(r.Subtitle) : '') + '</div>' +
                             '<div class="listItemBodyText secondary">' + esc(r.Authors.join(', ')) + (r.Year ? ' · ' + r.Year : '') +
                                 (r.Narrators.length ? ' · narrated by ' + esc(r.Narrators.join(', ')) : '') + '</div>' +
-                            '<div class="listItemBodyText secondary">' + esc(r.Source) + (r.Series ? ' · ' + esc(r.Series) + (r.SeriesIndex ? ' #' + esc(r.SeriesIndex) : '') : '') +
+                            '<div class="listItemBodyText secondary">' + esc(r.Source) + (r.Series ? ' · ' + esc(r.Series) + (r.SeriesIndex != null ? ' #' + esc(r.SeriesIndex) : '') : '') +
                                 (r.DurationMinutes ? ' · ' + human(r.DurationMinutes * 60 * TICKS) : '') + ' · match ' + Math.round(r.Score * 100) + '%</div>' +
                         '</div></div>';
                 }).join('') + '</div>';
