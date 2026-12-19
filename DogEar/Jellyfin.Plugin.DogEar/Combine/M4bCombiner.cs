@@ -211,9 +211,9 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         }
 
         // A change's originals still to put back (KeepUndo): its reason says what to do, so it comes first.
-        if (StuckJob()?.Folder == book.FolderPath)
+        if (StuckJob() is { } stuck && stuck.Folder == book.FolderPath)
         {
-            return Stuck();
+            return StuckMessage(stuck); // from this one look: a second could find the record gone, and give null
         }
 
         // Only once every file of the book is in place: right after a change Jellyfin still lists the old files until
