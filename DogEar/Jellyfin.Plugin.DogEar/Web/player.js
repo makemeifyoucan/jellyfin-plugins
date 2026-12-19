@@ -599,8 +599,9 @@
             var seek = pm.seek;
             pm.seek = function (ticks, player) {
                 var t = Number(ticks), args = arguments;
-                if (opts && pauseIsMine(pm, player)) {
-                    args = [ticks, player = self]; // its file on its way (see "a pause as a file comes")
+                if (pauseIsMine(pm, player, true)) { // its file on its way (see "a pause as a file comes")
+                    player = self;
+                    args = [ticks, self];
                 }
                 if (opts && isFinite(t) && (player || pm._currentPlayer) === self) {
                     seeking(t / TICKS_PER_MS);
@@ -1871,8 +1872,9 @@
                 var fn = pm[w[0]];
                 if (typeof fn === 'function') {
                     pm[w[0]] = function () {
-                        var args = Array.prototype.slice.call(arguments);
-                        if ((opts || !w[2]) && pauseIsMine(pm, args[w[1]])) {
+                        var args = arguments;
+                        if (pauseIsMine(pm, args[w[1]], w[2])) {
+                            args = Array.prototype.slice.call(arguments);
                             args[w[1]] = self;
                         }
                         return fn.apply(this, args);
@@ -1881,10 +1883,11 @@
             });
         }
 
-        // Whether Jellyfin's Pause or Play naming `player` (or none) is meant for this player's file on its way.
-        function pauseIsMine(pm, player) {
+        // Whether Jellyfin's Pause or Play naming `player` (or none) is meant for this player's file on its way; with
+        // afterPlay (a seek, a skip), only once the file's play() has come.
+        function pauseIsMine(pm, player, afterPlay) {
             var cur = pm._currentPlayer, m = moveUnderWay();
-            return (!player || player === cur) && (!cur || (!opts || afterOther) && leftBehind(pm))
+            return (opts || !afterPlay) && (!player || player === cur) && (!cur || (!opts || afterOther) && leftBehind(pm))
                 && (opts ? !errorsLive : !!m && m.mine && !m.stopped);
         }
 
