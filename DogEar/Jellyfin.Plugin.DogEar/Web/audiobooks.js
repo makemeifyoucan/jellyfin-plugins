@@ -71,7 +71,7 @@
         paused: true,
         playing: false,        // something from a book is loaded in the player
         planned: { at: 0 },    // the last start playBook asked for, its record (planPending, keepPause, watchStart)
-        resolving: false,      // the playing file's book is being loaded
+        resolving: null,       // the id of the playing file whose book is being loaded
         creditsAllowed: null,  // {book, index}: a credits chapter the listener picked on purpose (creditsPick)
         pickedBook: null,      // {id, file, pos}: the stopped book whose place was picked since its stop, and its place before
                                // (stoppedHere, dropPick)
@@ -665,8 +665,8 @@
         pauseAsTapped();
 
         var id = playingId();
-        if (state.resolving) {
-            return;
+        if (state.resolving === id) {
+            return; // its look-up is on its way (resolveNewFile)
         }
 
         // A failed look-up is tried again 5 s on, or at once with a newer answer for its book (loadDetail).
@@ -681,6 +681,7 @@
         if (id !== state.itemId) {
             var was = state.itemId;
             state.itemId = id;
+            state.resolving = null; // another file's look-up still on its way is over: its answer goes nowhere
             if (fileIndexOf(id) < 0) {
                 resolveNewFile(id, failed && failed.id === id && failed.detail, true);
                 return;
@@ -745,14 +746,26 @@
     // until this one's are known (applySavedRate, applySavedBoost), plain if it turns out to be none.
     // known: the book's details, a newer answer after this file's look-up failed (a forced request would ask again).
     // came: the file is new to the player (its book may end again: endAgain), not one that never left it, looked up again.
+    // Its answer acts only while its look-up is the last one, with no other file followed since (look; a Stop since is
+    // no other file): a slow one (a weak network) for a file that another has replaced changes nothing. Its book is
+    // shown only while the file is still the one followed too (followed; not after a Stop).
     function resolveNewFile(id, known, came) {
         state.playing = false;
         state.pickedBook = null;
-        state.resolving = true;
+        state.resolving = id;
+        function mine() {
+            return state.resolving === id;
+        }
+        function followed() {
+            return mine() && state.itemId === id;
+        }
         // The file is no book's, or its look-up failed: the book shown before it goes, with its sound and its timer. Not
         // one a start of DogEar's since has shown (after a Stop, its details come before this answer): that one plays.
         var plan = state.planned;
         resolveItem(id).then(function (bookId) {
+            if (!mine()) {
+                return; // nor its book's details asked for
+            }
             if (!bookId) {
                 if (state.planned === plan) {
                     state.detail = null;
@@ -764,8 +777,11 @@
                 }
                 return;
             }
+            if (!followed()) {
+                return;
+            }
             return (known ? Promise.resolve(known) : loadDetail(bookId, true)).then(function (d) {
-                if (state.itemId === id) {
+                if (followed()) {
                     state.detail = d;
                     state.fileIndex = Math.max(0, fileIndexOf(id));
                     state.pos = 0; // not the last book's place, should the player let go of the file unread
@@ -778,6 +794,9 @@
                 }
             });
         }).catch(function (err) {
+            if (!mine()) {
+                return;
+            }
             if (state.planned === plan) {
                 state.detail = null;
             }
@@ -785,8 +804,10 @@
                 retryResolve(id);
             }
         }).then(function () {
-            state.resolving = false;
-            tick(); // show the real position straight away
+            if (mine()) {
+                state.resolving = null;
+                tick(); // show the real position straight away
+            }
         });
     }
 
@@ -3690,6 +3711,7 @@
     function showRemote() {
         state.playing = true;
         state.itemId = null;
+        state.resolving = null; // a look-up of a file here goes nowhere: the book shown is the other device's
         syncRemotePause();
         render();
     }

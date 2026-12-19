@@ -11696,6 +11696,86 @@ run(async () => {
         t.w.close();
     }
 
+    // ================================================================ a slow look-up of one file, then another file plays
+    // (dogear-slow-lookup-holds-next-look)
+    // The look-up (Resolve) of one file answers 10 s late: then the server's answer, or `answer`'s.
+    const slowResolve = (t, id, answer) => {
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => (new URL(url).pathname.endsWith('/Audiobooks/Resolve/' + id) ? wait(10000).then(() => (answer || getJSON)(url))
+            : getJSON(url));
+    };
+    for (const after of ['book', 'no book', 'failed']) {
+        // Book 2's file starts, its look-up (Resolve) slow (10 s); a second later the listener plays book 1's file from
+        // Jellyfin's pages: book 1 is looked up at once and shown, at its speed; book 2's late answer changes nothing
+        // (found: book 1 waited for book 2's answer, ~9 s with nothing of it shown). Also when that late answer says
+        // the file is no book's, or fails.
+        const t = await setup('#/home', withSettings({ Speed: 1.5 }));
+        await wait(500);
+        if (after === 'no book') {
+            delete t.routes['Audiobooks/Resolve/' + B1]; // setup's 404, as Jellyfin answers
+        }
+        slowResolve(t, B1, after === 'failed' && REFUSED);
+        await addAudio(t.w, B1, 60);
+        await wait(1000);
+        const a = await addAudio(t.w, A1, 60);
+        await wait(1500);
+        const asked = t.calls.some(c => c.path === 'Audiobooks/Resolve/' + A1 || c.path === 'Audiobooks/Books/book1');
+        await openQueue(t.w);
+        const early = playerTitle(t) || '', rate = a.playbackRate;
+        await wait(10000); // book 2's answer comes
+        const late = playerTitle(t) || '';
+        check(`a slow look-up of one file (its answer: ${after}), then another book's file plays: looked up at once, shown, at its speed; the late answer changes nothing`,
+            asked && /Project Hail Mary/.test(early) && rate === 1.5 && /Project Hail Mary/.test(late) && a.playbackRate === 1.5, { asked, early, rate, late, after: a.playbackRate });
+        t.w.close();
+    }
+
+    // Book 1 plays with its voice boost on, then a file of no book, its look-up slow, and the listener stops it before
+    // the answer: once the answer says no book, the boost is off (plainSound), as when the answer comes before the Stop
+    // (found by review: the Stop made the answer look like another file's, and book 1's sound stayed on).
+    for (const slow of [false, true]) {
+        const NO_BOOK = 'dddd4444dddd4444dddd4444dddd4444';
+        const t = await setup('#/home', { __audio: true, __cfg: CFG16, __items: { [NO_BOOK]: { Name: 'Not a book' } } });
+        await wait(500);
+        if (slow) {
+            slowResolve(t, NO_BOOK);
+        }
+        await addAudio(t.w, A1, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="boost"]').click();
+        await wait(300);
+        const on = t.hub.boostOn();
+        await addAudio(t.w, NO_BOOK, 0);
+        await wait(2000);
+        t.pm.stop();
+        await wait(slow ? 10000 : 500); // the answer: no book
+        check(`book 1's boost on, then a file of no book${slow ? ', its look-up slow,' : ''} stopped before the answer: the boost goes once the answer comes`,
+            on && !t.hub.boostOn(), { on, after: t.hub.boostOn() });
+        t.w.close();
+    }
+    // A book's file (B2) follows the slow file (A1), then the slow file plays again before its answer: it is followed again
+    // at once (found by review: look skipped it until the old answer came, the book still taken as playing).
+    {
+        const t = await setup('#/home', withSettings({ Speed: 1.5 }));
+        await wait(500);
+        slowResolve(t, A1);
+        await addAudio(t.w, B1, 60);
+        await wait(1000);
+        await addAudio(t.w, A1, 60);
+        await wait(1000);
+        await addAudio(t.w, B2, 60);
+        await wait(1000);
+        const a = await addAudio(t.w, A1, 60);
+        await wait(1500);
+        await openQueue(t.w);
+        const early = playerTitle(t) || '';
+        await wait(10000); // the answer
+        const late = playerTitle(t) || '';
+        check('a slow look-up of a file, a file of the book shown, then the slow file again: book 2 not taken as playing meanwhile; book 1 once its answer comes, at its speed',
+            !/The Final Empire/.test(early) && /Project Hail Mary/.test(late) && a.playbackRate === 1.5, { early, late, rate: a.playbackRate });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
