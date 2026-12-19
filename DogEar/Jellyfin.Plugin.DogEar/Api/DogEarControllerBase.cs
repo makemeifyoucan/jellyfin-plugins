@@ -71,13 +71,43 @@ public abstract class DogEarControllerBase : ControllerBase
             return (null, null, Unauthorized());
         }
 
-        var book = Books.Index.FindByAnyId(id);
-        if (book is null)
+        try
         {
-            return (user, null, NotFound());
-        }
+            var book = Books.Index.FindByAnyId(id);
+            if (book is null)
+            {
+                Books.Index.ThrowIfNeverListed(); // an index never built says nothing about the id
+                return (user, null, NotFound());
+            }
 
-        libraries = Books.GetUserLibraryIds(user);
-        return Books.CanAccess(book, user, libraries) ? (user, book, null) : (user, null, NotFound());
+            libraries = Books.GetUserLibraryIds(user);
+            return Books.CanAccess(book, user, libraries) ? (user, book, null) : (user, null, NotFound());
+        }
+        catch (LibrariesUnreadableException)
+        {
+            libraries = null;
+            return (user, null, LibrariesUnreadable());
+        }
+    }
+
+    /// <summary>
+    /// The 503 for a request whose answer depends on which libraries there are or which the user can open, when Jellyfin
+    /// can't say (<see cref="LibrariesUnreadableException"/>, logged where it was thrown): a 404 or an empty list would be
+    /// taken as an answer.
+    /// </summary>
+    protected ActionResult LibrariesUnreadable() =>
+        StatusCode(StatusCodes.Status503ServiceUnavailable, new MessageDto { Message = LibrariesUnreadableException.Reason });
+
+    /// <summary>Runs a request, answering <see cref="LibrariesUnreadable"/> when Jellyfin can't say which libraries the user can open.</summary>
+    protected ActionResult<T> Listed<T>(Func<ActionResult<T>> request)
+    {
+        try
+        {
+            return request();
+        }
+        catch (LibrariesUnreadableException)
+        {
+            return LibrariesUnreadable();
+        }
     }
 }

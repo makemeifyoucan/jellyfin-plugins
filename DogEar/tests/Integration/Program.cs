@@ -5079,6 +5079,107 @@ SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
 SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromSeconds(2));
 SetStatic(PluginType, "ReadAgainEvery", TimeSpan.FromSeconds(30));
 
+// ---------- reads from Jellyfin: a library list or a user's libraries that can't be read are a failure, not "none" (R4)
+var listLines = new List<string>();
+var listSvc = new BookService(index, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, new Lines<BookService>(listLines));
+var listBooks = new BooksController(listSvc, users, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance) { ControllerContext = controller.ControllerContext };
+var listClient = new ClientController(listSvc, users) { ControllerContext = controller.ControllerContext };
+var listTools = new ToolsController(listSvc, new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance), newsLookup, news, combiner, users) { ControllerContext = controller.ControllerContext };
+int Listed(object? result) => result is Microsoft.AspNetCore.Mvc.ActionResult<IEnumerable<BookSummaryDto>> { Value: { } list } ? list.Count()
+    : (result as Microsoft.AspNetCore.Mvc.ActionResult<IEnumerable<BookSummaryDto>>)?.Result is Microsoft.AspNetCore.Mvc.OkObjectResult { Value: IEnumerable<BookSummaryDto> ok } ? ok.Count() : -1;
+
+// The library list fails after an Invalidate: the books stay listed from the last build, no exclusion is taken out, and
+// the player's settings answer 503.
+var listedBefore = index.GetBooks().Count;
+var listUser = new User("list-user", "Default", "Default");
+var listUserConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
+var listUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { listUser },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = listUserConfig },
+    "UpdateConfigurationAsync" => Record(() => listUserConfig = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var listIntegration = new LibraryIntegration(listUsers, index, NullLogger<LibraryIntegration>.Instance);
+failVirtualFolders = true;
+index.Invalidate();
+var listedDuring = index.GetBooks().Count;
+Jellyfin.Plugin.DogEar.Configuration.UserExclusions[]? listRecordSaved = null;
+await listIntegration.ApplyAsync(() => new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration
+{
+    HideNativeRecentlyAdded = true,
+    ExcludedForUsers = new[] { new Jellyfin.Plugin.DogEar.Configuration.UserExclusions { UserId = listUser.Id, LibraryIds = new[] { libId } } }
+}, r => listRecordSaved = r, removeAll: false);
+var listClientDuring = listClient.GetClientConfig();
+failVirtualFolders = false;
+await listIntegration.StopAsync(default);
+index.Invalidate();
+Check("library list: a failed read after an Invalidate keeps the books listed, takes no exclusion out, and the player's settings answer 503",
+    listedBefore > 0 && listedDuring == listedBefore && listUserConfig.LatestItemsExcludes.Contains(libId) && listRecordSaved is null && Code(listClientDuring) == 503,
+    $"{listedBefore} {listedDuring} {string.Join(",", listUserConfig.LatestItemsExcludes)} {listRecordSaved?.Length} {Code(listClientDuring)}");
+
+// The user's libraries can't be read: a book, a book list and a series' missing books answer 503, not 404 or empty.
+var listBook = index.GetBooks().First(b => svc.CanAccess(b, user) && !string.IsNullOrEmpty(b.Series));
+TestRoot.Failing.Add(user.Id);
+var rootFailBook = listBooks.GetBook(listBook.Id);
+var rootFailList = listBooks.GetBooks(null, null, null, null, null);
+var rootFailMissing = await listTools.GetMissing(listBook.Series!, listBook.Author, default);
+TestRoot.Failing.Remove(user.Id);
+Check("user's libraries: when they can't be read, a book, a book list and a series' missing books answer 503",
+    Code(rootFailBook) == 503 && Code(rootFailList) == 503 && Code(rootFailMissing) == 503 && MessageOf(rootFailBook) == "DogEar couldn't read Jellyfin's libraries just now; try again in a minute",
+    $"{Code(rootFailBook)} {Code(rootFailList)} {Code(rootFailMissing)}");
+
+// One book's visibility check fails: its request and Locate's check of it answer 503; a list leaves it out, with a Warning.
+var checkFails = new FailingVisibility { Id = Guid.NewGuid(), Path = $"{Root}/Check Author/Check Book/check.m4b", RunTimeTicks = TimeSpan.FromMinutes(20).Ticks, Name = "Check Book", Size = 88_000_006 };
+allItems.Add(checkFails);
+index.Invalidate();
+var listedWithIt = Listed(listBooks.GetBooks(null, null, null, null, null));
+FailingVisibility.Failing.Add(checkFails.Id);
+listLines.Clear();
+var checkFailsBook = listBooks.GetBook(checkFails.Id);
+var checkFailsLocate = listBooks.Locate(checkFails.Id);
+var listedWithout = Listed(listBooks.GetBooks(null, null, null, null, null));
+FailingVisibility.Failing.Remove(checkFails.Id);
+allItems.Remove(checkFails);
+index.Invalidate();
+Check("visibility: a book whose check fails answers 503, and so does Locate; a list leaves it out with a Warning",
+    Code(checkFailsBook) == 503 && Code(checkFailsLocate) == 503 && listedWithout == listedWithIt - 1 && listLines.Any(l => l.StartsWith("Warning: DogEar couldn't check whether", StringComparison.Ordinal)),
+    $"{Code(checkFailsBook)} {Code(checkFailsLocate)} {listedWithIt} {listedWithout} {string.Join(" | ", listLines)}");
+
+// The library list fails with none read before: the provider answers nothing, the path of a book added counts as
+// managed, a book and a book list answer 503 while no build has worked, and Recently Added's pass is tried again.
+SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromMilliseconds(300));
+var neverIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+var neverSvc = new BookService(neverIndex, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance);
+var neverBooks = new BooksController(neverSvc, users, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance) { ControllerContext = controller.ControllerContext };
+var neverUser = new User("never-user", "Default", "Default");
+var neverUserConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var neverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { neverUser },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = neverUserConfig },
+    "UpdateConfigurationAsync" => Record(() => neverUserConfig = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var neverIntegration = new LibraryIntegration(neverUsers, neverIndex, NullLogger<LibraryIntegration>.Instance);
+failVirtualFolders = true;
+var neverLookups = holdCounter.Count;
+var neverProvider = new AudioBookProvider(holdMeta, neverIndex, covers, NullLogger<AudioBookProvider>.Instance);
+var neverMeta = await neverProvider.GetMetadata(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
+var neverManaged = neverIndex.IsManagedPath($"{Root}/Someone/New Book/new.m4b");
+var neverBook = neverBooks.GetBook(phm.Id);
+var neverList = neverBooks.GetBooks(null, null, null, null, null);
+await neverIntegration.ApplyAsync();
+var neverWhileFailing = neverUserConfig.LatestItemsExcludes.Length;
+failVirtualFolders = false;
+var neverRetried = Soon(() => neverUserConfig.LatestItemsExcludes.Contains(libId));
+await neverIntegration.StopAsync(default);
+neverIndex.Dispose();
+SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromSeconds(60));
+Check("library list: unreadable with none read before: no lookup, paths count as managed, a book and a list answer 503, and Recently Added's pass runs again once it reads",
+    !neverMeta.HasMetadata && holdCounter.Count == neverLookups && neverManaged && Code(neverBook) == 503 && Code(neverList) == 503 && neverWhileFailing == 0 && neverRetried,
+    $"{neverMeta.HasMetadata} {holdCounter.Count - neverLookups} {neverManaged} {Code(neverBook)} {Code(neverList)} {neverWhileFailing} {neverRetried}");
+
 // What lived for the rest of the run, after its last use (the shared fixtures, read at the start, live on).
 Release(scanState, news, combiner, killedData, killedPending, slowState);
 await TwoCopies.Run(Check);
@@ -5322,4 +5423,14 @@ public class FailingStream : MemoryStream
     public override int Read(byte[] buffer, int offset, int count) => Position < Length ? base.Read(buffer, offset, count) : throw new IOException("test: the read fails part-way");
 
     public override int Read(Span<byte> buffer) => Position < Length ? base.Read(buffer) : throw new IOException("test: the read fails part-way");
+}
+
+// An audiobook whose visibility check can be made to fail (Jellyfin's IsVisible throwing: a broken parental rating, say).
+// By id: the index holds copies of the items (Stored.Read).
+public class FailingVisibility : AudioBook
+{
+    public static readonly HashSet<Guid> Failing = new();
+
+    public override bool IsVisible(User user, bool skipAllowedTagsCheck = false) =>
+        Failing.Contains(Id) ? throw new InvalidOperationException("test: the visibility check fails") : base.IsVisible(user, skipAllowedTagsCheck);
 }

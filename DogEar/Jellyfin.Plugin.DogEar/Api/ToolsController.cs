@@ -54,7 +54,16 @@ public sealed class ToolsController : DogEarControllerBase
             return new List<MissingBookDto>();
         }
 
-        var missing = await _series.MissingAsync(user, series, author, ct).ConfigureAwait(false);
+        List<MissingBookDto> missing;
+        try
+        {
+            missing = await _series.MissingAsync(user, series, author, ct).ConfigureAwait(false);
+        }
+        catch (LibrariesUnreadableException)
+        {
+            return LibrariesUnreadable();
+        }
+
         var fresh = _newInSeries.NewAsins(series, author);
         missing.ForEach(m => m.IsNew = m.Asin is not null && fresh.Contains(m.Asin));
         return missing;

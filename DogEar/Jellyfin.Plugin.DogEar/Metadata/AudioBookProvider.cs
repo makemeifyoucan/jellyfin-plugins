@@ -19,7 +19,8 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// plugin that stands aside (see the remarks on <see cref="Plugin"/>), it finds nothing and offers no images, so each
 /// book is looked up once, by the other copy's. Nor while DogEar can't read its settings or data
 /// (<see cref="Storage.DataHold.LookupsHeld"/>): a refresh then writes nothing through DogEar, which would look up on the
-/// default sources.
+/// default sources. Nor while Jellyfin's library list can't be read, with none read before (<see cref="BookIndex.TryGetLibraries"/>):
+/// a book's author and series then can't be read from its folder, and a match on the file's name could be written.
 /// </summary>
 public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongInfo>, IRemoteImageProvider, IHasOrder
 {
@@ -42,7 +43,7 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
 
     public async Task<IEnumerable<RemoteSearchResult>> GetSearchResults(SongInfo searchInfo, CancellationToken cancellationToken)
     {
-        if (Plugin.StandsAside || Storage.DataHold.LookupsHeld)
+        if (Plugin.StandsAside || Storage.DataHold.LookupsHeld || !_index.TryGetLibraries(out _))
         {
             return Array.Empty<RemoteSearchResult>();
         }
@@ -75,7 +76,7 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
     public async Task<MetadataResult<AudioBook>> GetMetadata(SongInfo info, CancellationToken cancellationToken)
     {
         var result = new MetadataResult<AudioBook>();
-        if (Plugin.StandsAside || Storage.DataHold.LookupsHeld)
+        if (Plugin.StandsAside || Storage.DataHold.LookupsHeld || !_index.TryGetLibraries(out _))
         {
             return result;
         }
@@ -126,7 +127,7 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
     public async Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, CancellationToken cancellationToken)
     {
         var list = new List<RemoteImageInfo>();
-        if (Storage.DataHold.LookupsHeld)
+        if (Storage.DataHold.LookupsHeld || !_index.TryGetLibraries(out _))
         {
             return list;
         }

@@ -28,12 +28,20 @@ public sealed class LibraryIntegration : IHostedService
     // plugin at its next start.
     private volatile bool _uninstalled;
 
+    // A pass that found the library list unreadable runs again after RetryAfter; StopAsync stops it (a Restart).
+    private readonly object _retryLock = new();
+    private Timer? _retry;
+    private bool _stopped;
+
     public LibraryIntegration(IUserManager users, BookIndex index, ILogger<LibraryIntegration> logger)
     {
         _users = users;
         _index = index;
         _logger = logger;
     }
+
+    /// <summary>Gets or sets how long after a pass that couldn't read the library list it runs again (tests shorten it).</summary>
+    public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromSeconds(60);
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -64,6 +72,13 @@ public sealed class LibraryIntegration : IHostedService
 
         Plugin.Uninstalling -= OnUninstalling;
         Storage.DataHold.Ended -= OnHoldEnded;
+        lock (_retryLock)
+        {
+            _stopped = true;
+            _retry?.Dispose();
+            _retry = null;
+        }
+
         return Task.CompletedTask;
     }
 
@@ -129,9 +144,19 @@ public sealed class LibraryIntegration : IHostedService
                 .GroupBy(x => x.UserId)
                 .ToDictionary(g => g.Key, g => g.SelectMany(x => x.LibraryIds ?? Array.Empty<Guid>()).ToHashSet());
             var next = new Dictionary<Guid, HashSet<Guid>>(); // the present users' additions; users that are gone drop out
-            var wanted = !removeAll && config.HideNativeRecentlyAdded
-                ? _index.GetLibraries().Select(l => l.Id).ToHashSet()
-                : new HashSet<Guid>();
+            var wanted = new HashSet<Guid>();
+            if (!removeAll && config.HideNativeRecentlyAdded)
+            {
+                // An empty list would take every exclusion out: leave them, and the record, as they are.
+                if (!_index.TryGetLibraries(out var libraries))
+                {
+                    _logger.LogWarning("DogEar couldn't read Jellyfin's library list: Recently Added's exclusions stay as they are, and are checked again in {Seconds} seconds", RetryAfter.TotalSeconds);
+                    RetryLater();
+                    return;
+                }
+
+                wanted = libraries.Select(l => l.Id).ToHashSet();
+            }
 
             foreach (var user in _users.GetUsers())
             {
@@ -209,6 +234,20 @@ public sealed class LibraryIntegration : IHostedService
     }
 
     private void OnHoldEnded() => _ = ApplyAsync();
+
+    private void RetryLater()
+    {
+        lock (_retryLock)
+        {
+            if (_stopped)
+            {
+                return;
+            }
+
+            _retry ??= new Timer(_ => _ = ApplyAsync(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _retry.Change(RetryAfter, Timeout.InfiniteTimeSpan);
+        }
+    }
 
     // Jellyfin's uninstall doesn't wait for anything, so this finishes before returning.
     private void OnUninstalling(object? sender, EventArgs e)

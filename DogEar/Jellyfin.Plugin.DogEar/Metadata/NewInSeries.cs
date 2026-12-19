@@ -69,10 +69,19 @@ public sealed class NewInSeries : IDisposable
         var started = new Dictionary<string, (string Series, string? Author)>(StringComparer.Ordinal);
         foreach (var user in _users.GetUsers())
         {
-            var libraries = _books.GetUserLibraryIds(user);
+            HashSet<Guid> libraries;
+            try
+            {
+                libraries = _books.GetUserLibraryIds(user);
+            }
+            catch (LibrariesUnreadableException)
+            {
+                continue; // logged; the user's series are looked at next time
+            }
+
             foreach (var series in bySeries.Where(g => !started.ContainsKey(g.Key)))
             {
-                if (series.FirstOrDefault(b => HasListened(b, user) && _books.CanAccess(b, user, libraries)) is { } book)
+                if (series.FirstOrDefault(b => HasListened(b, user) && _books.CanList(b, user, libraries)) is { } book)
                 {
                     started[series.Key] = (book.Series!, book.Author);
                 }
@@ -171,10 +180,10 @@ public sealed class NewInSeries : IDisposable
 
         // The user's books by series, as the check grouped them (a book without an author is in the author-less series).
         // Without the caller's list: the books of the watched series that the user can open.
-        var libraries = mine is null ? _books.GetUserLibraryIds(user) : null;
+        var libraries = mine is null ? _books.GetUserLibraryIds(user) : null; // throws when Jellyfin can't say: a 503
         var watchedKeys = watched.Select(w => w.Key).ToHashSet(StringComparer.Ordinal);
         var bySeries = (mine ?? _books.Index.GetBooks()
-                .Where(b => !string.IsNullOrWhiteSpace(b.Series) && watchedKeys.Contains(KeyOf(b.Series, b.Author)) && _books.CanAccess(b, user, libraries))
+                .Where(b => !string.IsNullOrWhiteSpace(b.Series) && watchedKeys.Contains(KeyOf(b.Series, b.Author)) && _books.CanList(b, user, libraries!)) // ! : read above whenever mine is null
                 .Select(b => (Book: b, Resume: _books.GetResume(b, user)))
                 .ToList())
             .Where(x => !string.IsNullOrWhiteSpace(x.Book.Series))

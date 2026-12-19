@@ -61,7 +61,35 @@ public sealed partial class BookIndex : IDisposable
     public IReadOnlyList<(Guid Id, string Name, string[] Locations)> GetLibraries() => CurrentLibraries().List;
 
     /// <summary>
-    /// Whether a path is one of the managed libraries' folders or inside one.
+    /// As <see cref="GetLibraries"/>, saying when the list couldn't be read with none read before (R4): an empty list
+    /// would then be taken as "no Books library", by a build (no books), Recently Added's pass (every exclusion taken
+    /// out) or the metadata provider (a match on the file's name).
+    /// </summary>
+    /// <param name="libraries">The libraries; empty when the read failed.</param>
+    /// <returns>Whether the list was read (now or before).</returns>
+    public bool TryGetLibraries(out IReadOnlyList<(Guid Id, string Name, string[] Locations)> libraries)
+    {
+        var libs = TryCurrentLibraries();
+        libraries = libs?.List ?? (IReadOnlyList<(Guid, string, string[])>)Array.Empty<(Guid, string, string[])>();
+        return libs is not null;
+    }
+
+    /// <summary>
+    /// Throws <see cref="LibrariesUnreadableException"/> when no build has worked yet and the library list can't be read
+    /// now: an empty index then says nothing about which books there are (R4).
+    /// </summary>
+    public void ThrowIfNeverListed()
+    {
+        if (ReferenceEquals(_snapshot, Snapshot.Empty) && TryCurrentLibraries() is null)
+        {
+            throw new LibrariesUnreadableException();
+        }
+    }
+
+    /// <summary>
+    /// Whether a path is one of the managed libraries' folders or inside one. While the list can't be read (none read
+    /// before), any path is: a library change is then counted (at worst one rebuild more) and a new file is queued, its
+    /// flush skipping what isn't a book.
     /// </summary>
     public bool IsManagedPath(string? path)
     {
@@ -70,7 +98,12 @@ public sealed partial class BookIndex : IDisposable
             return false;
         }
 
-        foreach (var root in CurrentLibraries().Roots)
+        if (TryCurrentLibraries() is not { } libs)
+        {
+            return true;
+        }
+
+        foreach (var root in libs.Roots)
         {
             if (path.StartsWith(root, StringComparison.Ordinal)
                 && (path.Length == root.Length || path[root.Length] == Path.DirectorySeparatorChar || path[root.Length] == Path.AltDirectorySeparatorChar))
@@ -184,7 +217,10 @@ public sealed partial class BookIndex : IDisposable
         }
     }
 
-    private Libraries CurrentLibraries()
+    private Libraries CurrentLibraries() => TryCurrentLibraries() ?? Libraries.None;
+
+    // The list, read at most once a minute; the one read before when a read fails; null when a read fails with none.
+    private Libraries? TryCurrentLibraries()
     {
         var libs = _libraries;
         if (libs is not null && DateTime.UtcNow - libs.Read < LibrariesLifetime)
@@ -210,7 +246,7 @@ public sealed partial class BookIndex : IDisposable
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Could not read the library list");
-            return libs ?? new Libraries(list);
+            return libs;
         }
 
         libs = new Libraries(list);
@@ -293,6 +329,8 @@ public sealed partial class BookIndex : IDisposable
 
     private sealed class Libraries
     {
+        public static readonly Libraries None = new(new List<(Guid, string, string[])>());
+
         public Libraries(List<(Guid, string, string[])> list)
         {
             List = list;

@@ -45,7 +45,9 @@ public sealed class BooksController : DogEarControllerBase
         [FromQuery] string? series,
         [FromQuery] string? search,
         [FromQuery] string? filter,
-        [FromQuery] bool people = false)
+        [FromQuery] bool people = false) => Listed(() => ListBooks(libraryId, author, series, search, filter, people));
+
+    private ActionResult<IEnumerable<BookSummaryDto>> ListBooks(Guid? libraryId, string? author, string? series, string? search, string? filter, bool people)
     {
         var user = CurrentUser();
         if (user is null)
@@ -127,7 +129,9 @@ public sealed class BooksController : DogEarControllerBase
     /// Series, with the order of the user's Jellyfin home sections, which places them.
     /// </summary>
     [HttpGet("Home")]
-    public ActionResult<HomeDto> GetHome([FromQuery] int? limit)
+    public ActionResult<HomeDto> GetHome([FromQuery] int? limit) => Listed(() => Home(limit));
+
+    private ActionResult<HomeDto> Home(int? limit)
     {
         var user = CurrentUser();
         if (user is null)
@@ -161,7 +165,9 @@ public sealed class BooksController : DogEarControllerBase
     /// minutes, east positive).
     /// </summary>
     [HttpGet("Stats")]
-    public ActionResult<ListeningStatsDto> GetStats([FromQuery] string? timeZone, [FromQuery] int? offset)
+    public ActionResult<ListeningStatsDto> GetStats([FromQuery] string? timeZone, [FromQuery] int? offset) => Listed(() => Stats(timeZone, offset));
+
+    private ActionResult<ListeningStatsDto> Stats(string? timeZone, int? offset)
     {
         var user = CurrentUser();
         if (user is null)
@@ -181,7 +187,7 @@ public sealed class BooksController : DogEarControllerBase
                 break;
             }
 
-            if (Books.Index.GetBook(bookId) is { } book && Books.CanAccess(book, user, libraries))
+            if (Books.Index.GetBook(bookId) is { } book && Books.CanList(book, user, libraries))
             {
                 dto.TopBooks.Add(new BookTimeDto { Book = Books.ToSummary(book, user), Seconds = seconds });
             }
@@ -195,7 +201,9 @@ public sealed class BooksController : DogEarControllerBase
     /// a book, an author or series folder, or a whole audiobook library. 404 when it isn't in an audiobook library.
     /// </summary>
     [HttpGet("Locate/{itemId}")]
-    public ActionResult<LocateDto> Locate([FromRoute] Guid itemId)
+    public ActionResult<LocateDto> Locate([FromRoute] Guid itemId) => Listed(() => LocateItem(itemId));
+
+    private ActionResult<LocateDto> LocateItem(Guid itemId)
     {
         var user = CurrentUser();
         if (user is null)

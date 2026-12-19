@@ -87,8 +87,14 @@ public sealed partial class BookIndex
             _sizeCache.Remove(stale);
         }
 
+        // A list that can't be read fails the build, which is tried again: an empty one would list no books.
+        if (!TryGetLibraries(out var libraries))
+        {
+            throw new LibrariesUnreadableException();
+        }
+
         var books = new List<Book>();
-        foreach (var (libId, _, locations) in GetLibraries())
+        foreach (var (libId, _, locations) in libraries)
         {
             var items = _libraryManager.GetItemList(new InternalItemsQuery
             {
