@@ -997,7 +997,11 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await page.evaluate(() => { location.hash = '#/queue'; });
                 await page.waitForSelector('.abp-player [data-act="play"]', { timeout: 15000 });
             };
-            const tap = sel => page.evaluate(sel => document.querySelector(sel).click(), sel);
+            // A page's buttons come as its details do: the element is waited for.
+            const tap = async sel => {
+                await page.waitForSelector(sel, { state: 'attached', timeout: 15000 });
+                return page.evaluate(sel => document.querySelector(sel).click(), sel);
+            };
             const element = () => page.evaluate(() => {
                 const a = document.querySelector('audio.dogearPlayerAudio');
                 return a && a.getAttribute('src') ? { t: +a.currentTime.toFixed(1), paused: a.paused } : null;
