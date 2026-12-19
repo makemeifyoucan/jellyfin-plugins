@@ -471,4 +471,4 @@ if (require.main === module) {
     }
     process.exit(code);
 }
-module.exports = { acorn, check, scripts };
+module.exports = { acorn, check };

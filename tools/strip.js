@@ -4,6 +4,8 @@
 // Strip="true" (tools/strip-scripts.targets: the command at the end), so it needs no npm package: ./build.sh
 // --no-tests installs none.
 'use strict';
+const fs = require('fs');
+const path = require('path');
 
 // ---------------------------------------------------------------- the rule
 
@@ -83,8 +85,6 @@ function withoutBom(text) {
 
 // The plugin's shipped scripts, from its folder: every .js under Jellyfin.Plugin.*/ but its build output.
 function scripts(folder) {
-    const fs = require('fs');
-    const path = require('path');
     const found = [];
     const walk = dir => {
         for (const entry of fs.readdirSync(path.join(folder, dir), { withFileTypes: true })) {
@@ -112,13 +112,12 @@ module.exports = { strip, kept, opening, withoutBom, scripts };
 // through a link still matches); below it the path is taken as written, and scripts() walks no link, so a linked file,
 // or a file under a linked folder, isn't listed.
 function checked(file) {
-    const fs = require('fs');
-    const path = require('path');
     const root = fs.realpathSync(path.dirname(__dirname));
-    for (let at = path.resolve(file); path.dirname(at) !== at; at = path.dirname(at)) {
+    const whole = path.resolve(file);
+    for (let at = whole; path.dirname(at) !== at; at = path.dirname(at)) {
         if (fs.realpathSync(path.dirname(at)) === root) {
             const plugin = path.join(root, path.basename(at));
-            const script = path.relative(at, path.resolve(file)).split(path.sep).join('/');
+            const script = path.relative(at, whole).split(path.sep).join('/');
             return fs.existsSync(path.join(plugin, 'build.yaml')) && scripts(plugin).includes(script);
         }
     }
@@ -135,7 +134,6 @@ function checked(file) {
 // included. It sets the exit code rather than exit, so the line is written first wherever stderr is written
 // asynchronously. It needs Node.js 18.14 or later (19.4 in 19), which has buffer.isUtf8, and says so on an older one.
 function main() {
-    const fs = require('fs');
     const { isUtf8 } = require('buffer');
     const fail = (text, code = 1) => {
         console.error(`tools/strip.js : error : ${text}`);

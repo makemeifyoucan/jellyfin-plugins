@@ -25,21 +25,26 @@ function checks({ onPass = () => {}, onRejection } = {}) {
     // in it written \n. Every item and character, to a depth of 8: deeper than any test's detail. A detail that holds a
     // jsdom window comes to hundreds of KB (about 280 KB for a page that runs scripts): pass the part that matters.
     const ONE_LINE = { breakLength: Infinity, compact: true, depth: 8, maxArrayLength: Infinity, maxStringLength: Infinity };
+    // A value that can't be shown (a getter that throws, a revoked Proxy) is named: a throw from a FAIL line would
+    // leave the test, or the listener below, and Node would end the run with no summary.
+    const inspected = detail => {
+        try { return util.inspect(detail, ONE_LINE).replace(/\n/g, '\\n'); } catch (ignored) {
+            return '(a value that cannot be read)';
+        }
+    };
     function check(name, ok, detail) {
         lastCheck = name;
         if (ok) { pass++; onPass(); return; }
         fail++;
-        const shown = typeof detail === 'string' ? JSON.stringify(detail) : util.inspect(detail, ONE_LINE).replace(/\n/g, '\\n');
+        const shown = typeof detail === 'string' ? JSON.stringify(detail) : inspected(detail);
         console.log('FAIL ' + name + (detail === undefined ? '' : ' ' + shown));
     }
     // A promise rejected with nothing to catch it (a throw in a callback of the scripts', the fakes' or a test's) is a
     // failed check, and the run goes on: Node would end the run there, with no FAIL line and the checks after it never run.
-    // Its stack when it has one. A value whose stack can't be read (a getter that throws, a revoked Proxy) is shown as
-    // util.inspect shows it, or named: a throw here would leave the listener, and Node would end the run with no summary.
+    // Its stack when it has one; a value whose stack can't be read (a getter that throws, a revoked Proxy) as check()
+    // shows any other.
     const stackOf = e => {
-        try { return (e && e.stack) || e; } catch (ignored) {
-            try { return util.inspect(e, ONE_LINE); } catch (again) { return '(a value that cannot be read)'; }
-        }
+        try { return (e && e.stack) || e; } catch (ignored) { return e; }
     };
     const unhandled = e => check(`a promise rejected with nothing to catch it, after "${lastCheck}"`, false, stackOf(e));
     process.on('unhandledRejection', e => {

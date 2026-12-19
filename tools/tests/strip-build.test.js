@@ -192,27 +192,27 @@ check('a Node.js without buffer.isUtf8: strip.js stops, naming the version it ne
 // What tools/check-served.js doesn't check (scripts() of a plugin's folder): strip.js refuses it, writing nothing.
 // Each file holds a script that strips as any other would.
 const another = path.join(scratch, 'elsewhere');
-fs.mkdirSync(path.join(another, 'Jellyfin.Plugin.Q'), { recursive: true });
-for (const dir of ['bin', 'obj', 'node_modules', path.join('deep', 'obj')]) fs.mkdirSync(path.join(web, dir), { recursive: true });
-fs.mkdirSync(path.join(pluginDir, 'tests', 'js'), { recursive: true });
-fs.mkdirSync(path.join(scratch, 'real'));
-for (const file of [path.join(web, 'bin', 'x.js'), path.join(web, 'obj', 'x.js'), path.join(web, 'node_modules', 'x.js'),
-    path.join(web, 'deep', 'obj', 'x.js'), path.join(web, 'd.JS'), path.join(pluginDir, 'tests', 'js', 'x.js'),
-    path.join(pluginDir, 'x.js'), path.join(another, 'Jellyfin.Plugin.Q', 'x.js'), path.join(scratch, 'x.js'),
-    path.join(scratch, 'real', 'x.js')]) {
-    fs.writeFileSync(file, B);
-}
-fs.symlinkSync(path.join(web, 'b.js'), path.join(web, 'linked.js'));
-fs.symlinkSync(path.join(scratch, 'real'), path.join(web, 'linked'));
-for (const [what, file] of [
+// Each case, and whether its file is written there (a link's is made below).
+const refused = [
     ['in bin/', path.join(web, 'bin', 'x.js')], ['in obj/', path.join(web, 'obj', 'x.js')],
     ['in node_modules/', path.join(web, 'node_modules', 'x.js')], ['in an obj/ deeper down', path.join(web, 'deep', 'obj', 'x.js')],
     ['named .JS', path.join(web, 'd.JS')], ['in a test project', path.join(pluginDir, 'tests', 'js', 'x.js')],
     ['in the plugin\'s folder, outside Jellyfin.Plugin.*/', path.join(pluginDir, 'x.js')],
     ['in a folder with no build.yaml', path.join(another, 'Jellyfin.Plugin.Q', 'x.js')],
-    ['outside any plugin\'s folder', path.join(scratch, 'x.js')], ['that is a link', path.join(web, 'linked.js')],
-    ['under a linked folder', path.join(web, 'linked', 'x.js')],
-]) {
+    ['outside any plugin\'s folder', path.join(scratch, 'x.js')], ['that is a link', path.join(web, 'linked.js'), 'link'],
+    ['under a linked folder', path.join(web, 'linked', 'x.js'), 'link'],
+];
+for (const [, file, link] of refused) {
+    if (!link) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, B);
+    }
+}
+fs.mkdirSync(path.join(scratch, 'real'));
+fs.writeFileSync(path.join(scratch, 'real', 'x.js'), B);
+fs.symlinkSync(path.join(web, 'b.js'), path.join(web, 'linked.js'));
+fs.symlinkSync(path.join(scratch, 'real'), path.join(web, 'linked'));
+for (const [what, file] of refused) {
     run = stripRun(file);
     check(`a script ${what}: strip.js refuses it, saying why, and writes nothing`, run.status === 1
         && run.stderr === `tools/strip.js : error : ${file} isn't a script tools/check-served.js checks (a .js file under a `

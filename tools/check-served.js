@@ -27,10 +27,11 @@
 const fs = require('fs');
 const path = require('path');
 
-// acorn as check-organization.js loads it (exit 2, saying to run npm ci, when it is missing), and its list of scripts.
-const { acorn, scripts } = require('./check-organization');
-// The strip, after acorn: a copy of the tool without npm ci's packages stops above, as it says.
-const { strip, kept, opening, withoutBom } = require('./strip');
+// acorn as check-organization.js loads it (exit 2, saying to run npm ci, when it is missing).
+const { acorn } = require('./check-organization');
+// The strip and the list of a plugin's scripts, after acorn: a copy of the tool without npm ci's packages stops above,
+// as it says.
+const { strip, kept, opening, withoutBom, scripts } = require('./strip');
 
 // ---------------------------------------------------------------- the checks
 
