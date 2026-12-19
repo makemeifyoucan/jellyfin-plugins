@@ -712,11 +712,11 @@
         state.pickedBook = null;
         state.resolving = true;
         // The file is no book's, or its look-up failed: the book shown before it goes, with its sound and its timer. Not
-        // one shown since (a start of DogEar's after a Stop, its details come before this answer): that one is playing.
-        var was = state.detail;
+        // one a start of DogEar's since has shown (after a Stop, its details come before this answer): that one plays.
+        var plan = state.planned;
         resolveItem(id).then(function (bookId) {
             if (!bookId) {
-                if (state.detail === was) {
+                if (state.planned === plan) {
                     state.detail = null;
                     plainSound();
                     clearSleep(); // a book's timer, not this one's
@@ -737,7 +737,9 @@
                 }
             });
         }).catch(function (err) {
-            state.detail = state.detail === was ? null : state.detail;
+            if (state.planned === plan) {
+                state.detail = null;
+            }
             if (!notFound(err)) {
                 retryResolve(id);
             }
@@ -2113,8 +2115,6 @@
         // book's end): a seek is a new start too, not that item's.
         if (inFile && !planPlaced() && (audioEl() || !planPending() || !playingHere())) {
             seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
-        } else if (otherStart()) {
-            return; // out of the file playing, a new start of this book: it would replace the other book's on its way
         } else if (credits >= 0 && targetBookTicks >= credits && !pauseKept()) {
             // Skipped end credits in another file: a start there would play them until the first look. Not a paused
             // book's: its start there stays paused (startMove), and the book ends at Play, as in the file playing.
@@ -2160,8 +2160,13 @@
     // A seek or a chapter that starts the book again (seekBook, goChapter). A paused book stays paused, in the file or
     // into another (Will's rule, 14 Dec): the Pause kept for a start on its way, or the book's own, holds for this one,
     // its stream paused as it comes (holdPause, pauseAsTapped). inFile: in the file a start on its way goes to, whose
-    // stream the player may already hold paused. A stopped book's move plays (state.playing is false).
+    // stream the player may already hold paused. A stopped book's move plays (state.playing is false). None is made
+    // while another book's start is on its way (otherStart): Next, Previous, a chapter, a skip or a seek out of the
+    // file playing is dropped, from DogEar's controls, Jellyfin's or the device that controls this one.
     function startMove(opts, inFile) {
+        if (otherStart()) {
+            return; // it would replace that start, and the other book never play (dogear-next-during-other-start-replaces-it)
+        }
         var kept = pauseKept(), was = state.planned;
         playBook(state.detail.Book.Id, opts);
         if (kept && state.planned !== was) {
@@ -2867,10 +2872,7 @@
                 prevPress = false;
                 var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
                 if (audioEl() || remoteOn() || planPending()) {
-                    // Not while another book's start is on its way (dogear-next-during-other-start-replaces-it): a
-                    // chapter of the book shown in another file would start it again, in place of that start. The
-                    // press is Jellyfin's own, as a paused book's then (pausedChapterNav).
-                    if (chapterNavActive() && !otherStart()) {
+                    if (chapterNavActive()) {
                         return move();
                     }
                     var nav = pausedChapterNav(next);

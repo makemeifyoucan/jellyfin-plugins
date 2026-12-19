@@ -10082,7 +10082,7 @@ run(async () => {
         Chapters: [0, 1, 2, 3].map(i => ({ Index: i, Title: 'Chapter ' + (i + 1), FileIndex: i >> 1, ItemId: partsT[i >> 1].ItemId, StartTicks: (i % 2) * 5 * MIN, BookStartTicks: i * 5 * MIN, DurationTicks: 5 * MIN }))
     };
     // Book `routes` plays its file `file` at `seconds`; then book 2's Play on its page.
-    const otherStart = async (routes, file, seconds) => {
+    const duringBook2Start = async (routes, file, seconds) => {
         const t = await setup('#/home', { ...BOOK2_LOCATE, ...routes,
             __play: (plan, q) => (plan.BookId === 'book2' ? placedPlay(plan, q) : atChapter(bookT)(plan, q)) });
         t.a = await addAudio(t.w, file, seconds);
@@ -10094,44 +10094,50 @@ run(async () => {
         return t;
     };
     const ROUTES_T = Object.assign({ 'Audiobooks/Books/bookT': bookT }, ...partsT.map(f => ({ ['Audiobooks/Resolve/' + f.ItemId]: bookT.Book })));
-    const book2Plays = async (t, what) => {
+    const book2Plays = async (t, what, book = 'bookT') => {
         await wait(8000);
-        const again = posted(t.calls, 'Audiobooks/Books/bookT/Play').length;
+        const again = posted(t.calls, 'Audiobooks/Books/' + book + '/Play').length;
         check('another book\'s start on its way, ' + what + ': the book playing isn\'t started again, and the other book plays',
             !again && playingItem(t) === MULTI_IDS[0] && !t.hub.element().paused, { again, item: playingItem(t) });
         t.w.close();
     };
     for (const [what, file, seconds, press] of [
         ['Jellyfin\'s Next into the playing book\'s other file', 0, 6 * 60, t => t.pm.nextTrack()],
-        ['Jellyfin\'s Previous into the playing book\'s other file', 1, 2, t => t.pm.previousTrack()]
+        ['Jellyfin\'s Previous into the playing book\'s other file', 1, 2, t => t.pm.previousTrack()],
+        ['DogEar\'s Next into the playing book\'s other file', 0, 6 * 60, async t => { await openQueue(t.w); t.doc.querySelector('.abp-player [data-act="next"]').click(); }],
+        ['a chapter in the playing book\'s other file tapped in its list', 0, 60, async t => { await openQueue(t.w); t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="3"]').click(); }]
     ]) {
-        const t = await otherStart(ROUTES_T, partsT[file].ItemId, seconds);
-        press(t);
+        const t = await duringBook2Start(ROUTES_T, partsT[file].ItemId, seconds);
+        await press(t);
         await book2Plays(t, what);
     }
     {
-        const t = await otherStart(ROUTES_T, partsT[0].ItemId, 9 * 60 + 50);
+        const t = await duringBook2Start(ROUTES_T, partsT[0].ItemId, 9 * 60 + 50);
         await openQueue(t.w);
         t.doc.querySelector('.abp-player [data-act="fwd"]').click();
         await book2Plays(t, 'DogEar\'s skip across the playing book\'s files');
     }
 
     {
+        // Next within the file playing is a seek in it, as ever: nothing is started, and the other book plays.
+        const t = await duringBook2Start(ROUTES_T, partsT[0].ItemId, 60);
+        t.pm.nextTrack();
+        check('another book\'s start on its way, Jellyfin\'s Next within the playing book\'s file: a seek to its next chapter', t.a.currentTime === 5 * 60, t.a.currentTime);
+        await book2Plays(t, 'Jellyfin\'s Next within the playing book\'s file');
+    }
+    {
         // A book whose chapters are its files (the credits book in three files): Jellyfin's Next is jellyfin-web's own
         // already, to its next file, and the other book's start replaces that.
-        const t = await otherStart({ ...SPLIT_ROUTES, 'Audiobooks/Books/book5': { ...SPLIT, HasEmbeddedChapters: false } }, SPLIT_IDS[0], 60);
+        const t = await duringBook2Start({ ...SPLIT_ROUTES, 'Audiobooks/Books/book5': { ...SPLIT, HasEmbeddedChapters: false } }, SPLIT_IDS[0], 60);
         t.pm.nextTrack();
-        await wait(8000);
-        check('another book\'s start on its way, Jellyfin\'s Next in a book whose chapters are its files: the other book plays',
-            playingItem(t) === MULTI_IDS[0] && !posted(t.calls, 'Audiobooks/Books/book5/Play').length, { item: playingItem(t) });
-        t.w.close();
+        await book2Plays(t, 'Jellyfin\'s Next in a book whose chapters are its files', 'book5');
     }
 
     // ---------------- ... and the book playing reaching its end meanwhile (dogear-book-end-during-other-start): it is
     // marked finished, and the other book plays, not the next book of its series (found: that one started, in place of
     // the start on its way).
     {
-        const t = await otherStart({ ...CRED_ROUTES, __cfg: { ...CFG16, SkipCredits: false } }, CRED, 30 * 60 - 3);
+        const t = await duringBook2Start({ ...CRED_ROUTES, __cfg: { ...CFG16, SkipCredits: false } }, CRED, 30 * 60 - 3);
         await playToEnd(t.w, t.a);
         await wait(8000);
         check('another book\'s start on its way, the book playing reaches its end: finished once, its series\' next book not started, the other book plays',
@@ -10178,7 +10184,7 @@ run(async () => {
         const t = await setup('#/home', { __items: { [NO_BOOK]: { Name: 'Not a book' } } });
         const getJSON = t.w.ApiClient.getJSON;
         t.w.ApiClient.getJSON = url => (url.includes('Resolve/' + NO_BOOK)
-            ? wait(4000).then(() => (how === 'failing' ? Promise.reject(Object.assign(new Error('500'), { status: 500 })) : getJSON(url))) : getJSON(url));
+            ? wait(4000).then(() => (how === 'failing' ? REFUSED() : getJSON(url))) : getJSON(url));
         await t.pm.play({ items: [t.itemFor(NO_BOOK)] });
         await wait(1000);
         t.pm.stop();
@@ -10208,7 +10214,7 @@ run(async () => {
         };
         await pickSpeed('2×');
         const saved = settingsPosts(t.calls).pop();
-        t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { Speed: 2 } }); // as the server has it now
+        Object.assign(t.routes, withSettings({ Speed: 2 })); // as the server has it now
         const label = t.player().querySelector('[data-act="speed"]').textContent.trim();
         t.player().querySelector('[data-act="play"]').click();
         await waitFor(() => !!t.hub.element() && !t.hub.element().paused, 5000);
