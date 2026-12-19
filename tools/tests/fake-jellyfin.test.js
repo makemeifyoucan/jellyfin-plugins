@@ -26,8 +26,9 @@
 //   A list of players (options.players):
 //     the order by priority; the player for an item; from one player to another and back; a queue across two players;
 //     a next item nobody takes; a next item the list does not model; a first item nobody takes; a play rejected on
-//     its way; a stop from a player that is not current; the progress timer's tick; the manager's own reads of a
-//     player's state; its reads of the queue and of a player's data; its other calls of its own methods; nextTrack
+//     its way; a stop from a player that is not current; the progress timer's tick; a change to the queue or the
+//     repeat mode; the manager's own reads of a player's state; its reads of the queue and of a player's data; its
+//     other calls of its own methods; nextTrack
 //     and previousTrack with no current player; a listed player made current by its name; the public methods (no
 //     current player, the current one, another given, a null given); seekPercent's arithmetic; physical volume
 //     control; what is refused; a player listed twice
@@ -1280,6 +1281,36 @@ async function theProgressTick() {
     ]);
 }
 
+// ---- a list: a change to the queue or the repeat mode
+
+// 12.4 reports progress for a player's repeatmodechange, shufflequeuemodechange, playlistitemmove, playlistitemremove
+// and playlistitemadd too (3679-3702, bound at 3739-3743). Without a list the fake reports none of them.
+const queueChanges = async t => {
+    await t.pm.play({ items: [book('b1'), book('b2'), book('b3')] });
+    await turns();
+    t.since();
+    t.pm.setRepeatMode('RepeatAll');
+    await t.pm.queue({ items: [book('b4')] });
+    t.pm.movePlaylistItem(t.pm.playlist[3].PlaylistItemId, 1);
+    await t.pm.removeFromPlaylist([t.pm.playlist[2].PlaylistItemId]);
+    t.Events.trigger(t.pm.getCurrentPlayer(), 'shufflequeuemodechange');
+    await turns();
+    return t.since();
+};
+async function aChangeToTheQueue() {
+    pinned('a list: a change to the queue or the repeat mode is reported', await queueChanges(setupList([AUDIO])), [
+        'report progress: b1 at 0, on repeatmodechange',
+        'report progress: b1 at 0, on playlistitemadd',
+        'report progress: b1 at 0, on playlistitemmove',
+        'report progress: b1 at 0, on playlistitemremove',
+        'report progress: b1 at 0, on shufflequeuemodechange',
+        '(current: audio; queue: b1,b4,b3 at 0)'
+    ]);
+    pinned('one player: a change to the queue or the repeat mode is not reported', await queueChanges(setup()), [
+        '(current: pin; queue: b1,b4,b3 at 0)'
+    ]);
+}
+
 // ---- a list: the manager's own reads of a player's state
 
 // 12.4 reads a player's state through the manager itself (self.getPlayerState: 3388 for a start, 3777 for progress,
@@ -1800,6 +1831,7 @@ async function whatIsRefused() {
     pm.setCurrentPlaylistItem(ebook.PlaylistItemId);
     await turns();
     pinned('a list: a Book that reaches a play through the queue', since(), [
+        'report progress: b1 at 0, on playlistitemadd',
         'a play fails inside playInternal: e1',
         '(current: a; queue: b1,e1 at 0)'
     ]);
@@ -1831,7 +1863,7 @@ const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlay
     jellyfinsOwnPlayer, theVideoPlayer,
     theOrderByPriority, thePlayerForAnItem, fromOnePlayerToAnother, aQueueAcrossTwoPlayers, aNextItemNobodyTakes, aNextItemNotModelled,
     aFirstItemNobodyTakes,
-    aPlayRejectedOnItsWay, aStopFromAPlayerNotCurrent, theProgressTick, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData, theManagersOtherCalls,
+    aPlayRejectedOnItsWay, aStopFromAPlayerNotCurrent, theProgressTick, aChangeToTheQueue, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData, theManagersOtherCalls,
     tracksWithNoCurrentPlayer, aListedPlayerByName, theListsMethods, seekPercentsArithmetic, physicalVolumeControl, whatIsRefused,
     aPlayerListedTwice];
 

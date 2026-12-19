@@ -125,6 +125,10 @@
  * - A player's timeupdate, pause, unpause, volumechange, 'stopped' and 'error'. Without: handled for the one player
  *   attached, those on a player that pm.attach replaced too. With: for the player they are on (3659-3677, 3535,
  *   3497).
+ * - A change to the queue or its modes (a player's repeatmodechange, shufflequeuemodechange, playlistitemmove,
+ *   playlistitemremove, playlistitemadd). Without: no progress report. With: one for each, named by the event
+ *   (3679-3702, bound at 3739-3743); the fake's report does not carry the queue, as 12.4's does for the three
+ *   playlist events (3691, 3696, 3701).
  * - Another device's player, a player with getPlaylist, an item without an Id, a Book, a Photo. Without: as above. With:
  *   refused with an Error "not modelled: ...", thrown as the manager is made and by pm.attach, setActivePlayer and
  *   trySetActivePlayer; for an item it is pm.play's rejection (one that reaches a play through the queue is in
@@ -1310,7 +1314,11 @@ function makePlaybackManager(window, player, options) {
         }
         p.currentState = {};
         Events.on(p, 'error', onPlaybackError);
-        ['timeupdate', 'pause', 'unpause', 'volumechange'].forEach(name => {
+        // The events that report progress (3735-3743): with a list a change to the queue or its modes too; without one
+        // those are left out, as they were.
+        const progress = ['timeupdate', 'pause', 'unpause', 'volumechange'];
+        const queue = ['repeatmodechange', 'shufflequeuemodechange', 'playlistitemmove', 'playlistitemremove', 'playlistitemadd'];
+        (listed ? progress.concat(queue) : progress).forEach(name => {
             Events.on(p, name, function () { sendProgressUpdate(attachedOr(this), name); });
         });
         Events.on(p, 'stopped', onPlaybackStopped);
