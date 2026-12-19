@@ -104,13 +104,13 @@
         return 1;
     };
     hub.seek = hub.setRate = hub.setGain = noop;
-    hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = function () {
+    hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = function () {
         return false;
     };
     hub.contextState = function () {
         return 'none';
     };
-    hub.lastStop = hub.plays = hub.moves = function () {
+    hub.lastStop = hub.plays = function () {
         return 0;
     };
     hub.boostAvailable = boostAvailable;
@@ -1473,14 +1473,12 @@
         var named = null;
         var stopEnded = []; // the changes Stops ended ({ item, at, old }): a play of such an item on its way isn't played
         var move = null; // the latest move under way ({ at, stopped }): once a Stop came, its play isn't played
-        var movesAsked = 0; // every play and move asked of playbackManager (hub.moves)
 
         // A move begins (playbackManager.play is watched in "changes of item"): a Stop before it no longer holds a play
         // back, save that of the item it named.
         function beginMove() {
             pausedBetween(); // a Pause whose change or move is over goes now (see "a pause between two files")
             move = { at: Date.now(), stopped: false };
-            movesAsked++;
             return move;
         }
 
@@ -2033,10 +2031,11 @@
             return playsAsked;
         };
 
-        // The same with the moves in Jellyfin's queue (Next, Previous, a queue entry picked) counted too: anything that
-        // takes the player to another item.
-        hub.moves = function () {
-            return movesAsked;
+        // Whether a play or a move in Jellyfin's queue (Next, Previous, a queue entry picked) asked of playbackManager
+        // is under way, a Stop since or not: the player is on its way to another item, until that one started, went
+        // elsewhere or failed.
+        hub.moving = function () {
+            return !!moveUnderWay();
         };
 
         if (typeof hub.ready === 'function') {

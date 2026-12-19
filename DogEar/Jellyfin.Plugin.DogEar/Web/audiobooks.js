@@ -45,9 +45,9 @@
         hub.fileLength = function () { return 0; };
         hub.rate = function () { return 1; };
         hub.seek = hub.setRate = hub.setGain = function () {};
-        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = function () { return false; };
+        hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = function () { return false; };
         hub.contextState = function () { return 'none'; };
-        hub.lastStop = hub.plays = hub.moves = function () { return 0; };
+        hub.lastStop = hub.plays = function () { return 0; };
     }
 
     function jellyfin(part) {
@@ -75,7 +75,7 @@
         pickedBook: null,      // {id, file, pos}: the stopped book whose place was picked since its stop, and its place before
                                // (stoppedHere, dropPick)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
-        creditsRest: null,     // {book, at, moves}: the book seen at rest, paused, at its skipped end credits, since when (look): over at a Stop (onStopped)
+        creditsRest: null,     // {book, at}: the book seen at rest, paused, at its skipped end credits, since when (look): over at a Stop (onStopped)
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
         resolveFailed: null    // {id, at, detail}: the playing file whose book couldn't be loaded (retryResolve), and a
@@ -681,7 +681,7 @@
             var was = state.itemId;
             state.itemId = id;
             if (fileIndexOf(id) < 0) {
-                resolveNewFile(id, failed && failed.id === id && failed.detail);
+                resolveNewFile(id, failed && failed.id === id && failed.detail, true);
                 return;
             }
             if (fileIndexOf(was) < 0) {
@@ -725,12 +725,11 @@
         render();
     }
 
-    // Whether the book is at rest, paused, at its skipped end credits, as look sees it: since when, and how many plays
-    // and moves playbackManager had been asked for by then (onStopped).
+    // Whether the book is at rest, paused, at its skipped end credits, as look sees it, and since when (onStopped).
     function restSeen(paused) {
         var rest = state.creditsRest, book = state.detail.Book.Id;
         state.creditsRest = !paused || !atSkippedCredits(skippedCreditsStart(state.detail)) ? null
-            : rest && rest.book === book ? rest : { book: book, at: Date.now(), moves: hub.moves() };
+            : rest && rest.book === book ? rest : { book: book, at: Date.now() };
     }
 
     // A book whose end was handled comes to the player again, from a stop or after something else: it may end again
@@ -744,7 +743,8 @@
     // A different book (or a file of no book DogEar knows) started (look): the last book's speed and voice boost stay
     // until this one's are known (applySavedRate, applySavedBoost), plain if it turns out to be none.
     // known: the book's details, a newer answer after this file's look-up failed (a forced request would ask again).
-    function resolveNewFile(id, known) {
+    // came: the file is new to the player (its book may end again: endAgain), not one that never left it, looked up again.
+    function resolveNewFile(id, known, came) {
         state.playing = false;
         state.pickedBook = null;
         state.resolving = true;
@@ -769,7 +769,9 @@
                     state.fileIndex = Math.max(0, fileIndexOf(id));
                     state.pos = 0; // not the last book's place, should the player let go of the file unread
                     state.playing = true;
-                    endAgain(d);
+                    if (came) {
+                        endAgain(d);
+                    }
                     applySavedRate();
                     applySavedBoost();
                 }
@@ -1238,12 +1240,12 @@
         // look has seen it at rest there, paused, on its own file, and a Stop was asked for since (not Jellyfin
         // taking the player for something else, a stream lost, or a start that never came: nobody pressed Stop),
         // with the place still there (a move back within the file since: seekInFile, onSeeked), and no play or move
-        // asked of playbackManager since it came to rest (hub.moves: Jellyfin's own play of one of its files or pick in
-        // its queue, still on its way to its stop; past it, the stop names the next item and ends the rest too:
-        // hookPlaybackEvents).
+        // asked of playbackManager under way (hub.moving: Jellyfin's own play of one of its files or pick in its queue,
+        // still on its way to its stop; past it, the stop names the next item and ends the rest too:
+        // hookPlaybackEvents). One that failed or went elsewhere is over: the book never left.
         var d = state.detail, rest = state.creditsRest;
         var waited = !!d && !!rest && rest.book === d.Book.Id && hub.lastStop() > rest.at && fileIndexOf(state.itemId) >= 0
-            && atSkippedCredits(skippedCreditsStart(d)) && hub.moves() === rest.moves;
+            && atSkippedCredits(skippedCreditsStart(d)) && !hub.moving();
         state.creditsRest = null;
         state.playing = false;
         state.paused = true;

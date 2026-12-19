@@ -11360,6 +11360,43 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- the last review round (high) of that fix, after /simplify
+    {
+        // The book's end at its skipped end credits, the next book's play failing once in jellyfin-web (before its
+        // stop): the book ended once and the next book was asked for once (found: its end released as look resolved
+        // again the file that never left the player, so it ended over and over, a Finished and a Play each time).
+        const t = await setup('#/home', CRED_ROUTES);
+        const a = await addAudio(t.w, CRED, 28 * 60 - 6);
+        await wait(300);
+        const next = t.routes['Audiobooks/Books/book6'].Files.map(f => f.ItemId), play = t.pm.play;
+        let rejected = 0;
+        t.pm.play = function (o) {
+            if (o && o.ids && o.ids.some(id => next.includes(id)) && !rejected) {
+                rejected++;
+                return Promise.reject(new Error('item lookup failed'));
+            }
+            return play.apply(this, arguments);
+        };
+        await seekTo(t.w, a, 28 * 60 + 1, () => finished(t.calls) === 1 && nextStarted(t.calls) === 1);
+        await wait(10000);
+        check('the book\'s end at skipped end credits, the next book\'s play failing once: ended once, the next book asked for once',
+            rejected === 1 && finished(t.calls) === 1 && nextStarted(t.calls) === 1, { rejected, finished: finished(t.calls), next: nextStarted(t.calls) });
+        t.w.close();
+    }
+    {
+        // A play that goes nowhere while the book rests at its skipped end credits (it fails before its stop), then
+        // DogEar's Stop 20 s on: the book never left, and it is finished (found: left unfinished, the count of plays and
+        // moves changed for good).
+        const t = await restingAtCredits();
+        const failed = await t.pm.play({ items: [] }).then(() => false, () => true);
+        await wait(20000);
+        t.doc.querySelector('.abp-player [data-act="stop"]').click();
+        await wait(3000);
+        check('the credits book at rest at its skipped end credits, a play that failed, then Stop 20 s on: finished', t.rests && failed && finished(t.calls) === 1 && !t.hub.item(),
+            { rests: t.rests, failed, finished: finished(t.calls) });
+        t.w.close();
+    }
+
     // ---------------- DogEar's Stop of a start on its way, then the listener's own play of that start's file
     // (dogear-play-after-stopped-start-stopped): book 2's Part 1 plays, Part 3 is tapped in the chapter list, the server
     // has answered, DogEar's Stop; 2 s on Jellyfin plays Part 3 (the item page's Play): it plays (found: stopped as the
