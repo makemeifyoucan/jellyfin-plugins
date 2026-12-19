@@ -138,14 +138,13 @@
  *   player the same way ("a player that is not in the list"). So does every public method that takes a player, given
  *   one that is not in the list, before it does anything (one left out, or a null, is as the list below says), and so
  *   does a page's own setting of pm._currentPlayer. A setting made before any player has been current (when 12.4 has no
- *   such field yet) is read at the manager's next call or player's event, as 12.4 reads its field: it becomes the
- *   current player then, or is refused there; one still unread when the manager itself changes the current player is
- *   replaced, as setCurrentPlayerInternal replaces it. The manager's own steps after a wait do not read it again: a
- *   setting made during a wait is read at the next call or event, as above. The list's players are those the manager
- *   was given, as it is made and by pm.attach: one a suite takes out of pm.getPlayers() (12.4's own array, 1030-1032)
- *   stays one, and only gets no more items; one a suite's own pm.getPlayers() adds is refused when it is the player for
- *   an item, before anything plays (in failedPlays; at an item's end the ended player is destroyed and no longer
- *   current, as above).
+ *   such field yet, and the page's assignment makes it) is read wherever the manager reads its current player, as 12.4
+ *   reads its field (playAfterBitrateDetect, cancelPlayback, removeCurrentPlayer, setCurrentPlayerInternal's previous
+ *   player): it becomes the current player then, or is refused there. The list's players are those the manager was
+ *   given, as it is made and by pm.attach: one a suite takes out of pm.getPlayers() (12.4's own array, 1030-1032) stays
+ *   one, and only gets no more items; one a suite's own pm.getPlayers() adds is refused when it is the player for an
+ *   item, before anything plays (in failedPlays; at an item's end the ended player is destroyed and no longer current,
+ *   as above).
  * - The manager's own reads of a player's state (for a start, progress, a play over it, a stop). Without: read
  *   directly. With: through pm.getPlayerState, as 12.4's (3388, 3777, 3615, 3544): a wrapper on it sees each read,
  *   and what it returns is what is reported. getPlayerState itself takes an item and a media source, and else asks
@@ -779,7 +778,7 @@ function makePlaybackManager(window, player, options) {
     // A page's own setting of _currentPlayer: with a list, a player that is not in it is refused.
     const set = v => { current = listed && v ? inList(v) : v; };
     // With a list, a page's setting made before the property exists is a plain property: plain() gives its descriptor,
-    // and adopt() reads it as 12.4 reads its field (the header's refusal row).
+    // and adopt() reads it as 12.4 reads its field (the header's refusal row), through cur(), below.
     const plain = () => {
         const d = listed && Object.getOwnPropertyDescriptor(pm, '_currentPlayer');
         return d && 'value' in d ? d : null;
@@ -792,11 +791,16 @@ function makePlaybackManager(window, player, options) {
             set(d.value);
         }
     }
+    // The current player, wherever the manager reads it (12.4 reads its field there).
+    const cur = () => {
+        adopt();
+        return current;
+    };
     function setCurrent(p, info) {
-        if (!('_currentPlayer' in pm) || plain()) { // a plain one left unread: replaced (the header)
+        const previous = cur(), previousTarget = target;
+        if (!('_currentPlayer' in pm)) {
             hold();
         }
-        const previous = current, previousTarget = target;
         current = p;
         targetInfo = p && info ? info : null;
         target = targetInfo ? targetInfo.id : (p ? p.id : null);
@@ -809,7 +813,7 @@ function makePlaybackManager(window, player, options) {
     // removeCurrentPlayer (playbackmanager.js 945-951): a player that stops with nothing next is no longer current only
     // if it is the current one (by id), or none is: another player's stop leaves the current one in place.
     function removeCurrentPlayer(p) {
-        if (!current || p.id === current.id) {
+        if (!cur() || p.id === cur().id) {
             setCurrent(null);
         }
     }
@@ -835,7 +839,7 @@ function makePlaybackManager(window, player, options) {
     };
     pm.setActivePlayer = function (p, info) {
         if (isLocalName(p)) {
-            if (!(current && current.isLocalPlayer)) {
+            if (!(cur() && cur().isLocalPlayer)) {
                 setCurrent(null);
             }
             return;
@@ -853,11 +857,11 @@ function makePlaybackManager(window, player, options) {
     };
     // The current player's name with its target's id, device and commands (a local player's target is itself).
     pm.getPlayerInfo = function () {
-        if (!current) {
+        if (!cur()) {
             return null;
         }
-        const t = targetInfo || { id: current.id, supportedCommands: [] };
-        return { name: current.name, isLocalPlayer: current.isLocalPlayer, id: t.id, deviceName: t.deviceName, playableMediaTypes: t.playableMediaTypes, supportedCommands: t.supportedCommands };
+        const t = targetInfo || { id: cur().id, supportedCommands: [] };
+        return { name: cur().name, isLocalPlayer: cur().isLocalPlayer, id: t.id, deviceName: t.deviceName, playableMediaTypes: t.playableMediaTypes, supportedCommands: t.supportedCommands };
     };
 
     // ---- the server's PlaybackInfo, and createStreamInfo
@@ -1026,7 +1030,7 @@ function makePlaybackManager(window, player, options) {
     // cancelPlayback (playbackmanager.js 2419-2428): the current player, whichever it is, destroyed and removed. For a
     // refused play (onPlaybackRejection) and for an item no player takes (playAfterBitrateDetect, 2650-2657).
     function cancelPlayback() {
-        const p = current;
+        const p = cur();
         if (p) {
             p.destroy();
             removeCurrentPlayer(p);
@@ -1077,9 +1081,9 @@ function makePlaybackManager(window, player, options) {
             throw refused; // as for an item a list does not model (playInternal): a failed play, nothing cancelled
         }
         let promise = window.Promise.resolve();
-        if (current) {
+        if (cur()) {
             playNextAfterEnded = false;
-            promise = onPlaybackChanging(current, p, item);
+            promise = onPlaybackChanging(cur(), p, item);
         }
         return p ? playOn(p, promise, item, playOptions, onStarted) : noPlayerFor(promise);
     }
@@ -1090,10 +1094,10 @@ function makePlaybackManager(window, player, options) {
         const mine = takes(item, playOptions);
         const video = !mine && options.videoPlayer && item.MediaType === 'Video';
         let promise = window.Promise.resolve();
-        if (current) {
+        if (cur()) {
             playNextAfterEnded = false;
             // the active player: Jellyfin's stand-in when it is current, else the one player, whichever is current
-            promise = onPlaybackChanging(current === own ? own : player, mine ? player : (video ? options.videoPlayer : own), item);
+            promise = onPlaybackChanging(cur() === own ? own : player, mine ? player : (video ? options.videoPlayer : own), item);
         }
         if (video) {
             // the Android app's own video player: it manages its own playlist, so it never becomes current
@@ -1167,7 +1171,7 @@ function makePlaybackManager(window, player, options) {
     // The active player is stopped with false when the new item goes to it again, else with true (3626-3631).
     function onPlaybackChanging(activePlayer, newPlayer, newItem) {
         const state = activePlayer === own ? {} : stateOf(activePlayer);
-        void pm.currentItem(current).ServerId;
+        void pm.currentItem(cur()).ServerId;
         ticking.delete(activePlayer); // 3622
         if (activePlayer === own) {
             return own.changing(newItem, newPlayer === own);
@@ -1208,7 +1212,6 @@ function makePlaybackManager(window, player, options) {
         return p ? { isAnother: () => p !== stopped } : null;
     }
     function onPlaybackStopped(e, displayErrorCode) {
-        adopt();
         let player = attachedOr(this);
         if (player.isChangingStream) {
             return;
@@ -1256,7 +1259,6 @@ function makePlaybackManager(window, player, options) {
         }
     }
     function onPlaybackError(e, error) {
-        adopt();
         const player = attachedOr(this);
         error = error || {};
         const errorType = error.type;
@@ -1357,10 +1359,7 @@ function makePlaybackManager(window, player, options) {
         const progress = ['timeupdate', 'pause', 'unpause', 'volumechange'];
         const queue = ['repeatmodechange', 'shufflequeuemodechange', 'playlistitemmove', 'playlistitemremove', 'playlistitemadd'];
         (listed ? progress.concat(queue) : progress).forEach(name => {
-            Events.on(p, name, function () {
-                adopt();
-                sendProgressUpdate(attachedOr(this), name);
-            });
+            Events.on(p, name, function () { sendProgressUpdate(attachedOr(this), name); });
         });
         Events.on(p, 'stopped', onPlaybackStopped);
     }
@@ -1544,8 +1543,8 @@ function makePlaybackManager(window, player, options) {
     // jellyfin-web's (playbackmanager.js 2115-2126, an async function): with another device's player current, the play
     // is that player's (a throw, or a player without play(), is a rejection).
     pm.play = function (o) {
-        if (current && !current.isLocalPlayer) {
-            const remote = current;
+        if (cur() && !cur().isLocalPlayer) {
+            const remote = cur();
             return new window.Promise(resolve => {
                 if (o.enableRemotePlayers === false) {
                     throw new Error('Remote players are disabled');
@@ -1588,13 +1587,13 @@ function makePlaybackManager(window, player, options) {
     // queue and queueNext (Add to queue, Play next), with the items given (jellyfin-web fetches them by id first): at the
     // queue's end, or after the entry playing; with nothing playing, a play.
     function enqueue(o, p, next) {
-        if (!(p || current)) {
+        if (!(p || cur())) {
             return pm.play(o);
         }
         const items = translated(o.items.slice());
         entries(items);
         pm.playlist.splice(next && pm.index >= 0 ? pm.index + 1 : pm.playlist.length, 0, ...items);
-        Events.trigger(p || current, 'playlistitemadd');
+        Events.trigger(p || cur(), 'playlistitemadd');
         return window.Promise.resolve();
     }
     pm.queue = (o, p) => enqueue(o, p, false);
@@ -1605,13 +1604,13 @@ function makePlaybackManager(window, player, options) {
     // As jellyfin-web's: each change to the queue is told to the player it is for (the current one).
     pm.setRepeatMode = function (value, p) {
         repeatMode = value;
-        Events.trigger(p || current, 'repeatmodechange');
+        Events.trigger(p || cur(), 'repeatmodechange');
     };
     pm.removeFromPlaylist = function (ids, p) {
         const at = pm.playlist[pm.index];
         pm.playlist = pm.playlist.filter(item => ids.indexOf(item.PlaylistItemId) < 0);
         pm.index = pm.playlist.indexOf(at);
-        Events.trigger(p || current, 'playlistitemremove', [{ playlistItemIds: ids }]);
+        Events.trigger(p || cur(), 'playlistitemremove', [{ playlistItemIds: ids }]);
         return window.Promise.resolve();
     };
     // movePlaylistItem: nothing when the entry is there already (playqueuemanager.js's 'noop'), and no promise.
@@ -1628,13 +1627,13 @@ function makePlaybackManager(window, player, options) {
         list.splice(newIndex, 0, list.splice(from, 1)[0]);
         pm.playlist = list;
         pm.index = list.indexOf(at);
-        Events.trigger(p || current, 'playlistitemmove', [{ playlistItemId, newIndex }]);
+        Events.trigger(p || cur(), 'playlistitemmove', [{ playlistItemId, newIndex }]);
     };
     // getPreviousSource (3187-3188), read before nextTrack and previousTrack play (3221, 3247): with a list it is asked
     // of the player given or the current one, and throws with none.
     const previousSource = p => {
         if (listed) {
-            pm.currentMediaSource(p || current);
+            pm.currentMediaSource(p || cur());
         }
     };
     pm.nextTrack = function (p) {
@@ -1646,7 +1645,7 @@ function makePlaybackManager(window, player, options) {
         }
     };
     pm.previousTrack = function (p) {
-        const i = (listed ? pm.getCurrentPlaylistIndex(p || current) : pm.index) - 1; // 3241
+        const i = (listed ? pm.getCurrentPlaylistIndex(p || cur()) : pm.index) - 1; // 3241
         const item = pm.playlist[i];
         if (i >= 0 && item) {
             previousSource(p);
@@ -1664,7 +1663,7 @@ function makePlaybackManager(window, player, options) {
     };
     pm.stop = function (p) {
         pm.stopCalls++;
-        p = p || current;
+        p = p || cur();
         if (p) {
             playNextAfterEnded = false;
             return p.stop(true, true);
@@ -1680,7 +1679,7 @@ function makePlaybackManager(window, player, options) {
     // jellyfin-web's seek with no player named and none current throws (changeStream, canPlayerSeek: 12.4 lines
     // 1686-1710, the throw at 1687-1689).
     pm.seek = function (ticks, p) {
-        need(p || current);
+        need(p || cur());
         changeStream(player, Math.max(0, ticks));
     };
     pm.seekRelative = function (offsetTicks) { pm.seek(getCurrentTicks(player) + offsetTicks); };
@@ -1724,11 +1723,11 @@ function makePlaybackManager(window, player, options) {
     pm.currentItem = ofPlayer('currentItem', 'item');
     pm.currentMediaSource = ofPlayer('currentMediaSource', 'mediaSource');
     pm.playMethod = ofPlayer('playMethod', 'playMethod');
-    pm.getCurrentPlayer = () => current;
+    pm.getCurrentPlayer = () => cur();
     // jellyfin-web's (playbackmanager.js 984-992): the player given, or the current one; its own isPlaying() when it
     // has one, else whether it has a currentSrc().
     pm.isPlaying = function (p) {
-        p = p || current;
+        p = p || cur();
         if (p && p.isPlaying) {
             return p.isPlaying();
         }
@@ -1738,20 +1737,20 @@ function makePlaybackManager(window, player, options) {
     // parameter: a null given reaches no player); playPause asks the player's own playPause when it has one, else goes
     // on to unpause or pause, through the object (a wrapper on either sees it). Own properties, as DogEar's wrap check
     // watches only those.
-    pm.paused = function (p = current) {
+    pm.paused = function (p = cur()) {
         return p ? p.paused() : undefined;
     };
-    pm.pause = function (p = current) {
+    pm.pause = function (p = cur()) {
         if (p) {
             p.pause();
         }
     };
-    pm.unpause = function (p = current) {
+    pm.unpause = function (p = cur()) {
         if (p) {
             p.unpause();
         }
     };
-    pm.playPause = function (p = current) {
+    pm.playPause = function (p = cur()) {
         if (!p) {
             return undefined;
         }
@@ -1761,24 +1760,24 @@ function makePlaybackManager(window, player, options) {
         return p.paused() ? pm.unpause(p) : pm.pause(p);
     };
     pm.setPlaybackRate = function (value) {
-        if (current && current.setPlaybackRate) {
-            current.setPlaybackRate(value);
+        if (cur() && cur().setPlaybackRate) {
+            cur().setPlaybackRate(value);
             window.sessionStorage.setItem('playbackRateSpeed', value);
         }
     };
-    pm.getPlaybackRate = () => (current && current.getPlaybackRate ? current.getPlaybackRate() : null);
+    pm.getPlaybackRate = () => (cur() && cur().getPlaybackRate ? cur().getPlaybackRate() : null);
     function stepRate(step) {
-        const rates = current.getSupportedPlaybackRates();
-        const i = rates.findIndex(r => r.id === current.getPlaybackRate());
+        const rates = cur().getSupportedPlaybackRates();
+        const i = rates.findIndex(r => r.id === cur().getPlaybackRate());
         pm.setPlaybackRate(rates[Math.min(Math.max(i + step, 0), rates.length - 1)].id);
     }
     pm.increasePlaybackRate = () => stepRate(1);
     pm.decreasePlaybackRate = () => stepRate(-1);
-    pm.setVolume = v => { if (current) { current.setVolume(v); } };
-    pm.getVolume = () => (current ? current.getVolume() : undefined);
-    pm.setMute = m => { if (current) { current.setMute(m); } };
-    pm.isMuted = () => (current ? current.isMuted() : false);
-    pm.getBufferedRanges = () => (current && current.getBufferedRanges ? current.getBufferedRanges() : []);
+    pm.setVolume = v => { if (cur()) { cur().setVolume(v); } };
+    pm.getVolume = () => (cur() ? cur().getVolume() : undefined);
+    pm.setMute = m => { if (cur()) { cur().setMute(m); } };
+    pm.isMuted = () => (cur() ? cur().isMuted() : false);
+    pm.getBufferedRanges = () => (cur() && cur().getBufferedRanges ? cur().getBufferedRanges() : []);
     pm.progress = () => sendProgressUpdate(player, 'timeupdate'); // the 10 s progress timer's tick
 
     // ---- with a list of players: the public methods from their 12.4 bodies
@@ -1789,13 +1788,13 @@ function makePlaybackManager(window, player, options) {
         const physicalVolume = p => p.isLocalPlayer && !!options.appHost && options.appHost.supports('physicalvolumecontrol');
         pm.getPlayers = () => players; // 1030-1032
         pm._playQueueManager = { getNextItemInfo: nextItemInfo };
-        pm.getPlayerState = (p, item, source) => getPlayerState(need(p || current), item, source); // 2181-2244
+        pm.getPlayerState = (p, item, source) => getPlayerState(need(p || cur()), item, source); // 2181-2244
         pm.getCurrentTicks = p => getCurrentTicks(need(p)); // 2272-2275, 2288
-        pm.currentTime = function (p = current) { // 3854-3860
+        pm.currentTime = function (p = cur()) { // 3854-3860
             return pm.getCurrentTicks(p) / 10000;
         };
         pm.duration = function (p) { // 2246-2270
-            p = need(p || current);
+            p = need(p || cur());
             const source = pm.currentMediaSource(p);
             if (source && source.RunTimeTicks) {
                 return source.RunTimeTicks;
@@ -1804,7 +1803,7 @@ function makePlaybackManager(window, player, options) {
             return duration ? duration * 10000 : duration;
         };
         pm.isPlayingMediaType = function (mediaType, p) { // 994-1008
-            p = p || current;
+            p = p || cur();
             if (p && p.isPlaying) {
                 return p.isPlaying(mediaType);
             }
@@ -1812,23 +1811,23 @@ function makePlaybackManager(window, player, options) {
         };
         pm.isPlayingVideo = p => pm.isPlayingMediaType('Video', p); // 1022-1024
         pm.isPlayingAudio = p => pm.isPlayingMediaType('Audio', p); // 1026-1028
-        pm.setPlaybackRate = function (value, p = current) { // 4120-4127
+        pm.setPlaybackRate = function (value, p = cur()) { // 4120-4127
             if (p && p.setPlaybackRate) {
                 p.setPlaybackRate(value);
                 window.sessionStorage.setItem('playbackRateSpeed', value);
             }
         };
-        pm.getPlaybackRate = function (p = current) { // 4129-4135
+        pm.getPlaybackRate = function (p = cur()) { // 4129-4135
             return p && p.getPlaybackRate ? p.getPlaybackRate() : null;
         };
         pm.getSupportedPlaybackRates = function (p) { // 1153-1159
-            p = p || current;
+            p = p || cur();
             return p && p.getSupportedPlaybackRates ? p.getSupportedPlaybackRates() : [];
         };
         // increasePlaybackRate and decreasePlaybackRate (1115-1151): the supported rate after or before the player's,
         // the first for a rate that isn't one of them; a player with no rates throws (no entry to read).
         const rateStep = step => function (p) {
-            p = p || current;
+            p = p || cur();
             if (p) {
                 const rate = pm.getPlaybackRate(p), supported = pm.getSupportedPlaybackRates(p);
                 const i = supported.findIndex(r => r.id === rate);
@@ -1838,39 +1837,39 @@ function makePlaybackManager(window, player, options) {
         pm.increasePlaybackRate = rateStep(1);
         pm.decreasePlaybackRate = rateStep(-1);
         pm.setVolume = function (value, p) { // 1183-1189
-            p = p || current;
+            p = p || cur();
             if (p && !physicalVolume(p)) {
                 p.setVolume(value);
             }
         };
         pm.getVolume = function (p) { // 1191-1199
-            p = p || current;
+            p = p || cur();
             return p && !physicalVolume(p) ? p.getVolume() : 1;
         };
-        pm.setMute = function (mute, p = current) { // 3904-3908
+        pm.setMute = function (mute, p = cur()) { // 3904-3908
             if (p) {
                 p.setMute(mute);
             }
         };
-        pm.isMuted = function (p = current) { // 3896-3902
+        pm.isMuted = function (p = cur()) { // 3896-3902
             return p ? p.isMuted() : false;
         };
-        pm.getBufferedRanges = function (p = current) { // 4080-4086
+        pm.getBufferedRanges = function (p = cur()) { // 4080-4086
             return p && p.getBufferedRanges ? p.getBufferedRanges() : [];
         };
         // seek (1664-1673): with no player it throws in changeStream's canPlayerSeek (1687-1689)
         pm.seek = function (ticks, p) {
-            changeStream(need(p || current), Math.max(0, ticks));
+            changeStream(need(p || cur()), Math.max(0, ticks));
         };
         pm.seekRelative = function (offsetTicks, p) { // 1675-1683: the inner getCurrentTicks (1681), then seek
-            p = p || current;
+            p = p || cur();
             return pm.seek(getCurrentTicks(need(p)) + offsetTicks, p);
         };
-        pm.seekPercent = function (percent, p = current) { // 4011-4017
+        pm.seekPercent = function (percent, p = cur()) { // 4011-4017
             pm.percentSeeks.push(percent);
             pm.seek(parseInt((pm.duration(p) || 0) * (percent / 100), 10), p); // the percent divided first (4014-4015)
         };
-        pm.seekMs = function (ms, p = current) { // 4019-4022
+        pm.seekMs = function (ms, p = cur()) { // 4019-4022
             pm.msSeeks.push(ms);
             pm.seek(ms * 10000, p);
         };
@@ -1879,9 +1878,7 @@ function makePlaybackManager(window, player, options) {
         // Each method that takes a player in 12.4 (those above, and the shared ones), by where it takes it: one that
         // is not in the list is refused before the method runs. 12.4 would work on that player (pause, 4108-4112), and
         // hand the call to another device's or to one with a queue of its own (seek 1668-1670, nextTrack 3212-3214,
-        // getPlayerState 2188-2190, getCurrentPlaylistIndex 3161-3163), which a list does not model. Every public
-        // method first reads a setting of _currentPlayer the manager has not read yet (adopt, above).
-        const takesAt = new Map();
+        // getPlayerState 2188-2190, getCurrentPlaylistIndex 3161-3163), which a list does not model.
         [['currentItem', 'currentMediaSource', 'playMethod', 'getPlaylist', 'isPlaying', 'isPlayingVideo',
             'isPlayingAudio', 'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates',
             'getPlaybackRate', 'getVolume', 'isMuted', 'getBufferedRanges', 'getPlayerState', 'getCurrentTicks',
@@ -1889,17 +1886,15 @@ function makePlaybackManager(window, player, options) {
             'paused', 'pause', 'unpause', 'playPause'],
         ['isPlayingMediaType', 'setPlaybackRate', 'setVolume', 'setMute', 'seek', 'seekRelative', 'seekPercent',
             'seekMs', 'setCurrentPlaylistItem', 'removeFromPlaylist', 'queue', 'queueNext', 'setRepeatMode'],
-        ['movePlaylistItem']].forEach((names, at) => names.forEach(name => takesAt.set(name, at)));
-        Object.keys(pm).filter(name => typeof pm[name] === 'function').forEach(name => {
-            const method = pm[name], at = takesAt.get(name);
+        ['movePlaylistItem']].forEach((names, at) => names.forEach(name => {
+            const method = pm[name];
             pm[name] = function (...args) {
-                adopt();
                 if (args[at]) {
                     inList(args[at]);
                 }
                 return method.apply(this, args);
             };
-        });
+        }));
         sortPlayers();
         players.forEach(initMediaPlayer);
     }

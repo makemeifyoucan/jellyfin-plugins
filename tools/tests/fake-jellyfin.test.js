@@ -2056,9 +2056,24 @@ async function aPlayerFromElsewhere() {
         t.pm._currentPlayer = t.by.video;
         return profile.apply(this, arguments);
     };
+    t.since();
     await t.pm.play({ items: [book('b1')] });
     await turns();
-    fresh.push(`video set as the profile is asked: the field ${field()}, current ${t.pm.getCurrentPlayer().name}`);
+    fresh.push(`video set as the profile is asked: the field ${field()}, current ${t.pm.getCurrentPlayer().name}`,
+        ...t.since().filter(line => line.includes('playerchange')));
+    // set as a play waits, before it looks for its player: read there, whatever a suite made of pm.getPlayers()
+    for (const ownList of [false, true]) {
+        t = setupList([AUDIO, VIDEO]);
+        if (ownList) {
+            t.pm.getPlayers = () => t.players;
+        }
+        const playing = t.pm.play({ items: [video('v1')] });
+        t.pm._currentPlayer = t.by.audio;
+        await playing;
+        await turns();
+        const how = ownList ? ', getPlayers replaced' : '';
+        fresh.push(`audio set as a play waits${how}: ${JSON.stringify(t.pm.failedPlays)}`);
+    }
     pinned('a list: _currentPlayer set before any player has been current', fresh, [
         'a stray set: not modelled: a player that is not in the list (stray); then null',
         'audio set: current audio',
@@ -2067,7 +2082,10 @@ async function aPlayerFromElsewhere() {
         '[{"itemId":"v1","error":"Cannot read properties of null (reading \'ServerId\')"}]',
         'the field: audio',
         'null set, then a play: the field audio, current audio',
-        'video set as the profile is asked: the field audio, current audio'
+        'video set as the profile is asked: the field audio, current audio',
+        'pm playerchange: audio, was video',
+        'audio set as a play waits: [{"itemId":"v1","error":"Cannot read properties of null (reading \'ServerId\')"}]',
+        'audio set as a play waits, getPlayers replaced: [{"itemId":"v1","error":"Cannot read properties of null (reading \'ServerId\')"}]'
     ]);
     t = setupList([VIDEO]);
     const extra = t.add('extra', { name: 'extra', id: 'extra', isLocalPlayer: true });
