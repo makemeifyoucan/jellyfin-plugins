@@ -454,6 +454,31 @@ connected = true;
 Check("folder play paused during the wait: the jump at Play waits for the device's connection",
     heldTillOffline && notSentOffline && JumpedToFile2(), $"{heldTillOffline} {notSentOffline} {sentPlay.Count}");
 
+// Paused again while the jump waits for the connection: it waits for the next Play.
+var heldTillRepause = await PausedDuringWait();
+connected = false;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+await Task.Delay(100);
+session.PlayState.IsPaused = true;
+Raise("PlaybackProgress", Prog(ch[0], 0.02, paused: true));
+connected = true;
+await Task.Delay(500);
+var noneWhileRepaused = sentPlay.Count == 0;
+session.PlayState.IsPaused = false;
+Raise("PlaybackProgress", Prog(ch[0], 0.03));
+Check("folder play paused during the wait: paused again while the jump waits for the connection, it waits for Play",
+    heldTillRepause && noneWhileRepaused && JumpedToFile2(), $"{heldTillRepause} {noneWhileRepaused} {sentPlay.Count}");
+
+// File 1 with no record of its own (heard before DogEar, or the listener went straight to file 2): its paused
+// reports at 0:00 are written as the latest place, and must not stop the jump at Play.
+svc.SetFileProgress(mist, user, ch[0].Id, 0, false);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(1).Ticks, false); // a change: the latest
+var heldUnrecorded = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: the jump at Play when file 1 had no place of its own", heldUnrecorded && JumpedToFile2(), $"{heldUnrecorded} {sentPlay.Count}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+
 session.NowPlayingItem = null;
 
 // natural advance to the next file shouldn't trigger anything
