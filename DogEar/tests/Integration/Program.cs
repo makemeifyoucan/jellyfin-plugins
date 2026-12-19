@@ -310,7 +310,7 @@ Check("file chapters", !emb2 && mistCh.Count == 3 && mistCh[2].BookStartTicks ==
 
 // ---------- progress tracking via playback events
 void Raise(string evt, object e) => events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
-PlaybackProgressEventArgs Prog(BaseItem item, double minutes) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, Session = session };
+PlaybackProgressEventArgs Prog(BaseItem item, double minutes, bool paused = false) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, IsPaused = paused, Session = session };
 // The home rows the way the controller asks for them, from the user's books.
 HomeDto Home(int limit, bool nextInSeries, bool includeListenAgain = false) =>
     svc.GetHome(user, svc.BooksWithProgress(user), limit, new HomeRows(true, nextInSeries, true, includeListenAgain));
@@ -349,6 +349,14 @@ Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List
 await Task.Delay(500);
 Check("own play not overridden", sentState.Count == 0);
 
+// The device's connection not back (a phone after sleep): Jellyfin would drop the seek, so it isn't sent.
+connected = false;
+Raise("PlaybackStart", start);
+await Task.Delay(500);
+connected = true;
+Check("auto-resume's seek isn't sent to a device that can't be reached", sentState.Count == 0, sentState.Count.ToString());
+sentState.Clear();
+
 // ---------- multi-file: listen into file 2, then a client plays the folder from file 1
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(10).Ticks, PlayedToCompletion = true, Session = session });
 await Task.Delay(20);
@@ -366,6 +374,180 @@ Check("folder play jumps to file 2", sentPlay.Count == 1 && sentPlay[0].StartInd
 Raise("PlaybackProgress", Prog(ch[0], 0.05));
 rp = svc.GetResume(mist, user);
 Check("near-zero report keeps a finished file finished", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks && store.Get(user.Id, ch[0].Id)!.F, $"{rp.FileIndex} {rp.PositionTicks}");
+
+// Paused during the wait (seen live on 12.4): the jump is a new play, which jellyfin-web plays, so it would undo the
+// Pause. It waits while the session's latest report says file 1 is paused, and goes when file 1 plays again; any other
+// stop drops it (dogear-autoresume-replan-drops-pause). Jellyfin keeps the session's state from its reports
+// (SessionManager.UpdateNowPlayingItem): set here by hand, as the fake session manager keeps nothing.
+// A new folder play of file 1, paused during the wait and played again: tells whether no jump came while paused.
+async Task<bool> PausedDuringWait()
+{
+    sentPlay.Clear(); sentState.Clear();
+    svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
+    session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id };
+    Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+    session.PlayState.IsPaused = true;
+    Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
+    await Task.Delay(200); // past ReplanDelay (100 ms here)
+    var held = sentPlay.Count == 0 && sentState.Count == 0;
+    Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true)); // still paused: still held
+    session.PlayState.IsPaused = false;
+    return held;
+}
+
+// The one jump, to file index + 1, came.
+bool JumpedTo(int index) => Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == index;
+
+var heldTillPlay = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: no jump while paused, and the jump at Play",
+    heldTillPlay && JumpedTo(1)
+    && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks,
+    $"{heldTillPlay} {sentPlay.Count}");
+
+var heldTillStop = await PausedDuringWait();
+Raise("PlaybackStopped", Stop(ch[0], 0.5)); // moved within file 1, then stopped
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+await Task.Delay(500);
+Check("folder play paused during the wait: no jump while paused, and none after a stop", heldTillStop && sentPlay.Count == 0, $"{heldTillStop} {sentPlay.Count}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true); // the stop at 0:30 made file 1 the place
+
+// The jump goes to where the listener is when they press Play, worked out then: they may have listened elsewhere
+// while paused here, or turned auto-resume off.
+var heldTillMoved = await PausedDuringWait();
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(20).Ticks, false); // listened on another device
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: the jump at Play goes to the listener's place then",
+    heldTillMoved && JumpedTo(1)
+    && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(20).Ticks - TimeSpan.FromSeconds(5).Ticks,
+    sentPlay.Count == 0 ? "none" : $"{sentPlay[0].StartIndex} {sentPlay[0].StartPositionTicks}");
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+var heldTillOff = await PausedDuringWait();
+Jellyfin.Plugin.DogEar.Plugin.Config.AutoResumeMultiFile = false;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+await Task.Delay(500);
+Jellyfin.Plugin.DogEar.Plugin.Config.AutoResumeMultiFile = true;
+Check("folder play paused during the wait: no jump at Play once auto-resume is off", heldTillOff && sentPlay.Count == 0, $"{heldTillOff} {sentPlay.Count}");
+
+// Moved within file 1 while paused, then Play: the listener's own choice, so no jump.
+var heldTillSeek = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 5, paused: true));
+Raise("PlaybackProgress", Prog(ch[0], 5));
+await Task.Delay(500);
+Check("folder play paused during the wait: no jump at Play after a move within file 1", heldTillSeek && sentPlay.Count == 0, $"{heldTillSeek} {sentPlay.Count}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true); // file 1 played from 5:00 was the place
+
+// A client that sends no reports while paused (an app in the background) gets a Stop from Jellyfin's idle check
+// after 5 minutes, at its last position (SessionManager.CheckForIdlePlayback, 12.4 lines 639-662), with no start to
+// follow: Play then sends a report again. The jump still goes; a start of anything drops it.
+var heldTillIdle = await PausedDuringWait();
+Raise("PlaybackStopped", Stop(ch[0], 0.01));
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: the jump at Play after Jellyfin's idle Stop", heldTillIdle && JumpedTo(1),
+    $"{heldTillIdle} {sentPlay.Count}");
+var heldTillStart = await PausedDuringWait();
+Raise("PlaybackStopped", Stop(ch[0], 0.01));
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(1).Ticks, Session = session });
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+await Task.Delay(500);
+Check("folder play paused during the wait: none after another start", heldTillStart && sentPlay.Count == 0, $"{heldTillStart} {sentPlay.Count}");
+
+// Play before the device's connection is back (a phone after sleep): Jellyfin would drop the jump, so it isn't sent.
+var heldTillOffline = await PausedDuringWait();
+connected = false;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+await Task.Delay(300);
+connected = true;
+Check("folder play paused during the wait: no jump sent at Play to a device that can't be reached", heldTillOffline && sentPlay.Count == 0, $"{heldTillOffline} {sentPlay.Count}");
+
+// File 1 with no record of its own (heard before DogEar, or the listener went straight to file 2): its paused
+// reports at 0:00 are written as the latest place, and must not stop the jump at Play.
+svc.SetFileProgress(mist, user, ch[0].Id, 0, false);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(1).Ticks, false); // a change: the latest
+var heldUnrecorded = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: the jump at Play when file 1 had no place of its own", heldUnrecorded && JumpedTo(1), $"{heldUnrecorded} {sentPlay.Count}");
+
+// The same, then listened on in file 3 elsewhere, and Jellyfin's idle Stop of file 1 at 0:00: the jump goes to file 3.
+svc.SetFileProgress(mist, user, ch[0].Id, 0, false);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+var heldTillElsewhere = await PausedDuringWait();
+svc.SetFileProgress(mist, user, ch[2].Id, TimeSpan.FromMinutes(3).Ticks, false);
+Raise("PlaybackStopped", Stop(ch[0], 0.015)); // at the last report's place, past the paused ones
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: Jellyfin's idle Stop at 0:00 doesn't hide a place reached elsewhere",
+    heldTillElsewhere && JumpedTo(2), sentPlay.Count == 0 ? "none" : sentPlay[0].StartIndex.ToString());
+svc.SetFileProgress(mist, user, ch[2].Id, 0, false);
+
+// Jellyfin's own (automated) report from before the Pause doesn't count as Play.
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(1).Ticks, false);
+var heldTillAutomated = await PausedDuringWait();
+session.PlayState.IsPaused = true;
+var automated = Prog(ch[0], 0.01);
+automated.IsAutomated = true;
+Raise("PlaybackProgress", automated);
+await Task.Delay(500);
+var noneAutomated = sentPlay.Count == 0;
+session.PlayState.IsPaused = false;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: Jellyfin's automated report isn't Play", heldTillAutomated && noneAutomated && JumpedTo(1), $"{heldTillAutomated} {noneAutomated} {sentPlay.Count}");
+
+// The client's own paused report counts, not the session's state, which Jellyfin's automated report from before the
+// Pause can set back to playing (SessionInfo.OnProgressTimerCallback, 12.4).
+sentPlay.Clear(); sentState.Clear();
+svc.ConsumeIntent(user.Id, ch[0].Id);
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id };
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+session.PlayState.IsPaused = false; // as the automated tick left it
+Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
+await Task.Delay(500);
+var heldOwnReport = sentPlay.Count == 0;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: held on the client's own paused report", heldOwnReport && JumpedTo(1), $"{heldOwnReport} {sentPlay.Count}");
+
+// A client whose first report after Play comes 10 s later still gets the jump.
+var heldTillLateReport = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 4.0 / 60, paused: true));
+Raise("PlaybackProgress", Prog(ch[0], 14.5 / 60)); // the next 10 s report, a little late
+Check("folder play paused during the wait: the jump at a Play first reported 10 s later, that report not the place",
+    heldTillLateReport && JumpedTo(1) && store.Get(user.Id, ch[0].Id)!.F, $"{heldTillLateReport} {sentPlay.Count} {store.Get(user.Id, ch[0].Id)?.P}");
+
+// Released from a pause at 0:08, the jump's own Stop of file 1 comes past 10 s: file 1 stays finished.
+var heldAt8 = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60, paused: true));
+Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60));
+var jumpedAt8 = JumpedTo(1);
+Raise("PlaybackStopped", Stop(ch[0], 10.8 / 60));
+Check("folder play paused during the wait: the jump's own Stop of file 1 past 10 s keeps it finished",
+    heldAt8 && jumpedAt8 && store.Get(user.Id, ch[0].Id)!.F, $"{heldAt8} {jumpedAt8} {store.Get(user.Id, ch[0].Id)?.P}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+
+// File 1 with no record at all, and Jellyfin's idle Stop with no position: still no place for file 1.
+store.Remove(user.Id, new[] { ch[0].Id });
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(2).Ticks, false);
+var heldNoPosition = await PausedDuringWait();
+Raise("PlaybackStopped", Stop(ch[0], null));
+var placeAfterStop = svc.GetResume(mist, user).FileIndex;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+var jumpedNoPosition = JumpedTo(1);
+Check("folder play paused during the wait: an idle Stop with no position doesn't make file 1 the place",
+    heldNoPosition && placeAfterStop == 1 && jumpedNoPosition, $"{heldNoPosition} {placeAfterStop} {sentPlay.Count}");
+// Play's own report isn't written as the place either: if the jump never lands, the place is still file 2.
+Check("folder play paused during the wait: Play's report isn't written as the place", svc.GetResume(mist, user).FileIndex == 1, svc.GetResume(mist, user).FileIndex.ToString());
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+
+// A Play report a little before the paused one (a player that steps back on resume) still releases the jump.
+var heldStepBack = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 3.4 / 60, paused: true));
+Raise("PlaybackProgress", Prog(ch[0], 3.2 / 60));
+Check("folder play paused during the wait: the jump at a Play reported a little before the pause", heldStepBack && JumpedTo(1), $"{heldStepBack} {sentPlay.Count}");
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+
+session.NowPlayingItem = null;
 
 // natural advance to the next file shouldn't trigger anything
 sentPlay.Clear(); sentState.Clear();
@@ -1092,7 +1274,13 @@ Check("combine: listening history moved", listening.TimesFinished(user.Id, newIt
     && listening.Snapshot(user.Id).Hours.Values.Sum(h => h.GetValueOrDefault(newItem.Id)) == 600);
 Check("combine: bookmark moved", movedBm.Count == 1 && movedBm[0].FileIndex == 0 && movedBm[0].PositionTicks == TimeSpan.FromSeconds(8).Ticks && store.GetBookmarks(user.Id, combBook.Id).Count == 0);
 var singleNew = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Representative = newItem, Files = new[] { newItem }, Title = "Combine Me", FolderTitle = "Combine Me", FolderPath = bookDir, DateAdded = DateTime.UtcNow };
-Check("combine: delete originals", combiner.DeleteOriginals(singleNew) && !Directory.Exists(origDir));
+// Right after the change Jellyfin still lists the old files until it scans the folder again (seen live on 12.4): the
+// originals stay, and the page is told why (dogear-page-server-reasons).
+var notCaughtUp = combiner.CannotDeleteOriginals(combBook);
+Check("combine: delete originals refused, with its reason, while Jellyfin still lists the old files",
+    notCaughtUp == "One of the book's files isn't where Jellyfin lists it: right after a change, try again once Jellyfin has scanned the book (about a minute)." && combiner.DeleteOriginals(combBook) == notCaughtUp && Directory.Exists(origDir), notCaughtUp);
+Check("combine: delete originals", combiner.CannotDeleteOriginals(singleNew) is null && combiner.DeleteOriginals(singleNew) is null && !Directory.Exists(origDir));
+Check("combine: no originals left to delete, said so", combiner.CannotDeleteOriginals(singleNew) == "This book has no original files to delete.");
 Check("ffmetadata escaping", FfTools.Escape("a=b;c#d\\e\nf") == "a\\=b\\;c\\#d\\\\e\\\nf" && FfTools.ConcatList(new[] { "/x/it's.mp3" }).Contains("file '/x/it'\\''s.mp3'"));
 Directory.Delete(work, true);
 
@@ -1384,13 +1572,14 @@ var stuckRep = new Folder { Id = Guid.NewGuid(), Path = stuck.Dir, Name = "Stuck
 var stuckBook = new Book { Key = stuck.Dir, Id = stuckRep.Id, LibraryId = libId, Representative = stuckRep, Files = stuckItems, Title = "Stuck Original", FolderTitle = "Stuck Original", Author = "Author", FolderPath = stuck.Dir, DateAdded = DateTime.UtcNow, Keys = stuckItems.Select(_ => (FileKey?)null).ToList() };
 CombineStatusDto stuckJob;
 bool stuckDeleted;
-string? stuckShown;
+string? stuckShown, stuckWhy;
 using (var c = new M4bCombiner(index, svc, store, overrides, users, userDataMgr, encoder, libMonitor, sessions, killedPaths, NullLogger<M4bCombiner>.Instance))
 {
     await c.StartAsync(default); // as a server's start: the undo is tried again, and still can't be done
     var refusedAtOnce = await c.StartAsync(otherBook, false, AudioFormat.Opus, default); // another book: no change starts
     stuckJob = refusedAtOnce is null ? await Done(otherBook.Id, c) : new CombineStatusDto { State = "failed", Message = refusedAtOnce };
-    stuckDeleted = c.DeleteOriginals(stuckBook);
+    stuckWhy = c.CannotDeleteOriginals(stuckBook); // Delete originals' reason (ToolsController.DeleteOriginals)
+    stuckDeleted = c.DeleteOriginals(stuckBook) is null;
     stuckShown = c.Stuck(); // the book page's reason (ToolsController.InfoAsync)
 }
 
@@ -1399,7 +1588,7 @@ Directory.Delete(stuck.Originals[0]);
 var stuckRestart = await StartKilledWithAsync(throwingMonitor);
 Check("killed in its commit, an original that can't be put back yet: the record stays with only it to put back (the library monitor throwing too), no change starts and the originals aren't deleted meanwhile, and the next start puts it back",
     stuckStart is null && stuckLeft is { Undoing: true, Finals.Count: 0, Partials.Count: 0, Originals.Count: 1 } && stuckJob.State == "failed"
-    && stuckJob.Message.StartsWith("An earlier change couldn't put back", StringComparison.Ordinal) && !stuckDeleted && stuckShown == stuckJob.Message
+    && stuckJob.Message.StartsWith("An earlier change couldn't put back", StringComparison.Ordinal) && !stuckDeleted && stuckShown == stuckJob.Message && stuckWhy == stuckJob.Message
     && stuckStill is { Undoing: true } && stuckRestart is null
     && stuck.Originals.All(File.Exists) && !File.Exists(stuck.Finals[0]) && killedData.Read<M4bCombiner.RunningJob>() is null,
     $"{stuckStart?.Message} {JsonSerializer.Serialize(stuckLeft)} {stuckJob.State} {stuckJob.Message} {stuckDeleted} {stuckRestart?.Message}");
@@ -1570,7 +1759,7 @@ var sbMarks = store.GetBookmarks(user.Id, sbNew.Id);
 Check("convert: bookmark, speed moved", sbMarks.Count == 1 && sbMarks[0].PositionTicks == TimeSpan.FromSeconds(4).Ticks && store.GetBookmarks(user.Id, sbBook.Id).Count == 0
     && svc.ToDetail(sbNew, user).Settings is { Speed: 1.5 });
 Check("convert: a second change waits until the originals are deleted", await combiner.StartAsync(sbNew, false, AudioFormat.Mp3, default) == "The original files of an earlier change are still kept. Delete them first.");
-Check("convert: originals deleted", combiner.DeleteOriginals(sbNew) && !Directory.Exists(sbOriginals));
+Check("convert: originals deleted", combiner.DeleteOriginals(sbNew) is null && !Directory.Exists(sbOriginals));
 
 // ---------- and on to MP3: chapters as ID3 chapters, the format's name dropped from the file name
 Check("convert: Opus to MP3 starts", await combiner.StartAsync(sbNew, false, AudioFormat.Mp3, default) is null);
@@ -1714,7 +1903,7 @@ M4bCombiner.FollowFiles(ffNotOld, ffMove, ffBook);
 M4bCombiner.FollowFiles(ffBefore, new M4bCombiner.PendingMigration { NewPaths = ffMove.NewPaths }, ffBook);
 Check("follow files: an edit not set on the old files, or a migration from before the keys were kept, left alone",
     ffNotOld.Chapters!.Marks!.ContainsKey(1) && ffNotOld.Chapters.Files[0] == Fk(5, "b.mp3") && ffBefore.Chapters!.Files.SequenceEqual(ffOld) && ffBefore.Chapters.Titles![0] == "A");
-Check("convert each: originals of a book still in several files deleted", combiner.Status(mxNew).State == "done" && combiner.DeleteOriginals(mxNew) && !Directory.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder)));
+Check("convert each: originals of a book still in several files deleted", combiner.Status(mxNew).State == "done" && combiner.DeleteOriginals(mxNew) is null && !Directory.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder)));
 Check("convert each: after that, its screen offers the choices again, not the old result (the book kept its id)", combiner.Status(mxNew).State == "none" && combiner.Status(mxRep.Id).State == "none");
 
 // ---------- a book Jellyfin marks played without a date (imported), converted: when it was heard stays not known, so it
@@ -3071,6 +3260,10 @@ Check("combine or convert API: a file that can't be read is named", (unreadable?
     (unreadable?.Value as CombineStatusDto)?.Message);
 var noBody = (await tools.StartCombine(oneFileInLibrary.Id, null, default)).Result as Microsoft.AspNetCore.Mvc.BadRequestObjectResult;
 Check("combine or convert API: no body means one file in AAC, as before", (noBody?.Value as CombineStatusDto)?.Message == "The book is already one file.");
+// A refused Delete originals says why, as text the page shows (audiobooks.js toastWhy); it answered a bare 404 before.
+var noOriginals = tools.DeleteOriginals(oneFileInLibrary.Id);
+Check("delete originals API: a refusal answers 409 with its reason",
+    ((noOriginals as Microsoft.AspNetCore.Mvc.ConflictObjectResult)?.Value as CombineStatusDto)?.Message == "This book has no original files to delete.", noOriginals.GetType().Name);
 var missingNews = (await tools.GetMissing("Children of Time", ctBook.Author, default)).Value!;
 Check("new in series: marked New among the series page's missing books",
     string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
