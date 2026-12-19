@@ -459,12 +459,15 @@
     // Speed and voice boost are kept per user and book on the server (with the book's detail), so a book plays the same
     // on every device. The same request keeps, per user, the default speed for new books, the sleep timer's choice and
     // bedtime.
-    var settingsChanged = null; // {book, at}: the book whose settings were last changed here (saveSettings, planAnswered)
+    // {book, at}: the book whose settings were last changed here, and when the server answered the save (Infinity until
+    // then: details asked for meanwhile may not hold the change). saveSettings, planAnswered.
+    var settingsChanged = null;
 
     function saveSettings(d, changes) {
         d.Settings = Object.assign({}, d.Settings, changes);
-        settingsChanged = { book: d.Book.Id, at: Date.now() };
-        api.post('Books/' + d.Book.Id + '/Settings', null, changes).catch(function () { diag('settings not saved', changes); });
+        var c = settingsChanged = { book: d.Book.Id, at: Infinity };
+        api.post('Books/' + d.Book.Id + '/Settings', null, changes).catch(function () { diag('settings not saved', changes); })
+            .then(function () { c.at = Date.now(); });
     }
 
     // ------------------------------------------------------------------ following the player
@@ -1784,7 +1787,8 @@
                 return; // a newer start was asked for meanwhile (the place and the sleep timer are its own), a Stop, or
                 // the start's play failed (what plays is still the last book's: look shows it again)
             }
-            // A speed picked since this start was asked (setRate, with no file yet) isn't in these details: it stays.
+            // A speed picked since this start was asked (setRate, with no file yet), or whose save the server hadn't
+            // answered by then, may not be in these details: it stays.
             var c = settingsChanged;
             if (c && c.at > start.pressedAt && c.book === d.Book.Id && detailIs(c.book)) {
                 d.Settings = state.detail.Settings;
@@ -2372,8 +2376,9 @@
             // paused book goes to their start and stays paused, to end at Play (the next book would start playing:
             // dogear-paused-move-into-credits-plays-next), or at Next again from there: on a device controlled from
             // here that Next is passed on as one (a seek to where it waits would leave it waiting), once it is at
-            // their start: from the second before them it is still the seek to their start.
-            if (remoteOn() && bookPos() >= credits) {
+            // their start (the place it reports can come a tick short of it: currentChapter's allowance): from the
+            // second before them it is still the seek to their start.
+            if (remoteOn() && bookPos() >= credits - 5000) {
                 remoteDo('next');
             } else if (remoteDogEar() || (pauseKept() && !there)) {
                 seekBook(credits);
@@ -2505,8 +2510,8 @@
             return remote.last.rate || 1;
         }
         // With no file in the player (a stopped book, between two files), the speed kept for the book shown: the
-        // one it plays at next (applySavedRate).
-        return audioEl() ? hub.rate() : (state.detail && savedSpeed(state.detail)) || 1;
+        // one it plays at next (applySavedRate). Not while Jellyfin plays on a device DogEar can't control (setRate).
+        return audioEl() ? hub.rate() : (playingHere() && state.detail && savedSpeed(state.detail)) || 1;
     }
 
     // The book's own speed, else the last one picked for any book; 0 for none.

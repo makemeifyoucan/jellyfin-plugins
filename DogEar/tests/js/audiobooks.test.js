@@ -10382,6 +10382,58 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- review round 4 (high) of the Wave 2 playback batch: what its findings showed
+    {
+        // As round 3's first check, the playing device then reporting a place a hair before the credits' start (a
+        // position read back through seconds can come a tick short): Next again still ends the book there (found:
+        // the same seek sent again, the book never finished).
+        const { A, B, a, close } = await castPair(20 * 60, { AutoPlayNextInSeries: false });
+        A.q('[data-act="play"]').click();
+        await waitFor(() => a.paused, 3000);
+        await wait(1000);
+        A.q('[data-act="next"]').click();
+        await wait(3000);
+        const waits = a.paused && !finished(B.calls);
+        playTo(B.w, a, 28 * 60 - 0.0001);
+        await setSpeed(A.doc, '1.25'); // an action: the playing device reports its place again
+        await wait(3000);
+        A.q('[data-act="next"]').click();
+        await wait(3000);
+        check('a device that controls another, the paused book reported a hair before its skipped end credits: Next still ends it there (finished once)',
+            waits && finished(B.calls) === 1, { waits, finished: finished(B.calls), t: a.currentTime });
+        close();
+    }
+    {
+        // A stopped book's player page, 2× picked and Play pressed at once, the save of the pick answered only 2 s on
+        // (a slow link) and the book's details, asked for by the start, answered before it with the old speed: it
+        // plays at 2× (found: the pick, made before the press, was put back to 1×).
+        const t = await stoppedBook();
+        const ajax = t.w.ApiClient.ajax;
+        t.w.ApiClient.ajax = req => /\/Settings$/.test(req.url.split('?')[0]) ? wait(2000).then(() => ajax(req)) : ajax(req);
+        await wait(16000); // the details kept for 15 s are gone: the start asks for them again
+        await setSpeed(t.doc, '2');
+        t.player().querySelector('[data-act="play"]').click();
+        await waitFor(() => !!t.hub.element() && !t.hub.element().paused, 6000);
+        await wait(2500);
+        const label = t.player().querySelector('[data-act="speed"]').textContent.trim();
+        check('a stopped book, 2× picked and Play at once, the save answered after the start\'s details: it plays at 2×, shown',
+            t.hub.element().playbackRate === 2 && /2/.test(label), { rate: t.hub.element().playbackRate, label });
+        t.w.close();
+    }
+    {
+        // A stopped book with a speed of 1.5× saved, Jellyfin then playing on a Chromecast: the player page doesn't
+        // show the saved speed as the one playing (found: 1.5× shown, and no pick could change it).
+        const t = await stoppedBook(withSettings({ Speed: 1.5 }));
+        const here = t.player().querySelector('[data-act="speed"]').textContent.trim();
+        t.pm.setActivePlayer({ isLocalPlayer: false, name: 'Chromecast', id: 'chromecast' }, { id: 'cc', name: 'Chromecast', deviceName: 'Chromecast', supportedCommands: [] });
+        await wait(2200);
+        await setSleep(t.doc, '30'); // the page drawn again
+        const label = t.player() && t.player().querySelector('[data-act="speed"]').textContent.trim();
+        check('a stopped book with 1.5× saved: shown on this device, not while Jellyfin plays on a Chromecast', /1\.5/.test(here) && !/1\.5/.test(label || ''), { here, label });
+        t.w.close();
+    }
+
+    // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
     // (the build strips their comments; ClientController compresses them itself, with Brotli at its smallest) is held
