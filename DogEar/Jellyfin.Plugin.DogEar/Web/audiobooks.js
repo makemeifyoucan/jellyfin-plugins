@@ -11,7 +11,8 @@
  *              following the player [looking at the player · a change on its way] · when to look at the player ·
  *              where the player is in the book · the book's end [Jellyfin's queue after the book] ·
  *              reaching the player reliably [how long the player takes to respond] ·
- *              starting a book [what is queued with the book · watching the start until it plays] · commands ·
+ *              starting a book [what is queued with the book · watching the start until it plays] ·
+ *              commands [seeks and skips · play and pause · chapters and stop] ·
  *              smart rewind · voice boost · speed · sleep timer · next, previous and seeks by chapter ·
  *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
  *              the controlled device's reports and commands]
@@ -459,9 +460,15 @@
     // Speed and voice boost are kept per user and book on the server (with the book's detail), so a book plays the same
     // on every device. The same request keeps, per user, the default speed for new books, the sleep timer's choice and
     // bedtime.
+    // {book, at}: the book whose settings were last changed here, and when the server answered the save (Infinity until
+    // then: details asked for meanwhile may not hold the change). saveSettings, planAnswered.
+    var settingsChanged = null;
+
     function saveSettings(d, changes) {
         d.Settings = Object.assign({}, d.Settings, changes);
-        api.post('Books/' + d.Book.Id + '/Settings', null, changes).catch(function () { diag('settings not saved', changes); });
+        var c = settingsChanged = { book: d.Book.Id, at: Infinity };
+        api.post('Books/' + d.Book.Id + '/Settings', null, changes).catch(function () { diag('settings not saved', changes); })
+            .then(function () { c.at = Date.now(); });
     }
 
     // ------------------------------------------------------------------ following the player
@@ -712,11 +719,16 @@
         state.playing = false;
         state.pickedBook = null;
         state.resolving = true;
+        // The file is no book's, or its look-up failed: the book shown before it goes, with its sound and its timer. Not
+        // one a start of DogEar's since has shown (after a Stop, its details come before this answer): that one plays.
+        var plan = state.planned;
         resolveItem(id).then(function (bookId) {
             if (!bookId) {
-                state.detail = null;
-                plainSound();
-                clearSleep(); // a book's timer, not this one's
+                if (state.planned === plan) {
+                    state.detail = null;
+                    plainSound();
+                    clearSleep(); // a book's timer, not this one's
+                }
                 if (bookId === null) {
                     retryResolve(id);
                 }
@@ -733,7 +745,9 @@
                 }
             });
         }).catch(function (err) {
-            state.detail = null;
+            if (state.planned === plan) {
+                state.detail = null;
+            }
             if (!notFound(err)) {
                 retryResolve(id);
             }
@@ -772,6 +786,13 @@
         return false;
     }
     var PLAN_MS = 20000;
+
+    // Whether that start is another book's than the one shown, whose details haven't come yet: the book shown is on its
+    // way out, and a new start of it would replace that start. Not the next book of the series started at the book's
+    // end (bookEnded, auto): the listener didn't ask for it, and a move back into the book that ended replaces it.
+    function otherStart() {
+        return planPending() && !state.planned.auto && !!state.detail && state.planned.book !== normId(state.detail.Book.Id);
+    }
 
     // Whether that start is on its way with its place known: from the place it was asked for, in the book loaded, or
     // from the server's answer (playBook). Where the book is then is that place, not the old stream's (place).
@@ -1230,6 +1251,12 @@
         return at;
     }
 
+    // Whether the book is at its skipped end credits (credits: skippedCreditsStart), or within a second of them: a
+    // paused book waits there, to end at Play or at Next.
+    function atSkippedCredits(credits) {
+        return credits >= 0 && bookPos() >= credits - TICKS;
+    }
+
     // The credits chapter picked on purpose, as long as it holds (null once it doesn't): it plays until the position is
     // in a chapter that isn't credits, other than a moment before the one picked (a stream from its start can begin at
     // the frame before, a transcode's). Where the book plays each look keeps it (checkCreditsAndUpNext), paused too;
@@ -1339,7 +1366,8 @@
         }
         state.endHandledFor = d.Book.Id;
         dropPlan(d.Book.Id); // a start into the book on its way (a Next just before this one) mustn't play it again
-        var next = queued ? null : autoNext(d);
+        // Nor the next book while another book's start is on its way: it would replace that start.
+        var next = queued || otherStart() ? null : autoNext(d);
         hideUpNext();
         if (!next && !queued && state.playing && audioEl() && !planPending()) {
             askStop();
@@ -1347,7 +1375,7 @@
         }
         api.post('Books/' + d.Book.Id + '/Finished', { played: true }).catch(function () {}).then(function () {
             if (next) {
-                return playBook(next.Id, {}).then(function () { toast('Now playing: ' + next.Title); });
+                return playBook(next.Id, { auto: true }).then(function () { toast('Now playing: ' + next.Title); }); // otherStart
             }
         }).then(refreshShelfSoon);
     }
@@ -1674,7 +1702,7 @@
             });
             return loadDetail(bookId).then(function () {}, function () { toast('Could not start playback'); });
         }
-        var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null }; // see planPending
+        var planned = state.planned = { at: Date.now(), book: normId(bookId), file: null, auto: !!opts.auto }; // see planPending
         // A place picked in the book loaded is where the book is from now on (place), until the server's answer says.
         var chosen = here && opts.chapterIndex != null && state.detail.Chapters[opts.chapterIndex];
         var there = chosen ? { file: chosen.FileIndex, pos: chosen.StartTicks }
@@ -1759,6 +1787,12 @@
             if (overtaken() || planned.failed) {
                 return; // a newer start was asked for meanwhile (the place and the sleep timer are its own), a Stop, or
                 // the start's play failed (what plays is still the last book's: look shows it again)
+            }
+            // A speed picked since this start was asked (setRate, with no file yet), or whose save the server hadn't
+            // answered by then, may not be in these details: it stays.
+            var c = settingsChanged;
+            if (c && c.at > start.pressedAt && c.book === d.Book.Id && detailIs(c.book)) {
+                d.Settings = state.detail.Settings;
             }
             state.detail = d;
             state.fileIndex = plan.StartIndex || 0;
@@ -2070,6 +2104,8 @@
 
     // ------------------------------------------------------------------ commands: seek, skip, chapters, play and pause, stop
 
+    // ---- seeks and skips
+
     // Seek to a place in a chapter (kept within it).
     function seekInChapter(c, intoTicks) {
         return seekBook(c.BookStartTicks + Math.max(0, Math.min(c.DurationTicks, intoTicks)));
@@ -2102,8 +2138,9 @@
         // book's end): a seek is a new start too, not that item's.
         if (inFile && !planPlaced() && (audioEl() || !planPending() || !playingHere())) {
             seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
-        } else if (credits >= 0 && targetBookTicks >= credits) {
-            // Skipped end credits in another file: a start there would play them until the first look.
+        } else if (credits >= 0 && targetBookTicks >= credits && !pauseKept()) {
+            // Skipped end credits in another file: a start there would play them until the first look. Not a paused
+            // book's: its start there stays paused (startMove), and the book ends at Play, as in the file playing.
             creditsEnd(state.detail);
         } else {
             startMove({ bookPositionTicks: targetBookTicks }, inFile);
@@ -2146,8 +2183,15 @@
     // A seek or a chapter that starts the book again (seekBook, goChapter). A paused book stays paused, in the file or
     // into another (Will's rule, 14 Dec): the Pause kept for a start on its way, or the book's own, holds for this one,
     // its stream paused as it comes (holdPause, pauseAsTapped). inFile: in the file a start on its way goes to, whose
-    // stream the player may already hold paused. A stopped book's move plays (state.playing is false).
+    // stream the player may already hold paused. A stopped book's move plays (state.playing is false). None is made
+    // while another book's start is on its way (otherStart): Next, Previous, a chapter, a skip or a seek out of the
+    // file playing is dropped, from DogEar's controls, Jellyfin's or the device that controls this one. Not one into
+    // skipped end credits, which starts nothing: it ends the book as ever (creditsEnd marks it finished, and the
+    // other book plays: bookEnded).
     function startMove(opts, inFile) {
+        if (otherStart()) {
+            return; // it would replace that start, and the other book never play (dogear-next-during-other-start-replaces-it)
+        }
         var kept = pauseKept(), was = state.planned;
         playBook(state.detail.Book.Id, opts);
         if (kept && state.planned !== was) {
@@ -2175,6 +2219,8 @@
         }
         seekBook(bookPos() + seconds * TICKS);
     }
+
+    // ---- play and pause
 
     function togglePlay() {
         if (remoteOn()) {
@@ -2276,6 +2322,8 @@
         hub.player.pause();
     }
 
+    // ---- chapters and stop
+
     // auto: a skip made by the player itself (credits); otherwise the listener chose this chapter.
     function goChapter(index, auto) {
         var list = chapters();
@@ -2322,10 +2370,18 @@
         }
         creditsPick(d);
         var c = currentChapter(), next = c && chapters()[c.Index + 1], credits = skippedCreditsStart(d);
-        if (next && credits >= 0 && next.BookStartTicks >= credits) {
+        var there = atSkippedCredits(credits); // a paused book waiting at their start
+        if (there || (credits >= 0 && next && next.BookStartTicks >= credits)) {
             // The end credits, skipped: the book ends there. On a device controlled from here DogEar ends it as the
-            // seek to their start lands, before any of them plays (the look that each landing brings, onSeeked).
-            if (remoteDogEar()) {
+            // seek to their start lands, before any of them plays (the look that each landing brings, onSeeked). A
+            // paused book goes to their start and stays paused, to end at Play (the next book would start playing:
+            // dogear-paused-move-into-credits-plays-next), or at Next again from there: on a device controlled from
+            // here that Next is passed on as one (a seek to where it waits would leave it waiting), once it is at
+            // their start (the place it reports can come a tick short of it: currentChapter's allowance): from the
+            // second before them it is still the seek to their start.
+            if (remoteOn() && bookPos() >= credits - 5000) {
+                remoteDo('next');
+            } else if (remoteDogEar() || (pauseKept() && !there)) {
                 seekBook(credits);
             } else {
                 creditsEnd(d);
@@ -2454,7 +2510,9 @@
         if (remoteOn()) {
             return remote.last.rate || 1;
         }
-        return audioEl() ? hub.rate() : 1;
+        // With no file in the player (a stopped book, between two files), the speed kept for the book shown: the
+        // one it plays at next (applySavedRate). Not while Jellyfin plays on a device DogEar can't control (setRate).
+        return audioEl() ? hub.rate() : (playingHere() && state.detail && savedSpeed(state.detail)) || 1;
     }
 
     // The book's own speed, else the last one picked for any book; 0 for none.
@@ -2480,7 +2538,10 @@
             remoteDo('speed', { n: r }, { rate: r }); // saved for the book there
             return;
         }
-        if (!audioEl()) {
+        // With no file in the player (a stopped book's player page, between two streams) the speed is kept for the
+        // book, and by the player for the file that comes (dogear-speed-without-file-dropped: it was dropped, the
+        // menu still at 1×). Not while Jellyfin plays on a device DogEar can't control: nothing would play at it.
+        if (!audioEl() && !playingHere()) {
             return;
         }
         hub.setRate(r);
@@ -2780,12 +2841,15 @@
     // of it would replace that start.
     // Returns true for DogEar's move, false for Jellyfin's own, null for none.
     function pausedChapterNav(next) {
-        var c = state.playing && state.detail && pauseKept() && currentChapter(), pending = planPending();
-        if (!c || (pending && state.planned.book !== normId(state.detail.Book.Id))) {
+        var c = state.playing && state.detail && pauseKept() && currentChapter();
+        if (!c || otherStart()) {
             return false; // none, or another book's start on its way, its details not yet shown: not the shown book's
         }
+        if (next && atSkippedCredits(skippedCreditsStart(state.detail))) {
+            return true; // waiting at its skipped end credits: Next ends the book there (nextChapter)
+        }
         if (next ? !chapters()[c.Index + 1] : !c.Index) {
-            return pending ? null : false;
+            return planPending() ? null : false;
         }
         return true;
     }
@@ -2856,6 +2920,9 @@
                         return;
                     }
                     if (nav) {
+                        if (next && atSkippedCredits(skippedCreditsStart(state.detail))) {
+                            return nextChapter(); // waiting at its skipped end credits: the book ends, whatever is queued
+                        }
                         var at = currentChapter().Index, to = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
                         return inQueueOrder(pm, next, to).then(function (ours) {
                             return !ours ? orig.apply(pm, args) : next ? nextChapter() : goChapter(to);
@@ -3239,6 +3306,7 @@
                 case 'seek': if (isFinite(n)) { seekBook(n); } break;
                 case 'skip': if (isFinite(n)) { skip(n); } break;
                 case 'chapter': if (isFinite(n)) { goChapter(n); } break;
+                case 'next': nextChapter(); break;
                 case 'playpause': togglePlay(); break;
                 case 'stop': stop(); break;
                 case 'speed': if (n > 0) { setRate(n); } break;

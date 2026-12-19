@@ -9620,6 +9620,7 @@ async function speedChanges(fixes, opts = {}) {
     // fetch with its own headers (Authorization: MediaBrowser ...). opts.server: the API client's serverAddress();
     // opts.status(url): the status the server answers a request with (200; a 403 says ParentalControl).
     const MB_AUTH = 'MediaBrowser Client="Jellyfin Web", Device="Firefox", DeviceId="d1", Version="12.4.0", Token="token"';
+    const MB_TOKEN = 'MediaBrowser Token="token"'; // a plugin script's own fetch: the token alone
     async function uiPage(fixes, opts = {}) {
         const sockets = [], requests = [];
         let SocketStub = null, fetchStub = null;
@@ -9810,15 +9811,22 @@ async function speedChanges(fixes, opts = {}) {
             fixed.requests[0].init === init && fixed.count() === 0, checksOf(fixed));
     });
     test('ui-language', async check => {
-        // Checking: requests that aren't the API client's (no MediaBrowser Authorization: a plugin page's own fetch) are
-        // repaired but tell nothing; nor does anything while the two languages agree.
+        // Checking: requests that aren't the API client's (a plugin script's own fetch: no Authorization, or the token
+        // alone, as DogEar's cover upload and Server Control Interface's requests carry it) are repaired but tell
+        // nothing, with a language of their own or without; nor does anything while the two languages agree.
         const p = await uiPage('f=&c=ui-language');
         await p.w.fetch('http://srv/Plugins/x/Configuration');
+        const own = { headers: { Authorization: MB_TOKEN, 'Accept-Language': 'fr' } };
+        await p.w.fetch('http://srv/Audiobooks/Cover', own);
+        await p.w.fetch('http://srv/Audiobooks/Cover', { headers: { Authorization: MB_TOKEN } });
+        await p.w.fetch('http://srv/ServerControl/Sessions', { headers: [['accept', 'application/json'], ['authorization', MB_TOKEN.toLowerCase()]] });
         const same = await uiPage('f=&c=ui-language', { lang: 'en-us' });
         same.sdkSocket();
         await same.apiFetch('/Items/i1');
         await wait(0);
         check('0.17 ui-language check: another request: repaired, nothing told', checksOf(p) === '' && p.sentLanguage(p.requests[0]) === 'fr' && p.count() === 1);
+        check('ui-language check: a plugin\'s fetch with the token alone: nothing told; repaired where it has no language', checksOf(p) === '' && p.requests[1].init === own &&
+            p.sentLanguage(p.requests[2]) === 'fr' && p.sentLanguage(p.requests[3]) === 'fr' && p.count() === 1, checksOf(p));
         check('0.17 ui-language check: the languages agree: nothing told or changed', checksOf(same) === '' && same.sockets[0].url === 'ws://srv/socket?ApiKey=token' && same.count() === 0);
     });
     test('ui-language', async check => {
@@ -9827,11 +9835,14 @@ async function speedChanges(fixes, opts = {}) {
         const fixed = await uiPage('f=&w=ui-language');
         fixed.w.eval('new WebSocket("ws://srv/socket?ApiKey=token&culture=fr")');
         await fixed.apiFetch('/Items/i1', { 'Accept-Language': 'fr' });
-        const init = {};
+        const init = {}, tokenOnly = { headers: { Authorization: MB_TOKEN } };
         await fixed.w.fetch('http://srv/Plugins/x/Configuration', init);
         await wait(0);
         check('0.17 ui-language watch: a Jellyfin without the bug: nothing told or changed, still watching', !fixed.posts.length && modeOf(fixed.w, 'ui-language') === 'watch' &&
             fixed.sockets[0].url === 'ws://srv/socket?ApiKey=token&culture=fr' && fixed.requests[1].init === init && fixed.count() === 0);
+        await fixed.w.fetch('http://srv/Audiobooks/Cover', tokenOnly);
+        await wait(0);
+        check('ui-language watch: a plugin\'s fetch with the token alone: nothing told or changed, still watching', !fixed.posts.length && modeOf(fixed.w, 'ui-language') === 'watch' && fixed.requests[2].init === tokenOnly && fixed.count() === 0);
         fixed.w.close();
         // 12.4: the socket without a language is the bug: told, the fix back on, and that very socket repaired.
         const p = await uiPage('f=&w=ui-language');

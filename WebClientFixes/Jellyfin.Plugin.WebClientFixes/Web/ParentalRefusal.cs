@@ -33,7 +33,7 @@ namespace Jellyfin.Plugin.WebClientFixes.Web;
 /// response costs a look at its status as it starts, and only a 403 is looked at further (the user is looked up last).
 /// Checking: a schedule refusal without the code is the bug (and it is added, as always); one Jellyfin marked itself
 /// is a clean pass. Watching (off): the bug brings the fix back for every device, and this refusal gets the code.
-/// Both recorded here, with the device from the session's sign-in, as a device's report would be. Stepped in counts a
+/// Both recorded here, with the device Jellyfin's claims give for the refused request, as a device's report would be. Stepped in counts a
 /// device's refusals once a minute: one refused page sends a dozen requests, and its device signs out at the first.
 /// </summary>
 public sealed class ParentalRefusalStartupFilter : IStartupFilter
