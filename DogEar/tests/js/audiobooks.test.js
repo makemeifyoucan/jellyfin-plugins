@@ -7712,6 +7712,43 @@ run(async () => {
         t.w.close();
     }
     {
+        // The same with the song started before the book's play() arrives (a song picked as DogEar's start goes to
+        // jellyfin-web): the play() isn't played, DogEar is told its start was interrupted, and it doesn't send the
+        // start again when its watch runs out (review round 2: untold, it played the book again 8 s later, which
+        // stopped the song).
+        const F = single.Files[0].ItemId;
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [t.itemFor(multiFiles[0].ItemId)] });
+        await wait(300);
+        await t.pm.stop();
+        await wait(300);
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        const play = t.pm.play, plays = [];
+        t.pm.play = function (o) {
+            const r = play.apply(this, arguments);
+            plays.push(o);
+            if (plays.length === 1) {
+                play.call(t.pm, { items: [t.itemFor(SONG)] }); // the song, picked at once
+            }
+            return r;
+        };
+        let release; // the book's device profile, held until the song has started
+        const gate = new Promise(r => { release = r; }), profile = t.deps.appHost.getDeviceProfile;
+        t.deps.appHost.getDeviceProfile = (item, o) => (item && item.Id === F ? gate.then(() => profile(item, o)) : profile(item, o));
+        t.doc.querySelector('.abp-browser [data-book="book1"] [data-card-act="play"]').click();
+        await waitFor(() => plays.length === 1);
+        await waitFor(() => t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer);
+        release();
+        await wait(20000);
+        const jf = t.pm.jellyfinPlayer;
+        check('DogEar\'s start of a book and a song picked at once, the song starting first: the song alone plays, and the start isn\'t sent again',
+            plays.length === 1 && playingItem(t) === null && t.pm.getCurrentPlayer() === jf && !jf.paused() && !!t.pm.currentItem(jf) && !t.hub.changing()
+            && t.pm.reports.filter(r => r.kind === 'start' && r.ItemId === F).length === 0,
+            { plays: plays.length, item: playingItem(t), cur: t.pm.getCurrentPlayer() && t.pm.getCurrentPlayer().id, changing: !!t.hub.changing() });
+        t.w.close();
+    }
+    {
         // A start within the book whose play never replaces the queue (jellyfin-web gave up on it): nothing is queued
         // again, the song once in the queue.
         const ids = MULTI_IDS;

@@ -4925,6 +4925,46 @@ run(async () => {
         done(t, 'a start elsewhere: before the book\'s play() arrives');
     }
     {
+        // The song picked before jellyfin-web asks the book's profile (the latest move is the song's by then): the
+        // book's own play, not the song's, is the one that ends as the book gives way, so no change of item stays
+        // under way (review round 2: the song's move was ended, and the book's play stayed under way for 15 s).
+        const B = book('b2', 20), g = gatedProfile(item => !!item && item.Id === 'b2'), told = [];
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, pm: { jellyfinPlayer: true }, profile: g.profile });
+        await watched(t);
+        t.hub.started = info => { told.push(info.itemId + ' ' + info.outcome); };
+        t.pm.play({ items: [B] });
+        const songPlay = t.pm.play({ items: [song('s1')] });
+        await songPlay;
+        await turns();
+        const songOn = who(t) === 'jellyfin' && t.hub.item() === null;
+        g.release();
+        await turns(10);
+        check('a book and at once a song picked from idle, the song starts first: the book\'s play() isn\'t played, DogEar is told, and no change stays under way',
+            songOn && t.hub.item() === null && who(t) === 'jellyfin' && !t.hub.changing() && told.join() === 'b2 interrupted'
+            && reportsOf(t, 'start', 'b2').length === 0, { songOn, cur: who(t), changing: !!t.hub.changing(), told });
+        done(t, 'a start elsewhere: the song picked before the book\'s profile');
+    }
+    {
+        // A change of the stream of a file whose start jellyfin-web has reported (a seek of a file still loading:
+        // the first play(), replaced, is answered) isn't a start on its way: a start reported for another local
+        // player, made current by hand and holding an item, leaves it (review round 2: it was emptied with no stop).
+        const B = book('b2', 20), other = otherPlayer('playing', 'playing');
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
+        await watched(t);
+        t.pm.play({ items: [B] });
+        await turns();
+        t.hub.seek(5 * MIN);
+        await turns(10);
+        const changed = who(t) === 'dogear' && t.hub.item() === B && t.el().readyState === 0;
+        t.pm._currentPlayer = other;
+        t.deps.events.trigger(t.pm, 'playbackstart', [other, {}]);
+        await turns();
+        check('a seek of a book still loading (its start reported), then a start reported for another local player made current: the book\'s stream is left',
+            changed && t.hub.item() === B && t.el().getAttribute('src') !== null, { changed, item: t.hub.item() && t.hub.item().Id, src: t.el().getAttribute('src') });
+        t.pm._currentPlayer = t.player;
+        done(t, 'a start elsewhere: a change of stream');
+    }
+    {
         // A second book picked as the first one's load gives way keeps its own move: a Stop before its play() arrives
         // still keeps it from playing (review round 1: the give-way forgot every play under way and the latest move).
         const A = book('a1', 20), B = book('b2', 20), g = gatedProfile(item => !!item && item.Id === 's1'), gb = gatedProfile(item => !!item && item.Id === 'b2');

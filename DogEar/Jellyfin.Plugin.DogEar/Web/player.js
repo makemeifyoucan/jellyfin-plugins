@@ -616,7 +616,6 @@
             var m = !options && !opts && self.canPlayItem(item) && moveUnderWay();
             if (m) {
                 m.mine = true; // a start's profile: its file is on its way here (see "a pause as a file comes")
-                ownMove = m;
             }
             if (options && opts) {
                 changesAsked.push({ item: item, ms: placeMs(), n: ++seeksMade, retry: !!options.isRetry });
@@ -707,7 +706,7 @@
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
                 started();
-                return gaveWay === streamInfo ? unanswered(streamInfo) : tellStart(streamInfo, 'started', asked);
+                return gaveWay === streamInfo ? unanswered(streamInfo, tellStart(streamInfo, 'interrupted', asked)) : tellStart(streamInfo, 'started', asked);
             }, function (e) {
                 var name = ((e && e.name) || '').toLowerCase();
                 if (name === 'notallowederror' || name === 'aborterror') {
@@ -1357,7 +1356,7 @@
                 if (!changeUnderWay()) {
                     letGo(pm, 'before play');
                 }
-                var at = Date.now(), m = beginMove(), result;
+                var at = Date.now(), m = noteStart(arguments[0], beginMove()), result;
                 playsUnderWay.push(at);
                 stopEnded.forEach(function (s) { s.old = true; }); // see endedFor
                 pauseNext = false;
@@ -1438,13 +1437,13 @@
         // Either way the play() is left unanswered (see "a stop between two items": jellyfin-web would report a start
         // for it and make this player current), whether the emptied element rejects it or, just ready, resolves it;
         // nothing is fired (a 'stopped' would have jellyfin-web reset the queue of the item that plays:
-        // onPlaybackStopped with nothing next); and the book's own play is no longer under way (its move, the one noted
-        // last as this player's, where the play was asked of playbackManager), while any other play is. The other
-        // player isn't touched. Limits: a theme song that starts there counts as any other item; and jellyfin-web reports a start,
+        // onPlaybackStopped with nothing next); DogEar is told the start was interrupted; and the play that asked for the
+        // book is no longer under way (the play asked of playbackManager that starts with its item), while any other
+        // play is. The other player isn't touched. Limits: a theme song that starts there counts as any other item; and jellyfin-web reports a start,
         // with the player made current and holding the item, for a play() that failed too (lines 2775-2778), so a book
         // may give way to an item that then fails, and nothing plays.
         var gaveWay = null; // the stream that gave way: its play() isn't answered
-        var ownMove = null; // the move noted last as this player's (getDeviceProfile): the book's own, where it has one
+        var starts = {}; // the move of each play asked of playbackManager under way, by the id of the item it starts with
 
         // Another local player, current and holding an item.
         function elsewhere(pm) {
@@ -1456,26 +1455,46 @@
             }
         }
 
-        // The stream gave way, and the book's own play is over: no file is on its way here (see "a pause as a file
-        // comes"), and its play, which never settles now, isn't under way (see "changes of item").
-        function gaveWayFor(stream) {
-            var m = ownMove;
-            ownMove = null;
-            if (m && m.mine) {
-                m.mine = false;
-                if (m.settle) {
-                    m.settle();
-                }
-            }
-            gaveWay = stream;
+        function bareId(id) {
+            return String(id || '').replace(/-/g, '').toLowerCase();
         }
 
+        // A play asked of playbackManager (its options: items or ids, from startIndex), noted for gaveWayFor.
+        function noteStart(options, m) {
+            var now = Date.now(), o = options || {}, first = (o.items || o.ids || [])[o.startIndex || 0];
+            Object.keys(starts).forEach(function (id) {
+                if (now - starts[id].at >= PLAY_SETTLES) {
+                    delete starts[id];
+                }
+            });
+            if (first) {
+                starts[bareId(first.Id || first)] = m;
+            }
+            return m;
+        }
+
+        // The stream gave way, and the play that asked for its item is over: it never settles now, so it isn't under way
+        // any more (see "changes of item"), and if its move is still the latest, no file is on its way here (see "a
+        // pause as a file comes"). DogEar is told the start was interrupted (it would send its own start again).
+        function gaveWayFor(stream, told) {
+            var id = bareId(stream.item && stream.item.Id), m = starts[id];
+            if (m) {
+                delete starts[id];
+                m.settle();
+            }
+            gaveWay = stream;
+            if (!told) {
+                tellStart(stream, 'interrupted', Date.now());
+            }
+        }
+
+        // A file's start on its way: not a change of the stream of a file whose start jellyfin-web has reported.
         function giveWay(pm, player) {
-            if (!opts || errorsLive || pm._currentPlayer !== player || !elsewhere(pm)) {
+            if (!opts || errorsLive || streamChange(opts) || pm._currentPlayer !== player || !elsewhere(pm)) {
                 return;
             }
             log('another player started as the file loaded: not played', { item: opts.item && opts.item.Id });
-            gaveWayFor(opts);
+            gaveWayFor(opts, true); // its play(), settling, tells
             opts = null;
             heldOver = false;
             el.pause();
