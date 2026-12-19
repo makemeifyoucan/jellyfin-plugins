@@ -1361,7 +1361,7 @@
                 playsUnderWay.push(at);
                 stopEnded.forEach(function (s) { s.old = true; }); // see endedFor
                 pauseNext = false;
-                var settled = function () {
+                var settled = m.settle = function () { // m.settle: see gaveWayFor
                     var i = playsUnderWay.indexOf(at);
                     if (i >= 0) {
                         playsUnderWay.splice(i, 1);
@@ -1370,7 +1370,6 @@
                         move = null; // its new item started, or went elsewhere, or it failed
                     }
                 };
-                m.settle = settled; // see endMove
                 // Resolved, it is taken to have landed the change of item announced since it was asked, unless a newer
                 // move is under way (that one's). Failed, it announced none: a play fails only before its stop
                 // (playInternal catches every failure after it, 12.4 lines 2412-2416).
@@ -1457,15 +1456,18 @@
             }
         }
 
-        // The book's own play is over: no file is on its way here (see "a pause as a file comes"), and its play, which
-        // never settles now, isn't under way (see "changes of item").
-        function endMove(m) {
+        // The stream gave way, and the book's own play is over: no file is on its way here (see "a pause as a file
+        // comes"), and its play, which never settles now, isn't under way (see "changes of item").
+        function gaveWayFor(stream) {
+            var m = ownMove;
+            ownMove = null;
             if (m && m.mine) {
                 m.mine = false;
                 if (m.settle) {
                     m.settle();
                 }
             }
+            gaveWay = stream;
         }
 
         function giveWay(pm, player) {
@@ -1473,8 +1475,7 @@
                 return;
             }
             log('another player started as the file loaded: not played', { item: opts.item && opts.item.Id });
-            endMove(ownMove);
-            gaveWay = opts;
+            gaveWayFor(opts);
             opts = null;
             heldOver = false;
             el.pause();
@@ -1486,8 +1487,7 @@
                 return false;
             }
             log('another player plays as the file comes: not played', { item: streamInfo.item && streamInfo.item.Id });
-            endMove(ownMove);
-            gaveWay = streamInfo;
+            gaveWayFor(streamInfo);
             return true;
         }
 
