@@ -3827,7 +3827,7 @@ run(async () => {
         w.ApiClient.ajax = req => {
             if (req.type === 'POST' && /\/Combine$/.test(req.url)) {
                 calls.push({ type: 'POST', path: 'Audiobooks/Books/book1/Combine', body: JSON.parse(req.data), dataType: req.dataType });
-                return Promise.reject({ status: 400, json: () => Promise.resolve({ State: 'failed', Message: 'The book is playing. Stop it first.' }) });
+                return Promise.reject({ status: 400, text: () => Promise.resolve(JSON.stringify({ State: 'failed', Message: 'The book is playing. Stop it first.' })) }); // a response's body, as text
             }
             return ajax(req);
         };
@@ -8847,6 +8847,22 @@ run(async () => {
 
     // ================================================================ Wave 2: the UI part's fixes
 
+    // A book's page from its card on home, then an item of its "more" menu; the prompt on top, submitted with a text.
+    const bookMenu = async (doc, id) => {
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, id);
+        await wait(150);
+    };
+    const submitPrompt = async (doc, text, settle = 300) => {
+        const form = [...doc.querySelectorAll('.abp-prompt form')].pop();
+        form.querySelector('input').value = text;
+        form.dispatchEvent(new doc.defaultView.Event('submit', { cancelable: true }));
+        await wait(settle);
+    };
+
     // ---------------- a row drawn again keeps its arrows (dogear-row-arrows-lost-after-redraw): the Favorites tab's row,
     // which nothing measured after its draw, and a home row drawn again while the Home tab doesn't show, measured once
     // it shows (a tab switch changes only classes).
@@ -8932,7 +8948,7 @@ run(async () => {
         const { w, doc } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '' });
         await wait(900);
         const name = 'dialog focus (' + (tv ? 'TV' : 'mouse') + '): ';
-        doc.querySelector('.abp-shelf .abp-card ' + (tv ? '.cardText-first' : '.cardText-first')).click();
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
         await wait(150);
         const more = doc.querySelector('.abp-book [data-act="more"]');
         more.focus();
@@ -9038,10 +9054,7 @@ run(async () => {
             doc.querySelector('.abp-player .abp-chapter-list [data-chapter-menu="2"]').click();
             await wait(50);
             await pick(doc, 'rename');
-            const form = doc.querySelector('.abp-prompt form');
-            form.querySelector('input').value = title;
-            form.dispatchEvent(new w.Event('submit', { cancelable: true }));
-            await wait(300);
+            await submitPrompt(doc, title);
         };
         const loads = () => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Books/book1').length;
         const stale = 'The chapters changed while these were edited: reload the book and edit them again';
@@ -9099,12 +9112,7 @@ run(async () => {
     for (const kind of ['file', 'address']) {
         const { w, calls, doc } = await setup('#/home');
         await wait(900);
-        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
-        await wait(150);
-        doc.querySelector('.abp-book [data-act="more"]').click();
-        await wait(50);
-        await pick(doc, 'edit');
-        await wait(150);
+        await bookMenu(doc, 'edit');
         const form = doc.querySelector('.abp-edit.formDialog form'), cover = form.querySelector('[name="cover"]'), address = form.querySelector('[name="coverUrl"]');
         const uploads = [];
         w.fetch = (url, init) => { uploads.push(init.body); return w.Promise.resolve({ ok: true, status: 204 }); };
@@ -9146,12 +9154,7 @@ run(async () => {
     {
         const { w, doc } = await setup('#/home');
         await wait(900);
-        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
-        await wait(150);
-        doc.querySelector('.abp-book [data-act="more"]').click();
-        await wait(50);
-        await pick(doc, 'edit');
-        await wait(150);
+        await bookMenu(doc, 'edit');
         const form = doc.querySelector('.abp-edit.formDialog form'), cover = form.querySelector('[name="cover"]'), address = form.querySelector('[name="coverUrl"]');
         const ajax = w.ApiClient.ajax;
         let answer;
@@ -9172,12 +9175,7 @@ run(async () => {
     {
         const { w, doc } = await setup('#/home');
         await wait(900);
-        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
-        await wait(150);
-        doc.querySelector('.abp-book [data-act="more"]').click();
-        await wait(50);
-        await pick(doc, 'edit');
-        await wait(150);
+        await bookMenu(doc, 'edit');
         const form = doc.querySelector('.abp-edit.formDialog form'), cover = form.querySelector('[name="cover"]');
         let made = 0;
         const released = [];
@@ -9218,12 +9216,7 @@ run(async () => {
         // 1100 ticks; 1 ms is 11000: whole. The reports' own times make the fractions).
         const places = [];
         w.Date.now = (now => () => now() + 0.37)(w.Date.now.bind(w.Date)); // a clock between whole milliseconds, as performance-based ones are
-        const submit = async text => {
-            const form = [...doc.querySelectorAll('.abp-prompt form')].pop();
-            form.querySelector('input').value = text;
-            form.dispatchEvent(new w.Event('submit', { cancelable: true }));
-            await wait(300);
-        };
+        const submit = text => submitPrompt(doc, text, 300);
         for (let i = 0; i < 4; i++) {
             await wait(137);
             doc.querySelector('.abp-player [data-act="bookmark"]').click();
@@ -9257,12 +9250,7 @@ run(async () => {
         w.ApiClient.getJSON = url => (/Metadata\/Search/.test(url)
             ? new Promise((resolve, reject) => held.push({ title: new URL(url).searchParams.get('title'), resolve, reject })) : getJSON(url));
         const result = title => [{ Source: 'Audible', Id: title, Title: title, Authors: ['A'], Narrators: [], Score: 0.9 }];
-        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
-        await wait(150);
-        doc.querySelector('.abp-book [data-act="more"]').click();
-        await wait(50);
-        await pick(doc, 'match');
-        await wait(100);
+        await bookMenu(doc, 'match');
         const dialog = doc.querySelector('.abp-match'), shown = () => dialog.querySelector('.abp-results').textContent;
         const typed = async title => {
             dialog.querySelector('[name=t]').value = title;
@@ -9304,12 +9292,7 @@ run(async () => {
         const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1': titled, 'Audiobooks/Home': { ContinueListening: [titled.Book], RecentlyAdded: [] },
             __deps: { confirm: o => { const box = doc.createElement('div'); box.innerHTML = o.text; shown.push(box); return Promise.reject(); } } });
         await wait(900);
-        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
-        await wait(150);
-        doc.querySelector('.abp-book [data-act="more"]').click();
-        await wait(50);
-        await pick(doc, 'restart');
-        await wait(100);
+        await bookMenu(doc, 'restart');
         const box = shown[0];
         check('confirm: asked through Jellyfin\'s own confirm', shown.length === 1, shown.length);
         check('confirm: a title with markup is shown as its text, no element made of it', !!box && box.children.length === 0 && box.textContent.includes(titled.Book.Title), box && box.innerHTML);
@@ -9351,12 +9334,7 @@ run(async () => {
             { Source: 'Audible', Id: 'b', Title: 'Alone', Authors: ['A'], Narrators: [], Score: 0.8, Series: 'Saga', SeriesIndex: null }];
         const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1/Metadata/Search': results });
         await wait(900);
-        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
-        await wait(150);
-        doc.querySelector('.abp-book [data-act="more"]').click();
-        await wait(50);
-        await pick(doc, 'match');
-        await wait(200);
+        await bookMenu(doc, 'match');
         const rows = [...doc.querySelectorAll('.abp-match .abp-result')].map(r => r.textContent);
         check('identify: book 0 of a series shows its number; a book with none shows the series alone', rows.length === 2 && /Saga #0 /.test(rows[0]) && /Saga · match/.test(rows[1]), rows.join(' | '));
         w.close();
@@ -9385,12 +9363,7 @@ run(async () => {
         const player = doc.querySelector('.abp-player');
         const rows = () => [...player.querySelectorAll('.abp-chapter-list [data-chapter]')].map(r => r.querySelector('.listItemBodyText').textContent).join('|');
         const menuOf = async index => { player.querySelector('.abp-chapter-list [data-chapter-menu="' + index + '"]').click(); await wait(50); };
-        const submit = async text => {
-            const form = [...doc.querySelectorAll('.abp-prompt form')].pop();
-            form.querySelector('input').value = text;
-            form.dispatchEvent(new w.Event('submit', { cancelable: true }));
-            await wait(400);
-        };
+        const submit = text => submitPrompt(doc, text, 400);
         check('player, paused in chapter 2: its three chapters', rows() === 'Chapter 1|Chapter 2|Chapter 3', rows());
         await menuOf(1);
         await pick(doc, 'rename');

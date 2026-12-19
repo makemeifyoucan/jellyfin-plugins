@@ -3660,11 +3660,15 @@
     function shown(selector) {
         var list = document.querySelectorAll(selector);
         for (var i = 0; i < list.length; i++) {
-            if (!list[i].closest('.hide, .pageTabContent:not(.is-active)')) {
+            if (isShown(list[i])) {
                 return list[i];
             }
         }
         return null;
+    }
+
+    function isShown(node) {
+        return !node.closest('.hide, .pageTabContent:not(.is-active)');
     }
 
     function isHome() {
@@ -3770,28 +3774,29 @@
 
     // Why the server refused, in its own words, or '': Jellyfin's ApiClient and api.upload fail with the response, and
     // DogEar's server answers a refusal with a sentence for the listener ("The chapters changed while these were edited
-    // ...: reload the book and edit them again", "Send a JPEG, PNG, GIF or WebP image"), as text or as a JSON string.
-    // Not shown: an answer that isn't a sentence (a validation error's JSON, a proxy's HTML page), and Jellyfin's own
-    // text for any failed request (jellyfin-server 12.4 ExceptionMiddleware.cs 96-98).
+    // ...: reload the book and edit them again", "Send a JPEG, PNG, GIF or WebP image"): as a JSON string, as text, or
+    // as the Message of a JSON object (a refused Combine). Not shown: any other answer that isn't a sentence (a
+    // validation error's JSON, a proxy's HTML page), and Jellyfin's own text for any failed request (jellyfin-server
+    // 12.4 ExceptionMiddleware.cs 96-98).
     function reasonOf(err) {
-        var read = null;
+        var read = '';
         try {
-            read = err && typeof err.text === 'function' && err.text();
-        } catch (e) { /* read already */ }
-        return Promise.resolve(read || '').then(function (text) {
+            read = err.text();
+        } catch (e) { /* no response, or read already */ }
+        return Promise.resolve(read).then(function (text) {
             text = String(text || '').trim();
-            if (text[0] === '"') {
-                try {
-                    text = String(JSON.parse(text));
-                } catch (e) { /* as it came */ }
-            }
-            return !text || text.length > 300 || /^[{[<]|^Error processing request/.test(text) ? '' : text;
+            try {
+                var sent = JSON.parse(text);
+                text = String((sent && sent.Message) || (typeof sent === 'string' ? sent : text));
+            } catch (e) { /* plain text */ }
+            return text.length > 300 || /^[{[<]|^Error processing request/.test(text) ? '' : text;
         }, function () { return ''; });
     }
 
-    // A failure's toast: the server's reason when it gave one, else the page's own words.
-    function toastWhy(err, fallback) {
-        return reasonOf(err).then(function (why) { toast(why || fallback); });
+    // A failure's toast: the server's reason when it gave one, else the page's own words; with after, the page's
+    // words and then the reason.
+    function toastWhy(err, words, after) {
+        return reasonOf(err).then(function (why) { toast(after ? words + (why ? ': ' + why : '') : why || words); });
     }
 
     // ------------------------------------------------------------------ history: pages and dialogs
@@ -4166,12 +4171,7 @@
         }
         d.opener = document.activeElement;
         var list = d.el.querySelectorAll('button:not(:disabled), input:not([type="range"]):not([type="file"]):not(:disabled), textarea, select, a[href], .focusable');
-        var first = d.el;
-        for (var i = list.length - 1; i >= 0; i--) {
-            if (first === d.el || !list[i].classList.contains('btnCancel')) {
-                first = list[i];
-            }
-        }
+        var first = Array.prototype.filter.call(list, function (x) { return !x.classList.contains('btnCancel'); })[0] || list[0] || d.el;
         if (first === d.el) {
             first.tabIndex = -1;
         }
@@ -4189,6 +4189,7 @@
         if (d.opener && d.opener.isConnected && d.opener !== document.body) {
             d.opener.focus();
         }
+        d.opener = null;
         try {
             d.backdrop.classList.remove('dialogBackdropOpened');
             d.el.style.animation = 'scaledown 120ms ease-out normal both';
@@ -4298,7 +4299,7 @@
     }
 
     // Jellyfin's confirm dialog (its own when the player's hand-over brought it). Resolves true when confirmed.
-    // Jellyfin's takes its text as HTML (jellyfin-web 12.4 components/dialog/dialog.js 54-55: innerHTML of the
+    // Jellyfin's takes its text as HTML (jellyfin-web 12.4 components/dialog/dialog.js 55-56: innerHTML of the
     // sanitized text), and the texts here carry titles (a book's, a chapter's, a match's from a metadata site): escaped,
     // or markup in a title was rendered and an image in it fetched. The title is set as text there (line 50).
     function confirmDialog(o) {
@@ -5017,11 +5018,11 @@
     function keepRowPlace(shelf) {
         var row = shelf.querySelector('.abp-scroller'), left = row ? row.scrollLeft : 0;
         var had = document.activeElement, cards = '[data-book], [data-series]';
+        var idOf = function (c) { return c.getAttribute('data-book') || c.getAttribute('data-series'); };
         if (!had || had === shelf || !shelf.contains(had)) {
             had = null;
         }
         var card = had && had.closest(cards);
-        var id = card && (card.getAttribute('data-book') || card.getAttribute('data-series'));
         var index = card ? Array.prototype.indexOf.call(shelf.querySelectorAll(cards), card) : -1;
         var part = !had || had === card ? null
             : ['data-card-act', 'data-act', 'data-scroll'].map(function (a) { return had.hasAttribute(a) ? '[' + a + '="' + had.getAttribute(a) + '"]' : ''; }).join('');
@@ -5033,8 +5034,11 @@
             if (!had) {
                 return;
             }
-            var list = Array.prototype.slice.call(shelf.querySelectorAll(cards));
-            var again = card ? list.filter(function (c) { return (c.getAttribute('data-book') || c.getAttribute('data-series')) === id; })[0] || list[Math.min(index, list.length - 1)] : shelf;
+            var again = shelf;
+            if (card) {
+                var list = Array.prototype.slice.call(shelf.querySelectorAll(cards));
+                again = list.filter(function (c) { return idOf(c) === idOf(card); })[0] || list[Math.min(index, list.length - 1)];
+            }
             var to = again && ((part && again.querySelector(part)) || (card && again));
             if (to) {
                 to.focus({ preventScroll: true });
@@ -5049,7 +5053,7 @@
     function measureShelves() {
         Object.keys(shelves).forEach(function (key) {
             var shelf = shelves[key];
-            if (shelf && shelf.__abpUnmeasured && shelf.isConnected && !shelf.closest('.hide, .pageTabContent:not(.is-active)')) {
+            if (shelf && shelf.__abpUnmeasured && shelf.isConnected && isShown(shelf)) {
                 shelf.__abpUnmeasured = false;
                 updateScrollButtons(shelf);
             }
@@ -5119,7 +5123,6 @@
                 fillShelf('la', 'Listen Again', cfg.ShowListenAgainShelf ? home.ListenAgain || [] : [], 'finished');
             }
             placeShelf();
-            measureShelves();
         }, function () {
             // Refused (a server restarting) or not sent: asked again in 10 s, 20, 40... up to the poll's 5 minutes.
             shelfFailed = { at: Date.now(), wait: shelfFailed ? Math.min(shelfFailed.wait * 2, 300000) : 10000 };
@@ -5235,11 +5238,7 @@
             var spot = shelfSpot(container, key), before = !spot && rowBefore(container, key);
             container.insertBefore(row, spot || (before ? before.nextSibling : container.firstChild));
         });
-        HOME_ROWS.forEach(function (key) {
-            if (shelves[key]) {
-                updateScrollButtons(shelves[key]);
-            }
-        });
+        measureShelves();
     }
 
     // Cheap check run on every DOM change: a row was wiped by a re-render, or isn't above its slot any more.
@@ -6843,7 +6842,7 @@
                         detailCache = {}; // its title, series and author show on other books' pages too
                         if (coverFailed) saving(false); else closeDialog(d);
                         bookChanged(book.Id);
-                        return coverFailed ? reasonOf(coverFailed).then(function (why) { toast('Saved, but not the cover' + (why ? ': ' + why : '')); }) : toast('Saved');
+                        return coverFailed ? toastWhy(coverFailed, 'Saved, but not the cover', true) : toast('Saved');
                     });
                 }).then(null, function (err) {
                     saving(false);
@@ -6853,7 +6852,7 @@
                     // The server has the new cover: the pages show it, though the fields weren't saved.
                     detailCache = {};
                     bookChanged(book.Id);
-                    return reasonOf(err).then(function (why) { toast('Cover saved, but not the other changes' + (why ? ': ' + why : '')); });
+                    return toastWhy(err, 'Cover saved, but not the other changes', true);
                 });
             });
         }, function () {
@@ -7082,12 +7081,7 @@
                     }
                     act.disabled = true;
                     api.post('Books/' + book.Id + '/Combine', null, { OneFile: oneFile, Format: f.id }, true).then(show, function (r) {
-                        // Jellyfin's ApiClient rejects with the response, which says why.
-                        var why = r && typeof r.json === 'function' ? r.json().then(function (j) { return j && j.Message; }, function () { return null; }) : Promise.resolve(null);
-                        why.then(function (message) {
-                            toast(message || 'Could not start (is the book playing?)');
-                            act.disabled = false;
-                        });
+                        toastWhy(r, 'Could not start (is the book playing?)').then(function () { act.disabled = false; });
                     });
                 });
             } else if (act.getAttribute('data-act') === 'delete-originals') {
