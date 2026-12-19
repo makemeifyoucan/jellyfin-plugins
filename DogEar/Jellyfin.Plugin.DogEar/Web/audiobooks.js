@@ -748,13 +748,16 @@
     // came: the file is new to the player (its book may end again: endAgain), not one that never left it, looked up again.
     // Its answer acts only while its look-up is the last one, with no other file followed since (look; a Stop since is
     // no other file): a slow one (a weak network) for a file that another has replaced changes nothing. Its book is
-    // shown only while the file is still the one followed (not after a Stop).
+    // shown only while the file is still the one followed too (followed; not after a Stop).
     function resolveNewFile(id, known, came) {
         state.playing = false;
         state.pickedBook = null;
         state.resolving = id;
         function mine() {
             return state.resolving === id;
+        }
+        function followed() {
+            return mine() && state.itemId === id;
         }
         // The file is no book's, or its look-up failed: the book shown before it goes, with its sound and its timer. Not
         // one a start of DogEar's since has shown (after a Stop, its details come before this answer): that one plays.
@@ -774,11 +777,11 @@
                 }
                 return;
             }
-            if (state.itemId !== id) {
+            if (!followed()) {
                 return;
             }
             return (known ? Promise.resolve(known) : loadDetail(bookId, true)).then(function (d) {
-                if (mine() && state.itemId === id) {
+                if (followed()) {
                     state.detail = d;
                     state.fileIndex = Math.max(0, fileIndexOf(id));
                     state.pos = 0; // not the last book's place, should the player let go of the file unread
@@ -801,7 +804,7 @@
                 retryResolve(id);
             }
         }).then(function () {
-            if (state.resolving === id) {
+            if (mine()) {
                 state.resolving = null;
                 tick(); // show the real position straight away
             }
