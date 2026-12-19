@@ -2861,6 +2861,34 @@ run(async () => {
         { loading, dropped, jellyfin: t.pm.jellyfinPlays, failed: t.pm.failedPlays });
         done(t, 'song then book: a song picked, then Stop');
     }
+    for (const when of ['its stopped play() still on its way', 'its stopped play() refused already']) {
+        // A song ends with a book queued, Stop before nextTrack, and the book picked again within the 15 s: a new play,
+        // whose item is fetched anew (the same Id, another object). The stopped play() isn't played; the pick's is.
+        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.play({ items: [song('s1'), B] });
+        await turns();
+        t.pm.jellyfinEnded();
+        await t.pm.stop(); // before nextTrack
+        await turns();
+        if (when.endsWith('already')) {
+            g.release();
+            await turns();
+        }
+        const refused = notPlayed(t);
+        t.clock(3000);
+        const again = Object.assign({}, B);
+        t.pm.play({ items: [again] });
+        g.release();
+        await turns();
+        check(`a song ends with a book queued, Stop before nextTrack, then the book picked again, ${when}: the pick plays`, refused === (when.endsWith('already') ? 1 : 0)
+            && notPlayed(t) === 1 && t.hub.item() === again && t.pm.getCurrentPlayer() === t.player && t.el().paused === false && reportsOf(t, 'start', 'b2').length === 1
+            && t.pm.failedPlays.length === 0, { refused, notPlayed: notPlayed(t), item: t.hub.item() && t.hub.item().Id, again: t.hub.item() === again, failed: t.pm.failedPlays });
+        done(t, 'song then book: stop before nextTrack, then the book again, ' + when);
+    }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a stop during a stream change
     // The seek's new stream waits for the profile (a promise the test releases): the stop lands before jellyfin-web sets
