@@ -44,10 +44,11 @@
         hub.item = hub.element = hub.position = function () { return null; };
         hub.fileLength = function () { return 0; };
         hub.rate = function () { return 1; };
-        hub.seek = hub.setRate = hub.setGain = function () {};
+        hub.seek = hub.setRate = hub.setGain = hub.watch = function () {};
         hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = function () { return false; };
         hub.contextState = function () { return 'none'; };
         hub.lastStop = hub.plays = function () { return 0; };
+        hub.playIds = function () { return []; };
     }
 
     function jellyfin(part) {
@@ -850,21 +851,32 @@
 
     // jellyfin-web plays what it was asked even after a Stop (a play on its way waits for the server's word on how to
     // stream the file, and nothing cancels it). The player refuses such a play (see "a stop between two items" in
-    // player.js), once it watches playbackManager (from its first play in the page); a start DogEar dropped that lands
-    // all the same, within the 20 s such a play can take, is stopped: one the book's end dropped without a Stop
-    // (bookEnded), or the page's first. Not once playbackManager was asked for another play beside that start since
-    // DogEar sent it (hub.plays, against the count before it: the plan's sent, startLocally): the file may then be the
-    // listener's own play of it, from Jellyfin's pages, which plays. The start's own play is counted as it is asked, or
-    // later in a SyncPlay group (its request runs jellyfin-web's play once the group's queue comes back:
-    // syncPlay/ui/players/NoActivePlayer.js lines 46 and 64, core/QueueCore.js line 233, at 12.4).
+    // player.js), once it watches playbackManager (from DogEar's first start in the page: startLocally); a start DogEar
+    // dropped that lands all the same, within the 20 s such a play can take, is stopped: one the book's end dropped
+    // without a Stop (bookEnded). Not once playbackManager was asked for another play of that file since DogEar sent
+    // the start (playedSince): it may be the listener's own play of it, from Jellyfin's pages, which plays.
     function stopDropped() {
         var p = state.planned;
         if (p.dropped && performance.now() - p.dropped < 20000 && Date.now() - p.droppedAt < 20000 && p.file && playingId() === p.file
-            && hub.plays() - (p.sent || 0) <= 1) {
+            && !playedSince(p)) {
             p.dropped = 0;
             diag('start after it was dropped: stopped');
             askStop();
         }
+    }
+
+    // Whether playbackManager was asked for a play naming the start's file beside the start's own, since DogEar sent
+    // it (hub.plays and hub.playIds, against the count before it: the plan's sent, startLocally). The start's own play
+    // is the first counted after that: as it is asked, or later in a SyncPlay group (its request runs jellyfin-web's
+    // play once the group's queue comes back: syncPlay/ui/players/NoActivePlayer.js lines 46 and 64, core/QueueCore.js
+    // line 233, at 12.4). A play of something else doesn't count: the dropped start may still land after it.
+    function playedSince(p) {
+        for (var n = (p.sent || 0) + 2; n <= hub.plays(); n++) {
+            if (hub.playIds(n).map(normId).indexOf(p.file) >= 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Whether jellyfin-web is changing items, as player.js tells (hub.changing: from playbackManager.play until it
@@ -1905,6 +1917,7 @@
         // Its new queue resets the repeat mode too (`playqueuemanager.js:42` at 12.4, setPlaylist): read now, put back below.
         var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode();
         try {
+            hub.watch(); // from the page's first start on
             planned.sent = hub.plays(); // the plays asked before this one, for stopDropped
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
             var played = Promise.resolve(r).then(function () { return true; }, function (e) {

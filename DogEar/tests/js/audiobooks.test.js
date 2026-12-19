@@ -11446,6 +11446,48 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- review round 3 (medium) of that fix: the page's first start, and a play of something else
+    {
+        // The page's first start of a book (DogEar's player has played nothing yet): its play is counted like any
+        // other, so a play of its file asked later is told from it (found: playbackManager wasn't watched before the
+        // player's first play(), the start went uncounted and the listener's play looked like it). Jellyfin's Stop
+        // before it plays overtakes it, and Jellyfin's own play of the file 2 s on plays.
+        const t = await setup('#/home', { __pm: { delay: 400 } });
+        await wait(900);
+        await playFromLibrary(t.doc, 'book2');
+        await waitFor(() => posted(t.calls, 'Audiobooks/Books/book2/Play').length === 1);
+        await turns();
+        const counted = t.hub.plays();
+        t.pm.stop();
+        await wait(2000);
+        const stopped = !t.hub.item();
+        await t.pm.play({ items: [t.itemFor(B1)] });
+        await wait(3000);
+        check('the page\'s first start: counted, stopped on its way by Jellyfin\'s Stop, then Jellyfin\'s own play of its file 2 s on plays',
+            counted === 1 && stopped && t.hub.plays() === 2 && playingItem(t) === B1 && !t.hub.element().paused, { counted, stopped, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // The book's end while a start into it is on its way (the pinned case), then a song played from Jellyfin's
+        // pages before that start lands: the start is still stopped as it lands, the finished book doesn't play again
+        // (found: any other play asked since let the dropped start play).
+        const { w, doc, pm, pmOptions, hub, calls } = await setup('#/home');
+        const a = await addAudio(w, multiFiles[2].ItemId, 4 * 60 + 50);
+        await wait(1300);
+        await openQueue(w);
+        pmOptions.delay = 400;
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
+        await waitFor(() => pm.streamInfos.length === 1 && calls.some(c => c.path === 'Audiobooks/Books/book2/Play'));
+        await wait(50);
+        w.__t.media.finish(a);
+        pm.play({ items: [w.__t.itemFor(SONG)] }).catch(() => {});
+        await wait(3000);
+        const book = hub.item() && hub.item().Id;
+        check('the book\'s end while a start into it is on its way, then a song played: the start stopped as it lands',
+            pm.stopCalls === 1 && book !== multiFiles[0].ItemId && calls.some(c => c.path === 'Audiobooks/Books/book2/Finished'), { stops: pm.stopCalls, book });
+        w.close();
+    }
+
     // ================================================================ the review before 0.9.7.0: its low findings 1, 2, 3
     // and 5 (dogear-audiobooks-review-low)
 

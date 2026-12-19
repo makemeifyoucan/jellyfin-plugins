@@ -103,7 +103,7 @@
     hub.rate = function () {
         return 1;
     };
-    hub.seek = hub.setRate = hub.setGain = noop;
+    hub.seek = hub.setRate = hub.setGain = hub.watch = noop;
     hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = function () {
         return false;
     };
@@ -112,6 +112,9 @@
     };
     hub.lastStop = hub.plays = function () {
         return 0;
+    };
+    hub.playIds = function () {
+        return [];
     };
     hub.boostAvailable = boostAvailable;
 
@@ -1319,7 +1322,7 @@
         // empty then, is between two items, not stopped), and so do a Stop between two items and the look for a leftover
         // player before each play.
         var PLAY_SETTLES = 15000;
-        var watchedPm = null, playsUnderWay = [], changeAt = 0, playsAsked = 0;
+        var watchedPm = null, playsUnderWay = [], changeAt = 0, playsAsked = 0, playsNamed = [];
 
         // Until when a change of item is under way at the latest (Date.now's ms), 0 when none is.
         function changeUnderWay() {
@@ -1338,9 +1341,14 @@
             return changeAt > 0;
         }
 
-        // A play asked of playbackManager: under way from now, and counted (hub.plays).
-        function playUnderWay(at) {
+        // A play asked of playbackManager (o: its options): under way from now, counted (hub.plays), and the items it
+        // names kept for the last 20 (hub.playIds).
+        function playUnderWay(at, o) {
             playsAsked++;
+            playsNamed.push((o && (o.ids || (o.items || []).map(function (i) { return i && i.Id; }))) || []);
+            if (playsNamed.length > 20) {
+                playsNamed.shift();
+            }
             playsUnderWay.push(at);
         }
 
@@ -1362,7 +1370,7 @@
                     letGo(pm, 'before play');
                 }
                 var at = Date.now(), m = beginMove(), result;
-                playUnderWay(at);
+                playUnderWay(at, arguments[0]);
                 stopEnded.forEach(function (s) { s.old = true; }); // see endedFor
                 pauseNext = false;
                 var settled = function () {
@@ -2030,6 +2038,16 @@
         hub.plays = function () {
             return playsAsked;
         };
+
+        // The ids of the items the nth of those plays named (ids or items, as asked: a folder's id, not its files'), none
+        // for one older than the last 20.
+        hub.playIds = function (n) {
+            return playsNamed[playsNamed.length - 1 - (playsAsked - n)] || [];
+        };
+
+        // DogEar's own start is about to ask playbackManager for its play: watched from now, so that the page's first
+        // play is counted too (the player's first play() would come too late for it).
+        hub.watch = watchPlaybackManager;
 
         // Whether a play or a move in Jellyfin's queue (Next, Previous, a queue entry picked) asked of playbackManager
         // is under way, a Stop since or not: the player is on its way to another item, until that one started, went
