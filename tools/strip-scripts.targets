@@ -9,8 +9,8 @@
        After the SDK's CreateManifestResourceNames has named each resource (ManifestResourceName and LogicalName),
        _ScriptsToStrip lists the marked scripts, each with its stripped file: $(IntermediateOutputPath)stripped/<its
        manifest name>. It stops the build when a marked resource isn't a .js file in the project's folder
-       (tools/check-served.js checks no other; README says where a marked script belongs) or when two share a manifest
-       name, which the compiler doesn't forbid (a language's copy, x.de.js, is named as x.js is, and LogicalName may
+       (tools/check-served.js checks no other; strip.js then refuses, one script at a time, the rest it doesn't check:
+       README says where a marked script belongs) or when two share a manifest name, which the compiler doesn't forbid (a language's copy, x.de.js, is named as x.js is, and LogicalName may
        differ): their stripped file would be one. _StripScripts writes the files, again only when a marked script,
        strip.js, this file or the project file changes. _StrippedScripts then swaps each marked item for its stripped
        file, keeping every metadata value (a CopyToOutputDirectory too, which then copies the stripped file), so the DLL

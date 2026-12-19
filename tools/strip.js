@@ -106,14 +106,34 @@ function scripts(folder) {
 
 module.exports = { strip, kept, opening, withoutBom, scripts };
 
+// Whether <file> is one of the scripts tools/check-served.js checks: scripts() of a plugin's folder (one with a
+// build.yaml, beside tools/), so a marked script that check passes over is refused rather than stripped unchecked. The
+// plugin's folder is found by the real path of its parent (this script's own path is a real one, so a checkout reached
+// through a link still matches); below it the path is taken as written, and scripts() walks no link, so a linked file,
+// or a file under a linked folder, isn't listed.
+function checked(file) {
+    const fs = require('fs');
+    const path = require('path');
+    const root = fs.realpathSync(path.dirname(__dirname));
+    for (let at = path.resolve(file); path.dirname(at) !== at; at = path.dirname(at)) {
+        if (fs.realpathSync(path.dirname(at)) === root) {
+            const plugin = path.join(root, path.basename(at));
+            const script = path.relative(at, path.resolve(file)).split(path.sep).join('/');
+            return fs.existsSync(path.join(plugin, 'build.yaml')) && scripts(plugin).includes(script);
+        }
+    }
+    return false;
+}
+
 // STRIP_IN=<in> STRIP_OUT=<out> node tools/strip.js: writes strip() of <in> to <out>, as the build runs it for each
 // script marked Strip="true" (tools/strip-scripts.targets; the paths go through the environment so that no shell reads
-// them). <in> must be UTF-8, a byte order mark left out (one in UTF-16 stops it, where a StreamReader would have read
-// it). It writes a temporary file beside <out>, named by its process, and renames it, so a run cut short leaves no
-// partial <out> for a later build to take as up to date; a failed one removes it. A failure is one line on stderr in
-// MSBuild's form for an error, "tools/strip.js : error : <in> <reason>" (an origin with no colon: MSBuild would not read
-// a path holding one as an origin), which the build shows at any verbosity, build.sh's quiet included. It sets the exit
-// code rather than exit, so the line is written first wherever stderr is written asynchronously.
+// them). <in> must be one checked() lists, and UTF-8, a byte order mark left out (one in UTF-16 stops it, where a
+// StreamReader would have read it). It writes a temporary file beside <out>, named by its process, and renames it, so a
+// run cut short leaves no partial <out> for a later build to take as up to date; a failed one removes it. A failure is
+// one line on stderr in MSBuild's form for an error, "tools/strip.js : error : <in> <reason>" (an origin with no colon:
+// MSBuild would not read a path holding one as an origin), which the build shows at any verbosity, build.sh's quiet
+// included. It sets the exit code rather than exit, so the line is written first wherever stderr is written
+// asynchronously.
 function main() {
     const fs = require('fs');
     const { isUtf8 } = require('buffer');
@@ -128,6 +148,10 @@ function main() {
     const partial = `${output}.${process.pid}.partial`;
     try {
         const bytes = fs.readFileSync(input);
+        if (!checked(input)) {
+            return fail(`${input} isn't a script tools/check-served.js checks (a .js file under a plugin's `
+                + 'Jellyfin.Plugin.*/ folder, outside bin/, obj/ and node_modules/, reached through no link)');
+        }
         if (!isUtf8(bytes)) {
             return fail(`${input} isn't UTF-8: save it as UTF-8 to strip it`);
         }

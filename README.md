@@ -56,8 +56,9 @@ lines and the white space around each line: `tools/strip.js`): nothing else in i
 literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and stripped).
 A script marked `Strip="true"` in its project is stripped by the build (`tools/strip-scripts.targets`, from
 `Directory.Build.targets`), which stops on a marked file that isn't a `.js` in the project's folder, or on two of one
-manifest name. Mark only a plugin's own scripts, files (not links) in its `Jellyfin.Plugin.*/` folder outside `bin/`,
-`obj/` and `node_modules/`: those are what `check-served.js` checks. Its server sends the resource as it is: stripped a
+manifest name. `tools/strip.js` then strips only what `check-served.js` checks, and stops the build on anything else: a
+plugin's own scripts (its folder holds a `build.yaml`), files (not links) in its `Jellyfin.Plugin.*/` folder outside
+`bin/`, `obj/` and `node_modules/`, reached through no linked folder. Its server sends the resource as it is: stripped a
 second time, a script can lose more (`/* a */`, then `/* b */` on the next line, loses `/* b */` too). Any other script
 is sent as its plugin's server sends it, which may strip it in its own code by the same rule or send it whole. A build
 without the tests (`./build.sh --no-tests`, a plain `dotnet build`) strips without that check. A build whose strip step

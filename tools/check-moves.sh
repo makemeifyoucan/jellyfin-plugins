@@ -82,9 +82,11 @@ if [ $CS = 1 ]; then
 fi
 
 if [ $DLL = 1 ]; then
-    # The repository's build files outside the plugin, those a version has (Directory.Build.targets and .editorconfig
-    # came later, and the strip step in tools/ after them), each at its path in the repository.
-    ROOTFILES="Directory.Build.props Directory.Build.targets .editorconfig tools/strip.js tools/strip-scripts.targets"
+    # The repository's build files outside the plugin's project, those a version has (Directory.Build.targets and
+    # .editorconfig came later, and the strip step in tools/ after them), each at its path in the repository; the
+    # plugin's build.yaml too, as tools/strip.js strips only a plugin's scripts.
+    ROOTFILES="Directory.Build.props Directory.Build.targets .editorconfig tools/strip.js tools/strip-scripts.targets
+        $PLUGIN/build.yaml"
     tree() {   # the sources of one version, laid out as in the repository, so the root build files apply
         mkdir -p "$TMP/$1"
         if [ -n "$2" ]; then
