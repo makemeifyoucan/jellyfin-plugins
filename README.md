@@ -39,7 +39,7 @@ plugin's README has the details.
 
 ```
 ./build.sh --plugin DogEar  # one plugin: its build, its tests, its zip (day-to-day work)
-./build.sh                  # every plugin together; needs the .NET 10 SDK, Node.js and Python 3
+./build.sh                  # every plugin together; needs the .NET 10 SDK, Node.js 18.14 or later and Python 3
 ./build.sh --refdir DIR     # offline, against a folder of Jellyfin's DLLs
 ```
 
@@ -64,7 +64,7 @@ second time, a script can lose more (`/* a */`, then `/* b */` on the next line,
 is sent as its plugin's server sends it, which may strip it in its own code by the same rule or send it whole. A build
 without the tests (`./build.sh --no-tests`, a plain `dotnet build`) strips without that check. A build whose strip step
 isn't up to date (from a clean `obj/`, or after a change to one of the inputs `tools/strip-scripts.targets` lists) needs
-Node.js: without it the build fails (`MSB3073`; on Linux, the `node` command's exit code 127) rather than embed a script
+Node.js 18.14 or later (`tools/strip.js` says so on an older one): without it the build fails (`MSB3073`; on Linux, the `node` command's exit code 127) rather than embed a script
 with its comments. The stripped copies are in the project's `obj/<configuration>/net10.0/[<runtime
 identifier>/]stripped/`.
 A compiler, analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build,

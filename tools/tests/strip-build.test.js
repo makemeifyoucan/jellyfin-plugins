@@ -11,6 +11,7 @@
 // - A marked resource that isn't a .js file, or two marked resources that share a manifest name, stop the build, and
 //   so do a marked script in UTF-16 and one tools/check-served.js doesn't check, with strip.js's reason at build.sh's
 //   verbosity.
+// - strip.js alone stops on a Node.js without buffer.isUtf8, naming the version it needs.
 // - strip.js alone refuses each script check-served doesn't check (in bin/, obj/ or node_modules/, named .JS, outside a
 //   plugin's Jellyfin.Plugin.*/ folder or one without a build.yaml, a link or under one) and strips a listed one, also
 //   through a link to the folder holding tools/.
@@ -169,8 +170,8 @@ check('an edit to the project file: the next build strips again', r.status === 0
     { status: r.status, unedited, now: mtime(strippedA) });
 
 // strip.js run alone on <file>, writing beside the scratch folder's own files.
-const stripRun = (file) => spawnSync(process.execPath, [path.join(tools, 'strip.js')], { encoding: 'utf8',
-    env: { ...process.env, STRIP_IN: file, STRIP_OUT: path.join(scratch, 'run.out') } });
+const stripRun = (file, env = {}) => spawnSync(process.execPath, [path.join(tools, 'strip.js')], { encoding: 'utf8',
+    env: { ...process.env, ...env, STRIP_IN: file, STRIP_OUT: path.join(scratch, 'run.out') } });
 const noOutput = () => fs.readdirSync(scratch).every((f) => !f.startsWith('run.out'));
 
 // A script that isn't UTF-8 (UTF-16, with its byte order mark): strip.js stops, writing nothing.
@@ -179,6 +180,14 @@ let run = stripRun(path.join(web, 'utf16.js'));
 check('a script in UTF-16: strip.js stops, saying so, and writes nothing', run.status === 1 && run.stderr.includes("isn't UTF-8")
     && noOutput(), run);
 fs.rmSync(path.join(web, 'utf16.js'));
+
+// A Node.js without buffer.isUtf8 (before 18.14, or 19.4 in 19; here one with it taken out, by a module preloaded
+// through NODE_OPTIONS): strip.js stops, naming the version it needs, and writes nothing.
+fs.writeFileSync(path.join(scratch, 'old-node.js'), "delete require('buffer').isUtf8;\n");
+run = stripRun(path.join(web, 'b.js'), { NODE_OPTIONS: `--require ${path.join(scratch, 'old-node.js')}` });
+check('a Node.js without buffer.isUtf8: strip.js stops, naming the version it needs, and writes nothing', run.status === 2
+    && run.stderr === `tools/strip.js : error : needs Node.js 18.14 or later (for buffer.isUtf8): this is ${process.version}\n`
+    && noOutput(), run);
 
 // What tools/check-served.js doesn't check (scripts() of a plugin's folder): strip.js refuses it, writing nothing.
 // Each file holds a script that strips as any other would.

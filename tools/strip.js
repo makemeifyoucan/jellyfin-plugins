@@ -133,7 +133,7 @@ function checked(file) {
 // one line on stderr in MSBuild's form for an error, "tools/strip.js : error : <in> <reason>" (an origin with no colon:
 // MSBuild would not read a path holding one as an origin), which the build shows at any verbosity, build.sh's quiet
 // included. It sets the exit code rather than exit, so the line is written first wherever stderr is written
-// asynchronously.
+// asynchronously. It needs Node.js 18.14 or later (19.4 in 19), which has buffer.isUtf8, and says so on an older one.
 function main() {
     const fs = require('fs');
     const { isUtf8 } = require('buffer');
@@ -141,6 +141,9 @@ function main() {
         console.error(`tools/strip.js : error : ${text}`);
         return code;
     };
+    if (typeof isUtf8 !== 'function') {
+        return fail(`needs Node.js 18.14 or later (for buffer.isUtf8): this is ${process.version}`, 2);
+    }
     const { STRIP_IN: input, STRIP_OUT: output } = process.env;
     if (!input || !output) {
         return fail('usage: STRIP_IN=<in> STRIP_OUT=<out> node tools/strip.js', 2);
