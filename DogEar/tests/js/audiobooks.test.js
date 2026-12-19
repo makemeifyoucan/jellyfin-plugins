@@ -9093,6 +9093,51 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- the edit dialog, a cover that saved and fields that didn't (dogear-edit-fields-fail-after-cover):
+    // it said only "Could not save changes", the pages kept the old cover, and the next Save sent the cover again
+    for (const kind of ['file', 'address']) {
+        const { w, calls, doc } = await setup('#/home');
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'edit');
+        await wait(150);
+        const form = doc.querySelector('.abp-edit.formDialog form'), cover = form.querySelector('[name="cover"]'), address = form.querySelector('[name="coverUrl"]');
+        const uploads = [];
+        w.fetch = (url, init) => { uploads.push(init.body); return w.Promise.resolve({ ok: true, status: 204 }); };
+        w.URL.createObjectURL = () => 'blob:picked';
+        const png = new w.File([new Uint8Array([0x89, 0x50, 0x4E, 0x47])], 'cover.png', { type: 'image/png' });
+        if (kind === 'file') {
+            Object.defineProperty(cover, 'files', { value: [png], configurable: true });
+            cover.dispatchEvent(new w.Event('change'));
+        } else {
+            address.value = 'https://example.org/c.jpg';
+        }
+        const ajax = w.ApiClient.ajax;
+        let refuse = true;
+        w.ApiClient.ajax = req => (refuse && /\/Edit$/.test(req.url) ? Promise.reject({ status: 500 }) : ajax(req));
+        const covers = () => uploads.length + calls.filter(c => c.path === 'Audiobooks/Books/book1/ImageUrl').length;
+        const loads = () => calls.filter(c => c.type === 'GET' && c.path === 'Audiobooks/Home').length;
+        const save = async () => {
+            const before = new Set(doc.querySelectorAll('.toast'));
+            form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+            await wait(400);
+            return [...doc.querySelectorAll('.toast')].filter(t => !before.has(t)).map(t => t.textContent).join('|');
+        };
+        const name = 'edit, a cover ' + (kind === 'file' ? 'uploaded' : 'by address') + ' saved and the fields refused: ';
+        const rows = loads();
+        const said = await save();
+        check(name + 'the dialog says so and stays open', said === 'Cover saved, but not the other changes' && covers() === 1 && form.isConnected && !form.querySelector('[type=submit]').disabled, said + ' ' + covers());
+        check(name + 'the pages are drawn again, with the new cover', loads() > rows, loads() - rows);
+        refuse = false;
+        const saidAgain = await save();
+        await wait(400);
+        check(name + 'the next Save sends the fields alone, not the cover again', saidAgain === 'Saved' && covers() === 1 && !doc.querySelector('.abp-edit.formDialog'), saidAgain + ' ' + covers());
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 

@@ -6677,7 +6677,8 @@
     // The edit dialog's new cover: a picked file or a typed address, whichever came last (a pick empties the address, an
     // address typed takes a picked file's place). A Save after a cover that wasn't saved then sends the same again, or
     // what was changed since: a file the server refused doesn't go again in place of an address typed after it. Returns
-    // the picked file's getter. The preview shows the picked file, or the book's own cover when none is (a pick taken back).
+    // file (the picked file's getter) and saved (the choice is the book's cover now: nothing is left to send, and the
+    // preview stays). The preview shows the picked file, or the book's own cover when none is (a pick taken back).
     function coverChoice(d, book) {
         var file = null, input = d.el.querySelector('[name="cover"]'), address = d.el.querySelector('[name="coverUrl"]');
         var show = function () {
@@ -6699,8 +6700,12 @@
                 show();
             }
         });
-        return function () {
-            return file;
+        return {
+            file: function () { return file; },
+            saved: function () {
+                file = null;
+                input.value = address.value = '';
+            }
         };
     }
 
@@ -6752,12 +6757,17 @@
                 };
                 var saveBtn = form.querySelector('[type=submit]');
                 saveBtn.disabled = true;
-                var url = f('coverUrl').value.trim(), coverFile = picked();
+                var url = f('coverUrl').value.trim(), coverFile = picked.file(), coverSaved = false;
                 // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
                 Promise.resolve().then(function () {
                     return coverFile ? api.upload('Books/' + book.Id + '/Image', coverFile)
                         : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
-                }).then(function () {}, function (e) { return e || 1; }).then(function (coverFailed) {
+                }).then(function () {
+                    if (coverFile || url) {
+                        coverSaved = true;
+                        picked.saved(); // not sent again by the next Save: the server would write a second copy
+                    }
+                }, function (e) { return e || 1; }).then(function (coverFailed) {
                     return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
                         detailCache = {}; // its title, series and author show on other books' pages too
                         if (coverFailed) saveBtn.disabled = false; else closeDialog(d);
@@ -6766,7 +6776,13 @@
                     });
                 }).then(null, function (err) {
                     saveBtn.disabled = false;
-                    return toastWhy(err, 'Could not save changes');
+                    if (!coverSaved) {
+                        return toastWhy(err, 'Could not save changes');
+                    }
+                    // The server has the new cover: the pages show it, though the fields weren't saved.
+                    detailCache = {};
+                    bookChanged(book.Id);
+                    return reasonOf(err).then(function (why) { toast('Cover saved, but not the other changes' + (why ? ': ' + why : '')); });
                 });
             });
         }, function () {
