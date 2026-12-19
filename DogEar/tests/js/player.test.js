@@ -3043,6 +3043,28 @@ run(async () => {
             && t.hub.item() === B && t.el().paused === false, { refused, notPlayed: notPlayed(t), item: t.hub.item() && t.hub.item().Id });
         done(t, 'two stops in one change, then the book again');
     }
+    {
+        // ... and the second Stop renews the 15 s: the book's play(), coming over 15 s after the first Stop (the move
+        // forgotten by then), isn't played (review round 2).
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.play({ items: [song('s1'), B] });
+        await turns();
+        t.pm.jellyfinEnded();
+        await t.pm.stop();
+        await turns();
+        t.clock(10000);
+        await t.pm.stop();
+        await turns();
+        t.clock(5200);
+        g.release();
+        await turns();
+        check('two Stops in one change of item, 10 s apart, the book\'s play() 15.2 s after the first: it isn\'t played', notPlayed(t) === 1 && t.hub.item() === null
+            && reportsOf(t, 'start', 'b2').length === 0, { notPlayed: notPlayed(t), item: t.hub.item() && t.hub.item().Id });
+        done(t, 'two stops in one change, 10 s apart');
+    }
     for (const when of ['its stopped play() still on its way', 'its stopped play() refused already']) {
         // A song ends with a book queued, Stop before nextTrack, and the book picked again within the 15 s: a new play,
         // whose item is fetched anew (the same Id, another object). The stopped play() isn't played; the pick's is.

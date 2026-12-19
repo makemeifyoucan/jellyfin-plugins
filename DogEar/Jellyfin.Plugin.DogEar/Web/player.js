@@ -1496,8 +1496,12 @@
             }
             if (changeAt) {
                 endedFor(); // forgets those over 15 s old
-                // one for a change: jellyfin-web names the item again as it goes on, and one play() comes for it
-                if (!stopEnded.some(function (s) { return !s.old && s.item === named; })) {
+                // one for a change: jellyfin-web names the item again as it goes on, and one play() comes for it,
+                // within 15 s of the latest Stop
+                var had = stopEnded.filter(function (s) { return !s.old && s.item === named; })[0];
+                if (had) {
+                    had.at = lastStop;
+                } else {
                     stopEnded.push({ item: named, at: lastStop });
                 }
             }
