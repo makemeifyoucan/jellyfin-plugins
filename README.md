@@ -59,7 +59,8 @@ A script marked `Strip="true"` in its project is stripped by the build (`tools/s
 manifest name. `tools/strip.js` then strips only what `check-served.js` checks, and stops the build on anything else: a
 plugin's own scripts (its folder holds a `build.yaml`), files (not links) in its `Jellyfin.Plugin.*/` folder outside
 `bin/`, `obj/` and `node_modules/`, reached through no linked folder. Its server sends the resource as it is: stripped a
-second time, a script can lose more (`/* a */`, then `/* b */` on the next line, loses `/* b */` too). Any other script
+second time, a script can lose more (`/* a */`, then `/* b */` on the next line, loses `/* b */` too), which
+`check-served.js` finds. Any other script
 is sent as its plugin's server sends it, which may strip it in its own code by the same rule or send it whole. A build
 without the tests (`./build.sh --no-tests`, a plain `dotnet build`) strips without that check. A build whose strip step
 isn't up to date (from a clean `obj/`, or after a change to one of the inputs `tools/strip-scripts.targets` lists) needs

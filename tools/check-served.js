@@ -17,6 +17,8 @@
 //   does but the /* */ block the script opens with, in the lines strip() drops. Each is named by its lines.
 // - Same code: the script as strip() leaves it has the source's tokens, each with the same text, and a line break
 //   before each one (in the gap or in a comment there) exactly where the source has one.
+// - Stripped once: strip() of the stripped script is the stripped script (a marked script is sent as the build
+//   embedded it, never stripped again).
 // It prints each finding as <file>:<line>: <what> (lines counted at \n, as editors do), and a line for the plugin:
 // its scripts' sizes, whole and stripped.
 // Exit 0: every script passes. Exit 1: a finding. Exit 2: can't check (no plugin folder, a script that doesn't parse,
@@ -118,6 +120,15 @@ function check(whole) {
     const source = read(src);
     const stripped = strip(src);
     const findings = spans(src, source);
+    // Sent as stripped once: a marked script's server sends what the build embedded, never stripping it again (README),
+    // so that text must be what the rule leaves. One whose stripped text opens with a /* */ block loses more stripped
+    // again: '/* a */\n/* b */\nc;' strips to '/* b */\nc;', and that to 'c;'.
+    const again = strip(stripped);
+    if (again !== stripped) {
+        const lost = stripped.split('\n').length - (again ? again.split('\n').length : 0);
+        findings.push({ line: kept(src)[0].line, text: `stripped twice, it loses more: its first ${lost === 1 ? 'line'
+            : `${lost} lines`}, a /* */ block it opens with once stripped (it is sent stripped once)` });
+    }
     try {
         const differs = sameCode(source.tokens, read(stripped).tokens);
         if (differs) {
