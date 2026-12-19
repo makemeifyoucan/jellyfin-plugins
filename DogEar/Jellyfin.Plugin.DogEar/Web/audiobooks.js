@@ -47,7 +47,7 @@
         hub.seek = hub.setRate = hub.setGain = function () {};
         hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = function () { return false; };
         hub.contextState = function () { return 'none'; };
-        hub.lastStop = hub.plays = function () { return 0; };
+        hub.lastStop = hub.plays = hub.moves = function () { return 0; };
     }
 
     function jellyfin(part) {
@@ -75,7 +75,7 @@
         pickedBook: null,      // {id, file, pos}: the stopped book whose place was picked since its stop, and its place before
                                // (stoppedHere, dropPick)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
-        creditsRest: null,     // {book, at, plays}: the book seen at rest, paused, at its skipped end credits, since when (look): over at a Stop (onStopped)
+        creditsRest: null,     // {book, at, moves}: the book seen at rest, paused, at its skipped end credits, since when (look): over at a Stop (onStopped)
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
         resolveFailed: null    // {id, at, detail}: the playing file whose book couldn't be loaded (retryResolve), and a
@@ -726,11 +726,11 @@
     }
 
     // Whether the book is at rest, paused, at its skipped end credits, as look sees it: since when, and how many plays
-    // playbackManager had been asked for by then (onStopped).
+    // and moves playbackManager had been asked for by then (onStopped).
     function restSeen(paused) {
         var rest = state.creditsRest, book = state.detail.Book.Id;
         state.creditsRest = !paused || !atSkippedCredits(skippedCreditsStart(state.detail)) ? null
-            : rest && rest.book === book ? rest : { book: book, at: Date.now(), plays: hub.plays() };
+            : rest && rest.book === book ? rest : { book: book, at: Date.now(), moves: hub.moves() };
     }
 
     // A book whose end was handled comes to the player again, from a stop or after something else: it may end again
@@ -1237,12 +1237,13 @@
         // too: nothing of it is left to hear (Will's choice, 19 Dec; it was left unfinished at about 100%). Only once
         // look has seen it at rest there, paused, on its own file, and a Stop was asked for since (not Jellyfin
         // taking the player for something else, a stream lost, or a start that never came: nobody pressed Stop),
-        // with the place still there (a move back within the file since: seekInFile, onSeeked), and no play asked of
-        // playbackManager since it came to rest (hub.plays: Jellyfin's own play of one of its files, still on its way
-        // to its stop; past it, the stop names the next item and ends the rest: hookPlaybackEvents).
+        // with the place still there (a move back within the file since: seekInFile, onSeeked), and no play or move
+        // asked of playbackManager since it came to rest (hub.moves: Jellyfin's own play of one of its files or pick in
+        // its queue, still on its way to its stop; past it, the stop names the next item and ends the rest too:
+        // hookPlaybackEvents).
         var d = state.detail, rest = state.creditsRest;
         var waited = !!d && !!rest && rest.book === d.Book.Id && hub.lastStop() > rest.at && fileIndexOf(state.itemId) >= 0
-            && atSkippedCredits(skippedCreditsStart(d)) && hub.plays() === rest.plays;
+            && atSkippedCredits(skippedCreditsStart(d)) && hub.moves() === rest.moves;
         state.creditsRest = null;
         state.playing = false;
         state.paused = true;

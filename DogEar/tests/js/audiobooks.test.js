@@ -11313,19 +11313,20 @@ run(async () => {
             t.rests && loaded === still && !finished(t.calls), { rests: t.rests, loaded, finished: finished(t.calls), item: playingItem(t) });
         t.w.close();
     }
-    {
-        // The same by a pick in Jellyfin's queue (the book's file again, from its start: a move, not a play), Stop once
-        // Jellyfin has stopped the book for it: its stop named the item that comes, and the rest was over.
+    for (const [delay, after, still, where] of [[1500, 300, true, 'before Jellyfin has stopped the book'], [400, 600, false, 'once Jellyfin has stopped the book for it']]) {
+        // The same by a pick in Jellyfin's queue (the book's file again, from its start: a move, not a play). Once
+        // Jellyfin has stopped the book for it, its stop named the item that comes, and the rest was over; before
+        // that, the move asked of playbackManager tells (found by /simplify of this round's fixes: only plays counted).
         const t = await restingAtCredits();
-        t.pmOptions.delay = 400;
+        t.pmOptions.delay = delay;
         const entry = (await t.pm.getPlaylist())[0];
         Promise.resolve(t.pm.setCurrentPlaylistItem(entry.PlaylistItemId)).catch(() => {});
-        await wait(600);
+        await wait(after);
         const loaded = !!t.hub.item();
         t.pm.stop();
         await wait(4000);
-        check('the credits book at rest at its skipped end credits, its entry picked in Jellyfin\'s queue, then Stop once Jellyfin has stopped the book for it: not finished',
-            t.rests && !loaded && !finished(t.calls), { rests: t.rests, loaded, finished: finished(t.calls), item: playingItem(t) });
+        check(`the credits book at rest at its skipped end credits, its entry picked in Jellyfin's queue, then Stop ${where}: not finished`,
+            t.rests && loaded === still && !finished(t.calls), { rests: t.rests, loaded, finished: finished(t.calls), item: playingItem(t) });
         t.w.close();
     }
     for (const own of [true, false]) {
