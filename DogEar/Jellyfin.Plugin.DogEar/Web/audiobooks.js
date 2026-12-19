@@ -6166,17 +6166,28 @@
         }
         var range = s.el.querySelector('.abp-range');
         s.dragging = false; // the slider is being dragged: renderPlayer leaves it alone
+        // The chapter the drag began in: the slider shows that chapter until it is let go, so its value is a place in
+        // it, also when the book has played on into the next chapter meanwhile.
+        var dragged = null;
         range.addEventListener('input', function () {
+            if (!s.dragging) {
+                dragged = currentChapter();
+            }
             s.dragging = true;
-            var c = currentChapter();
-            if (c) {
-                s.el.querySelector('.abp-t-el').textContent = fmt(c.DurationTicks * range.value / 1000);
+            if (dragged) {
+                s.el.querySelector('.abp-t-el').textContent = fmt(dragged.DurationTicks * range.value / 1000);
             }
             paintRange(range);
         });
+        // Let go, however it ends: a browser sends no 'change' for a drag that ends on the value it began with, nor for
+        // a touch it takes over as a scroll, and the slider then stood still until the page was built again.
+        ['pointerup', 'pointercancel', 'blur'].forEach(function (type) {
+            range.addEventListener(type, function () { s.dragging = false; });
+        });
         range.addEventListener('change', function () {
             s.dragging = false;
-            var c = currentChapter();
+            var c = dragged || currentChapter();
+            dragged = null;
             if (c) {
                 seekInChapter(c, Math.floor(c.DurationTicks * range.value / 1000));
             }

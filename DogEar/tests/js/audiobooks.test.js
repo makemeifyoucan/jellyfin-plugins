@@ -8960,6 +8960,55 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- the player's slider (dogear-slider-drag-stuck): a drag let go where it began sends no 'change', and
+    // the slider then stood still; and a drag let go after the book has played on into the next chapter seeks in the
+    // chapter the drag began in, the one the slider shows
+    {
+        const { w, doc, pm } = await setup('#/home');
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 5 * 60); // chapter 1 of three, 10:00 each
+        await wait(1300);
+        await openQueue(w);
+        const slider = doc.querySelector('.abp-player input[type="range"]'), elapsed = () => doc.querySelector('.abp-player .abp-t-el').textContent;
+        const fire = type => slider.dispatchEvent(new w.Event(type, { bubbles: true }));
+        check('slider: follows the book, half way into chapter 1', slider.value === '500' && elapsed() === '5:00', slider.value + ' ' + elapsed());
+        // Dragged to 8:00 and back to 5:00, then let go: 'input' at each move, no 'change'.
+        slider.value = '800';
+        fire('input');
+        playTo(w, a, 6 * 60);
+        await wait(1100);
+        check('slider: stays where it is dragged while held', slider.value === '800' && elapsed() === '8:00', slider.value + ' ' + elapsed());
+        slider.value = '500';
+        fire('input');
+        fire('pointerup');
+        playTo(w, a, 7 * 60);
+        await wait(1100);
+        check('slider: let go where the drag began (no change event), it follows the book again', slider.value === '700' && elapsed() === '7:00' && pm.msSeeks.length === 0, slider.value + ' ' + elapsed());
+        // A touch the browser takes over as a scroll, and focus lost while held: the same.
+        for (const end of ['pointercancel', 'blur']) {
+            playTo(w, a, 7 * 60);
+            slider.value = '100';
+            fire('input');
+            fire(end);
+            playTo(w, a, 7 * 60 + 6);
+            await wait(1100);
+            check('slider: a drag ended by ' + end + ' is let go too', slider.value === '710', slider.value);
+        }
+        // Held at 9:00 of chapter 1 while the book plays on into chapter 2 (at 10:00), then let go there.
+        slider.value = '900';
+        fire('input');
+        playTo(w, a, 10 * 60 + 30);
+        await wait(1100);
+        check('slider: held, the time shown stays the dragged chapter\'s', slider.value === '900' && elapsed() === '9:00', slider.value + ' ' + elapsed());
+        slider.value = '950';
+        fire('input');
+        fire('pointerup');
+        fire('change');
+        await wait(600);
+        check('slider: let go after the book reached the next chapter: the seek is in the chapter the drag began in (9:30, not 19:30)',
+            Math.abs(a.currentTime - 9.5 * 60) < 2, a.currentTime);
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 
