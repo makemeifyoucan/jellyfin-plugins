@@ -104,15 +104,18 @@
     hub.rate = function () {
         return 1;
     };
-    hub.seek = hub.setRate = hub.setGain = noop;
-    hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = function () {
+    hub.seek = hub.setRate = hub.setGain = hub.watch = noop;
+    hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = function () {
         return false;
     };
     hub.contextState = function () {
         return 'none';
     };
-    hub.lastStop = function () {
+    hub.lastStop = hub.plays = function () {
         return 0;
+    };
+    hub.playIds = function () {
+        return [];
     };
     hub.boostAvailable = boostAvailable;
 
@@ -1320,7 +1323,7 @@
         // empty then, is between two items, not stopped), and so do a Stop between two items and the look for a leftover
         // player before each play.
         var PLAY_SETTLES = 15000;
-        var watchedPm = null, playsUnderWay = [], changeAt = 0;
+        var watchedPm = null, playsUnderWay = [], changeAt = 0, playsAsked = 0, playsNamed = [];
 
         // Until when a change of item is under way at the latest (Date.now's ms), 0 when none is.
         function changeUnderWay() {
@@ -1339,9 +1342,21 @@
             return changeAt > 0;
         }
 
-        // Hooked at this player's first play, the earliest it can be left over (or between two items); its play(), stop()
-        // and moves run and answer as they are. A fresh page's playbackManager has no _currentPlayer until that play has
-        // landed (jellyfin-web makes it then): leftover reads it whenever it is there.
+        // A play asked of playbackManager (o: its options): under way from now, counted (hub.plays), and the items it
+        // names kept for the last 20 (hub.playIds).
+        function playUnderWay(at, o) {
+            playsAsked++;
+            playsNamed.push((o && (o.ids || (o.items || []).map(function (i) { return i && i.Id; }))) || []);
+            if (playsNamed.length > 20) {
+                playsNamed.shift();
+            }
+            playsUnderWay.push(at);
+        }
+
+        // Hooked at DogEar's first start in the page (hub.watch), or at this player's first play, the earliest it can be
+        // left over (or between two items); its play(), stop() and moves run and answer as they are. A fresh page's
+        // playbackManager has no _currentPlayer until that play has landed (jellyfin-web makes it then): leftover reads
+        // it whenever it is there.
         function watchPlaybackManager() {
             var pm = deps.playbackManager;
             if (watchedPm || !pm || typeof pm.play !== 'function') {
@@ -1357,7 +1372,7 @@
                     letGo(pm, 'before play');
                 }
                 var at = Date.now(), m = noteStart(arguments[0], beginMove()), result;
-                playsUnderWay.push(at);
+                playUnderWay(at, arguments[0]);
                 stopEnded.forEach(function (s) { s.old = true; }); // see endedFor
                 pauseNext = false;
                 var settled = m.settle = function () { // m.settle: see gaveWayFor
@@ -2116,6 +2131,31 @@
         // play: a start of DogEar's own that the server answers after it is overtaken too.
         hub.lastStop = function () {
             return lastStop;
+        };
+
+        // How many plays playbackManager was asked for since this player's first play: a play asked after a start of
+        // DogEar's own may be the one that lands in its place.
+        hub.plays = function () {
+            return playsAsked;
+        };
+
+        // The ids of the items the nth of those plays named (ids or items, as asked: a folder's id, not its files'), none
+        // for one older than the last 20.
+        hub.playIds = function (n) {
+            return playsNamed[playsNamed.length - 1 - (playsAsked - n)] || [];
+        };
+
+        // DogEar's own start is about to ask playbackManager for its play: watched from now, so that the page's first
+        // play is counted too (the player's first play() would come too late for it).
+        hub.watch = watchPlaybackManager;
+
+        // When the play or move in Jellyfin's queue (Next, Previous, a queue entry picked) asked of playbackManager that
+        // is under way was asked (Date.now's ms), a Stop since or not, 0 when none is: the player is on its way to another
+        // item, until that one started, went elsewhere or failed. A Next or Previous DogEar takes as a chapter move
+        // counts too, until it settles.
+        hub.moving = function () {
+            var m = moveUnderWay();
+            return m ? m.at : 0;
         };
 
         if (typeof hub.ready === 'function') {
