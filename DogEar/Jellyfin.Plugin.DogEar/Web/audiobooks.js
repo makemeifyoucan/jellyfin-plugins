@@ -3758,6 +3758,15 @@
         return book.FileCount > 1 ? 'Combine or convert' : 'Convert format';
     }
 
+    // Where the book is, to send to the server: the file, and whole ticks into it. On a device that controls another
+    // the place is worked out from that device's last report and its speed (movedOn), and at a speed that isn't exact
+    // in binary (1.1x, 1.2x...) it often has a fraction; the server's ticks are whole numbers (long), and it refuses
+    // a bookmark or a chapter with one (400).
+    function placeToSend() {
+        var at = place();
+        return { file: at.file, pos: Math.floor(at.pos) };
+    }
+
     // Why the server refused, in its own words, or '': Jellyfin's ApiClient and api.upload fail with the response, and
     // DogEar's server answers a refusal with a sentence for the listener ("The chapters changed while these were edited
     // ...: reload the book and edit them again", "Send a JPEG, PNG, GIF or WebP image"), as text or as a JSON string.
@@ -5533,7 +5542,7 @@
     // ------------------------------------------------------------------ a chapter's menu and the chapter editor (admins)
 
     function chapterMenu(d, c, anchor) {
-        var playingThis = playingBook(d.Book.Id), at = place();
+        var playingThis = playingBook(d.Book.Id), at = placeToSend();
         var here = at.pos, hereInBook = playingThis ? fileStart(at.file) + at.pos : 0, firstOfFile = !d.Chapters[c.Index - 1] || d.Chapters[c.Index - 1].FileIndex !== c.FileIndex;
         var items = [
             { id: 'play', name: L('Play', 'Play'), icon: 'play_arrow' },
@@ -5627,7 +5636,7 @@
 
     // A chapter starting where the book is playing (the moment it was asked for).
     function addChapterHere() {
-        var d = state.detail, here = place(), fileIndex = here.file, at = here.pos, c = currentChapter();
+        var d = state.detail, here = placeToSend(), fileIndex = here.file, at = here.pos, c = currentChapter();
         if (d.Chapters.some(function (x) { return x.FileIndex === fileIndex && x.StartTicks === at; })) {
             toast('A chapter already starts here');
             return Promise.resolve();
@@ -6499,7 +6508,7 @@
         if (!state.detail) {
             return Promise.resolve();
         }
-        var at = place(), c = currentChapter();
+        var at = placeToSend(), c = currentChapter();
         return saveBookmark(state.detail, at.file, at.pos, c ? c.Title + ' @ ' + fmt(fileStart(at.file) + at.pos - c.BookStartTicks) : '');
     }
 

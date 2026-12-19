@@ -9201,6 +9201,52 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- from a device controlling another at 1.1x, the place sent with Add bookmark, Add chapter here and
+    // Move start here is in whole ticks (dogear-remote-fractional-ticks): worked out from the other device's last report
+    // and its speed, it often had a fraction, which the server refuses (its ticks are long)
+    {
+        const subs = [];
+        const { w, calls, doc, pm } = await setup('#/home', { __api: castApi(subs, 'devA', 'sessA') });
+        const session = { Id: 'sessB', NowPlayingItem: { Id: A1 }, LastPlaybackCheckIn: 'report 1', PlayState: { PositionTicks: 12 * MIN, IsPaused: false } };
+        pm.setActivePlayer(sessionPlayer(() => session), sessionTarget('sessB', ['SendKey', 'SendString', 'DisplayMessage']));
+        await wait(1300);
+        await openQueue(w);
+        castSend(subs, 'sessB', 'sessA', 'state', { tab: 't1', book: 'book1', pos: 12 * MIN, paused: false, rate: 1.1, boost: false, boostOk: true, sleep: null });
+        await wait(300);
+        const whole = n => typeof n === 'number' && Number.isInteger(n) && n > 12 * MIN;
+        // The place has a fraction at most moments, not at all: several, a few ms apart (0.1 ms of page time at 1.1x is
+        // 1100 ticks; 1 ms is 11000: whole. The reports' own times make the fractions).
+        const places = [];
+        w.Date.now = (now => () => now() + 0.37)(w.Date.now.bind(w.Date)); // a clock between whole milliseconds, as performance-based ones are
+        const submit = async text => {
+            const form = [...doc.querySelectorAll('.abp-prompt form')].pop();
+            form.querySelector('input').value = text;
+            form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+            await wait(300);
+        };
+        for (let i = 0; i < 4; i++) {
+            await wait(137);
+            doc.querySelector('.abp-player [data-act="bookmark"]').click();
+            await wait(50);
+            await submit('note');
+        }
+        posted(calls, 'Audiobooks/Books/book1/Bookmarks').forEach(c => places.push(c.body.PositionTicks));
+        check('remote at 1.1x: Add bookmark sends whole ticks', places.length === 4 && places.every(whole), JSON.stringify(places));
+        doc.querySelector('.abp-player [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'chapter');
+        await submit('New');
+        const added = posted(calls, 'Audiobooks/Books/book1/Chapters').map(c => c.body.Chapters.find(x => x.Title === 'New'))[0];
+        check('remote at 1.1x: Add chapter here sends whole ticks', !!added && whole(added.StartTicks), JSON.stringify(added));
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter-menu="1"]').click();
+        await wait(50);
+        await pick(doc, 'move');
+        await wait(200);
+        const moved = posted(calls, 'Audiobooks/Books/book1/Chapters').map(c => c.body.Chapters).pop();
+        check('remote at 1.1x: Move start here sends whole ticks', !!moved && moved.length === 3 && whole(moved[1].StartTicks), JSON.stringify(moved && moved[1]));
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 
