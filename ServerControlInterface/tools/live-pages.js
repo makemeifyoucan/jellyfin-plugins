@@ -5,7 +5,7 @@
 // folder is removed afterwards, so Server health has a missing folder to report. Then it stops that playback from the
 // Sessions page and sends a message to everyone, searches, filters and follows the server log, and saves screenshots.
 // From the repository root, inside the build lock (CLAUDE.md The lock: live-server.sh starts a server only there):
-//   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+//   flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
 //     'trap "./tools/live-server.sh stop" EXIT;
 //     JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh &&
 //     node ServerControlInterface/tools/live-pages.js <out-dir>'
