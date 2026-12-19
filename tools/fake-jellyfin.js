@@ -135,7 +135,10 @@
  *   failedPlays, and nothing plays; one that comes up as an item ends is in failedPlays before any player is asked
  *   for it, and the ended player is destroyed and no longer current, as when nobody takes the next item).
  *   setActivePlayer and trySetActivePlayer take a listed player, or its name
- *   (814-818, 835-839), and refuse any other player the same way ("a player that is not in the list").
+ *   (814-818, 835-839), and refuse any other player the same way ("a player that is not in the list"). So does every
+ *   public method that takes a player, given one that is not in the list, before it does anything (one left out, or
+ *   a null, is as the list below says): 12.4 would work on that player, and hand the call to another device's, or to
+ *   one that manages its own queue (seek 1668-1670, nextTrack 3212-3214, getPlayerState 2188-2190).
  * - The manager's own reads of a player's state (for a start, progress, a play over it, a stop). Without: read
  *   directly. With: through pm.getPlayerState, as 12.4's (3388, 3777, 3615, 3544): a wrapper on it sees each read,
  *   and what it returns is what is reported. getPlayerState itself takes an item and a media source, and else asks
@@ -796,11 +799,7 @@ function makePlaybackManager(window, player, options) {
         if (!found) {
             throw new Error('null player');
         }
-        if (listed && !players.includes(found)) {
-            refusePlayer(found);
-            throw notModelled('a player that is not in the list (' + found.name + ')');
-        }
-        return found;
+        return listed ? inList(found) : found;
     };
     const targetOf = (p, info) => {
         if (!info && !p.isLocalPlayer) {
@@ -1336,6 +1335,14 @@ function makePlaybackManager(window, player, options) {
             throw notModelled('a player listed twice (' + p.name + ')');
         }
     }
+    // A player given to the manager is one of the list's: any other is refused, for what it is first.
+    function inList(p) {
+        if (!players.includes(p)) {
+            refusePlayer(p);
+            throw notModelled('a player that is not in the list (' + p.name + ')');
+        }
+        return p;
+    }
     // The list is kept by priority, lowest first (3718-3721); equal ones stay in the order they came.
     const sortPlayers = () => players.sort((a, b) => (a.priority || 0) - (b.priority || 0));
     pm.attach = function (p) {
@@ -1825,6 +1832,26 @@ function makePlaybackManager(window, player, options) {
         };
         // the ten-second progress timer's tick (3343-3346), for each player whose timer runs, current or not
         pm.progress = () => ticking.forEach(p => sendProgressUpdate(p, 'timeupdate'));
+        // Each method that takes a player (those above, and the shared ones), by where it takes it: one that is not in
+        // the list is refused before the method runs. 12.4 would work on that player (pause, 4108-4112), and hand the
+        // call to another device's or to one with a queue of its own (seek 1668-1670, nextTrack 3212-3214,
+        // getPlayerState 2188-2190, getCurrentPlaylistIndex 3161-3163), which a list does not model.
+        [['currentItem', 'currentMediaSource', 'playMethod', 'getPlaylist', 'isPlaying', 'isPlayingVideo',
+            'isPlayingAudio', 'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates',
+            'getPlaybackRate', 'getVolume', 'isMuted', 'getBufferedRanges', 'getPlayerState', 'getCurrentTicks',
+            'currentTime', 'duration', 'getCurrentPlaylistIndex', 'getRepeatMode', 'nextTrack', 'previousTrack', 'stop',
+            'paused', 'pause', 'unpause', 'playPause'],
+        ['isPlayingMediaType', 'setPlaybackRate', 'setVolume', 'setMute', 'seek', 'seekRelative', 'seekPercent',
+            'seekMs', 'setCurrentPlaylistItem', 'removeFromPlaylist', 'queue', 'queueNext', 'setRepeatMode'],
+        ['movePlaylistItem']].forEach((names, at) => names.forEach(name => {
+            const method = pm[name];
+            pm[name] = function (...args) {
+                if (args[at]) {
+                    inList(args[at]);
+                }
+                return method.apply(this, args);
+            };
+        }));
         sortPlayers();
         players.forEach(initMediaPlayer);
     }

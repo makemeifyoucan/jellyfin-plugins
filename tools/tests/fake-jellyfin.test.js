@@ -26,12 +26,12 @@
 //   A list of players (options.players):
 //     the order by priority; the player for an item; from one player to another and back; a queue across two players;
 //     a next item nobody takes; a next item the list does not model; a first item nobody takes; a play rejected on
-//     its way; a stop from a player that is not current; the progress timer's tick; a change to the queue or the
-//     repeat mode; the manager's own reads of a player's state; its reads of the queue and of a player's data; its
-//     other calls of its own methods; nextTrack
-//     and previousTrack with no current player; a listed player made current by its name; the public methods (no
-//     current player, the current one, another given, a null given); seekPercent's arithmetic; physical volume
-//     control; what is refused; a player listed twice
+//     its way; a player's errors; a stop from a player that is not current; the progress timer's tick; a change to
+//     the queue or the repeat mode; the manager's own reads of a player's state; its reads of the queue and of a
+//     player's data; its other calls of its own methods; nextTrack and previousTrack with no current player; a listed
+//     player made current by its name; the public methods (no current player, the current one, another given, a null
+//     given); seekPercent's arithmetic; physical volume control; what is refused; a player that is not in the list,
+//     given to a method; a player listed twice
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -1216,6 +1216,92 @@ async function aPlayRejectedOnItsWay() {
     ]);
 }
 
+// ---- a list: a player's errors
+
+// onPlaybackError (3496-3532) and the ways to it, for a listed player: a play() that rejects (2778-2781), the player's
+// own 'error', a retry by a change of stream, a change of stream whose play() rejects (1817), and a 'stopped' that
+// comes while the stream changes, which is left alone (3537-3539). The server answers as it would (no options.answer).
+async function aListedPlayersErrors() {
+    let t = setupList([AUDIO, VIDEO], { answer: undefined });
+    t.by.audio.failing = () => true;
+    await t.pm.play({ items: [book('b1', { SupportsTranscoding: false }), book('b2')] });
+    await turns();
+    pinned('a list: a play that fails, for an item that cannot transcode', t.since().concat(JSON.stringify(t.pm.errors)), [
+        'audio getDeviceProfile b1',
+        'audio play b1 DirectPlay from 0',
+        'pm playerchange: audio, was none',
+        'report start: b1 at 0',
+        'audio playbackstart: b1',
+        'pm playbackstart: audio, b1',
+        'pm playbackerror: PLAYER_ERROR',
+        'report stopped: b1 at 0, stopped',
+        'audio playbackstop: b1',
+        'pm playbackstop: audio, b1, next nothing',
+        'audio destroy',
+        'pm playerchange: none, was audio',
+        'message PlaybackError.PLAYER_ERROR',
+        '(current: none; queue: empty at -1)',
+        '[{"type":"PLAYER_ERROR","retried":false,"ticks":null}]'
+    ]);
+    t = setupList([AUDIO, VIDEO], { answer: undefined });
+    t.by.audio.failing = streamInfo => streamInfo.playMethod === 'DirectPlay';
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    pinned('a list: a play that fails and is retried as a transcode', t.since().concat(JSON.stringify(t.pm.errors)), [
+        'audio getDeviceProfile b1',
+        'audio play b1 DirectPlay from 0',
+        'pm playerchange: audio, was none',
+        'report start: b1 at 0',
+        'audio playbackstart: b1',
+        'pm playbackstart: audio, b1',
+        'pm changes the stream at undefined {"EnableDirectPlay":false,"EnableDirectStream":false,"AllowVideoStreamCopy":false,"AllowAudioStreamCopy":null}',
+        'audio getDeviceProfile b1 (a retry)',
+        'audio play b1 Transcode from 0',
+        'report progress: b1 at 0, on timeupdate',
+        '(current: audio; queue: b1 at 0)',
+        '[{"type":"PLAYER_ERROR","retried":true}]'
+    ]);
+    t.pm.setActivePlayer('video');
+    t.since();
+    t.Events.trigger(t.by.audio, 'error', [{ type: 'mediadecodeerror' }]);
+    await turns();
+    pinned("a list: an 'error' on a player that plays and is not the current one", t.since().concat(JSON.stringify(t.pm.errors.slice(1))), [
+        'pm changes the stream at undefined {"EnableDirectPlay":false,"EnableDirectStream":false,"AllowVideoStreamCopy":false,"AllowAudioStreamCopy":false}',
+        'audio getDeviceProfile b1 (a retry)',
+        'audio play b1 Transcode from 0',
+        'report progress: b1 at 0, on timeupdate',
+        '(current: video; queue: b1 at 0)',
+        '[{"type":"mediadecodeerror","retried":true}]'
+    ]);
+    // a seek that changes the stream: the player's 'stopped' as the new stream loads is not an end, and a play() of
+    // the new stream that rejects (once) is an error of that player, retried
+    t = setupList([AUDIO], { answer: undefined });
+    t.by.audio.canSeek = false;
+    await t.pm.play({ items: [flac('f1')] });
+    await turns();
+    t.since();
+    let rejections = 1;
+    const play = t.by.audio.play;
+    t.by.audio.play = function (streamInfo) {
+        t.Events.trigger(t.by.audio, 'stopped');
+        t.by.audio.failing = () => rejections-- > 0;
+        return play.apply(this, arguments);
+    };
+    t.pm.seek(1200000000);
+    await turns();
+    pinned("a list: a 'stopped' as the stream changes, and a new stream whose play() rejects", t.since().concat(JSON.stringify(t.pm.errors)), [
+        'pm changes the stream at 1200000000',
+        'audio getDeviceProfile f1',
+        'audio play f1 Transcode from 1200000000',
+        'pm changes the stream at 1200000000 {"EnableDirectPlay":false,"EnableDirectStream":false,"AllowVideoStreamCopy":false,"AllowAudioStreamCopy":null}',
+        'audio getDeviceProfile f1 (a retry)',
+        'audio play f1 Transcode from 1200000000',
+        'report progress: f1 at 1200000000, on timeupdate',
+        '(current: audio; queue: f1 at 0)',
+        '[{"type":"PLAYER_ERROR","retried":true,"ticks":1200000000}]'
+    ]);
+}
+
 // ---- a list: a stop from a player that is not current
 
 // onPlaybackStopped runs for the player that reports the stop (3535). With nothing next that player is destroyed
@@ -1278,6 +1364,33 @@ async function theProgressTick() {
     t.pm.progress();
     pinned('a list: pm.progress() once that player has stopped', t.since(), [
         '(current: video; queue: empty at -1)'
+    ]);
+    // A stopped player has nothing to report either way, so the timer's stops are seen in the reads a tick makes of
+    // pm.getPlayerState: none for a player that stopped (3541), none for one a play went over (3622)
+    const u = setupList([AUDIO, VIDEO]);
+    const reads = [];
+    const inner = u.pm.getPlayerState;
+    u.pm.getPlayerState = function (p) {
+        reads.push(p.name);
+        return inner.apply(this, arguments);
+    };
+    const tick = () => {
+        reads.length = 0;
+        u.pm.progress();
+        return reads.join() || 'none';
+    };
+    await u.pm.play({ items: [book('b1')] });
+    await turns();
+    const playing = tick();
+    await u.pm.play({ items: [video('v1')] });
+    await turns();
+    const moved = tick();
+    await u.pm.stop();
+    await turns();
+    pinned('a list: the players a tick reads, as one plays, after a play in another, after a stop', [playing, moved, tick()], [
+        'audio',
+        'video',
+        'none'
     ]);
 }
 
@@ -1837,6 +1950,58 @@ async function whatIsRefused() {
     ]);
 }
 
+// ---- a list: a player that is not in the list, given to a method
+
+// 12.4 works on the player a method is given (pause, 4108-4112), and hands the call to another device's player or to
+// one that manages its own queue (seek 1668-1670, nextTrack 3212-3214, getPlayerState 2188-2190), which a list does
+// not model: every public method that takes a player (12.4's signatures, by where the player goes) refuses one that
+// is not in the list, as setActivePlayer does, and nothing happens.
+async function aPlayerNotInTheListGiven() {
+    const t = setupList([AUDIO]);
+    await t.pm.play({ items: [book('b1'), book('b2')] });
+    await turns();
+    t.since();
+    const stray = { name: 'stray', isLocalPlayer: true };
+    const second = t.pm.playlist[1].PlaylistItemId;
+    const takesPlayer = [
+        ['currentItem', 'currentMediaSource', 'playMethod', 'getPlaylist', 'isPlaying', 'isPlayingVideo', 'isPlayingAudio',
+            'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates', 'getPlaybackRate', 'getVolume',
+            'isMuted', 'getBufferedRanges', 'getPlayerState', 'getCurrentTicks', 'currentTime', 'duration',
+            'getCurrentPlaylistIndex', 'getRepeatMode', 'nextTrack', 'previousTrack', 'stop', 'paused', 'pause', 'unpause',
+            'playPause'],
+        ['isPlayingMediaType', 'setPlaybackRate', 'setVolume', 'setMute', 'seek', 'seekRelative', 'seekPercent', 'seekMs',
+            'setCurrentPlaylistItem', 'removeFromPlaylist', 'queue', 'queueNext', 'setRepeatMode'],
+        ['movePlaylistItem']];
+    const first = { isPlayingMediaType: 'Audio', setCurrentPlaylistItem: second, removeFromPlaylist: [second],
+        queue: { items: [book('b3')] }, queueNext: { items: [book('b3')] }, setRepeatMode: 'RepeatAll', movePlaylistItem: second };
+    const refused = 'not modelled: a player that is not in the list (stray)';
+    const answers = [];
+    takesPlayer.forEach((names, at) => names.forEach(name => {
+        const args = [name in first ? first[name] : 1, 0].slice(0, at).concat(stray);
+        const answer = thrown(() => t.pm[name](...args));
+        if (answer !== refused) {
+            answers.push(`${name}: ${answer}`);
+        }
+    }));
+    answers.push(`${[].concat(...takesPlayer).length - answers.length} methods: ${refused}`);
+    const remote = { name: 'Chromecast', isLocalPlayer: false, nextTrack() {}, getPlayerState: () => ({}) };
+    const exo = { name: 'exo', isLocalPlayer: true, getPlaylist: () => Promise.resolve([]) };
+    answers.push(`nextTrack(another device's): ${thrown(() => t.pm.nextTrack(remote))}`,
+        `seek(ticks, another device's): ${thrown(() => t.pm.seek(5, remote))}`,
+        `getPlaylist(one with its own queue): ${thrown(() => t.pm.getPlaylist(exo))}`,
+        `pause(the listed player): ${thrown(() => t.pm.pause(t.by.audio))}`);
+    await turns();
+    pinned('a list: a player that is not in the list, given to a method, is refused', answers.concat(t.since()), [
+        '41 methods: not modelled: a player that is not in the list (stray)',
+        "nextTrack(another device's): not modelled: another device's player (Chromecast)",
+        "seek(ticks, another device's): not modelled: another device's player (Chromecast)",
+        'getPlaylist(one with its own queue): not modelled: a player that manages its own queue (exo)',
+        'pause(the listed player): nothing thrown',
+        'report progress: b1 at 0, paused, on pause',
+        '(current: audio; queue: b1,b2 at 0)'
+    ]);
+}
+
 // ---- a list: a player listed twice
 
 // A player in the list twice would hear each of its events twice: refused as the manager is made, and by pm.attach.
@@ -1863,9 +2028,9 @@ const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlay
     jellyfinsOwnPlayer, theVideoPlayer,
     theOrderByPriority, thePlayerForAnItem, fromOnePlayerToAnother, aQueueAcrossTwoPlayers, aNextItemNobodyTakes, aNextItemNotModelled,
     aFirstItemNobodyTakes,
-    aPlayRejectedOnItsWay, aStopFromAPlayerNotCurrent, theProgressTick, aChangeToTheQueue, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData, theManagersOtherCalls,
+    aPlayRejectedOnItsWay, aListedPlayersErrors, aStopFromAPlayerNotCurrent, theProgressTick, aChangeToTheQueue, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData, theManagersOtherCalls,
     tracksWithNoCurrentPlayer, aListedPlayerByName, theListsMethods, seekPercentsArithmetic, physicalVolumeControl, whatIsRefused,
-    aPlayerListedTwice];
+    aPlayerNotInTheListGiven, aPlayerListedTwice];
 
 run(async () => {
     for (const section of SECTIONS) {
