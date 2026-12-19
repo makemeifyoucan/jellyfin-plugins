@@ -8902,6 +8902,12 @@ run(async () => {
         check('row arrows: a home row drawn again behind the Favorites tab', !!doc.querySelector('.abp-shelf-cl .abp-card[data-book="book7"]'));
         await showTab('homeTab');
         check('row arrows: ... shows them once the Home tab shows', arrows('.abp-shelf-cl'));
+        // The window resized while the Favorites tab shows (a video gone full screen, say): the home rows, measured
+        // then by the resize, aren't laid out; they keep their arrows, or get them back once the Home tab shows.
+        await showTab('favoritesTab');
+        w.dispatchEvent(new w.Event('resize'));
+        await showTab('homeTab');
+        check('row arrows: a resize while the Home tab doesn\'t show leaves its rows their arrows', arrows('.abp-shelf-cl') && arrows('.abp-shelf-ra'));
         // The same under a page of DogEar's over home (a book's page, the book marked played there): the row is drawn
         // again where it measures as empty, and is measured once the page closes.
         doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardText-first').click();

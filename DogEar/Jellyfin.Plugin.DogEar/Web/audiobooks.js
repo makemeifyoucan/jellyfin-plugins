@@ -4643,6 +4643,12 @@
         }
         // All reads first, then the writes: a read after a write would lay the page out again.
         var sw = row.scrollWidth, cw = row.clientWidth, left = row.scrollLeft;
+        if (!cw) {
+            // Not laid out (a window resized while the row's page or tab doesn't show): nothing to go by. A home row is
+            // measured once it shows (measureShelves); its arrows stay as they are until then.
+            section.__abpUnmeasured = true;
+            return;
+        }
         box.classList.toggle('hide', sw <= cw + 20);
         box.querySelector('[data-scroll="-1"]').disabled = left <= 2;
         box.querySelector('[data-scroll="1"]').disabled = left >= sw - cw - 2;
