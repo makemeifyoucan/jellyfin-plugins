@@ -4110,7 +4110,32 @@
         });
         dialogs.push(d);
         pushEntry(d);
+        takeFocus(d);
         return d;
+    }
+
+    // In the TV layout a dialog takes the remote's focus as it opens and gives it back to what had it as it closes, as
+    // Jellyfin's dialogs do (jellyfin-web 12.4 dialogHelper.js 292-295: autoFocus at the end of the opening animation;
+    // 135: focusManager.focus(activeElement) on close, in the TV layout only). Left on the button behind the backdrop,
+    // the arrows moved among the page's controls under the menu, and after a pick the focus fell to <body>. The dialog
+    // is a focuscontainer, so with the focus inside it Jellyfin's arrows stay there. The first control that isn't the
+    // header's Back, as focusManager's autoFocus skips nothing else (focusManager.js 47-54); with none, the dialog.
+    function takeFocus(d) {
+        if (!isTvLayout()) {
+            return;
+        }
+        d.opener = document.activeElement;
+        var list = d.el.querySelectorAll('button:not(:disabled), input:not([type="range"]):not([type="file"]):not(:disabled), textarea, select, a[href], .focusable');
+        var first = d.el;
+        for (var i = list.length - 1; i >= 0; i--) {
+            if (first === d.el || !list[i].classList.contains('btnCancel')) {
+                first = list[i];
+            }
+        }
+        if (first === d.el) {
+            first.tabIndex = -1;
+        }
+        first.focus();
     }
 
     function dropDialog(d) {
@@ -4120,6 +4145,10 @@
         }
         dialogs.splice(i, 1);
         d.closed = true;
+        // Before its caller is told (onClose): a dialog that one opens then takes the focus from the opener in turn.
+        if (d.opener && d.opener.isConnected && d.opener !== document.body) {
+            d.opener.focus();
+        }
         try {
             d.backdrop.classList.remove('dialogBackdropOpened');
             d.el.style.animation = 'scaledown 120ms ease-out normal both';

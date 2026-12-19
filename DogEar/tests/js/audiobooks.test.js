@@ -8924,6 +8924,42 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- TV layout: a menu or dialog of DogEar's takes the remote's focus as it opens and gives it back to
+    // the button that opened it as it closes, as Jellyfin's do (dogear-tv-dialog-focus). In the other layouts the focus
+    // is left alone.
+    for (const tv of [true, false]) {
+        const { w, doc } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '' });
+        await wait(900);
+        const name = 'dialog focus (' + (tv ? 'TV' : 'mouse') + '): ';
+        doc.querySelector('.abp-shelf .abp-card ' + (tv ? '.cardText-first' : '.cardText-first')).click();
+        await wait(150);
+        const more = doc.querySelector('.abp-book [data-act="more"]');
+        more.focus();
+        more.click();
+        await wait(50);
+        const menu = doc.querySelector('.abp-menu');
+        check(name + (tv ? 'an open menu\'s first item has the focus' : 'an open menu leaves the focus where it was'),
+            tv ? doc.activeElement === menu.querySelector('.actionSheetMenuItem') : doc.activeElement === more, doc.activeElement.outerHTML.slice(0, 100));
+        w.history.back();
+        await wait(250);
+        check(name + 'closed with Back: the button that opened it has the focus', !doc.querySelector('.abp-menu') && doc.activeElement === more, doc.activeElement.outerHTML.slice(0, 100));
+        // A pick that opens a dialog (Edit metadata): the dialog takes the focus in turn, past its header's Back, and
+        // gives it back to the menu's button.
+        more.click();
+        await wait(50);
+        await pick(doc, 'edit');
+        await wait(400);
+        const form = doc.querySelector('.abp-dialog.formDialog');
+        check(name + 'a pick opens a form', !!form && !doc.querySelector('.abp-menu'));
+        if (tv) {
+            check(name + 'the form has the focus, on its first control after Back', form.contains(doc.activeElement) && !doc.activeElement.classList.contains('btnCancel'), doc.activeElement.outerHTML.slice(0, 100));
+        }
+        form.querySelector('.btnCancel').click();
+        await wait(250);
+        check(name + 'the form closed: the menu\'s button has the focus again', !doc.querySelector('.abp-dialog.formDialog') && doc.activeElement === more, doc.activeElement.outerHTML.slice(0, 100));
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 
