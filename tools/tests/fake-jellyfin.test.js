@@ -19,16 +19,18 @@
 //   One player (the second argument):
 //     a play; stop(); a queue of two played through; a play over a playing item; a seek the player does itself; a seek
 //     that changes the stream; a play that fails; an item the player does not take; a next item the player does not
-//     take; the public methods with no current player; the waits of a play; a player attached later
+//     take; the public methods with no current player; the waits of a play; a player attached later; a player that
+//     pm.attach replaced
 //   The stand-ins (options.jellyfinPlayer, options.videoPlayer):
 //     Jellyfin's own player; the Android app's video player
 //   A list of players (options.players):
 //     the order by priority; the player for an item; from one player to another and back; a queue across two players;
-//     a next item nobody takes; a first item nobody takes; a play rejected on its way; a stop from a player that is
-//     not current; the progress timer's tick; the manager's own reads of a player's state; its reads of the queue and
-//     of a player's data; nextTrack and previousTrack with no current player; a listed player made current by its
-//     name; the public methods (no current player, the current one, another given, a null given); seekPercent's
-//     arithmetic; physical volume control; what is refused
+//     a next item nobody takes; a next item the list does not model; a first item nobody takes; a play rejected on
+//     its way; a stop from a player that is not current; the progress timer's tick; the manager's own reads of a
+//     player's state; its reads of the queue and of a player's data; its other calls of its own methods; nextTrack
+//     and previousTrack with no current player; a listed player made current by its name; the public methods (no
+//     current player, the current one, another given, a null given); seekPercent's arithmetic; physical volume
+//     control; what is refused
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -675,6 +677,62 @@ async function aPlayerAttachedLater() {
     ]);
 }
 
+// ---- a player that pm.attach replaced
+
+// Without a list there is one player, the one attached last: a 'stopped' or an 'error' on a player it replaced is
+// handled for the attached one, as that player's timeupdate, pause, unpause and volumechange are.
+async function aReplacedPlayersEvents() {
+    const t = setup();
+    const second = t.add('second');
+    t.pm.attach(second);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    t.since();
+    t.Events.trigger(t.player, 'stopped');
+    await turns();
+    pinned("a replaced player: its 'stopped' is handled for the attached player", t.since(), [
+        'report stopped: b1 at 0, stopped',
+        'second playbackstop: b1',
+        'pm playbackstop: second, b1, next nothing',
+        'second destroy',
+        'pm playerchange: none, was second',
+        '(current: none; queue: empty at -1)'
+    ]);
+    await t.pm.play({ items: [book('b2')] });
+    await turns();
+    t.since();
+    t.Events.trigger(t.player, 'error', [{ type: 'mediadecodeerror' }]);
+    await turns();
+    pinned("a replaced player: its 'error' is handled for the attached player", t.since(), [
+        'pm changes the stream at undefined {"EnableDirectPlay":false,"EnableDirectStream":false,"AllowVideoStreamCopy":false,"AllowAudioStreamCopy":null}',
+        'second getDeviceProfile b2 (a retry)',
+        'second play b2 Transcode from 0',
+        'report progress: b2 at 0, on timeupdate',
+        '(current: second; queue: b2 at 0)'
+    ]);
+    // A play under way keeps its player: one whose device profile was asked before pm.attach replaced it plays in it,
+    // and it becomes current (before the fake's functions took their player, such a play went on in the new one)
+    const u = setup();
+    const third = u.add('third');
+    const profile = u.player.getDeviceProfile;
+    u.player.getDeviceProfile = function () {
+        const answer = profile.apply(this, arguments);
+        u.pm.attach(third);
+        return answer;
+    };
+    await u.pm.play({ items: [book('b1')] });
+    await turns();
+    pinned('a player replaced once its device profile was asked: the play stays with it', u.since(), [
+        'pin getDeviceProfile b1',
+        'pin play b1 DirectPlay from 0',
+        'pm playerchange: pin, was none',
+        'report start: b1 at 0',
+        'pin playbackstart: b1',
+        'pm playbackstart: pin, b1',
+        '(current: pin; queue: b1 at 0)'
+    ]);
+}
+
 // ---- Jellyfin's own player (options.jellyfinPlayer)
 
 // It takes what the attached player does not. tools/tests/fake-jellyfin-differences.test.js has it in detail.
@@ -977,6 +1035,36 @@ async function aNextItemNobodyTakes() {
     ]);
 }
 
+// ---- a list: a next item the list does not model
+
+// An item without an Id, a Book or a Photo, put in the queue (pm.play refuses one), that comes up at an item's end is
+// refused before any player is asked for it: it is in failedPlays, and the ended player is destroyed and no longer
+// current, as when nobody takes the next.
+async function aNextItemNotModelled() {
+    const ebook = { Id: 'e1', Name: 'An ebook', Type: 'Book', MediaType: 'Book', ServerId: 'srv1' };
+    const asked = [];
+    const reader = ['reader', { canPlayMediaType: type => { asked.push(type); return type === 'Book'; } }];
+    const t = setupList([AUDIO, reader]);
+    await t.pm.play({ items: [book('b1')] });
+    await t.pm.queue({ items: [ebook] });
+    await turns();
+    t.since();
+    asked.length = 0;
+    t.by.audio.unload();
+    await turns();
+    pinned('a list: an item ends, and the next is a Book', t.since().concat(`the reader was asked ${asked.length} times`, JSON.stringify(t.pm.failedPlays)), [
+        'report stopped: b1 at 0, stopped',
+        'audio playbackstop: b1',
+        'pm playbackstop: audio, b1, next e1',
+        'a play fails inside playInternal: e1',
+        'audio destroy',
+        'pm playerchange: none, was audio',
+        '(current: none; queue: b1,e1 at 0)',
+        'the reader was asked 0 times',
+        '[{"itemId":"e1","error":"not modelled: a Book (e1)"}]'
+    ]);
+}
+
 // ---- a list: a first item nobody takes
 
 // 12.4 (2651-2658, cancelPlayback 2419-2428): the current player, if there is one, destroyed and no longer current,
@@ -1203,6 +1291,63 @@ async function thePlayersOwnData() {
         'an item and a source given: [null,1,"<b9>","<s9>"]',
         'nothing loaded, nothing given: [null,1,null,null]',
         'a wrapped getPlaybackRate: [null,3,null,null]'
+    ]);
+}
+
+// ---- a list: the manager's other calls of its own methods
+
+// 12.4 asks itself for the players (getAutomaticPlayers: instance.getPlayers(), 243), for a player's play method as it
+// decides whether the player can seek (canPlayerSeek, 1703), for the item whose stream changes (changeStream, 1725)
+// and for the queue's index in previousTrack (3241), so a wrapper on each sees the call, and what it returns decides.
+// seekRelative reads the position with the inner getCurrentTicks (1681): a wrapper on pm.getCurrentTicks does not.
+async function theManagersOtherCalls() {
+    const t = setupList([['plain', { seekable: undefined, length: 0 }], ['hidden', { priority: -1 }]]);
+    const seen = [];
+    const watch = name => {
+        const inner = t.pm[name];
+        t.pm[name] = function () { seen.push(name); return inner.apply(this, arguments); };
+    };
+    const all = t.pm.getPlayers();
+    t.pm.getPlayers = () => { seen.push('getPlayers'); return all.filter(p => p.name !== 'hidden'); };
+    await t.pm.play({ items: [book('b1', { RunTimeTicks: 0 }), book('b2')], startIndex: 1 });
+    await turns();
+    pinned('a list: the player for an item is looked up in pm.getPlayers()', t.since().concat(seen.join()), [
+        'plain getDeviceProfile b2',
+        'plain play b2 DirectPlay from 0',
+        'pm playerchange: plain, was none',
+        'report start: b2 at 0',
+        'plain playbackstart: b2',
+        'pm playbackstart: plain, b2',
+        '(current: plain; queue: b1,b2 at 1)',
+        'getPlayers'
+    ]);
+    seen.length = 0;
+    watch('playMethod');
+    t.pm.getPlayerState(t.by.plain, book('b0', { RunTimeTicks: 0 }), { Id: 's0' });
+    pinned('a list: whether a player can seek asks pm.playMethod', [seen.join()], [
+        'playMethod,playMethod'
+    ]);
+    watch('getCurrentTicks');
+    watch('currentItem');
+    watch('getCurrentPlaylistIndex');
+    seen.length = 0;
+    t.by.plain.length = 600;
+    t.pm.seekRelative(10000000);
+    const relative = seen.join();
+    seen.length = 0;
+    t.by.plain.seekable = () => false;
+    t.pm.seek(20000000);
+    const change = seen.join();
+    await turns();
+    seen.length = 0;
+    t.pm.previousTrack();
+    const previous = seen.join();
+    await turns();
+    pinned('a list: what seekRelative, a change of stream and previousTrack ask of the manager, before anything else runs',
+        [`seekRelative: ${relative}`, `a change of stream: ${change}`, `previousTrack: ${previous}`], [
+        'seekRelative: playMethod',
+        'a change of stream: currentItem',
+        'previousTrack: getCurrentPlaylistIndex'
     ]);
 }
 
@@ -1562,6 +1707,15 @@ async function whatIsRefused() {
         'not modelled: a player that is not in the list (stray)',
         '(current: none; queue: empty at -1)'
     ]);
+    pinned('a list: a player cannot be listed twice', [
+        made(null, { players: [a, a] }),
+        thrown(() => pm.attach(a)),
+        `players: ${pm.getPlayers().map(p => p.name).join()}`
+    ], [
+        'not modelled: a player listed twice (a)',
+        'not modelled: a player listed twice (a)',
+        'players: a'
+    ]);
     const byUrl = { Name: 'A radio', Url: 'http://radio/stream.mp3', MediaType: 'Audio' };
     const ebook = { Id: 'e1', Name: 'An ebook', Type: 'Book', MediaType: 'Book', ServerId: 'srv1' };
     const photo = { Id: 'ph1', Name: 'A photo', Type: 'Photo', MediaType: 'Photo', ServerId: 'srv1' };
@@ -1594,9 +1748,11 @@ async function whatIsRefused() {
 
 const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlayerDoes, aSeekThatChangesTheStream, aPlayThatFails,
     anItemThePlayerDoesNotTake, aNextItemThePlayerDoesNotTake, methodsWithNoCurrentPlayer, theWaitsOfAPlay, aPlayerAttachedLater,
+    aReplacedPlayersEvents,
     jellyfinsOwnPlayer, theVideoPlayer,
-    theOrderByPriority, thePlayerForAnItem, fromOnePlayerToAnother, aQueueAcrossTwoPlayers, aNextItemNobodyTakes, aFirstItemNobodyTakes,
-    aPlayRejectedOnItsWay, aStopFromAPlayerNotCurrent, theProgressTick, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData,
+    theOrderByPriority, thePlayerForAnItem, fromOnePlayerToAnother, aQueueAcrossTwoPlayers, aNextItemNobodyTakes, aNextItemNotModelled,
+    aFirstItemNobodyTakes,
+    aPlayRejectedOnItsWay, aStopFromAPlayerNotCurrent, theProgressTick, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData, theManagersOtherCalls,
     tracksWithNoCurrentPlayer, aListedPlayerByName, theListsMethods, seekPercentsArithmetic, physicalVolumeControl, whatIsRefused];
 
 run(async () => {
