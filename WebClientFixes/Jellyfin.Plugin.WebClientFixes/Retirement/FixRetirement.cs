@@ -182,8 +182,8 @@ public sealed class FixRetirement
     /// <summary>A device's report; for a fix switched off, none is taken.</summary>
     /// <param name="fix">The fix id.</param>
     /// <param name="result">One of <see cref="CheckResult"/>'s results, or an older script's (<see cref="CheckResult.Read"/>).</param>
-    /// <param name="deviceId">The device's id, from its sign-in: one device counts once an hour at most.</param>
-    /// <param name="deviceName">The device's name, from its sign-in, for the reason shown.</param>
+    /// <param name="deviceId">The device's id, as Jellyfin's claims give it for the request (its Authorization header's, else its sign-in's): one device counts once an hour at most.</param>
+    /// <param name="deviceName">The device's name, from the same claims, for the reason shown.</param>
     /// <param name="detail">What the device saw.</param>
     /// <returns>False for an unknown fix or result.</returns>
     public bool Record(string fix, string result, string? deviceId, string? deviceName, string? detail)

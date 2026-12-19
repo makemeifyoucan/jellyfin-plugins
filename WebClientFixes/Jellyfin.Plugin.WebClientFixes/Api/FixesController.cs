@@ -169,20 +169,28 @@ public sealed class FixesController : ControllerBase
         return all ? NoContent() : BadRequest();
     }
 
-    // device and client: the session's sign-in's, not the report's.
+    // device and client: Jellyfin's claims for the request, not the report's own fields. They are the sign-in's only where
+    // the request's Authorization header names none: Jellyfin 12.4 reads DeviceId, Device and Client from each request's
+    // header first (AuthorizationContext.cs lines 86-88 and 146-149), so a signed-in user can name any device.
     private bool Record(AppliedReport? report, string? device, string? client) =>
         report is { Fix: { Length: > 0 } fix } && FromDevice(fix) && _log.Record(fix, device, client, report.Detail, null, report.Count ?? 1);
 
-    // A fix a device may report: not one made on the server alone, which counts and checks itself (a report of it, from
-    // any signed-in user, could retire it or count it). Unknown ids are left to the log and retirement, which refuse them.
-    private static bool FromDevice(string fix) => FixCatalog.Find(fix) is not { OnServer: true };
+    // A report a device may make: none of a fix made on the server alone, which counts and checks itself, nor a clean of
+    // one whose clean passes the server records. Any signed-in user can post a report, and such a one could retire the
+    // fix or count for it. result: a check's.
+    private static bool FromDevice(string fix, string? result = null) => FixCatalog.Find(fix) switch
+    {
+        { OnServer: true } => false,
+        { CleanOnServer: true } => CheckResult.Read(result) != CheckResult.Clean,
+        _ => true // unknown ids too: the log and retirement refuse them, as they do unknown results
+    };
 
-    /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule; not for a fix made on the server alone, a 400).</summary>
+    /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule; not for a fix made on the server alone, nor a clean pass the server records itself: a 400).</summary>
     [HttpPost("Checked")]
     [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult Checked([FromBody] CheckedReport report)
     {
-        if (report is not { Fix: { Length: > 0 } fix, Result: { Length: > 0 } result } || !FromDevice(fix))
+        if (report is not { Fix: { Length: > 0 } fix, Result: { Length: > 0 } result } || !FromDevice(fix, result))
         {
             return BadRequest();
         }
