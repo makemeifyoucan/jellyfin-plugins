@@ -601,7 +601,7 @@
                 var t = Number(ticks), args = arguments;
                 // Naming none only: one naming the left-behind player (the bar's slider, seekPercent) was worked out from
                 // that empty player (0), and goes on as it came. fastForward and rewind come here named already.
-                if (!player && pauseIsMine(pm, player, true)) { // its file on its way (see "a pause as a file comes")
+                if (!player && pauseIsMine(pm, null, true)) { // its file on its way (see "a pause as a file comes")
                     player = self;
                     args = [ticks, self];
                 }
@@ -1643,7 +1643,7 @@
         // Whether a play() that resolved was overtaken and its element emptied: one whose stream is still this player's
         // wasn't emptied (the Stop went to another player, a video player or a reader left current) and is a start.
         function emptied(streamInfo) {
-            return gaveWay === streamInfo || (opts !== streamInfo && overtaken(streamInfo));
+            return opts !== streamInfo && overtaken(streamInfo); // giveWay empties opts too
         }
 
         // Whether a change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES) named the item a play() brings:
@@ -1893,7 +1893,7 @@
         }
 
         // Whether Jellyfin's Pause or Play naming `player` (or none) is meant for this player's file on its way; with
-        // afterPlay (a seek, a skip), only once the file's play() has come.
+        // afterPlay (a speed, a seek, a skip), only once the file's play() has come.
         function pauseIsMine(pm, player, afterPlay) {
             var cur = pm._currentPlayer, m = moveUnderWay();
             return (opts || !afterPlay) && (!player || player === cur) && (!cur || (!opts || afterOther) && leftBehind(pm))
