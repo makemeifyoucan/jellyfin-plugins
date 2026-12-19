@@ -57,7 +57,8 @@ function liveMovies() {
     return JSON.parse(fs.readFileSync(path.join(LIVE_DIR, 'media', 'items.json'), 'utf8'));
 }
 
-// Fills live as it goes (token, item, socket, received), so the clean-up undoes what was made before a step failed.
+// Fills live as it goes (item, token, socket, and the device's received messages), so cleanUp() undoes what was made
+// before a step failed.
 async function setUp(live) {
     // A next part of the log left by a run cut short (its write time ahead keeps it the newest): it would be today's.
     // Jellyfin never dates its own ahead.
@@ -148,7 +149,7 @@ function getPage(headers, where = '/web/') {
     let browser;
     try {
         await setUp(live);
-        const { token, item, received } = live;
+        const { token, received } = live;
         // The edited index.html goes out as Jellyfin's own would: Brotli, an ETag, and a 304 on a reload.
         const br = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' });
         const etag = br.headers.etag || '';
@@ -332,8 +333,11 @@ function getPage(headers, where = '/web/') {
             await context.close();
         }
     } finally {
-        if (browser) { await browser.close(); }
-        await cleanUp(live);
+        try {
+            await browser?.close();
+        } finally {
+            await cleanUp(live);
+        }
     }
     console.log(failed ? `\n${failed} failed` : '\nall passed');
     process.exit(failed ? 1 : 0);
