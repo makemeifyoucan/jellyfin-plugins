@@ -64,6 +64,9 @@ public sealed class PlaybackMonitor : IHostedService
     /// <summary>Gets or sets how long a folder play from file 1 waits before it jumps to the listener's file.</summary>
     public static TimeSpan ReplanDelay { get; set; } = TimeSpan.FromMilliseconds(800);
 
+    /// <summary>Gets or sets how long a folder's jump waits for the device's connection to come back.</summary>
+    public static TimeSpan ReconnectWait { get; set; } = TimeSpan.FromSeconds(10);
+
     /// <summary>Gets or sets the clock (UTC) the time between a session's reports is counted by.</summary>
     public static Func<DateTime> ListeningClock { get; set; } = () => DateTime.UtcNow;
 
@@ -221,6 +224,14 @@ public sealed class PlaybackMonitor : IHostedService
     {
         try
         {
+            // Play after a long pause can reach the server before the device's connection is back (a phone after sleep),
+            // and Jellyfin drops a command for a session it can't reach (BookService.IsReachable): wait a little for it.
+            var step = TimeSpan.FromMilliseconds(250);
+            for (var waited = TimeSpan.Zero; !BookService.IsReachable(session) && waited < ReconnectWait; waited += step)
+            {
+                await Task.Delay(step).ConfigureAwait(false);
+            }
+
             await _books.SendPlanAsync(session, userId, plan, CancellationToken.None).ConfigureAwait(false);
             if (plan.Sent)
             {

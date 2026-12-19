@@ -441,6 +441,16 @@ Raise("PlaybackProgress", Prog(ch[0], 0.02));
 await Task.Delay(500);
 Check("folder play paused during the wait: none after another start", heldTillStart && sentPlay.Count == 0, $"{heldTillStart} {sentPlay.Count}");
 
+// Play after a long pause can come before the device's connection is back (a phone after sleep): the jump waits for it.
+var heldTillOffline = await PausedDuringWait();
+connected = false;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+await Task.Delay(300);
+var notSentOffline = sentPlay.Count == 0;
+connected = true;
+Check("folder play paused during the wait: the jump at Play waits for the device's connection",
+    heldTillOffline && notSentOffline && Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == 1, $"{heldTillOffline} {notSentOffline} {sentPlay.Count}");
+
 session.NowPlayingItem = null;
 
 // natural advance to the next file shouldn't trigger anything
