@@ -1485,9 +1485,11 @@
             gaveWay = stream;
         }
 
-        // A file's start on its way: not a change of the stream of a file whose start jellyfin-web has reported.
+        // A file's start on its way, its play() not settled yet (failStart is set until it starts, fails or is emptied):
+        // jellyfin-web has reported the start of a file whose play() failed too (lines 2775-2778, its retry a change
+        // of stream), and of one whose stream changes.
         function giveWay(pm, player) {
-            if (!opts || errorsLive || streamChange(opts) || pm._currentPlayer !== player || !elsewhere(pm)) {
+            if (!opts || !failStart || streamChange(opts) || pm._currentPlayer !== player || !elsewhere(pm)) {
                 return;
             }
             log('another player started as the file loaded: not played', { item: opts.item && opts.item.Id });

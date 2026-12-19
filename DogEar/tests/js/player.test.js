@@ -4965,6 +4965,28 @@ run(async () => {
         done(t, 'a start elsewhere: a change of stream');
     }
     {
+        // A file whose play() failed has had its start reported too (jellyfin-web reports one for a failed play(),
+        // 12.4 lines 2775-2778, then retries by a change of stream): it isn't a start on its way either (review
+        // round 3: it was emptied with no stop while its retry was on its way).
+        const B = book('b2', 20), other = otherPlayer('playing', 'playing');
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
+        await watched(t);
+        t.pm.play({ items: [B] });
+        await turns();
+        t.media.fail(t.el(), 4);
+        for (let i = 0; i < 50 && who(t) !== 'dogear'; i++) {
+            await Promise.resolve(); // up to the failed play()'s reported start, before jellyfin-web's retry comes
+        }
+        const reported = who(t) === 'dogear' && t.hub.item() === B && reportsOf(t, 'start', 'b2').length === 1 && t.pm.streamInfos.length === 2;
+        t.pm._currentPlayer = other;
+        t.deps.events.trigger(t.pm, 'playbackstart', [other, {}]);
+        await turns();
+        check('a book\'s play() fails (its start reported), then a start reported for another local player made current: the book\'s stream is left',
+            reported && t.hub.item() === B, { reported, item: t.hub.item() && t.hub.item().Id });
+        t.pm._currentPlayer = t.player;
+        done(t, 'a start elsewhere: a play() that failed');
+    }
+    {
         // A second book picked as the first one's load gives way keeps its own move: a Stop before its play() arrives
         // still keeps it from playing (review round 1: the give-way forgot every play under way and the latest move).
         const A = book('a1', 20), B = book('b2', 20), g = gatedProfile(item => !!item && item.Id === 's1'), gb = gatedProfile(item => !!item && item.Id === 'b2');
