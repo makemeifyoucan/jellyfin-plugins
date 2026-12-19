@@ -7,7 +7,7 @@ Web Client Fixes' own parts.
 ## A fix's parts
 
 - **Its parts:** an entry in `Fixes.cs` (id, name, log wording, switch, how it's checked, what one look settles,
-  `OnServer` for a fix made on the server alone), its
+  `OnServer` for a fix made on the server alone, `CleanOnServer` for one whose clean passes the server records), its
   switch in `PluginConfiguration`, a section in `Web/fixes.js` in the settings page's order ending with
   `FIXES['<id>']`, a row in README's table and a bullet under *Checking*, and tests in `tests/js/fixes.test.js` for the
   fix, check and watch modes.

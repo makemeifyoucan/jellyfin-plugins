@@ -25,7 +25,11 @@ namespace Jellyfin.Plugin.WebClientFixes;
 /// report of it is taken (any signed-in user can post one). playing-favorite had a web client part up to 0.17.0: a page
 /// still running that script has its reports of it refused too, on purpose.
 /// </param>
-public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null, string? Waiting = null, bool OnServer = false);
+/// <param name="CleanOnServer">
+/// Its clean passes are the server's to record (its section in Web/fixes.js sends the bug alone, as parental-refusal's):
+/// a device's clean of it is refused, since any signed-in user can post one and enough of them switch the fix off.
+/// </param>
+public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginConfiguration, bool> IsOn, string Checks, Version? FixedIn = null, string? Waiting = null, bool OnServer = false, bool CleanOnServer = false);
 
 /// <summary>
 /// Every fix, in the order the device script and the settings page list them (Android, phones, TVs, computers, every
@@ -90,7 +94,7 @@ public static class FixCatalog
         new FixInfo("ui-language", "Server text in the browser's language, not the display language", "asked the server for the display language on the socket and requests jellyfin-web left in the browser's language (jellyfin #18516)", c => c.FixUiLanguage, Evidence),
         new FixInfo("movie-posters", "Movies shown as squares instead of posters (Movies tab)", "drew the Movies tab's movies as posters, which jellyfin-web drew as squares from the shape of their pictures (jellyfin-web #8485)", c => c.FixMoviePosters, Evidence),
         new FixInfo("cast-repair", "Chromecast can't be picked again after Disconnect", "let the Chromecast be picked again after Disconnect, which leaves its session connected (jellyfin-android #1842)", c => c.FixCastRepair, Evidence),
-        new FixInfo("parental-refusal", "Empty pages when an access schedule ends", "said why the server refused a user whose access schedule had ended, so the web client signs them out (jellyfin #17740)", c => c.FixParentalRefusal, Evidence),
+        new FixInfo("parental-refusal", "Empty pages when an access schedule ends", "said why the server refused a user whose access schedule had ended, so the web client signs them out (jellyfin #17740)", c => c.FixParentalRefusal, Evidence, CleanOnServer: true),
         new FixInfo("keep-sign-in", "Signed out when the server can't answer for a moment", "kept the saved sign-in, which jellyfin-web forgets when the server can't answer its check at start-up for a moment (jellyfin-web #8905)", c => c.FixKeepSignIn, None)
     };
 
