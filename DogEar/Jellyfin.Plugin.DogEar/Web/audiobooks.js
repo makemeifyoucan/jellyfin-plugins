@@ -4293,11 +4293,14 @@
     }
 
     // Jellyfin's confirm dialog (its own when the player's hand-over brought it). Resolves true when confirmed.
+    // Jellyfin's takes its text as HTML (jellyfin-web 12.4 components/dialog/dialog.js 54-55: innerHTML of the
+    // sanitized text), and the texts here carry titles (a book's, a chapter's, a match's from a metadata site): escaped,
+    // or markup in a title was rendered and an image in it fetched. The title is set as text there (line 50).
     function confirmDialog(o) {
         var native = jellyfin('confirm');
         if (typeof native === 'function') {
             try {
-                return native({ title: o.title || '', text: o.text, confirmText: o.confirmText, primary: o.danger ? 'delete' : '' })
+                return native({ title: o.title || '', text: esc(o.text), confirmText: o.confirmText, primary: o.danger ? 'delete' : '' })
                     .then(function () { return true; }, function () { return false; });
             } catch (e) { /* use the copy */ }
         }

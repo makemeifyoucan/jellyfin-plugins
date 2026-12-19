@@ -9294,6 +9294,28 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a confirm prompt shows a title as text (dogear-confirm-title-html): Jellyfin's own confirm takes its
+    // text as HTML, so markup in a book's title was rendered and an image in it fetched. Jellyfin's confirm here puts
+    // the text in as jellyfin-web's dialog does (innerHTML).
+    {
+        const shown = [];
+        const titled = JSON.parse(JSON.stringify(single));
+        titled.Book.Title = 'Dune <img src="/web/probe-image.png"> <u>under</u> <Prologue> & more';
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1': titled, 'Audiobooks/Home': { ContinueListening: [titled.Book], RecentlyAdded: [] },
+            __deps: { confirm: o => { const box = doc.createElement('div'); box.innerHTML = o.text; shown.push(box); return Promise.reject(); } } });
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'restart');
+        await wait(100);
+        const box = shown[0];
+        check('confirm: asked through Jellyfin\'s own confirm', shown.length === 1, shown.length);
+        check('confirm: a title with markup is shown as its text, no element made of it', !!box && box.children.length === 0 && box.textContent.includes(titled.Book.Title), box && box.innerHTML);
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 
