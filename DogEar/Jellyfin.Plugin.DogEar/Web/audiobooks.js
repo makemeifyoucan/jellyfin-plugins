@@ -6217,6 +6217,15 @@
             // Jellyfin's page fills the space under the header; the layout's percentages depend on that height.
             s.el.style.height = 'calc(100dvh - ' + Math.max(0, Math.round(s.el.getBoundingClientRect().top + window.scrollY)) + 'px)';
         }
+        wireSlider(s);
+        s.bookId = b.Id;
+        s.mode = playerMode();
+        s.parts = playerParts(s.el);
+        render();
+    }
+
+    // The chapter's slider of a player just built: its drags and its seek.
+    function wireSlider(s) {
         var range = s.el.querySelector('.abp-range');
         s.dragging = false; // the slider is being dragged: renderPlayer leaves it alone
         // The chapter the drag began in: the slider shows that chapter until it is let go, so its value is a place in
@@ -6245,10 +6254,6 @@
                 seekInChapter(c, Math.floor(c.DurationTicks * range.value / 1000));
             }
         });
-        s.bookId = b.Id;
-        s.mode = playerMode();
-        s.parts = playerParts(s.el);
-        render();
     }
 
     // The played part of the slider in the theme's accent, as Jellyfin's slider shows it.
@@ -6764,33 +6769,36 @@
         };
     }
 
+    // The edit dialog's form, filled with the book's fields (e: the server's Edit answer).
+    function editFormHtml(book, e) {
+        return '<form class="abp-form">' +
+            '<div class="abp-edit-cover">' +
+                '<div class="abp-edit-image">' + coverInner(imageUrl(book, 300)) + '</div>' +
+                '<div class="abp-edit-cover-fields">' +
+                    '<label class="raised emby-button abp-upload">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/jpeg,image/png,image/gif,image/webp" hidden></label>' +
+                    inputField('coverUrl', 'Cover image URL', '', ' type="url" placeholder="https://"', 'Or upload one. Leave empty to keep the current cover.') +
+                    '<div class="fieldDescription abp-cover-note"></div>' +
+                '</div>' +
+            '</div>' +
+            inputField('Title', 'Title', e.Title, ' placeholder="' + esc(e.FolderTitle) + '"') +
+            inputField('Author', 'Authors', e.Author, '', 'Separate several with commas.') +
+            '<div class="inlineForm">' + inputField('Series', L('Series', 'Series'), e.Series, '', 'Leave empty for none.') +
+                inputField('SeriesIndex', 'Book number', e.SeriesIndex, ' inputmode="decimal"') + '</div>' +
+            '<div class="inlineForm">' + inputField('Year', 'Year', e.Year, ' inputmode="numeric"') + inputField('Publisher', 'Publisher', e.Publisher) + '</div>' +
+            inputField('Narrators', 'Narrators', (e.Narrators || []).join(', '), '', 'Separate several with commas.') +
+            inputField('Genres', L('Genres', 'Genres'), (e.Genres || []).join(', '), '', 'Separate several with commas.') +
+            inputField('Asin', 'Audible ASIN', e.Asin) +
+            textareaField('Overview', L('Overview', 'Overview'), e.Overview, 6) +
+            '<div class="fieldDescription">Title, author and series override the folder names. Edited fields are locked, so metadata refreshes keep them.</div>' +
+            '<div class="formDialogFooter"><button type="submit" class="raised button-submit block formDialogFooterItem emby-button">' + esc(L('Save', 'Save')) + '</button></div>' +
+            '</form>';
+    }
+
     function openEdit(book) {
         spinner(true);
         return api.get('Books/' + book.Id + '/Edit').then(function (e) {
             spinner(false);
-            var d = formDialog(L('EditMetadata', 'Edit metadata'),
-                '<form class="abp-form">' +
-                    '<div class="abp-edit-cover">' +
-                        '<div class="abp-edit-image">' + coverInner(imageUrl(book, 300)) + '</div>' +
-                        '<div class="abp-edit-cover-fields">' +
-                            '<label class="raised emby-button abp-upload">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/jpeg,image/png,image/gif,image/webp" hidden></label>' +
-                            inputField('coverUrl', 'Cover image URL', '', ' type="url" placeholder="https://"', 'Or upload one. Leave empty to keep the current cover.') +
-                            '<div class="fieldDescription abp-cover-note"></div>' +
-                        '</div>' +
-                    '</div>' +
-                    inputField('Title', 'Title', e.Title, ' placeholder="' + esc(e.FolderTitle) + '"') +
-                    inputField('Author', 'Authors', e.Author, '', 'Separate several with commas.') +
-                    '<div class="inlineForm">' + inputField('Series', L('Series', 'Series'), e.Series, '', 'Leave empty for none.') +
-                        inputField('SeriesIndex', 'Book number', e.SeriesIndex, ' inputmode="decimal"') + '</div>' +
-                    '<div class="inlineForm">' + inputField('Year', 'Year', e.Year, ' inputmode="numeric"') + inputField('Publisher', 'Publisher', e.Publisher) + '</div>' +
-                    inputField('Narrators', 'Narrators', (e.Narrators || []).join(', '), '', 'Separate several with commas.') +
-                    inputField('Genres', L('Genres', 'Genres'), (e.Genres || []).join(', '), '', 'Separate several with commas.') +
-                    inputField('Asin', 'Audible ASIN', e.Asin) +
-                    textareaField('Overview', L('Overview', 'Overview'), e.Overview, 6) +
-                    '<div class="fieldDescription">Title, author and series override the folder names. Edited fields are locked, so metadata refreshes keep them.</div>' +
-                    '<div class="formDialogFooter"><button type="submit" class="raised button-submit block formDialogFooterItem emby-button">' + esc(L('Save', 'Save')) + '</button></div>' +
-                '</form>',
-                'abp-edit');
+            var d = formDialog(L('EditMetadata', 'Edit metadata'), editFormHtml(book, e), 'abp-edit');
             var form = d.el.querySelector('form');
             var f = function (name) { return form.querySelector('[name="' + name + '"]'); };
             var picked = coverChoice(d, book);
