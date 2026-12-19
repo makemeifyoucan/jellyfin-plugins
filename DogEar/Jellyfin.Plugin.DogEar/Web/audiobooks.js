@@ -807,6 +807,9 @@
             if (mine()) {
                 state.resolving = null;
                 tick(); // show the real position straight away
+                if (!state.detail) {
+                    render(); // look draws only a book's: a file of no book lets go of the last book's open player and bar
+                }
             }
         });
     }
