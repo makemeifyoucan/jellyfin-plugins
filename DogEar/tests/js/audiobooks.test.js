@@ -8908,6 +8908,17 @@ run(async () => {
         w.dispatchEvent(new w.Event('resize'));
         await showTab('homeTab');
         check('row arrows: a resize while the Home tab doesn\'t show leaves its rows their arrows', arrows('.abp-shelf-cl') && arrows('.abp-shelf-ra'));
+        // A row that shows by its classes and has no width all the same (hidden by a theme's CSS, say) is measured
+        // once, not at each second from then on.
+        const cl = doc.querySelector('.abp-shelf-cl');
+        let reads = 0;
+        Object.defineProperty(cl.querySelector('.abp-scroller'), 'clientWidth', { get() { reads++; return 0; }, configurable: true });
+        w.dispatchEvent(new w.Event('resize'));
+        const atResize = reads;
+        await wait(5000);
+        check('row arrows: a row with no width where it should show is measured once more, not each second', atResize === 1 && reads === 2, { atResize, reads });
+        delete cl.querySelector('.abp-scroller').clientWidth;
+        w.dispatchEvent(new w.Event('resize'));
         // The same under a page of DogEar's over home (a book's page, the book marked played there): the row is drawn
         // again where it measures as empty, and is measured once the page closes.
         doc.querySelector('.abp-shelf-cl .abp-card[data-book="book1"] .cardText-first').click();
@@ -8948,6 +8959,20 @@ run(async () => {
         routes['Audiobooks/Home'].ContinueListening.pop();
         await redraw();
         check(name + 'its book gone from the row: the card now in its place has the focus', !cl.querySelector('[data-book="book9"]') && focused().closest('.abp-card') === cl.querySelector('.abp-card[data-book="book1"]'), focused().outerHTML.slice(0, 120));
+        // A card's menu open (a long press) while the row is drawn again: closed, the focus is on that book's new card.
+        if (tv) {
+            const card = () => cl.querySelector('.abp-card[data-book="book1"]');
+            const old = card();
+            old.focus();
+            old.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+            await wait(50);
+            heard(41.5);
+            await redraw();
+            const open = !!doc.querySelector('.abp-menu') && card() !== old;
+            w.history.back();
+            await wait(250);
+            check(name + 'a card\'s menu closed after the row was drawn again under it: the book\'s new card has the focus', open && !doc.querySelector('.abp-menu') && focused() === card(), focused().outerHTML.slice(0, 120));
+        }
         // The row's title, and focus outside the row: the first has it again, the second is left alone.
         cl.querySelector('[data-act="browse"]').focus();
         heard(42.5);
@@ -9030,6 +9055,14 @@ run(async () => {
             await wait(1100);
             check('slider: a drag ended by ' + end + ' is let go too', slider.value === '710', slider.value);
         }
+        // Let go off the slider (the pointer moved away while held): the release goes to what is under it.
+        playTo(w, a, 7 * 60 + 6);
+        slider.value = '100';
+        fire('input');
+        doc.body.dispatchEvent(new w.Event('pointerup', { bubbles: true }));
+        playTo(w, a, 7 * 60 + 12);
+        await wait(1100);
+        check('slider: a drag let go off the slider is let go too', slider.value === '720', slider.value);
         // Held at 9:00 of chapter 1 while the book plays on into chapter 2 (at 10:00), then let go there.
         slider.value = '900';
         fire('input');
@@ -9102,6 +9135,15 @@ run(async () => {
         }
         check('reasons: an answer that isn\'t a sentence for the listener leaves the page\'s own words',
             own.join('|') === 'These chapters can\'t be saved|Could not save the chapters|Could not save the chapters|These chapters can\'t be saved|Could not save the chapters', own.join('|'));
+        // Not DogEar's answer: a proxy's status with a short text, and JSON that is no sentence.
+        const notOurs = [];
+        for (const [status, body] of [[502, 'error code: 502'], [400, 'true'], [400, '123'], [400, '["a"]']]) {
+            answers['/Chapters'] = refusal(status, body);
+            await rename('N' + notOurs.length);
+            notOurs.push(lastToast());
+        }
+        check('reasons: a proxy\'s short text and bare JSON leave the page\'s own words',
+            notOurs.join('|') === 'Could not save the chapters|These chapters can\'t be saved|These chapters can\'t be saved|These chapters can\'t be saved', notOurs.join('|'));
         before = loads();
         answers['/Chapters'] = { status: 500 };
         await rename('Three');
@@ -9185,13 +9227,19 @@ run(async () => {
         let answer;
         w.ApiClient.ajax = req => (/\/ImageUrl$/.test(req.url) ? new Promise((resolve, reject) => { answer = { resolve, reject }; }) : ajax(req));
         const state = () => [cover.disabled, address.disabled, form.querySelector('[type=submit]').disabled].join();
+        // A browser takes the focus off a control as it is disabled (jsdom leaves it there): the address field's
+        // setter does so here.
+        const disabled = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'disabled');
+        Object.defineProperty(address, 'disabled', { get() { return disabled.get.call(this); }, set(on) { if (on && doc.activeElement === this) { this.blur(); } disabled.set.call(this, on); }, configurable: true });
         address.value = 'https://example.org/c.jpg';
+        address.focus(); // Enter in the address field submits the form
         form.dispatchEvent(new w.Event('submit', { cancelable: true }));
         await wait(100);
-        check('edit, a Save on its way: the cover\'s file input, its address and Save are disabled', state() === 'true,true,true', state());
+        check('edit, a Save on its way: the cover\'s file input, its address and Save are disabled', state() === 'true,true,true' && doc.activeElement !== address, state());
         answer.reject({ status: 500 });
         await wait(300);
         check('edit, ... the cover not saved: all three enabled again', form.isConnected && state() === 'false,false,false', state());
+        check('edit, ... and the address field, which had the focus, has it again', doc.activeElement === address, doc.activeElement.outerHTML.slice(0, 80));
         w.close();
     }
 

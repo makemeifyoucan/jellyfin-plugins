@@ -3772,16 +3772,26 @@
         return { file: at.file, pos: Math.floor(at.pos) };
     }
 
+    // What a node of DogEar's markup is, as a selector: the data attributes its cards, rows and buttons are keyed with.
+    // For finding the same thing again after its markup was drawn again (the focus put back: keepRowPlace, giveFocusBack).
+    function keyOf(node) {
+        return ['data-book', 'data-series', 'data-chapter', 'data-bm', 'data-card-act', 'data-act', 'data-chapter-menu', 'data-mark', 'data-scroll'].map(function (a) {
+            return node.hasAttribute(a) ? '[' + a + '="' + node.getAttribute(a).replace(/["\\]/g, '\\$&') + '"]' : '';
+        }).join('');
+    }
+
     // Why the server refused, in its own words, or '': Jellyfin's ApiClient and api.upload fail with the response, and
     // DogEar's server answers a refusal with a sentence for the listener ("The chapters changed while these were edited
     // ...: reload the book and edit them again", "Send a JPEG, PNG, GIF or WebP image"): as a JSON string, as text, or
-    // as the Message of a JSON object (a refused Combine). Not shown: any other answer that isn't a sentence (a
-    // validation error's JSON, a proxy's HTML page), and Jellyfin's own text for any failed request (jellyfin-server
-    // 12.4 ExceptionMiddleware.cs 96-98).
+    // as the Message of a JSON object (a refused Combine). Not shown: an answer with another status than DogEar's, any
+    // other answer that isn't a sentence (a validation error's JSON, a proxy's HTML page), and Jellyfin's own text for
+    // any failed request (jellyfin-server 12.4 ExceptionMiddleware.cs 96-98).
     function reasonOf(err) {
         var read = '';
         try {
-            read = err.text();
+            // DogEar's refusals are 4xx, and 500 for edits it couldn't write to disk: another status isn't its answer
+            // (a proxy's "error code: 502").
+            read = err.status >= 400 && err.status <= 500 ? err.text() : '';
         } catch (e) { /* no response, or read already */ }
         return Promise.resolve(read).then(function (text) {
             text = String(text || '').trim();
@@ -3790,7 +3800,7 @@
                 if (sent && sent.Message) {
                     return String(sent.Message); // DogEar's own words, whatever their length (a path in them)
                 }
-                text = typeof sent === 'string' ? sent : text;
+                text = typeof sent === 'string' ? sent : ''; // any other JSON (true, a number, a list) says nothing
             } catch (e) { /* plain text */ }
             return text.length > 300 || /^[{[<]|^Error processing request/.test(text) ? '' : text;
         }, function () { return ''; });
@@ -4172,13 +4182,34 @@
         if (!isTvLayout()) {
             return;
         }
-        d.opener = document.activeElement;
+        // What had the focus: the element, what it is (its key, inside its card or row's) and what it is in, should it
+        // be drawn again while the dialog is open (a home row every 30 s while a book plays, the chapter list).
+        var from = d.opener = document.activeElement, keyed = from.closest('[data-book], [data-series], [data-chapter], [data-bm]');
+        d.openerKey = (keyed && keyed !== from ? keyOf(keyed) + ' ' : '') + keyOf(from);
+        d.openerIn = [];
+        for (var p = from.parentNode; p && p !== document; p = p.parentNode) {
+            d.openerIn.push(p);
+        }
         var list = d.el.querySelectorAll('button:not(:disabled), input:not([type="range"]):not([type="file"]):not(:disabled), textarea, select, a[href], .focusable');
         var first = Array.prototype.filter.call(list, function (x) { return !x.classList.contains('btnCancel'); })[0] || list[0] || d.el;
         if (first === d.el) {
             first.tabIndex = -1;
         }
         first.focus();
+    }
+
+    // The focus back on what opened a closing dialog (TV layout: takeFocus); when that was drawn again meanwhile, on
+    // the same thing in the nearest of its containers still on the page.
+    function giveFocusBack(d) {
+        var to = d.opener;
+        if (to && !to.isConnected && d.openerKey) {
+            var host = d.openerIn.filter(function (p) { return p.isConnected; })[0];
+            to = host && host.querySelector(d.openerKey);
+        }
+        if (to && to.isConnected && to !== document.body) {
+            to.focus();
+        }
+        d.opener = d.openerIn = null;
     }
 
     function dropDialog(d) {
@@ -4189,10 +4220,7 @@
         dialogs.splice(i, 1);
         d.closed = true;
         // Before its caller is told (onClose): a dialog that one opens then takes the focus from the opener in turn.
-        if (d.opener && d.opener.isConnected && d.opener !== document.body) {
-            d.opener.focus();
-        }
-        d.opener = null;
+        giveFocusBack(d);
         try {
             d.backdrop.classList.remove('dialogBackdropOpened');
             d.el.style.animation = 'scaledown 120ms ease-out normal both';
@@ -5033,8 +5061,7 @@
         }
         var card = had && had.closest(cards);
         var index = card ? Array.prototype.indexOf.call(shelf.querySelectorAll(cards), card) : -1;
-        var part = !had || had === card ? null
-            : ['data-card-act', 'data-act', 'data-scroll'].map(function (a) { return had.hasAttribute(a) ? '[' + a + '="' + had.getAttribute(a) + '"]' : ''; }).join('');
+        var part = !had || had === card ? null : keyOf(had);
         return function () {
             row = shelf.querySelector('.abp-scroller');
             if (row && left) {
@@ -5067,8 +5094,10 @@
         Object.keys(shelves).forEach(function (key) {
             var shelf = shelves[key];
             if (shelf && shelf.__abpUnmeasured && shelf.isConnected && isShown(shelf)) {
-                shelf.__abpUnmeasured = false;
                 updateScrollButtons(shelf);
+                // After it: a row that shows by its classes and still has no width (hidden some other way, by a
+                // theme's CSS say) would mark itself again there, and be read at each DOM change and each second.
+                shelf.__abpUnmeasured = false;
             }
         });
     }
@@ -6246,9 +6275,19 @@
         // The chapter the drag began in: the slider shows that chapter until it is let go, so its value is a place in
         // it, also when the book has played on into the next chapter meanwhile.
         var dragged = null;
+        // Let go, however it ends: a browser sends no 'change' for a drag that ends on the value it began with, nor for
+        // a touch it takes over as a scroll, and the slider then stood still until the page was built again. Heard on
+        // the document, from the drag's start until it ends: a pointer can be let go off the slider.
+        var ends = ['pointerup', 'pointercancel'];
+        var letGo = function () {
+            s.dragging = false;
+            ends.forEach(function (type) { document.removeEventListener(type, letGo, true); });
+        };
+        range.addEventListener('blur', letGo);
         range.addEventListener('input', function () {
             if (!s.dragging) {
                 dragged = currentChapter();
+                ends.forEach(function (type) { document.addEventListener(type, letGo, true); });
             }
             s.dragging = true;
             if (dragged) {
@@ -6256,13 +6295,8 @@
             }
             paintRange(range);
         });
-        // Let go, however it ends: a browser sends no 'change' for a drag that ends on the value it began with, nor for
-        // a touch it takes over as a scroll, and the slider then stood still until the page was built again.
-        ['pointerup', 'pointercancel', 'blur'].forEach(function (type) {
-            range.addEventListener(type, function () { s.dragging = false; });
-        });
         range.addEventListener('change', function () {
-            s.dragging = false;
+            letGo();
             var c = dragged || currentChapter();
             dragged = null;
             if (c) {
@@ -6838,7 +6872,14 @@
                 // While a Save runs nothing more is picked or typed for the cover: read once, above the requests, a
                 // later choice was never sent, though the dialog showed it and closed saying Saved.
                 var saveBtn = form.querySelector('[type=submit]');
-                var saving = function (on) { saveBtn.disabled = f('cover').disabled = f('coverUrl').disabled = on; };
+                // A disabled control loses the focus (Save pressed, Enter in the address): back on it afterwards.
+                var had = document.activeElement;
+                var saving = function (on) {
+                    saveBtn.disabled = f('cover').disabled = f('coverUrl').disabled = on;
+                    if (!on && form.contains(had) && !form.contains(document.activeElement)) {
+                        had.focus();
+                    }
+                };
                 saving(true);
                 var url = f('coverUrl').value.trim(), coverFile = picked.file(), coverSaved = false;
                 // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
