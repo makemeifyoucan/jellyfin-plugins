@@ -349,6 +349,15 @@ Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List
 await Task.Delay(500);
 Check("own play not overridden", sentState.Count == 0);
 
+// The device's connection not back yet (a phone after sleep): the seek waits for it, as Jellyfin would drop it.
+connected = false;
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+await Task.Delay(400);
+var noSeekOffline = sentState.Count == 0;
+connected = true;
+Check("auto-resume's seek waits for the device's connection", noSeekOffline && Sent(() => sentState.Count > 0) && sentState[0].Command == PlaystateCommand.Seek, $"{noSeekOffline} {sentState.Count}");
+sentState.Clear();
+
 // ---------- multi-file: listen into file 2, then a client plays the folder from file 1
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(10).Ticks, PlayedToCompletion = true, Session = session });
 await Task.Delay(20);

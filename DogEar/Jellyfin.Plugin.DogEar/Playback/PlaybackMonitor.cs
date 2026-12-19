@@ -62,7 +62,7 @@ public sealed class PlaybackMonitor : IHostedService
     /// <summary>Gets or sets how long a folder play from file 1 waits before it jumps to the listener's file.</summary>
     public static TimeSpan ReplanDelay { get; set; } = TimeSpan.FromMilliseconds(800);
 
-    /// <summary>Gets or sets how long a folder's jump waits for the device's connection to come back.</summary>
+    /// <summary>Gets or sets how long an auto-resume's seek or jump waits for the device's connection to come back.</summary>
     public static TimeSpan ReconnectWait { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>Gets or sets the clock (UTC) the time between a session's reports is counted by.</summary>
@@ -202,6 +202,13 @@ public sealed class PlaybackMonitor : IHostedService
         {
             // Give the player a moment to load before seeking.
             await Task.Delay(SeekDelay).ConfigureAwait(false);
+            await WhenReachableAsync(session).ConfigureAwait(false);
+            if (!BookService.IsReachable(session))
+            {
+                _logger.LogInformation("DogEar: could not reach {Device} to resume '{Name}'", DeviceOf(session), name);
+                return;
+            }
+
             await _books.SendPlaystateAsync(session, PlaystateCommand.Seek, ticks, CancellationToken.None).ConfigureAwait(false);
             _logger.LogInformation("DogEar: resumed '{Name}' at {Position} on {Device}", name, TimeSpan.FromTicks(ticks), DeviceOf(session));
         }
@@ -235,24 +242,16 @@ public sealed class PlaybackMonitor : IHostedService
         var plan = jump.Plan;
         try
         {
-            // Play after a long pause can reach the server before the device's connection is back (a phone after sleep),
-            // and Jellyfin drops a command for a session it can't reach (BookService.IsReachable): wait a little for it.
-            var step = TimeSpan.FromMilliseconds(250);
-            var waited = TimeSpan.Zero;
-            for (; !BookService.IsReachable(session) && waited < ReconnectWait; waited += step)
-            {
-                await Task.Delay(step).ConfigureAwait(false);
-            }
-
-            // Its reports still come (over HTTP) meanwhile: paused again, the jump waits for Play again; something else
-            // playing now, it's dropped.
-            if (waited > TimeSpan.Zero && session.NowPlayingItem?.Id != jump.ItemId)
+            // Its reports still come (over HTTP) while the connection is down: paused again, the jump waits for Play again;
+            // something else playing now, it's dropped.
+            var waited = await WhenReachableAsync(session).ConfigureAwait(false);
+            if (waited && session.NowPlayingItem?.Id != jump.ItemId)
             {
                 _logger.LogInformation("DogEar: {Device} moved on from '{Title}' while its jump waited for the connection", DeviceOf(session), title);
                 return;
             }
 
-            if (waited > TimeSpan.Zero && session.PlayState?.IsPaused == true)
+            if (waited && session.PlayState?.IsPaused == true)
             {
                 _heldJumps.Set(session.Id, jump);
                 _logger.LogInformation("DogEar: '{Title}' paused on {Device}: its jump to the listener's place waits for Play", title, DeviceOf(session));
@@ -273,6 +272,21 @@ public sealed class PlaybackMonitor : IHostedService
         {
             _logger.LogDebug(ex, "DogEar: could not jump to resume point on {Device}", DeviceOf(session));
         }
+    }
+
+    // Play after a long pause can reach the server before the device's connection is back (a phone after sleep), and
+    // Jellyfin drops a command for a session it can't reach (BookService.IsReachable): waits a little for it. Tells
+    // whether it waited.
+    private static async Task<bool> WhenReachableAsync(SessionInfo session)
+    {
+        var step = TimeSpan.FromMilliseconds(250);
+        var waited = TimeSpan.Zero;
+        for (; !BookService.IsReachable(session) && waited < ReconnectWait; waited += step)
+        {
+            await Task.Delay(step).ConfigureAwait(false);
+        }
+
+        return waited > TimeSpan.Zero;
     }
 
     // A held jump goes when file 1 plays again near its start (a report not paused): moved within file 1 meanwhile, the
