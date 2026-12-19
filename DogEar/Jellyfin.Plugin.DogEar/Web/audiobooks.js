@@ -458,9 +458,11 @@
     // Speed and voice boost are kept per user and book on the server (with the book's detail), so a book plays the same
     // on every device. The same request keeps, per user, the default speed for new books, the sleep timer's choice and
     // bedtime.
+    var settingsChanged = null; // {book, at}: the book whose settings were last changed here (saveSettings, planAnswered)
+
     function saveSettings(d, changes) {
         d.Settings = Object.assign({}, d.Settings, changes);
-        d.settingsAt = Date.now(); // planAnswered
+        settingsChanged = { book: d.Book.Id, at: Date.now() };
         api.post('Books/' + d.Book.Id + '/Settings', null, changes).catch(function () { diag('settings not saved', changes); });
     }
 
@@ -1776,7 +1778,8 @@
                 // the start's play failed (what plays is still the last book's: look shows it again)
             }
             // A speed picked since this start was asked (setRate, with no file yet) isn't in these details: it stays.
-            if (detailIs(d.Book.Id) && state.detail.settingsAt > start.pressedAt) {
+            var c = settingsChanged;
+            if (c && c.at > start.pressedAt && detailIs(c.book) && detailIs(d.Book.Id)) {
                 d.Settings = state.detail.Settings;
             }
             state.detail = d;
@@ -2512,11 +2515,10 @@
             remoteDo('speed', { n: r }, { rate: r }); // saved for the book there
             return;
         }
-        // With no file in the player (a stopped book's player page) the speed is kept for the book, which plays at
-        // it next (dogear-speed-without-file-dropped: it was dropped, the menu still at 1×).
-        if (audioEl()) {
-            hub.setRate(r);
-        }
+        // With no file in the player (a stopped book's player page, between two streams) the speed is kept for the
+        // book, and by the player for the file that comes (dogear-speed-without-file-dropped: it was dropped, the
+        // menu still at 1×).
+        hub.setRate(r);
         if (state.detail && !silent) {
             saveSettings(state.detail, { Speed: r, DefaultSpeed: r }); // the last speed picked is the default for new books
         }
@@ -2817,6 +2819,10 @@
         if (!c || otherStart()) {
             return false; // none, or another book's start on its way, its details not yet shown: not the shown book's
         }
+        var credits = skippedCreditsStart(state.detail);
+        if (next && credits >= 0 && bookPos() >= credits - TICKS) {
+            return true; // waiting at its skipped end credits: Next ends the book there (nextChapter)
+        }
         if (next ? !chapters()[c.Index + 1] : !c.Index) {
             return planPending() ? null : false;
         }
@@ -2890,6 +2896,9 @@
                     }
                     if (nav) {
                         var at = currentChapter().Index, to = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
+                        if (!chapters()[to]) {
+                            return nextChapter(); // from its skipped end credits: no chapter to keep the queue's order to
+                        }
                         return inQueueOrder(pm, next, to).then(function (ours) {
                             return !ours ? orig.apply(pm, args) : next ? nextChapter() : goChapter(to);
                         });

@@ -10269,6 +10269,66 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- review round 2 (high) of the Wave 2 playback batch: what its findings showed
+    {
+        // A book whose chapters are its files, its end credits a file of their own (skipped), paused in Part 2:
+        // Jellyfin's Next starts it paused at the credits; Next again ends it there (found: jellyfin-web's own, which
+        // did nothing, the book never finished).
+        const t = await setup('#/home', { ...CRED_ROUTES, ...SPLIT_ROUTES, 'Audiobooks/Books/book5': { ...SPLIT, HasEmbeddedChapters: false }, __play: placedPlay });
+        await addAudio(t.w, SPLIT_IDS[1], 4 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.pm.nextTrack();
+        await wait(5000);
+        const waits = playingItem(t) === SPLIT_IDS[2] && t.hub.element().paused && !finished(t.calls);
+        t.pm.nextTrack();
+        await wait(3000);
+        check('chapters as files, paused, Jellyfin\'s Next into skipped end credits, then Next again: the book ends there, finished once, the next book started',
+            waits && finished(t.calls) === 1 && nextStarted(t.calls) === 1, { waits, finished: finished(t.calls), next: nextStarted(t.calls), item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // A stopped book's Play (its answer 1.5 s on), 2× picked, then a favourite (the book's details asked for again,
+        // answered before the start's): it plays at 2× (found: the refresh dropped the mark of the pick, and the
+        // start's details put 1× back).
+        const t = await stoppedBook({ __play: plan => wait(1500).then(() => plan) });
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(300);
+        await setSpeed(t.doc, '2');
+        t.player().querySelector('[data-act="favorite"]').click();
+        await waitFor(() => !!t.hub.element() && !t.hub.element().paused, 6000);
+        await wait(1500);
+        const label = t.player().querySelector('[data-act="speed"]').textContent.trim();
+        check('a stopped book\'s Play, 2× picked, then a favourite before it plays: it plays at 2×, shown', t.hub.element().playbackRate === 2 && /2/.test(label),
+            { rate: t.hub.element().playbackRate, label, fav: t.calls.filter(c => c.type === 'FAVORITE').length });
+        t.w.close();
+    }
+    {
+        // Book 2's Part 1 plays; a bookmark in it is tapped on the book's page (a start in the file playing: the player
+        // holds nothing while its stream comes, 1 s here), and 2× is picked meanwhile: the file plays at 2× (found:
+        // saved and shown, the file then playing at 1×, as nothing applies a speed to the same file again).
+        const t = await setup('#/home', { __play: placedPlay, ...BOOK2_LOCATE, __pm: { delay: 1000 } });
+        t.routes['Audiobooks/Books/book2'] = Object.assign(JSON.parse(JSON.stringify(multi)),
+            { Bookmarks: [{ Id: 'bm1', FileIndex: 0, PositionTicks: 3 * MIN, BookPositionTicks: 3 * MIN, Note: 'here' }] });
+        await addAudio(t.w, B1, 60);
+        await wait(1300);
+        t.w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
+        await wait(800);
+        t.doc.querySelector('.abp-book [data-bm="bm1"]').click();
+        await waitFor(() => !t.hub.item(), 5000);
+        const empty = !t.hub.item();
+        await openQueue(t.w);
+        await setSpeed(t.doc, '2');
+        await waitFor(() => !!t.hub.item() && !t.hub.element().paused, 6000);
+        await wait(1500);
+        const label = t.doc.querySelector('.abp-player [data-act="speed"]').textContent.trim();
+        check('a start in the file playing, 2× picked while the player holds nothing: the file plays at 2×, shown',
+            empty && playingItem(t) === B1 && t.hub.element().playbackRate === 2 && /2/.test(label), { empty, rate: t.hub.element().playbackRate, label });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
