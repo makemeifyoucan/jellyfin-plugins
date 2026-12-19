@@ -869,6 +869,8 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 return { held, from, ready, before: await state() };
             };
 
+            // The book's starts reported since it was asked for.
+            const bookStarts = c => reports.filter(r => r.kind === 'Start' && norm(r.item) === norm(f1) && r.s >= c.from);
             // Fix A: a Stop before the book's play() arrives, after a song. DogEar's player doesn't play the book, and
             // lets go of Jellyfin's player, left current with nothing loaded: the next play works.
             for (const named of [false, true]) {
@@ -877,7 +879,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await wait(500);
                 await c.held.release();
                 await wait(4000);
-                const after = await state(), starts = reports.filter(r => r.kind === 'Start' && norm(r.item) === norm(f1) && r.s >= c.from);
+                const after = await state(), starts = bookStarts(c);
                 const next = await nextPlays();
                 await stopAndSettle().catch(() => {});
                 check(`a song, then a book, Stop ${named ? 'naming the current player' : 'naming none'} before the book's play() arrives: nothing plays, no player left current, the next play works`,
@@ -894,7 +896,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await wait(500);
                 await c.held.release();
                 await wait(5000);
-                const after = await state(), starts = reports.filter(r => r.kind === 'Start' && norm(r.item) === norm(f1) && r.s >= c.from);
+                const after = await state(), starts = bookStarts(c);
                 const next = await nextPlays();
                 await stopAndSettle().catch(() => {});
                 check(`a song, then a book, ${how} while its file loads: the book stopped, nothing plays, the next play works`,
@@ -933,7 +935,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await wait(4000);
                 const songOn = () => page.evaluate(() => { const o = document.querySelector('audio.mediaPlayerAudio'); return !!o && !o.paused; });
                 const after = await state(), still = await songOn();
-                const starts = reports.filter(r => r.kind === 'Start' && norm(r.item) === norm(f1) && r.s >= c.from);
+                const starts = bookStarts(c);
                 check('a book\'s file loads from idle, a song is picked and plays, then the file comes: the song alone plays, no start reported for the book',
                     c.ready && c.before.player === null && song && mid.player === 'htmlaudioplayer' && !!mid.el && !mid.el.src && after.player === 'htmlaudioplayer'
                     && !!after.el && !after.el.src && after.el.paused && still && starts.length === 0, { ready: c.ready, before: c.before, song, mid, after, still, starts });

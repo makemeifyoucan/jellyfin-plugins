@@ -4844,6 +4844,15 @@ run(async () => {
 
     // ---------------------------------------------------------------- a start elsewhere as a file loads
 
+    // The book picked again a second later, its file coming this time.
+    const pickedAgain = async (t, B) => {
+        t.clock(1000);
+        const again = t.pm.play({ items: [B] });
+        await turns();
+        t.media.metadata(t.el(), 1200);
+        await again;
+        await turns();
+    };
     for (const order of ['the song picked after the book', 'the song picked before the book, its profile held']) {
         // A book's file loads from idle (no player current), and a song starts in Jellyfin's player: the book's load
         // ends as the song's start is reported, with nothing fired and its play() left unanswered, so the two never
@@ -4885,12 +4894,7 @@ run(async () => {
         await t.pm.stop();
         await turns();
         const stopped = who(t) === null && !t.pm.currentItem(jf);
-        t.clock(1000);
-        const again = t.pm.play({ items: [B] });
-        await turns();
-        t.media.metadata(t.el(), 1200);
-        await again;
-        await turns();
+        await pickedAgain(t, B);
         check(`a book's load ended for a song (${order}): Stop stops the song, and the book picked again plays`,
             stopped && who(t) === 'dogear' && t.hub.item() === B && t.el().paused === false && reportsOf(t, 'start', 'b2').length === 1,
             { stopped, cur: who(t), elPaused: t.el().paused });
@@ -4906,12 +4910,7 @@ run(async () => {
         await t.pm.play({ items: [song('s1')] });
         await turns();
         const ended = t.hub.item() === null && who(t) === 'jellyfin';
-        t.clock(1000);
-        const again = t.pm.play({ items: [B] });
-        await turns();
-        t.media.metadata(t.el(), 1200);
-        await again;
-        await turns();
+        await pickedAgain(t, B);
         check('a book\'s load ended for a song, the book picked again as the song plays: the song is stopped and the book plays',
             ended && who(t) === 'dogear' && t.hub.item() === B && t.el().paused === false && !t.pm.currentItem(t.pm.jellyfinPlayer)
             && reportsOf(t, 'start', 'b2').length === 1, { ended, cur: who(t), elPaused: t.el().paused });

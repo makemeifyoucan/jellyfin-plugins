@@ -715,8 +715,8 @@
                         startAtTap(streamInfo);
                     }
                     tellStart(streamInfo, name === 'notallowederror' ? 'refused' : 'interrupted', asked);
-                    if (name === 'aborterror' && (gaveWay === streamInfo || overtaken(streamInfo))) {
-                        return unanswered(streamInfo); // a Stop overtook it as it loaded, or another player started
+                    if (name === 'aborterror' && overtaken(streamInfo)) {
+                        return unanswered(streamInfo); // a Stop overtook it as it loaded ("a stop between two items")
                     }
                     return undefined; // blocked until a tap (the listener can press play), or replaced by a newer source
                 }
@@ -1400,8 +1400,7 @@
             });
             ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
                 events.on(pm, type, function (e, player) {
-                    // first a cancel after a let-go, and a start elsewhere as this player's file loads
-                    (type === 'playbackcancelled' ? cancelledAfterLetGo : type === 'playbackstart' ? giveWay : noop)(pm, player);
+                    (firstOn[type] || noop)(pm, player);
                     // An older start's report, or error (which names no player, 12.4 line 3529, but follows the play()
                     // of the start it fails): Next pressed as the file loads. The move, its Pause and its change stay.
                     if ((player === self || type === 'playbackerror') && move && startAskedAt < move.at) {
@@ -1454,6 +1453,9 @@
             el.pause();
             clearElement();
         }
+
+        // What a report of playbackManager's does first (see watchPlaybackManager).
+        var firstOn = { playbackcancelled: cancelledAfterLetGo, playbackstart: giveWay };
 
         // ---- a stop between two items
 
@@ -1549,10 +1551,11 @@
             fire('stopped', [{ src: null }]);
         }
 
-        // A play a Stop overtook on its way (a change of the stream playing is "a stop during a stream change"'s).
+        // A play a Stop overtook on its way (a change of the stream playing is "a stop during a stream change"'s), or
+        // one whose load ended for another player's start (gaveWay, see "a start elsewhere as a file loads").
         function overtaken(streamInfo) {
             var m = moveUnderWay();
-            return !streamChange(streamInfo) && ((m && m.stopped) || endedFor(streamInfo.item));
+            return gaveWay === streamInfo || (!streamChange(streamInfo) && ((m && m.stopped) || endedFor(streamInfo.item)));
         }
 
         // Whether a change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES) named the item a play() brings:
