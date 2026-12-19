@@ -665,7 +665,7 @@
         pauseAsTapped();
 
         var id = playingId();
-        if (state.resolving && state.resolving === id) {
+        if (state.resolving === id) {
             return; // another file playing meanwhile is looked up at once; the older answer goes nowhere (resolveNewFile)
         }
 
@@ -751,20 +751,23 @@
         state.playing = false;
         state.pickedBook = null;
         state.resolving = id;
-        var mine = function () {
+        function mine() {
             return state.itemId === id;
-        };
+        }
         // The file is no book's, or its look-up failed: the book shown before it goes, with its sound and its timer. Not
         // one a start of DogEar's since has shown (after a Stop, its details come before this answer): that one plays.
         var plan = state.planned;
         resolveItem(id).then(function (bookId) {
+            if (!mine()) {
+                return; // nor its book's details asked for
+            }
             if (!bookId) {
-                if (state.planned === plan && mine()) {
+                if (state.planned === plan) {
                     state.detail = null;
                     plainSound();
                     clearSleep(); // a book's timer, not this one's
                 }
-                if (bookId === null && mine()) {
+                if (bookId === null) {
                     retryResolve(id);
                 }
                 return;
@@ -795,8 +798,8 @@
         }).then(function () {
             if (state.resolving === id) {
                 state.resolving = null;
+                tick(); // show the real position straight away
             }
-            tick(); // show the real position straight away
         });
     }
 

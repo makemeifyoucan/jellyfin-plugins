@@ -11705,13 +11705,15 @@ run(async () => {
         // the file is no book's, or fails.
         const t = await setup('#/home', withSettings({ Speed: 1.5 }));
         await wait(500);
+        if (after === 'no book') {
+            delete t.routes['Audiobooks/Resolve/' + B1]; // setup's 404, as Jellyfin answers
+        }
         const getJSON = t.w.ApiClient.getJSON;
         t.w.ApiClient.getJSON = url => {
             if (!new URL(url).pathname.endsWith('/Audiobooks/Resolve/' + B1)) {
                 return getJSON(url);
             }
-            return wait(10000).then(() => (after === 'book' ? getJSON(url) : after === 'no book' ? Promise.reject(Object.assign(new Error('404'), { status: 404 }))
-                : REFUSED()));
+            return wait(10000).then(() => (after === 'failed' ? REFUSED() : getJSON(url)));
         };
         await addAudio(t.w, B1, 60);
         await wait(1000);
