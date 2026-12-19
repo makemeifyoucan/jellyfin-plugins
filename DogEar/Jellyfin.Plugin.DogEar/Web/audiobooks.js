@@ -17,10 +17,11 @@
  *              the controlled device's reports and commands]
  *   UI         Jellyfin's parts · shared UI helpers · history: pages and dialogs · pages ·
  *              dialogs [Escape and the Android back button] ·
- *              cards, rows and lists [cards · rows of cards · lists] · book actions · home rows · the Favorites tab ·
+ *              cards, rows and lists [cards · rows of cards · lists] · book actions ·
+ *              home rows [where the rows go on Jellyfin's home page] · the Favorites tab ·
  *              the book page · a chapter's menu and the chapter editor · the series page · the library page ·
- *              listening stats · the player page [the player's menus] · the now-playing bar · up next ·
- *              edit metadata · identify · combine or convert a book's files · Jellyfin's own detail pages
+ *              listening stats · the player page [drawing the player · the player's menus] · the now-playing bar ·
+ *              up next · edit metadata · identify · combine or convert a book's files · Jellyfin's own detail pages
  *   start-up   routing · sizes, styles and the stop button from the settings · live updates ·
  *              start-up and boot [the user's settings · boot]
  */
@@ -5134,6 +5135,8 @@
         }
     }
 
+    // ---- where the rows go on Jellyfin's home page
+
     // Jellyfin's home screen is a column of ten slots (.section0 … .section9, one more in the TV layout), filled in the
     // order set in Settings › Home › Home screen sections; unused slots stay as empty divs. Each plugin row goes directly
     // above the slot of its Jellyfin counterpart, so it follows that setting: Continue Listening above Jellyfin's
@@ -6297,6 +6300,8 @@
             list: q('.abp-chapter-list')
         };
     }
+
+    // ---- drawing the player: each second while it shows, and after a change
 
     function playerScreen() {
         var s = topScreen();
