@@ -11355,9 +11355,7 @@ run(async () => {
         t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1&again=1';
         await wait(300);
         await openQueue(t.w);
-        t.doc.querySelector('.abp-player [data-act="sleep"]').click();
-        await wait(50);
-        await pick(t.doc, 'bedtime');
+        await setSleep(t.doc, 'bedtime');
         await pick(t.doc, 'off');
         await wait(1500);
         const kept = await bedtime();
@@ -11367,26 +11365,22 @@ run(async () => {
 
     // ---------------- 2. the book's end, the next book's start refused: no "Now playing" (found: told on every path)
     {
-        const toasts = [];
-        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __deps: { toast: text => toasts.push(text) },
-            __play: (plan) => (plan.BookId === 'book6' ? { Error: 'no-session' } : plan) }));
-        const a = await addAudio(t.w, CRED, 28 * 60 - 6);
-        await wait(300);
-        await seekTo(t.w, a, 28 * 60 + 1, () => finished(t.calls) === 1 && nextStarted(t.calls) === 1);
-        await wait(1500);
+        // The credits book played into its skipped end credits, its Play requests answered by play: what was told.
+        const ended = async play => {
+            const toasts = [];
+            const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __deps: { toast: text => toasts.push(text) } }, play && { __play: play }));
+            const a = await addAudio(t.w, CRED, 28 * 60 - 6);
+            await wait(300);
+            await seekTo(t.w, a, 28 * 60 + 1, () => finished(t.calls) === 1 && nextStarted(t.calls) === 1);
+            await wait(1500);
+            t.w.close();
+            return { ok: finished(t.calls) === 1 && nextStarted(t.calls) === 1, toasts };
+        };
+        const refused = await ended(plan => (plan.BookId === 'book6' ? { Error: 'no-session' } : plan));
         check('the book\'s end, the next book\'s start refused: its error told, not "Now playing"',
-            finished(t.calls) === 1 && nextStarted(t.calls) === 1 && toasts.some(x => /Could not start playback/.test(x)) && !toasts.some(x => /Now playing/.test(x)), toasts.join(' | '));
-        t.w.close();
-    }
-    {
-        const toasts = [];
-        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __deps: { toast: text => toasts.push(text) } }));
-        const a = await addAudio(t.w, CRED, 28 * 60 - 6);
-        await wait(300);
-        await seekTo(t.w, a, 28 * 60 + 1, () => finished(t.calls) === 1 && nextStarted(t.calls) === 1);
-        await wait(1500);
-        check('the book\'s end, the next book started: "Now playing" told', toasts.some(x => /Now playing: Saga Book Two/.test(x)), toasts.join(' | '));
-        t.w.close();
+            refused.ok && refused.toasts.some(x => /Could not start playback/.test(x)) && !refused.toasts.some(x => /Now playing/.test(x)), refused.toasts.join(' | '));
+        const started = await ended();
+        check('the book\'s end, the next book started: "Now playing" told', started.ok && started.toasts.some(x => /Now playing: Saga Book Two/.test(x)), started.toasts.join(' | '));
     }
 
     // ---------------- 3. a Stop with nothing loaded (while a play is on its way), then a pause seconds later: no "slow

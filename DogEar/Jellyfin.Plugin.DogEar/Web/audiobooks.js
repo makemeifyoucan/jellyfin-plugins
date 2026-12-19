@@ -2645,7 +2645,7 @@
     // They are taken from each book's details as they arrive fresh from the server (loadDetail; asked: when it was asked
     // for them), so a bedtime set or turned off on another device reaches a page left open for days (a TV, the desktop
     // app). Not from details asked for before the server answered a save from here (settingsChanged): they may not hold
-    // it. The same object throughout: the bedtime menu keeps it while it is open.
+    // it. The same object until another user signs in (forgetUser): the bedtime menu keeps it while it is open.
     function sleepPrefsArrived(d, asked) {
         var st = d && d.Settings, c = settingsChanged;
         if (st && !(c && c.at > asked)) {
