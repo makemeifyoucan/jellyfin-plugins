@@ -429,18 +429,16 @@ async function bothPlayersUnderTheManager() {
 
 // ---- both players: what is their own
 
-// A 91-273 and V 241-1233: what 12.4's constructor or class fields set is the player's own (audio: play, stop, destroy;
-// video: the fields and the handlers); the other methods are its class's, so a wrapper set on the player and then
-// deleted (as Web Client Fixes' endReload does) finds the class's again.
+// As the players' proto comments say; a wrapper set on the player and then deleted (as Web Client Fixes' endReload
+// does) finds the class's method again.
 async function whatIsTheirOwn() {
     const own = (p, names) => names.filter(n => Object.prototype.hasOwnProperty.call(p, n));
     const names = ['name', 'id', 'isFetching', 'play', 'stop', 'destroy', 'currentSrc', 'currentTime', 'supports', 'onEnded', 'onError'];
     const audio = page().player, video = videoPage().player;
-    const classCurrentTime = video.currentTime;
     video.currentTime = () => 'wrapped';
     delete video.currentTime;
     pinned("both players: their own properties as 12.4's, the rest their class's", [
-        own(audio, names), own(video, names), video.currentTime === classCurrentTime && typeof video.currentTime === 'function'
+        own(audio, names), own(video, names), video.currentTime === Object.getPrototypeOf(video).currentTime
     ], [['name', 'id', 'play', 'stop', 'destroy'], ['name', 'id', 'isFetching', 'onEnded', 'onError'], true]);
 }
 
@@ -466,12 +464,10 @@ async function normalization() {
 
 // V 649-650: a direct play of an FLV goes to flv.js, which is not modelled: the play is refused; a transcode isn't.
 async function videoFlv() {
-    const t = videoPage();
-    const flv = await t.player.play(videoInfo('s1', { mediaSource: { Id: 's1', IsRemote: false, Container: 'flv' } }))
-        .then(() => 'played', e => e.message);
-    const t2 = videoPage();
-    const transcoded = await t2.player.play(videoInfo('s1', { playMethod: 'Transcode', mediaSource: { Id: 's1', IsRemote: false, Container: 'flv' } }))
-        .then(() => 'played', e => e.message);
+    const mediaSource = { Id: 's1', IsRemote: false, Container: 'flv' };
+    const outcome = more => videoPage().player.play(videoInfo('s1', Object.assign({ mediaSource }, more))).then(() => 'played', e => e.message);
+    const flv = await outcome();
+    const transcoded = await outcome({ playMethod: 'Transcode' });
     pinned('video: a direct play of an FLV is refused (flv.js); a transcode plays', [flv, transcoded],
         ['flv.js is not modelled (V 649-650)', 'played']);
 }

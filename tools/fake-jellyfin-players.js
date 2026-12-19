@@ -179,9 +179,7 @@ function makeHtmlAudioPlayer(window, deps, options) {
     }
     const supportsFade = () => !tv; // A 47-51
 
-    // 12.4's class: what its constructor sets is the player's own (the fields, play, stop, destroy); the other methods
-    // are its class's (A 406-618), here a prototype of the player's own, so that a wrapper set on the player and then
-    // deleted finds the class's method again, as in 12.4
+    // own: the fields, play, stop, destroy (A 91-273); the class's methods (A 406-618) on proto
     const proto = {};
     const self = Object.assign(Object.create(proto), {
         name: 'Html Audio Player', type: 'mediaplayer', id: 'htmlaudioplayer', // A 94-96
@@ -202,9 +200,7 @@ function makeHtmlAudioPlayer(window, deps, options) {
         unBindEvents(elem);
         bindEvents(elem);
         let val = playOptions.url;
-        // A 117-155: audio normalization, a turn later (userSettings' import), on by default ('TrackGain',
-        // userSettings.js 223): the element goes through a Web Audio gain node once, on the page's AudioContext
-        // (installFakeMedia's), the gain the item's or the album's
+        // A 117-155: a turn later (userSettings' import); the gain node once, on installFakeMedia's AudioContext
         window.Promise.resolve().then(() => {
             let normalizationGain;
             if (normalization === 'TrackGain') {
@@ -471,8 +467,7 @@ function makeHtmlVideoPlayer(window, deps) {
     let mediaElement = null, videoDialog = null, currentSrc = null, started = false, currentTime = null;
     let supportedFeatures = null;
 
-    // 12.4's class: the fields and the handlers (class fields, V 1012-1233) are the player's own; every method, play,
-    // stop and destroy included, is its class's, here a prototype of the player's own (as for the audio player)
+    // own: the fields and the handlers (V 241-255, V 1012-1233); every method, play, stop and destroy too, on proto
     const proto = {};
     const self = Object.assign(Object.create(proto), {
         name: 'Html Video Player', type: 'mediaplayer', id: 'htmlvideoplayer', // V 379, V 241, V 245
