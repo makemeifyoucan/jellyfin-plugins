@@ -1445,11 +1445,13 @@
         var gaveWay = null; // the stream that gave way: its play() isn't answered
         var starts = {}; // the move of each play asked of playbackManager under way, by the id of the item it starts with
 
-        // Another local player, current and holding an item.
+        // Another local player, current, holding an item and playing it (as jellyfin-web's isPlaying reads it: with a
+        // source, playbackmanager.js 12.4 lines 984-992). A player stopped as its item loaded may hold that item again
+        // with nothing loaded: its aborted play() counts as started (htmlMediaHelper.js 12.4 lines 204-207).
         function elsewhere(pm) {
             try {
                 var cur = pm && pm._currentPlayer;
-                return !!cur && cur !== self && !!cur.isLocalPlayer && !!pm.currentItem(cur);
+                return !!cur && cur !== self && !!cur.isLocalPlayer && !!pm.currentItem(cur) && !!pm.isPlaying(cur);
             } catch (e) {
                 return false;
             }

@@ -5093,6 +5093,24 @@ run(async () => {
         t.pm._currentPlayer = t.player;
         done(t, 'a start elsewhere: a book that plays');
     }
+    {
+        // A player current with an item and nothing loaded doesn't play: a song picked and stopped as it loaded, whose
+        // aborted play() a browser may resolve (htmlMediaHelper.js 12.4 lines 204-207), so its start is reported after
+        // the stop. A book's play() arriving then is played.
+        const B = book('b2', 20), other = otherPlayer('stopped', 'playing'), g = gatedNext('b2');
+        other.isPlaying = () => false;
+        const t = await setup({ items: { w0: book('w0', 30), b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await watched(t);
+        t.pm.play({ items: [B] });
+        await turns();
+        t.pm._currentPlayer = other;
+        g.release();
+        await turns();
+        check('a book\'s play() arrives, another local player current with an item and nothing loaded: the book plays',
+            who(t) === 'dogear' && t.hub.item() === B && t.el().paused === false && reportsOf(t, 'start', 'b2').length === 1,
+            { cur: who(t), item: t.hub.item() && t.hub.item().Id, starts: reportsOf(t, 'start', 'b2').length });
+        done(t, 'a start elsewhere: a player that doesn\'t play');
+    }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a Stop before a book's play() arrives
     // After a song, Jellyfin's player is left current with nothing loaded (dogear-stop-leaves-player-current), and every

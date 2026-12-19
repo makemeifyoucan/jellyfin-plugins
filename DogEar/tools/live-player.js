@@ -950,6 +950,24 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 check('...and the book started again plays', again, { again });
                 await stopAndSettle().catch(() => {});
             }
+            // A song plays, a second one is picked and its file held, then a book is picked. The book's play stops
+            // Jellyfin's player as the second song loads; that song's play(), aborted, still counts as started
+            // (htmlMediaHelper.js v12.4 lines 204-207), so its player is current with an item and nothing loaded as the
+            // book's play() arrives. The book plays: only a player that plays makes it give way.
+            {
+                await fresh();
+                await playFile(songs[0]);
+                await songPlays();
+                const held = await holdOn(fileOf(songs[1]));
+                await start([songs[1]]);
+                const asked = await soon(held.asked);
+                await start([f1]);
+                const plays = await playingItem(f1).then(() => true, () => false);
+                const after = await state();
+                await held.release();
+                check('a song plays, a second song is picked (its file held), then a book: the book plays', asked && plays && after.player === 'dogearplayer', { asked, plays, after });
+                await stopAndSettle().catch(() => {});
+            }
         }
 
         // 20 to 26. R2's bugs in audiobooks.js's playback part, and a limit of its fix 3 fixed in player.js (26), each
