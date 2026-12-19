@@ -1352,9 +1352,10 @@
             playsUnderWay.push(at);
         }
 
-        // Hooked at this player's first play, the earliest it can be left over (or between two items); its play(), stop()
-        // and moves run and answer as they are. A fresh page's playbackManager has no _currentPlayer until that play has
-        // landed (jellyfin-web makes it then): leftover reads it whenever it is there.
+        // Hooked at DogEar's first start in the page (hub.watch), or at this player's first play, the earliest it can be
+        // left over (or between two items); its play(), stop() and moves run and answer as they are. A fresh page's
+        // playbackManager has no _currentPlayer until that play has landed (jellyfin-web makes it then): leftover reads
+        // it whenever it is there.
         function watchPlaybackManager() {
             var pm = deps.playbackManager;
             if (watchedPm || !pm || typeof pm.play !== 'function') {
