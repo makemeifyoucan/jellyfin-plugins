@@ -1332,6 +1332,12 @@
             return latest > 0 ? latest + PLAY_SETTLES : 0;
         }
 
+        // Whether a play asked of playbackManager is under way (a Stop forgets those asked before it: endChange).
+        function changeByPlay() {
+            changeUnderWay();
+            return playsUnderWay.length > 0;
+        }
+
         // A change of item past its stop (changeAt, forgotten after PLAY_SETTLES), not just a play asked for.
         function changePastStop() {
             changeUnderWay();
@@ -1392,6 +1398,7 @@
             events.on(pm, 'playbackstop', function (e, info) {
                 if (info && info.nextItem) {
                     changeAt = Date.now();
+                    named = info.nextItem.item || info.nextItem; // the item, where the stop names the queue's entry
                     letGoChange = stoppedForAnother(pm, info);
                 }
             });
@@ -1442,7 +1449,8 @@
         // the change is over (hub.changing), and the move's play, reaching this player's play() afterwards, isn't
         // played, unless another move has begun since (nothing jellyfin-web passes along tells the two plays apart, and
         // the newer one wins). Nor, within the 15 s such a play takes at most, is a play of the item that the ended
-        // change's stop named (jellyfin-web passes the queue's entry along), newer move or not. Neither is answered, as
+        // change's stop named (jellyfin-web passes the queue's entry along), newer move or not: each Stop's, so two
+        // Stops keep two items' plays back (endedFor). Neither is answered, as
         // jellyfin-web reports a start for every play() that settles, resolved or rejected (and tries a transcode after
         // a rejection: lines 2770-2783), and neither is a play that reached play() just before the Stop and was stopped
         // before it played. Left pending, it is forgotten: the stream jellyfin-web set on this player is taken back,
@@ -1458,8 +1466,11 @@
         var stopAsked = false; // within playbackManager.stop: a Stop that ended a change of item or a move
         var afterOther = false; // a player was left behind (leftBehind) as the file's play() came
         var lastStop = 0; // when the latest Stop was asked (Date.now's ms)
-        var named = null; // the next item jellyfin-web's latest stop named
-        var stopEnded = null; // the change a Stop ended ({ item, at }): a play of that item on its way isn't played
+        // The next item the stop of the change of item noted last (changeAt) named, set with it: the item, where the
+        // stop names the queue's entry, { item, index } (the second stop of a file that ended for another player's
+        // item: 12.4 lines 3600-3606). A stop naming nothing leaves the change and its item as noted.
+        var named = null;
+        var stopEnded = []; // the changes Stops ended ({ item, at }): a play of such an item on its way isn't played
         var move = null; // the latest move under way ({ at, stopped }): once a Stop came, its play isn't played
 
         // A move begins (playbackManager.play is watched in "changes of item"): a Stop before it no longer holds a play
@@ -1489,7 +1500,7 @@
                 m.stopped = true;
             }
             if (changeAt && named) {
-                stopEnded = { item: named, at: lastStop };
+                stopEnded.push({ item: named, at: lastStop });
             }
             changeAt = 0;
             playsUnderWay = [];
@@ -1505,20 +1516,33 @@
         // A play a Stop overtook on its way (a change of the stream playing is "a stop during a stream change"'s).
         function overtaken(streamInfo) {
             var m = moveUnderWay();
-            if (stopEnded && Date.now() - stopEnded.at >= PLAY_SETTLES) {
-                stopEnded = null;
+            return (!!m && m.stopped && !streamChange(streamInfo)) || endedFor(streamInfo.item) >= 0;
+        }
+
+        // Which change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES) named the item a play() brings,
+        // -1 for none: the item itself, or one with its Id while no play asked of playbackManager since that Stop is
+        // under way. jellyfin-web may hand play() a copy of the item it named (getItemOfMediaSource, for an item with
+        // alternate versions: playbackmanager.js 12.4 lines 2988-3008; a book has one version on Jellyfin's own server,
+        // Audio.cs 150-151 at 12.4, so only a media source another plugin adds makes one). A book picked again after
+        // the Stop comes as an item fetched anew, with the same Id: its play is under way, and it plays.
+        function endedFor(item) {
+            var now = Date.now(), byId = !!item && !changeByPlay();
+            stopEnded = stopEnded.filter(function (s) { return now - s.at < PLAY_SETTLES; });
+            for (var i = 0; i < stopEnded.length; i++) {
+                if (stopEnded[i].item === item || (byId && stopEnded[i].item.Id === item.Id)) {
+                    return i;
+                }
             }
-            return (!!m && m.stopped && !streamChange(streamInfo))
-                || (!!stopEnded && streamInfo.item === stopEnded.item);
+            return -1;
         }
 
         function unanswered(streamInfo) {
             log('play after a stop between two items: not played', { item: streamInfo.item && streamInfo.item.Id });
-            if (stopEnded && streamInfo.item === stopEnded.item) {
-                stopEnded = null;
+            var i = endedFor(streamInfo.item);
+            if (i >= 0) {
+                stopEnded.splice(i, 1); // its play has come
             }
-            // By Id: jellyfin-web may hand play() a copy of the item it named (getItemOfMediaSource, for a book with
-            // alternate versions: playbackmanager.js 12.4 lines 2988-3008).
+            // By Id too: the play() may have brought a copy of the item named.
             if (changeAt && streamInfo.item && named && streamInfo.item.Id === named.Id) {
                 changeAt = 0; // the change of item that named it is over with it (a stop of Jellyfin's after the Stop)
             }
@@ -1570,9 +1594,6 @@
             if (typeof stop !== 'function') {
                 return;
             }
-            events.on(pm, 'playbackstop', function (e, info) {
-                named = (info && info.nextItem) || null;
-            });
             pm.stop = function (player) {
                 var m = moveUnderWay(), letGoStop = (!player || player === self) && letGoUnderWay(pm);
                 stopAsked = !player || player === pm._currentPlayer || letGoStop ? endChange() : false;

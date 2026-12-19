@@ -52,7 +52,10 @@ more.
   it. A newer play not yet at its `onPlaybackChanging` doesn't hold the drop back, at a Stop or there: it would throw on
   the empty player (`playbackmanager.js` 12.4 line 3617), losing that play and every later one
   (dogear-letgo-during-newer-move). The change that named the refused book is told by the book's Id, as `play()` may
-  get a copy of it. Limits: a newer change to the same book isn't told apart from it; a Stop forgets a change past its
+  get a copy of it. So is the item a Stop's ended change named, kept for 15 s for each such Stop (`stopEnded`,
+  `endedFor`): its play isn't played, the item itself or, while no play asked since that Stop is under way, one with
+  its Id (the book picked again comes fetched anew, by a play, and plays). Limits: a newer change to the same book
+  isn't told apart from it; a Stop forgets a change past its
   stop that goes on all the same (the player is dropped, then made current again by its start); and a newer change to
   a reader's item or a URL that fails reports neither a start nor a cancel (lines 2659-2672), so Jellyfin's player
   stays current with nothing loaded, as it does with no plugin installed (Jellyfin's bug, wcf-reader-fail-left-player).

@@ -2889,6 +2889,126 @@ run(async () => {
             && t.pm.failedPlays.length === 0, { refused, notPlayed: notPlayed(t), item: t.hub.item() && t.hub.item().Id, again: t.hub.item() === again, failed: t.pm.failedPlays });
         done(t, 'song then book: stop before nextTrack, then the book again, ' + when);
     }
+    {
+        // The same Stop before nextTrack, and the book's play() is handed a copy of the book jellyfin-web named
+        // (getItemOfMediaSource: lines 2988-3008). No move is under way at the Stop, so only the item its stop named
+        // tells the play: by Id, the copy isn't played. Told as an object, it played (dogear-stopended-item-identity).
+        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const ownPlay = t.player.play;
+        let copies = 0;
+        t.player.play = function (streamInfo) {
+            if (streamInfo && streamInfo.item === B) {
+                streamInfo.item = Object.assign({}, B);
+                copies++;
+            }
+            return ownPlay.apply(this, arguments);
+        };
+        await t.pm.play({ items: [song('s1'), B] });
+        await turns();
+        t.pm.jellyfinEnded();
+        await t.pm.stop(); // before nextTrack
+        g.release();
+        await turns();
+        t.clock(2000);
+        await turns();
+        check('a song ends with a book queued, Stop before nextTrack, the book\'s play() handed a copy of the book: it isn\'t played', copies === 1 && notPlayed(t) === 1
+            && t.hub.item() === null && t.el().getAttribute('src') === null && reportsOf(t, 'start', 'b2').length === 0 && t.pm.getCurrentPlayer() === null,
+        { copies, notPlayed: notPlayed(t), item: t.hub.item() && t.hub.item().Id, starts: reportsOf(t, 'start', 'b2').length });
+        done(t, 'song then book: stop before nextTrack, play() given a copy');
+    }
+    // Two Stops within 15 s, each ending a change of item to a book whose PlaybackInfo is slow: both books are kept
+    // from playing. One was remembered, the last, so the first stopped book played (dogear-stopended-one-item). The
+    // second song's book is another book, or the same book again (each Stop's play() is refused once).
+    for (const same of [false, true]) {
+        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
+        const B = book('b2', 20), B3 = same ? B : book('b3', 20);
+        let asked = 0;
+        const gates = [];
+        const held = [0, 1].map(() => new Promise(r => gates.push(r)));
+        const profile = item => (item && ['b2', 'b3'].includes(item.Id) ? held[Math.min(asked++, 1)].then(() => browserProfile()) : browserProfile());
+        const t = await setup({ items: { a1: book('a1', 30), b2: B, b3: B3 }, profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [book('a1', 30)] });
+        await turns();
+        await t.pm.play({ items: [song('s1'), B] });
+        await turns();
+        t.pm.jellyfinEnded();
+        await turns();
+        await t.pm.stop(); // the first book's PlaybackInfo on its way
+        await turns();
+        t.clock(3000);
+        await t.pm.play({ items: [song('s2'), B3] });
+        await turns();
+        t.pm.jellyfinEnded();
+        await t.pm.stop(); // before nextTrack to the second
+        await turns();
+        const both = asked === 2 && t.hub.item() === null;
+        gates[0]();
+        await turns();
+        const first = notPlayed(t) === 1 && t.hub.item() === null;
+        gates[1]();
+        await turns();
+        t.clock(2000);
+        await turns();
+        check(`two Stops within 15 s, each of a song's move on to a book (${same ? 'the same book twice' : 'two books'}): neither book plays`, both && first
+            && notPlayed(t) === 2 && t.hub.item() === null && reportsOf(t, 'start').filter(r => r.ItemId !== 'a1').length === 0 && t.el().getAttribute('src') === null,
+        { both, first, notPlayed: notPlayed(t), item: t.hub.item() && t.hub.item().Id, starts: reportsOf(t, 'start').map(r => r.ItemId) });
+        done(t, 'song then book: two Stops, ' + (same ? 'the same book' : 'two books'));
+    }
+    {
+        // A song ends with a book queued, and Stop comes as jellyfin-web goes on to the book: the song's second stop,
+        // which names the queue's entry, { item, index }, not the item (lines 3600-3606). Then a song is picked: a newer
+        // move, so the stopped move no longer holds the book's play back (the song itself is lost on Jellyfin's player,
+        // emptied for the book meanwhile: line 3617, Jellyfin's bug). The book, arriving, isn't played. Kept as the
+        // entry, what the stop named never matched the play's item, and the book played.
+        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        let entry = null;
+        t.deps.events.on(t.pm, 'playbackstop', (e, info) => {
+            if (!entry && info && info.nextItem && info.nextItem.item) {
+                entry = info.nextItem;
+                t.pm.stop();
+            }
+        });
+        await t.pm.play({ items: [song('s1'), B] });
+        await turns();
+        t.pm.jellyfinEnded();
+        await turns();
+        await t.pm.play({ items: [song('s2')] }).catch(() => {});
+        await turns();
+        const picked = t.pm.failedPlays.length === 1 && t.pm.jellyfinPlays.join() === 's1';
+        g.release();
+        await turns();
+        check('a song ends with a book queued, Stop at its second stop (naming the queue\'s entry), then a song picked: the book, arriving, isn\'t played', !!entry
+            && entry.item === B && picked && notPlayed(t) === 1 && t.hub.item() === null && reportsOf(t, 'start', 'b2').length === 0,
+        { entry: !!entry && entry.item === B, picked, failed: t.pm.failedPlays.length, notPlayed: notPlayed(t), item: t.hub.item() && t.hub.item().Id });
+        done(t, 'song then book: stop at the entry\'s stop, then a song');
+    }
+    {
+        // A stop that names nothing between the change's stop and the Stop (another player's, here made by hand: none
+        // is known in jellyfin-web's own sequences) doesn't make the Stop forget the book the change named.
+        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
+        const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
+        const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.play({ items: [song('s1'), B] });
+        await turns();
+        t.pm.jellyfinEnded();
+        t.deps.events.trigger(t.pm, 'playbackstop', [{ player: {}, state: {}, nextItem: null }]);
+        await t.pm.stop(); // before nextTrack
+        g.release();
+        await turns();
+        check('a song ends with a book queued, a stop naming nothing, then Stop before nextTrack: the book isn\'t played', notPlayed(t) === 1 && t.hub.item() === null
+            && reportsOf(t, 'start', 'b2').length === 0, { notPlayed: notPlayed(t), item: t.hub.item() && t.hub.item().Id });
+        done(t, 'song then book: a stop naming nothing, then stop');
+    }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a stop during a stream change
     // The seek's new stream waits for the profile (a promise the test releases): the stop lands before jellyfin-web sets
