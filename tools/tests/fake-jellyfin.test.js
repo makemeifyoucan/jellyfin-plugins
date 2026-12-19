@@ -2031,6 +2031,46 @@ async function aPlayerFromElsewhere() {
         'pm playbackstart: audio, b2',
         '(current: audio; queue: b1,b2 at 1)'
     ]);
+    // Before any player has been current 12.4 has no such field, and a page that sets it makes it: the manager reads
+    // it at its next call or player's event, and its own next change of player replaces one still unread. A listed
+    // player set with nothing loaded: a play over it throws in onPlaybackChanging (currentItem(activePlayer).ServerId,
+    // 3617), as in 12.4.
+    const fresh = [];
+    t = setupList([AUDIO, VIDEO]);
+    t.pm._currentPlayer = stray;
+    fresh.push(`a stray set: ${thrown(() => t.pm.getCurrentPlayer())}; then ${t.pm.getCurrentPlayer()}`);
+    t = setupList([AUDIO, VIDEO]);
+    t.pm._currentPlayer = t.by.audio;
+    fresh.push(`audio set: current ${t.pm.getCurrentPlayer().name}`);
+    await t.pm.play({ items: [video('v1')] });
+    await turns();
+    const field = () => (t.pm._currentPlayer ? t.pm._currentPlayer.name : t.pm._currentPlayer);
+    fresh.push(...t.since(), JSON.stringify(t.pm.failedPlays), `the field: ${field()}`);
+    t = setupList([AUDIO, VIDEO]);
+    t.pm._currentPlayer = null;
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    fresh.push(`null set, then a play: the field ${field()}, current ${t.pm.getCurrentPlayer().name}`);
+    // set as the play's device profile is asked: after the manager's last read before it makes audio current
+    t = setupList([AUDIO, VIDEO]);
+    const profile = t.by.audio.getDeviceProfile;
+    t.by.audio.getDeviceProfile = function () {
+        t.pm._currentPlayer = t.by.video;
+        return profile.apply(this, arguments);
+    };
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    fresh.push(`video set as the profile is asked: the field ${field()}, current ${t.pm.getCurrentPlayer().name}`);
+    pinned('a list: _currentPlayer set before any player has been current', fresh, [
+        'a stray set: not modelled: a player that is not in the list (stray); then null',
+        'audio set: current audio',
+        'a play fails inside playInternal: v1',
+        '(current: audio; queue: empty at -1)',
+        '[{"itemId":"v1","error":"Cannot read properties of null (reading \'ServerId\')"}]',
+        'the field: audio',
+        'null set, then a play: the field audio, current audio',
+        'video set as the profile is asked: the field audio, current audio'
+    ]);
     t = setupList([VIDEO]);
     const extra = t.add('extra', { name: 'extra', id: 'extra', isLocalPlayer: true });
     t.pm.getPlayers = () => t.players.concat(extra);

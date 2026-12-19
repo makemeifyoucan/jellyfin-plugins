@@ -134,14 +134,16 @@
  *   trySetActivePlayer; for an item it is pm.play's rejection (one that reaches a play through the queue is in
  *   failedPlays, and nothing plays; one that comes up as an item ends is in failedPlays before any player is asked
  *   for it, and the ended player is destroyed and no longer current, as when nobody takes the next item).
- *   setActivePlayer and trySetActivePlayer take a listed player, or its name
- *   (814-818, 835-839), and refuse any other player the same way ("a player that is not in the list"). So does every
- *   public method that takes a player, given one that is not in the list, before it does anything (one left out, or
- *   a null, is as the list below says), and so does a page's own setting of pm._currentPlayer. The list's players
- *   are those the manager was given, as it is made and by pm.attach: one a suite takes out of pm.getPlayers()
- *   (12.4's own array, 1030-1032) stays one, and only gets no more items; one a suite's own pm.getPlayers() adds is
- *   refused when it is the player for an item, before anything plays (in failedPlays; at an item's end the ended
- *   player is destroyed and no longer current, as above).
+ *   setActivePlayer and trySetActivePlayer take a listed player, or its name (814-818, 835-839), and refuse any other
+ *   player the same way ("a player that is not in the list"). So does every public method that takes a player, given
+ *   one that is not in the list, before it does anything (one left out, or a null, is as the list below says), and so
+ *   does a page's own setting of pm._currentPlayer. A setting made before any player has been current (when 12.4 has no
+ *   such field yet) is read at the manager's next call or player's event, as 12.4 reads its field: it becomes the
+ *   current player then, or is refused there; one still unread when the manager itself changes the current player is
+ *   replaced, as setCurrentPlayerInternal replaces it. The list's players are those the manager was given, as it is
+ *   made and by pm.attach: one a suite takes out of pm.getPlayers() (12.4's own array, 1030-1032) stays one, and only
+ *   gets no more items; one a suite's own pm.getPlayers() adds is refused when it is the player for an item, before
+ *   anything plays (in failedPlays; at an item's end the ended player is destroyed and no longer current, as above).
  * - The manager's own reads of a player's state (for a start, progress, a play over it, a stop). Without: read
  *   directly. With: through pm.getPlayerState, as 12.4's (3388, 3777, 3615, 3544): a wrapper on it sees each read,
  *   and what it returns is what is reported. getPlayerState itself takes an item and a media source, and else asks
@@ -774,9 +776,25 @@ function makePlaybackManager(window, player, options) {
     // a fresh page has no such property until then.
     // A page's own setting of _currentPlayer: with a list, a player that is not in it is refused.
     const set = v => { current = listed && v ? inList(v) : v; };
+    // With a list, a setting made before the property exists is a plain property of the page's: the plain value
+    // left there, if any.
+    const plain = () => {
+        const d = listed && Object.getOwnPropertyDescriptor(pm, '_currentPlayer');
+        return d && 'value' in d ? d : null;
+    };
+    const hold = () => Object.defineProperty(pm, '_currentPlayer', { enumerable: true, get: () => current, set });
+    // With a list, the manager reads such a setting as 12.4 reads its field, at its next call or player's event (the
+    // public methods and the handlers): it becomes the current player then, or is refused.
+    function adopt() {
+        const d = plain();
+        if (d) {
+            hold();
+            set(d.value);
+        }
+    }
     function setCurrent(p, info) {
-        if (!('_currentPlayer' in pm)) {
-            Object.defineProperty(pm, '_currentPlayer', { enumerable: true, get: () => current, set });
+        if (!('_currentPlayer' in pm) || plain()) { // one left unread: replaced, as setCurrentPlayerInternal sets it
+            hold();
         }
         const previous = current, previousTarget = target;
         current = p;
@@ -1190,6 +1208,7 @@ function makePlaybackManager(window, player, options) {
         return p ? { isAnother: () => p !== stopped } : null;
     }
     function onPlaybackStopped(e, displayErrorCode) {
+        adopt();
         let player = attachedOr(this);
         if (player.isChangingStream) {
             return;
@@ -1237,6 +1256,7 @@ function makePlaybackManager(window, player, options) {
         }
     }
     function onPlaybackError(e, error) {
+        adopt();
         const player = attachedOr(this);
         error = error || {};
         const errorType = error.type;
@@ -1337,7 +1357,10 @@ function makePlaybackManager(window, player, options) {
         const progress = ['timeupdate', 'pause', 'unpause', 'volumechange'];
         const queue = ['repeatmodechange', 'shufflequeuemodechange', 'playlistitemmove', 'playlistitemremove', 'playlistitemadd'];
         (listed ? progress.concat(queue) : progress).forEach(name => {
-            Events.on(p, name, function () { sendProgressUpdate(attachedOr(this), name); });
+            Events.on(p, name, function () {
+                adopt();
+                sendProgressUpdate(attachedOr(this), name);
+            });
         });
         Events.on(p, 'stopped', onPlaybackStopped);
     }
@@ -1856,7 +1879,9 @@ function makePlaybackManager(window, player, options) {
         // Each method that takes a player in 12.4 (those above, and the shared ones), by where it takes it: one that
         // is not in the list is refused before the method runs. 12.4 would work on that player (pause, 4108-4112), and
         // hand the call to another device's or to one with a queue of its own (seek 1668-1670, nextTrack 3212-3214,
-        // getPlayerState 2188-2190, getCurrentPlaylistIndex 3161-3163), which a list does not model.
+        // getPlayerState 2188-2190, getCurrentPlaylistIndex 3161-3163), which a list does not model. Every public
+        // method first reads a setting of _currentPlayer the manager has not read yet (adopt, above).
+        const takesAt = new Map();
         [['currentItem', 'currentMediaSource', 'playMethod', 'getPlaylist', 'isPlaying', 'isPlayingVideo',
             'isPlayingAudio', 'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates',
             'getPlaybackRate', 'getVolume', 'isMuted', 'getBufferedRanges', 'getPlayerState', 'getCurrentTicks',
@@ -1864,15 +1889,17 @@ function makePlaybackManager(window, player, options) {
             'paused', 'pause', 'unpause', 'playPause'],
         ['isPlayingMediaType', 'setPlaybackRate', 'setVolume', 'setMute', 'seek', 'seekRelative', 'seekPercent',
             'seekMs', 'setCurrentPlaylistItem', 'removeFromPlaylist', 'queue', 'queueNext', 'setRepeatMode'],
-        ['movePlaylistItem']].forEach((names, at) => names.forEach(name => {
-            const method = pm[name];
+        ['movePlaylistItem']].forEach((names, at) => names.forEach(name => takesAt.set(name, at)));
+        Object.keys(pm).filter(name => typeof pm[name] === 'function').forEach(name => {
+            const method = pm[name], at = takesAt.get(name);
             pm[name] = function (...args) {
+                adopt();
                 if (args[at]) {
                     inList(args[at]);
                 }
                 return method.apply(this, args);
             };
-        }));
+        });
         sortPlayers();
         players.forEach(initMediaPlayer);
     }
