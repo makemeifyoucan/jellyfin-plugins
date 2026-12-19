@@ -9247,6 +9247,53 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- Identify shows the newest search's results (dogear-identify-stale-search): the search of the book's
+    // own title, made as the dialog opens, answering after the admin's own search took its place
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        const held = []; // each search's query, and its answer to give
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => (/Metadata\/Search/.test(url)
+            ? new Promise((resolve, reject) => held.push({ title: new URL(url).searchParams.get('title'), resolve, reject })) : getJSON(url));
+        const result = title => [{ Source: 'Audible', Id: title, Title: title, Authors: ['A'], Narrators: [], Score: 0.9 }];
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'match');
+        await wait(100);
+        const dialog = doc.querySelector('.abp-match'), shown = () => dialog.querySelector('.abp-results').textContent;
+        const typed = async title => {
+            dialog.querySelector('[name=t]').value = title;
+            dialog.querySelector('form').dispatchEvent(new w.Event('submit', { cancelable: true }));
+            await wait(50);
+        };
+        await typed('Artemis');
+        check('identify: the dialog\'s own search, then the admin\'s, both on their way', held.map(h => h.title).join() === 'Project Hail Mary,Artemis' && /Searching/.test(shown()), held.map(h => h.title).join());
+        held[1].resolve(result('Artemis'));
+        await wait(50);
+        held[0].resolve(result('Project Hail Mary'));
+        await wait(50);
+        check('identify: the older search answering last doesn\'t take the newer one\'s place', /Artemis/.test(shown()) && !/Project Hail Mary/.test(shown()), shown());
+        // The pick is from the list shown.
+        dialog.querySelector('[data-result="0"]').click();
+        await wait(100);
+        check('identify: the row picked is the one shown', /Use "Artemis"/.test(doc.querySelector('.abp-confirm').textContent), doc.querySelector('.abp-confirm').textContent);
+        doc.querySelector('.abp-confirm [data-id="cancel"]').click();
+        await wait(200);
+        // An older search failing, or answering, while a newer one is on its way: "Searching…" stays.
+        await typed('Dune');
+        await typed('Dune Messiah');
+        held[2].reject({ status: 500 });
+        await wait(50);
+        check('identify: an older search failing leaves the newer one searching', /Searching/.test(shown()) && !/failed/.test(shown()), shown());
+        held[3].reject({ status: 500 });
+        await wait(50);
+        check('identify: the newest search failing says so', /Search failed/.test(shown()), shown());
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 

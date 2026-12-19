@@ -6828,9 +6828,17 @@
             'abp-match');
         var results = d.el.querySelector('.abp-results');
         var found = [];
+        // The newest search's answer alone is shown: the dialog searches the book's own title as it opens (four
+        // providers, slow), and that answer, coming after the one to a search the admin typed meanwhile, took its
+        // place, with results that weren't for what the fields say.
+        var searches = 0;
         var search = function () {
+            var mine = ++searches;
             results.innerHTML = '<div class="fieldDescription abp-searching">Searching…</div>';
             api.get('Books/' + book.Id + '/Metadata/Search', { title: d.el.querySelector('[name=t]').value, author: d.el.querySelector('[name=a]').value }).then(function (list) {
+                if (mine !== searches) {
+                    return;
+                }
                 found = list;
                 if (!list.length) {
                     results.innerHTML = '<div class="fieldDescription">No results.</div>';
@@ -6848,7 +6856,9 @@
                         '</div></div>';
                 }).join('') + '</div>';
             }, function () {
-                results.innerHTML = '<div class="fieldDescription">Search failed.</div>';
+                if (mine === searches) {
+                    results.innerHTML = '<div class="fieldDescription">Search failed.</div>';
+                }
             });
         };
         d.el.querySelector('form').addEventListener('submit', function (e) {
