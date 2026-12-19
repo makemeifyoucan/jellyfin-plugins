@@ -108,6 +108,18 @@ IReadOnlyList<BaseItem> ItemList(InternalItemsQuery q)
 
 var userRoot = new TestRoot(collection);
 var favoriteIds = new List<Guid>();
+Action? duringItemIds = null; // runs once as the favourites are read, which then fail (GetItemIds throws)
+List<Guid> ItemIds()
+{
+    if (duringItemIds is not { } during)
+    {
+        return favoriteIds.ToList();
+    }
+
+    duringItemIds = null;
+    during();
+    throw new InvalidOperationException("database is locked");
+}
 // Jellyfin's people and item saves honour their token, as LibraryManager's do (UpdatePeopleAsync, and SaveItems in
 // UpdateItemAsync), the people once they are saved (Emby.Server.Implementations/Library/LibraryManager.cs:3746-3747):
 // peopleSaves notes the item of each. While abortRequest is set, the request is cut off as Jellyfin saves the people or an
@@ -147,9 +159,11 @@ Task SaveItem(BaseItem item, CancellationToken ct)
     return Task.CompletedTask;
 }
 Guid? failRead = null; // an item whose read from Jellyfin fails (GetItemById throws)
+var failVirtualFolders = false; // Jellyfin's library list can't be read (GetVirtualFolders throws)
 var itemReads = 0;     // GetItemById calls, counted where a test resets it
 var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
+    "GetVirtualFolders" when failVirtualFolders => throw new IOException("a library's options file can't be read"),
     "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
     "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => ItemList(q),
     "FindByPath" => FindByPath((string)a![0]!),
@@ -158,7 +172,7 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
     "RetrieveItem" when a!.Length == 1 && a[0] is Guid g => RowOf(g) is { } row ? Stored.Read(row) : null,
     "GetUserRootFolder" => userRoot,
     "GetPeople" when a!.Length == 1 => new List<PersonInfo>(),
-    "GetItemIds" => favoriteIds.ToList(),
+    "GetItemIds" => ItemIds(),
     "UpdatePeopleAsync" when a!.Length == 3 => SavePeople((BaseItem)a[0]!, (CancellationToken)a[2]!),
     "UpdateItemAsync" when a!.Length == 4 => SaveItem((BaseItem)a[0]!, (CancellationToken)a[3]!),
     _ => Common(m, a)
@@ -951,6 +965,14 @@ Raise("UserDataSaved", new UserDataSaveEventArgs { UserId = favUser.Id, Item = p
 Check("unfavourited in Jellyfin: shows at once", !svc.ToSummary(phmBook, favUser).IsFavorite);
 Raise("UserDataSaved", new UserDataSaveEventArgs { UserId = favUser.Id, Item = phm, UserData = new UserItemData { Key = "k", IsFavorite = true }, SaveReason = UserDataSaveReason.UpdateUserRating, Keys = new List<string>() });
 Check("favourited again: shows at once", svc.ToSummary(phmBook, favUser).IsFavorite);
+// A favourite saved while the first read of a user's favourites runs, and that read failing, then taken off again before
+// the next read: it doesn't show.
+var failedFavUser = new User("fav-failed", "Default", "Default");
+UserDataSaveEventArgs Favourite(User who, bool on) => new() { UserId = who.Id, Item = phm, UserData = new UserItemData { Key = "k", IsFavorite = on }, SaveReason = UserDataSaveReason.UpdateUserRating, Keys = new List<string>() };
+duringItemIds = () => Raise("UserDataSaved", Favourite(failedFavUser, true));
+var duringFailedRead = svc.ToSummary(phmBook, failedFavUser).IsFavorite;
+Raise("UserDataSaved", Favourite(failedFavUser, false));
+Check("favourites: one saved during a read that fails, then taken off, doesn't show", !duringFailedRead && !svc.ToSummary(phmBook, failedFavUser).IsFavorite);
 
 // ---------- 1.3: Locate (what native view is this?)
 var authorFolder = new Folder { Id = Guid.NewGuid(), Path = Root + "/Brandon Sanderson", Name = "Brandon Sanderson" };
@@ -2961,6 +2983,112 @@ Check("recently added: a pass that waits for another works on the settings as th
     !midConfig.LatestItemsExcludes.Contains(libId) && dogEarPlugin.Configuration.ExcludedForUsers.Length == 0, string.Join(",", midConfig.LatestItemsExcludes));
 dogEarPlugin.UpdateConfiguration(FromPage(c => { c.SkipBackSeconds = 17; c.HideNativeRecentlyAdded = true; }));
 
+// ---------- stored data: what stays as it is when a read fails (pins, before the read rule changes how files are read)
+// Each in a data folder of its own. A file held open with FileShare.None, as another process holding it or a stalled
+// mount would: on Linux .NET's lock stops every other open of it, and doesn't stop a rename.
+string DataDirWith(params (string Name, string Text)[] files)
+{
+    var dir = Directory.CreateTempSubdirectory("abp-stored").FullName;
+    Directory.CreateDirectory(Path.Combine(dir, "Audiobooks"));
+    foreach (var (name, text) in files)
+    {
+        File.WriteAllText(Path.Combine(dir, "Audiobooks", name), text);
+    }
+
+    return dir;
+}
+
+IApplicationPaths PathsAt(string dir) => Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? dir : Common(m, a));
+FileStream Hold(string dir, string name) => new(Path.Combine(dir, "Audiobooks", name), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+string[] KeptAside(string dir, string name) => Directory.GetFiles(Path.Combine(dir, "Audiobooks"), name + ".unreadable-*");
+
+var noFileDir = DataDirWith();
+using (var noFileStore = new ProgressStore(PathsAt(noFileDir), NullLogger<ProgressStore>.Instance))
+{
+    var startedEmpty = noFileStore.Get(user.Id, phm.Id) is null;
+    noFileStore.Set(user.Id, phm.Id, 1234, false, null);
+    noFileStore.Flush();
+    Check("stored data: a store with no file starts fresh and saves",
+        startedEmpty && File.ReadAllText(Path.Combine(noFileDir, "Audiobooks", "progress.json")).Contains(user.Id.ToString(), StringComparison.Ordinal));
+}
+
+var corruptDir = DataDirWith(("progress.json", "{ not json"));
+using (var corruptStore = new ProgressStore(PathsAt(corruptDir), NullLogger<ProgressStore>.Instance))
+{
+    var startedFresh = corruptStore.Get(user.Id, phm.Id) is null && KeptAside(corruptDir, "progress.json").Length == 1;
+    corruptStore.Set(user.Id, phm.Id, 1234, false, null);
+    corruptStore.Flush();
+    Check("stored data: a store's broken file is kept aside, the store starts fresh and saves",
+        startedFresh && KeptAside(corruptDir, "progress.json").Length == 1
+        && File.ReadAllText(Path.Combine(corruptDir, "Audiobooks", "progress.json")).Contains(user.Id.ToString(), StringComparison.Ordinal));
+}
+
+// The library list read again once its minute is up (here the cached list made older by hand), and that read failing:
+// the list read before stays.
+var librariesBefore = index.GetLibraries().Select(l => l.Id).ToList();
+var cachedLibraries = typeof(BookIndex).GetField("_libraries", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(index)!;
+cachedLibraries.GetType().GetField("<Read>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(cachedLibraries, DateTime.UtcNow.AddHours(-1));
+failVirtualFolders = true;
+var librariesDuring = index.GetLibraries().Select(l => l.Id).ToList();
+failVirtualFolders = false;
+Check("stored data: a failed read of the library list keeps the list read before", librariesBefore.Count == 1 && librariesDuring.SequenceEqual(librariesBefore), string.Join(",", librariesDuring));
+
+// Jellyfin's own Mark played and Play from beginning, through a book's progress whose file is held at start: they write
+// Jellyfin's played flag and place, as playback does.
+var leaver = new User("leaver", "Default", "Default");
+var leaverConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var leaverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { leaver },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = leaverConfig },
+    "UpdateConfigurationAsync" => Record(() => leaverConfig = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var leaverIntegration = new LibraryIntegration(leaverUsers, index, NullLogger<LibraryIntegration>.Instance);
+await leaverIntegration.ApplyAsync();
+var leaverAdded = leaverConfig.LatestItemsExcludes.Contains(libId) && dogEarPlugin.Configuration.ExcludedForUsers.Any(r => r.UserId == leaver.Id);
+var heldDir = DataDirWith(("progress.json", "{}"));
+using (var heldProgress = Hold(heldDir, "progress.json"))
+using (var heldStore = new ProgressStore(PathsAt(heldDir), NullLogger<ProgressStore>.Instance))
+{
+    var heldSvc = new BookService(index, heldStore, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance);
+    heldSvc.JustFinishedLifetime = TimeSpan.Zero;
+    var heldListener = new User("held-listener", "Default", "Default");
+    heldSvc.MarkFinished(phmBook, heldListener, byHand: false);
+    var finishedThen = userData.TryGetValue((heldListener.Id, phm.Id), out var heldFinished) && heldFinished.Played;
+    heldSvc.AwaitStartOver(phmBook, heldListener, "dev1");
+    heldSvc.StartedPlaying(phmBook, heldListener, "dev1");
+    var restarted = userData[(heldListener.Id, phm.Id)] is { Played: false, PlaybackPositionTicks: 0 };
+    Check("stored data: with the progress file held, the player's finish and Play from beginning write Jellyfin's played flag and place",
+        finishedThen && restarted, $"{finishedThen} {restarted}");
+
+    // The uninstall takes out the Recently Added exclusions DogEar added, whatever data file is held.
+    typeof(LibraryIntegration).GetMethod("OnUninstalling", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(leaverIntegration, new object?[] { null, EventArgs.Empty });
+    Check("stored data: with the progress file held, an uninstall takes out the exclusions DogEar added",
+        leaverAdded && !leaverConfig.LatestItemsExcludes.Contains(libId) && !dogEarPlugin.Configuration.ExcludedForUsers.Any(r => r.UserId == leaver.Id),
+        $"{leaverAdded} {string.Join(",", leaverConfig.LatestItemsExcludes)}");
+}
+
+// Settings that are there but broken, with no copy beside them: the plugin runs on the defaults until an admin saves,
+// and an edit goes through meanwhile, saved, as on any settings.
+var brokenSettingsDir = Directory.CreateTempSubdirectory("abp-settings").FullName;
+File.WriteAllText(Path.Combine(brokenSettingsDir, "Jellyfin.Plugin.DogEar.xml"), "<PluginConfiguration><SkipBackSeconds>");
+var brokenSettingsPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name is "get_PluginConfigurationsPath" or "get_PluginsPath" ? brokenSettingsDir : Common(m, a));
+var brokenSettingsPlugin = new Jellyfin.Plugin.DogEar.Plugin(brokenSettingsPaths, xmlFiles, Fake<MediaBrowser.Common.Plugins.IPluginManager>.Create(Common), NullLogger<Jellyfin.Plugin.DogEar.Plugin>.Instance);
+var pinItem = Ab($"{Root}/Pin Author/Pinned Book/Pinned Book.m4b", 60, mixed: false, name: "Pinned Book");
+pinItem.Size = 77_000_001;
+allItems.Add(pinItem);
+index.Invalidate();
+var pinBook = index.FindByAnyId(pinItem.Id)!;
+await svc.EditAsync(pinBook, new EditRequest { Title = "Pinned Book", Overview = "Edited on broken settings." }, default);
+Check("stored data: broken settings with no copy: an edit is saved",
+    brokenSettingsPlugin.SettingsUnread && pinItem.Overview == "Edited on broken settings." && overrides.Get(pinBook.Key) is not null && !overrides.Unsaved, pinItem.Overview);
+typeof(Jellyfin.Plugin.DogEar.Plugin).GetProperty(nameof(Jellyfin.Plugin.DogEar.Plugin.Instance))!.SetValue(null, dogEarPlugin);
+((object)brokenSettingsPlugin as IDisposable)?.Dispose();
+allItems.Remove(pinItem);
+overrides.Set(pinBook.Key, new BookOverride());
+index.Invalidate();
+
 // ---------- listening history: time listened, finishes, stats
 var t0 = new DateTime(2026, 3, 15, 12, 0, 0, DateTimeKind.Utc);
 long Sec(double seconds) => TimeSpan.FromSeconds(seconds).Ticks;
@@ -3292,6 +3420,18 @@ Check("new in series: off: no row, no check, nothing marked New on a series page
     && news.NewAsins("Children of Time", ctBook.Author).Count == 0);
 Jellyfin.Plugin.DogEar.Plugin.Config.ShowNewInSeriesShelf = true;
 newsLookup.ListingLifetime = TimeSpan.FromHours(12);
+
+// The libraries of one user can't be read (the first the check looks at): the daily check still looks at the others',
+// and records the series they started.
+TestRoot.Failing.Add(stranger.Id);
+var oneFailingDir = DataDirWith();
+var strangerFirst = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { stranger, user } : Common(m, a));
+var oneFailingNews = new NewInSeries(newsLookup, svc, strangerFirst, PathsAt(oneFailingDir), NullLogger<NewInSeries>.Instance);
+await oneFailingNews.CheckAsync(default);
+TestRoot.Failing.Remove(stranger.Id);
+var oneFailingFile = Path.Combine(oneFailingDir, "Audiobooks", "new-in-series.json");
+Check("new in series: one user's libraries can't be read: the check still looks at the other users",
+    File.Exists(oneFailingFile) && File.ReadAllText(oneFailingFile).Contains("Children of Time", StringComparison.Ordinal));
 
 // ---------- the chapter editor (admins): into Jellyfin and the book's override, which wins over what is read later
 var edFile = Ab($"{Root}/Octavia E. Butler/Kindred/Kindred.m4b", 200, mixed: false, name: "Kindred"); edFile.Size = 88_000_001;
@@ -3680,6 +3820,7 @@ List<BaseItem> SlowItems(InternalItemsQuery q) => q.ParentId != libId ? new List
     : q.IncludeItemTypes.Contains(BaseItemKind.Folder) ? slowBooks.Select(b => (BaseItem)b.Folder).ToList() : slowBooks.SelectMany(b => b.Parts).Cast<BaseItem>().ToList();
 var slowLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
+    "GetVirtualFolders" when failVirtualFolders => throw new IOException("a library's options file can't be read"),
     "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
     "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => SlowItems(q),
     "FindByPath" => slowBooks.Select(b => b.Folder).FirstOrDefault(f => f.Path == (string)a![0]!),
@@ -4009,6 +4150,8 @@ public class TestRoot : Folder
     public TestRoot(BaseItem lib) { _lib = lib; }
     // Users that can open no library.
     public static HashSet<Guid> NoAccess { get; } = new();
+    // Users whose libraries can't be read (GetChildren throws).
+    public static HashSet<Guid> Failing { get; } = new();
     // Counts the listings of a user's libraries that the test's own code makes from CountListings to StopCounting (the
     // count flows with that code, into the tasks it starts), so a save or timer from an earlier step that lists them
     // meanwhile doesn't count.
@@ -4026,6 +4169,11 @@ public class TestRoot : Folder
         if (_listings.Value is { } listings)
         {
             Interlocked.Increment(ref listings.Value);
+        }
+
+        if (Failing.Contains(user.Id))
+        {
+            throw new InvalidOperationException("database is locked");
         }
 
         return NoAccess.Contains(user.Id) ? Array.Empty<BaseItem>() : new[] { _lib };

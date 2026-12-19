@@ -395,6 +395,41 @@ static class TwoCopies
             SkipBackIn(copyD) == 30 && !(bool)cutter.GetType().GetProperty(nameof(Plugin.SettingsUnread))!.GetValue(cutter)! // a bool property of the plugin
             && linesD.Count == 1 && linesD[0].StartsWith("Warning:", StringComparison.Ordinal), string.Join(" | ", linesD));
 
+        // A whole copy beside no file (a first save that failed in place): the copy's settings. A copy left beside a file that
+        // reads (its delete failed): the file's.
+        var copyOnlyDir = NewDir();
+        var copyOnlyFile = SettingsIn(copyOnlyDir);
+        File.Move(copyOnlyFile, copyOnlyFile + ".saving");
+        IPlugin? copyOnly = null;
+        copyOnly = NewPlugin(copyD, PathsIn(copyOnlyDir), new JellyfinXmlSerializer(), Manager(() => copyOnly), linesD);
+        check("copies: no settings file and a whole copy beside it: the copy's settings, read",
+            SkipBackIn(copyD) == 17 && !(bool)copyOnly.GetType().GetProperty(nameof(Plugin.SettingsUnread))!.GetValue(copyOnly)!, null);
+        var leftDir = NewDir();
+        var leftFile = SettingsIn(leftDir);
+        File.WriteAllText(leftFile + ".saving", File.ReadAllText(leftFile).Replace("<SkipBackSeconds>17<", "<SkipBackSeconds>23<", StringComparison.Ordinal));
+        IPlugin? leftBeside = null;
+        leftBeside = NewPlugin(copyD, PathsIn(leftDir), new JellyfinXmlSerializer(), Manager(() => leftBeside), linesD);
+        check("copies: a settings file that reads, with a copy left beside it: the file's settings", SkipBackIn(copyD) == 17, SkipBackIn(copyD).ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        // A save raises ConfigurationChanged once, with the settings saved; a save of nothing throws.
+        var changedTo = new List<BasePluginConfiguration>();
+        leftBeside.GetType().GetProperty(nameof(Plugin.ConfigurationChanged))!.SetValue(leftBeside, new EventHandler<BasePluginConfiguration>((_, c) => changedTo.Add(c)));
+        var savedSettings = NewSettings(copyD, 24);
+        ((IHasPluginConfiguration)leftBeside).UpdateConfiguration(savedSettings);
+        check("copies: a settings save raises ConfigurationChanged once, with the settings saved",
+            changedTo.Count == 1 && ReferenceEquals(changedTo[0], savedSettings) && SkipBackIn(copyD) == 24, changedTo.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var nullThrew = false;
+        try
+        {
+            ((IHasPluginConfiguration)leftBeside).UpdateConfiguration(null!);
+        }
+        catch (ArgumentNullException)
+        {
+            nullThrew = true;
+        }
+
+        check("copies: a settings save of nothing throws, and changes nothing", nullThrew && changedTo.Count == 1 && SkipBackIn(copyD) == 24, null);
+
         // Settings changed at the same moment (the settings page open in two browsers, say), and the settings saved as they
         // are (Recently Added's pass saves through Jellyfin's SaveConfiguration()) at the same moment as changes: each time,
         // the file is whole and has the settings the plugin has.
