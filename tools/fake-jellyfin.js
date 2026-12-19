@@ -140,10 +140,12 @@
  *   does a page's own setting of pm._currentPlayer. A setting made before any player has been current (when 12.4 has no
  *   such field yet) is read at the manager's next call or player's event, as 12.4 reads its field: it becomes the
  *   current player then, or is refused there; one still unread when the manager itself changes the current player is
- *   replaced, as setCurrentPlayerInternal replaces it. The list's players are those the manager was given, as it is
- *   made and by pm.attach: one a suite takes out of pm.getPlayers() (12.4's own array, 1030-1032) stays one, and only
- *   gets no more items; one a suite's own pm.getPlayers() adds is refused when it is the player for an item, before
- *   anything plays (in failedPlays; at an item's end the ended player is destroyed and no longer current, as above).
+ *   replaced, as setCurrentPlayerInternal replaces it. The manager's own steps after a wait do not read it again: a
+ *   setting made during a wait is read at the next call or event, as above. The list's players are those the manager
+ *   was given, as it is made and by pm.attach: one a suite takes out of pm.getPlayers() (12.4's own array, 1030-1032)
+ *   stays one, and only gets no more items; one a suite's own pm.getPlayers() adds is refused when it is the player for
+ *   an item, before anything plays (in failedPlays; at an item's end the ended player is destroyed and no longer
+ *   current, as above).
  * - The manager's own reads of a player's state (for a start, progress, a play over it, a stop). Without: read
  *   directly. With: through pm.getPlayerState, as 12.4's (3388, 3777, 3615, 3544): a wrapper on it sees each read,
  *   and what it returns is what is reported. getPlayerState itself takes an item and a media source, and else asks
@@ -776,15 +778,13 @@ function makePlaybackManager(window, player, options) {
     // a fresh page has no such property until then.
     // A page's own setting of _currentPlayer: with a list, a player that is not in it is refused.
     const set = v => { current = listed && v ? inList(v) : v; };
-    // With a list, a setting made before the property exists is a plain property of the page's: the plain value
-    // left there, if any.
+    // With a list, a page's setting made before the property exists is a plain property: plain() gives its descriptor,
+    // and adopt() reads it as 12.4 reads its field (the header's refusal row).
     const plain = () => {
         const d = listed && Object.getOwnPropertyDescriptor(pm, '_currentPlayer');
         return d && 'value' in d ? d : null;
     };
     const hold = () => Object.defineProperty(pm, '_currentPlayer', { enumerable: true, get: () => current, set });
-    // With a list, the manager reads such a setting as 12.4 reads its field, at its next call or player's event (the
-    // public methods and the handlers): it becomes the current player then, or is refused.
     function adopt() {
         const d = plain();
         if (d) {
@@ -793,7 +793,7 @@ function makePlaybackManager(window, player, options) {
         }
     }
     function setCurrent(p, info) {
-        if (!('_currentPlayer' in pm) || plain()) { // one left unread: replaced, as setCurrentPlayerInternal sets it
+        if (!('_currentPlayer' in pm) || plain()) { // a plain one left unread: replaced (the header)
             hold();
         }
         const previous = current, previousTarget = target;

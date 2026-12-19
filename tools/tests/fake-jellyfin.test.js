@@ -2031,10 +2031,8 @@ async function aPlayerFromElsewhere() {
         'pm playbackstart: audio, b2',
         '(current: audio; queue: b1,b2 at 1)'
     ]);
-    // Before any player has been current 12.4 has no such field, and a page that sets it makes it: the manager reads
-    // it at its next call or player's event, and its own next change of player replaces one still unread. A listed
-    // player set with nothing loaded: a play over it throws in onPlaybackChanging (currentItem(activePlayer).ServerId,
-    // 3617), as in 12.4.
+    // Set before any player has been current (the header's refusal row). A listed player set with nothing loaded: a
+    // play over it throws in onPlaybackChanging (currentItem(activePlayer).ServerId, 3617), as in 12.4.
     const fresh = [];
     t = setupList([AUDIO, VIDEO]);
     t.pm._currentPlayer = stray;
