@@ -132,6 +132,7 @@ public sealed partial class BookIndex
 
                 decimal? seriesIndex = series is null ? null : loc.SeriesIndex;
                 int? year = loc.Year ?? rep.ProductionYear;
+                var (folderAuthor, folderSeries, folderSeriesIndex) = (author, series, seriesIndex);
 
                 // Edits made in the plugin win over the folder layout.
                 if (_overrides.Get(loc.Key) is { } o)
@@ -160,6 +161,9 @@ public sealed partial class BookIndex
                     Files = files,
                     Title = title,
                     FolderTitle = loc.Title,
+                    FolderAuthor = folderAuthor,
+                    FolderSeries = folderSeries,
+                    FolderSeriesIndex = folderSeriesIndex,
                     Author = author,
                     Series = series,
                     SeriesIndex = seriesIndex,

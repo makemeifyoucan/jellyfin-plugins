@@ -3527,6 +3527,34 @@ Check("chapter editor: a metadata edit keeps the chapters", Chs(edBook) == edExp
 var edCopy = overrides.Get(edBook.Key)!;
 edCopy.Chapters!.Marks![0] = new[] { new ChapterMark { Title = "Changed, not saved" } };
 Check("chapter editor: the store hands out copies of the chapters too", overrides.Get(edBook.Key)!.Chapters!.Marks![0][0].Title == "Part One");
+// An edit of the description alone doesn't pin the author, the series or its number (the dialog sends them all): a later
+// rename of the author's or the series' folder shows, once the edit is carried over to the new path (as RenameTracker
+// does). A series cleared or changed by the edit, and a number changed, are still kept (dogear-edit-pins-layout).
+var layoutFile = Ab($"{Root}/Pin Author/Pin Series/2 - Pin Book/Pin Book.m4b", 30, mixed: false, name: "Pin Book");
+allItems.Add(layoutFile);
+index.Invalidate();
+var layoutBook = index.FindByAnyId(layoutFile.Id)!;
+await svc.EditAsync(layoutBook, new EditRequest { Title = layoutBook.Title, Author = layoutBook.Author, Series = layoutBook.Series, SeriesIndex = layoutBook.SeriesIndex, Overview = "Only this changed" }, default);
+var layoutKept = overrides.Get(layoutBook.Key)!;
+layoutFile.Path = $"{Root}/Renamed Author/Renamed Series/2 - Pin Book/Pin Book.m4b";
+index.Invalidate();
+overrides.Set(index.FindByAnyId(layoutFile.Id)!.Key, layoutKept);
+index.Invalidate();
+var layoutRenamed = index.FindByAnyId(layoutFile.Id)!;
+var layoutShows = (layoutRenamed.Author, layoutRenamed.Series, layoutRenamed.SeriesIndex, layoutKept.Overview);
+await svc.EditAsync(layoutRenamed, new EditRequest { Title = layoutRenamed.Title, Author = layoutRenamed.Author, Series = "", SeriesIndex = layoutRenamed.SeriesIndex }, default);
+index.Invalidate();
+var layoutCleared = index.FindByAnyId(layoutFile.Id)!.Series;
+await svc.EditAsync(layoutRenamed, new EditRequest { Title = layoutRenamed.Title, Author = "Other Author", Series = "Renamed Series", SeriesIndex = 5 }, default);
+index.Invalidate();
+var layoutChanged = index.FindByAnyId(layoutFile.Id)!;
+Check("edit: a description edit doesn't pin author, series or number: renamed folders show; a cleared series, another author and number are kept",
+    layoutShows == ("Renamed Author", "Renamed Series", 2m, "Only this changed") && layoutCleared is null
+    && (layoutChanged.Author, layoutChanged.Series, layoutChanged.SeriesIndex) == ("Other Author", "Renamed Series", 5m),
+    $"{layoutShows} {layoutCleared} {layoutChanged.Author} {layoutChanged.Series} {layoutChanged.SeriesIndex}");
+allItems.Remove(layoutFile);
+index.Invalidate();
+
 var edits = new EditController(svc, users, meta) { ControllerContext = controller.ControllerContext };
 Check("chapter editor: the endpoint refuses a bad list", edits.SaveChapters(edBook.Id, new ChaptersEditRequest()) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult);
 Check("sleep timer: the settings endpoint refuses a timer that isn't minutes or \"chapter\", and a bedtime past 23",
