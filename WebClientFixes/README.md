@@ -434,7 +434,8 @@ latest detail, so *Stepped in* counts every time (the counts are kept in
 loaded before 0.24 send each fix on its own to `POST /WebClientFixes/Applied`, which stays. Each device also reports
 what a check saw to `POST /WebClientFixes/Checked` (`clean`, `bug` or `fixed`; `native` and `jellyfin-own`, which the
 subtitle check sent up to 0.17.0, still read as `bug` and `fixed`, since a device runs the script it loaded until its
-page reloads); the device and app names come from its sign-in. A report waits for that sign-in however long it takes (a
+page reloads); the device and app names are Jellyfin's for the request (its Authorization header's, else its sign-in's:
+any signed-in user can name another device). A report waits for the page to sign in however long it takes (a
 fix may step in on the sign-in page); one the server didn't take (restarting, or out of reach) goes again a minute later,
 a count with the next report and a check's result up to ten times; an answer of 4xx is final (the server still counts
 the fixes it knows in a report it refuses for one it doesn't). A report of a fix made on the server alone
@@ -508,7 +509,7 @@ has a requirement with `ValidateParentalSchedule` on: Jellyfin's default and per
 administrator-only ones or `IgnoreParentalControl`; worked out once an endpoint), to a user who isn't an administrator,
 whose schedule rules now out and who isn't refused for being remote, gets `X-Application-Error-Code: ParentalControl`, exposed to a request from another origin (`Access-Control-Expose-Headers`: Jellyfin's CORS lets any origin in and exposes no header, so a jellyfin-web hosted elsewhere couldn't read the code). The user is looked up only for
 such a 403. It counts in *Stepped in* (a device's refusals once a minute: one refused page sends a dozen requests) and
-records its checks itself, with the device from the session's sign-in. The report endpoints (`Applied`, `Checked`) take
+records its checks itself, with the device Jellyfin's claims give for the refused request. The report endpoints (`Applied`, `Checked`) take
 reports from users outside their access schedule, so a refused device can still report.
 
 `playing-favorite` works there alone (`Web/PlayingFavorite.cs`, a hosted service; no section in `fixes.js`). It hears

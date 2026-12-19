@@ -169,7 +169,9 @@ public sealed class FixesController : ControllerBase
         return all ? NoContent() : BadRequest();
     }
 
-    // device and client: the session's sign-in's, not the report's.
+    // device and client: Jellyfin's claims for the request, not the report's own fields. They are the sign-in's only where
+    // the request's Authorization header names none: Jellyfin 12.4 reads DeviceId, Device and Client from each request's
+    // header first (AuthorizationContext.cs lines 86-88 and 146-149), so a signed-in user can name any device.
     private bool Record(AppliedReport? report, string? device, string? client) =>
         report is { Fix: { Length: > 0 } fix } && FromDevice(fix) && _log.Record(fix, device, client, report.Detail, null, report.Count ?? 1);
 
