@@ -34,9 +34,10 @@
  *                       what jellyfin-web asks of a player · the voice boost's sound path
  *   Jellyfin's bugs     the sound path's sleep (Android) · the Android app's audio output ·
  *                       a book started without a tap · a leftover player after a video · changes of item ·
- *                       a stop between two items · a stop during a stream change · a pause between two files ·
- *                       a pause as a file comes · a failing 'playbackstop' listener · the TV remote's Pause key ·
- *                       KDE Plasma's media controls · set up as the player is made
+ *                       a start elsewhere as a file loads · a stop between two items ·
+ *                       a stop during a stream change · a pause between two files · a pause as a file comes ·
+ *                       a failing 'playbackstop' listener · the TV remote's Pause key · KDE Plasma's media controls ·
+ *                       set up as the player is made
  *   for DogEar          what audiobooks.js asks of the player, then hub.ready
  *   registration        (the name jellyfin-web asks for, on window) when jellyfin-web leaves it out
  *   the device profile  appHost's, for the files this player plays (getDeviceProfile)
@@ -714,8 +715,8 @@
                         startAtTap(streamInfo);
                     }
                     tellStart(streamInfo, name === 'notallowederror' ? 'refused' : 'interrupted', asked);
-                    if (name === 'aborterror' && overtaken(streamInfo)) {
-                        return unanswered(streamInfo); // a Stop overtook it as it loaded ("a stop between two items")
+                    if (name === 'aborterror' && (gaveWay === streamInfo || overtaken(streamInfo))) {
+                        return unanswered(streamInfo); // a Stop overtook it as it loaded, or another player started
                     }
                     return undefined; // blocked until a tap (the listener can press play), or replaced by a newer source
                 }
@@ -1399,9 +1400,8 @@
             });
             ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
                 events.on(pm, type, function (e, player) {
-                    if (type === 'playbackcancelled') {
-                        cancelledAfterLetGo(pm);
-                    }
+                    // first a cancel after a let-go, and a start elsewhere as this player's file loads
+                    (type === 'playbackcancelled' ? cancelledAfterLetGo : type === 'playbackstart' ? giveWay : noop)(pm, player);
                     // An older start's report, or error (which names no player, 12.4 line 3529, but follows the play()
                     // of the start it fails): Next pressed as the file loads. The move, its Pause and its change stay.
                     if ((player === self || type === 'playbackerror') && move && startAskedAt < move.at) {
@@ -1420,6 +1420,39 @@
                     }
                 });
             });
+        }
+
+        // ---- a start elsewhere as a file loads
+
+        // A book started with no player current (from idle: a player becomes current only as its start is reported,
+        // `playbackmanager.js` 12.4 line 3366) is stopped by no play picked meanwhile: that play finds no player to stop
+        // (onPlaybackChanging, lines 3615-3650), and plays in its own player. The file, once loaded, would play along
+        // with it, and its start, reported last, would make this player the current one: the other item would play on
+        // with no player jellyfin-web follows, out of reach of Stop and Pause. Jellyfin's own audio items share one
+        // player and one element, so the item that reaches the player last replaces the other; here the one whose
+        // start is reported first does, whichever was picked first: a file still loading as another local player's
+        // start is reported, that player now current, ends its load. Its play() is left unanswered (see "a stop between
+        // two items": jellyfin-web would report a start for it and make this player current), and nothing is fired: a
+        // 'stopped' would have jellyfin-web reset the queue of the item that plays (onPlaybackStopped with nothing
+        // next). The other player isn't touched. A theme song that starts there counts as any other item.
+        var gaveWay = null; // the stream whose load ended so: its play(), aborted, isn't answered
+
+        function giveWay(pm, player) {
+            if (!opts || errorsLive || !player || player === self || !player.isLocalPlayer || pm._currentPlayer !== player) {
+                return;
+            }
+            log('another player started as the file loaded: not played', { item: opts.item && opts.item.Id });
+            var m = moveUnderWay();
+            if (m) {
+                m.mine = false; // no file is on its way here any more (see "a pause as a file comes")
+            }
+            playsUnderWay = []; // the file's own play never settles now: the change of item is over with this start
+            gaveWay = opts;
+            opts = null;
+            self.streamInfo = null;
+            heldOver = false;
+            el.pause();
+            clearElement();
         }
 
         // ---- a stop between two items
@@ -1544,6 +1577,10 @@
         }
 
         function unanswered(streamInfo) {
+            if (gaveWay === streamInfo) {
+                gaveWay = null;
+                return new Promise(noop); // see "a start elsewhere as a file loads": all else is done there
+            }
             log('play after a stop between two items: not played', { item: streamInfo.item && streamInfo.item.Id });
             endedFor(streamInfo.item, true);
             // By Id always: the play() may have brought a copy of the item named, and it has been refused already.

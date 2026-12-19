@@ -64,6 +64,11 @@ more.
   stays current with nothing loaded, as it does with no plugin installed (Jellyfin's bug, wcf-reader-fail-left-player).
   `leftBehind` names only Jellyfin's audio player (jellyfin-web's `htmlaudioplayer`, the desktop app's
   `mpvaudioplayer`), not its video player or readers.
+- A book's file still loading in `player.js` with no player current (a start from idle: a player becomes current only
+  as its start is reported, `playbackmanager.js` 12.4 line 3366) ends its load when another local player's start is
+  reported and that player is now the current one (`giveWay`, *a start elsewhere as a file loads*): its `play()` is
+  left unanswered and nothing is fired, so the two never play together, whichever was picked first. It doesn't act on
+  that player. A theme song that starts there counts as any other item.
 - Between two files `player.js` holds nothing and still answers `paused()`, which Jellyfin's bar, lock screen and
   headset controls go by: true for a Pause kept for the file that comes (`pauseNext`: that file starts paused), and for
   a file that was paused when a move stopped it, while a move is under way with no Stop (`heldOver`: no file starts

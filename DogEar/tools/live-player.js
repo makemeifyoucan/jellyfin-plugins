@@ -917,28 +917,34 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 check(`${afterSong ? 'a song, then a book' : 'a book from idle'}, ${m}()${named ? ' naming the current player' : ''} ${at === 'info' ? 'before its play() arrives' : 'while its file loads'}: the book comes paused, and Play plays it`,
                     c.ready && after.player === 'dogearplayer' && after.el && after.el.src && after.el.paused && plays, { c: { ready: c.ready, before: c.before }, after, plays });
             }
-            // Not a fix: decision 5's state. A book's file loads from idle, three songs play, and the next one's PlaybackInfo
-            // is held as Jellyfin's player moves to it (current, holding nothing, as after a song). That move is Jellyfin's
-            // player's: a Stop goes to it, and DogEar's book isn't stopped.
+            // A book's file loads from idle (no player current) and a song is picked: the book's load ends as the song
+            // starts, so the two don't play together once the file comes, no start is reported for the book, and
+            // Jellyfin's player stays the current one (dogear-loading-book-plays-with-song: the book played along, its
+            // start made DogEar's player current, and the song played on out of reach). Then Stop: the song's player's,
+            // with nothing of DogEar's stopped (not a Stop during the song's move to its next one: with no book on its
+            // way that is Jellyfin's player's own, and the next song plays after it). And the book started again plays.
             {
                 const c = await bookComes(false, 'file');
-                await start(songs.slice(1));
-                await songPlays();
-                const second = await holdOn(infoOf(songs[2]));
-                await call('nextTrack', false);
-                await soon(second.asked);
-                const moving = await state();
                 const logAt = playerLog.length;
-                await call('stop', false);
-                await wait(500);
-                await second.release();
+                await start(songs.slice(1));
+                const song = await songPlays().then(() => true, () => false);
+                const mid = await state();
                 await c.held.release();
                 await wait(4000);
-                const after = await state(), lines = playerLog.slice(logAt);
+                const songOn = () => page.evaluate(() => { const o = document.querySelector('audio.mediaPlayerAudio'); return !!o && !o.paused; });
+                const after = await state(), still = await songOn();
+                const starts = reports.filter(r => r.kind === 'Start' && norm(r.item) === norm(f1) && r.s >= c.from);
+                check('a book\'s file loads from idle, a song is picked and plays, then the file comes: the song alone plays, no start reported for the book',
+                    c.ready && c.before.player === null && song && mid.player === 'htmlaudioplayer' && !!mid.el && !mid.el.src && after.player === 'htmlaudioplayer'
+                    && !!after.el && !after.el.src && after.el.paused && still && starts.length === 0, { ready: c.ready, before: c.before, song, mid, after, still, starts });
+                await call('stop', false);
+                await wait(2500);
+                const stopped = await state(), silent = !(await songOn()), lines = playerLog.slice(logAt);
+                check('...then Stop: the song\'s player\'s, nothing plays, DogEar\'s player stops nothing',
+                    silent && stopped.player === null && !lines.some(l => /^player stop between two items/.test(l)), { stopped, silent, lines });
+                const again = await nextPlays();
+                check('...and the book started again plays', again, { again });
                 await stopAndSettle().catch(() => {});
-                check('decision 5\'s state: a book loads from idle, a song moves to its next one, Stop: the song\'s player\'s, DogEar\'s book isn\'t stopped',
-                    c.ready && moving.player === 'htmlaudioplayer' && !lines.some(l => /^player stop between two items/.test(l)) && after.el && after.el.src,
-                    { ready: c.ready, moving, after, lines });
             }
         }
 
