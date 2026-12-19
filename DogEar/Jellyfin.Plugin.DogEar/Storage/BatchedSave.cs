@@ -1,5 +1,8 @@
 using System;
+using System.Text.Json;
 using System.Threading;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Jellyfin.Plugin.DogEar.Storage;
 
@@ -7,7 +10,9 @@ namespace Jellyfin.Plugin.DogEar.Storage;
 /// Writes a store's data to its JSON file in batches rather than on every change: a change marks it dirty, and a timer
 /// or <see cref="Flush"/> (playback stopping, shutdown) saves a snapshot. The snapshot is taken under the store's lock and
 /// written outside it; <see cref="JsonFile.Write"/> drops an older snapshot that lands after a newer one. A write that
-/// fails is tried again with the next save.
+/// fails is tried again with the next save. Nothing is snapshotted or written while the file is unread
+/// (<see cref="JsonFile.Unread"/>): the changes stay in memory, and <see cref="ReadAgainWith"/> settles them once the
+/// file reads (the file's data wins) or is a fresh start (they are saved).
 /// </summary>
 public sealed class BatchedSave : IDisposable
 {
@@ -15,6 +20,7 @@ public sealed class BatchedSave : IDisposable
     private readonly object _lock;
     private readonly Func<string> _serialize;
     private readonly Timer? _timer;
+    private readonly ILogger _logger;
     private bool _dirty;
     private long _version;
 
@@ -22,9 +28,11 @@ public sealed class BatchedSave : IDisposable
     /// <param name="storeLock">The lock that guards the store's data; <paramref name="serialize"/> runs under it.</param>
     /// <param name="serialize">Serializes the store's data.</param>
     /// <param name="every">How often changes are saved; null to save only on <see cref="Flush"/>.</param>
-    public BatchedSave(JsonFile file, object storeLock, Func<string> serialize, TimeSpan? every)
+    /// <param name="logger">The store's logger (none: nothing logged).</param>
+    public BatchedSave(JsonFile file, object storeLock, Func<string> serialize, TimeSpan? every, ILogger? logger = null)
     {
         _file = file;
+        _logger = logger ?? NullLogger.Instance;
         _lock = storeLock;
         _serialize = serialize;
         if (every is { } period)
@@ -58,6 +66,11 @@ public sealed class BatchedSave : IDisposable
                 return true;
             }
 
+            if (_file.Unread)
+            {
+                return false; // kept in memory (see the remarks): the file may hold everyone's data
+            }
+
             json = _serialize();
             version = _version;
         }
@@ -79,9 +92,62 @@ public sealed class BatchedSave : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Reads the store's file again while it is unread (<see cref="JsonFile.ReadAgainWith"/>). Once it reads,
+    /// <paramref name="swap"/> puts its data in place of the store's, under the store's lock: changes made meanwhile are
+    /// dropped and logged (the file wins, R4 decision 1). Once it is a fresh start (believed missing, or broken and moved
+    /// aside), the store keeps what it has and saves it at once. <paramref name="settled"/>, if given, runs after either,
+    /// under the store's lock.
+    /// </summary>
+    public void ReadAgainWith<T>(Action<T?> swap, Action? settled = null, JsonSerializerOptions? options = null)
+        where T : class
+    {
+        _file.ReadAgainWith<T>(
+            (data, read) =>
+            {
+                lock (_lock)
+                {
+                    if (!_file.Unread)
+                    {
+                        return; // settled meanwhile
+                    }
+
+                    if (read)
+                    {
+                        swap(data);
+                    }
+
+                    if (!_file.Settle(read, _version))
+                    {
+                        return; // disposed meanwhile
+                    }
+
+                    settled?.Invoke();
+
+                    if (read)
+                    {
+                        if (_dirty)
+                        {
+                            _logger.LogWarning("DogEar: {Path} reads again; changes made while it couldn't be read are dropped, the file's data kept", _file.Path);
+                        }
+
+                        _dirty = false;
+                        return;
+                    }
+
+                    MarkDirty();
+                }
+
+                Flush(); // once the store's lock is let go, as every save
+            },
+            options);
+    }
+
+    /// <summary>Stops the timer, tries a last save, and stops reading the file again.</summary>
     public void Dispose()
     {
         _timer?.Dispose();
         Flush();
+        _file.Dispose();
     }
 }

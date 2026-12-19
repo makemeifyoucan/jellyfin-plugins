@@ -397,6 +397,7 @@ public sealed partial class BookService
         // Keep a copy so the cover survives a rename of the book's folder (the override stores its full path). The
         // upload is written straight there and Jellyfin reads it from there, so it is never held in memory whole.
         var copy = System.IO.Path.Combine(_overrides.CoverDirectory, Guid.NewGuid().ToString("N") + extension);
+        _overrides.MakeCoverDirectory(); // its folder may have been out of reach when the plugin started
         try
         {
             var output = System.IO.File.Create(copy);

@@ -23,7 +23,7 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// once. A user sees the new books of the series they have started, until the book is in the library or after
 /// <see cref="Shown"/>.
 /// </summary>
-public sealed class NewInSeries
+public sealed class NewInSeries : IDisposable
 {
     /// <summary>How long a new book stays on the home row.</summary>
     public static readonly TimeSpan Shown = TimeSpan.FromDays(30);
@@ -37,7 +37,7 @@ public sealed class NewInSeries
     private readonly Storage.BatchedSave _save;
     private readonly ILogger<NewInSeries> _logger;
     private readonly object _lock = new();
-    private readonly NewInSeriesData _data;
+    private NewInSeriesData _data;
 
     public NewInSeries(SeriesLookup series, BookService books, IUserManager users, IApplicationPaths paths, ILogger<NewInSeries> logger)
     {
@@ -47,8 +47,12 @@ public sealed class NewInSeries
         _logger = logger;
         var file = new Storage.JsonFile(paths, "new-in-series.json", logger);
         _data = file.Read<NewInSeriesData>() ?? new();
-        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_data), every: null); // saved after each check
+        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_data), every: null, logger); // saved after each check
+        _save.ReadAgainWith<NewInSeriesData>(read => _data = read ?? new());
     }
+
+    /// <summary>Tries a last save, and stops reading the file again.</summary>
+    public void Dispose() => _save.Dispose();
 
     public static string KeyOf(string series, string? author) => series.Trim().ToLowerInvariant() + "\n" + (author ?? string.Empty).Trim().ToLowerInvariant();
 

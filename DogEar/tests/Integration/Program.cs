@@ -25,6 +25,12 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 int pass = 0, fail = 0;
 void Check(string n, bool ok, string? d = null) { if (ok) pass++; else { fail++; Console.WriteLine($"FAIL {n} {d}"); } }
+// Disposes what a test built once it is done with it, so no store's read again outlives its test (a store or a data file
+// left unread would hold DogEar's work in every test after it). Through IDisposable, which not all of them have had.
+void Release(params object?[] made) { foreach (var o in made) { (o as IDisposable)?.Dispose(); } }
+// A data file written, or read, once.
+void WriteOnce(IApplicationPaths at, string name, string json) { var f = new Jellyfin.Plugin.DogEar.Storage.JsonFile(at, name, NullLogger.Instance); f.Write(json); Release(f); }
+T? ReadOnce<T>(IApplicationPaths at, string name) where T : class { var f = new Jellyfin.Plugin.DogEar.Storage.JsonFile(at, name, NullLogger.Instance); var read = f.Read<T>(); Release(f); return read; }
 
 // ---------- fakes for Jellyfin service interfaces (DispatchProxy)
 var events = new Dictionary<string, Delegate>();
@@ -597,6 +603,7 @@ Check("reset", !svc.GetResume(mist, user).IsStarted);
 store.Flush();
 var store2 = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
 Check("persisted", store2.Get(user.Id, phm.Id)?.P > 0 && store2.GetBookmarks(user.Id, mist.Id).Count == 1);
+store2.Dispose();
 
 
 // ---------- 1.1: set position without playing
@@ -630,6 +637,7 @@ Check("remove series + revert title", edited.Series is null && edited.Title == "
 Check("an emptied year stays empty", edited.Year is null && mistFolder.ProductionYear is null && svc.GetEditInfo(edited).Year is null, $"{edited.Year} {mistFolder.ProductionYear}");
 var overrides2 = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
 Check("overrides persisted", overrides2.Get(mist.Key)?.Series == "");
+overrides2.Dispose();
 // An edit whose write fails (dogear-edit-save-ignored; here the write's temporary file has a folder at its name, as a full
 // disk or a read-only folder would fail it): it stays in effect, the store says it isn't saved, and the next write that
 // works saves it, the next change's or the last try at shutdown. It used to be answered as saved and lost at a restart.
@@ -921,6 +929,7 @@ scanState.Flush();
 Check("scan state persisted", File.Exists(Path.Combine(tmp, "Audiobooks", "scan-state.json")));
 var reloaded = new ScanState(paths, NullLogger<ScanState>.Instance);
 Check("scan state survives restart", reloaded.TriedRecently(multiBook.Key + "|" + multiBook.Title + "|" + multiBook.Author));
+reloaded.Dispose();
 
 // ---------- 1.4: Recently Added = books never started; Continue Listening merges series without duplicates
 var anyBook = index.FindByAnyId(fresh.Id)!;
@@ -1223,6 +1232,7 @@ orderFile.Write("\"older\"", 1);
 Check("storage: an older snapshot never overwrites a newer one", orderFile.Read<string>() == "newer");
 orderFile.Delete();
 Check("storage: delete", !File.Exists(orderFile.Path) && orderFile.Read<string>() is null);
+Release(orderFile);
 
 var bmBook = Guid.NewGuid();
 store.AddBookmark(user.Id, bmBook, 3, 100, "copy test");
@@ -1361,7 +1371,7 @@ var lateUsers = Fake<IUserManager>.Create((m, a) =>
 var latePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? Path.Combine(work + "-late") : Common(m, a));
 // An earlier convert's migration of one of the same files, not applied yet: the failed change puts it back.
 var lateEarlier = new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(lateDir, "01 One.m4b"), Path.Combine(lateDir, "02 Two.mp3") }, OldBookId = Guid.NewGuid() };
-new Jellyfin.Plugin.DogEar.Storage.JsonFile(latePaths, "combine-pending.json", NullLogger.Instance).Write(JsonSerializer.Serialize(new[] { lateEarlier }));
+WriteOnce(latePaths, "combine-pending.json", JsonSerializer.Serialize(new[] { lateEarlier }));
 using (var lateCombiner = new M4bCombiner(index, svc, store, overrides, lateUsers, userDataMgr, encoder, libMonitor, sessions, latePaths, NullLogger<M4bCombiner>.Instance))
 {
     Check("combine, a listener during the record: starts", await lateCombiner.StartAsync(lateBook, false, AudioFormat.Aac, default) is null);
@@ -1394,7 +1404,7 @@ var unsavedBook = new Book { Key = unsavedBookDir, Id = unsavedRep.Id, LibraryId
 var unsavedCombinePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? unsavedWork : Common(m, a));
 // An earlier convert's migration of one of the same files, not applied yet: the failed record must not drop it.
 var unsavedEarlier = new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(unsavedBookDir, "01 One.m4b"), Path.Combine(unsavedBookDir, "02 Two.mp3") }, OldBookId = Guid.NewGuid() };
-new Jellyfin.Plugin.DogEar.Storage.JsonFile(unsavedCombinePaths, "combine-pending.json", NullLogger.Instance).Write(JsonSerializer.Serialize(new[] { unsavedEarlier }));
+WriteOnce(unsavedCombinePaths, "combine-pending.json", JsonSerializer.Serialize(new[] { unsavedEarlier }));
 var pendingBlock = Path.Combine(unsavedWork, "Audiobooks", "combine-pending.json.tmp");
 Directory.CreateDirectory(pendingBlock);
 using (var unsavedCombiner = new M4bCombiner(index, svc, store, overrides, Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a)), userDataMgr, encoder, libMonitor, sessions, unsavedCombinePaths, NullLogger<M4bCombiner>.Instance))
@@ -1407,7 +1417,7 @@ using (var unsavedCombiner = new M4bCombiner(index, svc, store, overrides, Fake<
         $"{unsavedStatus.State} {unsavedStatus.Message} | {string.Join(",", Directory.EnumerateFiles(unsavedBookDir, "*", SearchOption.AllDirectories).Select(Path.GetFileName))}");
     Directory.Delete(pendingBlock);
     await unsavedCombiner.ApplyPendingAsync(Array.Empty<Book>()); // the next rebuild writes the list again
-    var unsavedKept = new Jellyfin.Plugin.DogEar.Storage.JsonFile(unsavedCombinePaths, "combine-pending.json", NullLogger.Instance).Read<List<M4bCombiner.PendingMigration>>();
+    var unsavedKept = ReadOnce<List<M4bCombiner.PendingMigration>>(unsavedCombinePaths, "combine-pending.json");
     Check("combine, its record not saved: the earlier migration of the same files it would have replaced is kept",
         unsavedKept is [{ } stillThere] && stillThere.OldBookId == unsavedEarlier.OldBookId, JsonSerializer.Serialize(unsavedKept));
 }
@@ -1954,7 +1964,7 @@ var yoPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConf
 var yoItem = FileItem("/x/year-one/Year One.m4b", 10, "Year One");
 var yoPending = new M4bCombiner.PendingMigration { NewPath = yoItem.Path, NewPaths = new() { yoItem.Path }, OldBookId = Guid.NewGuid(), OldFileIds = new() { Guid.NewGuid() } };
 yoPending.Positions.Add(new M4bCombiner.PendingPosition { UserId = user.Id, Finished = true, LastActivityUtc = DateTime.MinValue.AddDays(1) });
-new Jellyfin.Plugin.DogEar.Storage.JsonFile(yoPaths, "combine-pending.json", NullLogger.Instance).Write(JsonSerializer.Serialize(new[] { yoPending }));
+WriteOnce(yoPaths, "combine-pending.json", JsonSerializer.Serialize(new[] { yoPending }));
 using (var yoCombiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, yoPaths, NullLogger<M4bCombiner>.Instance))
 {
     var yoBook = new Book { Key = "/x/year-one", Id = yoItem.Id, LibraryId = libId, Representative = yoItem, Files = new[] { yoItem }, Title = "Year One", FolderTitle = "Year One", FolderPath = "/x/year-one", DateAdded = DateTime.UtcNow };
@@ -2807,6 +2817,7 @@ Check("unreadable data file: read as empty, kept aside", brokenFile.Read<Diction
     && Directory.GetFiles(Path.Combine(tmp, "Audiobooks"), "broken-test.json.unreadable-*").Length == 1);
 brokenFile.Write("{\"a\":1}");
 Check("unreadable data file: the copy survives the next save", Directory.GetFiles(Path.Combine(tmp, "Audiobooks"), "broken-test.json.unreadable-*").Length == 1 && brokenFile.Read<Dictionary<string, int>>()?["a"] == 1);
+Release(brokenFile);
 
 // ---------- edits: the store hands out copies
 overrides.Set("/copy/test", new BookOverride { Title = "Stored", Genres = new[] { "A" } });
@@ -2860,6 +2871,7 @@ Check("settings: per user", store.GetSettings(other.Id, setBook.Id) is ({ Speed:
 store.Flush();
 var storeAgain = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
 Check("settings: saved with progress", storeAgain.GetSettings(user.Id, setBook.Id) is ({ Speed: 1.25, Boost: true }, 1.25));
+storeAgain.Dispose();
 var renamedAway = Guid.NewGuid();
 store.SaveSettings(user.Id, renamedAway, 2.0, null, null, null);
 store.Flush();
@@ -2868,6 +2880,7 @@ store.Flush();
 var storeMoved = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
 Check("settings: moved onto a book with its own, the old ones are gone from the file too", movedOnto == 0 && storeMoved.GetSettings(user.Id, renamedAway).Book.Speed is null
     && storeMoved.GetSettings(user.Id, setBook.Id).Book.Speed == 1.25, storeMoved.GetSettings(user.Id, renamedAway).Book.Speed?.ToString());
+storeMoved.Dispose();
 store.SaveSleep(user.Id, "30", 22);
 store.SaveSleep(user.Id, "chapter", null);
 Check("sleep timer: the last choice and the bedtime hour, the user's for every book", svc.ToDetail(index.FindByAnyId(hp[1].Id)!, user).Settings is { SleepTimer: "chapter", BedtimeHour: 22 }
@@ -3405,6 +3418,7 @@ Check("new in series: in the library, it isn't new any more", news.For(user, 10)
 await news.CheckAsync(default);
 var newsAgain = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: kept across restarts", newsAgain.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }) && await newsAgain.CheckAsync(default) == 0);
+Release(newsAgain);
 // A box set ("1-3") listed before box sets had their own key was recorded under its first number: not news after the update.
 var newsFile = Path.Combine(tmp, "Audiobooks", "new-in-series.json");
 File.WriteAllText(newsFile, File.ReadAllText(newsFile).Replace("\"RangesKeyed\":true", "\"RangesKeyed\":false", StringComparison.Ordinal));
@@ -3413,6 +3427,7 @@ Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN
     ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow), ("B0CBOXED13", "1-3", "BK_A", "The Children of Time Trilogy", "2024-01-01"));
 var newsUpdated = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: a box set recorded before the update isn't news", await newsUpdated.CheckAsync(default) == 0 && newsUpdated.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }));
+Release(newsUpdated);
 Check("new in series: a box set new since the last look is new, beside book 1", await news.CheckAsync(default) == 1 && news.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "1-3", "4" }),
     string.Join(",", news.For(user, 10).Select(n => n.Sequence)));
 Jellyfin.Plugin.DogEar.Plugin.Config.ShowNewInSeriesShelf = false;
@@ -3428,6 +3443,7 @@ var oneFailingDir = DataDirWith();
 var strangerFirst = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { stranger, user } : Common(m, a));
 var oneFailingNews = new NewInSeries(newsLookup, svc, strangerFirst, PathsAt(oneFailingDir), NullLogger<NewInSeries>.Instance);
 await oneFailingNews.CheckAsync(default);
+Release(oneFailingNews);
 TestRoot.Failing.Remove(stranger.Id);
 var oneFailingFile = Path.Combine(oneFailingDir, "Audiobooks", "new-in-series.json");
 Check("new in series: one user's libraries can't be read: the check still looks at the other users",
@@ -3974,6 +3990,263 @@ Check("auto-resume: the device's name can't start log lines", resumeLines.Count 
 sessionList.Remove(diagSession);
 
 // ---------- two copies of the plugin in one server (TwoCopies.cs)
+// ---------- stored data: a file that is there but can't be read is never written over, and is read again (R4)
+// The intervals, hooks and opener are reached by name: on a version without them nothing is set, and the checks fail on
+// what the stores do.
+var dogEarAssembly = typeof(Jellyfin.Plugin.DogEar.Storage.JsonFile).Assembly;
+void SetStatic(string type, string name, object? value) =>
+    dogEarAssembly.GetType(type)?.GetProperty(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.SetValue(null, value);
+object? GetStatic(string type, string name) =>
+    dogEarAssembly.GetType(type)?.GetProperty(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null);
+const string JsonFileType = "Jellyfin.Plugin.DogEar.Storage.JsonFile";
+const string StoredReadType = "Jellyfin.Plugin.DogEar.Storage.StoredRead";
+var (readAgainFirst, readAgainEvery) = (GetStatic(JsonFileType, "ReadAgainFirst"), GetStatic(JsonFileType, "ReadAgainEvery"));
+SetStatic(JsonFileType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
+SetStatic(JsonFileType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
+bool Soon(Func<bool> cond, int ms = 3000) => SpinWait.SpinUntil(cond, ms);
+string DataFile(string dir, string name) => Path.Combine(dir, "Audiobooks", name);
+var alice = Guid.NewGuid();
+var bob = Guid.NewGuid();
+// A data folder whose progress.json holds alice's place in Project Hail Mary.
+string WithAlice()
+{
+    var dir = DataDirWith();
+    using var first = new ProgressStore(PathsAt(dir), NullLogger<ProgressStore>.Instance);
+    first.Set(alice, phm.Id, 4321, false, null);
+    first.Flush();
+    return dir;
+}
+
+// U1: progress.json held at start (a lock, a stalled mount): kept as it is, read once it can be, with alice's place in it;
+// the place recorded meanwhile is dropped (the file wins, R4 decision 1). It was moved aside and everyone's places lost.
+var heldAtStart = WithAlice();
+var aliceFile = File.ReadAllText(DataFile(heldAtStart, "progress.json"));
+var u1Hold = Hold(heldAtStart, "progress.json");
+using (var u1Store = new ProgressStore(PathsAt(heldAtStart), NullLogger<ProgressStore>.Instance))
+{
+    var emptyWhileHeld = u1Store.Get(alice, phm.Id) is null;
+    u1Store.Set(bob, phm.Id, 99, false, null);
+    u1Store.Flush();
+    u1Hold.Position = 0;
+    var untouchedWhileHeld = new StreamReader(u1Hold, leaveOpen: true).ReadToEnd() == aliceFile; // read through the hold
+    u1Hold.Dispose();
+    var readAgain = Soon(() => u1Store.Get(alice, phm.Id) is not null);
+    Check("stored data: a progress file held at start is kept, nothing saved over it, and read again once let go: everyone's places there",
+        emptyWhileHeld && untouchedWhileHeld && readAgain && u1Store.Get(alice, phm.Id)?.P == 4321 && KeptAside(heldAtStart, "progress.json").Length == 0,
+        $"{emptyWhileHeld} {untouchedWhileHeld} {readAgain} {KeptAside(heldAtStart, "progress.json").Length}");
+    Check("stored data: a place recorded while the file couldn't be read is dropped once it reads (the file wins)", u1Store.Get(bob, phm.Id) is null);
+}
+
+// A file where the data folder goes: the stores are built (their constructors threw, and with them Jellyfin's start),
+// save nothing meanwhile, and once it is gone they read (no file, twice: a fresh start, what they hold saved) and a
+// cover can be saved.
+var blockedRoot = Directory.CreateTempSubdirectory("abp-blocked").FullName;
+File.WriteAllText(Path.Combine(blockedRoot, "Audiobooks"), "a file where the data folder goes");
+Exception? blockedThrew = null;
+ProgressStore? blockedStore = null;
+BookOverrides? blockedEdits = null;
+try
+{
+    blockedStore = new ProgressStore(PathsAt(blockedRoot), NullLogger<ProgressStore>.Instance);
+    blockedEdits = new BookOverrides(PathsAt(blockedRoot), NullLogger<BookOverrides>.Instance);
+}
+catch (Exception ex)
+{
+    blockedThrew = ex;
+}
+
+if (blockedStore is not null && blockedEdits is not null)
+{
+    blockedStore.Set(alice, phm.Id, 777, false, null);
+    blockedStore.Flush();
+    blockedEdits.Set("/blocked/book", new BookOverride { Title = "Kept in memory" });
+    var unsavedWhileBlocked = blockedEdits.Unsaved && File.Exists(Path.Combine(blockedRoot, "Audiobooks"));
+    File.Delete(Path.Combine(blockedRoot, "Audiobooks"));
+    var savedOnce = Soon(() => File.Exists(DataFile(blockedRoot, "overrides.json")) && File.Exists(DataFile(blockedRoot, "progress.json")) && !blockedEdits.Unsaved);
+    Check("stored data: a file where the data folder goes: the stores are built, save nothing, and save what they hold once the folder can be made",
+        unsavedWhileBlocked && savedOnce && File.ReadAllText(DataFile(blockedRoot, "overrides.json")).Contains("Kept in memory", StringComparison.Ordinal)
+        && File.ReadAllText(DataFile(blockedRoot, "progress.json")).Contains(alice.ToString(), StringComparison.Ordinal)
+        && Directory.Exists(blockedEdits.CoverDirectory) && !blockedEdits.Unsaved, $"{unsavedWhileBlocked} {savedOnce}");
+}
+else
+{
+    Check("stored data: a file where the data folder goes: the stores are built, save nothing, and save what they hold once the folder can be made", false, blockedThrew?.Message);
+}
+
+Release(blockedStore, blockedEdits);
+
+// A dangling link where the data folder goes: unread at every read again, however long, and nothing saved.
+var danglingRoot = Directory.CreateTempSubdirectory("abp-dangling").FullName;
+File.CreateSymbolicLink(Path.Combine(danglingRoot, "Audiobooks"), Path.Combine(danglingRoot, "gone", "Audiobooks"));
+Exception? danglingThrew = null;
+ProgressStore? danglingStore = null;
+var readAgains = 0;
+try
+{
+    danglingStore = new ProgressStore(PathsAt(danglingRoot), NullLogger<ProgressStore>.Instance);
+    SetStatic(JsonFileType, "BeforeReadAgain", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f => { if (f.Path.StartsWith(danglingRoot, StringComparison.Ordinal)) { Interlocked.Increment(ref readAgains); } }));
+    danglingStore.Set(alice, phm.Id, 1, false, null);
+    Soon(() => Volatile.Read(ref readAgains) >= 4);
+    danglingStore.Flush();
+}
+catch (Exception ex)
+{
+    danglingThrew = ex;
+}
+
+SetStatic(JsonFileType, "BeforeReadAgain", null);
+Release(danglingStore);
+Check("stored data: a dangling link where the data folder goes: read again and again, nothing saved, the link left as it is",
+    danglingThrew is null && readAgains >= 4 && new FileInfo(Path.Combine(danglingRoot, "Audiobooks")).LinkTarget is not null && !Directory.Exists(Path.Combine(danglingRoot, "gone")),
+    $"{danglingThrew?.Message} {readAgains}");
+
+// A save while the file is read again, between its read and the store's callback: nothing written, and the file's data
+// swapped in after.
+var midReadDir = WithAlice();
+var midReadText = File.ReadAllText(DataFile(midReadDir, "progress.json"));
+var midReadHold = Hold(midReadDir, "progress.json");
+using (var midReadStore = new ProgressStore(PathsAt(midReadDir), NullLogger<ProgressStore>.Instance))
+{
+    var midReadDone = false;
+    string? midReadOnDisk = null;
+    SetStatic(JsonFileType, "AfterReadAgainRead", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f =>
+    {
+        if (!f.Path.StartsWith(midReadDir, StringComparison.Ordinal) || midReadDone)
+        {
+            return;
+        }
+
+        midReadDone = true;
+        midReadStore.Set(bob, phm.Id, 55, false, null);
+        midReadStore.Flush();
+        midReadOnDisk = File.ReadAllText(f.Path);
+    }));
+    midReadHold.Dispose();
+    var swapped = Soon(() => midReadStore.Get(alice, phm.Id) is not null);
+    SetStatic(JsonFileType, "AfterReadAgainRead", null);
+    Check("stored data: a save between a read again's read and its callback writes nothing, and the file's data is swapped in after",
+        midReadDone && midReadOnDisk == midReadText && swapped && midReadStore.Get(bob, phm.Id) is null && File.ReadAllText(DataFile(midReadDir, "progress.json")) == midReadText,
+        $"{midReadDone} {swapped}");
+}
+
+// A read again held until its store is disposed: it swaps nothing, writes nothing, and isn't set again.
+var disposedDir = WithAlice();
+var disposedText = File.ReadAllText(DataFile(disposedDir, "progress.json"));
+var disposedHold = Hold(disposedDir, "progress.json");
+var disposedStore = new ProgressStore(PathsAt(disposedDir), NullLogger<ProgressStore>.Instance);
+disposedStore.Set(bob, phm.Id, 66, false, null);
+using (var reachedRead = new ManualResetEventSlim())
+using (var letRead = new ManualResetEventSlim())
+{
+    var disposedReads = 0;
+    SetStatic(JsonFileType, "BeforeReadAgain", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f =>
+    {
+        if (f.Path.StartsWith(disposedDir, StringComparison.Ordinal) && Interlocked.Increment(ref disposedReads) == 1)
+        {
+            reachedRead.Set();
+            letRead.Wait(5000);
+        }
+    }));
+    var reached = reachedRead.Wait(3000);
+    disposedHold.Dispose();
+    disposedStore.Dispose();
+    letRead.Set();
+    await Task.Delay(1200); // three read-again intervals
+    SetStatic(JsonFileType, "BeforeReadAgain", null);
+    Check("stored data: a read again under way as its store is disposed swaps nothing, writes nothing, and isn't set again",
+        reached && disposedStore.Get(alice, phm.Id) is null && File.ReadAllText(DataFile(disposedDir, "progress.json")) == disposedText && disposedReads == 1,
+        $"{reached} {disposedReads}");
+}
+
+// A read again that throws (here between its read and the store's callback) is logged and tried again.
+var throwsDir = WithAlice();
+var throwsHold = Hold(throwsDir, "progress.json");
+var throwsLines = new List<string>();
+using (var throwsStore = new ProgressStore(PathsAt(throwsDir), new Lines<ProgressStore>(throwsLines)))
+{
+    var thrown = 0;
+    SetStatic(JsonFileType, "AfterReadAgainRead", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f =>
+    {
+        if (f.Path.StartsWith(throwsDir, StringComparison.Ordinal) && Interlocked.Increment(ref thrown) == 1)
+        {
+            throw new InvalidOperationException("a test's failure");
+        }
+    }));
+    throwsHold.Dispose();
+    var readAfterThrow = Soon(() => throwsStore.Get(alice, phm.Id) is not null);
+    SetStatic(JsonFileType, "AfterReadAgainRead", null);
+    bool LoggedThrow() { lock (throwsLines) { return throwsLines.Any(l => l.StartsWith("Error:", StringComparison.Ordinal) && l.Contains("tried again", StringComparison.Ordinal)); } }
+    Check("stored data: a read again that throws is logged and tried again", readAfterThrow && thrown >= 2 && LoggedThrow(), $"{readAfterThrow} {thrown}");
+}
+
+// The read rule: an I/O error, or any other error, from opening the file is Unavailable: the file is kept and nothing is
+// saved over it, until it reads.
+var originalOpener = GetStatic(StoredReadType, "Opener") as Func<string, Stream>;
+foreach (var (what, error) in new (string, Exception)[] { ("an I/O error", new IOException("Stale file handle")), ("another error", new InvalidOperationException("something else")) })
+{
+    var openerDir = WithAlice();
+    var openerText = File.ReadAllText(DataFile(openerDir, "progress.json"));
+    var failing = true;
+    SetStatic(StoredReadType, "Opener", new Func<string, Stream>(path => failing && path.StartsWith(openerDir, StringComparison.Ordinal) ? throw error : originalOpener!(path)));
+    using (var openerStore = new ProgressStore(PathsAt(openerDir), NullLogger<ProgressStore>.Instance))
+    {
+        openerStore.Set(bob, phm.Id, 77, false, null);
+        openerStore.Flush();
+        var keptWhileFailing = File.ReadAllText(DataFile(openerDir, "progress.json")) == openerText && KeptAside(openerDir, "progress.json").Length == 0;
+        failing = false;
+        var readOnceItCan = Soon(() => openerStore.Get(alice, phm.Id) is not null);
+        Check($"stored data: {what} opening a data file: unavailable, kept, nothing saved over it, and read once it can be",
+            originalOpener is not null && keptWhileFailing && readOnceItCan, $"{keptWhileFailing} {readOnceItCan}");
+    }
+}
+
+SetStatic(StoredReadType, "Opener", originalOpener);
+
+// After the file couldn't be read, no file once is not believed (a mount coming back can show an empty folder for a
+// moment): nothing saved. No file a second time in a row is: the store keeps what it holds and saves it, new-in-series.json
+// with no check run.
+var goneDir = WithAlice();
+var goneHold = Hold(goneDir, "progress.json");
+var goneNewsFile = DataFile(goneDir, "new-in-series.json");
+File.WriteAllText(goneNewsFile, "{}");
+var goneNewsHold = Hold(goneDir, "new-in-series.json");
+var goneTicks = 0;
+SetStatic(JsonFileType, "BeforeReadAgain", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f => { if (f.Path == DataFile(goneDir, "progress.json")) { Interlocked.Increment(ref goneTicks); } }));
+using (var goneStore = new ProgressStore(PathsAt(goneDir), NullLogger<ProgressStore>.Instance))
+{
+    var goneNews = new NewInSeries(newsLookup, svc, everyone, PathsAt(goneDir), NullLogger<NewInSeries>.Instance);
+    goneStore.Set(bob, phm.Id, 88, false, null);
+    File.Delete(DataFile(goneDir, "progress.json"));
+    File.Delete(goneNewsFile);
+    goneHold.Dispose();
+    goneNewsHold.Dispose();
+    Soon(() => Volatile.Read(ref goneTicks) >= 1);
+    await Task.Delay(150);
+    var nothingAfterOne = !File.Exists(DataFile(goneDir, "progress.json")) && !File.Exists(goneNewsFile);
+    var savedAfterTwo = Soon(() => File.Exists(DataFile(goneDir, "progress.json")) && File.Exists(goneNewsFile));
+    Check("stored data: after a file couldn't be read, no file once saves nothing; twice in a row, what the store holds is saved (new-in-series.json with no check run)",
+        nothingAfterOne && savedAfterTwo && File.ReadAllText(DataFile(goneDir, "progress.json")).Contains(bob.ToString(), StringComparison.Ordinal),
+        $"{nothingAfterOne} {savedAfterTwo} {goneTicks}");
+    Release(goneNews);
+}
+
+SetStatic(JsonFileType, "BeforeReadAgain", null);
+
+// combine-pending.json held at start: left in place, not moved aside (its list started empty and was lost).
+var pendingHeldDir = DataDirWith(("combine-pending.json", "[]"));
+var pendingHold = Hold(pendingHeldDir, "combine-pending.json");
+using (new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, PathsAt(pendingHeldDir), NullLogger<M4bCombiner>.Instance))
+{
+}
+
+pendingHold.Dispose();
+Check("stored data: combine-pending.json held at start is left in place, not moved aside",
+    File.Exists(DataFile(pendingHeldDir, "combine-pending.json")) && KeptAside(pendingHeldDir, "combine-pending.json").Length == 0);
+SetStatic(JsonFileType, "ReadAgainFirst", readAgainFirst);
+SetStatic(JsonFileType, "ReadAgainEvery", readAgainEvery);
+
+// What lived for the rest of the run, after its last use (the shared fixtures, read at the start, live on).
+Release(scanState, news, combiner, killedData, killedPending, slowState);
 await TwoCopies.Run(Check);
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");

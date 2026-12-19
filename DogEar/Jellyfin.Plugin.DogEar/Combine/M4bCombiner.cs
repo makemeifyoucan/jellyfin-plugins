@@ -117,6 +117,8 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     {
         _stopping.Dispose();
         _one.Dispose();
+        _pendingFile.Dispose();
+        _runningFile.Dispose();
     }
 
     /// <summary>Why nothing can be done with the book's files (null = they can be combined or converted).</summary>

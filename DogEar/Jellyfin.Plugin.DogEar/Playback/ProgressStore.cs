@@ -25,7 +25,15 @@ public sealed class ProgressStore : IDisposable
         var file = new Storage.JsonFile(paths, "progress.json", logger);
         _users = file.Read<Dictionary<Guid, UserProgress>>() ?? new();
         // Changes are written in batches (and at once when playback stops) rather than on every progress report.
-        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_users), TimeSpan.FromSeconds(30));
+        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_users), TimeSpan.FromSeconds(30), logger);
+        _save.ReadAgainWith<Dictionary<Guid, UserProgress>>(read =>
+        {
+            _users.Clear();
+            foreach (var (user, progress) in read ?? new())
+            {
+                _users[user] = progress;
+            }
+        });
     }
 
     // ------------------------------------------------------------------ positions

@@ -17,6 +17,7 @@ using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Configuration;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Metadata;
+using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
@@ -499,6 +500,47 @@ static class TwoCopies
             check($"copies: a copy of {version} that stands aside for 0.9.5.0 says to delete the running copy's folder to keep it, not its own",
                 StandsAsideIn(copyD) && lines.Count == 1 && lines[0].StartsWith(says, StringComparison.Ordinal), string.Join(" | ", lines));
         }
+
+        // A copy that stands aside never moves a data file aside or saves over one: the running copy decides (R4). A broken
+        // file stays in place; a file held at start and moved aside meanwhile (by the running copy) is left alone, with
+        // nothing written in its place.
+        var asideRoot = NewDir();
+        var asideData = Path.Combine(asideRoot, "plugins", "configurations", "Audiobooks");
+        Directory.CreateDirectory(asideData);
+        File.WriteAllText(Path.Combine(asideData, "progress.json"), "{ broken");
+        object NewStore(Assembly copy) => Activator.CreateInstance(In(copy, typeof(ProgressStore)), PathsIn(asideRoot),
+            Activator.CreateInstance(typeof(Microsoft.Extensions.Logging.Abstractions.NullLogger<>).MakeGenericType(In(copy, typeof(ProgressStore)))))!;
+        var storeType = In(copyD, typeof(ProgressStore));
+        void Saved(object store, Guid user)
+        {
+            storeType.GetMethod(nameof(ProgressStore.Set))!.Invoke(store, new object?[] { user, Guid.NewGuid(), 10L, false, null, null });
+            storeType.GetMethod(nameof(ProgressStore.Flush))!.Invoke(store, null);
+        }
+
+        var asideStore = NewStore(copyD);
+        Saved(asideStore, Guid.NewGuid());
+        check("copies: a copy that stands aside leaves a broken data file in place, and saves nothing over it",
+            StandsAsideIn(copyD) && File.ReadAllText(Path.Combine(asideData, "progress.json")) == "{ broken" && Directory.GetFiles(asideData).Length == 1,
+            Files(asideRoot));
+        ((IDisposable)asideStore).Dispose();
+
+        var fileType = copyD.GetType("Jellyfin.Plugin.DogEar.Storage.JsonFile");
+        void Interval(string name, TimeSpan value) => fileType?.GetProperty(name)?.SetValue(null, value);
+        Interval("ReadAgainFirst", TimeSpan.FromMilliseconds(50));
+        Interval("ReadAgainEvery", TimeSpan.FromMilliseconds(100));
+        File.WriteAllText(Path.Combine(asideData, "progress.json"), "{}");
+        var asideHold = new FileStream(Path.Combine(asideData, "progress.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var heldAside = NewStore(copyD);
+        File.Move(Path.Combine(asideData, "progress.json"), Path.Combine(asideData, "progress.json.unreadable-test"));
+        asideHold.Dispose();
+        Saved(heldAside, Guid.NewGuid());
+        await Task.Delay(600); // several reads again
+        Saved(heldAside, Guid.NewGuid());
+        check("copies: a copy that stands aside writes nothing at a read again that finds its file moved aside",
+            !File.Exists(Path.Combine(asideData, "progress.json")) && Directory.GetFiles(asideData).Length == 1, Files(asideRoot));
+        ((IDisposable)heldAside).Dispose();
+        Interval("ReadAgainFirst", TimeSpan.FromSeconds(2));
+        Interval("ReadAgainEvery", TimeSpan.FromSeconds(30));
     }
 
     private static string NewDir()
