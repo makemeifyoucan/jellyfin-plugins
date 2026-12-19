@@ -486,12 +486,9 @@ function makeHtmlVideoPlayer(window, deps) {
             .then(elem => window.Promise.resolve().then(() => setCurrentSrc(elem, playOptions)));
     };
 
-    // V 593-666, the plain element path (V 651-665): no hls.js, flv.js, tracks or CORS credentials setting
+    // V 593-666, the plain element path (V 651-665): no hls.js, tracks or CORS credentials setting; flv.js refused
     function setCurrentSrc(elem, playOptions) {
         elem.removeEventListener('error', onError);
-        if (playOptions.playMethod !== 'Transcode' && (playOptions.mediaSource.Container || '').toUpperCase() === 'FLV') {
-            return window.Promise.reject(new Error('flv.js is not modelled (V 649-650)'));
-        }
         let val = playOptions.url;
         const seconds = (playOptions.playerStartPositionTicks || 0) / 10000000; // V 600-602
         if (seconds) {
@@ -501,6 +498,9 @@ function makeHtmlVideoPlayer(window, deps) {
         const crossOrigin = h.getCrossOriginValue(playOptions.mediaSource);
         if (crossOrigin) {
             elem.crossOrigin = crossOrigin;
+        }
+        if (playOptions.playMethod !== 'Transcode' && (playOptions.mediaSource.Container || '').toUpperCase() === 'FLV') {
+            return window.Promise.reject(new Error('flv.js is not modelled (V 649-650)'));
         }
         elem.autoplay = true;
         // V 654: the CORS credentials setting is off, read a turn later (webSettings.js getIncludeCorsCredentials)

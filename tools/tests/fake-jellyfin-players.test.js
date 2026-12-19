@@ -462,14 +462,17 @@ async function normalization() {
 
 // ---- the video player: an FLV
 
-// V 649-650: a direct play of an FLV goes to flv.js, which is not modelled: the play is refused; a transcode isn't.
+// V 649-650: a direct play of an FLV goes to flv.js, which is not modelled: the play is refused, after the play options
+// and the element's crossOrigin are set as 12.4 sets them first (V 628, V 642-645); a transcode isn't refused.
 async function videoFlv() {
     const mediaSource = { Id: 's1', IsRemote: false, Container: 'flv' };
-    const outcome = more => videoPage().player.play(videoInfo('s1', Object.assign({ mediaSource }, more))).then(() => 'played', e => e.message);
+    let t;
+    const outcome = more => (t = videoPage()).player.play(videoInfo('s1', Object.assign({ mediaSource }, more))).then(() => 'played', e => e.message);
     const flv = await outcome();
+    const setFirst = [t.player._currentPlayOptions && t.player._currentPlayOptions.mediaSource === mediaSource, t.element().crossOrigin];
     const transcoded = await outcome({ playMethod: 'Transcode' });
-    pinned('video: a direct play of an FLV is refused (flv.js); a transcode plays', [flv, transcoded],
-        ['flv.js is not modelled (V 649-650)', 'played']);
+    pinned('video: a direct play of an FLV is refused (flv.js), its options and crossOrigin set first; a transcode plays',
+        [flv, setFirst, transcoded], ['flv.js is not modelled (V 649-650)', [true, 'anonymous'], 'played']);
 }
 
 // ---- the run
