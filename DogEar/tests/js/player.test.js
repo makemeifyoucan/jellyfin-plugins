@@ -2680,6 +2680,27 @@ run(async () => {
             && reportsOf(t, 'start', 'b2').length === 1 && notPlayed(t) === 0 && stopsBetween(t) === 0 && t.hub.lastStop() === 0, { between, item: t.hub.item() && t.hub.item().Id });
         done(t, 'stop of another player');
     }
+    {
+        // A stop naming this player while another player is current (Jellyfin's own, left with nothing loaded as a
+        // book's file comes after a song) isn't the user's Stop: nothing that follows the current player names this one
+        // then. The book goes on.
+        const B = book('b2', 20), S = { Id: 's1', Name: 'Song', Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' }, g = gatedNext('b2');
+        const t = await setup({ items: { a1: book('a1', 30), b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [book('a1', 30)] }); // this player's first play: it watches playbackManager from here
+        await turns();
+        await t.pm.play({ items: [S] });
+        await turns();
+        t.pm.play({ items: [B] }).catch(() => {});
+        await turns();
+        const coming = t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer && !t.pm.jellyfinPlayer.holds && t.hub.item() === null;
+        await t.pm.stop(t.player);
+        g.release();
+        await turns();
+        check('a stop naming this player while Jellyfin\'s own is current, left with nothing loaded as the book\'s file comes: not a Stop, the book plays', coming
+            && t.hub.item() === B && t.el().paused === false && reportsOf(t, 'start', 'b2').length === 1 && notPlayed(t) === 0 && t.hub.lastStop() === 0,
+        { coming, item: t.hub.item() && t.hub.item().Id, cur: t.pm.getCurrentPlayer() && t.pm.getCurrentPlayer().id });
+        done(t, 'stop naming this player, another current');
+    }
     // A song in Jellyfin's own player ends with a book's file queued after it: jellyfin-web names the file, then goes on
     // to it (nextTrack), stopping its own player (onPlaybackChanging), and waits for the file's PlaybackInfo. A Stop then
     // goes to Jellyfin's player, still current, which has nothing left to stop (so Jellyfin doesn't hear it: Web Client
