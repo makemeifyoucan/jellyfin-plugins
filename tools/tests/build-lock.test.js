@@ -243,6 +243,13 @@ check('live-server.sh: a start without the lock is refused, naming the command',
 r = run(['bash', 'tools/live-server.sh'], { env: { JELLYFIN_LIVE_PLUGINS: 'Bogus', CDPATH: decoy } });
 check('live-server.sh: under a CDPATH, the same refusal, naming this lock', r.status === 1 &&
     r.err.includes(`flock -o ${LOCK} bash -c`), r);
+// The other scripts called by a relative path under that CDPATH: each still works from this repository, and prints no
+// folder cd found there. check-moves.sh stops on an unknown option; npm-install.sh offline finds the packages current.
+r = run(['bash', 'tools/check-moves.sh', '--bogus'], { cwd: ROOT, env: { CDPATH: decoy } });
+check('check-moves.sh: under a CDPATH, from this repository, printing no folder', r.status === 2 && r.out === ''
+    && r.err === 'unknown option: --bogus\n', r);
+r = run(['bash', 'tools/npm-install.sh', 'offline'], { cwd: ROOT, env: { CDPATH: decoy } });
+check('npm-install.sh: under a CDPATH, from this repository, printing no folder', r.status === 0 && r.out === '', r);
 // The command it gives is pasted as it is: a lock's path with a space in it is quoted.
 const spaced = path.join(scratch, 'with space');
 for (const f of ['tools/build-lock.sh', 'tools/live-server.sh']) {

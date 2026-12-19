@@ -15,7 +15,8 @@
 #
 # Exit 0: only layout changed. Exit 1: something else changed (printed). Exit 2: can't check.
 set -uo pipefail
-cd "$(dirname "$0")/.." || exit 2
+# No CDPATH: called by a relative path (tools/...), cd would look for that folder there first.
+CDPATH= cd -- "$(dirname "$0")/.." || exit 2
 usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 BASE="" HEAD="" DLL=0 PLUGIN=""
