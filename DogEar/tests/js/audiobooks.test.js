@@ -11189,6 +11189,62 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- review round 2 (high) of that fix: at rest there as look saw it, and a new start may end it again
+    {
+        // The credits book waiting paused at its skipped end credits; a bookmark early in the book is tapped on its
+        // page (a start with no Pause kept, its answer 1.5 s on), then Jellyfin's Stop before it plays: the listener
+        // had left the credits, and the book is not finished (found: finished, by the file still loaded).
+        const PAGE5 = 'fedc0000000000000000000000000005';
+        const t = await setup('#/home', { ...CRED_ROUTES, ['Audiobooks/Locate/' + PAGE5]: { LibraryId: 'abc00000000000000000000000000001', BookId: 'book5', Author: 'A' },
+            __play: plan => wait(1500).then(() => plan) });
+        t.routes['Audiobooks/Books/book5'] = Object.assign(JSON.parse(JSON.stringify(credits)),
+            { Bookmarks: [{ Id: 'bm1', FileIndex: 0, PositionTicks: MIN, BookPositionTicks: MIN, Note: 'early' }] });
+        await addAudio(t.w, CRED, 20 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(5000);
+        const a = t.hub.element(), waits = !!a && a.paused && !finished(t.calls);
+        t.w.location.hash = '#/details?id=' + PAGE5 + '&serverId=srv1';
+        await wait(800);
+        t.doc.querySelector('.abp-book [data-bm="bm1"]').click();
+        await wait(300);
+        t.pm.stop();
+        await wait(4000);
+        check('the credits book waiting at its skipped end credits, a bookmark early in it tapped, then Stop before it plays: not finished',
+            waits && !finished(t.calls), { waits, finished: finished(t.calls), item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // After the Stop there marked the book finished, Play starts it 10 s before its end credits (the server's
+        // place): it ends at them again, and the next book of the series starts (found: its end still counted as
+        // handled on this page, the skipped end credits played and no next book came).
+        let late = false;
+        const t = await setup('#/home', { ...CRED_ROUTES, __play: plan => (late ? Object.assign(plan, { StartPositionTicks: (28 * 60 - 10) * TICKS }) : plan) });
+        await addAudio(t.w, CRED, 20 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(5000);
+        t.doc.querySelector('.abp-player [data-act="stop"]').click();
+        await wait(3000);
+        const stopped = finished(t.calls);
+        late = true;
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await waitFor(() => !!t.hub.element() && !t.hub.element().paused, 6000);
+        await wait(1500);
+        const from = t.hub.element().currentTime;
+        playTo(t.w, t.hub.element(), 28 * 60 + 0.5); // it plays on into its end credits
+        await wait(3000);
+        check('the Stop at skipped end credits, then Play from 10 s before them: the book ends there again, the next book started',
+            stopped === 1 && finished(t.calls) === 2 && nextStarted(t.calls) === 1, { stopped, from, finished: finished(t.calls), next: nextStarted(t.calls) });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
