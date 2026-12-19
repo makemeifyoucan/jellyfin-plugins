@@ -1198,8 +1198,8 @@
         // it has come to rest there, paused: not while a paused move is still on its way (into them, its file may never
         // come and nobody pressed Stop; out of them, the place is still the credits'), which holds its Pause in the
         // plan until the file plays (pauseAsTapped).
-        var d = state.detail, waited = !!d && fileIndexOf(state.itemId) >= 0 && state.playing && state.paused && !state.planned.pause
-            && !planPending() && atSkippedCredits(skippedCreditsStart(d));
+        var d = state.detail, waited = !!d && !state.planned.pause && !!pauseKept() && fileIndexOf(state.itemId) >= 0
+            && atSkippedCredits(skippedCreditsStart(d));
         state.playing = false;
         state.paused = true;
         state.planned.pause = null;
@@ -1382,7 +1382,7 @@
             toast('Finished: ' + d.Book.Title);
         }
         api.post('Books/' + d.Book.Id + '/Finished', { played: true }).catch(function () {
-            // Not marked, and stopped (onStopped's Stop at skipped end credits): Play or Next from there may end it again.
+            // Not marked, and stopped (onStopped): Play or Next from its end may end it again.
             if (!state.playing && state.endHandledFor === d.Book.Id) {
                 state.endHandledFor = null;
             }
