@@ -7733,9 +7733,7 @@ run(async () => {
             }
             return r;
         };
-        let release; // the book's device profile, held until the song has started
-        const gate = new Promise(r => { release = r; }), profile = t.deps.appHost.getDeviceProfile;
-        t.deps.appHost.getDeviceProfile = (item, o) => (item && item.Id === F ? gate.then(() => profile(item, o)) : profile(item, o));
+        const release = gateNext(t.deps, F); // the book's device profile, held until the song has started
         t.doc.querySelector('.abp-browser [data-book="book1"] [data-card-act="play"]').click();
         await waitFor(() => plays.length === 1);
         await waitFor(() => t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer);

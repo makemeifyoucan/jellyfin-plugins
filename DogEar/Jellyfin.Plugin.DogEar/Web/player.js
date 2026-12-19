@@ -706,7 +706,7 @@
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
                 started();
-                return gaveWay === streamInfo ? unanswered(streamInfo, tellStart(streamInfo, 'interrupted', asked)) : tellStart(streamInfo, 'started', asked);
+                return gaveWay === streamInfo ? (tellStart(streamInfo, 'interrupted', asked), unanswered(streamInfo)) : tellStart(streamInfo, 'started', asked);
             }, function (e) {
                 var name = ((e && e.name) || '').toLowerCase();
                 if (name === 'notallowederror' || name === 'aborterror') {
@@ -1475,17 +1475,14 @@
 
         // The stream gave way, and the play that asked for its item is over: it never settles now, so it isn't under way
         // any more (see "changes of item"), and if its move is still the latest, no file is on its way here (see "a
-        // pause as a file comes"). DogEar is told the start was interrupted (it would send its own start again).
-        function gaveWayFor(stream, told) {
+        // pause as a file comes").
+        function gaveWayFor(stream) {
             var id = bareId(stream.item && stream.item.Id), m = starts[id];
             if (m) {
                 delete starts[id];
                 m.settle();
             }
             gaveWay = stream;
-            if (!told) {
-                tellStart(stream, 'interrupted', Date.now());
-            }
         }
 
         // A file's start on its way: not a change of the stream of a file whose start jellyfin-web has reported.
@@ -1494,7 +1491,7 @@
                 return;
             }
             log('another player started as the file loaded: not played', { item: opts.item && opts.item.Id });
-            gaveWayFor(opts, true); // its play(), settling, tells
+            gaveWayFor(opts); // its play(), settling, tells DogEar
             opts = null;
             heldOver = false;
             el.pause();
@@ -1507,6 +1504,7 @@
             }
             log('another player plays as the file comes: not played', { item: streamInfo.item && streamInfo.item.Id });
             gaveWayFor(streamInfo);
+            tellStart(streamInfo, 'interrupted', Date.now()); // untold, DogEar would send its own start again
             return true;
         }
 
