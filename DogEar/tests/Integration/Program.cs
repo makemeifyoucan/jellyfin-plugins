@@ -310,7 +310,7 @@ Check("file chapters", !emb2 && mistCh.Count == 3 && mistCh[2].BookStartTicks ==
 
 // ---------- progress tracking via playback events
 void Raise(string evt, object e) => events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
-PlaybackProgressEventArgs Prog(BaseItem item, double minutes) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, Session = session };
+PlaybackProgressEventArgs Prog(BaseItem item, double minutes, bool paused = false) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, IsPaused = paused, Session = session };
 // The home rows the way the controller asks for them, from the user's books.
 HomeDto Home(int limit, bool nextInSeries, bool includeListenAgain = false) =>
     svc.GetHome(user, svc.BooksWithProgress(user), limit, new HomeRows(true, nextInSeries, true, includeListenAgain));
@@ -371,40 +371,34 @@ Check("near-zero report keeps a finished file finished", rp.FileIndex == 1 && rp
 // Pause. It waits while the session's latest report says file 1 is paused, and goes when file 1 plays again; any other
 // stop drops it (dogear-autoresume-replan-drops-pause). Jellyfin keeps the session's state from its reports
 // (SessionManager.UpdateNowPlayingItem): set here by hand, as the fake session manager keeps nothing.
-PlaybackProgressEventArgs Paused(BaseItem item) { var p = Prog(item, 0.01); p.IsPaused = true; return p; }
-foreach (var how in new[] { "played again", "stopped" })
+// A new folder play of file 1, paused during the wait and played again: tells whether no jump came while paused.
+async Task<bool> PausedDuringWait()
 {
     sentPlay.Clear();
     svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
     session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id };
     Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
     session.PlayState.IsPaused = true;
-    Raise("PlaybackProgress", Paused(ch[0]));
-    await Task.Delay(500);
+    Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
+    await Task.Delay(300); // past ReplanDelay (100 ms here)
     var held = sentPlay.Count == 0;
-    Raise("PlaybackProgress", Paused(ch[0])); // still paused: still held
+    Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true)); // still paused: still held
     session.PlayState.IsPaused = false;
-    if (how == "stopped")
-    {
-        Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
-    }
-
-    Raise("PlaybackProgress", Prog(ch[0], 0.02));
-    bool jumped;
-    if (how == "played again")
-    {
-        jumped = Sent(() => sentPlay.Count > 0);
-    }
-    else
-    {
-        await Task.Delay(500);
-        jumped = sentPlay.Count == 0; // none came
-    }
-
-    Check($"folder play paused during the wait: no jump while paused, and {(how == "played again" ? "the jump at Play" : "none after a stop")}",
-        held && jumped && (how == "stopped" || (sentPlay.Count == 1 && sentPlay[0].StartIndex == 1 && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks)),
-        $"{held} {sentPlay.Count}");
+    return held;
 }
+
+var heldTillPlay = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: no jump while paused, and the jump at Play",
+    heldTillPlay && Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == 1
+    && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks,
+    $"{heldTillPlay} {sentPlay.Count}");
+
+var heldTillStop = await PausedDuringWait();
+Raise("PlaybackStopped", Stop(ch[0], 1.0 / 60));
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+await Task.Delay(500);
+Check("folder play paused during the wait: no jump while paused, and none after a stop", heldTillStop && sentPlay.Count == 0, $"{heldTillStop} {sentPlay.Count}");
 
 session.NowPlayingItem = null;
 
@@ -1137,8 +1131,8 @@ var singleNew = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Re
 // originals stay, and the page is told why (dogear-page-server-reasons).
 var notCaughtUp = combiner.CannotDeleteOriginals(combBook);
 Check("combine: delete originals refused, with its reason, while Jellyfin still lists the old files",
-    notCaughtUp == "Jellyfin hasn't caught up with the book's new files yet: try again in a minute." && !combiner.DeleteOriginals(combBook) && Directory.Exists(origDir), notCaughtUp);
-Check("combine: delete originals", combiner.CannotDeleteOriginals(singleNew) is null && combiner.DeleteOriginals(singleNew) && !Directory.Exists(origDir));
+    notCaughtUp == "Jellyfin hasn't caught up with the book's new files yet: try again in a minute." && combiner.DeleteOriginals(combBook) == notCaughtUp && Directory.Exists(origDir), notCaughtUp);
+Check("combine: delete originals", combiner.CannotDeleteOriginals(singleNew) is null && combiner.DeleteOriginals(singleNew) is null && !Directory.Exists(origDir));
 Check("combine: no originals left to delete, said so", combiner.CannotDeleteOriginals(singleNew) == "This book has no original files to delete.");
 Check("ffmetadata escaping", FfTools.Escape("a=b;c#d\\e\nf") == "a\\=b\\;c\\#d\\\\e\\\nf" && FfTools.ConcatList(new[] { "/x/it's.mp3" }).Contains("file '/x/it'\\''s.mp3'"));
 Directory.Delete(work, true);
@@ -1438,7 +1432,7 @@ using (var c = new M4bCombiner(index, svc, store, overrides, users, userDataMgr,
     var refusedAtOnce = await c.StartAsync(otherBook, false, AudioFormat.Opus, default); // another book: no change starts
     stuckJob = refusedAtOnce is null ? await Done(otherBook.Id, c) : new CombineStatusDto { State = "failed", Message = refusedAtOnce };
     stuckWhy = c.CannotDeleteOriginals(stuckBook); // Delete originals' reason (ToolsController.DeleteOriginals)
-    stuckDeleted = c.DeleteOriginals(stuckBook);
+    stuckDeleted = c.DeleteOriginals(stuckBook) is null;
     stuckShown = c.Stuck(); // the book page's reason (ToolsController.InfoAsync)
 }
 
@@ -1618,7 +1612,7 @@ var sbMarks = store.GetBookmarks(user.Id, sbNew.Id);
 Check("convert: bookmark, speed moved", sbMarks.Count == 1 && sbMarks[0].PositionTicks == TimeSpan.FromSeconds(4).Ticks && store.GetBookmarks(user.Id, sbBook.Id).Count == 0
     && svc.ToDetail(sbNew, user).Settings is { Speed: 1.5 });
 Check("convert: a second change waits until the originals are deleted", await combiner.StartAsync(sbNew, false, AudioFormat.Mp3, default) == "The original files of an earlier change are still kept. Delete them first.");
-Check("convert: originals deleted", combiner.DeleteOriginals(sbNew) && !Directory.Exists(sbOriginals));
+Check("convert: originals deleted", combiner.DeleteOriginals(sbNew) is null && !Directory.Exists(sbOriginals));
 
 // ---------- and on to MP3: chapters as ID3 chapters, the format's name dropped from the file name
 Check("convert: Opus to MP3 starts", await combiner.StartAsync(sbNew, false, AudioFormat.Mp3, default) is null);
@@ -1762,7 +1756,7 @@ M4bCombiner.FollowFiles(ffNotOld, ffMove, ffBook);
 M4bCombiner.FollowFiles(ffBefore, new M4bCombiner.PendingMigration { NewPaths = ffMove.NewPaths }, ffBook);
 Check("follow files: an edit not set on the old files, or a migration from before the keys were kept, left alone",
     ffNotOld.Chapters!.Marks!.ContainsKey(1) && ffNotOld.Chapters.Files[0] == Fk(5, "b.mp3") && ffBefore.Chapters!.Files.SequenceEqual(ffOld) && ffBefore.Chapters.Titles![0] == "A");
-Check("convert each: originals of a book still in several files deleted", combiner.Status(mxNew).State == "done" && combiner.DeleteOriginals(mxNew) && !Directory.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder)));
+Check("convert each: originals of a book still in several files deleted", combiner.Status(mxNew).State == "done" && combiner.DeleteOriginals(mxNew) is null && !Directory.Exists(Path.Combine(mxDir, M4bCombiner.OriginalsFolder)));
 Check("convert each: after that, its screen offers the choices again, not the old result (the book kept its id)", combiner.Status(mxNew).State == "none" && combiner.Status(mxRep.Id).State == "none");
 
 // ---------- a book Jellyfin marks played without a date (imported), converted: when it was heard stays not known, so it
@@ -3120,9 +3114,9 @@ Check("combine or convert API: a file that can't be read is named", (unreadable?
 var noBody = (await tools.StartCombine(oneFileInLibrary.Id, null, default)).Result as Microsoft.AspNetCore.Mvc.BadRequestObjectResult;
 Check("combine or convert API: no body means one file in AAC, as before", (noBody?.Value as CombineStatusDto)?.Message == "The book is already one file.");
 // A refused Delete originals says why, as text the page shows (audiobooks.js toastWhy); it answered a bare 404 before.
-var noOriginals = tools.DeleteOriginals(oneFileInLibrary.Id) as Microsoft.AspNetCore.Mvc.ConflictObjectResult;
-Check("delete originals API: a refusal answers 409 with its reason", noOriginals?.Value as string == "This book has no original files to delete.",
-    tools.DeleteOriginals(oneFileInLibrary.Id).GetType().Name);
+var noOriginals = tools.DeleteOriginals(oneFileInLibrary.Id);
+Check("delete originals API: a refusal answers 409 with its reason",
+    (noOriginals as Microsoft.AspNetCore.Mvc.ConflictObjectResult)?.Value as string == "This book has no original files to delete.", noOriginals.GetType().Name);
 var missingNews = (await tools.GetMissing("Children of Time", ctBook.Author, default)).Value!;
 Check("new in series: marked New among the series page's missing books",
     string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));

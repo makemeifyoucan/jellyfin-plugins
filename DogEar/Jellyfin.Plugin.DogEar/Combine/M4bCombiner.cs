@@ -227,26 +227,32 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         return StuckJob()?.Folder == book.FolderPath ? Stuck() : null;
     }
 
-    public bool DeleteOriginals(Book book)
+    /// <summary>The reason <see cref="DeleteOriginals"/> gives when the files couldn't be deleted (the server log says why).</summary>
+    public const string DeleteFailed = "DogEar couldn't delete the original files (see the server log).";
+
+    /// <summary>
+    /// Deletes the book's original files. Returns null once deleted, else why not: <see cref="CannotDeleteOriginals"/>'s
+    /// reason, or <see cref="DeleteFailed"/>.
+    /// </summary>
+    public string? DeleteOriginals(Book book)
     {
-        var dir = OriginalsDir(book);
-        if (dir is null || CannotDeleteOriginals(book) is not null)
+        if (CannotDeleteOriginals(book) is { } why)
         {
-            return false;
+            return why;
         }
 
         try
         {
-            Directory.Delete(dir, true);
+            Directory.Delete(OriginalsDir(book)!, true); // ! : CannotDeleteOriginals returned null, so it exists
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "DogEar: could not delete the original files of '{Title}'", book.Title);
-            return false;
+            return DeleteFailed;
         }
 
         _logger.LogInformation("DogEar: deleted the original files of '{Title}'", book.Title);
-        return true;
+        return null;
     }
 
     /// <summary>

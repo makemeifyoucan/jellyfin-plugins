@@ -218,10 +218,10 @@ public sealed class PlaybackMonitor : IHostedService
         }
     }
 
-    // A held jump goes when its file plays again (a report not paused); any other item's report drops it.
     private void ReleaseHeldPlan(PlaybackProgressEventArgs e)
     {
-        if (e.IsPaused || e.Session is not { } session || !_heldPlans.TryGet(session.Id, out var jump) || !_heldPlans.TryTake(session.Id, h => ReferenceEquals(h, jump)))
+        // TryGet first: a lock-free look on every report, the bucket lock of a removal only when a jump is held.
+        if (e.IsPaused || e.Session is not { } session || !_heldPlans.TryGet(session.Id, out _) || !_heldPlans.TryTake(session.Id, out var jump))
         {
             return;
         }
