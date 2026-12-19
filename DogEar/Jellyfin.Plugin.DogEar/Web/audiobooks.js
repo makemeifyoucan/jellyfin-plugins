@@ -1341,7 +1341,7 @@
         }
         var credits = skippedCreditsStart(d) >= 0, m = endMoments(d);
         if (pos < m.reset) {
-            state.endHandledFor = state.endHandledFor === d.Book.Id ? null : state.endHandledFor; // seeked back
+            endAgain(d); // seeked back
             if (state.upNextCancelled === d.Book.Id) {
                 state.upNextCancelled = null;
             }
@@ -1427,8 +1427,8 @@
         }
         api.post('Books/' + d.Book.Id + '/Finished', { played: true }).catch(function () {
             // Not marked, and no longer playing (onStopped): Play or Next from its end may end it again.
-            if (!playingBook(d.Book.Id) && state.endHandledFor === d.Book.Id) {
-                state.endHandledFor = null;
+            if (!playingBook(d.Book.Id)) {
+                endAgain(d);
             }
         }).then(function () {
             if (next) {

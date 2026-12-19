@@ -11298,7 +11298,7 @@ run(async () => {
 
     // ---------------- review round 4 (high) of that fix: Jellyfin's own move away from the credits, and the book back
     // after another one
-    for (const [delay, after, where] of [[1500, 300, 'before Jellyfin has stopped the book'], [400, 1000, 'once Jellyfin has stopped the book for it']]) {
+    for (const [delay, after, still, where] of [[1500, 300, true, 'before Jellyfin has stopped the book'], [400, 1000, false, 'once Jellyfin has stopped the book for it']]) {
         // Jellyfin's own play of the book's file from its first minute while the book rests there (its item page, a
         // queue entry, another client), then Stop before it plays: the listener had left the credits, and the book is
         // not finished (found: finished; only DogEar's own starts and seeks ended the rest).
@@ -11310,7 +11310,7 @@ run(async () => {
         t.pm.stop();
         await wait(4000);
         check(`the credits book at rest at its skipped end credits, Jellyfin's own play of its file, then Stop ${where}: not finished`,
-            t.rests && loaded === (delay > 1000) && !finished(t.calls), { rests: t.rests, loaded, finished: finished(t.calls), item: playingItem(t) });
+            t.rests && loaded === still && !finished(t.calls), { rests: t.rests, loaded, finished: finished(t.calls), item: playingItem(t) });
         t.w.close();
     }
     {
