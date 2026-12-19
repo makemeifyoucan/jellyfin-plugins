@@ -11245,6 +11245,57 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- review round 3 (medium) of that fix: a Stop asked for, at the place the book is at
+    const restingAtCredits = async (extra = {}) => {
+        // The credits book (one file), paused, moved by Next to its skipped end credits, at rest there.
+        const t = await setup('#/home', { ...CRED_ROUTES, ...extra });
+        await addAudio(t.w, CRED, 20 * 60);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(5000);
+        t.rests = !!t.hub.element() && t.hub.element().paused && !finished(t.calls);
+        return t;
+    };
+    {
+        // Previous from there (a seek within the file), then Stop at once: the listener moved back a chapter, and the
+        // book is not finished (found: finished, the rest still marked until the next look).
+        const t = await restingAtCredits();
+        t.doc.querySelector('.abp-player [data-act="prev"]').click();
+        t.doc.querySelector('.abp-player [data-act="stop"]').click();
+        await wait(3000);
+        check('the credits book at rest at its skipped end credits, Previous, then Stop at once: not finished', t.rests && !finished(t.calls) && !t.hub.item(),
+            { rests: t.rests, finished: finished(t.calls) });
+        t.w.close();
+    }
+    {
+        // A song started in Jellyfin's own player while the book rests there: no Stop was asked for, and the book is
+        // not finished (found: finished as Jellyfin stopped DogEar's player for the song).
+        const t = await restingAtCredits({ __pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [t.itemFor(SONG)] });
+        await wait(3000);
+        check('the credits book at rest at its skipped end credits, a song started in Jellyfin\'s player: not finished', t.rests && !finished(t.calls) && songPlays(t),
+            { rests: t.rests, finished: finished(t.calls), song: t.pm.jellyfinPlays });
+        t.w.close();
+    }
+    {
+        // After the Stop there, the book's file started by Jellyfin itself 10 s before the end credits (no start of
+        // DogEar's): it ends at them again and the next book starts (found: its end still counted as handled).
+        const t = await restingAtCredits();
+        t.doc.querySelector('.abp-player [data-act="stop"]').click();
+        await wait(3000);
+        const stopped = finished(t.calls);
+        const a = await addAudio(t.w, CRED, 28 * 60 - 10);
+        await wait(1500);
+        playTo(t.w, a, 28 * 60 + 0.5);
+        await wait(3000);
+        check('the Stop at skipped end credits, then Jellyfin\'s own play of the file 10 s before them: the book ends there again, the next book started',
+            t.rests && stopped === 1 && finished(t.calls) === 2 && nextStarted(t.calls) === 1, { rests: t.rests, stopped, finished: finished(t.calls), next: nextStarted(t.calls) });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

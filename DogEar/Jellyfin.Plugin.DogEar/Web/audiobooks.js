@@ -75,7 +75,7 @@
         pickedBook: null,      // {id, file, pos}: the stopped book whose place was picked since its stop, and its place before
                                // (stoppedHere, dropPick)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
-        creditsRest: null,     // book id while it rests paused at its skipped end credits (look): over at a Stop (onStopped)
+        creditsRest: null,     // {book, at}: the book seen at rest, paused, at its skipped end credits, since when (look): over at a Stop (onStopped)
         endedBook: null,       // book id whose last file the player has just played to its end, until its stop (onFileEnded)
         upNextCancelled: null, // book id whose "up next" countdown was cancelled
         resolveFailed: null    // {id, at, detail}: the playing file whose book couldn't be loaded (retryResolve), and a
@@ -687,6 +687,9 @@
             return;
         }
 
+        if (!state.playing && state.endHandledFor === state.detail.Book.Id) {
+            state.endHandledFor = null; // it plays again after its stop: it may end again (creditsEnd, bookEnded)
+        }
         state.playing = true;
         state.pickedBook = null; // a pick is a stopped book's
         // Until the player has switched to the file playBook planned, the old one is still loaded: the place is the one
@@ -708,7 +711,9 @@
             sleepJumped(); // where the start has brought the player, a seek that landed on its way included (onSeeked)
         }
         setPaused(a.paused);
-        state.creditsRest = a.paused && atSkippedCredits(skippedCreditsStart(state.detail)) ? state.detail.Book.Id : null;
+        var rest = state.creditsRest, book = state.detail.Book.Id;
+        state.creditsRest = !a.paused || !atSkippedCredits(skippedCreditsStart(state.detail)) ? null
+            : rest && rest.book === book ? rest : { book: book, at: Date.now() };
         checkSleep();
         checkCreditsAndUpNext();
         render();
@@ -1144,6 +1149,7 @@
     var seekLandedInPlan = false;
 
     function onSeeked() {
+        state.creditsRest = null; // a move landed: look says where the book rests now
         if (!remoteOn() && fileIndexOf(playingId()) >= 0) {
             if (planPending()) {
                 seekLandedInPlan = true;
@@ -1198,9 +1204,12 @@
         }
         // A paused book waiting at its skipped end credits (to end at Play or at Next: nextChapter) is over at a Stop
         // too: nothing of it is left to hear (Will's choice, 19 Dec; it was left unfinished at about 100%). Only once
-        // look has seen it at rest there, paused, on its own file: not while a start or a move is on its way (into
-        // them, its file may never come and nobody pressed Stop; out of them, the file loaded is still the credits').
-        var d = state.detail, waited = !!d && state.creditsRest === d.Book.Id && fileIndexOf(state.itemId) >= 0;
+        // look has seen it at rest there, paused, on its own file, and a Stop was asked for since (not Jellyfin
+        // taking the player for something else, a stream lost, or a start that never came: nobody pressed Stop),
+        // with the place still there (a move back within the file since: seekInFile, onSeeked).
+        var d = state.detail, rest = state.creditsRest;
+        var waited = !!d && !!rest && rest.book === d.Book.Id && hub.lastStop() > rest.at && fileIndexOf(state.itemId) >= 0
+            && atSkippedCredits(skippedCreditsStart(d));
         state.creditsRest = null;
         state.playing = false;
         state.paused = true;
@@ -1384,8 +1393,8 @@
             toast('Finished: ' + d.Book.Title);
         }
         api.post('Books/' + d.Book.Id + '/Finished', { played: true }).catch(function () {
-            // Not marked, and stopped (onStopped): Play or Next from its end may end it again.
-            if (!state.playing && state.endHandledFor === d.Book.Id) {
+            // Not marked, and no longer playing (onStopped): Play or Next from its end may end it again.
+            if (!playingBook(d.Book.Id) && state.endHandledFor === d.Book.Id) {
                 state.endHandledFor = null;
             }
         }).then(function () {
@@ -1696,12 +1705,7 @@
         // picked on its player since (seekBook). Any start takes the pick; it is let go once the start is placed
         // (planAnswered) or the book plays (look), so a Play again after one that failed still starts there.
         var here = detailIs(bookId);
-        // A start asked for: the book no longer rests at its end credits, and one whose end was handled (stopped
-        // there, its Finished sent or refused) may end again as it plays to them (creditsEnd, bookEnded).
-        state.creditsRest = null;
-        if (!opts.auto && state.endHandledFor && normId(state.endHandledFor) === normId(bookId)) {
-            state.endHandledFor = null;
-        }
+        state.creditsRest = null; // a start asked for: the book no longer rests at its end credits
         dropPick(true);
         var pick = state.pickedBook;
         if (pick && pick.id === normId(bookId) && here && opts.chapterIndex == null && opts.bookPositionTicks == null && !opts.fromStart) {
