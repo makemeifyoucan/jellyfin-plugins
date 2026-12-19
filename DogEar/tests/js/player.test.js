@@ -4003,6 +4003,30 @@ run(async () => {
             { paused, item: t.hub.item() && t.hub.item().Id, after: t.player.paused() });
         done(t, 'paused, then Stop');
     }
+    {
+        // ... nor as its next play's file comes, with nothing read meanwhile: Jellyfin's Pause there (the bar's button,
+        // passed on naming this player: "a pause as a file comes") is a Pause, kept.
+        const A1 = book('a1', 30), A2 = book('a2', 30), g = gatedNext('a2');
+        const t = await setup({ items: { a1: A1, a2: A2 }, profile: g.profile });
+        await t.pm.play({ items: [A1] });
+        await turns();
+        const el = t.el(), plays = () => t.media.log.filter(e => e.el === el && e.type === 'play').length;
+        t.media.advance(el, 5);
+        t.pm.playPause();
+        await turns();
+        await t.pm.stop();
+        await turns();
+        t.pm.play({ items: [A2] });
+        await turns();
+        const coming = t.hub.item() === null && t.pm.getCurrentPlayer() === null, before = plays();
+        t.pm.playPause();
+        const kept = t.player.paused() === true;
+        g.release();
+        await turns();
+        check('a paused file, a Stop, then a new play: the bar\'s button while its file comes is a Pause, kept', coming && kept && t.hub.item() === A2
+            && el.paused === true && plays() === before, { coming, kept, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused, plays: plays() - before });
+        done(t, 'paused, Stop, a new play, then the bar\'s button');
+    }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a Stop or a Pause as a book's file comes
     // jellyfin-web 12.4 sends a Stop or a Pause to the player named, or to the current one (`playbackmanager.js` stop,
