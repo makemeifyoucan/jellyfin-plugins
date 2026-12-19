@@ -2107,6 +2107,8 @@
         // book's end): a seek is a new start too, not that item's.
         if (inFile && !planPlaced() && (audioEl() || !planPending() || !playingHere())) {
             seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
+        } else if (otherStart()) {
+            return; // out of the file playing, a new start of this book: it would replace the other book's on its way
         } else if (credits >= 0 && targetBookTicks >= credits) {
             // Skipped end credits in another file: a start there would play them until the first look.
             creditsEnd(state.detail);
@@ -2853,7 +2855,10 @@
                 prevPress = false;
                 var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
                 if (audioEl() || remoteOn() || planPending()) {
-                    if (chapterNavActive()) {
+                    // Not while another book's start is on its way (dogear-next-during-other-start-replaces-it): a
+                    // chapter of the book shown in another file would start it again, in place of that start. The
+                    // press is Jellyfin's own, as a paused book's then (pausedChapterNav).
+                    if (chapterNavActive() && !otherStart()) {
                         return move();
                     }
                     var nav = pausedChapterNav(next);

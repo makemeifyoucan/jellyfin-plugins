@@ -10097,6 +10097,21 @@ run(async () => {
             !again && playingItem(t) === MULTI_IDS[0] && !t.hub.element().paused, { again, item: playingItem(t) });
         t.w.close();
     };
+    for (const [what, file, seconds, press] of [
+        ['Jellyfin\'s Next into the playing book\'s other file', 0, 6 * 60, t => t.pm.nextTrack()],
+        ['Jellyfin\'s Previous into the playing book\'s other file', 1, 2, t => t.pm.previousTrack()]
+    ]) {
+        const t = await otherStart(ROUTES_T, partsT[file].ItemId, seconds);
+        press(t);
+        await book2Plays(t, what);
+    }
+    {
+        const t = await otherStart(ROUTES_T, partsT[0].ItemId, 9 * 60 + 50);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="fwd"]').click();
+        await book2Plays(t, 'DogEar\'s skip across the playing book\'s files');
+    }
+
     {
         // A book whose chapters are its files (the credits book in three files): Jellyfin's Next is jellyfin-web's own
         // already, to its next file, and the other book's start replaces that.
