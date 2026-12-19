@@ -4931,9 +4931,43 @@
             return; // unchanged: its cards, focus and scroll stay
         }
         shelf.__abpHtml = html;
+        var kept = keepRowPlace(shelf);
         shelf.innerHTML = html;
         shelf.style.display = items.length ? '' : 'none'; // an empty row is hidden, as Jellyfin's are
         shelf.__abpUnmeasured = true;
+        kept();
+    }
+
+    // A row about to be drawn again: how far it is scrolled, and what in it has the focus. The function returned puts
+    // both back on the new markup. While anything plays the rows are drawn again about every 30 s (a book's progress is
+    // in its card), which sent the row back to its start and left a TV remote's focus on nothing. The focus goes to the
+    // same book's card (the same button of it), else to the card now in its place; to the row's title or arrow as before.
+    function keepRowPlace(shelf) {
+        var row = shelf.querySelector('.abp-scroller'), left = row ? row.scrollLeft : 0;
+        var had = document.activeElement, cards = '[data-book], [data-series]';
+        if (!had || had === shelf || !shelf.contains(had)) {
+            had = null;
+        }
+        var card = had && had.closest(cards);
+        var id = card && (card.getAttribute('data-book') || card.getAttribute('data-series'));
+        var index = card ? Array.prototype.indexOf.call(shelf.querySelectorAll(cards), card) : -1;
+        var part = !had || had === card ? null
+            : ['data-card-act', 'data-act', 'data-scroll'].map(function (a) { return had.hasAttribute(a) ? '[' + a + '="' + had.getAttribute(a) + '"]' : ''; }).join('');
+        return function () {
+            row = shelf.querySelector('.abp-scroller');
+            if (row && left) {
+                row.scrollLeft = left;
+            }
+            if (!had) {
+                return;
+            }
+            var list = Array.prototype.slice.call(shelf.querySelectorAll(cards));
+            var again = card ? list.filter(function (c) { return (c.getAttribute('data-book') || c.getAttribute('data-series')) === id; })[0] || list[Math.min(index, list.length - 1)] : shelf;
+            var to = again && ((part && again.querySelector(part)) || (card && again));
+            if (to) {
+                to.focus({ preventScroll: true });
+            }
+        };
     }
 
     // A row's new markup has its arrows hidden (scrollButtonsHtml) until the row is measured, and a row drawn on a

@@ -8885,6 +8885,45 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a row drawn again stays where it was scrolled, and what had the focus in it has it again
+    // (dogear-row-redraw-resets-scroll): while anything plays Continue Listening is drawn again about every 30 s, as
+    // its cards carry the progress. TV layout (the card is the button a remote moves to), then a mouse layout.
+    for (const tv of [true, false]) {
+        const subs = [];
+        const { w, doc, routes } = await setup('#/home', { __htmlClass: tv ? 'layout-tv' : '', __api: () => ({ subscribe: (types, fn) => { subs.push(fn); return () => {}; } }) });
+        await wait(900);
+        const name = 'row redraw (' + (tv ? 'TV' : 'mouse') + '): ';
+        const cl = doc.querySelector('.abp-shelf-cl');
+        const heard = percent => { routes['Audiobooks/Home'].ContinueListening[0].Progress.Percent = percent; };
+        const redraw = async () => { subs.forEach(fn => fn({ MessageType: 'UserDataChanged', Data: {} })); await wait(31000); };
+        const focused = () => doc.activeElement;
+        const firstRow = cl.querySelector('.abp-scroller');
+        firstRow.scrollLeft = 640;
+        const pressed = tv ? '.abp-card[data-book="book9"]' : '.abp-card[data-book="book9"] [data-card-act="favorite"]';
+        cl.querySelector(pressed).focus();
+        heard(41.25);
+        await redraw();
+        const row = cl.querySelector('.abp-scroller');
+        check(name + 'the row was drawn again', row !== firstRow && /41\.25%/.test(cl.innerHTML));
+        check(name + 'it is scrolled as far as before', row.scrollLeft === 640, row.scrollLeft);
+        check(name + 'the same book\'s card (or its button) has the focus again', focused() === cl.querySelector(pressed) && focused().isConnected, focused().outerHTML.slice(0, 120));
+        // The focused card's book gone from the row (finished on another device): the card now in its place.
+        routes['Audiobooks/Home'].ContinueListening.pop();
+        await redraw();
+        check(name + 'its book gone from the row: the card now in its place has the focus', !cl.querySelector('[data-book="book9"]') && focused().closest('.abp-card') === cl.querySelector('.abp-card[data-book="book1"]'), focused().outerHTML.slice(0, 120));
+        // The row's title, and focus outside the row: the first has it again, the second is left alone.
+        cl.querySelector('[data-act="browse"]').focus();
+        heard(42.5);
+        await redraw();
+        check(name + 'the row\'s title has the focus again', /42\.5%/.test(cl.innerHTML) && focused() === cl.querySelector('[data-act="browse"]'));
+        const other = doc.querySelector('.abp-shelf-ra ' + (tv ? '.abp-card' : '[data-card-act="play"]'));
+        other.focus();
+        heard(43.75);
+        await redraw();
+        check(name + 'focus in another row stays there', /43\.75%/.test(cl.innerHTML) && focused() === other);
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 
