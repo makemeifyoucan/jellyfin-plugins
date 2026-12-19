@@ -16,7 +16,7 @@
  *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
  *              the controlled device's reports and commands]
  *   UI         Jellyfin's parts · shared UI helpers · history: pages and dialogs · pages ·
- *              dialogs [Escape and the Android back button] ·
+ *              dialogs [menus, confirm, prompt and forms · Escape and the Android back button] ·
  *              cards, rows and lists [cards · rows of cards · lists] · book actions ·
  *              home rows [where the rows go on Jellyfin's home page] · the Favorites tab ·
  *              the book page · a chapter's menu and the chapter editor · the series page · the library page ·
@@ -4267,6 +4267,8 @@
             label.classList.toggle(base + 'Unfocused', !on);
         }
     }
+
+    // ---- menus, confirm, prompt and forms
 
     // Jellyfin's action sheet (the "⋮" menus): next to the button that opened it, or centred.
     // items: {id, name, icon, selected, divider, asideText}. Resolves with the picked id, or null.
