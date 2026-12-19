@@ -11352,7 +11352,8 @@ run(async () => {
     // each book's details as they arrive (found: only from the first details of the page's life). Not from details asked
     // for before a save from here was answered.
     {
-        const t = await setup('#/home', withSettings({ SleepTimer: '30', BedtimeHour: -1 }));
+        const subs = [];
+        const t = await setup('#/home', Object.assign({ __api: () => ({ subscribe: (types, fn) => subs.push({ types, fn }) }) }, withSettings({ SleepTimer: '30', BedtimeHour: -1 })));
         await addAudio(t.w, A1, 12 * 60);
         await wait(1300);
         await openQueue(t.w);
@@ -11374,9 +11375,20 @@ run(async () => {
         const after = await bedtime();
         check('sleep settings changed on another device: the next details of a book bring them to a page left open',
             /^30 .*Off/.test(before) && /^45 .*From 22:00/.test(after), before + ' | ' + after);
-        // Details asked for (answering in 1 s), then the bedtime turned off here: the old answer doesn't put it back.
         const getJSON = t.w.ApiClient.getJSON;
         t.w.ApiClient.getJSON = url => { const r = getJSON(url); return /\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) ? r.then(x => wait(1000).then(() => x)) : r; };
+        // Review round 2 (high): also when Jellyfin's live update empties the kept copies while the details are on their
+        // way, answering in 1 s (found: taken only while the cache was the one asked from, which each update replaces).
+        t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { SleepTimer: '60', BedtimeHour: 23 } });
+        await wait(16000);
+        t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1&live=1';
+        await wait(300);
+        subs.forEach(sub => sub.types.includes('UserDataChanged') && sub.fn({}, { MessageType: 'UserDataChanged' }));
+        await wait(1500);
+        await openQueue(t.w);
+        const live = await bedtime();
+        check('... also from details that arrive after a live update emptied the kept copies', /^60 .*From 23:00/.test(live), live);
+        // Details asked for (answering in 1 s), then the bedtime turned off here: the old answer doesn't put it back.
         await wait(16000);
         t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1&again=1';
         await wait(300);

@@ -388,7 +388,7 @@
             if (newest()) {
                 cache[bookId] = { t: Date.now(), detail: d };
                 detailArrived(bookId, d);
-                if (cache === detailCache) {
+                if (pending === detailPending) { // the user who asked (forgetUser); the cache is emptied by live updates too
                     sleepPrefsArrived(d, asked);
                 }
             }
