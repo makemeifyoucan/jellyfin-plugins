@@ -8844,6 +8844,47 @@ run(async () => {
         w.close();
     }
 
+    // ================================================================ Wave 2: the UI part's fixes
+
+    // ---------------- a row drawn again keeps its arrows (dogear-row-arrows-lost-after-redraw): the Favorites tab's row,
+    // which nothing measured after its draw, and a home row drawn again while the Home tab doesn't show, measured once
+    // it shows (a tab switch changes only classes).
+    {
+        // 3000 px of cards in a 1000 px row, where the row is laid out; and Jellyfin's tabs: Home's holds the sections,
+        // Favorites' its rows, and the one showing is-active.
+        const before = d => {
+            const proto = d.defaultView.HTMLElement.prototype, laidOut = e => !e.closest('.hide, .pageTabContent:not(.is-active)');
+            Object.defineProperty(proto, 'scrollWidth', { get() { return laidOut(this) ? 3000 : 0; }, configurable: true });
+            Object.defineProperty(proto, 'clientWidth', { get() { return laidOut(this) ? 1000 : 0; }, configurable: true });
+            const page = d.querySelector('.page');
+            page.classList.add('homePage');
+            page.innerHTML = '<div class="pageTabContent is-active" id="homeTab">' + page.innerHTML + '</div><div class="pageTabContent" id="favoritesTab">' +
+                '<div class="sections"><div class="verticalSection"><a href="#/list?serverId=srv1&type=Book&IsFavorite=true">Books</a></div></div></div>';
+        };
+        const { w, doc, routes } = await setup('#/home', { __before: before });
+        await wait(900);
+        const arrows = sel => { const box = doc.querySelector(sel + ' .abp-scrollbuttons'); return !!box && !box.classList.contains('hide'); };
+        const showTab = async id => {
+            doc.querySelectorAll('.pageTabContent').forEach(tab => tab.classList.toggle('is-active', tab.id === id));
+            await wait(1300);
+        };
+        const artemis = Object.assign({}, single.Book, { Id: 'book7', Title: 'Artemis' });
+        check('row arrows: a home row that overflows shows them', arrows('.abp-shelf-cl'));
+        await showTab('favoritesTab');
+        check('row arrows: the Favorites tab\'s Audiobooks row shows them once drawn', !!doc.querySelector('#favoritesTab .abp-shelf-fav .abp-card') && arrows('.abp-shelf-fav'));
+        // A favourite changed there: the Favorites row is drawn again, and so are the home rows behind the tab, where
+        // they measure as empty; those are measured again once the Home tab shows.
+        routes['Audiobooks/Books'] = [multi.Book, single.Book, artemis];
+        routes['Audiobooks/Home'].ContinueListening = [artemis, single.Book];
+        doc.querySelector('.abp-shelf-fav .abp-card[data-book="book1"] [data-card-act="favorite"]').click();
+        await wait(400);
+        check('row arrows: ... and after it is drawn again', doc.querySelectorAll('.abp-shelf-fav .abp-card').length === 3 && arrows('.abp-shelf-fav'));
+        check('row arrows: a home row drawn again behind the Favorites tab', !!doc.querySelector('.abp-shelf-cl .abp-card[data-book="book7"]'));
+        await showTab('homeTab');
+        check('row arrows: ... shows them once the Home tab shows', arrows('.abp-shelf-cl'));
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 

@@ -4933,6 +4933,21 @@
         shelf.__abpHtml = html;
         shelf.innerHTML = html;
         shelf.style.display = items.length ? '' : 'none'; // an empty row is hidden, as Jellyfin's are
+        shelf.__abpUnmeasured = true;
+    }
+
+    // A row's new markup has its arrows hidden (scrollButtonsHtml) until the row is measured, and a row drawn on a
+    // page or in a tab that doesn't show measures as empty: each row drawn since its last measure is measured once it
+    // shows. After each draw, and from watchFavorites (each second and at DOM changes: a tab switch changes only
+    // classes); nothing is read from the layout while no row waits.
+    function measureShelves() {
+        Object.keys(shelves).forEach(function (key) {
+            var shelf = shelves[key];
+            if (shelf && shelf.__abpUnmeasured && shelf.isConnected && !shelf.closest('.hide, .pageTabContent:not(.is-active)')) {
+                shelf.__abpUnmeasured = false;
+                updateScrollButtons(shelf);
+            }
+        });
     }
 
     // A new book of a series the user is listening to, not in the library (Audible's cover and title, its place in the
@@ -4998,6 +5013,7 @@
                 fillShelf('la', 'Listen Again', cfg.ShowListenAgainShelf ? home.ListenAgain || [] : [], 'finished');
             }
             placeShelf();
+            measureShelves();
         }, function () {
             // Refused (a server restarting) or not sent: asked again in 10 s, 20, 40... up to the poll's 5 minutes.
             shelfFailed = { at: Date.now(), wait: shelfFailed ? Math.min(shelfFailed.wait * 2, 300000) : 10000 };
@@ -5184,6 +5200,7 @@
             });
             fillShelf('fav', L('HeaderAudioBooks', 'Audiobooks'), books.slice(0, FAVORITES_LIMIT), 'favorites');
             placeFavorites();
+            measureShelves();
         }, favLoaded);
     }
 
@@ -5217,6 +5234,7 @@
     // Like Jellyfin's rows, the row refreshes each time the tab is shown.
     // Only home has the tab (Jellyfin keeps the home page, hidden, under other pages).
     function watchFavorites() {
+        measureShelves();
         var tab = isHome() ? favoritesTab() : null, shown = !!tab;
         if (shown && !favVisible) {
             refreshFavorites();
