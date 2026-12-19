@@ -10433,7 +10433,30 @@ run(async () => {
         t.w.close();
     }
 
-    // ---------------- a paused book stopped before its skipped end credits (a pin for dogear-stop-at-skipped-credits-unfinished)
+    // ---------------- a paused book waiting at its skipped end credits, then a Stop: the book is finished
+    // (dogear-stop-at-skipped-credits-unfinished; Will's choice of 19 Dec, "Yes, Stop there finishes it"). Nothing of
+    // it is left to hear, and Play or Next from there finish it too; no next book starts at a Stop (found: the stop
+    // reported at the credits' start, the book left unfinished in Continue Listening at about 100%).
+    for (const [what, split, seconds, stop] of [
+        ['DogEar\'s Stop, the end credits in the file playing', false, 20 * 60, t => t.doc.querySelector('.abp-player [data-act="stop"]').click()],
+        ['Jellyfin\'s Stop, the end credits in the file playing', false, 20 * 60, t => t.pm.stop()],
+        ['DogEar\'s Stop, the end credits in another file', true, 4 * 60, t => t.doc.querySelector('.abp-player [data-act="stop"]').click()]
+    ]) {
+        const t = await setup('#/home', { ...CRED_ROUTES, ...(split ? { ...SPLIT_ROUTES, __play: placedPlay } : {}) });
+        await addAudio(t.w, split ? SPLIT_IDS[1] : CRED, seconds);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(5000);
+        const a = t.hub.element(), waits = !!a && a.paused && !finished(t.calls);
+        stop(t);
+        await wait(3000);
+        check('the credits book paused, Next into its skipped end credits, then ' + what + ': finished once, no next book started, nothing playing',
+            waits && finished(t.calls) === 1 && !nextStarted(t.calls) && !t.hub.item(), { waits, finished: finished(t.calls), next: nextStarted(t.calls), item: playingItem(t) });
+        t.w.close();
+    }
     {
         // Kept: a paused book stopped anywhere before its skipped end credits is not finished.
         const t = await setup('#/home', CRED_ROUTES);

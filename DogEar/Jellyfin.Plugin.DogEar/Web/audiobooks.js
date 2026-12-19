@@ -1193,6 +1193,9 @@
         if (remoteOn() || (!state.playing && !state.itemId)) {
             return; // no book played on this device (the one shown can be another device's), or its stop was handled
         }
+        // A paused book waiting at its skipped end credits (to end at Play or at Next: nextChapter) is over at a Stop
+        // too: nothing of it is left to hear (Will's choice, 19 Dec; it was left unfinished at about 100%).
+        var d = state.detail, waited = !!d && fileIndexOf(state.itemId) >= 0 && !!pauseKept() && atSkippedCredits(skippedCreditsStart(d));
         state.playing = false;
         state.paused = true;
         state.planned.pause = null;
@@ -1200,6 +1203,8 @@
         hideUpNext();
         if (bookOver()) {
             bookEnded(queued); // played to the very end
+        } else if (waited) {
+            bookEnded(true); // only marked finished: a Stop starts no next book
         }
         state.endedBook = null;
         state.itemId = null;
