@@ -869,6 +869,8 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 return { held, from, ready, before: await state() };
             };
 
+            // The book's starts reported since it was asked for.
+            const bookStarts = c => reports.filter(r => r.kind === 'Start' && norm(r.item) === norm(f1) && r.s >= c.from);
             // Fix A: a Stop before the book's play() arrives, after a song. DogEar's player doesn't play the book, and
             // lets go of Jellyfin's player, left current with nothing loaded: the next play works.
             for (const named of [false, true]) {
@@ -877,7 +879,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await wait(500);
                 await c.held.release();
                 await wait(4000);
-                const after = await state(), starts = reports.filter(r => r.kind === 'Start' && norm(r.item) === norm(f1) && r.s >= c.from);
+                const after = await state(), starts = bookStarts(c);
                 const next = await nextPlays();
                 await stopAndSettle().catch(() => {});
                 check(`a song, then a book, Stop ${named ? 'naming the current player' : 'naming none'} before the book's play() arrives: nothing plays, no player left current, the next play works`,
@@ -894,7 +896,7 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await wait(500);
                 await c.held.release();
                 await wait(5000);
-                const after = await state(), starts = reports.filter(r => r.kind === 'Start' && norm(r.item) === norm(f1) && r.s >= c.from);
+                const after = await state(), starts = bookStarts(c);
                 const next = await nextPlays();
                 await stopAndSettle().catch(() => {});
                 check(`a song, then a book, ${how} while its file loads: the book stopped, nothing plays, the next play works`,
@@ -917,28 +919,54 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 check(`${afterSong ? 'a song, then a book' : 'a book from idle'}, ${m}()${named ? ' naming the current player' : ''} ${at === 'info' ? 'before its play() arrives' : 'while its file loads'}: the book comes paused, and Play plays it`,
                     c.ready && after.player === 'dogearplayer' && after.el && after.el.src && after.el.paused && plays, { c: { ready: c.ready, before: c.before }, after, plays });
             }
-            // Not a fix: decision 5's state. A book's file loads from idle, three songs play, and the next one's PlaybackInfo
-            // is held as Jellyfin's player moves to it (current, holding nothing, as after a song). That move is Jellyfin's
-            // player's: a Stop goes to it, and DogEar's book isn't stopped.
-            {
-                const c = await bookComes(false, 'file');
-                await start(songs.slice(1));
-                await songPlays();
-                const second = await holdOn(infoOf(songs[2]));
-                await call('nextTrack', false);
-                await soon(second.asked);
-                const moving = await state();
+            // A book's file loads from idle (no player current) and a song is picked: the book's load ends as the song
+            // starts, so the two don't play together once the file comes, no start is reported for the book, and
+            // Jellyfin's player stays the current one (dogear-loading-book-plays-with-song: the book played along, its
+            // start made DogEar's player current, and the song played on out of reach). Then Stop: the song's player's,
+            // with nothing of DogEar's stopped (not a Stop during the song's move to its next one: with no book on its
+            // way that is Jellyfin's player's own, and the next song plays after it). And the book started again plays.
+            // The same with the book's PlaybackInfo held, so its play() arrives once the song plays (a song asks none
+            // and often starts first): it isn't played.
+            for (const at of ['file', 'info']) {
+                const c = await bookComes(false, at);
                 const logAt = playerLog.length;
-                await call('stop', false);
-                await wait(500);
-                await second.release();
+                await start(songs.slice(1));
+                const song = await songPlays().then(() => true, () => false);
+                const mid = await state();
                 await c.held.release();
                 await wait(4000);
-                const after = await state(), lines = playerLog.slice(logAt);
+                const songOn = () => page.evaluate(() => { const o = document.querySelector('audio.mediaPlayerAudio'); return !!o && !o.paused; });
+                const after = await state(), still = await songOn();
+                const starts = bookStarts(c);
+                check(`a book started from idle (held at its ${at}), a song is picked and plays, then the book comes: the song alone plays, no start reported for the book`,
+                    c.ready && c.before.player === null && song && mid.player === 'htmlaudioplayer' && !!mid.el && !mid.el.src && after.player === 'htmlaudioplayer'
+                    && !!after.el && !after.el.src && after.el.paused && still && starts.length === 0, { ready: c.ready, before: c.before, song, mid, after, still, starts });
+                await call('stop', false);
+                await wait(2500);
+                const stopped = await state(), silent = !(await songOn()), lines = playerLog.slice(logAt);
+                check('...then Stop: the song\'s player\'s, nothing plays, DogEar\'s player stops nothing',
+                    silent && stopped.player === null && !lines.some(l => /^player stop between two items/.test(l)), { stopped, silent, lines });
+                const again = await nextPlays();
+                check('...and the book started again plays', again, { again });
                 await stopAndSettle().catch(() => {});
-                check('decision 5\'s state: a book loads from idle, a song moves to its next one, Stop: the song\'s player\'s, DogEar\'s book isn\'t stopped',
-                    c.ready && moving.player === 'htmlaudioplayer' && !lines.some(l => /^player stop between two items/.test(l)) && after.el && after.el.src,
-                    { ready: c.ready, moving, after, lines });
+            }
+            // A song plays, a second one is picked and its file held, then a book is picked. The book's play stops
+            // Jellyfin's player as the second song loads; that song's play(), aborted, still counts as started
+            // (htmlMediaHelper.js v12.4 lines 204-207), so its player is current with an item and nothing loaded as the
+            // book's play() arrives. The book plays: only a player that plays makes it give way.
+            {
+                await fresh();
+                await playFile(songs[0]);
+                await songPlays();
+                const held = await holdOn(fileOf(songs[1]));
+                await start([songs[1]]);
+                const asked = await soon(held.asked);
+                await start([f1]);
+                const plays = await playingItem(f1).then(() => true, () => false);
+                const after = await state();
+                await held.release();
+                check('a song plays, a second song is picked (its file held), then a book: the book plays', asked && plays && after.player === 'dogearplayer', { asked, plays, after });
+                await stopAndSettle().catch(() => {});
             }
         }
 
@@ -989,7 +1017,11 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await page.evaluate(() => { location.hash = '#/queue'; });
                 await page.waitForSelector('.abp-player [data-act="play"]', { timeout: 15000 });
             };
-            const tap = sel => page.evaluate(sel => document.querySelector(sel).click(), sel);
+            // A page's buttons come as its details do: the element is waited for.
+            const tap = async sel => {
+                await page.waitForSelector(sel, { state: 'attached', timeout: 15000 });
+                return page.evaluate(sel => document.querySelector(sel).click(), sel);
+            };
             const element = () => page.evaluate(() => {
                 const a = document.querySelector('audio.dogearPlayerAudio');
                 return a && a.getAttribute('src') ? { t: +a.currentTime.toFixed(1), paused: a.paused } : null;
