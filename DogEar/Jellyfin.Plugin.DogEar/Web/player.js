@@ -1589,18 +1589,25 @@
         // page's first book, nor once its move is over 15 s old: no move is known then (playbackManager is watched from
         // this player's first play() on, and a move is forgotten after PLAY_SETTLES), and the Stop is lost (a limit,
         // dogear-stop-while-loading-limits).
+        // A Stop naming this player while its file is on its way and no player is current is the Stop naming none
+        // (`none`): the now-playing bar and the media session name the player they follow (nowPlayingBar.js 12.4 line
+        // 167, mediaSessionSubscriber.ts line 81), still this one after it was let go as a leftover, which announces no
+        // change. As it came, it would call this player's stop, which ends no move: the file played when it came, or,
+        // stopped as it loaded, its play() was answered (a start reported, this player left current with nothing
+        // loaded). Once the move is forgotten it is passed on as it came, and with another player current it isn't the
+        // user's Stop (nothing that follows the current player names this one then).
         function watchStop(pm) {
             var stop = pm.stop;
             if (typeof stop !== 'function') {
                 return;
             }
             pm.stop = function (player) {
-                var m = moveUnderWay(), letGoStop = (!player || player === self) && letGoUnderWay(pm);
-                stopAsked = !player || player === pm._currentPlayer || letGoStop ? endChange() : false;
-                var cur = pm._currentPlayer;
-                var toSelf = letGoStop || ((!player || player === cur) && (!cur || afterOther && leftBehind(pm)) && !!opts && !errorsLive && overtaken(opts));
+                var m = moveUnderWay(), cur = pm._currentPlayer, letGoStop = (!player || player === self) && letGoUnderWay(pm);
+                var none = !player || (player === self && !cur && !!m && (opts ? !errorsLive : m.mine && !m.stopped));
+                stopAsked = none || player === cur || letGoStop ? endChange() : false;
+                var toSelf = letGoStop || ((none || player === cur) && (!cur || afterOther && leftBehind(pm)) && !!opts && !errorsLive && overtaken(opts));
                 try {
-                    return toSelf ? stop.call(this, self) : stop.apply(this, arguments);
+                    return toSelf ? stop.call(this, self) : none ? stop.call(this) : stop.apply(this, arguments);
                 } finally {
                     stopAsked = false;
                     if (toSelf || (m && m.mine && m.stopped && !opts)) { // its play() refused when it comes: let go now

@@ -2680,6 +2680,44 @@ run(async () => {
             && reportsOf(t, 'start', 'b2').length === 1 && notPlayed(t) === 0 && stopsBetween(t) === 0 && t.hub.lastStop() === 0, { between, item: t.hub.item() && t.hub.item().Id });
         done(t, 'stop of another player');
     }
+    // A Stop naming this player while its file is on its way and no player is current (jellyfin-web makes a player
+    // current once its play() resolved: playbackmanager.js 12.4 line 3366, from 2770). The now-playing bar and the
+    // media session name the player they follow (nowPlayingBar.js line 167, mediaSessionSubscriber.ts line 81), and
+    // still follow this one after it was let go as a leftover, which announces no player change. It is the Stop naming
+    // none: before play() arrives the move is over and the file isn't played when it comes; while the file loads it is
+    // stopped, its play() not answered (no start reported, and Jellyfin told the stop). leftover: this player left current with nothing loaded, by hand (no route to
+    // it is known), and let go before the play.
+    for (const leftover of [false, true]) {
+        for (const when of ['before play() arrives', 'while the file loads']) {
+            const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2'), loads = when === 'while the file loads';
+            const t = await setup({ items: { a1: A, b2: B }, profile: loads ? undefined : g.profile, durationOf: (url, id) => (loads && id === 'b2' ? null : undefined) });
+            await t.pm.play({ items: [A] });
+            await turns();
+            await t.pm.stop();
+            await turns();
+            t.clock(20000);
+            if (leftover) {
+                t.pm._currentPlayer = t.player;
+            }
+            t.pm.play({ items: [B] }).catch(() => {});
+            await turns();
+            const coming = t.pm.getCurrentPlayer() === null && (loads ? t.hub.item() === B && !!t.el().getAttribute('src') : t.hub.item() === null);
+            await t.pm.stop(t.player);
+            g.release();
+            await turns();
+            if (loads) {
+                t.media.metadata(t.el(), 1200);
+                await turns();
+            }
+            t.clock(2000);
+            await turns();
+            check(`a Stop naming this player ${when}, no player current${leftover ? ' (a leftover let go before the play)' : ''}: the file isn't played, no start reported, no player left current`,
+                coming && t.hub.item() === null && !t.el().getAttribute('src') && t.pm.getCurrentPlayer() === null && reportsOf(t, 'start', 'b2').length === 0
+                && reportsOf(t, 'stopped', 'b2').length === (loads ? 1 : 0) && notPlayed(t) === 1 && t.hub.lastStop() > 0,
+                { coming, item: t.hub.item() && t.hub.item().Id, src: t.el().getAttribute('src'), starts: reportsOf(t, 'start', 'b2').length, stops: reportsOf(t, 'stopped', 'b2').length, notPlayed: notPlayed(t) });
+            done(t, `stop naming this player ${when}${leftover ? ', leftover' : ''}`);
+        }
+    }
     {
         // A stop naming this player while another player is current (Jellyfin's own, left with nothing loaded as a
         // book's file comes after a song) isn't the user's Stop: nothing that follows the current player names this one

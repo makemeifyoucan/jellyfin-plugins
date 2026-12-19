@@ -41,8 +41,10 @@ more.
   Play meant for the book (`pause`, `unpause`, `playPause`) is passed on naming DogEar's player (`pauseIsMine`); a Stop
   (`stop`) is too once the file's `play()` has come (`watchStop`), and before then is passed on as it came. The Stop,
   and a Pause or a Play before the file's `play()` has come, go there only while the move is under 15 s old
-  (`PLAY_SETTLES`; past that, a limit: dogear-stop-while-loading-limits). When the book's start never comes, within
-  those 15 s, DogEar gets that player out of the way, which isn't acting on it (the root's *One plugin per
+  (`PLAY_SETTLES`; past that, a limit: dogear-stop-while-loading-limits). A Stop naming DogEar's player while no player
+  is current and its file is on its way, within those 15 s, is taken as the Stop naming none (`watchStop`: the
+  now-playing bar and the media session still name it after it was let go as a leftover). When the book's start never
+  comes, within those 15 s, DogEar gets that player out of the way, which isn't acting on it (the root's *One plugin per
   conversation*): it makes playbackManager drop it as its current one, as jellyfin-web's `removeCurrentPlayer` would
   (`letGoOther`; *Jellyfin's bugs* in `player.js`). That is at the Stop that ends the book's start (before or after its
   `play()` has come), or when its `play()`, coming after that Stop, isn't played (`unanswered`); past 15 s nothing drops
