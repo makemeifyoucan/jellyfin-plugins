@@ -380,17 +380,20 @@ async Task<bool> PausedDuringWait()
     Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
     session.PlayState.IsPaused = true;
     Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
-    await Task.Delay(300); // past ReplanDelay (100 ms here)
+    await Task.Delay(200); // past ReplanDelay (100 ms here)
     var held = sentPlay.Count == 0 && sentState.Count == 0;
     Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true)); // still paused: still held
     session.PlayState.IsPaused = false;
     return held;
 }
 
+// The one jump to file 2 came.
+bool JumpedToFile2() => Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == 1;
+
 var heldTillPlay = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play paused during the wait: no jump while paused, and the jump at Play",
-    heldTillPlay && Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == 1
+    heldTillPlay && JumpedToFile2()
     && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks,
     $"{heldTillPlay} {sentPlay.Count}");
 
@@ -407,7 +410,7 @@ var heldTillMoved = await PausedDuringWait();
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(20).Ticks, false); // listened on another device
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play paused during the wait: the jump at Play goes to the listener's place then",
-    heldTillMoved && Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == 1
+    heldTillMoved && JumpedToFile2()
     && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(20).Ticks - TimeSpan.FromSeconds(5).Ticks,
     sentPlay.Count == 0 ? "none" : $"{sentPlay[0].StartIndex} {sentPlay[0].StartPositionTicks}");
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
@@ -432,7 +435,7 @@ svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true); // fil
 var heldTillIdle = await PausedDuringWait();
 Raise("PlaybackStopped", Stop(ch[0], 0.01));
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
-Check("folder play paused during the wait: the jump at Play after Jellyfin's idle Stop", heldTillIdle && Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == 1,
+Check("folder play paused during the wait: the jump at Play after Jellyfin's idle Stop", heldTillIdle && JumpedToFile2(),
     $"{heldTillIdle} {sentPlay.Count}");
 var heldTillStart = await PausedDuringWait();
 Raise("PlaybackStopped", Stop(ch[0], 0.01));
@@ -449,7 +452,7 @@ await Task.Delay(300);
 var notSentOffline = sentPlay.Count == 0;
 connected = true;
 Check("folder play paused during the wait: the jump at Play waits for the device's connection",
-    heldTillOffline && notSentOffline && Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == 1, $"{heldTillOffline} {notSentOffline} {sentPlay.Count}");
+    heldTillOffline && notSentOffline && JumpedToFile2(), $"{heldTillOffline} {notSentOffline} {sentPlay.Count}");
 
 session.NowPlayingItem = null;
 

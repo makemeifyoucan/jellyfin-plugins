@@ -1,5 +1,4 @@
 using System;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
@@ -40,9 +39,8 @@ public sealed class PlaybackMonitor : IHostedService
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Report> _reports = new(ListeningCounter.MaxGap * 2, 2000);
 
-    // A folder's jump to the listener's file, held while they have paused file 1 near its start (see ReplanLaterAsync),
-    // by session: worked out again and sent when that file plays again there; dropped at any start, at a play elsewhere,
-    // and at a stop past file 1's start.
+    // A folder's jump held while the listener has paused file 1, by session (ReplanLaterAsync, ReleaseHeldJump,
+    // DropHeldJump).
     private readonly ExpiringCache<string, HeldJump> _heldJumps = new(TimeSpan.FromHours(12), 1000);
 
     private readonly ISessionManager _sessions;
@@ -259,7 +257,7 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         if (e.Item is AudioBook item && item.Id == jump.ItemId && (e.PlaybackPositionTicks ?? 0) <= StartedAtBeginningTicks
-            && e.Users?.FirstOrDefault(u => u.Id == jump.UserId) is { } user && _books.Index.FindByAnyId(item.Id) is { } book)
+            && UserOf(e, jump.UserId) is { } user && _books.Index.FindByAnyId(item.Id) is { } book)
         {
             Resume(session, book, user, item, true);
         }
@@ -271,11 +269,24 @@ public sealed class PlaybackMonitor : IHostedService
     // 639-662). A start drops it.
     private void DropHeldJump(PlaybackStopEventArgs e)
     {
-        if (e.Session is { } session && _heldJumps.TryGet(session.Id, out var jump)
-            && (e.Item?.Id != jump.ItemId || (e.PlaybackPositionTicks ?? 0) > StartedAtBeginningTicks))
+        if (e.Session is { } session)
         {
-            _heldJumps.TryTake(session.Id);
+            _heldJumps.TryTake(session.Id, jump => e.Item?.Id != jump.ItemId || (e.PlaybackPositionTicks ?? 0) > StartedAtBeginningTicks);
         }
+    }
+
+    // A loop, not a lambda: ReleaseHeldJump runs on every report, and a lambda capturing its jump would allocate there.
+    private static User? UserOf(PlaybackProgressEventArgs e, Guid id)
+    {
+        foreach (var u in e.Users ?? [])
+        {
+            if (u.Id == id)
+            {
+                return u;
+            }
+        }
+
+        return null;
     }
 
     // The device's name as its client sent it (Jellyfin URL-decodes it), made fit for the log (Api.LogText).
