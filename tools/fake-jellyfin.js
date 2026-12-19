@@ -183,18 +183,20 @@
  * answer for the attached player, seekPercent and seekMs go no further, increasePlaybackRate and decreasePlaybackRate
  * throw a TypeError and getVolume returns nothing; seekPercent multiplies before it divides by 100, a tick below
  * 12.4's for some percents (4014-4015).
- * The "server" answers PlaybackInfo, for every item as for an audio one (a Video's address and mime type are an audio
- * stream's): direct play when the profile's DirectPlayProfiles take the item's Container and
- * AudioCodec, else a transcode with the profile's first Streaming audio TranscodingProfile (HLS included, as the server
- * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
+ * The "server" answers PlaybackInfo: direct play when the profile's DirectPlayProfiles of the item's type take its
+ * Container and AudioCodec (and a Video's VideoCodec), else a transcode with the profile's first Streaming
+ * TranscodingProfile of its type (HLS included, as the server would; with none, mp3 over http for audio, ts with h264
+ * and aac over HLS for a video). A Video (MediaType) has a video stream and an audio one, Videos/ and /videos/ URLs and
+ * getMimeType's video type (183-216); any other item is answered as an audio one; options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
  * 'Transcode', or {method, copyTimestamps}), and play({method}) decides for one call. A retry (EnableDirectPlay false)
  * always transcodes, unless the item says SupportsTranscoding: false; AllowVideoStreamCopy and AllowAudioStreamCopy
  * false (a change of stream's params) end its URL with allowVideoStreamCopy=false and allowAudioStreamCopy=false, as
  * 12.4's server does, so a play that always fails is retried twice, then ends in 'playbackerror'. A transcode's URL is
  * the server's: /audio/<id>/master.m3u8 for HLS, /Audio/<id>/stream.<container> otherwise, where 12.4's server writes
  * /audio/ (lowercase) too: DogEar's player.test.js ('boost (a remote source the server transcodes): CORS kept') looks
- * for http://srv/Audio/t1/, so the fake keeps the old case there until that check changes. Items: {Id, Name, Type, MediaType, ServerId,
- * RunTimeTicks, Container, AudioCodec, IsRemote, Path, SupportsTranscoding}: a remote source (IsRemote) with an http
+ * for http://srv/Audio/t1/, so the fake keeps the old case there until that check changes (an audio item's
+ * only). Items: {Id, Name, Type, MediaType, ServerId, RunTimeTicks, Container (m4b; mp4 for a Video), AudioCodec (aac),
+ * VideoCodec (h264), IsRemote, Path, SupportsTranscoding}: a remote source (IsRemote) with an http
  * Path that direct-plays starts from that address, another origin (createStreamInfo's enableDirectPlay); without one,
  * or in a change of stream, from the server's.
  * Options: delay (ms of each server round trip, default 0), errorDelay (the real one waits 100 ms before handling a
@@ -865,55 +867,74 @@ function makePlaybackManager(window, player, options) {
     };
 
     // ---- the server's PlaybackInfo, and createStreamInfo
+    // A Video (MediaType) is answered as a video: its container, video and audio codecs, its own profiles and URLs. Any
+    // other item as an audio one.
     const list = s => String(s || '').toLowerCase().split(',').filter(Boolean);
-    function directPlayable(profile, container, codec) {
-        return ((profile && profile.DirectPlayProfiles) || []).some(d => d.Type === 'Audio'
-            && (!d.Container || list(d.Container).includes(container)) && (!d.AudioCodec || list(d.AudioCodec).includes(codec)));
+    const takesAll = (wanted, value) => !wanted || list(wanted).includes(value);
+    function directPlayable(profile, type, container, codec, videoCodec) {
+        return ((profile && profile.DirectPlayProfiles) || []).some(d => d.Type === type && takesAll(d.Container, container)
+            && takesAll(d.AudioCodec, codec) && (type !== 'Video' || takesAll(d.VideoCodec, videoCodec)));
     }
-    function transcodingProfile(profile) {
-        const audio = ((profile && profile.TranscodingProfiles) || []).filter(t => t.Type === 'Audio');
-        return audio.find(t => t.Context === 'Streaming') || audio[0] || { Container: 'mp3', AudioCodec: 'mp3', Protocol: 'http' };
+    function transcodingProfile(profile, type) {
+        const mine = ((profile && profile.TranscodingProfiles) || []).filter(t => t.Type === type);
+        return mine.find(t => t.Context === 'Streaming') || mine[0] || (type === 'Video'
+            ? { Container: 'ts', VideoCodec: 'h264', AudioCodec: 'aac', Protocol: 'hls' }
+            : { Container: 'mp3', AudioCodec: 'mp3', Protocol: 'http' });
     }
     function playbackInfo(item, profile, q) {
-        const id = item.Id, container = (item.Container || 'm4b').toLowerCase(), codec = (item.AudioCodec || 'aac').toLowerCase();
+        const video = item.MediaType === 'Video', type = video ? 'Video' : 'Audio';
+        const id = item.Id, container = (item.Container || (video ? 'mp4' : 'm4b')).toLowerCase();
+        const codec = (item.AudioCodec || 'aac').toLowerCase(), videoCodec = video ? (item.VideoCodec || 'h264').toLowerCase() : null;
         let answer = options.answer ? options.answer(item, { profile, startTicks: q.startTicks, enableDirectPlay: q.enableDirectPlay, method: q.method }) : null;
         answer = typeof answer === 'string' ? { method: answer } : (answer || {});
         const canTranscode = item.SupportsTranscoding !== false;
-        let method = answer.method || q.method || (directPlayable(profile, container, codec) ? 'DirectPlay' : 'Transcode');
+        let method = answer.method || q.method
+            || (directPlayable(profile, type, container, codec, videoCodec) ? 'DirectPlay' : 'Transcode');
         if (q.enableDirectPlay === false && canTranscode) {
             method = 'Transcode';
         }
         const source = {
-            Id: id, Path: item.Path || '/books/' + id + '.' + container, Container: container, RunTimeTicks: item.RunTimeTicks,
-            IsRemote: !!item.IsRemote, Protocol: item.IsRemote ? 'Http' : 'File', ETag: 'etag' + id,
-            MediaStreams: [{ Type: 'Audio', Codec: codec, Index: 0 }], DefaultAudioStreamIndex: 0,
+            Id: id, Path: item.Path || (video ? '/movies/' : '/books/') + id + '.' + container, Container: container,
+            RunTimeTicks: item.RunTimeTicks, IsRemote: !!item.IsRemote, Protocol: item.IsRemote ? 'Http' : 'File', ETag: 'etag' + id,
+            MediaStreams: video ? [{ Type: 'Video', Codec: videoCodec, Index: 0 }, { Type: 'Audio', Codec: codec, Index: 1 }]
+                : [{ Type: 'Audio', Codec: codec, Index: 0 }],
+            DefaultAudioStreamIndex: video ? 1 : 0,
             SupportsDirectPlay: method === 'DirectPlay', SupportsDirectStream: false, SupportsTranscoding: canTranscode
         };
         if (method === 'Transcode' && canTranscode) {
-            const tp = transcodingProfile(profile), tc = tp.Container, protocol = tp.Protocol || 'http';
+            const tp = transcodingProfile(profile, type), tc = tp.Container, protocol = tp.Protocol || 'http';
             const query = 'DeviceId=dev1&MediaSourceId=' + id + '&PlaySessionId=ps' + (++sessions) + '&api_key=token&AudioCodec='
-                + (tp.AudioCodec || tc) + '&TranscodingContainer=' + tc + '&TranscodingProtocol=' + protocol
+                + (tp.AudioCodec || tc) + (video ? '&VideoCodec=' + (tp.VideoCodec || 'h264') : '')
+                + '&TranscodingContainer=' + tc + '&TranscodingProtocol=' + protocol
                 + '&StartTimeTicks=' + (q.startTicks || 0) + (answer.copyTimestamps ? '&CopyTimestamps=true' : '')
                 + '&TranscodeReasons=ContainerNotSupported'
                 // MediaInfoHelper.cs (12.4) 327-335: added after the URL when the request says so (null is true)
                 + (q.allowVideoStreamCopy === false ? '&allowVideoStreamCopy=false' : '')
                 + (q.allowAudioStreamCopy === false ? '&allowAudioStreamCopy=false' : '');
-            // StreamInfo.ToUrl (12.4, MediaBrowser.Model/Dlna/StreamInfo.cs 885-908): /audio/<id>/master.m3u8 for HLS, else
-            // /audio/<id>/stream.<container>; the progressive one keeps /Audio/ here (the header says why)
-            source.TranscodingUrl = (protocol === 'hls' ? '/audio/' + id + '/master.m3u8?' : '/Audio/' + id + '/stream.' + tc + '?') + query;
+            // StreamInfo.ToUrl (12.4, MediaBrowser.Model/Dlna/StreamInfo.cs 885-908): /audio/ or /videos/, then <id>/master.m3u8
+            // for HLS, else <id>/stream.<container>; an audio item's progressive one keeps /Audio/ here (the header says why)
+            const folder = video ? '/videos/' : '/audio/';
+            source.TranscodingUrl = (protocol === 'hls' ? folder + id + '/master.m3u8?'
+                : (video ? folder : '/Audio/') + id + '/stream.' + tc + '?') + query;
             source.TranscodingSubProtocol = protocol;
             source.TranscodingContainer = tc;
         }
         pm.playbackInfos.push({ itemId: id, startTicks: q.startTicks, enableDirectPlay: q.enableDirectPlay, method, source });
         return source;
     }
+    // getMimeType (12.4's playbackmanager.js 183-216) for a video; an audio item's stays audio/<container> here.
+    const VIDEO_MIME = { mkv: 'video/x-matroska', m4v: 'video/mp4', mov: 'video/quicktime', mpg: 'video/mpeg', flv: 'video/x-flv' };
+    const mimeOf = (item, container) => (item.MediaType === 'Video'
+        ? VIDEO_MIME[(container || '').toLowerCase()] || 'video/' + (container || '').toLowerCase() : 'audio/' + container);
     function createStreamInfo(item, source, startPosition) {
-        let url, playMethod = 'Transcode', offset = 0, mimeType = 'audio/' + source.Container;
+        let url, playMethod = 'Transcode', offset = 0, mimeType = mimeOf(item, source.Container);
         if (source.enableDirectPlay) {
             url = source.Path;
             playMethod = 'DirectPlay';
         } else if (source.SupportsDirectPlay || source.SupportsDirectStream) {
-            url = base + 'Audio/' + item.Id + '/stream.' + source.Container + '?Static=true&mediaSourceId=' + source.Id
+            // 2884-2901: Videos/ for a video
+            url = base + (item.MediaType === 'Video' ? 'Videos/' : 'Audio/') + item.Id + '/stream.' + source.Container
+                + '?Static=true&mediaSourceId=' + source.Id
                 + '&deviceId=dev1&ApiKey=token' + (source.ETag ? '&Tag=' + source.ETag : '');
             playMethod = source.SupportsDirectPlay ? 'DirectPlay' : 'DirectStream';
         } else if (source.SupportsTranscoding) {
@@ -921,7 +942,7 @@ function makePlaybackManager(window, player, options) {
             if (source.TranscodingSubProtocol === 'hls') {
                 mimeType = 'application/x-mpegURL';
             } else {
-                mimeType = 'audio/' + source.TranscodingContainer;
+                mimeType = mimeOf(item, source.TranscodingContainer);
                 if (url.toLowerCase().indexOf('copytimestamps=true') === -1) {
                     offset = startPosition || 0;
                 }

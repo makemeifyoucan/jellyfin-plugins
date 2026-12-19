@@ -31,7 +31,7 @@
 //     player's data; its other calls of its own methods; nextTrack and previousTrack with no current player; a listed
 //     player made current by its name; the public methods (no current player, the current one, another given, a null
 //     given); seekPercent's arithmetic; physical volume control; what is refused; a player that is not in the list,
-//     given to a method; a player that comes another way; a player listed twice
+//     given to a method; a player that comes another way; a player listed twice; a video item in the fake server
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -2183,6 +2183,72 @@ async function aPlayerListedTwice() {
     ]);
 }
 
+// ---- a list: a video item in the fake server
+
+// The server answers a Video as a video: a DirectPlayProfiles entry of Type Video that takes its container and both
+// codecs plays it direct, from Videos/ (12.4's playbackmanager.js 2900-2901); otherwise the profile's Video transcoding
+// profile, from /videos/ (StreamInfo.cs 885-909: master.m3u8 for HLS, stream.<container> else), or the fake's own ts,
+// h264 and aac over HLS when it has none. Its mime type is getMimeType's (183-216), or HLS's for an HLS transcode
+// (2907-2908). An audio item under the same profile is answered as before.
+const VIDEO_PROFILE = {
+    DirectPlayProfiles: [{ Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' },
+        { Type: 'Audio', Container: 'm4b', AudioCodec: 'aac' }],
+    TranscodingProfiles: [{ Type: 'Video', Context: 'Streaming', Container: 'ts', VideoCodec: 'h264', AudioCodec: 'aac', Protocol: 'hls' },
+        { Type: 'Audio', Context: 'Streaming', Container: 'mp3', AudioCodec: 'mp3', Protocol: 'http' }]
+};
+async function aVideoInTheServer() {
+    const played = async (item, profile, startPositionTicks) => {
+        const t = setupList([AUDIO, VIDEO], { answer: null });
+        t.by.video.getDeviceProfile = t.by.audio.getDeviceProfile = () => t.window.Promise.resolve(profile);
+        await t.pm.play({ items: [item], startPositionTicks });
+        await turns();
+        const info = t.pm.streamInfos[0] || {}, source = info.mediaSource || {};
+        return [info.url, info.mimeType, info.playMethod, String(info.transcodingOffsetTicks),
+            JSON.stringify(source.MediaStreams), String(source.DefaultAudioStreamIndex)];
+    };
+    pinned('a list: a video the profile takes, played direct from Videos/', await played(video('v1'), VIDEO_PROFILE), [
+        'http://srv/Videos/v1/stream.mp4?Static=true&mediaSourceId=v1&deviceId=dev1&ApiKey=token&Tag=etagv1',
+        'video/mp4',
+        'DirectPlay',
+        '0',
+        '[{"Type":"Video","Codec":"h264","Index":0},{"Type":"Audio","Codec":"aac","Index":1}]',
+        '1'
+    ]);
+    pinned('a list: a video the profile does not take (mkv, hevc), transcoded over HLS from /videos/',
+        await played(Object.assign(video('v2'), { Container: 'mkv', VideoCodec: 'hevc' }), VIDEO_PROFILE, 300000000), [
+            'http://srv/videos/v2/master.m3u8?DeviceId=dev1&MediaSourceId=v2&PlaySessionId=ps1&api_key=token&AudioCodec=aac'
+                + '&VideoCodec=h264&TranscodingContainer=ts&TranscodingProtocol=hls&StartTimeTicks=300000000&TranscodeReasons=ContainerNotSupported',
+            'application/x-mpegURL',
+            'Transcode',
+            '0',
+            '[{"Type":"Video","Codec":"hevc","Index":0},{"Type":"Audio","Codec":"aac","Index":1}]',
+            '1'
+        ]);
+    const progressive = { DirectPlayProfiles: [], TranscodingProfiles: [{ Type: 'Video', Context: 'Streaming', Container: 'mkv', VideoCodec: 'hevc', AudioCodec: 'opus', Protocol: 'http' }] };
+    pinned('a list: a video transcoded over http: stream.<container> from /videos/, its mime type getMimeType\'s, the offset the start',
+        await played(video('v3'), progressive, 300000000), [
+            'http://srv/videos/v3/stream.mkv?DeviceId=dev1&MediaSourceId=v3&PlaySessionId=ps1&api_key=token&AudioCodec=opus'
+                + '&VideoCodec=hevc&TranscodingContainer=mkv&TranscodingProtocol=http&StartTimeTicks=300000000&TranscodeReasons=ContainerNotSupported',
+            'video/x-matroska',
+            'Transcode',
+            '300000000',
+            '[{"Type":"Video","Codec":"h264","Index":0},{"Type":"Audio","Codec":"aac","Index":1}]',
+            '1'
+        ]);
+    pinned('a list: a video under a profile with no Video transcoding profile: ts, h264 and aac over HLS',
+        (await played(Object.assign(video('v4'), { Container: 'avi' }), PROFILE))[0], 'http://srv/videos/v4/master.m3u8?DeviceId=dev1&MediaSourceId=v4'
+            + '&PlaySessionId=ps1&api_key=token&AudioCodec=aac&VideoCodec=h264&TranscodingContainer=ts&TranscodingProtocol=hls&StartTimeTicks=0'
+            + '&TranscodeReasons=ContainerNotSupported');
+    pinned('a list: a book under the video profile, answered as before (a play\'s pin)', await played(book('b1'), VIDEO_PROFILE), [
+        'http://srv/Audio/b1/stream.m4b?Static=true&mediaSourceId=b1&deviceId=dev1&ApiKey=token&Tag=etagb1',
+        'audio/m4b',
+        'DirectPlay',
+        '0',
+        '[{"Type":"Audio","Codec":"aac","Index":0}]',
+        '0'
+    ]);
+}
+
 // ---- the run
 
 const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlayerDoes, aSeekThatChangesTheStream, aPlayThatFails,
@@ -2193,7 +2259,7 @@ const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlay
     aFirstItemNobodyTakes,
     aPlayRejectedOnItsWay, aListedPlayersErrors, aStopFromAPlayerNotCurrent, theProgressTick, aChangeToTheQueue, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData, theManagersOtherCalls,
     tracksWithNoCurrentPlayer, aListedPlayerByName, theListsMethods, seekPercentsArithmetic, physicalVolumeControl, whatIsRefused,
-    aPlayerNotInTheListGiven, aPlayerFromElsewhere, aPlayerListedTwice];
+    aPlayerNotInTheListGiven, aPlayerFromElsewhere, aPlayerListedTwice, aVideoInTheServer];
 
 run(async () => {
     for (const section of SECTIONS) {
