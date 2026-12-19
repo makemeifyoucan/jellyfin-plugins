@@ -30,6 +30,8 @@ const logged = (t, event) => t.rec.logs.filter(l => l.event === 'player ' + even
 function book(id, minutes, extra) {
     return Object.assign({ Id: id, Name: 'File ' + id, Type: 'AudioBook', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: minutes * MIN, Container: 'm4b', AudioCodec: 'aac' }, extra || {});
 }
+// A song: Jellyfin's own player's item.
+const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
 const isStatic = url => /[?&]Static=true/.test(url);
 const idOf = url => (/\/Audio\/([^/]+)\//i.exec(url) || [])[1];
 // A remote source's own site (another origin than the page's, http://srv): give it to an IsRemote item's Path.
@@ -2777,7 +2779,6 @@ run(async () => {
         // CLAUDE.md). Before, letGoOther dropped it there: a playerchange with no player, the now-playing bar gone
         // until the new book started (dogear-letgo-during-newer-move). The new book is another book: a newer change to
         // the same book isn't told apart from the refused play's own (a limit, player.js unanswered).
-        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
         const B = book('b2', 20), B3 = book('b3', 20);
         let asked = 0;
         const gates = [];
@@ -2821,7 +2822,6 @@ run(async () => {
         // way. Something else is picked at once, and the book's play() comes (not played) before that newer play
         // reaches its own onPlaybackChanging. The newer play is under way but past no stop: Jellyfin's player is
         // dropped all the same, or the newer play would throw there on it (line 3617), and every later play with it.
-        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
         const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20), D = book('d4', 20), g = gatedNext('b2');
         const t = await setup({ items: { a1: A, b2: B, c3: C, d4: D }, profile: g.profile, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [A] });
@@ -2856,7 +2856,6 @@ run(async () => {
         // play() isn't played; the change that named the book is over with it, by Id, so Jellyfin's player is dropped and
         // later plays play. Compared as objects, the copy left the change under way: the player stayed current with
         // nothing loaded, and the next play threw at line 3617 (review round 2 of dogear-letgo-during-newer-move).
-        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
         const B = book('b2', 20), D = book('d4', 20);
         const t = await setup({ items: { a1: book('a1', 30), b2: B, d4: D }, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [book('a1', 30)] });
@@ -2897,7 +2896,6 @@ run(async () => {
         // this player, and that player is dropped there, though a play is bound for it: left current, the song's
         // change of item would throw at currentItem(activePlayer).ServerId (`playbackmanager.js` 12.4 line 3617), the
         // song would be lost, and every later play with it. Kept on purpose (dogear-letgo-during-newer-move).
-        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
         const B = book('b2', 20);
         const t = await setup({ items: { a1: book('a1', 30), b2: B }, pm: { jellyfinPlayer: true }, durationOf: (url, itemId) => (itemId === 'b2' ? null : undefined) });
         await t.pm.play({ items: [book('a1', 30)] });
@@ -2929,7 +2927,6 @@ run(async () => {
         // before the song's play() comes: the song's play, past its onPlaybackChanging, is bound for that player, so it
         // isn't dropped (root CLAUDE.md, One plugin per conversation; dogear-drop-during-fade-song). The shared fake's
         // player stops at once: the fade is added here.
-        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
         const B = book('b2', 20), S2 = song('s2');
         const t = await setup({ items: { a1: book('a1', 30), b2: B }, pm: { jellyfinPlayer: true, delay: 50 } });
         const own = t.pm.jellyfinPlayer, stopNow = own.stop, changes = [];
@@ -2972,7 +2969,6 @@ run(async () => {
     for (const when of ['its stopped play() still on its way', 'its stopped play() refused already']) {
         // A song ends with a book queued, Stop before nextTrack, and the book picked again within the 15 s: a new play,
         // whose item is fetched anew (the same Id, another object). The stopped play() isn't played; the pick's is.
-        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
         const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
         const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [A] });
@@ -3001,7 +2997,6 @@ run(async () => {
         // The same Stop before nextTrack, and the book's play() is handed a copy of the book jellyfin-web named
         // (getItemOfMediaSource: lines 2988-3008). No move is under way at the Stop, so only the item its stop named
         // tells the play: by Id, the copy isn't played. Told as an object, it played (dogear-stopended-item-identity).
-        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
         const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
         const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [A] });
@@ -3032,7 +3027,6 @@ run(async () => {
     // from playing. One was remembered, the last, so the first stopped book played (dogear-stopended-one-item). The
     // second song's book is another book, or the same book again (each Stop's play() is refused once).
     for (const same of [false, true]) {
-        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
         const B = book('b2', 20), B3 = same ? B : book('b3', 20);
         let asked = 0;
         const gates = [];
@@ -3072,7 +3066,6 @@ run(async () => {
         // move, so the stopped move no longer holds the book's play back (the song itself is lost on Jellyfin's player,
         // emptied for the book meanwhile: line 3617, Jellyfin's bug). The book, arriving, isn't played. Kept as the
         // entry, what the stop named never matched the play's item, and the book played.
-        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
         const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
         const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [A] });
@@ -3101,7 +3094,6 @@ run(async () => {
     {
         // A stop that names nothing between the change's stop and the Stop (another player's, here made by hand: none
         // is known in jellyfin-web's own sequences) doesn't make the Stop forget the book the change named.
-        const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
         const A = book('a1', 30), B = book('b2', 20), g = gatedNext('b2');
         const t = await setup({ items: { a1: A, b2: B }, profile: g.profile, pm: { jellyfinPlayer: true } });
         await t.pm.play({ items: [A] });
@@ -3614,17 +3606,17 @@ run(async () => {
     // Jellyfin's own Pause between two files of a book (the now-playing bar, the lock screen, a headset: playPause reads
     // paused() and calls pause(), `playbackmanager.js` 12.4 lines 4088-4112), the next file's PlaybackInfo on its way.
     // tick: ms the clock moves before the file's end and after it, as on a device (Date.now stands still otherwise).
-    async function pauseBetweenFiles(tick) {
+    async function pauseBetweenFiles(tick = 0) {
         const A1 = book('a1', 30), A2 = book('a2', 30), g = gatedNext('a2');
         const t = await setup({ items: { a1: A1, a2: A2 }, profile: g.profile });
         await t.pm.play({ items: [A1, A2] });
         await turns();
         const el = t.el(), told = [];
         t.media.advance(el, 5);
-        t.clock(tick || 0);
+        t.clock(tick);
         t.media.finish(el);
         await turns();
-        t.clock(tick || 0);
+        t.clock(tick);
         const between = t.hub.item() === null && t.hub.changing() > 0 && t.pm.getCurrentPlayer() === t.player;
         t.deps.events.on(t.player, 'pause', () => told.push('pause'));
         t.deps.events.on(t.player, 'unpause', () => told.push('unpause'));
@@ -4426,7 +4418,6 @@ run(async () => {
     // until the book's start is reported, 3366). These tests hold what must stay as it is around that: where a call
     // goes when this player has nothing on its way, when Jellyfin's player still holds a song, when another device or a
     // player with a queue of its own is current, and the limits that remain.
-    const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1' });
     const who = t => (!t.pm.getCurrentPlayer() ? null : t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer ? 'jellyfin'
         : t.pm.getCurrentPlayer() === t.player ? 'dogear' : 'other');
     const heldFile = (...ids) => (url, itemId) => (ids.includes(itemId) ? null : undefined); // those files load until media.metadata
