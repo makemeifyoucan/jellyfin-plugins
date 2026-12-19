@@ -1,5 +1,6 @@
 // The rule a plugin's device scripts reach devices by, without their comments: strip() and the helpers
-// tools/check-served.js's checks share with it (kept(), opening()). The build runs it on every script marked
+// tools/check-served.js's checks share with it (kept(), opening()), and the list of a plugin's scripts those checks
+// read (scripts(), which tools/check-organization.js reads too). The build runs it on every script marked
 // Strip="true" (tools/strip-scripts.targets: the command at the end), so it needs no npm package: ./build.sh
 // --no-tests installs none.
 'use strict';
@@ -78,7 +79,32 @@ function withoutBom(text) {
     return text.replace(/^\uFEFF/, '');
 }
 
-module.exports = { strip, kept, opening, withoutBom };
+// ---------------------------------------------------------------- the plugin's scripts
+
+// The plugin's shipped scripts, from its folder: every .js under Jellyfin.Plugin.*/ but its build output.
+function scripts(folder) {
+    const fs = require('fs');
+    const path = require('path');
+    const found = [];
+    const walk = dir => {
+        for (const entry of fs.readdirSync(path.join(folder, dir), { withFileTypes: true })) {
+            const rel = path.posix.join(dir, entry.name);
+            if (entry.isDirectory() && !['bin', 'obj', 'node_modules'].includes(entry.name)) {
+                walk(rel);
+            } else if (entry.isFile() && entry.name.endsWith('.js')) {
+                found.push(rel);
+            }
+        }
+    };
+    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name.startsWith('Jellyfin.Plugin.')) {
+            walk(entry.name);
+        }
+    }
+    return found.sort();
+}
+
+module.exports = { strip, kept, opening, withoutBom, scripts };
 
 // STRIP_IN=<in> STRIP_OUT=<out> node tools/strip.js: writes strip() of <in> to <out>, as the build runs it for each
 // script marked Strip="true" (tools/strip-scripts.targets; the paths go through the environment so that no shell reads

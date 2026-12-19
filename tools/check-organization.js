@@ -48,6 +48,9 @@ function loadAcorn() {
     }
 }
 const acorn = loadAcorn();
+// The list of a plugin's scripts, after acorn (a copy of the tool alone stops above, as it says): tools/strip.js holds
+// it, so the build's strip, which loads no npm package, refuses what it leaves out.
+const { scripts } = require('./strip');
 
 // ---------------------------------------------------------------- reading a script
 
@@ -311,27 +314,6 @@ function check(src) {
 }
 
 // ---------------------------------------------------------------- the plugin's list
-
-// The plugin's shipped scripts, from its folder: every .js under Jellyfin.Plugin.*/ but its build output.
-function scripts(folder) {
-    const found = [];
-    const walk = dir => {
-        for (const entry of fs.readdirSync(path.join(folder, dir), { withFileTypes: true })) {
-            const rel = path.posix.join(dir, entry.name);
-            if (entry.isDirectory() && !['bin', 'obj', 'node_modules'].includes(entry.name)) {
-                walk(rel);
-            } else if (entry.isFile() && entry.name.endsWith('.js')) {
-                found.push(rel);
-            }
-        }
-    };
-    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-        if (entry.isDirectory() && entry.name.startsWith('Jellyfin.Plugin.')) {
-            walk(entry.name);
-        }
-    }
-    return found.sort();
-}
 
 // What stops a check with exit 2: a list that isn't right, a script that doesn't parse.
 function cantCheck(message) {
