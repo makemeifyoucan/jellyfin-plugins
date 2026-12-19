@@ -16,11 +16,12 @@
  *              lock screen and notification · another device (Cast to device) [on the playing device · on the remote ·
  *              the controlled device's reports and commands]
  *   UI         Jellyfin's parts · shared UI helpers · history: pages and dialogs · pages ·
- *              dialogs [Escape and the Android back button] ·
- *              cards, rows and lists [cards · rows of cards · lists] · book actions · home rows · the Favorites tab ·
+ *              dialogs [menus, confirm, prompt and forms · Escape and the Android back button] ·
+ *              cards, rows and lists [cards · rows of cards · lists] · book actions ·
+ *              home rows [where the rows go on Jellyfin's home page] · the Favorites tab ·
  *              the book page · a chapter's menu and the chapter editor · the series page · the library page ·
- *              listening stats · the player page [the player's menus] · the now-playing bar · up next ·
- *              edit metadata · identify · combine or convert a book's files · Jellyfin's own detail pages
+ *              listening stats · the player page [drawing the player · the player's menus] · the now-playing bar ·
+ *              up next · edit metadata · identify · combine or convert a book's files · Jellyfin's own detail pages
  *   start-up   routing · sizes, styles and the stop button from the settings · live updates ·
  *              start-up and boot [the user's settings · boot]
  */
@@ -3659,11 +3660,15 @@
     function shown(selector) {
         var list = document.querySelectorAll(selector);
         for (var i = 0; i < list.length; i++) {
-            if (!list[i].closest('.hide, .pageTabContent:not(.is-active)')) {
+            if (isShown(list[i])) {
                 return list[i];
             }
         }
         return null;
+    }
+
+    function isShown(node) {
+        return !node.closest('.hide, .pageTabContent:not(.is-active)');
     }
 
     function isHome() {
@@ -3756,6 +3761,55 @@
 
     function combineTitle(book) {
         return book.FileCount > 1 ? 'Combine or convert' : 'Convert format';
+    }
+
+    // Where the book is, to send to the server: the file, and whole ticks into it. On a device that controls another
+    // the place is worked out from that device's last report and its speed (movedOn), and at a speed that isn't exact
+    // in binary (1.1x, 1.2x...) it often has a fraction; the server's ticks are whole numbers (long), and it refuses
+    // a bookmark or a chapter with one (400).
+    function placeToSend() {
+        var at = place();
+        return { file: at.file, pos: Math.floor(at.pos) };
+    }
+
+    // What a node of DogEar's markup is, as a selector: the data attributes its cards, rows and buttons are keyed with.
+    // For finding the same thing again after its markup was drawn again (the focus put back: keepRowPlace, giveFocusBack).
+    function keyOf(node) {
+        return ['data-book', 'data-series', 'data-chapter', 'data-bm', 'data-card-act', 'data-act', 'data-chapter-menu', 'data-mark', 'data-scroll'].map(function (a) {
+            return node.hasAttribute(a) ? '[' + a + '="' + node.getAttribute(a).replace(/["\\]/g, '\\$&') + '"]' : '';
+        }).join('');
+    }
+
+    // Why the server refused, in its own words, or '': Jellyfin's ApiClient and api.upload fail with the response, and
+    // DogEar's server answers a refusal with a sentence for the listener ("The chapters changed while these were edited
+    // ...: reload the book and edit them again", "Send a JPEG, PNG, GIF or WebP image"): as a JSON string, as text, or
+    // as the Message of a JSON object (a refused Combine). Not shown: an answer with another status than DogEar's, any
+    // other answer that isn't a sentence (a validation error's JSON, a proxy's HTML page), and Jellyfin's own text for
+    // any failed request (jellyfin-server 12.4 ExceptionMiddleware.cs 96-98).
+    function reasonOf(err) {
+        var read = '';
+        try {
+            // DogEar's refusals are 4xx, and 500 for edits it couldn't write to disk: another status isn't its answer
+            // (a proxy's "error code: 502").
+            read = err.status >= 400 && err.status <= 500 ? err.text() : '';
+        } catch (e) { /* no response, or read already */ }
+        return Promise.resolve(read).then(function (text) {
+            text = String(text || '').trim();
+            try {
+                var sent = JSON.parse(text);
+                if (sent && sent.Message) {
+                    return String(sent.Message); // DogEar's own words, whatever their length (a path in them)
+                }
+                text = typeof sent === 'string' ? sent : ''; // any other JSON (true, a number, a list) says nothing
+            } catch (e) { /* plain text */ }
+            return text.length > 300 || /^[{[<]|^Error processing request/.test(text) ? '' : text;
+        }, function () { return ''; });
+    }
+
+    // A failure's toast: the server's reason when it gave one, else the page's own words; with after, the page's
+    // words and then the reason.
+    function toastWhy(err, words, after) {
+        return reasonOf(err).then(function (why) { toast(after ? words + (why ? ': ' + why : '') : why || words); });
     }
 
     // ------------------------------------------------------------------ history: pages and dialogs
@@ -3925,6 +3979,10 @@
         }
         if (!s.bound && !opts.replay) {
             pushEntry(s);
+        } else if (opts.replay) {
+            // Opened again by Forward (syncHistory): the history has its entry, so closing it goes back there. Without
+            // this a close dropped the page with the entry left behind, and the next Back landed on the same page.
+            s.entry = true;
         }
         SCREENS[kind](s);
         return s;
@@ -4110,7 +4168,50 @@
         });
         dialogs.push(d);
         pushEntry(d);
+        takeFocus(d);
         return d;
+    }
+
+    // In the TV layout a dialog takes the remote's focus as it opens and gives it back to what had it as it closes, as
+    // Jellyfin's dialogs do (jellyfin-web 12.4 dialogHelper.js 292-295: autoFocus at the end of the opening animation;
+    // 135: focusManager.focus(activeElement) on close, in the TV layout only). Left on the button behind the backdrop,
+    // the arrows moved among the page's controls under the menu, and after a pick the focus fell to <body>. The dialog
+    // is a focuscontainer, so with the focus inside it Jellyfin's arrows stay there. The first control that isn't the
+    // header's Back, as focusManager's autoFocus skips nothing else (focusManager.js 47-54); with none, the dialog.
+    function takeFocus(d) {
+        if (!isTvLayout()) {
+            return;
+        }
+        // What had the focus, and what it is in, should it be drawn again while the dialog is open (a home row every
+        // 30 s while a book plays, the chapter list).
+        d.opener = document.activeElement;
+        d.openerIn = [];
+        for (var p = d.opener.parentNode; p && p !== document; p = p.parentNode) {
+            d.openerIn.push(p);
+        }
+        var list = d.el.querySelectorAll('button:not(:disabled), input:not([type="range"]):not([type="file"]):not(:disabled), textarea, select, a[href], .focusable');
+        var first = Array.prototype.filter.call(list, function (x) { return !x.classList.contains('btnCancel'); })[0] || list[0] || d.el;
+        if (first === d.el) {
+            first.tabIndex = -1;
+        }
+        first.focus();
+    }
+
+    // The focus back on what opened a closing dialog (TV layout: takeFocus); when that was drawn again meanwhile, on
+    // the same thing in the nearest of its containers still on the page.
+    function giveFocusBack(d) {
+        var to = d.opener;
+        if (to && !to.isConnected) {
+            // What it is: its key, inside its card or row's (the removed markup still holds both).
+            var keyed = to.closest('[data-book], [data-series], [data-chapter], [data-bm]');
+            var key = (keyed && keyed !== to ? keyOf(keyed) + ' ' : '') + keyOf(to);
+            var host = d.openerIn.filter(function (p) { return p.isConnected; })[0];
+            to = key && host && host.querySelector(key);
+        }
+        if (to && to !== document.body) {
+            to.focus();
+        }
+        d.opener = d.openerIn = null;
     }
 
     function dropDialog(d) {
@@ -4120,6 +4221,8 @@
         }
         dialogs.splice(i, 1);
         d.closed = true;
+        // Before its caller is told (onClose): a dialog that one opens then takes the focus from the opener in turn.
+        giveFocusBack(d);
         try {
             d.backdrop.classList.remove('dialogBackdropOpened');
             d.el.style.animation = 'scaledown 120ms ease-out normal both';
@@ -4166,6 +4269,8 @@
             label.classList.toggle(base + 'Unfocused', !on);
         }
     }
+
+    // ---- menus, confirm, prompt and forms
 
     // Jellyfin's action sheet (the "⋮" menus): next to the button that opened it, or centred.
     // items: {id, name, icon, selected, divider, asideText}. Resolves with the picked id, or null.
@@ -4229,11 +4334,14 @@
     }
 
     // Jellyfin's confirm dialog (its own when the player's hand-over brought it). Resolves true when confirmed.
+    // Jellyfin's takes its text as HTML (jellyfin-web 12.4 components/dialog/dialog.js 55-56: innerHTML of the
+    // sanitized text), and the texts here carry titles (a book's, a chapter's, a match's from a metadata site): escaped,
+    // or markup in a title was rendered and an image in it fetched. The title is set as text there (line 50).
     function confirmDialog(o) {
         var native = jellyfin('confirm');
         if (typeof native === 'function') {
             try {
-                return native({ title: o.title || '', text: o.text, confirmText: o.confirmText, primary: o.danger ? 'delete' : '' })
+                return native({ title: o.title || '', text: esc(o.text), confirmText: o.confirmText, primary: o.danger ? 'delete' : '' })
                     .then(function () { return true; }, function () { return false; });
             } catch (e) { /* use the copy */ }
         }
@@ -4567,6 +4675,12 @@
         }
         // All reads first, then the writes: a read after a write would lay the page out again.
         var sw = row.scrollWidth, cw = row.clientWidth, left = row.scrollLeft;
+        if (!cw) {
+            // Not laid out (a window resized while the row's page or tab doesn't show): nothing to go by. A home row is
+            // measured once it shows (measureShelves); its arrows stay as they are until then.
+            section.__abpUnmeasured = true;
+            return;
+        }
         box.classList.toggle('hide', sw <= cw + 20);
         box.querySelector('[data-scroll="-1"]').disabled = left <= 2;
         box.querySelector('[data-scroll="1"]').disabled = left >= sw - cw - 2;
@@ -4931,8 +5045,65 @@
             return; // unchanged: its cards, focus and scroll stay
         }
         shelf.__abpHtml = html;
+        var kept = keepRowPlace(shelf);
         shelf.innerHTML = html;
         shelf.style.display = items.length ? '' : 'none'; // an empty row is hidden, as Jellyfin's are
+        shelf.__abpUnmeasured = true;
+        kept();
+    }
+
+    // A row about to be drawn again: how far it is scrolled, and what in it has the focus. The function returned puts
+    // both back on the new markup. While anything plays the rows are drawn again about every 30 s (a book's progress is
+    // in its card), which sent the row back to its start and left a TV remote's focus on nothing. The focus goes to the
+    // same book's card (the same button of it), else to the card now in its place; to the row's title or arrow as before.
+    function keepRowPlace(shelf) {
+        var row = shelf.querySelector('.abp-scroller'), left = row ? row.scrollLeft : 0;
+        var had = document.activeElement, cards = '[data-book], [data-series]';
+        var idOf = function (c) { return c.getAttribute('data-book') || c.getAttribute('data-series'); };
+        if (!had || had === shelf || !shelf.contains(had)) {
+            had = null;
+        }
+        var card = had && had.closest(cards);
+        var index = card ? Array.prototype.indexOf.call(shelf.querySelectorAll(cards), card) : -1;
+        var part = !had || had === card ? null : keyOf(had);
+        return function () {
+            row = shelf.querySelector('.abp-scroller');
+            if (row && left) {
+                row.scrollLeft = left;
+            }
+            if (!had) {
+                return;
+            }
+            var again = shelf;
+            if (card) {
+                var list = Array.prototype.slice.call(shelf.querySelectorAll(cards));
+                again = list.filter(function (c) { return idOf(c) === idOf(card); })[0] || list[Math.min(index, list.length - 1)];
+            }
+            var to = again && ((part && again.querySelector(part)) || (card && again));
+            if (to) {
+                to.focus({ preventScroll: true });
+            }
+        };
+    }
+
+    // A row's new markup has its arrows hidden (scrollButtonsHtml) until the row is measured, and a row drawn where
+    // it doesn't show measures as empty (on a page Jellyfin hides, in a tab that isn't showing, or under one of
+    // DogEar's own pages, which hide Jellyfin's: abp-cover in audiobooks.css): each row drawn since its last measure is
+    // measured once it shows. After each draw, and from watchFavorites (each second and at DOM changes: a tab switch
+    // and a page of DogEar's closing change only classes); nothing is read from the layout while no row waits.
+    function measureShelves() {
+        if (document.documentElement.classList.contains('abp-cover')) {
+            return;
+        }
+        Object.keys(shelves).forEach(function (key) {
+            var shelf = shelves[key];
+            if (shelf && shelf.__abpUnmeasured && shelf.isConnected && isShown(shelf)) {
+                updateScrollButtons(shelf);
+                // After it: a row that shows by its classes and still has no width (hidden some other way, by a
+                // theme's CSS say) would mark itself again there, and be read at each DOM change and each second.
+                shelf.__abpUnmeasured = false;
+            }
+        });
     }
 
     // A new book of a series the user is listening to, not in the library (Audible's cover and title, its place in the
@@ -5012,6 +5183,8 @@
             refreshShelf();
         }
     }
+
+    // ---- where the rows go on Jellyfin's home page
 
     // Jellyfin's home screen is a column of ten slots (.section0 … .section9, one more in the TV layout), filled in the
     // order set in Settings › Home › Home screen sections; unused slots stay as empty divs. Each plugin row goes directly
@@ -5111,11 +5284,7 @@
             var spot = shelfSpot(container, key), before = !spot && rowBefore(container, key);
             container.insertBefore(row, spot || (before ? before.nextSibling : container.firstChild));
         });
-        HOME_ROWS.forEach(function (key) {
-            if (shelves[key]) {
-                updateScrollButtons(shelves[key]);
-            }
-        });
+        measureShelves();
     }
 
     // Cheap check run on every DOM change: a row was wiped by a re-render, or isn't above its slot any more.
@@ -5184,6 +5353,7 @@
             });
             fillShelf('fav', L('HeaderAudioBooks', 'Audiobooks'), books.slice(0, FAVORITES_LIMIT), 'favorites');
             placeFavorites();
+            measureShelves();
         }, favLoaded);
     }
 
@@ -5217,6 +5387,7 @@
     // Like Jellyfin's rows, the row refreshes each time the tab is shown.
     // Only home has the tab (Jellyfin keeps the home page, hidden, under other pages).
     function watchFavorites() {
+        measureShelves();
         var tab = isHome() ? favoritesTab() : null, shown = !!tab;
         if (shown && !favVisible) {
             refreshFavorites();
@@ -5426,7 +5597,7 @@
     // ------------------------------------------------------------------ a chapter's menu and the chapter editor (admins)
 
     function chapterMenu(d, c, anchor) {
-        var playingThis = playingBook(d.Book.Id), at = place();
+        var playingThis = playingBook(d.Book.Id), at = placeToSend();
         var here = at.pos, hereInBook = playingThis ? fileStart(at.file) + at.pos : 0, firstOfFile = !d.Chapters[c.Index - 1] || d.Chapters[c.Index - 1].FileIndex !== c.FileIndex;
         var items = [
             { id: 'play', name: L('Play', 'Play'), icon: 'play_arrow' },
@@ -5520,7 +5691,7 @@
 
     // A chapter starting where the book is playing (the moment it was asked for).
     function addChapterHere() {
-        var d = state.detail, here = place(), fileIndex = here.file, at = here.pos, c = currentChapter();
+        var d = state.detail, here = placeToSend(), fileIndex = here.file, at = here.pos, c = currentChapter();
         if (d.Chapters.some(function (x) { return x.FileIndex === fileIndex && x.StartTicks === at; })) {
             toast('A chapter already starts here');
             return Promise.resolve();
@@ -5549,7 +5720,11 @@
             toast(done);
             bookChanged(id);
         }, function (err) {
-            toast(err && err.status === 400 ? 'These chapters can\'t be saved' : 'Could not save the chapters');
+            var refused = err && err.status === 400;
+            if (refused) {
+                bookChanged(id); // the list edited may be an old one (changed on another device): the book's own again
+            }
+            return toastWhy(err, refused ? 'These chapters can\'t be saved' : 'Could not save the chapters');
         });
     }
 
@@ -5787,7 +5962,9 @@
             st.shownKeys = [];
             return;
         }
-        var groups = {}, order = [];
+        // No prototype: an author, series, narrator or genre named "constructor" or "__proto__" is a group like any
+        // other (in a plain object it met Object's own, and the page stayed blank).
+        var groups = Object.create(null), order = [];
         list.forEach(function (b) {
             groupKeys(b, st.group).forEach(function (key) {
                 if (!groups[key]) {
@@ -6009,11 +6186,16 @@
         buildPlayer(s);
     };
 
+    function playerAuthorLine(b) {
+        return [b.Author, seriesLine(b)].filter(Boolean).join(' \u00b7 ');
+    }
+
     function buildPlayer(s) {
         var d = state.detail;
         if (!d) {
             return;
         }
+        s.detail = d;
         var b = d.Book;
         var back = cfg.SkipBackSeconds, fwd = cfg.SkipForwardSeconds;
         var url = imageUrl(b, 600);
@@ -6040,7 +6222,7 @@
                             '<div class="nowPlayingInfoContainerMedia">' +
                                 '<div style="font-weight:bold;" class="nowPlayingSongName abp-title">' + esc(b.Title) + '</div>' +
                                 '<div class="nowPlayingAlbum"><a href="#" class="abp-chapter-name" data-act="chapters"></a></div>' +
-                                '<div class="nowPlayingArtist"><a href="#" data-act="info">' + esc([b.Author, seriesLine(b)].filter(Boolean).join(' \u00b7 ')) + '</a></div>' +
+                                '<div class="nowPlayingArtist"><a href="#" data-act="info">' + esc(playerAuthorLine(b)) + '</a></div>' +
                                 '<div class="nowPlayingArtist abp-book-left"></div>' +
                                 (on ? '<div class="nowPlayingArtist abp-remote" title="' + esc('Playing on ' + on) + '">' + icon('cast', 'abp-remote-icon') + '<span>' + esc(on) + '</span></div>' : '') +
                             '</div>' +
@@ -6083,27 +6265,48 @@
             // Jellyfin's page fills the space under the header; the layout's percentages depend on that height.
             s.el.style.height = 'calc(100dvh - ' + Math.max(0, Math.round(s.el.getBoundingClientRect().top + window.scrollY)) + 'px)';
         }
-        var range = s.el.querySelector('.abp-range');
-        s.dragging = false; // the slider is being dragged: renderPlayer leaves it alone
-        range.addEventListener('input', function () {
-            s.dragging = true;
-            var c = currentChapter();
-            if (c) {
-                s.el.querySelector('.abp-t-el').textContent = fmt(c.DurationTicks * range.value / 1000);
-            }
-            paintRange(range);
-        });
-        range.addEventListener('change', function () {
-            s.dragging = false;
-            var c = currentChapter();
-            if (c) {
-                seekInChapter(c, Math.floor(c.DurationTicks * range.value / 1000));
-            }
-        });
+        wireSlider(s);
         s.bookId = b.Id;
         s.mode = playerMode();
         s.parts = playerParts(s.el);
         render();
+    }
+
+    // The chapter's slider of a player just built: its drags and its seek.
+    function wireSlider(s) {
+        var range = s.el.querySelector('.abp-range');
+        s.dragging = false; // the slider is being dragged: renderPlayer leaves it alone
+        // The chapter the drag began in: the slider shows that chapter until it is let go, so its value is a place in
+        // it, also when the book has played on into the next chapter meanwhile.
+        var dragged = null;
+        // Let go, however it ends: a browser sends no 'change' for a drag that ends on the value it began with, nor for
+        // a touch it takes over as a scroll, and the slider then stood still until the page was built again. Heard on
+        // the document, from the drag's start until it ends: a pointer can be let go off the slider.
+        var ends = ['pointerup', 'pointercancel'];
+        var letGo = function () {
+            s.dragging = false;
+            ends.forEach(function (type) { document.removeEventListener(type, letGo, true); });
+        };
+        range.addEventListener('blur', letGo);
+        range.addEventListener('input', function () {
+            if (!s.dragging) {
+                dragged = currentChapter();
+                ends.forEach(function (type) { document.addEventListener(type, letGo, true); });
+            }
+            s.dragging = true;
+            if (dragged) {
+                s.el.querySelector('.abp-t-el').textContent = fmt(dragged.DurationTicks * range.value / 1000);
+            }
+            paintRange(range);
+        });
+        range.addEventListener('change', function () {
+            letGo();
+            var c = dragged || currentChapter();
+            dragged = null;
+            if (c) {
+                seekInChapter(c, Math.floor(c.DurationTicks * range.value / 1000));
+            }
+        });
     }
 
     // The played part of the slider in the theme's accent, as Jellyfin's slider shows it.
@@ -6127,6 +6330,9 @@
     function playerParts(root) {
         var q = function (sel) { return root.querySelector(sel); };
         return {
+            title: q('.abp-title'),
+            author: q('.nowPlayingArtist [data-act="info"]'),
+            cover: q('.abp-player-cover'),
             chapter: q('.abp-chapter-name'),
             range: q('.abp-range'),
             elapsed: q('.abp-t-el'),
@@ -6144,6 +6350,8 @@
             list: q('.abp-chapter-list')
         };
     }
+
+    // ---- drawing the player: each second while it shows, and after a change
 
     function playerScreen() {
         var s = topScreen();
@@ -6169,6 +6377,21 @@
             return;
         }
         var parts = s.parts, d = state.detail, c = currentChapter(), r = rate(), list = chapters(), pos = bookPos();
+        if (s.detail !== d) {
+            // The book's details loaded again (an edit from the player's menu): its title, author line and cover, which
+            // were only drawn when another book played. A cover that came or went needs the page built again.
+            s.detail = d;
+            var url = imageUrl(d.Book, 600);
+            if (!url !== !parts.cover) {
+                buildPlayer(s);
+                return;
+            }
+            setText(parts.title, d.Book.Title);
+            setText(parts.author, playerAuthorLine(d.Book));
+            if (url && parts.cover.getAttribute('src') !== url) {
+                parts.cover.src = url;
+            }
+        }
         setText(parts.chapter, c ? c.Title + (list.length > 1 ? '  ·  ' + (c.Index + 1) + ' of ' + list.length : '') : '');
         if (c) {
             var into = Math.max(0, pos - c.BookStartTicks);
@@ -6209,8 +6432,10 @@
         markNowPlaying(parts.list, d, c, pos);
     }
 
-    // The chapter list redraws only when the chapter, progress, pause state or the chapters heard change. c and pos:
-    // the chapter playing and the book position, when the caller has just read them (renderPlayer, each second).
+    // The chapter list redraws only when the chapter, progress, pause state or the chapters heard change, or the book's
+    // details were loaded again (d is then another object: a chapter renamed, moved, added or deleted while the book is
+    // paused changes none of the others, and the rows kept the old titles, one off after a delete). c and pos: the
+    // chapter playing and the book position, when the caller has just read them (renderPlayer, each second).
     function markNowPlaying(list, d, c, pos) {
         if (!list) {
             return;
@@ -6225,7 +6450,7 @@
             }
         }
         var key = d.Book.Id + ':' + (c ? c.Index : -1) + ':' + ((d.Book.Progress || {}).BookPositionTicks || 0) + ':' + done;
-        if (list.__abpKey === key) {
+        if (list.__abpKey === key && list.__abpOf === d) {
             // A pause or resume changes only the playing row's indicator.
             var eq = list.querySelector('.abp-eq');
             if (eq) {
@@ -6234,6 +6459,7 @@
             return;
         }
         list.__abpKey = key;
+        list.__abpOf = d;
         // The rows take focus (a TV remote moves between them): the focused one is focused again once redrawn, or
         // pressing OK on a chapter (which changes the current chapter) would leave the remote nowhere.
         var focused = document.activeElement, row = focused && list.contains(focused) && focused.closest ? focused.closest('[data-chapter]') : null;
@@ -6377,7 +6603,7 @@
         if (!state.detail) {
             return Promise.resolve();
         }
-        var at = place(), c = currentChapter();
+        var at = placeToSend(), c = currentChapter();
         return saveBookmark(state.detail, at.file, at.pos, c ? c.Title + ' @ ' + fmt(fileStart(at.file) + at.pos - c.BookStartTicks) : '');
     }
 
@@ -6555,14 +6781,26 @@
     // The edit dialog's new cover: a picked file or a typed address, whichever came last (a pick empties the address, an
     // address typed takes a picked file's place). A Save after a cover that wasn't saved then sends the same again, or
     // what was changed since: a file the server refused doesn't go again in place of an address typed after it. Returns
-    // the picked file's getter. The preview shows the picked file, or the book's own cover when none is (a pick taken back).
+    // file (the picked file's getter) and saved (the choice is the book's cover now: nothing is left to send, and the
+    // preview stays). The preview shows the picked file, or the book's own cover when none is (a pick taken back).
     function coverChoice(d, book) {
         var file = null, input = d.el.querySelector('[name="cover"]'), address = d.el.querySelector('[name="coverUrl"]');
-        var show = function () {
-            d.el.querySelector('.abp-cover-note').textContent = file ? file.name : '';
-            d.el.querySelector('.abp-edit-image').innerHTML = file && window.URL && URL.createObjectURL ? '<img class="abp-img" alt="" src="' + URL.createObjectURL(file) + '">'
-                : coverInner(imageUrl(book, 300));
+        // The preview's address for the picked file holds the file in memory until it is released: when another
+        // preview takes its place, and when the dialog closes (a page can stay open for days).
+        var blob = null;
+        var release = function () {
+            if (blob) {
+                URL.revokeObjectURL(blob);
+                blob = null;
+            }
         };
+        var show = function () {
+            release();
+            blob = file && window.URL && URL.createObjectURL ? URL.createObjectURL(file) : null;
+            d.el.querySelector('.abp-cover-note').textContent = file ? file.name : '';
+            d.el.querySelector('.abp-edit-image').innerHTML = blob ? '<img class="abp-img" alt="" src="' + blob + '">' : coverInner(imageUrl(book, 300));
+        };
+        d.onClose = release;
         input.addEventListener('change', function () {
             file = input.files && input.files[0];
             if (file) {
@@ -6577,38 +6815,45 @@
                 show();
             }
         });
-        return function () {
-            return file;
+        return {
+            file: function () { return file; },
+            saved: function () {
+                file = null;
+                input.value = address.value = '';
+            }
         };
+    }
+
+    // The edit dialog's form, filled with the book's fields (e: the server's Edit answer).
+    function editFormHtml(book, e) {
+        return '<form class="abp-form">' +
+            '<div class="abp-edit-cover">' +
+                '<div class="abp-edit-image">' + coverInner(imageUrl(book, 300)) + '</div>' +
+                '<div class="abp-edit-cover-fields">' +
+                    '<label class="raised emby-button abp-upload">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/jpeg,image/png,image/gif,image/webp" hidden></label>' +
+                    inputField('coverUrl', 'Cover image URL', '', ' type="url" placeholder="https://"', 'Or upload one. Leave empty to keep the current cover.') +
+                    '<div class="fieldDescription abp-cover-note"></div>' +
+                '</div>' +
+            '</div>' +
+            inputField('Title', 'Title', e.Title, ' placeholder="' + esc(e.FolderTitle) + '"') +
+            inputField('Author', 'Authors', e.Author, '', 'Separate several with commas.') +
+            '<div class="inlineForm">' + inputField('Series', L('Series', 'Series'), e.Series, '', 'Leave empty for none.') +
+                inputField('SeriesIndex', 'Book number', e.SeriesIndex, ' inputmode="decimal"') + '</div>' +
+            '<div class="inlineForm">' + inputField('Year', 'Year', e.Year, ' inputmode="numeric"') + inputField('Publisher', 'Publisher', e.Publisher) + '</div>' +
+            inputField('Narrators', 'Narrators', (e.Narrators || []).join(', '), '', 'Separate several with commas.') +
+            inputField('Genres', L('Genres', 'Genres'), (e.Genres || []).join(', '), '', 'Separate several with commas.') +
+            inputField('Asin', 'Audible ASIN', e.Asin) +
+            textareaField('Overview', L('Overview', 'Overview'), e.Overview, 6) +
+            '<div class="fieldDescription">Title, author and series override the folder names. Edited fields are locked, so metadata refreshes keep them.</div>' +
+            '<div class="formDialogFooter"><button type="submit" class="raised button-submit block formDialogFooterItem emby-button">' + esc(L('Save', 'Save')) + '</button></div>' +
+            '</form>';
     }
 
     function openEdit(book) {
         spinner(true);
         return api.get('Books/' + book.Id + '/Edit').then(function (e) {
             spinner(false);
-            var d = formDialog(L('EditMetadata', 'Edit metadata'),
-                '<form class="abp-form">' +
-                    '<div class="abp-edit-cover">' +
-                        '<div class="abp-edit-image">' + coverInner(imageUrl(book, 300)) + '</div>' +
-                        '<div class="abp-edit-cover-fields">' +
-                            '<label class="raised emby-button abp-upload">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/jpeg,image/png,image/gif,image/webp" hidden></label>' +
-                            inputField('coverUrl', 'Cover image URL', '', ' type="url" placeholder="https://"', 'Or upload one. Leave empty to keep the current cover.') +
-                            '<div class="fieldDescription abp-cover-note"></div>' +
-                        '</div>' +
-                    '</div>' +
-                    inputField('Title', 'Title', e.Title, ' placeholder="' + esc(e.FolderTitle) + '"') +
-                    inputField('Author', 'Authors', e.Author, '', 'Separate several with commas.') +
-                    '<div class="inlineForm">' + inputField('Series', L('Series', 'Series'), e.Series, '', 'Leave empty for none.') +
-                        inputField('SeriesIndex', 'Book number', e.SeriesIndex, ' inputmode="decimal"') + '</div>' +
-                    '<div class="inlineForm">' + inputField('Year', 'Year', e.Year, ' inputmode="numeric"') + inputField('Publisher', 'Publisher', e.Publisher) + '</div>' +
-                    inputField('Narrators', 'Narrators', (e.Narrators || []).join(', '), '', 'Separate several with commas.') +
-                    inputField('Genres', L('Genres', 'Genres'), (e.Genres || []).join(', '), '', 'Separate several with commas.') +
-                    inputField('Asin', 'Audible ASIN', e.Asin) +
-                    textareaField('Overview', L('Overview', 'Overview'), e.Overview, 6) +
-                    '<div class="fieldDescription">Title, author and series override the folder names. Edited fields are locked, so metadata refreshes keep them.</div>' +
-                    '<div class="formDialogFooter"><button type="submit" class="raised button-submit block formDialogFooterItem emby-button">' + esc(L('Save', 'Save')) + '</button></div>' +
-                '</form>',
-                'abp-edit');
+            var d = formDialog(L('EditMetadata', 'Edit metadata'), editFormHtml(book, e), 'abp-edit');
             var form = d.el.querySelector('form');
             var f = function (name) { return form.querySelector('[name="' + name + '"]'); };
             var picked = coverChoice(d, book);
@@ -6628,23 +6873,44 @@
                     Asin: f('Asin').value.trim() || null,
                     Overview: f('Overview').value
                 };
+                // While a Save runs nothing more is picked or typed for the cover: read once, above the requests, a
+                // later choice was never sent, though the dialog showed it and closed saying Saved.
                 var saveBtn = form.querySelector('[type=submit]');
-                saveBtn.disabled = true;
-                var url = f('coverUrl').value.trim(), coverFile = picked();
+                // A disabled control loses the focus (Save pressed, Enter in the address): back on it afterwards.
+                var had = document.activeElement;
+                var saving = function (on) {
+                    saveBtn.disabled = f('cover').disabled = f('coverUrl').disabled = on;
+                    if (!on && form.contains(had) && !form.contains(document.activeElement)) {
+                        had.focus();
+                    }
+                };
+                saving(true);
+                var url = f('coverUrl').value.trim(), coverFile = picked.file(), coverSaved = false;
                 // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
                 Promise.resolve().then(function () {
                     return coverFile ? api.upload('Books/' + book.Id + '/Image', coverFile)
                         : url && api.post('Books/' + book.Id + '/ImageUrl', null, { Url: url });
-                }).then(function () {}, function (e) { return e || 1; }).then(function (coverFailed) {
+                }).then(function () {
+                    if (coverFile || url) {
+                        coverSaved = true;
+                        picked.saved(); // not sent again by the next Save: the server would write a second copy
+                    }
+                }, function (e) { return e || 1; }).then(function (coverFailed) {
                     return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
-                        toast(coverFailed ? 'Saved, but not the cover' : 'Saved');
                         detailCache = {}; // its title, series and author show on other books' pages too
-                        if (coverFailed) saveBtn.disabled = false; else closeDialog(d);
+                        if (coverFailed) saving(false); else closeDialog(d);
                         bookChanged(book.Id);
+                        return coverFailed ? toastWhy(coverFailed, 'Saved, but not the cover', true) : toast('Saved');
                     });
-                }).then(null, function () {
-                    saveBtn.disabled = false;
-                    toast('Could not save changes');
+                }).then(null, function (err) {
+                    saving(false);
+                    if (!coverSaved) {
+                        return toastWhy(err, 'Could not save changes');
+                    }
+                    // The server has the new cover: the pages show it, though the fields weren't saved.
+                    detailCache = {};
+                    bookChanged(book.Id);
+                    return toastWhy(err, 'Cover saved, but not the other changes', true);
                 });
             });
         }, function () {
@@ -6667,9 +6933,17 @@
             'abp-match');
         var results = d.el.querySelector('.abp-results');
         var found = [];
+        // The newest search's answer alone is shown: the dialog searches the book's own title as it opens (four
+        // providers, slow), and that answer, coming after the one to a search the admin typed meanwhile, took its
+        // place, with results that weren't for what the fields say.
+        var searches = 0;
         var search = function () {
+            var mine = ++searches;
             results.innerHTML = '<div class="fieldDescription abp-searching">Searching…</div>';
             api.get('Books/' + book.Id + '/Metadata/Search', { title: d.el.querySelector('[name=t]').value, author: d.el.querySelector('[name=a]').value }).then(function (list) {
+                if (mine !== searches) {
+                    return;
+                }
                 found = list;
                 if (!list.length) {
                     results.innerHTML = '<div class="fieldDescription">No results.</div>';
@@ -6682,12 +6956,14 @@
                             '<div class="listItemBodyText">' + esc(r.Title) + (r.Subtitle ? ': ' + esc(r.Subtitle) : '') + '</div>' +
                             '<div class="listItemBodyText secondary">' + esc(r.Authors.join(', ')) + (r.Year ? ' · ' + r.Year : '') +
                                 (r.Narrators.length ? ' · narrated by ' + esc(r.Narrators.join(', ')) : '') + '</div>' +
-                            '<div class="listItemBodyText secondary">' + esc(r.Source) + (r.Series ? ' · ' + esc(r.Series) + (r.SeriesIndex ? ' #' + esc(r.SeriesIndex) : '') : '') +
+                            '<div class="listItemBodyText secondary">' + esc(r.Source) + (r.Series ? ' · ' + esc(r.Series) + (r.SeriesIndex != null ? ' #' + esc(r.SeriesIndex) : '') : '') +
                                 (r.DurationMinutes ? ' · ' + human(r.DurationMinutes * 60 * TICKS) : '') + ' · match ' + Math.round(r.Score * 100) + '%</div>' +
                         '</div></div>';
                 }).join('') + '</div>';
             }, function () {
-                results.innerHTML = '<div class="fieldDescription">Search failed.</div>';
+                if (mine === searches) {
+                    results.innerHTML = '<div class="fieldDescription">Search failed.</div>';
+                }
             });
         };
         d.el.querySelector('form').addEventListener('submit', function (e) {
@@ -6708,7 +6984,7 @@
                     toast('Metadata updated');
                     closeDialog(d);
                     bookChanged(book.Id);
-                }, function () { toast('Could not apply that match'); });
+                }, function (err) { toastWhy(err, 'Could not apply that match'); });
             });
         });
         search();
@@ -6863,12 +7139,7 @@
                     }
                     act.disabled = true;
                     api.post('Books/' + book.Id + '/Combine', null, { OneFile: oneFile, Format: f.id }, true).then(show, function (r) {
-                        // Jellyfin's ApiClient rejects with the response, which says why.
-                        var why = r && typeof r.json === 'function' ? r.json().then(function (j) { return j && j.Message; }, function () { return null; }) : Promise.resolve(null);
-                        why.then(function (message) {
-                            toast(message || 'Could not start (is the book playing?)');
-                            act.disabled = false;
-                        });
+                        toastWhy(r, 'Could not start (is the book playing?)').then(function () { act.disabled = false; });
                     });
                 });
             } else if (act.getAttribute('data-act') === 'delete-originals') {
@@ -6879,7 +7150,7 @@
                     api.del('Books/' + book.Id + '/Originals').then(function () {
                         toast('Original files deleted');
                         api.get('Books/' + book.Id + '/Combine').then(show);
-                    }, function () { toast('Could not delete the original files'); });
+                    }, function (err) { toastWhy(err, 'Could not delete the original files'); });
                 });
             }
         });
