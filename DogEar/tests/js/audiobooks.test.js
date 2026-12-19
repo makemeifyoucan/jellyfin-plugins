@@ -10067,6 +10067,47 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- another book's start on its way: the book it replaces isn't started again meanwhile
+    // (dogear-next-during-other-start-replaces-it). Book T (two parts, two chapters each, chapters inside its files)
+    // plays; book 2 is started from its page, the server's answer 1.5 s on. A press that would start book T again in its
+    // other file meanwhile (Jellyfin's Next or Previous, a skip across its files) doesn't: book 2 plays.
+    const partsT = ['ffff0001', 'ffff0002'].map((p, i) => ({ Index: i, ItemId: p + '000000000000000000000000', Name: 'Part ' + (i + 1), RuntimeTicks: 10 * MIN, BookStartTicks: i * 10 * MIN }));
+    const bookT = {
+        Book: { Id: 'bookT', Title: 'Two Parts', Author: 'A. Writer', DurationTicks: 20 * MIN, FileCount: 2, Progress: { IsStarted: false } },
+        Overview: null, Genres: [], People: [], Files: partsT, Bookmarks: [], HasEmbeddedChapters: true, ProviderIds: {},
+        Chapters: [0, 1, 2, 3].map(i => ({ Index: i, Title: 'Chapter ' + (i + 1), FileIndex: i >> 1, ItemId: partsT[i >> 1].ItemId, StartTicks: (i % 2) * 5 * MIN, BookStartTicks: i * 5 * MIN, DurationTicks: 5 * MIN }))
+    };
+    // Book `routes` plays its file `file` at `seconds`; then book 2's Play on its page.
+    const otherStart = async (routes, file, seconds) => {
+        const t = await setup('#/home', { ...BOOK2_LOCATE, ...routes,
+            __play: (plan, q) => (plan.BookId === 'book2' ? placedPlay(plan, q) : atChapter(bookT)(plan, q)) });
+        t.a = await addAudio(t.w, file, seconds);
+        await wait(1300);
+        t.w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
+        await wait(800);
+        t.doc.querySelector('.abp-book [data-act="resume"]').click();
+        await wait(300);
+        return t;
+    };
+    const ROUTES_T = Object.assign({ 'Audiobooks/Books/bookT': bookT }, ...partsT.map(f => ({ ['Audiobooks/Resolve/' + f.ItemId]: bookT.Book })));
+    const book2Plays = async (t, what) => {
+        await wait(8000);
+        const again = posted(t.calls, 'Audiobooks/Books/bookT/Play').length;
+        check('another book\'s start on its way, ' + what + ': the book playing isn\'t started again, and the other book plays',
+            !again && playingItem(t) === MULTI_IDS[0] && !t.hub.element().paused, { again, item: playingItem(t) });
+        t.w.close();
+    };
+    {
+        // A book whose chapters are its files (the credits book in three files): Jellyfin's Next is jellyfin-web's own
+        // already, to its next file, and the other book's start replaces that.
+        const t = await otherStart({ ...SPLIT_ROUTES, 'Audiobooks/Books/book5': { ...SPLIT, HasEmbeddedChapters: false } }, SPLIT_IDS[0], 60);
+        t.pm.nextTrack();
+        await wait(8000);
+        check('another book\'s start on its way, Jellyfin\'s Next in a book whose chapters are its files: the other book plays',
+            playingItem(t) === MULTI_IDS[0] && !posted(t.calls, 'Audiobooks/Books/book5/Play').length, { item: playingItem(t) });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
