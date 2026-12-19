@@ -329,8 +329,6 @@ Check("zero report ignored", svc.GetResume(phmBook, user).PositionTicks == TimeS
 var (seekDelay, replanDelay) = (PlaybackMonitor.SeekDelay, PlaybackMonitor.ReplanDelay);
 Check("monitor: waits 1.5 s for the player to load before a seek, 0.8 s before a folder's jump",
     seekDelay == TimeSpan.FromMilliseconds(1500) && replanDelay == TimeSpan.FromMilliseconds(800), $"{seekDelay} {replanDelay}");
-// A seek that waited for the connection lands before file 1's reports pass 10 s and are written as the place.
-Check("monitor: a seek's wait for the connection ends within file 1's first 10 s", seekDelay + PlaybackMonitor.ReconnectWait < TimeSpan.FromSeconds(10), PlaybackMonitor.ReconnectWait.ToString());
 PlaybackMonitor.SeekDelay = PlaybackMonitor.ReplanDelay = TimeSpan.FromMilliseconds(100);
 bool Sent(Func<bool> cond) => SpinWait.SpinUntil(() => { lock (sentLock) { return cond(); } }, 3000);
 var start = new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session };
@@ -351,24 +349,12 @@ Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List
 await Task.Delay(500);
 Check("own play not overridden", sentState.Count == 0);
 
-// The device's connection not back yet (a phone after sleep): the seek waits for it, as Jellyfin would drop it.
-connected = false;
-session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = phm.Id };
-Raise("PlaybackStart", start);
-await Task.Delay(400);
-var noSeekOffline = sentState.Count == 0;
-connected = true;
-Check("auto-resume's seek waits for the device's connection", noSeekOffline && Sent(() => sentState.Count > 0) && sentState[0].Command == PlaystateCommand.Seek, $"{noSeekOffline} {sentState.Count}");
-sentState.Clear();
-// Something else playing by the time the connection is back: the seek isn't sent to it.
+// The device's connection not back (a phone after sleep): Jellyfin would drop the seek, so it isn't sent.
 connected = false;
 Raise("PlaybackStart", start);
-await Task.Delay(300);
-session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = Guid.NewGuid() }; // a song picked meanwhile
+await Task.Delay(500);
 connected = true;
-await Task.Delay(800);
-Check("auto-resume's seek isn't sent once something else plays", sentState.Count == 0, sentState.Count.ToString());
-session.NowPlayingItem = null;
+Check("auto-resume's seek isn't sent to a device that can't be reached", sentState.Count == 0, sentState.Count.ToString());
 sentState.Clear();
 
 // ---------- multi-file: listen into file 2, then a client plays the folder from file 1
@@ -466,30 +452,13 @@ Raise("PlaybackProgress", Prog(ch[0], 0.02));
 await Task.Delay(500);
 Check("folder play paused during the wait: none after another start", heldTillStart && sentPlay.Count == 0, $"{heldTillStart} {sentPlay.Count}");
 
-// Play after a long pause can come before the device's connection is back (a phone after sleep): the jump waits for it.
+// Play before the device's connection is back (a phone after sleep): Jellyfin would drop the jump, so it isn't sent.
 var heldTillOffline = await PausedDuringWait();
 connected = false;
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 await Task.Delay(300);
-var notSentOffline = sentPlay.Count == 0;
 connected = true;
-Check("folder play paused during the wait: the jump at Play waits for the device's connection",
-    heldTillOffline && notSentOffline && JumpedTo(1), $"{heldTillOffline} {notSentOffline} {sentPlay.Count}");
-
-// Paused again while the jump waits for the connection: it waits for the next Play.
-var heldTillRepause = await PausedDuringWait();
-connected = false;
-Raise("PlaybackProgress", Prog(ch[0], 0.02));
-await Task.Delay(100);
-session.PlayState.IsPaused = true;
-Raise("PlaybackProgress", Prog(ch[0], 0.02, paused: true));
-connected = true;
-await Task.Delay(500);
-var noneWhileRepaused = sentPlay.Count == 0;
-session.PlayState.IsPaused = false;
-Raise("PlaybackProgress", Prog(ch[0], 0.03));
-Check("folder play paused during the wait: paused again while the jump waits for the connection, it waits for Play",
-    heldTillRepause && noneWhileRepaused && JumpedTo(1), $"{heldTillRepause} {noneWhileRepaused} {sentPlay.Count}");
+Check("folder play paused during the wait: no jump sent at Play to a device that can't be reached", heldTillOffline && sentPlay.Count == 0, $"{heldTillOffline} {sentPlay.Count}");
 
 // File 1 with no record of its own (heard before DogEar, or the listener went straight to file 2): its paused
 // reports at 0:00 are written as the latest place, and must not stop the jump at Play.
@@ -569,20 +538,6 @@ Check("folder play paused during the wait: an idle Stop with no position doesn't
 Check("folder play paused during the wait: Play's report isn't written as the place", svc.GetResume(mist, user).FileIndex == 1, svc.GetResume(mist, user).FileIndex.ToString());
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
-
-// Released from a pause at 0:08 while the connection is down: file 1's reports past 10 s as it plays on are the
-// jump's, not the place.
-var heldOffline8 = await PausedDuringWait();
-Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60, paused: true));
-connected = false;
-Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60));
-await Task.Delay(100);
-Raise("PlaybackProgress", Prog(ch[0], 11.0 / 60));
-connected = true;
-Check("folder play paused during the wait: file 1 playing on while the released jump waits isn't the place",
-    heldOffline8 && JumpedTo(1) && store.Get(user.Id, ch[0].Id)!.F, $"{heldOffline8} {sentPlay.Count} {store.Get(user.Id, ch[0].Id)?.P}");
-svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
-svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(3).Ticks, false);
 
 // A Play report a little before the paused one (a player that steps back on resume) still releases the jump.
 var heldStepBack = await PausedDuringWait();

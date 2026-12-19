@@ -64,12 +64,6 @@ public sealed class PlaybackMonitor : IHostedService
     /// <summary>Gets or sets how long a folder play from file 1 waits before it jumps to the listener's file.</summary>
     public static TimeSpan ReplanDelay { get; set; } = TimeSpan.FromMilliseconds(800);
 
-    /// <summary>
-    /// Gets or sets how long an auto-resume's seek or jump waits for the device's connection to come back: with the wait
-    /// before it, under the 10 s in which file 1's first reports don't overwrite the listener's place.
-    /// </summary>
-    public static TimeSpan ReconnectWait { get; set; } = TimeSpan.FromSeconds(8);
-
     /// <summary>Gets or sets the clock (UTC) the time between a session's reports is counted by.</summary>
     public static Func<DateTime> ListeningClock { get; set; } = () => DateTime.UtcNow;
 
@@ -148,7 +142,7 @@ public sealed class PlaybackMonitor : IHostedService
     }
 
     // Resumes the book where the listener is, as it starts, or as file 1 plays again after the jump held (released).
-    private void Resume(SessionInfo session, Book book, User user, AudioBook item, bool released, long at = 0)
+    private void Resume(SessionInfo session, Book book, User user, AudioBook item, bool released)
     {
         var config = Plugin.Config;
         var startedIndex = book.IndexOf(item.Id);
@@ -171,7 +165,7 @@ public sealed class PlaybackMonitor : IHostedService
         {
             // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
             var plan = _books.BuildPlan(book, user, null, null, false);
-            var jump = new PendingJump(user.Id, item.Id, released ? at : 0);
+            var jump = new PendingJump(user.Id, item.Id);
             _jumps.Set(session.Id, jump);
             _ = JumpAsync(session, jump, plan, book.Title, released ? TimeSpan.Zero : ReplanDelay);
         }
@@ -198,17 +192,10 @@ public sealed class PlaybackMonitor : IHostedService
             // Give the player a moment to load before seeking.
             await Task.Delay(SeekDelay).ConfigureAwait(false);
             var name = item.Name;
-            var waited = !BookService.IsReachable(session);
-            if (!await WhenReachableAsync(session).ConfigureAwait(false))
+            if (!BookService.IsReachable(session))
             {
+                // Jellyfin drops a command for a session it can't reach (common on phones after sleep).
                 _logger.LogInformation("DogEar: could not reach {Device} to resume '{Name}'", DeviceOf(session), name);
-                return;
-            }
-
-            // Its reports came (over HTTP) while the connection was down: the Seek goes only to the book.
-            if (waited && session.NowPlayingItem?.Id != item.Id)
-            {
-                _logger.LogInformation("DogEar: {Device} moved on from '{Name}' before its seek", DeviceOf(session), name);
                 return;
             }
 
@@ -248,9 +235,7 @@ public sealed class PlaybackMonitor : IHostedService
         try
         {
             await Task.Delay(delay).ConfigureAwait(false); // the player's moment to load, at a start
-            // Its reports still come (over HTTP) while the connection is down: something else started meanwhile (or a
-            // stop past file 1's start), the jump is dropped; paused, it waits for Play.
-            await WhenReachableAsync(session).ConfigureAwait(false);
+            // Something else started meanwhile (or a stop past file 1's start): the jump is dropped; paused, it waits.
             if (!_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump))
             {
                 _logger.LogInformation("DogEar: {Device} moved on from '{Title}' before its jump", DeviceOf(session), title);
@@ -290,25 +275,6 @@ public sealed class PlaybackMonitor : IHostedService
         }
     }
 
-    // Play after a long pause can reach the server before the device's connection is back (a phone after sleep), and
-    // Jellyfin drops a command for a session it can't reach (BookService.IsReachable): waits a little for it. Tells
-    // whether it can be reached.
-    private static async Task<bool> WhenReachableAsync(SessionInfo session)
-    {
-        var step = TimeSpan.FromMilliseconds(250);
-        for (var waited = TimeSpan.Zero; waited < ReconnectWait; waited += step)
-        {
-            if (BookService.IsReachable(session))
-            {
-                return true;
-            }
-
-            await Task.Delay(step).ConfigureAwait(false);
-        }
-
-        return BookService.IsReachable(session);
-    }
-
     // The client's own reports while a jump is on its way or held (not Jellyfin's automated ones, which can still carry
     // the report from before a Pause: SessionManager.OnPlaybackProgress, 12.4 lines 919-965). A paused report of file 1
     // notes where; the first report not paused releases a held jump when file 1 was paused within its first 10 s and
@@ -336,12 +302,6 @@ public sealed class PlaybackMonitor : IHostedService
             jump.PausedAt = -1;
             if (!jump.Held)
             {
-                // On its way: a move within file 1 (not where playing on from its start would be) was the listener's.
-                if (e.Item?.Id == jump.ItemId && jump.SentAt == 0 && !Covers(jump, jump.ItemId, pos))
-                {
-                    _jumps.TryTake(session.Id, j => ReferenceEquals(j, jump));
-                }
-
                 return false;
             }
         }
@@ -358,7 +318,7 @@ public sealed class PlaybackMonitor : IHostedService
             return false;
         }
 
-        Resume(session, book, user, item, true, pos);
+        Resume(session, book, user, item, true);
         return true;
     }
 
@@ -375,16 +335,10 @@ public sealed class PlaybackMonitor : IHostedService
     }
 
     // Whether a report or stop of this file at this place belongs to the jump, and so isn't the listener's place: file 1
-    // within its first 10 s, or, while the jump is on its way, where playing on from where it began would be (a released
-    // jump can wait for the connection past 10 s), or anywhere for 30 s after it was sent (the PlayNow can land after
-    // file 1 has played past 10 s). Written, it would hide the place from the jump worked out at Play.
-    private static bool Covers(PendingJump jump, Guid? itemId, long ticks)
-    {
-        var now = DateTime.UtcNow.Ticks;
-        var sentAt = jump.SentAt;
-        return itemId == jump.ItemId && (ticks < StartedAtBeginningTicks || (sentAt != 0 && now - sentAt < SentCoverTicks)
-            || (!jump.Held && Math.Abs(ticks - (jump.From + now - jump.Since)) <= StepBackTicks));
-    }
+    // within its first 10 s, or anywhere for 30 s after the jump was sent (released from a pause near 0:10, its PlayNow
+    // lands with file 1 past 10 s). Written, it would hide the place from the jump worked out at Play.
+    private static bool Covers(PendingJump jump, Guid? itemId, long ticks) =>
+        itemId == jump.ItemId && (ticks < StartedAtBeginningTicks || (jump.SentAt != 0 && DateTime.UtcNow.Ticks - jump.SentAt < SentCoverTicks));
 
     private PendingJump? JumpOf(SessionInfo? session) => session is not null && _jumps.TryGet(session.Id, out var jump) ? jump : null;
 
@@ -543,10 +497,10 @@ public sealed class PlaybackMonitor : IHostedService
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);
 
-    // A folder's jump: whose, the started file (file 1) it is for, where and when it began; where the client's latest own report of that file was
+    // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
     // paused (-1: not paused), whether it is held, and when it was sent (ticks, 0: not yet). Changed in place, so the
     // entry in _jumps stays the same object.
-    private sealed class PendingJump(Guid userId, Guid itemId, long from)
+    private sealed class PendingJump(Guid userId, Guid itemId)
     {
         private long _pausedAt = -1;
         private long _sentAt;
@@ -555,11 +509,6 @@ public sealed class PlaybackMonitor : IHostedService
         public Guid UserId { get; } = userId;
 
         public Guid ItemId { get; } = itemId;
-
-        // Where file 1 was when the jump began (0 at its start, Play's place at a release), and when (ticks).
-        public long From { get; } = from;
-
-        public long Since { get; } = DateTime.UtcNow.Ticks;
 
         public long PausedAt
         {
