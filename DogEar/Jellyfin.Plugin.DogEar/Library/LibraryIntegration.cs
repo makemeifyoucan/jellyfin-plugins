@@ -24,6 +24,10 @@ public sealed class LibraryIntegration : IHostedService
     private readonly ILogger<LibraryIntegration> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    // Set as the plugin is uninstalled: no pass adds an exclusion after it (gap 4). Never cleared: Jellyfin removes the
+    // plugin at its next start.
+    private volatile bool _uninstalled;
+
     public LibraryIntegration(IUserManager users, BookIndex index, ILogger<LibraryIntegration> logger)
     {
         _users = users;
@@ -76,10 +80,34 @@ public sealed class LibraryIntegration : IHostedService
             : Task.CompletedTask;
 
     /// <summary>
-    /// Takes the plugin's additions out of every user's list again (the plugin is being uninstalled).
+    /// Takes the plugin's additions out of every user's list again (the plugin is being uninstalled). Their record is in
+    /// the settings: while those are unread the plugin holds the defaults' empty record, so the file is read once more
+    /// (Plugin.SettingsOnRecord). When it still can't be read the exclusions stay, which is logged, and the uninstall goes
+    /// on: refusing it would leave an admin no way to remove a DogEar whose settings can't be read.
     /// </summary>
-    public Task RemoveAllAsync() =>
-        Plugin.Instance is { } plugin ? ApplyAsync(() => plugin.Configuration, plugin.SaveExcludedForUsers, removeAll: true) : Task.CompletedTask;
+    /// <returns>Whether the removal ran.</returns>
+    public async Task<bool> RemoveAllAsync()
+    {
+        if (Plugin.Instance is not { } plugin)
+        {
+            return false;
+        }
+
+        if (!plugin.SettingsUnread)
+        {
+            await ApplyAsync(() => plugin.Configuration, plugin.SaveExcludedForUsers, removeAll: true).ConfigureAwait(false);
+            return true;
+        }
+
+        if (plugin.SettingsOnRecord() is { } onRecord)
+        {
+            await ApplyAsync(() => onRecord, plugin.SaveExcludedForUsers, removeAll: true).ConfigureAwait(false); // unread settings save nothing
+            return true;
+        }
+
+        _logger.LogError("DogEar can't read its settings, which record the Recently Added exclusions it added to users' home settings: they stay in users' lists after the uninstall");
+        return false;
+    }
 
     /// <summary>
     /// The work itself, on the settings as they are once it has its turn (a pass that waited for another sees what
@@ -91,6 +119,11 @@ public sealed class LibraryIntegration : IHostedService
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (!removeAll && _uninstalled)
+            {
+                return; // a pass that waited on the gate during the uninstall, or came after it, adds nothing
+            }
+
             var config = settings();
             var record = (config.ExcludedForUsers ?? Array.Empty<UserExclusions>())
                 .GroupBy(x => x.UserId)
@@ -180,10 +213,13 @@ public sealed class LibraryIntegration : IHostedService
     // Jellyfin's uninstall doesn't wait for anything, so this finishes before returning.
     private void OnUninstalling(object? sender, EventArgs e)
     {
+        _uninstalled = true;
         try
         {
-            RemoveAllAsync().GetAwaiter().GetResult();
-            _logger.LogInformation("DogEar: removed its Recently Added exclusions before being uninstalled");
+            if (RemoveAllAsync().GetAwaiter().GetResult())
+            {
+                _logger.LogInformation("DogEar: removed its Recently Added exclusions before being uninstalled");
+            }
         }
         catch (Exception ex)
         {

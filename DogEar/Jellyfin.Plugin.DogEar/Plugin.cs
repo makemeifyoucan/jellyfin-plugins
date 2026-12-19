@@ -158,6 +158,23 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
     /// </summary>
     public bool SettingsHeld => _answer is SettingsAnswer.Unavailable or SettingsAnswer.MissingOnce;
 
+    /// <summary>
+    /// The settings the file records, for the uninstall's removal of Recently Added's exclusions: the plugin's once read;
+    /// otherwise the file read once more, by the same table (<see cref="LoadSettings"/>), since the defaults hold no record;
+    /// null when they still can't be read.
+    /// </summary>
+    /// <returns>The settings, or null.</returns>
+    public PluginConfiguration? SettingsOnRecord()
+    {
+        if (!SettingsUnread)
+        {
+            return Configuration;
+        }
+
+        var (settings, answer) = LoadSettings(_answer);
+        return answer == SettingsAnswer.Read ? settings : null;
+    }
+
     /// <summary>What a save answers while the settings can't be read for now.</summary>
     public const string SaveRefused = "DogEar can't read its settings file just now, so it won't write over it: try again in a minute";
 

@@ -4967,6 +4967,115 @@ handlerSaves.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.Plugin
 BackToSharedPlugin(handlerSaves);
 Check("settings: a ConfigurationChanged handler that saves from another thread finishes", handlerSaved == true, handlerSaved?.ToString());
 
+// ---------- nothing added after an uninstall, and its removal reads the settings again (gap 4)
+void Uninstall(LibraryIntegration integration) =>
+    typeof(LibraryIntegration).GetMethod("OnUninstalling", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(integration, new object?[] { null, EventArgs.Empty });
+
+// A pass waiting on the gate while the uninstall's removal runs, and a new user's pass after it, add nothing.
+var goneHome = new User("gone-home", "Default", "Default");
+var goneNew = new User("gone-new", "Default", "Default");
+var goneConfigs = new Dictionary<Guid, UserConfiguration>
+{
+    [goneHome.Id] = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() },
+    [goneNew.Id] = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() },
+};
+var goneList = new List<User> { goneHome };
+using var goneBlock = new ManualResetEventSlim(true);
+using var goneInside = new ManualResetEventSlim(false);
+var goneUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => goneList.ToArray(),
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = goneConfigs[((User)a![0]!).Id] },
+    "UpdateConfigurationAsync" => Task.Run(() =>
+    {
+        goneInside.Set();
+        goneBlock.Wait();
+        lock (goneConfigs)
+        {
+            goneConfigs[(Guid)a![0]!] = (UserConfiguration)a[1]!;
+        }
+    }),
+    _ => Common(m, a)
+});
+var goneIntegration = new LibraryIntegration(goneUsers, index, NullLogger<LibraryIntegration>.Instance);
+await goneIntegration.ApplyAsync();
+var goneAddedBefore = goneConfigs[goneHome.Id].LatestItemsExcludes.Contains(libId);
+goneBlock.Reset();
+goneInside.Reset();
+goneList.Add(goneNew);
+var goneRemoval = Task.Run(() => Uninstall(goneIntegration));
+goneInside.Wait(5000); // the removal holds the gate, writing the first user's settings
+var goneWaiting = goneIntegration.ApplyAsync(); // waits on the gate
+goneBlock.Set();
+await goneRemoval;
+await goneWaiting;
+await goneIntegration.ApplyAsync(); // a new user's pass, after the uninstall
+Check("uninstall: a pass that waited on the gate during the removal, and one after it, add no exclusion",
+    goneAddedBefore && !goneConfigs[goneHome.Id].LatestItemsExcludes.Contains(libId) && !goneConfigs[goneNew.Id].LatestItemsExcludes.Contains(libId),
+    $"{goneAddedBefore} {string.Join(",", goneConfigs[goneHome.Id].LatestItemsExcludes)} {string.Join(",", goneConfigs[goneNew.Id].LatestItemsExcludes)}");
+
+// Settings held at start and let go before the uninstall, not read again yet: the removal reads the file once more and
+// takes out the exclusions it records. Still held: it logs the error, takes out none, and the uninstall goes on.
+byte[] RecordedSettings(Guid userId)
+{
+    using var bytes = new MemoryStream();
+    new System.Xml.Serialization.XmlSerializer(typeof(Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration)).Serialize(bytes, new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration
+    {
+        HideNativeRecentlyAdded = true,
+        ExcludedForUsers = new[] { new Jellyfin.Plugin.DogEar.Configuration.UserExclusions { UserId = userId, LibraryIds = new[] { libId } } }
+    });
+    return bytes.ToArray();
+}
+
+SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromSeconds(30));
+foreach (var stillHeld in new[] { false, true })
+{
+    var recorded = new User(stillHeld ? "recorded-held" : "recorded", "Default", "Default");
+    var recordedConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
+    var recordedUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+    {
+        "GetUsers" => new[] { recorded },
+        "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = recordedConfig },
+        "UpdateConfigurationAsync" => Record(() => recordedConfig = (UserConfiguration)a![1]!),
+        _ => Common(m, a)
+    });
+    var recordedDir = SettingsDir(null);
+    File.WriteAllBytes(SettingsAt(recordedDir), RecordedSettings(recorded.Id));
+    var recordedHold = HoldSettings(SettingsAt(recordedDir));
+    var recordedPlugin = SettingsPlugin(recordedDir);
+    if (!stillHeld)
+    {
+        recordedHold.Dispose();
+    }
+
+    var recordedLines = new List<string>();
+    var recordedIntegration = new LibraryIntegration(recordedUsers, index, new Lines<LibraryIntegration>(recordedLines));
+    Exception? recordedError = null;
+    try
+    {
+        Uninstall(recordedIntegration);
+    }
+    catch (Exception ex)
+    {
+        recordedError = ex;
+    }
+
+    recordedHold.Dispose();
+    var takenOut = !recordedConfig.LatestItemsExcludes.Contains(libId);
+    var fileKept = File.ReadAllBytes(SettingsAt(recordedDir)).SequenceEqual(RecordedSettings(recorded.Id));
+    BackToSharedPlugin(recordedPlugin);
+    Check(stillHeld
+            ? "uninstall: settings still held: the removal logs that the exclusions stay, takes none out, and the uninstall goes on"
+            : "uninstall: settings let go but not read again yet: the removal reads them once more and takes out the exclusions they record",
+        recordedError is null && fileKept && (stillHeld
+            ? !takenOut && recordedLines.Any(l => l.StartsWith("Error: DogEar can't read its settings, which record", StringComparison.Ordinal))
+                && !recordedLines.Any(l => l.Contains("removed its Recently Added exclusions", StringComparison.Ordinal))
+            : takenOut),
+        $"{recordedError?.Message} {takenOut} {fileKept} {string.Join(" | ", recordedLines)}");
+}
+
+SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
+
 SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromSeconds(2));
 SetStatic(PluginType, "ReadAgainEvery", TimeSpan.FromSeconds(30));
 
