@@ -666,7 +666,7 @@
 
         var id = playingId();
         if (state.resolving === id) {
-            return; // another file playing meanwhile is looked up at once; the older answer goes nowhere (resolveNewFile)
+            return; // its look-up is on its way (resolveNewFile)
         }
 
         // A failed look-up is tried again 5 s on, or at once with a newer answer for its book (loadDetail).
@@ -681,6 +681,7 @@
         if (id !== state.itemId) {
             var was = state.itemId;
             state.itemId = id;
+            state.resolving = null; // another file's look-up still on its way is over: its answer goes nowhere
             if (fileIndexOf(id) < 0) {
                 resolveNewFile(id, failed && failed.id === id && failed.detail, true);
                 return;
@@ -745,14 +746,15 @@
     // until this one's are known (applySavedRate, applySavedBoost), plain if it turns out to be none.
     // known: the book's details, a newer answer after this file's look-up failed (a forced request would ask again).
     // came: the file is new to the player (its book may end again: endAgain), not one that never left it, looked up again.
-    // Its answer acts only while the file is still the one followed (mine): a slow one (a weak network) for a file that
-    // another has replaced since changes nothing.
+    // Its answer acts only while its look-up is the last one, with no other file followed since (look; a Stop since is
+    // no other file): a slow one (a weak network) for a file that another has replaced changes nothing. Its book is
+    // shown only while the file is still the one followed (not after a Stop).
     function resolveNewFile(id, known, came) {
         state.playing = false;
         state.pickedBook = null;
         state.resolving = id;
         function mine() {
-            return state.itemId === id;
+            return state.resolving === id;
         }
         // The file is no book's, or its look-up failed: the book shown before it goes, with its sound and its timer. Not
         // one a start of DogEar's since has shown (after a Stop, its details come before this answer): that one plays.
@@ -772,8 +774,11 @@
                 }
                 return;
             }
+            if (state.itemId !== id) {
+                return;
+            }
             return (known ? Promise.resolve(known) : loadDetail(bookId, true)).then(function (d) {
-                if (mine()) {
+                if (mine() && state.itemId === id) {
                     state.detail = d;
                     state.fileIndex = Math.max(0, fileIndexOf(id));
                     state.pos = 0; // not the last book's place, should the player let go of the file unread
@@ -3703,6 +3708,7 @@
     function showRemote() {
         state.playing = true;
         state.itemId = null;
+        state.resolving = null; // a look-up of a file here goes nowhere: the book shown is the other device's
         syncRemotePause();
         render();
     }
