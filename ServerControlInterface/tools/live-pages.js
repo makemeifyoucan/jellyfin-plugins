@@ -57,7 +57,8 @@ function liveMovies() {
     return JSON.parse(fs.readFileSync(path.join(LIVE_DIR, 'media', 'items.json'), 'utf8'));
 }
 
-async function setUp() {
+// Fills live as it goes (token, item, socket, received), so the clean-up undoes what was made before a step failed.
+async function setUp(live) {
     // A next part of the log left by a run cut short (its write time ahead keeps it the newest): it would be today's.
     // Jellyfin never dates its own ahead.
     const logs = path.join(LIVE_DIR, 'log');
@@ -66,25 +67,43 @@ async function setUp() {
     }
     const item = liveMovies()['movies/Delta (2023)/Delta (2023).mkv'];
     if (!item) { throw new Error('tools/live-media.py lists no Delta (2023)'); }
+    live.item = item;
     // SCI's own: a library whose folder is gone, for Server health.
     const gone = fs.mkdtempSync(path.join(os.tmpdir(), 'sci-live-gone-'));
     const login = await api('POST', '/Users/AuthenticateByName', { body: { Username: 'admin', Pw: PASSWORD } });
     const token = login.AccessToken;
+    live.token = token;
     const existing = await api('GET', '/Library/VirtualFolders', { token });
     if (existing.some(f => f.Name === 'SCI Gone')) { await api('DELETE', '/Library/VirtualFolders?name=SCI%20Gone', { token }); }
-    await api('POST', `/Library/VirtualFolders?name=SCI%20Gone&collectionType=movies&refreshLibrary=false`, { token, body: { LibraryOptions: { PathInfos: [{ Path: gone }] } } });
-    fs.rmSync(gone, { recursive: true });
+    try {
+        await api('POST', `/Library/VirtualFolders?name=SCI%20Gone&collectionType=movies&refreshLibrary=false`, { token, body: { LibraryOptions: { PathInfos: [{ Path: gone }] } } });
+    } finally {
+        fs.rmSync(gone, { recursive: true });
+    }
     // A second device says it plays Delta, 30 s in: a session with something playing, as a real app's would be (it only
     // says so, and nothing streams, so the film's length only shows on the page). Its WebSocket is how Jellyfin sends
     // it commands, so the check sees the Stop and the messages arrive.
     await api('POST', '/Sessions/Capabilities/Full', { token, body: { PlayableMediaTypes: ['Video'], SupportedCommands: ['DisplayMessage'], SupportsMediaControl: true } });
-    const received = [];
-    const socket = new WebSocket(`ws://127.0.0.1:8096/socket?ApiKey=${token}&deviceId=sci-live-TestTV`);
+    const received = live.received = [];
+    const socket = live.socket = new WebSocket(`ws://127.0.0.1:8096/socket?ApiKey=${token}&deviceId=sci-live-TestTV`);
     socket.onmessage = e => { try { received.push(JSON.parse(e.data)); } catch { /* not JSON */ } };
     await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
     await sleep(1000);
     await api('POST', '/Sessions/Playing', { token, body: { ItemId: item.Id, PositionTicks: 300000000, PlayMethod: 'DirectPlay', CanSeek: true } });
-    return { token, item, socket, received };
+}
+
+// Undoes what setUp() made, as far as it got. Stopped (again) first: a session still playing, as after a run cut short,
+// would mark Delta played again at Jellyfin's next automatic progress.
+async function cleanUp({ token, item, socket }) {
+    if (!token) { return; } // nothing made on the server yet (item is set before token)
+    await api('POST', '/Sessions/Playing/Stopped', { token, body: { ItemId: item.Id, PositionTicks: 0 } }).catch(() => null);
+    if (socket) { socket.close(); }
+    // The shared Movies library stays, for the next check, with Delta unplayed, as live-media.py makes it: played to
+    // 40 s of its 60, it is marked played for the administrator (Jellyfin marks a film under MinResumeDurationSeconds
+    // played once past MinResumePct: UserDataManager.UpdatePlayState), and would drop out of the home page's Latest.
+    const unplayed = await api('DELETE', `/UserPlayedItems/${item.Id}`, { token }).catch(e => e);
+    check('Delta put back to unplayed for the next check', unplayed && unplayed.Played === false && !unplayed.PlayCount, unplayed && (unplayed.message || JSON.stringify(unplayed)));
+    await api('DELETE', '/Library/VirtualFolders?name=SCI%20Gone', { token }).catch(() => null);
 }
 
 async function signIn(page) {
@@ -123,46 +142,50 @@ function getPage(headers, where = '/web/') {
 
 (async () => {
     fs.mkdirSync(out, { recursive: true });
-    const { token, item, socket, received } = await setUp();
-
-    // The edited index.html goes out as Jellyfin's own would: Brotli, an ETag, and a 304 on a reload.
-    const br = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' });
-    const etag = br.headers.etag || '';
-    // Beside other plugins that edit the page, the outermost one's ETag goes out, hashed from the whole page (ours in it).
-    // Alone when it is the only one of this repository's plugins active on the server (one not active edits no page).
-    const { active } = pluginsToCheck(await api('GET', '/Plugins', { token }), ourPlugins());
-    const alone = active.length === 1 && active[0] === 'Server Control Interface';
-    check(`page: Brotli, with the script, a weak ${alone ? 'sci-' : 'plugin'} ETag and Vary`, br.status === 200 && br.headers['content-encoding'] === 'br' && /ServerControlInterface\/sci\.js/.test(br.page)
-        && (alone ? /^W\/"sci-[0-9a-f]{16}"$/ : /^W\/"[a-z]+-[0-9a-f]{16}"$/).test(etag) && /Accept-Encoding/i.test(br.headers.vary || ''), `${br.status} ${br.headers['content-encoding']} ${etag}`);
-    check(`page: ${br.raw.length} bytes sent for ${Buffer.byteLength(br.page)}`, br.raw.length * 3 < Buffer.byteLength(br.page));
-    const reload = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd', 'If-None-Match': etag });
-    check('page: a reload with its ETag gets a 304, no body', reload.status === 304 && reload.raw.length === 0, `${reload.status} ${reload.raw.length} B`);
-    const gz = await getPage({ 'Accept-Encoding': 'gzip' });
-    check('page: gzip for a device without Brotli, the same page and ETag', gz.status === 200 && gz.headers['content-encoding'] === 'gzip' && gz.page === br.page && gz.headers.etag === etag, gz.headers['content-encoding']);
-    // The page script as devices get it: Brotli, within its budget (ScriptBudgetKb, which the build checks too).
-    const budgetKb = +fs.readFileSync(path.join(__dirname, '../tests/Tests/Program.cs'), 'utf8').match(/ScriptBudgetKb = ([\d.]+)/)[1];
-    const version = (br.page.match(/ServerControlInterface\/sci\.js\?v=([^&"]+)/) || [])[1];
-    // Any v gets the year-long cache: without the page's own, the check below would pass on the wrong address.
-    check('script: the page names it with its version', !!version, br.page.match(/<script[^>]*sci\.js[^>]*>/));
-    const script = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' }, '/ServerControlInterface/sci.js?v=' + version);
-    check(`script: Brotli, ${script.raw.length} bytes sent for ${Buffer.byteLength(script.page)}, cached for a year`, script.status === 200
-        && script.headers['content-encoding'] === 'br' && script.raw.length <= budgetKb * 1024 && /immutable/.test(script.headers['cache-control'] || '')
-        && /Accept-Encoding/i.test(script.headers.vary || ''), `${script.status} ${script.headers['content-encoding']} ${script.headers['cache-control']} ${script.headers.vary}`);
-    // Stripped by the build (tools/strip.js, as sci.js is marked Strip="true") and compressed once by the plugin
-    // (PageScript), not by Jellyfin: what tools/strip.js makes of the source, the same in gzip.
-    const source = fs.readFileSync(path.join(__dirname, '../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
-    const expected = strip(withoutBom(source));
-    let differsAt = 0;
-    while (differsAt < expected.length && expected[differsAt] === script.page[differsAt]) {
-        differsAt++;
-    }
-    check(`script: stripped (${Buffer.byteLength(script.page)} of ${Buffer.byteLength(source)} bytes), as tools/strip.js leaves it`,
-        script.page === expected, `first difference on stripped line ${expected.slice(0, differsAt).split('\n').length}: served ${JSON.stringify(script.page.slice(differsAt, differsAt + 80))}, `
-        + `strip() ${JSON.stringify(expected.slice(differsAt, differsAt + 80))}`);
-    const gzScript = await getPage({ 'Accept-Encoding': 'gzip' }, '/ServerControlInterface/sci.js?v=' + version);
-    check('script: the same in gzip', gzScript.headers['content-encoding'] === 'gzip' && gzScript.page === script.page, gzScript.headers['content-encoding']);
-    const browser = await chromium.launch();
+    // Every step, setUp() too, runs inside the clean-up below: a step that throws (the server's answer, a file read)
+    // would otherwise leave the test device playing and SCI Gone on the shared live server.
+    const live = {};
+    let browser;
     try {
+        await setUp(live);
+        const { token, item, received } = live;
+        // The edited index.html goes out as Jellyfin's own would: Brotli, an ETag, and a 304 on a reload.
+        const br = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' });
+        const etag = br.headers.etag || '';
+        // Beside other plugins that edit the page, the outermost one's ETag goes out, hashed from the whole page (ours in it).
+        // Alone when it is the only one of this repository's plugins active on the server (one not active edits no page).
+        const { active } = pluginsToCheck(await api('GET', '/Plugins', { token }), ourPlugins());
+        const alone = active.length === 1 && active[0] === 'Server Control Interface';
+        check(`page: Brotli, with the script, a weak ${alone ? 'sci-' : 'plugin'} ETag and Vary`, br.status === 200 && br.headers['content-encoding'] === 'br' && /ServerControlInterface\/sci\.js/.test(br.page)
+            && (alone ? /^W\/"sci-[0-9a-f]{16}"$/ : /^W\/"[a-z]+-[0-9a-f]{16}"$/).test(etag) && /Accept-Encoding/i.test(br.headers.vary || ''), `${br.status} ${br.headers['content-encoding']} ${etag}`);
+        check(`page: ${br.raw.length} bytes sent for ${Buffer.byteLength(br.page)}`, br.raw.length * 3 < Buffer.byteLength(br.page));
+        const reload = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd', 'If-None-Match': etag });
+        check('page: a reload with its ETag gets a 304, no body', reload.status === 304 && reload.raw.length === 0, `${reload.status} ${reload.raw.length} B`);
+        const gz = await getPage({ 'Accept-Encoding': 'gzip' });
+        check('page: gzip for a device without Brotli, the same page and ETag', gz.status === 200 && gz.headers['content-encoding'] === 'gzip' && gz.page === br.page && gz.headers.etag === etag, gz.headers['content-encoding']);
+        // The page script as devices get it: Brotli, within its budget (ScriptBudgetKb, which the build checks too).
+        const budgetKb = +fs.readFileSync(path.join(__dirname, '../tests/Tests/Program.cs'), 'utf8').match(/ScriptBudgetKb = ([\d.]+)/)[1];
+        const version = (br.page.match(/ServerControlInterface\/sci\.js\?v=([^&"]+)/) || [])[1];
+        // Any v gets the year-long cache: without the page's own, the check below would pass on the wrong address.
+        check('script: the page names it with its version', !!version, br.page.match(/<script[^>]*sci\.js[^>]*>/));
+        const script = await getPage({ 'Accept-Encoding': 'gzip, deflate, br, zstd' }, '/ServerControlInterface/sci.js?v=' + version);
+        check(`script: Brotli, ${script.raw.length} bytes sent for ${Buffer.byteLength(script.page)}, cached for a year`, script.status === 200
+            && script.headers['content-encoding'] === 'br' && script.raw.length <= budgetKb * 1024 && /immutable/.test(script.headers['cache-control'] || '')
+            && /Accept-Encoding/i.test(script.headers.vary || ''), `${script.status} ${script.headers['content-encoding']} ${script.headers['cache-control']} ${script.headers.vary}`);
+        // Stripped by the build (tools/strip.js, as sci.js is marked Strip="true") and compressed once by the plugin
+        // (PageScript), not by Jellyfin: what tools/strip.js makes of the source, the same in gzip.
+        const source = fs.readFileSync(path.join(__dirname, '../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
+        const expected = strip(withoutBom(source));
+        let differsAt = 0;
+        while (differsAt < expected.length && expected[differsAt] === script.page[differsAt]) {
+            differsAt++;
+        }
+        check(`script: stripped (${Buffer.byteLength(script.page)} of ${Buffer.byteLength(source)} bytes), as tools/strip.js leaves it`,
+            script.page === expected, `first difference on stripped line ${expected.slice(0, differsAt).split('\n').length}: served ${JSON.stringify(script.page.slice(differsAt, differsAt + 80))}, `
+            + `strip() ${JSON.stringify(expected.slice(differsAt, differsAt + 80))}`);
+        const gzScript = await getPage({ 'Accept-Encoding': 'gzip' }, '/ServerControlInterface/sci.js?v=' + version);
+        check('script: the same in gzip', gzScript.headers['content-encoding'] === 'gzip' && gzScript.page === script.page, gzScript.headers['content-encoding']);
+        browser = await chromium.launch();
         for (const [device, options] of DEVICES) {
             const context = await browser.newContext({ ...options, deviceScaleFactor: 2 });
             const page = await context.newPage();
@@ -309,17 +332,8 @@ function getPage(headers, where = '/web/') {
             await context.close();
         }
     } finally {
-        await browser.close();
-        // Stopped (again) first: a session still playing, as after a run cut short, would mark Delta played again at
-        // Jellyfin's next automatic progress.
-        await api('POST', '/Sessions/Playing/Stopped', { token, body: { ItemId: item.Id, PositionTicks: 0 } }).catch(() => null);
-        socket.close();
-        // The shared Movies library stays, for the next check, with Delta unplayed, as live-media.py makes it: played to
-        // 40 s of its 60, it is marked played for the administrator (Jellyfin marks a film under MinResumeDurationSeconds
-        // played once past MinResumePct: UserDataManager.UpdatePlayState), and would drop out of the home page's Latest.
-        const unplayed = await api('DELETE', `/UserPlayedItems/${item.Id}`, { token }).catch(e => e);
-        check('Delta put back to unplayed for the next check', unplayed && unplayed.Played === false && !unplayed.PlayCount, unplayed && (unplayed.message || JSON.stringify(unplayed)));
-        await api('DELETE', '/Library/VirtualFolders?name=SCI%20Gone', { token }).catch(() => null);
+        if (browser) { await browser.close(); }
+        await cleanUp(live);
     }
     console.log(failed ? `\n${failed} failed` : '\nall passed');
     process.exit(failed ? 1 : 0);
