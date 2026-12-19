@@ -10196,6 +10196,28 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- a speed picked on a stopped book's player page (dogear-speed-without-file-dropped): kept for the
+    // book and shown, and Play starts it at that speed (found: dropped without a word, the menu still at 1×).
+    {
+        const t = await stoppedBook();
+        const pickSpeed = async name => {
+            t.player().querySelector('[data-act="speed"]').click();
+            await wait(20);
+            [...t.doc.querySelectorAll('.abp-menu .actionSheetMenuItem')].find(b => b.textContent === name).click();
+            await wait(300);
+        };
+        await pickSpeed('2×');
+        const saved = settingsPosts(t.calls).pop();
+        t.routes['Audiobooks/Books/book1'] = Object.assign({}, single, { Settings: { Speed: 2 } }); // as the server has it now
+        const label = t.player().querySelector('[data-act="speed"]').textContent.trim();
+        t.player().querySelector('[data-act="play"]').click();
+        await waitFor(() => !!t.hub.element() && !t.hub.element().paused, 5000);
+        await wait(1500);
+        check('a stopped book, 2× picked on its player page: saved for the book and shown, and Play starts it at 2×',
+            /"Speed":2\b/.test(saved || '') && /2/.test(label) && t.hub.element().playbackRate === 2, { saved, label, rate: t.hub.element().playbackRate });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

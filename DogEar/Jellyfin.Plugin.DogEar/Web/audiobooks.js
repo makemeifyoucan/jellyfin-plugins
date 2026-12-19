@@ -2470,7 +2470,9 @@
         if (remoteOn()) {
             return remote.last.rate || 1;
         }
-        return audioEl() ? hub.rate() : 1;
+        // With no file in the player (a stopped book, between two files), the speed kept for the book shown: the
+        // one it plays at next (applySavedRate).
+        return audioEl() ? hub.rate() : (state.detail && savedSpeed(state.detail)) || 1;
     }
 
     // The book's own speed, else the last one picked for any book; 0 for none.
@@ -2496,10 +2498,11 @@
             remoteDo('speed', { n: r }, { rate: r }); // saved for the book there
             return;
         }
-        if (!audioEl()) {
-            return;
+        // With no file in the player (a stopped book's player page) the speed is kept for the book, which plays at
+        // it next (dogear-speed-without-file-dropped: it was dropped, the menu still at 1×).
+        if (audioEl()) {
+            hub.setRate(r);
         }
-        hub.setRate(r);
         if (state.detail && !silent) {
             saveSettings(state.detail, { Speed: r, DefaultSpeed: r }); // the last speed picked is the default for new books
         }
