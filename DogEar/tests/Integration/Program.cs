@@ -374,14 +374,14 @@ Check("near-zero report keeps a finished file finished", rp.FileIndex == 1 && rp
 // A new folder play of file 1, paused during the wait and played again: tells whether no jump came while paused.
 async Task<bool> PausedDuringWait()
 {
-    sentPlay.Clear();
+    sentPlay.Clear(); sentState.Clear();
     svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
     session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id };
     Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
     session.PlayState.IsPaused = true;
     Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
     await Task.Delay(300); // past ReplanDelay (100 ms here)
-    var held = sentPlay.Count == 0;
+    var held = sentPlay.Count == 0 && sentState.Count == 0;
     Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true)); // still paused: still held
     session.PlayState.IsPaused = false;
     return held;
@@ -395,10 +395,51 @@ Check("folder play paused during the wait: no jump while paused, and the jump at
     $"{heldTillPlay} {sentPlay.Count}");
 
 var heldTillStop = await PausedDuringWait();
-Raise("PlaybackStopped", Stop(ch[0], 1.0 / 60));
+Raise("PlaybackStopped", Stop(ch[0], 0.5)); // moved within file 1, then stopped
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 await Task.Delay(500);
 Check("folder play paused during the wait: no jump while paused, and none after a stop", heldTillStop && sentPlay.Count == 0, $"{heldTillStop} {sentPlay.Count}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true); // the stop at 0:30 made file 1 the place
+
+// The jump goes to where the listener is when they press Play, worked out then: they may have listened elsewhere
+// while paused here, or turned auto-resume off.
+var heldTillMoved = await PausedDuringWait();
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(20).Ticks, false); // listened on another device
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: the jump at Play goes to the listener's place then",
+    heldTillMoved && Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == 1
+    && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(20).Ticks - TimeSpan.FromSeconds(5).Ticks,
+    sentPlay.Count == 0 ? "none" : $"{sentPlay[0].StartIndex} {sentPlay[0].StartPositionTicks}");
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+var heldTillOff = await PausedDuringWait();
+Jellyfin.Plugin.DogEar.Plugin.Config.AutoResumeMultiFile = false;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+await Task.Delay(500);
+Jellyfin.Plugin.DogEar.Plugin.Config.AutoResumeMultiFile = true;
+Check("folder play paused during the wait: no jump at Play once auto-resume is off", heldTillOff && sentPlay.Count == 0, $"{heldTillOff} {sentPlay.Count}");
+
+// Moved within file 1 while paused, then Play: the listener's own choice, so no jump.
+var heldTillSeek = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 5, paused: true));
+Raise("PlaybackProgress", Prog(ch[0], 5));
+await Task.Delay(500);
+Check("folder play paused during the wait: no jump at Play after a move within file 1", heldTillSeek && sentPlay.Count == 0, $"{heldTillSeek} {sentPlay.Count}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true); // file 1 played from 5:00 was the place
+
+// A client that sends no reports while paused (an app in the background) gets a Stop from Jellyfin's idle check
+// after 5 minutes, at its last position (SessionManager.CheckForIdlePlayback, 12.4 lines 639-662), with no start to
+// follow: Play then sends a report again. The jump still goes; a start of anything drops it.
+var heldTillIdle = await PausedDuringWait();
+Raise("PlaybackStopped", Stop(ch[0], 0.01));
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: the jump at Play after Jellyfin's idle Stop", heldTillIdle && Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == 1,
+    $"{heldTillIdle} {sentPlay.Count}");
+var heldTillStart = await PausedDuringWait();
+Raise("PlaybackStopped", Stop(ch[0], 0.01));
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(1).Ticks, Session = session });
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+await Task.Delay(500);
+Check("folder play paused during the wait: none after another start", heldTillStart && sentPlay.Count == 0, $"{heldTillStart} {sentPlay.Count}");
 
 session.NowPlayingItem = null;
 

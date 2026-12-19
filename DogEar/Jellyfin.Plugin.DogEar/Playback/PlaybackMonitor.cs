@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
@@ -39,9 +40,10 @@ public sealed class PlaybackMonitor : IHostedService
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Report> _reports = new(ListeningCounter.MaxGap * 2, 2000);
 
-    // A folder's jump to the listener's file, held while they have paused file 1 (see ReplanLaterAsync), by session:
-    // sent when that file plays again, dropped at any other start, stop or play there.
-    private readonly ExpiringCache<string, HeldPlan> _heldPlans = new(TimeSpan.FromHours(12), 1000);
+    // A folder's jump to the listener's file, held while they have paused file 1 near its start (see ReplanLaterAsync),
+    // by session: worked out again and sent when that file plays again there; dropped at any start, at a play elsewhere,
+    // and at a stop past file 1's start.
+    private readonly ExpiringCache<string, HeldJump> _heldJumps = new(TimeSpan.FromHours(12), 1000);
 
     private readonly ISessionManager _sessions;
     private readonly BookService _books;
@@ -95,7 +97,11 @@ public sealed class PlaybackMonitor : IHostedService
 
     private void OnPlaybackStart(object? sender, PlaybackProgressEventArgs e)
     {
-        DropHeldPlan(e);
+        if (e.Session is { } playing)
+        {
+            _heldJumps.TryTake(playing.Id);
+        }
+
         if (e.Item is not AudioBook item || e.Session is null || e.Users is null || e.Users.Count == 0)
         {
             return;
@@ -132,14 +138,19 @@ public sealed class PlaybackMonitor : IHostedService
             return; // the client already resumed (e.g. native Resume button)
         }
 
+        Resume(e.Session, book, user, item, false);
+    }
+
+    // Resumes the book where the listener is, as it starts (or as file 1 plays again after a held jump, released).
+    private void Resume(SessionInfo session, Book book, User user, AudioBook item, bool released)
+    {
+        var config = Plugin.Config;
         var startedIndex = book.IndexOf(item.Id);
         var rp = _books.GetResume(book, user);
         if (!rp.IsStarted || rp.IsFinished || startedIndex < 0)
         {
             return;
         }
-
-        var session = e.Session;
 
         if (rp.FileIndex == startedIndex && rp.PositionTicks > MinimumWorthResumingTicks)
         {
@@ -154,7 +165,7 @@ public sealed class PlaybackMonitor : IHostedService
         {
             // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
             var plan = _books.BuildPlan(book, user, null, null, false);
-            _ = ReplanLaterAsync(session, new HeldPlan(user.Id, item.Id, plan, book.Title));
+            _ = released ? JumpAsync(session, user.Id, plan, book.Title) : ReplanLaterAsync(session, new HeldJump(user.Id, item.Id), plan, book.Title);
         }
     }
 
@@ -187,30 +198,38 @@ public sealed class PlaybackMonitor : IHostedService
         }
     }
 
-    private async Task ReplanLaterAsync(SessionInfo session, HeldPlan jump)
+    private async Task ReplanLaterAsync(SessionInfo session, HeldJump jump, Api.PlayPlanDto plan, string title)
     {
         await Task.Delay(ReplanDelay).ConfigureAwait(false);
 
         // The jump is a new play: jellyfin-web plays it (scripts/serverNotifications.js onPlay, playbackManager.play),
         // which undid a Pause pressed during the wait (dogear-autoresume-replan-drops-pause, seen live on 12.4). Held
         // while the session's latest report says file 1 is paused (SessionManager.UpdateNowPlayingItem keeps it,
-        // Emby.Server.Implementations/Session/SessionManager.cs 12.4 line 447), and sent once it plays again.
+        // Emby.Server.Implementations/Session/SessionManager.cs 12.4 line 447), and worked out again once it plays: the
+        // listener may have listened elsewhere meanwhile, or turned auto-resume off.
         if (session.PlayState?.IsPaused == true && session.NowPlayingItem?.Id == jump.ItemId)
         {
-            _heldPlans.Set(session.Id, jump);
-            _logger.LogInformation("DogEar: '{Title}' paused on {Device}: its jump to file {Index} waits for Play", jump.Title, DeviceOf(session), jump.Plan.StartIndex + 1);
+            _heldJumps.Set(session.Id, jump);
+            _logger.LogInformation("DogEar: '{Title}' paused on {Device}: its jump to the listener's place waits for Play", title, DeviceOf(session));
             return;
         }
 
-        await JumpAsync(session, jump).ConfigureAwait(false);
+        await JumpAsync(session, jump.UserId, plan, title).ConfigureAwait(false);
     }
 
-    private async Task JumpAsync(SessionInfo session, HeldPlan jump)
+    private async Task JumpAsync(SessionInfo session, Guid userId, Api.PlayPlanDto plan, string title)
     {
         try
         {
-            await _books.SendPlanAsync(session, jump.UserId, jump.Plan, CancellationToken.None).ConfigureAwait(false);
-            _logger.LogInformation("DogEar: resumed '{Title}' at file {Index} on {Device}", jump.Title, jump.Plan.StartIndex + 1, DeviceOf(session));
+            await _books.SendPlanAsync(session, userId, plan, CancellationToken.None).ConfigureAwait(false);
+            if (plan.Sent)
+            {
+                _logger.LogInformation("DogEar: resumed '{Title}' at file {Index} on {Device}", title, plan.StartIndex + 1, DeviceOf(session));
+            }
+            else
+            {
+                _logger.LogInformation("DogEar: could not reach {Device} to resume '{Title}' at file {Index}", DeviceOf(session), title, plan.StartIndex + 1);
+            }
         }
         catch (Exception ex)
         {
@@ -218,25 +237,33 @@ public sealed class PlaybackMonitor : IHostedService
         }
     }
 
-    private void ReleaseHeldPlan(PlaybackProgressEventArgs e)
+    // A held jump goes when file 1 plays again near its start (a report not paused): moved within file 1 meanwhile, the
+    // listener chose their place. A play elsewhere drops it.
+    private void ReleaseHeldJump(PlaybackProgressEventArgs e)
     {
         // TryGet first: a lock-free look on every report, the bucket lock of a removal only when a jump is held.
-        if (e.IsPaused || e.Session is not { } session || !_heldPlans.TryGet(session.Id, out _) || !_heldPlans.TryTake(session.Id, out var jump))
+        if (e.IsPaused || e.Session is not { } session || !_heldJumps.TryGet(session.Id, out _) || !_heldJumps.TryTake(session.Id, out var jump))
         {
             return;
         }
 
-        if (e.Item?.Id == jump.ItemId)
+        if (e.Item is AudioBook item && item.Id == jump.ItemId && (e.PlaybackPositionTicks ?? 0) <= StartedAtBeginningTicks
+            && e.Users?.FirstOrDefault(u => u.Id == jump.UserId) is { } user && _books.Index.FindByAnyId(item.Id) is { } book)
         {
-            _ = JumpAsync(session, jump);
+            Resume(session, book, user, item, true);
         }
     }
 
-    private void DropHeldPlan(PlaybackProgressEventArgs e)
+    // A stop of file 1 near its start keeps a held jump: Jellyfin's idle check reports one for a client that sent no
+    // report for 5 minutes (an app in the background while paused), at its last position, and no start follows when the
+    // listener plays again (Emby.Server.Implementations/Session/SessionManager.cs 12.4 CheckForIdlePlayback, lines
+    // 639-662). A start drops it.
+    private void DropHeldJump(PlaybackStopEventArgs e)
     {
-        if (e.Session is { } session)
+        if (e.Session is { } session && _heldJumps.TryGet(session.Id, out var jump)
+            && (e.Item?.Id != jump.ItemId || (e.PlaybackPositionTicks ?? 0) > StartedAtBeginningTicks))
         {
-            _heldPlans.TryTake(session.Id);
+            _heldJumps.TryTake(session.Id);
         }
     }
 
@@ -245,7 +272,7 @@ public sealed class PlaybackMonitor : IHostedService
 
     private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e)
     {
-        ReleaseHeldPlan(e);
+        ReleaseHeldJump(e);
         if (e.Item is not AudioBook || e.IsAutomated || e.PlaybackPositionTicks is not long pos || e.Users is null)
         {
             return;
@@ -316,7 +343,7 @@ public sealed class PlaybackMonitor : IHostedService
 
     private void OnPlaybackStopped(object? sender, PlaybackStopEventArgs e)
     {
-        DropHeldPlan(e);
+        DropHeldJump(e);
         if (e.Item is not AudioBook || e.Users is null)
         {
             return;
@@ -367,6 +394,6 @@ public sealed class PlaybackMonitor : IHostedService
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);
 
-    // A folder's jump to the listener's file: who, from which started file, where to, and the book's title for the log.
-    private sealed record HeldPlan(Guid UserId, Guid ItemId, Api.PlayPlanDto Plan, string Title);
+    // A folder's jump held while paused: whose, and the started file (file 1) it waits to play again.
+    private sealed record HeldJump(Guid UserId, Guid ItemId);
 }
