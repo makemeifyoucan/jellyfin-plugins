@@ -25,9 +25,10 @@
 //   A list of players (options.players):
 //     the order by priority; the player for an item; from one player to another and back; a queue across two players;
 //     a next item nobody takes; a first item nobody takes; a play rejected on its way; a stop from a player that is
-//     not current; the progress timer's tick; the manager's own reads of a player's state; nextTrack and
-//     previousTrack with no current player; a listed player made current by its name; the public methods (no current
-//     player, the current one, another given, a null given); physical volume control; what is refused
+//     not current; the progress timer's tick; the manager's own reads of a player's state; its reads of the queue and
+//     of a player's data; nextTrack and previousTrack with no current player; a listed player made current by its
+//     name; the public methods (no current player, the current one, another given, a null given); seekPercent's
+//     arithmetic; physical volume control; what is refused
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -607,16 +608,19 @@ async function methodsWithNoCurrentPlayer() {
 
 // options.delay is each server round trip: a play has three before the player's play() (the items, the checks before
 // PlaybackInfo, PlaybackInfo), and an end with a next item one more before the next play begins.
+// Counted in whole round trips, so that timers that fire a little late (the virtual clock's switches, real time) do
+// not fail it: 150 to 199 ms is three.
+const waits = ms => Math.floor(ms / 50);
 async function theWaitsOfAPlay() {
     const t = setup({ delay: 50 });
     const start = Date.now();
     t.pm.play({ items: [book('b1'), book('b2')] });
     await sleep(1000);
-    check('the waits of a play, with delay 50: play() is called 150 ms after the play', t.player.playedAt[0] - start === 150, t.player.playedAt[0] - start);
+    check('the waits of a play, with delay 50: play() is called three round trips after the play', waits(t.player.playedAt[0] - start) === 3, t.player.playedAt[0] - start);
     const end = Date.now();
     t.player.unload();
     await sleep(1000);
-    check('the waits of a play, with delay 50: the next item plays 150 ms after the end', t.player.playedAt[1] - end === 150, t.player.playedAt[1] - end);
+    check('the waits of a play, with delay 50: the next item plays three round trips after the end', waits(t.player.playedAt[1] - end) === 3, t.player.playedAt[1] - end);
     t.player.canSeek = false;
     await t.pm.stop();
     await sleep(1000);
@@ -625,7 +629,7 @@ async function theWaitsOfAPlay() {
     const seek = Date.now();
     t.pm.seek(1200000000);
     await sleep(1000);
-    check('the waits of a play, with delay 50: a change of stream plays 100 ms after the seek', t.player.playedAt[3] - seek === 100, t.player.playedAt[3] - seek);
+    check('the waits of a play, with delay 50: a change of stream plays two round trips after the seek', waits(t.player.playedAt[3] - seek) === 2, t.player.playedAt[3] - seek);
 }
 
 // ---- a player attached later
@@ -1084,6 +1088,23 @@ async function theProgressTick() {
         'report progress: b1 at 40000000, paused, on pause',
         '(current: audio; queue: b1 at 0)'
     ]);
+    // The tick is each player's own timer, started as its play starts and stopped at its stop or a play over it (3400,
+    // 3541, 3622): it reports for a player that plays, the current one or not
+    t.by.audio.unpause();
+    t.pm.setActivePlayer('video');
+    t.since();
+    t.pm.progress();
+    pinned('a list: pm.progress() for a player that plays and is not the current one', t.since(), [
+        'report progress: b1 at 40000000, on timeupdate',
+        '(current: video; queue: b1 at 0)'
+    ]);
+    await t.pm.stop(t.by.audio);
+    await turns();
+    t.since();
+    t.pm.progress();
+    pinned('a list: pm.progress() once that player has stopped', t.since(), [
+        '(current: video; queue: empty at -1)'
+    ]);
 }
 
 // ---- a list: the manager's own reads of a player's state
@@ -1123,6 +1144,55 @@ async function theManagersOwnReads() {
         'report start: b4 at 777',
         'report stopped: b4 at 777, stopped',
         'read for: audio,audio,audio,audio,audio,audio,audio,audio,audio'
+    ]);
+}
+
+// ---- a list: the manager's own reads of the queue and of a player's data
+
+// 12.4 asks its queue manager for the next entry (self._playQueueManager.getNextItemInfo: 3550 at an end, 3216 in
+// nextTrack), so a suite that replaces that method decides what is next.
+async function theManagersReadsOfTheQueue() {
+    const t = setupList([AUDIO]);
+    await t.pm.play({ items: [book('b1'), book('b2')] });
+    await turns();
+    t.since();
+    let asked = 0;
+    t.pm._playQueueManager.getNextItemInfo = () => { asked++; return null; };
+    t.by.audio.unload();
+    await turns();
+    t.pm.nextTrack();
+    await turns();
+    pinned('a list: a replaced getNextItemInfo decides what is next, at an end and in nextTrack', t.since().concat(`asked ${asked} times`), [
+        'report stopped: b1 at 0, stopped',
+        'audio playbackstop: b1',
+        'pm playbackstop: audio, b1, next nothing',
+        'audio destroy',
+        'pm playerchange: none, was audio',
+        '(current: none; queue: empty at -1)',
+        'asked 2 times'
+    ]);
+}
+// getPlayerState (2181-2244) takes an item and a media source, else asks the manager's currentItem and
+// currentMediaSource, which ask a player that can tell (734-758); the rate, the buffered ranges and the play method
+// come through the manager too (2211, 2216, 2218).
+async function thePlayersOwnData() {
+    const t = setupList([AUDIO, ['teller', {
+        priority: 5,
+        currentItem: () => ({ Id: 'own-item', ServerId: 'srv1' }),
+        currentMediaSource: () => ({ Id: 'own-source', RunTimeTicks: 70000000 }),
+        playMethod: () => 'DirectStream'
+    }]]);
+    const brief = state => JSON.stringify([state.PlayState.PlayMethod, state.PlayState.PlaybackRate, state.NowPlayingItem, state.MediaSource], byId);
+    const lines = [`a player that tells its own: ${brief(t.pm.getPlayerState(t.by.teller))}`,
+        `an item and a source given: ${brief(t.pm.getPlayerState(t.by.audio, book('b9'), { Id: 's9', RunTimeTicks: 90000000 }))}`,
+        `nothing loaded, nothing given: ${brief(t.pm.getPlayerState(t.by.audio))}`];
+    t.pm.getPlaybackRate = () => 3;
+    lines.push(`a wrapped getPlaybackRate: ${brief(t.pm.getPlayerState(t.by.audio))}`);
+    pinned('a list: getPlayerState reads the item, the source, the play method and the rate through the manager', lines, [
+        'a player that tells its own: ["DirectStream",1,"<own-item>","<own-source>"]',
+        'an item and a source given: [null,1,"<b9>","<s9>"]',
+        'nothing loaded, nothing given: [null,1,null,null]',
+        'a wrapped getPlaybackRate: [null,3,null,null]'
     ]);
 }
 
@@ -1397,6 +1467,15 @@ async function theListsMethods() {
     ]);
 }
 
+// ---- a list: seekPercent's arithmetic
+
+// 12.4 divides the percent by 100 before it multiplies (4014-4015); the other order is a tick lower for some percents.
+async function seekPercentsArithmetic() {
+    const t = await playing();
+    t.pm.seekPercent(2.3);
+    check("a list: seekPercent(2.3) of ten minutes is 12.4's 138000000 ticks", t.pm.nativeSeeks.join() === '138000000', t.pm.nativeSeeks);
+}
+
 // ---- a list: physical volume control
 
 // supportsPhysicalVolumeControl (50-52): on such a device setVolume leaves the player alone and getVolume answers 1
@@ -1463,6 +1542,16 @@ async function whatIsRefused() {
         'players: a',
         '(current: none; queue: empty at -1)'
     ]);
+    pinned('a list: a player that is not in the list cannot be made current', [
+        thrown(() => pm.setActivePlayer({ name: 'exo', isLocalPlayer: true, getPlaylist: () => [] })),
+        thrown(() => pm.setActivePlayer({ name: 'stray', isLocalPlayer: true })),
+        thrown(() => pm.trySetActivePlayer({ name: 'stray' }, { id: 'stray' }))
+    ].concat(since()), [
+        'not modelled: a player that manages its own queue (exo)',
+        'not modelled: a player that is not in the list (stray)',
+        'not modelled: a player that is not in the list (stray)',
+        '(current: none; queue: empty at -1)'
+    ]);
     const byUrl = { Name: 'A radio', Url: 'http://radio/stream.mp3', MediaType: 'Audio' };
     const ebook = { Id: 'e1', Name: 'An ebook', Type: 'Book', MediaType: 'Book', ServerId: 'srv1' };
     const photo = { Id: 'ph1', Name: 'A photo', Type: 'Photo', MediaType: 'Photo', ServerId: 'srv1' };
@@ -1497,8 +1586,8 @@ const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlay
     anItemThePlayerDoesNotTake, aNextItemThePlayerDoesNotTake, methodsWithNoCurrentPlayer, theWaitsOfAPlay, aPlayerAttachedLater,
     jellyfinsOwnPlayer, theVideoPlayer,
     theOrderByPriority, thePlayerForAnItem, fromOnePlayerToAnother, aQueueAcrossTwoPlayers, aNextItemNobodyTakes, aFirstItemNobodyTakes,
-    aPlayRejectedOnItsWay, aStopFromAPlayerNotCurrent, theProgressTick, theManagersOwnReads, tracksWithNoCurrentPlayer, aListedPlayerByName,
-    theListsMethods, physicalVolumeControl, whatIsRefused];
+    aPlayRejectedOnItsWay, aStopFromAPlayerNotCurrent, theProgressTick, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData,
+    tracksWithNoCurrentPlayer, aListedPlayerByName, theListsMethods, seekPercentsArithmetic, physicalVolumeControl, whatIsRefused];
 
 run(async () => {
     for (const section of SECTIONS) {
