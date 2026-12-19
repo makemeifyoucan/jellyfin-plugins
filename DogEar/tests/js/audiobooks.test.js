@@ -10349,7 +10349,39 @@ run(async () => {
         t.w.close();
     }
 
-    // ================================================================ budgets: what every device loads
+    // ---------------- review round 3 (medium) of the Wave 2 playback batch: what its findings showed
+    {
+        // On a device that controls another, the book there paused: Next into its skipped end credits leaves it paused
+        // at their start; Next again ends it there (found: a seek to where it already was, the book never finished).
+        const { A, B, close } = await castPair(20 * 60, { AutoPlayNextInSeries: false });
+        A.q('[data-act="play"]').click();
+        await waitFor(() => B.hub.element().paused, 3000);
+        await wait(1000);
+        A.q('[data-act="next"]').click();
+        await wait(3000);
+        const waits = B.hub.element() && B.hub.element().paused && !finished(B.calls);
+        A.q('[data-act="next"]').click();
+        await wait(3000);
+        check('a device that controls another, the book paused: Next into skipped end credits waits there, Next again ends the book there (finished once)',
+            waits && finished(B.calls) === 1, { waits, finished: finished(B.calls), t: B.hub.element() && B.hub.element().currentTime });
+        close();
+    }
+    {
+        // A stopped book's player page, then Jellyfin set to play on a device DogEar can't control (a Chromecast): a
+        // speed picked there is not saved for the book (found: saved and shown, nothing playing at it).
+        const t = await stoppedBook();
+        t.pm.setActivePlayer({ isLocalPlayer: false, name: 'Chromecast', id: 'chromecast' }, { id: 'cc', name: 'Chromecast', deviceName: 'Chromecast', supportedCommands: [] });
+        await wait(1200);
+        const shown = !!t.player();
+        if (shown) {
+            await setSpeed(t.doc, '2');
+            await wait(1000);
+        }
+        check('a stopped book\'s player page, Jellyfin playing on a Chromecast: a speed picked is not saved for the book', !settingsPosts(t.calls).length,
+            { shown, posts: settingsPosts(t.calls).length });
+        t.w.close();
+    }
+
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
     // (the build strips their comments; ClientController compresses them itself, with Brotli at its smallest) is held

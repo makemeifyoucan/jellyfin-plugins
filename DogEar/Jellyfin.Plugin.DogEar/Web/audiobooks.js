@@ -2370,8 +2370,12 @@
             // The end credits, skipped: the book ends there. On a device controlled from here DogEar ends it as the
             // seek to their start lands, before any of them plays (the look that each landing brings, onSeeked). A
             // paused book goes to their start and stays paused, to end at Play (the next book would start playing:
-            // dogear-paused-move-into-credits-plays-next), or at Next again from there.
-            if (remoteDogEar() || (pauseKept() && !there)) {
+            // dogear-paused-move-into-credits-plays-next), or at Next again from there: on a device controlled from
+            // here that Next is passed on as one (a seek to where it waits would leave it waiting), once it is at
+            // their start: from the second before them it is still the seek to their start.
+            if (remoteOn() && bookPos() >= credits) {
+                remoteDo('next');
+            } else if (remoteDogEar() || (pauseKept() && !there)) {
                 seekBook(credits);
             } else {
                 creditsEnd(d);
@@ -2530,7 +2534,10 @@
         }
         // With no file in the player (a stopped book's player page, between two streams) the speed is kept for the
         // book, and by the player for the file that comes (dogear-speed-without-file-dropped: it was dropped, the
-        // menu still at 1×).
+        // menu still at 1×). Not while Jellyfin plays on a device DogEar can't control: nothing would play at it.
+        if (!audioEl() && !playingHere()) {
+            return;
+        }
         hub.setRate(r);
         if (state.detail && !silent) {
             saveSettings(state.detail, { Speed: r, DefaultSpeed: r }); // the last speed picked is the default for new books
@@ -3293,6 +3300,7 @@
                 case 'seek': if (isFinite(n)) { seekBook(n); } break;
                 case 'skip': if (isFinite(n)) { skip(n); } break;
                 case 'chapter': if (isFinite(n)) { goChapter(n); } break;
+                case 'next': nextChapter(); break;
                 case 'playpause': togglePlay(); break;
                 case 'stop': stop(); break;
                 case 'speed': if (n > 0) { setRate(n); } break;
