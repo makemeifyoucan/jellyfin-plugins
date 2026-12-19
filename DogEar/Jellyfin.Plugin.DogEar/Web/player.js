@@ -1495,8 +1495,9 @@
                 m.stopped = true;
             }
             if (changeAt) {
+                endedFor(); // forgets those over 15 s old
                 // one for a change: jellyfin-web names the item again as it goes on, and one play() comes for it
-                if (!endedFor() && !stopEnded.some(function (s) { return !s.old && s.item === named; })) {
+                if (!stopEnded.some(function (s) { return !s.old && s.item === named; })) {
                     stopEnded.push({ item: named, at: lastStop });
                 }
             }
@@ -1514,7 +1515,7 @@
         // A play a Stop overtook on its way (a change of the stream playing is "a stop during a stream change"'s).
         function overtaken(streamInfo) {
             var m = moveUnderWay();
-            return !streamChange(streamInfo) && ((!!m && m.stopped) || endedFor(streamInfo.item));
+            return !streamChange(streamInfo) && ((m && m.stopped) || endedFor(streamInfo.item));
         }
 
         // Whether a change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES) named the item a play() brings:
