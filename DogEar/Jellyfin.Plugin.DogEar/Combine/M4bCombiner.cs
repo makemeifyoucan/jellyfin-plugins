@@ -201,29 +201,63 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         }
     }
 
-    public bool DeleteOriginals(Book book)
+    /// <summary>Why the book's original files can't be deleted now, in words for the book page; null when they can.</summary>
+    public string? CannotDeleteOriginals(Book book)
     {
-        // Only once every file of the book is in place: right after a change Jellyfin still lists the old files for a
-        // moment, and after a failed change the originals folder may still hold a file that couldn't be put back.
         var dir = OriginalsDir(book);
-        if (dir is null || !Directory.Exists(dir) || book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)) || Busy(Status(book.Id))
-            || StuckJob()?.Folder == book.FolderPath) // a change's originals still to put back (KeepUndo), past a rescan
+        if (dir is null || !Directory.Exists(dir))
         {
-            return false;
+            return "This book has no original files to delete.";
+        }
+
+        // A change's originals still to put back (KeepUndo): its reason says what to do, so it comes first.
+        if (StuckJob() is { } stuck && stuck.Folder == book.FolderPath)
+        {
+            return StuckMessage(stuck); // from this one look: a second could find the record gone, and give null
+        }
+
+        // A running change has moved the book's files already: its reason, not the missing files'.
+        if (Busy(Status(book.Id)))
+        {
+            return "A change of this book is running: try again when it ends.";
+        }
+
+        // Only once every file of the book is in place: right after a change Jellyfin still lists the old files until
+        // it has scanned the folder again (about a minute, seen live on 12.4); or a file went missing some other way.
+        if (book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)))
+        {
+            return "One of the book's files isn't where Jellyfin lists it: right after a change, try again once Jellyfin has scanned the book (about a minute).";
+        }
+
+        return null;
+    }
+
+    /// <summary>The reason <see cref="DeleteOriginals"/> gives when the files couldn't be deleted (the server log says why).</summary>
+    public const string DeleteFailed = "DogEar couldn't delete the original files (see the server log).";
+
+    /// <summary>
+    /// Deletes the book's original files. Returns null once deleted, else why not: <see cref="CannotDeleteOriginals"/>'s
+    /// reason, or <see cref="DeleteFailed"/>.
+    /// </summary>
+    public string? DeleteOriginals(Book book)
+    {
+        if (CannotDeleteOriginals(book) is { } why)
+        {
+            return why;
         }
 
         try
         {
-            Directory.Delete(dir, true);
+            Directory.Delete(OriginalsDir(book)!, true); // ! : CannotDeleteOriginals returned null, so it exists
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "DogEar: could not delete the original files of '{Title}'", book.Title);
-            return false;
+            return DeleteFailed;
         }
 
         _logger.LogInformation("DogEar: deleted the original files of '{Title}'", book.Title);
-        return true;
+        return null;
     }
 
     /// <summary>
