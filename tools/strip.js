@@ -113,13 +113,15 @@ module.exports = { strip, kept, opening, withoutBom, scripts };
 // it is (lstat), so a link to a script isn't the script; scripts() walks no link, so a file under a linked folder is
 // one only when it is a listed file itself, reached another way.
 function checked(file) {
+    // As BigInts: a 64-bit file id (Windows') may not fit a Number.
+    const BIG = { bigint: true };
     const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
-    const root = fs.statSync(path.dirname(__dirname));
-    const script = fs.lstatSync(file);
+    const root = fs.statSync(path.dirname(__dirname), BIG);
+    const script = fs.lstatSync(file, BIG);
     for (let at = path.resolve(file); path.dirname(at) !== at; at = path.dirname(at)) {
-        if (same(fs.statSync(path.dirname(at)), root)) {
+        if (same(fs.statSync(path.dirname(at), BIG), root)) {
             return fs.existsSync(path.join(at, 'build.yaml'))
-                && scripts(at).some(listed => same(fs.lstatSync(path.join(at, listed)), script));
+                && scripts(at).some(listed => same(fs.lstatSync(path.join(at, listed), BIG), script));
         }
     }
     return false;
