@@ -2844,7 +2844,8 @@ run(async () => {
         let answer;
         w.fetch = (url, init) => { fetched.push({ url, init }); return answer ? w.Promise.resolve(answer) : w.Promise.reject(new TypeError('Failed to fetch')); };
         w.ApiClient.ajax = ajax;
-        w.URL.createObjectURL = () => 'blob:picked'; // a browser's (jsdom has none): a picked file's preview
+        w.URL.createObjectURL = () => 'blob:picked'; // a browser's (jsdom has none): a picked file's preview,
+        w.URL.revokeObjectURL = () => {}; // and its release
         const dialog = again.closest('.formDialog'), cover = again.querySelector('[name="cover"]'), address = again.querySelector('[name="coverUrl"]');
         let emptied = 0; // the times the page emptied the file input (jsdom's holds no file to lose)
         Object.defineProperty(cover, 'value', { get: () => '', set: v => { emptied += v === '' ? 1 : 0; }, configurable: true });
@@ -9108,6 +9109,7 @@ run(async () => {
         const uploads = [];
         w.fetch = (url, init) => { uploads.push(init.body); return w.Promise.resolve({ ok: true, status: 204 }); };
         w.URL.createObjectURL = () => 'blob:picked';
+        w.URL.revokeObjectURL = () => {};
         const png = new w.File([new Uint8Array([0x89, 0x50, 0x4E, 0x47])], 'cover.png', { type: 'image/png' });
         if (kind === 'file') {
             Object.defineProperty(cover, 'files', { value: [png], configurable: true });
@@ -9162,6 +9164,40 @@ run(async () => {
         answer.reject({ status: 500 });
         await wait(300);
         check('edit, ... the cover not saved: all three enabled again', form.isConnected && state() === 'false,false,false', state());
+        w.close();
+    }
+
+    // ---------------- the edit dialog's cover preview releases a picked file (dogear-cover-preview-blob-leak): its blob
+    // address held the file in memory until the page unloaded
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'edit');
+        await wait(150);
+        const form = doc.querySelector('.abp-edit.formDialog form'), cover = form.querySelector('[name="cover"]');
+        let made = 0;
+        const released = [];
+        w.URL.createObjectURL = () => 'blob:' + (++made);
+        w.URL.revokeObjectURL = url => released.push(url);
+        const pickFile = file => {
+            Object.defineProperty(cover, 'files', { value: file ? [file] : [], configurable: true });
+            cover.dispatchEvent(new w.Event('change'));
+        };
+        const preview = () => (form.querySelector('.abp-edit-image img') || {}).src;
+        pickFile(new w.File(['a'], 'a.png'));
+        check('cover preview: a picked file shows through a blob address, nothing released yet', preview() === 'blob:1' && released.length === 0, preview() + ' ' + released);
+        pickFile(new w.File(['b'], 'b.png'));
+        check('cover preview: another pick releases the first', preview() === 'blob:2' && released.join() === 'blob:1', preview() + ' ' + released);
+        pickFile(null);
+        check('cover preview: a pick taken back releases it', released.join() === 'blob:1,blob:2', String(released));
+        pickFile(new w.File(['c'], 'c.png'));
+        form.closest('.formDialog').querySelector('.btnCancel').click();
+        await wait(400);
+        check('cover preview: the dialog closed releases the last, each once', !doc.querySelector('.abp-edit.formDialog') && released.join() === 'blob:1,blob:2,blob:3', String(released));
         w.close();
     }
 

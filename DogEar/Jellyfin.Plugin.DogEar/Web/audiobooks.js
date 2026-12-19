@@ -6681,11 +6681,22 @@
     // preview stays). The preview shows the picked file, or the book's own cover when none is (a pick taken back).
     function coverChoice(d, book) {
         var file = null, input = d.el.querySelector('[name="cover"]'), address = d.el.querySelector('[name="coverUrl"]');
-        var show = function () {
-            d.el.querySelector('.abp-cover-note').textContent = file ? file.name : '';
-            d.el.querySelector('.abp-edit-image').innerHTML = file && window.URL && URL.createObjectURL ? '<img class="abp-img" alt="" src="' + URL.createObjectURL(file) + '">'
-                : coverInner(imageUrl(book, 300));
+        // The preview's address for the picked file holds the file in memory until it is released: when another
+        // preview takes its place, and when the dialog closes (a page can stay open for days).
+        var blob = null;
+        var release = function () {
+            if (blob) {
+                URL.revokeObjectURL(blob);
+                blob = null;
+            }
         };
+        var show = function () {
+            release();
+            blob = file && window.URL && URL.createObjectURL ? URL.createObjectURL(file) : null;
+            d.el.querySelector('.abp-cover-note').textContent = file ? file.name : '';
+            d.el.querySelector('.abp-edit-image').innerHTML = blob ? '<img class="abp-img" alt="" src="' + blob + '">' : coverInner(imageUrl(book, 300));
+        };
+        d.onClose = release;
         input.addEventListener('change', function () {
             file = input.files && input.files[0];
             if (file) {
