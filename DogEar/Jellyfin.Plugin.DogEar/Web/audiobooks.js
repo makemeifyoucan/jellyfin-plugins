@@ -1247,6 +1247,12 @@
         return at;
     }
 
+    // Whether the book is at its skipped end credits (credits: skippedCreditsStart), or within a second of them: a
+    // paused book waits there, to end at Play or at Next.
+    function atSkippedCredits(credits) {
+        return credits >= 0 && bookPos() >= credits - TICKS;
+    }
+
     // The credits chapter picked on purpose, as long as it holds (null once it doesn't): it plays until the position is
     // in a chapter that isn't credits, other than a moment before the one picked (a stream from its start can begin at
     // the frame before, a transcode's). Where the book plays each look keeps it (checkCreditsAndUpNext), paused too;
@@ -1780,7 +1786,7 @@
             }
             // A speed picked since this start was asked (setRate, with no file yet) isn't in these details: it stays.
             var c = settingsChanged;
-            if (c && c.at > start.pressedAt && detailIs(c.book) && detailIs(d.Book.Id)) {
+            if (c && c.at > start.pressedAt && c.book === d.Book.Id && detailIs(c.book)) {
                 d.Settings = state.detail.Settings;
             }
             state.detail = d;
@@ -2359,7 +2365,7 @@
         }
         creditsPick(d);
         var c = currentChapter(), next = c && chapters()[c.Index + 1], credits = skippedCreditsStart(d);
-        var there = credits >= 0 && bookPos() >= credits - TICKS; // a paused book waiting at their start
+        var there = atSkippedCredits(credits); // a paused book waiting at their start
         if (there || (credits >= 0 && next && next.BookStartTicks >= credits)) {
             // The end credits, skipped: the book ends there. On a device controlled from here DogEar ends it as the
             // seek to their start lands, before any of them plays (the look that each landing brings, onSeeked). A
@@ -2826,8 +2832,7 @@
         if (!c || otherStart()) {
             return false; // none, or another book's start on its way, its details not yet shown: not the shown book's
         }
-        var credits = skippedCreditsStart(state.detail);
-        if (next && credits >= 0 && bookPos() >= credits - TICKS) {
+        if (next && atSkippedCredits(skippedCreditsStart(state.detail))) {
             return true; // waiting at its skipped end credits: Next ends the book there (nextChapter)
         }
         if (next ? !chapters()[c.Index + 1] : !c.Index) {
