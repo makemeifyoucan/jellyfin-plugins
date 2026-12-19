@@ -440,7 +440,8 @@ the fixes it knows in a report it refuses for one it doesn't). A report of a fix
 (`app-script-cache`, `sessions-hardware`, `library-add-scan`, `playing-favorite`: `OnServer` in the catalogue) is
 refused with 400 and recorded nowhere: those count and check themselves, and today's script sends none, so it could only
 be forged (or come from a page still running a script up to 0.17.0, which checked playing-favorite on the device: refused
-on purpose). For a fix switched off, a page loaded before the switch
+on purpose). So is a clean pass of `parental-refusal` (`CleanOnServer` in the catalogue): the server records its clean
+passes and its script sends the bug alone, so a clean from a device could only be forged. For a fix switched off, a page loaded before the switch
 still runs it: its steps still count, but the server takes no check result for it. The settings page reads `GET /WebClientFixes/Status`
 (each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) into
 the row whose `data-fix` is the fix's id, and turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins
@@ -579,7 +580,8 @@ counts the libraries whose scan was asked for, each for the device that added it
 2. **Write the fix in `Web/fixes.js`** as its own section, in its group (the settings page's order, as in `Fixes.cs`).
    A fix only the server can make goes in `Web/` instead, as a class of its own registered in `PluginServiceRegistrator`
    that counts its steps and records its checks itself (`playing-favorite`'s `PlayingFavorite.cs`), and its catalogue
-   entry gets `OnServer: true` (devices' reports of it are refused). In a section:
+   entry gets `OnServer: true` (devices' reports of it are refused). A fix with a section whose clean passes only the
+   server can see (`parental-refusal`) gets `CleanOnServer: true` (a device's clean of it is refused). In a section:
    - a comment with the symptom, the cause (file and function), and the issue link if one exists
    - a short id such as `queue-shuffle`, and at the end of the section `FIXES['<id>'] = function () { ... }`, which
      installs the fix's hooks (it runs once at start-up when the fix is on: switched on, checked or watched); install

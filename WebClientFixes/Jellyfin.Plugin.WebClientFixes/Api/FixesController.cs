@@ -174,15 +174,18 @@ public sealed class FixesController : ControllerBase
         report is { Fix: { Length: > 0 } fix } && FromDevice(fix) && _log.Record(fix, device, client, report.Detail, null, report.Count ?? 1);
 
     // A fix a device may report: not one made on the server alone, which counts and checks itself (a report of it, from
-    // any signed-in user, could retire it or count it). Unknown ids are left to the log and retirement, which refuse them.
-    private static bool FromDevice(string fix) => FixCatalog.Find(fix) is not { OnServer: true };
+    // any signed-in user, could retire it or count it). result, a check's: nor the clean pass of a fix whose clean passes
+    // the server records (FixInfo.CleanOnServer), which no device's script sends. Unknown ids and results are left to the
+    // log and retirement, which refuse them.
+    private static bool FromDevice(string fix, string? result = null) =>
+        FixCatalog.Find(fix) is not { } info || !(info.OnServer || (info.CleanOnServer && CheckResult.Read(result) == CheckResult.Clean));
 
-    /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule; not for a fix made on the server alone, a 400).</summary>
+    /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule; not for a fix made on the server alone, nor a clean pass the server records itself: a 400).</summary>
     [HttpPost("Checked")]
     [Authorize(Policy = Policies.IgnoreParentalControl)]
     public ActionResult Checked([FromBody] CheckedReport report)
     {
-        if (report is not { Fix: { Length: > 0 } fix, Result: { Length: > 0 } result } || !FromDevice(fix))
+        if (report is not { Fix: { Length: > 0 } fix, Result: { Length: > 0 } result } || !FromDevice(fix, result))
         {
             return BadRequest();
         }
