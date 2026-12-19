@@ -6138,11 +6138,16 @@
         buildPlayer(s);
     };
 
+    function playerAuthorLine(b) {
+        return [b.Author, seriesLine(b)].filter(Boolean).join(' \u00b7 ');
+    }
+
     function buildPlayer(s) {
         var d = state.detail;
         if (!d) {
             return;
         }
+        s.detail = d;
         var b = d.Book;
         var back = cfg.SkipBackSeconds, fwd = cfg.SkipForwardSeconds;
         var url = imageUrl(b, 600);
@@ -6169,7 +6174,7 @@
                             '<div class="nowPlayingInfoContainerMedia">' +
                                 '<div style="font-weight:bold;" class="nowPlayingSongName abp-title">' + esc(b.Title) + '</div>' +
                                 '<div class="nowPlayingAlbum"><a href="#" class="abp-chapter-name" data-act="chapters"></a></div>' +
-                                '<div class="nowPlayingArtist"><a href="#" data-act="info">' + esc([b.Author, seriesLine(b)].filter(Boolean).join(' \u00b7 ')) + '</a></div>' +
+                                '<div class="nowPlayingArtist"><a href="#" data-act="info">' + esc(playerAuthorLine(b)) + '</a></div>' +
                                 '<div class="nowPlayingArtist abp-book-left"></div>' +
                                 (on ? '<div class="nowPlayingArtist abp-remote" title="' + esc('Playing on ' + on) + '">' + icon('cast', 'abp-remote-icon') + '<span>' + esc(on) + '</span></div>' : '') +
                             '</div>' +
@@ -6267,6 +6272,9 @@
     function playerParts(root) {
         var q = function (sel) { return root.querySelector(sel); };
         return {
+            title: q('.abp-title'),
+            author: q('.nowPlayingArtist [data-act="info"]'),
+            cover: q('.abp-player-cover'),
             chapter: q('.abp-chapter-name'),
             range: q('.abp-range'),
             elapsed: q('.abp-t-el'),
@@ -6309,6 +6317,21 @@
             return;
         }
         var parts = s.parts, d = state.detail, c = currentChapter(), r = rate(), list = chapters(), pos = bookPos();
+        if (s.detail !== d) {
+            // The book's details loaded again (an edit from the player's menu): its title, author line and cover, which
+            // were only drawn when another book played. A cover that came or went needs the page built again.
+            s.detail = d;
+            var url = imageUrl(d.Book, 600);
+            if (!url !== !parts.cover) {
+                buildPlayer(s);
+                return;
+            }
+            setText(parts.title, d.Book.Title);
+            setText(parts.author, playerAuthorLine(d.Book));
+            if (url && parts.cover.getAttribute('src') !== url) {
+                parts.cover.src = url;
+            }
+        }
         setText(parts.chapter, c ? c.Title + (list.length > 1 ? '  ·  ' + (c.Index + 1) + ' of ' + list.length : '') : '');
         if (c) {
             var into = Math.max(0, pos - c.BookStartTicks);
@@ -6349,8 +6372,10 @@
         markNowPlaying(parts.list, d, c, pos);
     }
 
-    // The chapter list redraws only when the chapter, progress, pause state or the chapters heard change. c and pos:
-    // the chapter playing and the book position, when the caller has just read them (renderPlayer, each second).
+    // The chapter list redraws only when the chapter, progress, pause state or the chapters heard change, or the book's
+    // details were loaded again (d is then another object: a chapter renamed, moved, added or deleted while the book is
+    // paused changes none of the others, and the rows kept the old titles, one off after a delete). c and pos: the
+    // chapter playing and the book position, when the caller has just read them (renderPlayer, each second).
     function markNowPlaying(list, d, c, pos) {
         if (!list) {
             return;
@@ -6365,7 +6390,7 @@
             }
         }
         var key = d.Book.Id + ':' + (c ? c.Index : -1) + ':' + ((d.Book.Progress || {}).BookPositionTicks || 0) + ':' + done;
-        if (list.__abpKey === key) {
+        if (list.__abpKey === key && list.__abpOf === d) {
             // A pause or resume changes only the playing row's indicator.
             var eq = list.querySelector('.abp-eq');
             if (eq) {
@@ -6374,6 +6399,7 @@
             return;
         }
         list.__abpKey = key;
+        list.__abpOf = d;
         // The rows take focus (a TV remote moves between them): the focused one is focused again once redrawn, or
         // pressing OK on a chapter (which changes the current chapter) would leave the remote nowhere.
         var focused = document.activeElement, row = focused && list.contains(focused) && focused.closest ? focused.closest('[data-chapter]') : null;

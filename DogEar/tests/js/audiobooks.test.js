@@ -9362,6 +9362,67 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- the player follows an edit made while the book is paused (dogear-player-chapters-stale): its chapter
+    // list kept the old rows after a rename, a delete or an add away from the chapter playing (nothing its redraw looks
+    // at had changed), and its title, author line and cover stayed until another book played. The fake server gives
+    // back what was saved.
+    {
+        const book = JSON.parse(JSON.stringify(single));
+        book.Book.ImageTag = 'tag1';
+        const { w, doc, routes } = await setup('#/home', { 'Audiobooks/Books/book1': book });
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => {
+            if (/\/Chapters$/.test(req.url)) {
+                const d = routes['Audiobooks/Books/book1'], list = JSON.parse(req.data).Chapters.slice().sort((x, y) => x.StartTicks - y.StartTicks);
+                d.Chapters = list.map((c, i) => ({ Index: i, Title: c.Title, FileIndex: 0, ItemId: d.Files[0].ItemId, StartTicks: c.StartTicks, BookStartTicks: c.StartTicks,
+                    DurationTicks: (i + 1 < list.length ? list[i + 1].StartTicks : 30 * MIN) - c.StartTicks }));
+            }
+            return ajax(req);
+        };
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 12 * 60, { paused: true });
+        await wait(1300);
+        await openQueue(w);
+        const player = doc.querySelector('.abp-player');
+        const rows = () => [...player.querySelectorAll('.abp-chapter-list [data-chapter]')].map(r => r.querySelector('.listItemBodyText').textContent).join('|');
+        const menuOf = async index => { player.querySelector('.abp-chapter-list [data-chapter-menu="' + index + '"]').click(); await wait(50); };
+        const submit = async text => {
+            const form = [...doc.querySelectorAll('.abp-prompt form')].pop();
+            form.querySelector('input').value = text;
+            form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+            await wait(400);
+        };
+        check('player, paused in chapter 2: its three chapters', rows() === 'Chapter 1|Chapter 2|Chapter 3', rows());
+        await menuOf(1);
+        await pick(doc, 'rename');
+        await submit('The Petrova Line');
+        check('player, paused: the chapter playing renamed shows', rows() === 'Chapter 1|The Petrova Line|Chapter 3', rows());
+        await menuOf(2);
+        await pick(doc, 'rename');
+        await submit('Astrophage');
+        check('player, paused: another chapter renamed shows', rows() === 'Chapter 1|The Petrova Line|Astrophage', rows());
+        await menuOf(2);
+        await pick(doc, 'delete');
+        doc.querySelector('.abp-confirm [data-id="ok"]').click();
+        await wait(400);
+        check('player, paused: a chapter deleted goes from the list', rows() === 'Chapter 1|The Petrova Line', rows());
+        // Edit metadata from the player's menu: the title, the author line and the cover.
+        const head = () => [player.querySelector('.abp-title').textContent, player.querySelector('.nowPlayingArtist [data-act="info"]').textContent,
+            /tag=(\w+)/.exec(player.querySelector('.abp-player-cover').src)[1]].join(' | ');
+        const cover = player.querySelector('.abp-player-cover'), favourite = player.querySelector('[data-act="favorite"]');
+        check('player: the book\'s title, author and cover', head() === 'Project Hail Mary | Andy Weir | tag1', head());
+        const edited = routes['Audiobooks/Books/book1'];
+        Object.assign(edited.Book, { Title: 'Hail Mary', Author: 'A. Weir', Series: 'Standalones', SeriesIndex: 2, ImageTag: 'tag2' });
+        player.querySelector('[data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'edit');
+        await wait(150);
+        doc.querySelector('.abp-edit.formDialog form').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(700);
+        check('player, paused: an edit of the book shows in its title, author line and cover', head() === 'Hail Mary | A. Weir \u00b7 Standalones #2 | tag2', head());
+        check('player: ... drawn in place, the page not built again', player.querySelector('.abp-player-cover') === cover && player.querySelector('[data-act="favorite"]') === favourite);
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 
