@@ -137,7 +137,11 @@
  *   setActivePlayer and trySetActivePlayer take a listed player, or its name
  *   (814-818, 835-839), and refuse any other player the same way ("a player that is not in the list"). So does every
  *   public method that takes a player, given one that is not in the list, before it does anything (one left out, or
- *   a null, is as the list below says).
+ *   a null, is as the list below says), and so does a page's own setting of pm._currentPlayer. The list's players
+ *   are those the manager was given, as it is made and by pm.attach: one a suite takes out of pm.getPlayers()
+ *   (12.4's own array, 1030-1032) stays one, and only gets no more items; one a suite's own pm.getPlayers() adds is
+ *   refused when it is the player for an item, before anything plays (in failedPlays; at an item's end the ended
+ *   player is destroyed and no longer current, as above).
  * - The manager's own reads of a player's state (for a start, progress, a play over it, a stop). Without: read
  *   directly. With: through pm.getPlayerState, as 12.4's (3388, 3777, 3615, 3544): a wrapper on it sees each read,
  *   and what it returns is what is reported. getPlayerState itself takes an item and a media source, and else asks
@@ -742,7 +746,9 @@ function makePlaybackManager(window, player, options) {
     const ticking = new Set();
     // options.players: a list of local players in place of the one player (the header's table).
     const listed = options.players != null;
-    const players = [];
+    // The list: `players` is the array pm.getPlayers() gives out (12.4's own, 1030-1032), which a suite may change;
+    // `known` is every player the manager was given, whatever became of that array.
+    const players = [], known = new Set();
     const notModelled = what => new Error('not modelled: ' + what);
     const otherDevice = p => notModelled("another device's player (" + p.name + ')');
     if (listed) {
@@ -761,13 +767,16 @@ function makePlaybackManager(window, player, options) {
         options.players.forEach(p => {
             refusePlayer(p);
             players.push(p);
+            known.add(p);
         });
     }
     // jellyfin-web makes _currentPlayer in setCurrentPlayerInternal, when a player first becomes current (or none does):
     // a fresh page has no such property until then.
+    // A page's own setting of _currentPlayer: with a list, a player that is not in it is refused.
+    const set = v => { current = listed && v ? inList(v) : v; };
     function setCurrent(p, info) {
         if (!('_currentPlayer' in pm)) {
-            Object.defineProperty(pm, '_currentPlayer', { enumerable: true, get: () => current, set: v => { current = v; } });
+            Object.defineProperty(pm, '_currentPlayer', { enumerable: true, get: () => current, set });
         }
         const previous = current, previousTarget = target;
         current = p;
@@ -1028,6 +1037,9 @@ function makePlaybackManager(window, player, options) {
     function getPlayer(item, playOptions) {
         return pm.getPlayers().filter(p => p.isLocalPlayer && canPlay(p, item, playOptions))[0];
     }
+    // The player for an item is one of the list's. Another, which only a suite's own pm.getPlayers() can give, was
+    // never set up (its events are not heard): what refuses it, before anything plays, or null.
+    const notListed = p => (p && !known.has(p) ? unlisted(p) : null);
     // What a list does not model of an item: one without an Id (12.4 plays it by its Url, 3063), a Book (played
     // without PlaybackInfo, 2660-2675) and a Photo (a play that starts with either is the player's own: playOther,
     // 2343-2345, 2290-2298).
@@ -1042,6 +1054,10 @@ function makePlaybackManager(window, player, options) {
     // player for the item the play cancelled.
     function playWithList(item, playOptions, onStarted) {
         const p = getPlayer(item, playOptions);
+        const refused = notListed(p);
+        if (refused) {
+            throw refused; // as for an item a list does not model (playInternal): a failed play, nothing cancelled
+        }
         let promise = window.Promise.resolve();
         if (current) {
             playNextAfterEnded = false;
@@ -1161,12 +1177,16 @@ function makePlaybackManager(window, player, options) {
         if (!listed) {
             return { isAnother: () => !takes(nextItem.item, nextItem.item.playOptions) };
         }
-        const refused = unmodelled(nextItem.item);
+        const item = nextItem.item;
+        let refused = unmodelled(item), p = null;
+        if (!refused) {
+            p = getPlayer(item, item.playOptions || { fullscreen: true });
+            refused = notListed(p);
+        }
         if (refused) {
-            failedPlay(nextItem.item, refused);
+            failedPlay(item, refused);
             return null;
         }
-        const p = getPlayer(nextItem.item, nextItem.item.playOptions || { fullscreen: true });
         return p ? { isAnother: () => p !== stopped } : null;
     }
     function onPlaybackStopped(e, displayErrorCode) {
@@ -1330,15 +1350,16 @@ function makePlaybackManager(window, player, options) {
         if (p.getPlaylist) {
             throw notModelled('a player that manages its own queue (' + p.name + ')');
         }
-        if (players.includes(p)) {
+        if (known.has(p)) {
             throw notModelled('a player listed twice (' + p.name + ')');
         }
     }
     // A player given to the manager is one of the list's: any other is refused, for what it is first.
+    const unlisted = p => notModelled('a player that is not in the list (' + p.name + ')');
     function inList(p) {
-        if (!players.includes(p)) {
+        if (!known.has(p)) {
             refusePlayer(p);
-            throw notModelled('a player that is not in the list (' + p.name + ')');
+            throw unlisted(p);
         }
         return p;
     }
@@ -1348,6 +1369,7 @@ function makePlaybackManager(window, player, options) {
         if (listed) {
             refusePlayer(p);
             players.push(p);
+            known.add(p);
             sortPlayers();
             initMediaPlayer(p);
         } else {

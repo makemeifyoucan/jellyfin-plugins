@@ -31,7 +31,7 @@
 //     player's data; its other calls of its own methods; nextTrack and previousTrack with no current player; a listed
 //     player made current by its name; the public methods (no current player, the current one, another given, a null
 //     given); seekPercent's arithmetic; physical volume control; what is refused; a player that is not in the list,
-//     given to a method; a player listed twice
+//     given to a method; a player that comes another way; a player listed twice
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -2000,6 +2000,86 @@ async function aPlayerNotInTheListGiven() {
     ]);
 }
 
+// ---- a list: a player that comes another way
+
+// The list's players are those given as the manager is made and to pm.attach. One set as _currentPlayer directly is
+// refused like one given to a method. One that a suite's own pm.getPlayers() adds is refused when it is the player
+// for an item, before anything plays: a failed play, and at an item's end the ended player is destroyed and no longer
+// current, as for an item the list does not model. One taken out of pm.getPlayers() (12.4's own array, 1030-1032) is
+// still the list's: its events and the calls for it work, and it only gets no more items.
+async function aPlayerFromElsewhere() {
+    let t = setupList([AUDIO]);
+    await t.pm.play({ items: [book('b1'), book('b2')] });
+    await turns();
+    t.since();
+    const stray = { name: 'stray', isLocalPlayer: true };
+    const set = thrown(() => { t.pm._currentPlayer = stray; });
+    t.by.audio.unload();
+    await turns();
+    pinned('a list: a player that is not in the list, set as _currentPlayer', [set].concat(t.since()), [
+        'not modelled: a player that is not in the list (stray)',
+        'report stopped: b1 at 0, stopped',
+        'audio playbackstop: b1',
+        'pm playbackstop: audio, b1, next b2',
+        'audio stop(false)',
+        'audio getDeviceProfile b2',
+        'report stopped: b1 at 0, changing',
+        'pm playbackstop: audio, b1, next b2',
+        'audio play b2 DirectPlay from 0',
+        'report start: b2 at 0',
+        'audio playbackstart: b2',
+        'pm playbackstart: audio, b2',
+        '(current: audio; queue: b1,b2 at 1)'
+    ]);
+    t = setupList([VIDEO]);
+    const extra = t.add('extra', { name: 'extra', id: 'extra', isLocalPlayer: true });
+    t.pm.getPlayers = () => t.players.concat(extra);
+    await t.pm.play({ items: [video('v1'), book('b1')] });
+    await turns();
+    t.since();
+    await t.pm.play({ items: [book('b2')] });
+    await turns();
+    const played = t.since();
+    t.by.video.unload();
+    await turns();
+    pinned("a list: a player a suite's own getPlayers() adds, for a play and at an item's end",
+        played.concat('-- an item ends', t.since(), JSON.stringify(t.pm.failedPlays)), [
+        'a play fails inside playInternal: b2',
+        '(current: video; queue: v1,b1 at 0)',
+        '-- an item ends',
+        'report stopped: v1 at 0, stopped',
+        'video playbackstop: v1',
+        'pm playbackstop: video, v1, next b1',
+        'a play fails inside playInternal: b1',
+        'video destroy',
+        'pm playerchange: none, was video',
+        '(current: none; queue: v1,b1 at 0)',
+        '[{"itemId":"b2","error":"not modelled: a player that is not in the list (extra)"},{"itemId":"b1","error":"not modelled: a player that is not in the list (extra)"}]'
+    ]);
+    t = setupList([AUDIO, VIDEO]);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    t.since();
+    t.pm.getPlayers().splice(0, 1);
+    t.pm.progress();
+    t.pm.pause(t.by.audio);
+    await t.pm.play({ items: [book('b2')] });
+    await turns();
+    pinned('a list: a player taken out of getPlayers() as it plays', t.since(), [
+        'report progress: b1 at 0, on timeupdate',
+        'report progress: b1 at 0, paused, on pause',
+        'audio stop(true)',
+        'audio destroy',
+        'report stopped: b1 at 0, paused, changing',
+        'pm playbackstop: audio, b1, next b2',
+        'audio destroy',
+        'pm playerchange: none, was audio',
+        'pm playbackcancelled',
+        'message ErrorPlayerNotFound',
+        '(current: none; queue: b1 at 0)'
+    ]);
+}
+
 // ---- a list: a player listed twice
 
 // A player in the list twice would hear each of its events twice: refused as the manager is made, and by pm.attach.
@@ -2028,7 +2108,7 @@ const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlay
     aFirstItemNobodyTakes,
     aPlayRejectedOnItsWay, aListedPlayersErrors, aStopFromAPlayerNotCurrent, theProgressTick, aChangeToTheQueue, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData, theManagersOtherCalls,
     tracksWithNoCurrentPlayer, aListedPlayerByName, theListsMethods, seekPercentsArithmetic, physicalVolumeControl, whatIsRefused,
-    aPlayerNotInTheListGiven, aPlayerListedTwice];
+    aPlayerNotInTheListGiven, aPlayerFromElsewhere, aPlayerListedTwice];
 
 run(async () => {
     for (const section of SECTIONS) {
