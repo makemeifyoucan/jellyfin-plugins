@@ -710,6 +710,7 @@ function makePlaybackManager(window, player, options) {
     const listed = options.players != null;
     const players = [];
     const notModelled = what => new Error('not modelled: ' + what);
+    const otherDevice = p => notModelled("another device's player (" + p.name + ')');
     if (listed) {
         if (!Array.isArray(options.players)) {
             throw new TypeError('options.players must be an array');
@@ -759,7 +760,7 @@ function makePlaybackManager(window, player, options) {
             throw new Error('null player');
         }
         if (listed && !found.isLocalPlayer) {
-            throw notModelled("another device's player (" + found.name + ')');
+            throw otherDevice(found);
         }
         return found;
     };
@@ -950,14 +951,21 @@ function makePlaybackManager(window, player, options) {
         pm.messages.push('ErrorDefault');
         return window.Promise.reject(e);
     }
+    // getPlayer's test of one player (3057-3062, for an item of the server's)
+    const canPlay = (p, item, playOptions) => p.canPlayMediaType(item.MediaType) && (!p.canPlayItem || p.canPlayItem(item, playOptions));
     // getPlayer: this player, if it takes the item (else, in jellyfin-web, another player would)
     function takes(item, playOptions) {
-        return player.canPlayMediaType(item.MediaType) && (!player.canPlayItem || player.canPlayItem(item, playOptions || {}));
+        return canPlay(player, item, playOptions || {});
     }
+    // No player for the item (2651-2658): once the current one has stopped, the play cancelled and the message.
+    const noPlayerFor = promise => promise.then(() => {
+        cancelPlayback();
+        pm.messages.push('ErrorPlayerNotFound');
+    });
     // getPlayer (3054-3070), with a list: the first player, by priority, that takes the item. Every one is asked, as
     // 12.4's filter asks them (each is a local player: getAutomaticPlayers, 235-244).
     function getPlayer(item, playOptions) {
-        return players.filter(p => p.canPlayMediaType(item.MediaType) && (!p.canPlayItem || p.canPlayItem(item, playOptions)))[0];
+        return players.filter(p => canPlay(p, item, playOptions))[0];
     }
     // What a list does not model of an item: one without an Id (12.4 plays it by its Url, 3063) and a Book (played
     // without PlaybackInfo, 2660-2675).
@@ -970,23 +978,13 @@ function makePlaybackManager(window, player, options) {
     // playAfterBitrateDetect with a list (2635-2658): the item's player, the current one stopped first, and with no
     // player for the item the play cancelled.
     function playWithList(item, playOptions, onStarted) {
-        const refused = unmodelled(item);
-        if (refused) {
-            throw refused;
-        }
         const p = getPlayer(item, playOptions);
         let promise = window.Promise.resolve();
         if (current) {
             playNextAfterEnded = false;
             promise = onPlaybackChanging(current, p, item);
         }
-        if (!p) {
-            return promise.then(() => {
-                cancelPlayback();
-                pm.messages.push('ErrorPlayerNotFound');
-            });
-        }
-        return playOn(p, promise, item, playOptions, onStarted);
+        return p ? playOn(p, promise, item, playOptions, onStarted) : noPlayerFor(promise);
     }
     function playAfterBitrateDetect(item, playOptions, onStarted) {
         if (listed) {
@@ -1023,13 +1021,7 @@ function makePlaybackManager(window, player, options) {
                 Events.trigger(pm, 'playbackstart', [own, {}]);
             });
         }
-        if (!mine) {
-            return promise.then(() => {
-                cancelPlayback();
-                pm.messages.push('ErrorPlayerNotFound');
-            });
-        }
-        return playOn(player, promise, item, playOptions, onStarted);
+        return mine ? playOn(player, promise, item, playOptions, onStarted) : noPlayerFor(promise);
     }
     // The rest of playAfterBitrateDetect (2683-2786), on the player the item goes to: once the player before it has
     // stopped (promise), its device profile, the server's PlaybackInfo, then its play().
@@ -1060,8 +1052,15 @@ function makePlaybackManager(window, player, options) {
     }
     function playInternal(item, playOptions, onStarted) {
         playOptions.fullscreen = playOptions.fullscreen !== false;
-        return later().then(() => playAfterBitrateDetect(item, playOptions, onStarted).catch(onPlaybackRejection))
-            .catch(e => { pm.failedPlays.push({ itemId: item.Id, error: String(e && (e.message || e)) }); });
+        return later().then(() => {
+            // an item a list does not model: thrown before the play begins, so it is no rejected play (nothing is
+            // cancelled), only a failed one
+            const refused = listed && unmodelled(item);
+            if (refused) {
+                throw refused;
+            }
+            return playAfterBitrateDetect(item, playOptions, onStarted).catch(onPlaybackRejection);
+        }).catch(e => { pm.failedPlays.push({ itemId: item.Id, error: String(e && (e.message || e)) }); });
     }
     // jellyfin-web's (playbackmanager.js 3614-3650), with its arguments: the active player, the new item's player and
     // the new item. It reads currentItem(activePlayer).ServerId first (3617), here of whichever player is current: one
@@ -1084,6 +1083,19 @@ function makePlaybackManager(window, player, options) {
             pm.stops.push(info);
             Events.trigger(pm, 'playbackstop', [info]);
         });
+    }
+    // The player for an ended item's next one (3583-3584), and whether it is another than the one that stopped (asked
+    // once nextTrack has run, 3601). With a list it is looked up, and none means nothing plays. Without a list a next
+    // item always goes on (the header says why), to another player when the one player does not take it.
+    function nextPlayer(nextItem, stopped) {
+        if (!nextItem) {
+            return null;
+        }
+        if (!listed) {
+            return { isAnother: () => !takes(nextItem.item, nextItem.item.playOptions) };
+        }
+        const p = getPlayer(nextItem.item, nextItem.item.playOptions || { fullscreen: true });
+        return p ? { isAnother: () => p !== stopped } : null;
     }
     // jellyfin-web's (3534-3612) and onPlaybackError (3496-3532) are a player's event handlers: the player is `this`
     // (Events.trigger applies a handler to the object the event is on), and a direct call names it with call().
@@ -1109,24 +1121,21 @@ function makePlaybackManager(window, player, options) {
         Events.trigger(player, 'playbackstop', [state]);
         pm.stops.push(info);
         Events.trigger(pm, 'playbackstop', [info]);
-        // The next item's player (3583-3584). Only a list has one to look up: without it a next item always goes on
-        // (the header says why).
-        const newPlayer = listed && nextItem ? getPlayer(nextItem.item, nextItem.item.playOptions || { fullscreen: true }) : null;
-        const goesOn = listed ? !!newPlayer : !!nextItem;
-        if (!goesOn) {
+        const newPlayer = nextPlayer(nextItem, player);
+        if (!newPlayer) {
             player.streamInfo = null;
             player.destroy();
             removeCurrentPlayer(player);
         }
         if (errorOccurred) {
             pm.messages.push('PlaybackError' + displayErrorCode);
-        } else if (goesOn) {
+        } else if (newPlayer) {
             // apiClient.getCurrentUser() first: a video only with the user's EnableNextEpisodeAutoPlay. When another player
             // takes the next item, a second 'playbackstop' follows, naming the queue's entry ({item, index}), not the item.
             later().then(() => {
                 if (options.nextEpisodeAutoPlay !== false || info.nextMediaType !== 'Video') {
                     pm.nextTrack();
-                    if (listed ? newPlayer !== player : !takes(nextItem.item, nextItem.item.playOptions)) {
+                    if (newPlayer.isAnother()) {
                         const again = { player, state, nextItem, nextMediaType: info.nextMediaType };
                         pm.stops.push(again);
                         Events.trigger(pm, 'playbackstop', [again]);
@@ -1235,19 +1244,18 @@ function makePlaybackManager(window, player, options) {
     // 42-48). The list is kept by priority, lowest first (3718-3721); equal ones stay in the order they came.
     function addPlayer(p) {
         if (p.isLocalPlayer === false) {
-            throw notModelled("another device's player (" + p.name + ')');
+            throw otherDevice(p);
         }
         if (p.getPlaylist) {
             throw notModelled('a player that manages its own queue (' + p.name + ')');
         }
         players.push(p);
+        players.sort((a, b) => (a.priority || 0) - (b.priority || 0));
         initMediaPlayer(p);
     }
-    const sortPlayers = () => players.sort((a, b) => (a.priority || 0) - (b.priority || 0));
     pm.attach = function (p) {
         if (listed) {
             addPlayer(p);
-            sortPlayers();
         } else {
             player = p;
             pm.player = p;
@@ -1515,12 +1523,16 @@ function makePlaybackManager(window, player, options) {
         }
         return Promise.resolve();
     };
+    const need = p => {
+        if (!p) {
+            throw new Error('player cannot be null');
+        }
+        return p;
+    };
     // jellyfin-web's seek with no player named and none current throws (changeStream, canPlayerSeek: 12.4 lines
     // 1686-1710, the throw at 1687-1689).
     pm.seek = function (ticks, p) {
-        if (!(p || current)) {
-            throw new Error('player cannot be null');
-        }
+        need(p || current);
         changeStream(player, Math.max(0, ticks));
     };
     pm.seekRelative = function (offsetTicks) { pm.seek(getCurrentTicks(player) + offsetTicks); };
@@ -1551,9 +1563,7 @@ function makePlaybackManager(window, player, options) {
     // no player given, or one with no name that can't tell, it throws.
     function ofPlayer(name, key) {
         return function (p) {
-            if (!p) {
-                throw new Error('player cannot be null');
-            }
+            need(p);
             if (p[name]) {
                 return p[name]();
             }
@@ -1627,12 +1637,6 @@ function makePlaybackManager(window, player, options) {
     // Each works on the player given or the current one (the header says which take a null), and calls the others
     // through the manager, as 12.4's do (a wrapper on one sees the call).
     if (listed) {
-        const need = p => {
-            if (!p) {
-                throw new Error('player cannot be null');
-            }
-            return p;
-        };
         // supportsPhysicalVolumeControl (50-52)
         const physicalVolume = p => p.isLocalPlayer && !!options.appHost && options.appHost.supports('physicalvolumecontrol');
         pm.getPlayers = () => players; // 1030-1032
@@ -1675,7 +1679,7 @@ function makePlaybackManager(window, player, options) {
         };
         // increasePlaybackRate and decreasePlaybackRate (1115-1151): the supported rate after or before the player's,
         // the first for a rate that isn't one of them; a player with no rates throws (no entry to read).
-        const stepRate = step => function (p) {
+        const rateStep = step => function (p) {
             p = p || current;
             if (p) {
                 const rate = pm.getPlaybackRate(p), supported = pm.getSupportedPlaybackRates(p);
@@ -1683,8 +1687,8 @@ function makePlaybackManager(window, player, options) {
                 pm.setPlaybackRate(supported[step > 0 ? Math.min(i + 1, supported.length - 1) : Math.max(i - 1, 0)].id, p);
             }
         };
-        pm.increasePlaybackRate = stepRate(1);
-        pm.decreasePlaybackRate = stepRate(-1);
+        pm.increasePlaybackRate = rateStep(1);
+        pm.decreasePlaybackRate = rateStep(-1);
         pm.setVolume = function (value, p) { // 1183-1189
             p = p || current;
             if (p && !physicalVolume(p)) {
@@ -1729,7 +1733,6 @@ function makePlaybackManager(window, player, options) {
             }
         };
         options.players.forEach(addPlayer);
-        sortPlayers();
     }
 
     if (player) {

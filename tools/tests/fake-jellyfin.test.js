@@ -125,10 +125,10 @@ function standIn(window, Events, log, tag, more) {
 
 // The trace: playbackManager's events, its reports to the server and its messages, in the order they come, beside the
 // players' own lines. A player is named by its tag (pin, or its name), an item by its id, a queue entry as id@index.
+const now = state => (state && state.NowPlayingItem ? state.NowPlayingItem.Id : 'nothing');
 function traced(pm, Events, log, tags) {
     const who = p => (p ? tags.get(p) || p.name || 'a player' : 'none');
     const next = n => (n ? (n.item ? `${n.item.Id}@${n.index}` : n.Id) : 'nothing');
-    const now = state => (state && state.NowPlayingItem ? state.NowPlayingItem.Id : 'nothing');
     Events.on(pm, 'playbackstart', (e, p, state) => log(`pm playbackstart: ${who(p)}, ${now(state)}`));
     Events.on(pm, 'playbackstop', (e, info) => log(`pm playbackstop: ${who(info.player)}, ${now(info.state)}, next ${next(info.nextItem)}`));
     Events.on(pm, 'playerchange', (e, p, target, previous) => log(`pm playerchange: ${who(p)}, was ${who(previous)}`));
@@ -162,7 +162,7 @@ function page() {
         const p = standIn(window, Events, log, tag, more);
         tags.set(p, tag);
         Events.on(p, 'playbackstart', (e, state) => log(`${tag} playbackstart: ${state.NowPlayingItem.Id}`));
-        Events.on(p, 'playbackstop', (e, state) => log(`${tag} playbackstop: ${state.NowPlayingItem ? state.NowPlayingItem.Id : 'nothing'}`));
+        Events.on(p, 'playbackstop', (e, state) => log(`${tag} playbackstop: ${now(state)}`));
         return p;
     };
     const manage = pm => {
@@ -176,7 +176,7 @@ function page() {
             return lines;
         };
     };
-    return { window, Events, log, tags, add, manage };
+    return { window, Events, add, manage };
 }
 
 // A page with the fake's playbackManager and the stand-in as its one player (attach false: made without it).
@@ -1089,6 +1089,7 @@ function listMethods(pm, ...player) {
         c('seekMs', 1000), called(pm, 'progress'), c('stop')];
 }
 const stateOf = p => `${p.name}: at ${p.ms} ms, volume ${p.volume}${p.muted ? ', muted' : ''}${p.isPaused ? ', paused' : ''}, rate ${p.rate}, ${p.src ? 'something' : 'nothing'} loaded`;
+const after = t => t.since().concat(stateOf(t.by.audio), stateOf(t.by.video));
 // The audio player current, 5 s into b1.
 async function playing() {
     const t = setupList([AUDIO, VIDEO]);
@@ -1096,7 +1097,6 @@ async function playing() {
     await turns();
     t.since();
     t.by.audio.ms = 5000;
-    t.after = () => t.since().concat(stateOf(t.by.audio), stateOf(t.by.video));
     return t;
 }
 async function theListsMethods() {
@@ -1135,7 +1135,7 @@ async function theListsMethods() {
         'stop: a promise'
     ]);
     pinned('a list: the public methods with no current player: nothing reaches a player or the server',
-        none.since().concat(stateOf(none.by.audio), stateOf(none.by.video)), [
+        after(none), [
         '(current: none; queue: empty at -1)',
         'audio: at 0 ms, volume 100, rate 1, nothing loaded',
         'video: at 0 ms, volume 100, rate 1, nothing loaded'
@@ -1175,7 +1175,7 @@ async function theListsMethods() {
         'stop: a promise'
     ]);
     await turns();
-    pinned('a list: the public methods with a current player: what they did', t.after(), [
+    pinned('a list: the public methods with a current player: what they did', after(t), [
         'report progress: b1 at 50000000, paused, on pause',
         'report progress: b1 at 50000000, on unpause',
         'report progress: b1 at 50000000, paused, on pause',
@@ -1236,7 +1236,7 @@ async function theListsMethods() {
         'stop: a promise'
     ]);
     await turns();
-    pinned('a list: the public methods with another player given: what they did', t.after(), [
+    pinned('a list: the public methods with another player given: what they did', after(t), [
         'report progress: b1 at 50000000, on timeupdate',
         'video stop(true)',
         'video destroy',
@@ -1281,7 +1281,7 @@ async function theListsMethods() {
         'stop: a promise'
     ]);
     await turns();
-    pinned('a list: the public methods with a null given: what they did', t.after(), [
+    pinned('a list: the public methods with a null given: what they did', after(t), [
         'report progress: b1 at 50000000, on volumechange',
         'pm asks the player to seek to 100000000',
         'audio currentTime(10000)',
