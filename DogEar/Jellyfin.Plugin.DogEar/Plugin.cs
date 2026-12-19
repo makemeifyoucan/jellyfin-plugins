@@ -159,6 +159,17 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
     public bool SettingsHeld => _answer is SettingsAnswer.Unavailable or SettingsAnswer.MissingOnce;
 
     /// <summary>
+    /// Gets the settings' state, for the settings page: read, unavailable (can't be read for now: <see cref="SettingsHeld"/>)
+    /// or broken.
+    /// </summary>
+    public string SettingsState => _answer switch
+    {
+        SettingsAnswer.Read => "read",
+        SettingsAnswer.Corrupt => "broken",
+        _ => "unavailable",
+    };
+
+    /// <summary>
     /// The settings the file records, for the uninstall's removal of Recently Added's exclusions: the plugin's once read;
     /// otherwise the file read once more, by the same table (<see cref="LoadSettings"/>), since the defaults hold no record;
     /// null when they still can't be read.

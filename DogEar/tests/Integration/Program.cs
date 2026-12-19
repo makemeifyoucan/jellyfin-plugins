@@ -5224,6 +5224,43 @@ SetStatic(WatchStateType, "FavoritesRetry", TimeSpan.FromSeconds(30));
 favWatch.Dispose();
 Check("favourites: one saved while the first read runs shows, before its query returns or after", favSavedDuringQuery && favSavedAfterQuery, $"{favSavedDuringQuery} {favSavedAfterQuery}");
 
+// ---------- the settings page's status, for admins: what DogEar can't read just now (R4)
+// The endpoint is new: reached by reflection, so this file builds without it.
+var statusMethod = typeof(ToolsController).GetMethod("GetDataStatus");
+var statusAdminsOnly = statusMethod?.GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute), false)
+    .OfType<Microsoft.AspNetCore.Authorization.AuthorizeAttribute>().Any(a => a.Policy == MediaBrowser.Common.Api.Policies.RequiresElevation) == true;
+JsonElement? Status()
+{
+    var answer = statusMethod?.Invoke(holdTools, null);
+    return answer?.GetType().GetProperty("Value")?.GetValue(answer) is { } body ? JsonSerializer.SerializeToElement(body) : null;
+}
+
+string[] Unread(JsonElement? status) =>
+    status is { } s ? s.GetProperty("UnreadFiles").EnumerateArray().Select(f => f.GetString()!).ToArray() : Array.Empty<string>(); // ! as the list holds paths
+
+var statusSettingsDir = SettingsDir(17);
+var statusSettingsHold = HoldSettings(SettingsAt(statusSettingsDir));
+var statusPlugin = SettingsPlugin(statusSettingsDir);
+var statusData = Holding("progress.json");
+var statusHeld = Status();
+var statusHeldRight = statusHeld is { } heldNow && heldNow.GetProperty("Settings").GetString() == "unavailable" && heldNow.GetProperty("SettingsPath").GetString() == SettingsAt(statusSettingsDir)
+    && Unread(heldNow).Contains(Path.Combine(statusData.Dir, "Audiobooks", "progress.json"));
+statusSettingsHold.Dispose();
+var statusSettingsRead = Soon(() => !statusPlugin.SettingsUnread);
+var statusAfterSettings = Status();
+LetGo(statusData);
+var statusAllRead = Status();
+BackToSharedPlugin(statusPlugin);
+var statusBrokenDir = SettingsDir(null);
+File.WriteAllText(SettingsAt(statusBrokenDir), "<PluginConfiguration><SkipBack");
+var statusBrokenPlugin = SettingsPlugin(statusBrokenDir);
+var statusBroken = Status();
+BackToSharedPlugin(statusBrokenPlugin);
+Check("settings page's status: admins only; names the settings file that can't be read for now and a data file that can't, then read; broken settings",
+    statusAdminsOnly && statusHeldRight && statusSettingsRead && statusAfterSettings?.GetProperty("Settings").GetString() == "read" && Unread(statusAfterSettings).Length == 1
+    && statusAllRead?.GetProperty("Settings").GetString() == "read" && Unread(statusAllRead).Length == 0 && statusBroken?.GetProperty("Settings").GetString() == "broken",
+    $"{statusAdminsOnly} {statusHeld} {statusSettingsRead} {statusAfterSettings} {statusAllRead} {statusBroken}");
+
 // What lived for the rest of the run, after its last use (the shared fixtures, read at the start, live on).
 Release(scanState, news, combiner, killedData, killedPending, slowState);
 await TwoCopies.Run(Check);

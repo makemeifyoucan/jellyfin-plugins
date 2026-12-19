@@ -39,6 +39,16 @@ public sealed class ToolsController : DogEarControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult<List<HealthIssueDto>> GetHealth() => _health.Check();
 
+    /// <summary>What DogEar can't read just now, its settings and its data files, for the settings page (admins: it names paths).</summary>
+    [HttpGet("DataStatus")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult<DataStatusDto> GetDataStatus() => new DataStatusDto
+    {
+        Settings = Plugin.Instance?.SettingsState ?? "read",
+        SettingsPath = Plugin.Instance?.ConfigurationFilePath,
+        UnreadFiles = new List<string>(Storage.DataHold.UnreadFiles()),
+    };
+
     /// <summary>Books of a series that aren't in the library, from Audible; the ones out since it was first looked at are new.</summary>
     [HttpGet("Series/Missing")]
     public async Task<ActionResult<List<MissingBookDto>>> GetMissing([FromQuery] string series, [FromQuery] string? author, CancellationToken ct)
