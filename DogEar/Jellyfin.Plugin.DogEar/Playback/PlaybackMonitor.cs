@@ -23,6 +23,7 @@ public sealed class PlaybackMonitor : IHostedService
 {
     private static readonly long StartedAtBeginningTicks = TimeSpan.FromSeconds(10).Ticks;
     private static readonly long SentCoverTicks = TimeSpan.FromSeconds(30).Ticks;
+    private static readonly long StepBackTicks = TimeSpan.FromSeconds(5).Ticks;
     private static readonly long MinimumWorthResumingTicks = TimeSpan.FromSeconds(20).Ticks;
 
     // A stop this close to the end is the end: a VBR file's real length can fall a little short of the one measured.
@@ -147,7 +148,7 @@ public sealed class PlaybackMonitor : IHostedService
     }
 
     // Resumes the book where the listener is, as it starts, or as file 1 plays again after the jump held (released).
-    private void Resume(SessionInfo session, Book book, User user, AudioBook item, bool released)
+    private void Resume(SessionInfo session, Book book, User user, AudioBook item, bool released, long at = 0)
     {
         var config = Plugin.Config;
         var startedIndex = book.IndexOf(item.Id);
@@ -164,13 +165,13 @@ public sealed class PlaybackMonitor : IHostedService
                 return;
             }
 
-            _ = SeekLaterAsync(session, item.Name, SmartRewind.ResumeAt(rp, DateTime.UtcNow));
+            _ = SeekLaterAsync(session, item, SmartRewind.ResumeAt(rp, DateTime.UtcNow));
         }
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
         {
             // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
             var plan = _books.BuildPlan(book, user, null, null, false);
-            var jump = new PendingJump(user.Id, item.Id);
+            var jump = new PendingJump(user.Id, item.Id, released ? at : 0);
             _jumps.Set(session.Id, jump);
             _ = JumpAsync(session, jump, plan, book.Title, released ? TimeSpan.Zero : ReplanDelay);
         }
@@ -190,15 +191,24 @@ public sealed class PlaybackMonitor : IHostedService
         _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true);
     }
 
-    private async Task SeekLaterAsync(SessionInfo session, string? name, long ticks)
+    private async Task SeekLaterAsync(SessionInfo session, AudioBook item, long ticks)
     {
         try
         {
             // Give the player a moment to load before seeking.
             await Task.Delay(SeekDelay).ConfigureAwait(false);
+            var name = item.Name;
+            var waited = !BookService.IsReachable(session);
             if (!await WhenReachableAsync(session).ConfigureAwait(false))
             {
                 _logger.LogInformation("DogEar: could not reach {Device} to resume '{Name}'", DeviceOf(session), name);
+                return;
+            }
+
+            // Its reports came (over HTTP) while the connection was down: the Seek goes only to the book.
+            if (waited && session.NowPlayingItem?.Id != item.Id)
+            {
+                _logger.LogInformation("DogEar: {Device} moved on from '{Name}' before its seek", DeviceOf(session), name);
                 return;
             }
 
@@ -219,12 +229,16 @@ public sealed class PlaybackMonitor : IHostedService
     // meanwhile, or turned auto-resume off.
     private bool HoldWhilePaused(SessionInfo session, PendingJump jump, string title)
     {
-        if (jump.PausedAt < 0)
+        lock (jump)
         {
-            return false;
+            if (jump.PausedAt < 0)
+            {
+                return false;
+            }
+
+            jump.Held = true;
         }
 
-        jump.Held = true;
         _logger.LogInformation("DogEar: '{Title}' paused on {Device}: its jump to the listener's place waits for Play", title, DeviceOf(session));
         return true;
     }
@@ -248,19 +262,23 @@ public sealed class PlaybackMonitor : IHostedService
                 return;
             }
 
+            // Kept until the jump's start, for file 1's Stop the PlayNow brings (Covers): set first, as that Stop can come
+            // before the send returns.
+            jump.SentAt = DateTime.UtcNow.Ticks;
             await _books.SendPlanAsync(session, jump.UserId, plan, CancellationToken.None).ConfigureAwait(false);
             if (plan.Sent)
             {
-                jump.SentAt = DateTime.UtcNow.Ticks; // kept until the jump's start, for file 1's Stop it brings (Covers)
                 _logger.LogInformation("DogEar: resumed '{Title}' at file {Index} on {Device}", title, plan.StartIndex + 1, DeviceOf(session));
             }
             else
             {
+                jump.SentAt = 0;
                 _logger.LogInformation("DogEar: could not reach {Device} to resume '{Title}' at file {Index}", DeviceOf(session), title, plan.StartIndex + 1);
             }
         }
         catch (Exception ex)
         {
+            jump.SentAt = 0;
             _logger.LogDebug(ex, "DogEar: could not jump to resume point on {Device}", DeviceOf(session));
         }
         finally
@@ -305,26 +323,42 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         var pos = e.PlaybackPositionTicks ?? 0;
-        if (e.Item?.Id == jump.ItemId && e.IsPaused)
+        long pausedAt;
+        lock (jump) // with HoldWhilePaused: a Play reported as the jump is held either stops the hold or releases it
         {
-            jump.PausedAt = pos;
+            if (e.Item?.Id == jump.ItemId && e.IsPaused)
+            {
+                jump.PausedAt = pos;
+                return false;
+            }
+
+            pausedAt = jump.PausedAt;
+            jump.PausedAt = -1;
+            if (!jump.Held)
+            {
+                // On its way: a move within file 1 (not where playing on from its start would be) was the listener's.
+                if (e.Item?.Id == jump.ItemId && jump.SentAt == 0 && !Covers(jump, jump.ItemId, pos))
+                {
+                    _jumps.TryTake(session.Id, j => ReferenceEquals(j, jump));
+                }
+
+                return false;
+            }
+        }
+
+        if (!_jumps.TryTake(session.Id, j => ReferenceEquals(j, jump)))
+        {
             return false;
         }
 
-        var pausedAt = jump.PausedAt;
-        jump.PausedAt = -1;
-        if (!jump.Held || !_jumps.TryTake(session.Id, j => ReferenceEquals(j, jump)))
-        {
-            return false;
-        }
-
-        if (e.Item is not AudioBook item || item.Id != jump.ItemId || pausedAt > StartedAtBeginningTicks || pos < pausedAt
+        // A player may step back a little as it resumes, or report Play 10 s later.
+        if (e.Item is not AudioBook item || item.Id != jump.ItemId || pausedAt > StartedAtBeginningTicks || pos < pausedAt - StepBackTicks
             || pos - pausedAt > StartedAtBeginningTicks || UserOf(e, jump.UserId) is not { } user || _books.Index.FindByAnyId(item.Id) is not { } book)
         {
             return false;
         }
 
-        Resume(session, book, user, item, true);
+        Resume(session, book, user, item, true, pos);
         return true;
     }
 
@@ -341,10 +375,16 @@ public sealed class PlaybackMonitor : IHostedService
     }
 
     // Whether a report or stop of this file at this place belongs to the jump, and so isn't the listener's place: file 1
-    // within its first 10 s while the jump is on its way or held, or anywhere for 30 s after it was sent (the PlayNow can
-    // land after file 1 has played past 10 s). Written, it would hide the place from the jump worked out at Play.
-    private static bool Covers(PendingJump jump, Guid? itemId, long ticks) =>
-        itemId == jump.ItemId && (ticks < StartedAtBeginningTicks || (jump.SentAt != 0 && DateTime.UtcNow.Ticks - jump.SentAt < SentCoverTicks));
+    // within its first 10 s, or, while the jump is on its way, where playing on from where it began would be (a released
+    // jump can wait for the connection past 10 s), or anywhere for 30 s after it was sent (the PlayNow can land after
+    // file 1 has played past 10 s). Written, it would hide the place from the jump worked out at Play.
+    private static bool Covers(PendingJump jump, Guid? itemId, long ticks)
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var sentAt = jump.SentAt;
+        return itemId == jump.ItemId && (ticks < StartedAtBeginningTicks || (sentAt != 0 && now - sentAt < SentCoverTicks)
+            || (!jump.Held && Math.Abs(ticks - (jump.From + now - jump.Since)) <= StepBackTicks));
+    }
 
     private PendingJump? JumpOf(SessionInfo? session) => session is not null && _jumps.TryGet(session.Id, out var jump) ? jump : null;
 
@@ -503,10 +543,10 @@ public sealed class PlaybackMonitor : IHostedService
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);
 
-    // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
+    // A folder's jump: whose, the started file (file 1) it is for, where and when it began; where the client's latest own report of that file was
     // paused (-1: not paused), whether it is held, and when it was sent (ticks, 0: not yet). Changed in place, so the
     // entry in _jumps stays the same object.
-    private sealed class PendingJump(Guid userId, Guid itemId)
+    private sealed class PendingJump(Guid userId, Guid itemId, long from)
     {
         private long _pausedAt = -1;
         private long _sentAt;
@@ -515,6 +555,11 @@ public sealed class PlaybackMonitor : IHostedService
         public Guid UserId { get; } = userId;
 
         public Guid ItemId { get; } = itemId;
+
+        // Where file 1 was when the jump began (0 at its start, Play's place at a release), and when (ticks).
+        public long From { get; } = from;
+
+        public long Since { get; } = DateTime.UtcNow.Ticks;
 
         public long PausedAt
         {

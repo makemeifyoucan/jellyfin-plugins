@@ -353,11 +353,22 @@ Check("own play not overridden", sentState.Count == 0);
 
 // The device's connection not back yet (a phone after sleep): the seek waits for it, as Jellyfin would drop it.
 connected = false;
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = phm.Id };
 Raise("PlaybackStart", start);
 await Task.Delay(400);
 var noSeekOffline = sentState.Count == 0;
 connected = true;
 Check("auto-resume's seek waits for the device's connection", noSeekOffline && Sent(() => sentState.Count > 0) && sentState[0].Command == PlaystateCommand.Seek, $"{noSeekOffline} {sentState.Count}");
+sentState.Clear();
+// Something else playing by the time the connection is back: the seek isn't sent to it.
+connected = false;
+Raise("PlaybackStart", start);
+await Task.Delay(300);
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = Guid.NewGuid() }; // a song picked meanwhile
+connected = true;
+await Task.Delay(800);
+Check("auto-resume's seek isn't sent once something else plays", sentState.Count == 0, sentState.Count.ToString());
+session.NowPlayingItem = null;
 sentState.Clear();
 
 // ---------- multi-file: listen into file 2, then a client plays the folder from file 1
@@ -557,6 +568,27 @@ Check("folder play paused during the wait: an idle Stop with no position doesn't
 // Play's own report isn't written as the place either: if the jump never lands, the place is still file 2.
 Check("folder play paused during the wait: Play's report isn't written as the place", svc.GetResume(mist, user).FileIndex == 1, svc.GetResume(mist, user).FileIndex.ToString());
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+
+// Released from a pause at 0:08 while the connection is down: file 1's reports past 10 s as it plays on are the
+// jump's, not the place.
+var heldOffline8 = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60, paused: true));
+connected = false;
+Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60));
+await Task.Delay(100);
+Raise("PlaybackProgress", Prog(ch[0], 11.0 / 60));
+connected = true;
+Check("folder play paused during the wait: file 1 playing on while the released jump waits isn't the place",
+    heldOffline8 && JumpedTo(1) && store.Get(user.Id, ch[0].Id)!.F, $"{heldOffline8} {sentPlay.Count} {store.Get(user.Id, ch[0].Id)?.P}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(3).Ticks, false);
+
+// A Play report a little before the paused one (a player that steps back on resume) still releases the jump.
+var heldStepBack = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 3.4 / 60, paused: true));
+Raise("PlaybackProgress", Prog(ch[0], 3.2 / 60));
+Check("folder play paused during the wait: the jump at a Play reported a little before the pause", heldStepBack && JumpedTo(1), $"{heldStepBack} {sentPlay.Count}");
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
