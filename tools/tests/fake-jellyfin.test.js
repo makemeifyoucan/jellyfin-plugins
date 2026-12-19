@@ -30,7 +30,7 @@
 //     player's state; its reads of the queue and of a player's data; its other calls of its own methods; nextTrack
 //     and previousTrack with no current player; a listed player made current by its name; the public methods (no
 //     current player, the current one, another given, a null given); seekPercent's arithmetic; physical volume
-//     control; what is refused
+//     control; what is refused; a player listed twice
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -58,10 +58,12 @@ const thrown = fn => {
 };
 const rejected = promise => promise.then(() => 'resolved', e => e.message);
 
-// Items: a book direct-plays under PROFILE (m4b), a FLAC book is transcoded to mp3 over http, a video is no audio.
+// Items: a book direct-plays under PROFILE (m4b), a FLAC book is transcoded to mp3 over http, a video is no audio, an
+// ebook is one a list of players does not model.
 const book = (id, more) => Object.assign({ Id: id, Name: 'Book ' + id, Type: 'AudioBook', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 6000000000, Container: 'm4b', AudioCodec: 'aac' }, more);
 const flac = (id, more) => book(id, Object.assign({ Container: 'flac', AudioCodec: 'flac' }, more));
 const video = id => ({ Id: id, Name: 'Video ' + id, Type: 'Movie', MediaType: 'Video', ServerId: 'srv1', RunTimeTicks: 6000000000, Container: 'mp4' });
+const ebook = { Id: 'e1', Name: 'An ebook', Type: 'Book', MediaType: 'Book', ServerId: 'srv1' };
 const PROFILE = {
     DirectPlayProfiles: [{ Type: 'Audio', Container: 'm4b,mp3', AudioCodec: 'aac,mp3' }],
     TranscodingProfiles: [{ Type: 'Audio', Context: 'Streaming', Container: 'mp3', AudioCodec: 'mp3', Protocol: 'http' }]
@@ -711,7 +713,7 @@ async function aReplacedPlayersEvents() {
         '(current: second; queue: b2 at 0)'
     ]);
     // A play under way keeps its player: one whose device profile was asked before pm.attach replaced it plays in it,
-    // and it becomes current (before the fake's functions took their player, such a play went on in the new one)
+    // and it becomes current
     const u = setup();
     const third = u.add('third');
     const profile = u.player.getDeviceProfile;
@@ -1041,7 +1043,6 @@ async function aNextItemNobodyTakes() {
 // refused before any player is asked for it: it is in failedPlays, and the ended player is destroyed and no longer
 // current, as when nobody takes the next.
 async function aNextItemNotModelled() {
-    const ebook = { Id: 'e1', Name: 'An ebook', Type: 'Book', MediaType: 'Book', ServerId: 'srv1' };
     const asked = [];
     const reader = ['reader', { canPlayMediaType: type => { asked.push(type); return type === 'Book'; } }];
     const t = setupList([AUDIO, reader]);
@@ -1301,15 +1302,21 @@ async function thePlayersOwnData() {
 // and for the queue's index in previousTrack (3241), so a wrapper on each sees the call, and what it returns decides.
 // seekRelative reads the position with the inner getCurrentTicks (1681): a wrapper on pm.getCurrentTicks does not.
 async function theManagersOtherCalls() {
-    const t = setupList([['plain', { seekable: undefined, length: 0 }], ['hidden', { priority: -1 }]]);
+    const t = setupList([['plain', { seekable: undefined }], ['hidden', { priority: -1 }]]);
     const seen = [];
     const watch = name => {
         const inner = t.pm[name];
         t.pm[name] = function () { seen.push(name); return inner.apply(this, arguments); };
     };
+    // What a call asks of the watched methods before it returns
+    const asks = act => {
+        seen.length = 0;
+        act();
+        return seen.join();
+    };
     const all = t.pm.getPlayers();
     t.pm.getPlayers = () => { seen.push('getPlayers'); return all.filter(p => p.name !== 'hidden'); };
-    await t.pm.play({ items: [book('b1', { RunTimeTicks: 0 }), book('b2')], startIndex: 1 });
+    await t.pm.play({ items: [book('b1'), book('b2')], startIndex: 1 });
     await turns();
     pinned('a list: the player for an item is looked up in pm.getPlayers()', t.since().concat(seen.join()), [
         'plain getDeviceProfile b2',
@@ -1321,27 +1328,16 @@ async function theManagersOtherCalls() {
         '(current: plain; queue: b1,b2 at 1)',
         'getPlayers'
     ]);
-    seen.length = 0;
-    watch('playMethod');
-    t.pm.getPlayerState(t.by.plain, book('b0', { RunTimeTicks: 0 }), { Id: 's0' });
-    pinned('a list: whether a player can seek asks pm.playMethod', [seen.join()], [
+    ['playMethod', 'getCurrentTicks', 'currentItem', 'getCurrentPlaylistIndex'].forEach(watch);
+    // a media source with no length: whether it can seek is the player's to say, and this one has no seekable()
+    pinned('a list: whether a player can seek asks pm.playMethod', [asks(() => t.pm.getPlayerState(t.by.plain, book('b0'), { Id: 's0' }))], [
         'playMethod,playMethod'
     ]);
-    watch('getCurrentTicks');
-    watch('currentItem');
-    watch('getCurrentPlaylistIndex');
-    seen.length = 0;
-    t.by.plain.length = 600;
-    t.pm.seekRelative(10000000);
-    const relative = seen.join();
-    seen.length = 0;
+    const relative = asks(() => t.pm.seekRelative(10000000));
     t.by.plain.seekable = () => false;
-    t.pm.seek(20000000);
-    const change = seen.join();
+    const change = asks(() => t.pm.seek(20000000));
     await turns();
-    seen.length = 0;
-    t.pm.previousTrack();
-    const previous = seen.join();
+    const previous = asks(() => t.pm.previousTrack());
     await turns();
     pinned('a list: what seekRelative, a change of stream and previousTrack ask of the manager, before anything else runs',
         [`seekRelative: ${relative}`, `a change of stream: ${change}`, `previousTrack: ${previous}`], [
@@ -1707,17 +1703,7 @@ async function whatIsRefused() {
         'not modelled: a player that is not in the list (stray)',
         '(current: none; queue: empty at -1)'
     ]);
-    pinned('a list: a player cannot be listed twice', [
-        made(null, { players: [a, a] }),
-        thrown(() => pm.attach(a)),
-        `players: ${pm.getPlayers().map(p => p.name).join()}`
-    ], [
-        'not modelled: a player listed twice (a)',
-        'not modelled: a player listed twice (a)',
-        'players: a'
-    ]);
     const byUrl = { Name: 'A radio', Url: 'http://radio/stream.mp3', MediaType: 'Audio' };
-    const ebook = { Id: 'e1', Name: 'An ebook', Type: 'Book', MediaType: 'Book', ServerId: 'srv1' };
     const photo = { Id: 'ph1', Name: 'A photo', Type: 'Photo', MediaType: 'Photo', ServerId: 'srv1' };
     pinned('a list: the items pm.play refuses', [
         await rejected(pm.play({ items: [byUrl] })),
@@ -1744,6 +1730,24 @@ async function whatIsRefused() {
     ]);
 }
 
+// ---- a list: a player listed twice
+
+// A player in the list twice would hear each of its events twice: refused as the manager is made, and by pm.attach.
+async function aPlayerListedTwice() {
+    const t = page();
+    const a = t.add('a', { name: 'a', id: 'a' });
+    const pm = makePlaybackManager(t.window, null, { players: [a], errorDelay: 0 });
+    pinned('a list: a player cannot be listed twice', [
+        thrown(() => makePlaybackManager(t.window, null, { players: [a, a] })),
+        thrown(() => pm.attach(a)),
+        `players: ${pm.getPlayers().map(p => p.name).join()}`
+    ], [
+        'not modelled: a player listed twice (a)',
+        'not modelled: a player listed twice (a)',
+        'players: a'
+    ]);
+}
+
 // ---- the run
 
 const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlayerDoes, aSeekThatChangesTheStream, aPlayThatFails,
@@ -1753,7 +1757,8 @@ const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlay
     theOrderByPriority, thePlayerForAnItem, fromOnePlayerToAnother, aQueueAcrossTwoPlayers, aNextItemNobodyTakes, aNextItemNotModelled,
     aFirstItemNobodyTakes,
     aPlayRejectedOnItsWay, aStopFromAPlayerNotCurrent, theProgressTick, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData, theManagersOtherCalls,
-    tracksWithNoCurrentPlayer, aListedPlayerByName, theListsMethods, seekPercentsArithmetic, physicalVolumeControl, whatIsRefused];
+    tracksWithNoCurrentPlayer, aListedPlayerByName, theListsMethods, seekPercentsArithmetic, physicalVolumeControl, whatIsRefused,
+    aPlayerListedTwice];
 
 run(async () => {
     for (const section of SECTIONS) {

@@ -748,8 +748,11 @@ function makePlaybackManager(window, player, options) {
                 throw new Error('options.' + name + ' cannot be used with options.players');
             }
         });
-        // each player, before any is set up: a list that is refused leaves its players as they were
-        options.players.forEach((p, i) => refusePlayer(p, options.players.slice(0, i)));
+        // each player, before any is set up (at the end, below): a list that is refused leaves its players as they were
+        options.players.forEach(p => {
+            refusePlayer(p);
+            players.push(p);
+        });
     }
     // jellyfin-web makes _currentPlayer in setCurrentPlayerInternal, when a player first becomes current (or none does):
     // a fresh page has no such property until then.
@@ -918,7 +921,7 @@ function makePlaybackManager(window, player, options) {
     // A player's data (getPlayerData's streamInfo, 2163-2179), by key.
     const held = (p, key) => (p.streamInfo ? p.streamInfo[key] : null);
     // What the manager reads of a player besides the player's own answers: from its player data without a list; with
-    // one, through the manager's methods (the header's table: 2192-2193, 2211, 2216, 2218, 1703, 1725).
+    // one, through the manager's methods (the header's table).
     const dataOf = listed ? {
         item: p => pm.currentItem(p), source: p => pm.currentMediaSource(p), rate: p => pm.getPlaybackRate(p),
         ranges: p => pm.getBufferedRanges(p), method: p => pm.playMethod(p)
@@ -1150,11 +1153,11 @@ function makePlaybackManager(window, player, options) {
         const p = getPlayer(nextItem.item, nextItem.item.playOptions || { fullscreen: true });
         return p ? { isAnother: () => p !== stopped } : null;
     }
-    // The player an event or a direct call is for: with a list the player it is on, as 12.4's; without one the player
-    // attached, whichever it came on (a player pm.attach replaced still has its handlers).
+    // jellyfin-web's onPlaybackStopped (3534-3612) and onPlaybackError (3496-3532) are a player's event handlers,
+    // applied to the player the event is on (Events.trigger does that; a direct call names it with call()). With a
+    // list they work for that player, as 12.4's; without one for the player attached, whichever the event came on (a
+    // player pm.attach replaced still has its handlers).
     const attachedOr = p => (listed ? p : player);
-    // jellyfin-web's (3534-3612) and onPlaybackError (3496-3532) are a player's event handlers: the player is `this`
-    // (Events.trigger applies a handler to the object the event is on), and a direct call names it with call().
     function onPlaybackStopped(e, displayErrorCode) {
         const player = attachedOr(this);
         if (player.isChangingStream) {
@@ -1300,29 +1303,26 @@ function makePlaybackManager(window, player, options) {
         Events.on(p, 'stopped', onPlaybackStopped);
     }
     // A list takes only a local player that leaves its queue to playbackManager (enableLocalPlaylistManagement, 42-48),
-    // and each once: one in it twice (others: those before it in a list not yet set up) would hear its events twice.
-    function refusePlayer(p, others) {
+    // and each once: one in it twice would hear its events twice.
+    function refusePlayer(p) {
         if (p.isLocalPlayer === false) {
             throw otherDevice(p);
         }
         if (p.getPlaylist) {
             throw notModelled('a player that manages its own queue (' + p.name + ')');
         }
-        if ((others || players).includes(p)) {
+        if (players.includes(p)) {
             throw notModelled('a player listed twice (' + p.name + ')');
         }
     }
-    // A player joins the list, which is kept by priority, lowest first (3718-3721); equal ones stay in the order they
-    // came.
-    function addPlayer(p) {
-        players.push(p);
-        players.sort((a, b) => (a.priority || 0) - (b.priority || 0));
-        initMediaPlayer(p);
-    }
+    // The list is kept by priority, lowest first (3718-3721); equal ones stay in the order they came.
+    const sortPlayers = () => players.sort((a, b) => (a.priority || 0) - (b.priority || 0));
     pm.attach = function (p) {
         if (listed) {
             refusePlayer(p);
-            addPlayer(p);
+            players.push(p);
+            sortPlayers();
+            initMediaPlayer(p);
         } else {
             player = p;
             pm.player = p;
@@ -1804,7 +1804,8 @@ function makePlaybackManager(window, player, options) {
         };
         // the ten-second progress timer's tick (3343-3346), for each player whose timer runs, current or not
         pm.progress = () => ticking.forEach(p => sendProgressUpdate(p, 'timeupdate'));
-        options.players.forEach(addPlayer);
+        sortPlayers();
+        players.forEach(initMediaPlayer);
     }
 
     if (player) {
