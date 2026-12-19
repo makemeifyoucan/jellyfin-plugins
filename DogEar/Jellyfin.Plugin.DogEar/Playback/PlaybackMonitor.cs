@@ -40,8 +40,8 @@ public sealed class PlaybackMonitor : IHostedService
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Report> _reports = new(ListeningCounter.MaxGap * 2, 2000);
 
     // A folder's jump on its way (JumpAsync), or held while the listener has paused file 1 (HoldWhilePaused,
-    // ReleaseHeldJump, DropHeldJump), by session. Meanwhile file 1's reports at its start aren't the listener's place.
-    private readonly ExpiringCache<string, HeldJump> _heldJumps = new(TimeSpan.FromHours(12), 1000);
+    // ReleaseHeldJump, DropHeldJump), by session (JumpPending).
+    private readonly ExpiringCache<string, PendingJump> _jumps = new(TimeSpan.FromHours(12), 1000);
 
     private readonly ISessionManager _sessions;
     private readonly BookService _books;
@@ -103,7 +103,7 @@ public sealed class PlaybackMonitor : IHostedService
     {
         if (e.Session is { } playing)
         {
-            _heldJumps.TryTake(playing.Id);
+            _jumps.TryTake(playing.Id);
         }
 
         if (e.Item is not AudioBook item || e.Session is null || e.Users is null || e.Users.Count == 0)
@@ -169,9 +169,9 @@ public sealed class PlaybackMonitor : IHostedService
         {
             // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
             var plan = _books.BuildPlan(book, user, null, null, false);
-            var jump = new HeldJump(user.Id, item.Id, false);
-            _heldJumps.Set(session.Id, jump);
-            _ = released ? JumpAsync(session, jump, plan, book.Title) : ReplanLaterAsync(session, jump, plan, book.Title);
+            var jump = new PendingJump(user.Id, item.Id, false);
+            _jumps.Set(session.Id, jump);
+            _ = JumpAsync(session, jump, plan, book.Title, released ? TimeSpan.Zero : ReplanDelay);
         }
     }
 
@@ -210,37 +210,32 @@ public sealed class PlaybackMonitor : IHostedService
         }
     }
 
-    private async Task ReplanLaterAsync(SessionInfo session, HeldJump jump, Api.PlayPlanDto plan, string title)
-    {
-        await Task.Delay(ReplanDelay).ConfigureAwait(false);
-        await JumpAsync(session, jump, plan, title).ConfigureAwait(false);
-    }
-
     // The jump is a new play: jellyfin-web plays it (scripts/serverNotifications.js onPlay, playbackManager.play), which
     // undid a Pause pressed during the wait (dogear-autoresume-replan-drops-pause, seen live on 12.4). Held while the
     // session's latest report says file 1 is paused (SessionManager.UpdateNowPlayingItem keeps it,
     // Emby.Server.Implementations/Session/SessionManager.cs 12.4 line 447), and worked out again once it plays: the
     // listener may have listened elsewhere meanwhile, or turned auto-resume off.
-    private bool HoldWhilePaused(SessionInfo session, HeldJump jump, string title)
+    private bool HoldWhilePaused(SessionInfo session, PendingJump jump, string title)
     {
         if (session.PlayState?.IsPaused != true || session.NowPlayingItem?.Id != jump.ItemId)
         {
             return false;
         }
 
-        _heldJumps.Set(session.Id, jump with { Held = true });
+        _jumps.Set(session.Id, jump with { Held = true });
         _logger.LogInformation("DogEar: '{Title}' paused on {Device}: its jump to the listener's place waits for Play", title, DeviceOf(session));
         return true;
     }
 
-    private async Task JumpAsync(SessionInfo session, HeldJump jump, Api.PlayPlanDto plan, string title)
+    private async Task JumpAsync(SessionInfo session, PendingJump jump, Api.PlayPlanDto plan, string title, TimeSpan delay)
     {
         try
         {
+            await Task.Delay(delay).ConfigureAwait(false); // the player's moment to load, at a start
             // Its reports still come (over HTTP) while the connection is down: something else started meanwhile (or a
             // stop past file 1's start), the jump is dropped; paused, it waits for Play.
             await WhenReachableAsync(session).ConfigureAwait(false);
-            if (!_heldJumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump))
+            if (!_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump))
             {
                 _logger.LogInformation("DogEar: {Device} moved on from '{Title}' before its jump", DeviceOf(session), title);
                 return;
@@ -267,7 +262,7 @@ public sealed class PlaybackMonitor : IHostedService
         }
         finally
         {
-            _heldJumps.TryTake(session.Id, j => ReferenceEquals(j, jump)); // on its way no more (a hold is a new entry)
+            _jumps.TryTake(session.Id, j => ReferenceEquals(j, jump)); // on its way no more (a hold is a new entry)
         }
     }
 
@@ -297,8 +292,8 @@ public sealed class PlaybackMonitor : IHostedService
     private void ReleaseHeldJump(PlaybackProgressEventArgs e)
     {
         // TryGet first: a lock-free look on every report, the bucket lock of a removal only when a jump is held.
-        if (e.IsPaused || e.IsAutomated || e.Session is not { } session || !_heldJumps.TryGet(session.Id, out var held) || !held.Held
-            || !_heldJumps.TryTake(session.Id, out var jump))
+        if (e.IsPaused || e.IsAutomated || e.Session is not { } session || !_jumps.TryGet(session.Id, out var held) || !held.Held
+            || !_jumps.TryTake(session.Id, out var jump))
         {
             return;
         }
@@ -318,14 +313,14 @@ public sealed class PlaybackMonitor : IHostedService
     {
         if (e.Session is { } session)
         {
-            _heldJumps.TryTake(session.Id, jump => e.Item?.Id != jump.ItemId || (e.PlaybackPositionTicks ?? 0) > StartedAtBeginningTicks);
+            _jumps.TryTake(session.Id, jump => e.Item?.Id != jump.ItemId || (e.PlaybackPositionTicks ?? 0) > StartedAtBeginningTicks);
         }
     }
 
     // A folder's jump on its way or held for this file: its reports at its start aren't the listener's place, and
     // written they would hide that place from the jump worked out at Play.
     private bool JumpPending(SessionInfo? session, Guid itemId, long ticks) =>
-        ticks < StartedAtBeginningTicks && session is not null && _heldJumps.TryGet(session.Id, out var jump) && jump.ItemId == itemId;
+        ticks < StartedAtBeginningTicks && session is not null && _jumps.TryGet(session.Id, out var jump) && jump.ItemId == itemId;
 
     // A loop, not a lambda: ReleaseHeldJump runs on every report, and a lambda capturing its jump would allocate there.
     private static User? UserOf(PlaybackProgressEventArgs e, Guid id)
@@ -430,7 +425,7 @@ public sealed class PlaybackMonitor : IHostedService
 
         var runtime = e.Item.RunTimeTicks ?? 0;
         Book? book = null;
-        var jumpPending = JumpPending(e.Session, e.Item.Id, e.PlaybackPositionTicks ?? long.MaxValue); // Jellyfin's idle Stop (DropHeldJump)
+        var jumpPending = JumpPending(e.Session, e.Item.Id, e.PlaybackPositionTicks ?? long.MaxValue);
         foreach (var user in e.Users)
         {
             if (e.PlaybackPositionTicks is long stoppedAt)
@@ -458,7 +453,12 @@ public sealed class PlaybackMonitor : IHostedService
                 _completeStops.Set((user.Id, e.Item.Id), true);
             }
 
-            if (!finished && (jumpPending || (pos < StartedAtBeginningTicks && prior is { P: > 0 } && prior.P > pos)))
+            if (!finished && jumpPending)
+            {
+                continue; // file 1 stopped at its start while its jump is on its way or held (Jellyfin's idle Stop)
+            }
+
+            if (!finished && pos < StartedAtBeginningTicks && prior is { P: > 0 } && prior.P > pos)
             {
                 // Stopped almost immediately after a resume: keep the earlier position.
                 continue;
@@ -475,5 +475,5 @@ public sealed class PlaybackMonitor : IHostedService
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);
 
     // A folder's jump: whose, the started file (file 1) it is for, and whether it is held (else on its way).
-    private sealed record HeldJump(Guid UserId, Guid ItemId, bool Held);
+    private sealed record PendingJump(Guid UserId, Guid ItemId, bool Held);
 }

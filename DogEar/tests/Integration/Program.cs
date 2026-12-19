@@ -398,13 +398,13 @@ async Task<bool> PausedDuringWait()
     return held;
 }
 
-// The one jump to file 2 came.
-bool JumpedToFile2() => Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == 1;
+// The one jump, to file index + 1, came.
+bool JumpedTo(int index) => Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == index;
 
 var heldTillPlay = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play paused during the wait: no jump while paused, and the jump at Play",
-    heldTillPlay && JumpedToFile2()
+    heldTillPlay && JumpedTo(1)
     && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(12).Ticks - TimeSpan.FromSeconds(5).Ticks,
     $"{heldTillPlay} {sentPlay.Count}");
 
@@ -421,7 +421,7 @@ var heldTillMoved = await PausedDuringWait();
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(20).Ticks, false); // listened on another device
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play paused during the wait: the jump at Play goes to the listener's place then",
-    heldTillMoved && JumpedToFile2()
+    heldTillMoved && JumpedTo(1)
     && sentPlay[0].StartPositionTicks == TimeSpan.FromMinutes(20).Ticks - TimeSpan.FromSeconds(5).Ticks,
     sentPlay.Count == 0 ? "none" : $"{sentPlay[0].StartIndex} {sentPlay[0].StartPositionTicks}");
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
@@ -446,7 +446,7 @@ svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true); // fil
 var heldTillIdle = await PausedDuringWait();
 Raise("PlaybackStopped", Stop(ch[0], 0.01));
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
-Check("folder play paused during the wait: the jump at Play after Jellyfin's idle Stop", heldTillIdle && JumpedToFile2(),
+Check("folder play paused during the wait: the jump at Play after Jellyfin's idle Stop", heldTillIdle && JumpedTo(1),
     $"{heldTillIdle} {sentPlay.Count}");
 var heldTillStart = await PausedDuringWait();
 Raise("PlaybackStopped", Stop(ch[0], 0.01));
@@ -463,7 +463,7 @@ await Task.Delay(300);
 var notSentOffline = sentPlay.Count == 0;
 connected = true;
 Check("folder play paused during the wait: the jump at Play waits for the device's connection",
-    heldTillOffline && notSentOffline && JumpedToFile2(), $"{heldTillOffline} {notSentOffline} {sentPlay.Count}");
+    heldTillOffline && notSentOffline && JumpedTo(1), $"{heldTillOffline} {notSentOffline} {sentPlay.Count}");
 
 // Paused again while the jump waits for the connection: it waits for the next Play.
 var heldTillRepause = await PausedDuringWait();
@@ -478,7 +478,7 @@ var noneWhileRepaused = sentPlay.Count == 0;
 session.PlayState.IsPaused = false;
 Raise("PlaybackProgress", Prog(ch[0], 0.03));
 Check("folder play paused during the wait: paused again while the jump waits for the connection, it waits for Play",
-    heldTillRepause && noneWhileRepaused && JumpedToFile2(), $"{heldTillRepause} {noneWhileRepaused} {sentPlay.Count}");
+    heldTillRepause && noneWhileRepaused && JumpedTo(1), $"{heldTillRepause} {noneWhileRepaused} {sentPlay.Count}");
 
 // File 1 with no record of its own (heard before DogEar, or the listener went straight to file 2): its paused
 // reports at 0:00 are written as the latest place, and must not stop the jump at Play.
@@ -486,7 +486,7 @@ svc.SetFileProgress(mist, user, ch[0].Id, 0, false);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(1).Ticks, false); // a change: the latest
 var heldUnrecorded = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
-Check("folder play paused during the wait: the jump at Play when file 1 had no place of its own", heldUnrecorded && JumpedToFile2(), $"{heldUnrecorded} {sentPlay.Count}");
+Check("folder play paused during the wait: the jump at Play when file 1 had no place of its own", heldUnrecorded && JumpedTo(1), $"{heldUnrecorded} {sentPlay.Count}");
 
 // The same, then listened on in file 3 elsewhere, and Jellyfin's idle Stop of file 1 at 0:00: the jump goes to file 3.
 svc.SetFileProgress(mist, user, ch[0].Id, 0, false);
@@ -496,7 +496,7 @@ svc.SetFileProgress(mist, user, ch[2].Id, TimeSpan.FromMinutes(3).Ticks, false);
 Raise("PlaybackStopped", Stop(ch[0], 0.015)); // at the last report's place, past the paused ones
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play paused during the wait: Jellyfin's idle Stop at 0:00 doesn't hide a place reached elsewhere",
-    heldTillElsewhere && Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == 2, sentPlay.Count == 0 ? "none" : sentPlay[0].StartIndex.ToString());
+    heldTillElsewhere && JumpedTo(2), sentPlay.Count == 0 ? "none" : sentPlay[0].StartIndex.ToString());
 svc.SetFileProgress(mist, user, ch[2].Id, 0, false);
 
 // Jellyfin's own (automated) report from before the Pause doesn't count as Play.
@@ -511,7 +511,7 @@ await Task.Delay(500);
 var noneAutomated = sentPlay.Count == 0;
 session.PlayState.IsPaused = false;
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
-Check("folder play paused during the wait: Jellyfin's automated report isn't Play", heldTillAutomated && noneAutomated && JumpedToFile2(), $"{heldTillAutomated} {noneAutomated} {sentPlay.Count}");
+Check("folder play paused during the wait: Jellyfin's automated report isn't Play", heldTillAutomated && noneAutomated && JumpedTo(1), $"{heldTillAutomated} {noneAutomated} {sentPlay.Count}");
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
 session.NowPlayingItem = null;

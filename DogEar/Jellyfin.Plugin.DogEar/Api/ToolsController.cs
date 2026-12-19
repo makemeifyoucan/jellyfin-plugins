@@ -137,11 +137,13 @@ public sealed class ToolsController : DogEarControllerBase
 
         // The reason goes to the page, which shows it (audiobooks.js toastWhy): a bare 404 left the admin guessing
         // (dogear-page-server-reasons).
-        return _combiner.DeleteOriginals(book!) switch
+        // A JSON Message: shown whatever its length (a stuck change's reason holds paths).
+        if (_combiner.DeleteOriginals(book!) is not { } why)
         {
-            null => NoContent(),
-            M4bCombiner.DeleteFailed => StatusCode(500, new CombineStatusDto { State = "failed", Message = M4bCombiner.DeleteFailed }),
-            var why => Conflict(new CombineStatusDto { State = "failed", Message = why }), // a JSON Message: shown whatever its length
-        };
+            return NoContent();
+        }
+
+        var refusal = new CombineStatusDto { State = "failed", Message = why };
+        return why == M4bCombiner.DeleteFailed ? StatusCode(500, refusal) : Conflict(refusal);
     }
 }
