@@ -216,6 +216,12 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             return StuckMessage(stuck); // from this one look: a second could find the record gone, and give null
         }
 
+        // A running change has moved the book's files already: its reason, not the missing files'.
+        if (Busy(Status(book.Id)))
+        {
+            return "A change of this book is running: try again when it ends.";
+        }
+
         // Only once every file of the book is in place: right after a change Jellyfin still lists the old files until
         // it has scanned the folder again (about a minute, seen live on 12.4); or a file went missing some other way.
         if (book.Files.Count == 0 || book.Files.Any(f => !File.Exists(f.Path)))
@@ -223,7 +229,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             return "One of the book's files isn't where Jellyfin lists it: right after a change, try again once Jellyfin has scanned the book (about a minute).";
         }
 
-        return Busy(Status(book.Id)) ? "A change of this book is running: try again when it ends." : null;
+        return null;
     }
 
     /// <summary>The reason <see cref="DeleteOriginals"/> gives when the files couldn't be deleted (the server log says why).</summary>

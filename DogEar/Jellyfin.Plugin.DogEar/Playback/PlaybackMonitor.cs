@@ -311,9 +311,9 @@ public sealed class PlaybackMonitor : IHostedService
             return false;
         }
 
-        // A player may step back a little as it resumes, or report Play 10 s later.
+        // A player may step back a little as it resumes, or first report Play with its next 10 s report (and its delay).
         if (e.Item is not AudioBook item || item.Id != jump.ItemId || pausedAt > StartedAtBeginningTicks || pos < pausedAt - StepBackTicks
-            || pos - pausedAt > StartedAtBeginningTicks || UserOf(e, jump.UserId) is not { } user || _books.Index.FindByAnyId(item.Id) is not { } book)
+            || pos - pausedAt > StartedAtBeginningTicks + StepBackTicks || UserOf(e, jump.UserId) is not { } user || _books.Index.FindByAnyId(item.Id) is not { } book)
         {
             return false;
         }

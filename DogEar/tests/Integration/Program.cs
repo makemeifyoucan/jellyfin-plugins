@@ -509,7 +509,7 @@ Check("folder play paused during the wait: held on the client's own paused repor
 // A client whose first report after Play comes 10 s later still gets the jump.
 var heldTillLateReport = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 4.0 / 60, paused: true));
-Raise("PlaybackProgress", Prog(ch[0], 14.0 / 60));
+Raise("PlaybackProgress", Prog(ch[0], 14.5 / 60)); // the next 10 s report, a little late
 Check("folder play paused during the wait: the jump at a Play first reported 10 s later, that report not the place",
     heldTillLateReport && JumpedTo(1) && store.Get(user.Id, ch[0].Id)!.F, $"{heldTillLateReport} {sentPlay.Count} {store.Get(user.Id, ch[0].Id)?.P}");
 
