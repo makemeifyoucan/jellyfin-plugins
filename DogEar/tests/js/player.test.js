@@ -3564,15 +3564,18 @@ run(async () => {
     // ---------------------------------------------------------------- Jellyfin's bugs: a pause between two files
     // Jellyfin's own Pause between two files of a book (the now-playing bar, the lock screen, a headset: playPause reads
     // paused() and calls pause(), `playbackmanager.js` 12.4 lines 4088-4112), the next file's PlaybackInfo on its way.
-    async function pauseBetweenFiles() {
+    // tick: ms the clock moves before the file's end and after it, as on a device (Date.now stands still otherwise).
+    async function pauseBetweenFiles(tick) {
         const A1 = book('a1', 30), A2 = book('a2', 30), g = gatedNext('a2');
         const t = await setup({ items: { a1: A1, a2: A2 }, profile: g.profile });
         await t.pm.play({ items: [A1, A2] });
         await turns();
         const el = t.el(), told = [];
         t.media.advance(el, 5);
+        t.clock(tick || 0);
         t.media.finish(el);
         await turns();
+        t.clock(tick || 0);
         const between = t.hub.item() === null && t.hub.changing() > 0 && t.pm.getCurrentPlayer() === t.player;
         t.deps.events.on(t.player, 'pause', () => told.push('pause'));
         t.deps.events.on(t.player, 'unpause', () => told.push('unpause'));
@@ -3659,8 +3662,8 @@ run(async () => {
         done(t, 'pause between files, then stop');
     }
     // ... and when the change of item ends otherwise, playbackManager says so: 'playbackstart' (its next item started in
-    // another player), 'playbackcancelled' (given up on: cancelPlayback) or 'playbackerror' (failed: onPlaybackError).
-    for (const type of ['playbackstart', 'playbackcancelled', 'playbackerror']) {
+    // another player) or 'playbackcancelled' (given up on: cancelPlayback).
+    for (const type of ['playbackstart', 'playbackcancelled']) {
         const { t, el, g, A2 } = await pauseBetweenFiles();
         t.deps.events.trigger(t.pm, type, []);
         const forgotten = t.player.paused() === false;
@@ -3669,6 +3672,55 @@ run(async () => {
         check(`Jellyfin's Pause between two files, then playbackManager's '${type}': forgotten, the next file plays`, forgotten && t.hub.item() === A2
             && el.paused === false && t.player.paused() === false, { forgotten, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused });
         done(t, `pause between files, then ${type}`);
+    }
+    // ... or 'playbackerror' (failed: onPlaybackError), which names no player. jellyfin-web fires it only after a play()
+    // of the item that failed: from that player's 'error', or 100 ms after its play() was rejected (`playbackmanager.js`
+    // 12.4 lines 2770-2783 and 3496-3531). The clock moves here, as on a device: with Date.now frozen, a file's end and
+    // the move after it fall in the same ms, and an error before the move's play() looked like the move's own
+    // (dogear-pause-between-files-error-kept).
+    {
+        // The next file's play() comes, kept paused, and the file fails for good (no transcode to try): the move's own
+        // error. The Pause is forgotten, and the next play plays.
+        const A1 = book('a1', 30, { SupportsTranscoding: false }), A2 = book('a2', 30, { SupportsTranscoding: false }), C = book('c3', 10), g = gatedNext('a2');
+        const t = await setup({ items: { a1: A1, a2: A2, c3: C }, profile: g.profile, durationOf: (url, itemId) => (itemId === 'a2' ? null : undefined) });
+        await t.pm.play({ items: [A1, A2] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 5);
+        t.clock(5);
+        t.media.finish(el);
+        await turns();
+        t.clock(5);
+        t.pm.playPause();
+        const paused = t.player.paused() === true;
+        g.release();
+        await turns();
+        t.clock(5);
+        const loading = t.hub.item() === A2 && el.paused === true && t.player.paused() === true;
+        t.media.fail(el, 2);
+        await new Promise(r => setTimeout(r, 400));
+        const failed = JSON.stringify(t.pm.errors) === JSON.stringify([{ type: 'NETWORK_ERROR', retried: false, ticks: null }]) && t.hub.item() === null
+            && t.player.paused() === false;
+        t.clock(5);
+        await t.pm.play({ items: [C] });
+        await turns();
+        check('Jellyfin\'s Pause between two files, then the next file fails for good as it loads (\'playbackerror\'): forgotten, the next play plays',
+            paused && loading && failed && t.hub.item() === C && el.paused === false && t.player.paused() === false,
+        { paused, loading, failed, errors: t.pm.errors, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused });
+        done(t, 'pause between files, then the next file fails');
+    }
+    {
+        // A 'playbackerror' before the next file's play() has come isn't the move's: an older start's, or another
+        // player's. The move and its Pause stay, and the next file starts paused.
+        const { t, el, g, A2 } = await pauseBetweenFiles(5);
+        t.deps.events.trigger(t.pm, 'playbackerror', []);
+        const kept = t.player.paused() === true;
+        g.release();
+        await turns();
+        check('Jellyfin\'s Pause between two files, then a \'playbackerror\' before the next file\'s play() has come: not the move\'s, the Pause stays and the '
+            + 'next file starts paused', kept && t.hub.item() === A2 && el.paused === true && t.player.paused() === true,
+        { kept, item: t.hub.item() && t.hub.item().Id, elPaused: el.paused });
+        done(t, 'pause between files, then another start\'s error');
     }
     {
         // A Pause before Next: Next plays the next file, as Jellyfin's own players do.
