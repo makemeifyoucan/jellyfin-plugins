@@ -140,8 +140,8 @@ public sealed class ToolsController : DogEarControllerBase
         return _combiner.DeleteOriginals(book!) switch
         {
             null => NoContent(),
-            M4bCombiner.DeleteFailed => StatusCode(500, M4bCombiner.DeleteFailed),
-            var why => Conflict(why),
+            M4bCombiner.DeleteFailed => StatusCode(500, new CombineStatusDto { State = "failed", Message = M4bCombiner.DeleteFailed }),
+            var why => Conflict(new CombineStatusDto { State = "failed", Message = why }), // a JSON Message: shown whatever its length
         };
     }
 }

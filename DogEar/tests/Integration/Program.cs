@@ -329,6 +329,8 @@ Check("zero report ignored", svc.GetResume(phmBook, user).PositionTicks == TimeS
 var (seekDelay, replanDelay) = (PlaybackMonitor.SeekDelay, PlaybackMonitor.ReplanDelay);
 Check("monitor: waits 1.5 s for the player to load before a seek, 0.8 s before a folder's jump",
     seekDelay == TimeSpan.FromMilliseconds(1500) && replanDelay == TimeSpan.FromMilliseconds(800), $"{seekDelay} {replanDelay}");
+// A seek that waited for the connection lands before file 1's reports pass 10 s and are written as the place.
+Check("monitor: a seek's wait for the connection ends within file 1's first 10 s", seekDelay + PlaybackMonitor.ReconnectWait < TimeSpan.FromSeconds(10), PlaybackMonitor.ReconnectWait.ToString());
 PlaybackMonitor.SeekDelay = PlaybackMonitor.ReplanDelay = TimeSpan.FromMilliseconds(100);
 bool Sent(Func<bool> cond) => SpinWait.SpinUntil(() => { lock (sentLock) { return cond(); } }, 3000);
 var start = new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session };
@@ -485,7 +487,31 @@ svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeS
 var heldUnrecorded = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play paused during the wait: the jump at Play when file 1 had no place of its own", heldUnrecorded && JumpedToFile2(), $"{heldUnrecorded} {sentPlay.Count}");
+
+// The same, then listened on in file 3 elsewhere, and Jellyfin's idle Stop of file 1 at 0:00: the jump goes to file 3.
+svc.SetFileProgress(mist, user, ch[0].Id, 0, false);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+var heldTillElsewhere = await PausedDuringWait();
+svc.SetFileProgress(mist, user, ch[2].Id, TimeSpan.FromMinutes(3).Ticks, false);
+Raise("PlaybackStopped", Stop(ch[0], 0.015)); // at the last report's place, past the paused ones
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: Jellyfin's idle Stop at 0:00 doesn't hide a place reached elsewhere",
+    heldTillElsewhere && Sent(() => sentPlay.Count > 0) && sentPlay.Count == 1 && sentPlay[0].StartIndex == 2, sentPlay.Count == 0 ? "none" : sentPlay[0].StartIndex.ToString());
+svc.SetFileProgress(mist, user, ch[2].Id, 0, false);
+
+// Jellyfin's own (automated) report from before the Pause doesn't count as Play.
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(1).Ticks, false);
+var heldTillAutomated = await PausedDuringWait();
+session.PlayState.IsPaused = true;
+var automated = Prog(ch[0], 0.01);
+automated.IsAutomated = true;
+Raise("PlaybackProgress", automated);
+await Task.Delay(500);
+var noneAutomated = sentPlay.Count == 0;
+session.PlayState.IsPaused = false;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play paused during the wait: Jellyfin's automated report isn't Play", heldTillAutomated && noneAutomated && JumpedToFile2(), $"{heldTillAutomated} {noneAutomated} {sentPlay.Count}");
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
 session.NowPlayingItem = null;
@@ -3204,7 +3230,7 @@ Check("combine or convert API: no body means one file in AAC, as before", (noBod
 // A refused Delete originals says why, as text the page shows (audiobooks.js toastWhy); it answered a bare 404 before.
 var noOriginals = tools.DeleteOriginals(oneFileInLibrary.Id);
 Check("delete originals API: a refusal answers 409 with its reason",
-    (noOriginals as Microsoft.AspNetCore.Mvc.ConflictObjectResult)?.Value as string == "This book has no original files to delete.", noOriginals.GetType().Name);
+    ((noOriginals as Microsoft.AspNetCore.Mvc.ConflictObjectResult)?.Value as CombineStatusDto)?.Message == "This book has no original files to delete.", noOriginals.GetType().Name);
 var missingNews = (await tools.GetMissing("Children of Time", ctBook.Author, default)).Value!;
 Check("new in series: marked New among the series page's missing books",
     string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))) == "2,3*,4*,5", string.Join(",", missingNews.Select(m => m.Sequence + (m.IsNew ? "*" : ""))));
