@@ -772,6 +772,12 @@
     }
     var PLAN_MS = 20000;
 
+    // Whether that start is another book's than the one shown, whose details haven't come yet: the book shown is on its
+    // way out, and a new start of it would replace that start.
+    function otherStart() {
+        return planPending() && !!state.detail && state.planned.book !== normId(state.detail.Book.Id);
+    }
+
     // Whether that start is on its way with its place known: from the place it was asked for, in the book loaded, or
     // from the server's answer (playBook). Where the book is then is that place, not the old stream's (place).
     function planPlaced() {
@@ -2779,12 +2785,12 @@
     // of it would replace that start.
     // Returns true for DogEar's move, false for Jellyfin's own, null for none.
     function pausedChapterNav(next) {
-        var c = state.playing && state.detail && pauseKept() && currentChapter(), pending = planPending();
-        if (!c || (pending && state.planned.book !== normId(state.detail.Book.Id))) {
+        var c = state.playing && state.detail && pauseKept() && currentChapter();
+        if (!c || otherStart()) {
             return false; // none, or another book's start on its way, its details not yet shown: not the shown book's
         }
         if (next ? !chapters()[c.Index + 1] : !c.Index) {
-            return pending ? null : false;
+            return planPending() ? null : false;
         }
         return true;
     }
