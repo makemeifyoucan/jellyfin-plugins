@@ -85,9 +85,10 @@
  * options.remotePlayers, as autocast.js and the cast menu give it) and its target ({id, deviceName, supportedCommands});
  * getPlayerInfo gives them back as
  * jellyfin-web does; play with one current is its own play() (a rejection without one, or with enableRemotePlayers
- * false). Only those, getCurrentPlayer, currentItem, isPlaying, paused, pause, unpause and playPause (the player given,
- * or the current one when none is: a null given reaches none; playPause asks the player's own playPause first) and the
- * events: the rest of this fake works on its one local player.
+ * false). Only those, getCurrentPlayer, currentItem (the player given: with none it throws), isPlaying (the player
+ * given, or else the current one, for a null given too), paused, pause, unpause and playPause (the player given, or
+ * the current one when the argument is left out: a null given reaches none; playPause asks the player's own playPause
+ * first) and the events: the rest of this fake works on its one local player.
  * options.nextEpisodeAutoPlay false: the user's EnableNextEpisodeAutoPlay off (onPlaybackStopped goes on to a Video
  * only with it on). Like jellyfin-web's, nextTrack, previousTrack and setCurrentPlaylistItem (by the entry's
  * PlaylistItemId, given as the queue is set) return nothing. The queue (records: playlist, index) is
@@ -102,8 +103,9 @@
  * makePlaybackManager(window, null, { players: [a, b] }) is a jellyfin-web with a list of local players, each of its
  * paths from its 12.4 body. options.players may be empty. What changes with it, row by row (without a list, then
  * with one):
- * - The players. Without: one, the second argument, or pm.attach(p), which replaces it (a play whose device profile
- *   was already asked of the old one goes on in it, and it becomes current). With: a list by priority,
+ * - The players. Without: one, the second argument, or pm.attach(p), which replaces it, for work under way too (a
+ *   play or a change of stream that waits for a device profile, a stop or a player's play() goes on in the new one,
+ *   and the old one's events are handled for the new one). With: a list by priority,
  *   lowest first, equal ones in the order given (initMediaPlayer, 3717-3721): sorted as the manager is made, and as
  *   pm.attach(p) adds one. The second argument must be null. A player is in the list once: a second time is refused
  *   ("not modelled: a player listed twice"), as the manager is made and by pm.attach.
@@ -147,10 +149,11 @@
  * - Public methods. Without: as described above. With: the list that follows.
  * With a list, from their 12.4 bodies: getPlayerState(p), duration(p), seek(ticks, p), seekRelative(offset, p),
  * stop(p), isPlaying(p), setVolume(v, p), getVolume(p), increasePlaybackRate(p), decreasePlaybackRate(p) and
- * getSupportedPlaybackRates(p) work on the player given or else the current one (a null given falls back too);
- * currentTime(p), seekPercent(percent, p), seekMs(ms, p), setPlaybackRate(rate, p), getPlaybackRate(p), setMute(m, p),
- * isMuted(p), getBufferedRanges(p), paused, pause, unpause and playPause take the current one only for an argument
- * left out; currentItem, currentMediaSource, playMethod and getCurrentTicks(p) work on the player given alone. With no
+ * getSupportedPlaybackRates(p) work on the player given or else the current one (a null given falls back too), and so
+ * do seekPercent(percent, p) and seekMs(ms, p), which go on to duration and seek (4011-4022); currentTime(p),
+ * setPlaybackRate(rate, p), getPlaybackRate(p), setMute(m, p), isMuted(p), getBufferedRanges(p), paused, pause,
+ * unpause and playPause take the current one only for an argument left out (a null given reaches none);
+ * currentItem, currentMediaSource, playMethod and getCurrentTicks(p) work on the player given alone. With no
  * player, those that read a position or a state throw "player cannot be null" (getPlayerState, getCurrentTicks,
  * currentTime, duration, seek, seekRelative, seekPercent, seekMs, currentItem, currentMediaSource, playMethod); the
  * rest do nothing, and answer false (isPlaying, isMuted), null (getPlaybackRate), 1 (getVolume), [] (getBufferedRanges,
@@ -1077,6 +1080,7 @@ function makePlaybackManager(window, player, options) {
     function playOn(p, promise, item, playOptions, onStarted) {
         const startPosition = playOptions.startPositionTicks;
         return window.Promise.all([promise, p.getDeviceProfile(item), later()]).then(r => {
+            p = attachedOr(p);
             const profile = r[1];
             pm.profiles.push(profile);
             const source = playbackInfo(item, profile, { startTicks: startPosition, method: playOptions.method });
@@ -1091,10 +1095,10 @@ function makePlaybackManager(window, player, options) {
             pm.streamInfos.push(streamInfo);
             return p.play(streamInfo).then(() => {
                 onStarted();
-                onPlaybackStarted(p, streamInfo, source);
+                onPlaybackStarted(attachedOr(p), streamInfo, source);
             }, err => {
                 onStarted();
-                onPlaybackStarted(p, streamInfo, source);
+                onPlaybackStarted(attachedOr(p), streamInfo, source);
                 window.setTimeout(() => onPlaybackError.call(p, err, { type: getMediaError(err), streamInfo }), errorDelay); // 2779
             });
         });
@@ -1125,6 +1129,7 @@ function makePlaybackManager(window, player, options) {
         }
         Events.off(activePlayer, 'stopped', onPlaybackStopped);
         return activePlayer.stop(newPlayer !== activePlayer).then(() => {
+            activePlayer = attachedOr(activePlayer);
             activePlayer.streamInfo = null;
             Events.off(activePlayer, 'stopped', onPlaybackStopped);
             Events.on(activePlayer, 'stopped', onPlaybackStopped);
@@ -1156,7 +1161,8 @@ function makePlaybackManager(window, player, options) {
     // jellyfin-web's onPlaybackStopped (3534-3612) and onPlaybackError (3496-3532) are a player's event handlers,
     // applied to the player the event is on (Events.trigger does that; a direct call names it with call()). With a
     // list they work for that player, as 12.4's; without one for the player attached, whichever the event came on (a
-    // player pm.attach replaced still has its handlers).
+    // player pm.attach replaced still has its handlers). The same holds where work goes on after a wait (a device
+    // profile, a stop, a player's play()): without a list it goes on for the player attached by then.
     const attachedOr = p => (listed ? p : player);
     function onPlaybackStopped(e, displayErrorCode) {
         const player = attachedOr(this);
@@ -1196,7 +1202,7 @@ function makePlaybackManager(window, player, options) {
                 if (options.nextEpisodeAutoPlay !== false || info.nextMediaType !== 'Video') {
                     pm.nextTrack();
                     if (newPlayer.isAnother()) {
-                        const again = { player, state, nextItem, nextMediaType: info.nextMediaType };
+                        const again = { player: attachedOr(player), state, nextItem, nextMediaType: info.nextMediaType };
                         pm.stops.push(again);
                         Events.trigger(pm, 'playbackstop', [again]);
                     }
@@ -1241,6 +1247,7 @@ function makePlaybackManager(window, player, options) {
         const item = dataOf.item(p); // self.currentItem, 1725
         const playSessionId = p.streamInfo.playSessionId;
         p.getDeviceProfile(item, { isRetry: params.EnableDirectPlay === false }).then(later).then(profile => {
+            p = attachedOr(p);
             if (ticks) {
                 ticks = parseInt(ticks, 10);
             }
@@ -1250,7 +1257,7 @@ function makePlaybackManager(window, player, options) {
             streamInfo.resetSubtitleOffset = false;
             record.streamInfo = streamInfo;
             p.isChangingStream = true;
-            const set = () => setSrcIntoPlayer(p, streamInfo);
+            const set = () => setSrcIntoPlayer(attachedOr(p), streamInfo);
             if (p.streamInfo && playSessionId) {
                 later().then(() => set().then(later, later)); // stopActiveEncodings before and after
             } else {
@@ -1262,11 +1269,13 @@ function makePlaybackManager(window, player, options) {
         p.streamInfo = streamInfo;
         pm.streamInfos.push(streamInfo);
         return p.play(streamInfo).then(() => {
+            p = attachedOr(p);
             p.isChangingStream = false;
             streamInfo.started = true;
             streamInfo.ended = false;
             sendProgressUpdate(p, 'timeupdate');
         }, e => {
+            p = attachedOr(p);
             p.isChangingStream = false;
             onPlaybackError.call(p, e, { type: getMediaError(e), streamInfo }); // 1817
         });

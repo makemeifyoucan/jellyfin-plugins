@@ -712,26 +712,44 @@ async function aReplacedPlayersEvents() {
         'report progress: b2 at 0, on timeupdate',
         '(current: second; queue: b2 at 0)'
     ]);
-    // A play under way keeps its player: one whose device profile was asked before pm.attach replaced it plays in it,
-    // and it becomes current
-    const u = setup();
-    const third = u.add('third');
-    const profile = u.player.getDeviceProfile;
-    u.player.getDeviceProfile = function () {
-        const answer = profile.apply(this, arguments);
-        u.pm.attach(third);
-        return answer;
+    // Work under way goes on in the attached player too: a play whose device profile was asked of the player before,
+    // and a change of stream
+    const attachAsProfileIsAsked = (u, tag) => {
+        const next = u.add(tag);
+        const profile = u.player.getDeviceProfile;
+        u.player.getDeviceProfile = function () {
+            const answer = profile.apply(this, arguments);
+            u.pm.attach(next);
+            return answer;
+        };
     };
+    const u = setup();
+    attachAsProfileIsAsked(u, 'third');
     await u.pm.play({ items: [book('b1')] });
     await turns();
-    pinned('a player replaced once its device profile was asked: the play stays with it', u.since(), [
+    pinned('a player replaced once its device profile was asked: the play goes on in the attached one', u.since(), [
         'pin getDeviceProfile b1',
-        'pin play b1 DirectPlay from 0',
-        'pm playerchange: pin, was none',
+        'third play b1 DirectPlay from 0',
+        'pm playerchange: third, was none',
         'report start: b1 at 0',
-        'pin playbackstart: b1',
-        'pm playbackstart: pin, b1',
-        '(current: pin; queue: b1 at 0)'
+        'third playbackstart: b1',
+        'pm playbackstart: third, b1',
+        '(current: third; queue: b1 at 0)'
+    ]);
+    const v = setup();
+    await v.pm.play({ items: [flac('f1')] });
+    await turns();
+    v.since();
+    v.player.canSeek = false;
+    attachAsProfileIsAsked(v, 'fourth');
+    v.pm.seek(1200000000);
+    await turns();
+    pinned('a player replaced as its stream changes: the change goes on in the attached one', v.since(), [
+        'pm changes the stream at 1200000000',
+        'pin getDeviceProfile f1',
+        'fourth play f1 Transcode from 1200000000',
+        'report progress: f1 at 1200000000, on timeupdate',
+        '(current: pin; queue: f1 at 0)'
     ]);
 }
 
@@ -1557,8 +1575,9 @@ async function theListsMethods() {
         'audio: at 5000 ms, volume 100, rate 1, something loaded',
         'video: at 0 ms, volume 40, muted, paused, rate 1, nothing loaded'
     ]);
-    // A null given: the methods that write player || _currentPlayer fall back to the current player, those with a
-    // default parameter reach none (the fake's header lists which is which)
+    // A null given: the methods that write player || _currentPlayer fall back to the current player; those with a
+    // default parameter reach none, but for seekPercent and seekMs, which go on to duration and seek (the fake's
+    // header lists which is which)
     t = await playing();
     pinned('a list: the public methods with a null given', listMethods(t.pm, null), [
         'getPlayerState: {"PlayState":{"VolumeLevel":100,"IsMuted":false,"IsPaused":false,"PositionTicks":50000000,"PlaybackRate":1,"BufferedRanges":[],"PlayMethod":"DirectPlay","PlaySessionId":"","MediaSourceId":"b1","CanSeek":true},"NowPlayingItem":"<b1>","MediaSource":"<b1>"}',
