@@ -23,7 +23,7 @@
 // audiobooks.js's starts, fixed: Next into skipped end credits and opening credits picked, each while a start of
 // DogEar's is on its way; a book ended into a song, then DogEar's skips and Play; look's failed request for the playing
 // book's details while a newer one is on its way; Jellyfin's Pause between two files; and a start of another book whose
-// play fails.
+// play fails. Last, Jellyfin's Play between two files after a paused book's move into the next file (player.js).
 // Puts the books and DogEar's settings back as found; the songs it played stay marked played.
 const fs = require('fs');
 const { chromium } = require('playwright');
@@ -942,8 +942,9 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
             }
         }
 
-        // 20 to 25. R2's bugs in audiobooks.js's playback part, each shown live before its fix. Each on a fresh page
-        // (DogEar's player watches playbackManager from the page's first play on).
+        // 20 to 26. R2's bugs in audiobooks.js's playback part, and a limit of its fix 3 fixed in player.js (26), each
+        // shown live before its fix. Each on a fresh page (DogEar's player watches playbackManager from the page's first
+        // play on).
         {
             const freshPage = async () => {
                 await page.goto(BASE + '#/home', { waitUntil: 'networkidle' });
@@ -1187,6 +1188,39 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                     failing.count() >= 2 && shown === TITLE && n.item === f1 && !!at && !!after && near(after.t, at.t + 31.5, 4),
                     { failed: failing.count(), shown, at, after, item: n.item });
                 await failing.off();
+                await stopAndSettle().catch(() => {});
+            }
+
+            // 26. Jellyfin's Play between two files after a paused move (dogear-play-between-files-after-paused-move, in
+            // player.js): Long Book paused in its first file, DogEar's Next into the second with its PlaybackInfo held,
+            // so DogEar's player holds nothing; then Jellyfin's Play, the bar's button (playPause) or the lock screen's
+            // and a headset's (unpause). The player should be paused there, and the second file play as it comes.
+            for (const [how, m] of [['the bar\'s button (playPause)', 'playPause'], ['the lock screen\'s Play (unpause)', 'unpause']]) {
+                await noProgress([BOOK]);
+                await freshPage();
+                await openBookPage(BOOK);
+                await tap('.abp-book [data-act="resume"]');
+                await playingItem(f1);
+                await openPlayer();
+                await wait(1500);
+                await tap('.abp-player [data-act="play"]');
+                await wait(800);
+                const paused = await element();
+                const held = await holding(new RegExp('/Items/' + norm(f2) + '/PlaybackInfo', 'i'));
+                await tap('.abp-player [data-act="next"]');
+                const between = await until(() => {
+                    const a = document.querySelector('audio.dogearPlayerAudio');
+                    return !a || !a.getAttribute('src');
+                }, null, 15000).then(() => true, () => false);
+                await wait(500);
+                const shown = await pm('paused');
+                await pm(m);
+                await wait(500);
+                await held.off();
+                const plays = await playingItem(f2).then(() => true, () => false);
+                const title = await page.evaluate(() => (document.querySelector('.abp-player [data-act="play"]') || {}).title);
+                check(`paused, DogEar's Next into the next file, then ${how} while the player holds nothing: paused there, and the file plays as it comes`,
+                    !!paused && paused.paused && between && held.count() > 0 && shown === true && plays && title === 'Pause', { paused, between, shown, plays, title, held: held.asked() });
                 await stopAndSettle().catch(() => {});
             }
         }

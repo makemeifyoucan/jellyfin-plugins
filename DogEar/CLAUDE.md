@@ -41,8 +41,10 @@ more.
   Play meant for the book (`pause`, `unpause`, `playPause`) is passed on naming DogEar's player (`pauseIsMine`); a Stop
   (`stop`) is too once the file's `play()` has come (`watchStop`), and before then is passed on as it came. The Stop,
   and a Pause or a Play before the file's `play()` has come, go there only while the move is under 15 s old
-  (`PLAY_SETTLES`; past that, a limit: dogear-stop-while-loading-limits). When the book's start never comes, within
-  those 15 s, DogEar gets that player out of the way, which isn't acting on it (the root's *One plugin per
+  (`PLAY_SETTLES`; past that, a limit: dogear-stop-while-loading-limits). A Stop naming DogEar's player while no player
+  is current and its file is on its way, within those 15 s, is taken as the Stop naming none (`watchStop`: the
+  now-playing bar and the media session still name it after it was let go as a leftover). When the book's start never
+  comes, within those 15 s, DogEar gets that player out of the way, which isn't acting on it (the root's *One plugin per
   conversation*): it makes playbackManager drop it as its current one, as jellyfin-web's `removeCurrentPlayer` would
   (`letGoOther`; *Jellyfin's bugs* in `player.js`). That is at the Stop that ends the book's start (before or after its
   `play()` has come), or when its `play()`, coming after that Stop, isn't played (`unanswered`); past 15 s nothing drops
@@ -52,12 +54,22 @@ more.
   it. A newer play not yet at its `onPlaybackChanging` doesn't hold the drop back, at a Stop or there: it would throw on
   the empty player (`playbackmanager.js` 12.4 line 3617), losing that play and every later one
   (dogear-letgo-during-newer-move). The change that named the refused book is told by the book's Id, as `play()` may
-  get a copy of it. Limits: a newer change to the same book isn't told apart from it; a Stop forgets a change past its
+  get a copy of it. So is the item a Stop's ended change named, kept for 15 s for each such Stop (`stopEnded`,
+  `endedFor`): its play isn't played, the item itself or, until a play is asked of playbackManager after that Stop,
+  one with its Id (the book picked again comes fetched anew, by a play, and plays, as do that play's next files); a
+  change of the stream playing is never such a play. Limits: a newer change to the same book
+  isn't told apart from it; a Stop forgets a change past its
   stop that goes on all the same (the player is dropped, then made current again by its start); and a newer change to
   a reader's item or a URL that fails reports neither a start nor a cancel (lines 2659-2672), so Jellyfin's player
   stays current with nothing loaded, as it does with no plugin installed (Jellyfin's bug, wcf-reader-fail-left-player).
   `leftBehind` names only Jellyfin's audio player (jellyfin-web's `htmlaudioplayer`, the desktop app's
   `mpvaudioplayer`), not its video player or readers.
+- Between two files `player.js` holds nothing and still answers `paused()`, which Jellyfin's bar, lock screen and
+  headset controls go by: true for a Pause kept for the file that comes (`pauseNext`: that file starts paused), and for
+  a file that was paused when a move stopped it, while a move is under way with no Stop (`heldOver`: no file starts
+  paused for it). A Play there takes either back and fires the player's `unpause`. DogEar keeps the Pause of its own
+  start in another file of the book itself (`audiobooks.js` `startMove`) and hears that Play through that event
+  (`watchPauseBetween`), so the player is never told of that Pause (dogear-play-between-files-after-paused-move).
 - C#: types stored together as one JSON shape share a file. JSON and XML follow declaration order, so a stored shape
   stays in one file, and the move checker (`tools/check-moves.sh --plugin DogEar`) holds each one-file type's
   serialized order.
