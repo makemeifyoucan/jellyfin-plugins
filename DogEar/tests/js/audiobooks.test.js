@@ -10123,6 +10123,18 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- ... and the book playing reaching its end meanwhile (dogear-book-end-during-other-start): it is
+    // marked finished, and the other book plays, not the next book of its series (found: that one started, in place of
+    // the start on its way).
+    {
+        const t = await otherStart({ ...CRED_ROUTES, __cfg: { ...CFG16, SkipCredits: false } }, CRED, 30 * 60 - 3);
+        await playToEnd(t.w, t.a);
+        await wait(8000);
+        check('another book\'s start on its way, the book playing reaches its end: finished once, its series\' next book not started, the other book plays',
+            finished(t.calls) === 1 && !nextStarted(t.calls) && playingItem(t) === MULTI_IDS[0], { finished: finished(t.calls), next: nextStarted(t.calls), item: playingItem(t) });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them

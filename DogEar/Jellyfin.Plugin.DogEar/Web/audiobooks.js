@@ -1344,7 +1344,8 @@
         }
         state.endHandledFor = d.Book.Id;
         dropPlan(d.Book.Id); // a start into the book on its way (a Next just before this one) mustn't play it again
-        var next = queued ? null : autoNext(d);
+        // Nor the next book while another book's start is on its way: it would replace that start.
+        var next = queued || otherStart() ? null : autoNext(d);
         hideUpNext();
         if (!next && !queued && state.playing && audioEl() && !planPending()) {
             askStop();
