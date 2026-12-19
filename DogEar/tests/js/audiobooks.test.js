@@ -9138,6 +9138,33 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- the edit dialog while a Save is on its way (dogear-cover-choice-during-save): the cover's file input
+    // and address take nothing more (a cover picked then was shown, never sent, and the dialog closed saying Saved);
+    // both take a choice again after a Save that leaves the dialog open
+    {
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        doc.querySelector('.abp-book [data-act="more"]').click();
+        await wait(50);
+        await pick(doc, 'edit');
+        await wait(150);
+        const form = doc.querySelector('.abp-edit.formDialog form'), cover = form.querySelector('[name="cover"]'), address = form.querySelector('[name="coverUrl"]');
+        const ajax = w.ApiClient.ajax;
+        let answer;
+        w.ApiClient.ajax = req => (/\/ImageUrl$/.test(req.url) ? new Promise((resolve, reject) => { answer = { resolve, reject }; }) : ajax(req));
+        const state = () => [cover.disabled, address.disabled, form.querySelector('[type=submit]').disabled].join();
+        address.value = 'https://example.org/c.jpg';
+        form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(100);
+        check('edit, a Save on its way: the cover\'s file input, its address and Save are disabled', state() === 'true,true,true', state());
+        answer.reject({ status: 500 });
+        await wait(300);
+        check('edit, ... the cover not saved: all three enabled again', form.isConnected && state() === 'false,false,false', state());
+        w.close();
+    }
+
     // ================================================================ R2's fixes: a start's controls
     // The R2 plan's fixes in audiobooks.js's starts, one sub-section each, as their commits come.
 

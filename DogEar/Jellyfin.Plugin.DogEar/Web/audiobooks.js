@@ -6755,8 +6755,11 @@
                     Asin: f('Asin').value.trim() || null,
                     Overview: f('Overview').value
                 };
+                // While a Save runs nothing more is picked or typed for the cover: read once, above the requests, a
+                // later choice was never sent, though the dialog showed it and closed saying Saved.
                 var saveBtn = form.querySelector('[type=submit]');
-                saveBtn.disabled = true;
+                var saving = function (on) { saveBtn.disabled = f('cover').disabled = f('coverUrl').disabled = on; };
+                saving(true);
                 var url = f('coverUrl').value.trim(), coverFile = picked.file(), coverSaved = false;
                 // The fields are saved even when the cover isn't (a bad URL, or the server's 500); its failure shows after.
                 Promise.resolve().then(function () {
@@ -6770,12 +6773,12 @@
                 }, function (e) { return e || 1; }).then(function (coverFailed) {
                     return api.post('Books/' + book.Id + '/Edit', null, body).then(function () {
                         detailCache = {}; // its title, series and author show on other books' pages too
-                        if (coverFailed) saveBtn.disabled = false; else closeDialog(d);
+                        if (coverFailed) saving(false); else closeDialog(d);
                         bookChanged(book.Id);
                         return coverFailed ? reasonOf(coverFailed).then(function (why) { toast('Saved, but not the cover' + (why ? ': ' + why : '')); }) : toast('Saved');
                     });
                 }).then(null, function (err) {
-                    saveBtn.disabled = false;
+                    saving(false);
                     if (!coverSaved) {
                         return toastWhy(err, 'Could not save changes');
                     }
