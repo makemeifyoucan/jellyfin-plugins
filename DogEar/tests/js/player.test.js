@@ -5252,6 +5252,39 @@ run(async () => {
             { item: t.hub.item() && t.hub.item().Id, failed: t.pm.failedPlays });
         done(t, 'stop: a song, then a book, as its file loads');
     }
+    {
+        // ... with an element that resolves its play() as it is emptied (Chromium, for one that had just become ready:
+        // dogear-stop-overtaken-play-resolved), where one still loading rejects it: the play() is left unanswered too.
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20);
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
+        const starts = [];
+        t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        let resolve;
+        const el = t.el(), real = el.play;
+        el.play = () => new Promise(r => { resolve = r; });
+        t.pm.play({ items: [B] });
+        await turns();
+        el.play = real;
+        const loading = t.hub.item() === B && who(t) === 'jellyfin' && !!resolve;
+        await t.pm.stop();
+        await turns();
+        resolve();
+        await turns(10);
+        check('a song, then a book, Stop while its file loads, the emptied element resolving its play(): the book is stopped, its play() not answered',
+            loading && t.hub.item() === null && t.el().getAttribute('src') === null && reportsOf(t, 'start', 'b2').length === 0
+            && starts.join() === 'a1 started,b2 interrupted' && who(t) === null,
+            { loading, item: t.hub.item() && t.hub.item().Id, starts, cur: who(t), reports: t.pm.reports.filter(r => r.ItemId === 'b2').map(r => r.kind) });
+        await t.pm.play({ items: [C] });
+        await turns();
+        check('...: the next book plays', t.hub.item() === C && t.el().paused === false && who(t) === 'dogear' && reportsOf(t, 'start', 'c3').length === 1,
+            { item: t.hub.item() && t.hub.item().Id, cur: who(t) });
+        done(t, 'stop: a song, then a book, as its file loads, play() resolved');
+    }
     for (const how of ['naming no player', 'naming Jellyfin\'s player']) {
         // The same at once after the book was sought (DogEar's seek, a change of stream asked before its element can
         // seek): without the fix the Stop was lost, the seek dropped, and the book played from its start.

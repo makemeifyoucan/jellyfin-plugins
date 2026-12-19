@@ -709,7 +709,7 @@
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
                 started();
-                return gaveWay === streamInfo ? (tellStart(streamInfo, 'interrupted', asked), unanswered(streamInfo)) : tellStart(streamInfo, 'started', asked);
+                return overtaken(streamInfo) ? (tellStart(streamInfo, 'interrupted', asked), unanswered(streamInfo)) : tellStart(streamInfo, 'started', asked);
             }, function (e) {
                 var name = ((e && e.name) || '').toLowerCase();
                 if (name === 'notallowederror' || name === 'aborterror') {
@@ -1625,7 +1625,9 @@
         }
 
         // A play a Stop overtook on its way (a change of the stream playing is "a stop during a stream change"'s), or
-        // one whose load ended for another player's start (gaveWay, see "a start elsewhere as a file loads").
+        // one whose load ended for another player's start (gaveWay, see "a start elsewhere as a file loads"). Its
+        // play() is left unanswered whether the emptied element rejects it (one still loading) or resolves it (Chromium,
+        // for one that had just become ready: dogear-stop-overtaken-play-resolved).
         function overtaken(streamInfo) {
             var m = moveUnderWay();
             return gaveWay === streamInfo || (!streamChange(streamInfo) && ((m && m.stopped) || endedFor(streamInfo.item)));
