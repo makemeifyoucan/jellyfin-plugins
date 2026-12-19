@@ -6984,12 +6984,11 @@
     // for requests, which are many. A Request object passed to fetch is left as it is (jellyfin-web passes URLs), and so
     // is an init with members it inherits (a Request as the init), which a copy would lose; so is WebSocket on a browser
     // without Proxy.
-    // Checking: a server socket, or an API client request, made while the languages differ is the situation. A request
-    // is the API client's by its Authorization header, "MediaBrowser" with the app and device it names besides the token
-    // (jellyfin-apiclient 1.11.0 setRequestHeaders: Client, Device, DeviceId, Version, Token); a plugin script's own
-    // fetch carries the token alone ("MediaBrowser Token=..."), and tells nothing of jellyfin-web. Carrying a language of
-    // jellyfin-web's own (a culture parameter, an Accept-Language) is a clean pass; none is the bug (and the display
-    // language is added, as the fix always does).
+    // Checking: a server socket, or an API client request, made while the languages differ is the situation. The API
+    // client's Authorization names its device (jellyfin-apiclient 1.11.0 setRequestHeaders: "MediaBrowser Client=...,
+    // Device=..., DeviceId=..., Version=..., Token=..."); a plugin script's own fetch sends "MediaBrowser Token=..."
+    // alone, and tells nothing of jellyfin-web. Carrying a language of jellyfin-web's own (a culture parameter, an
+    // Accept-Language) is a clean pass; none is the bug (and the display language is added, as the fix always does).
     // Watching (off): the bug is reported, and that socket or request already gets the language.
     var uiLanguageRequests = ''; // the display language requests were last counted for, on this page
 

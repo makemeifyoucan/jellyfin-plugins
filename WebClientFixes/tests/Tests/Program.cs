@@ -579,15 +579,12 @@ Check("api: a fix made on the server alone: a device's check, step-in or step-in
     && Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "app-script-cache" } }) is BadRequestResult
     && Controller(log2).Checked(new CheckedReport { Fix = "playing-favorite", Result = "clean" }) is BadRequestResult
     && ServerOnlyState() == serverOnlyBefore, $"{serverOnlyBefore} -> {ServerOnlyState()}");
-// parental-refusal's clean passes are the server's (ParentalRefusal.cs records one for each refusal Jellyfin marked
-// itself); its section in fixes.js sends the bug alone. A device's clean (any signed-in user can post one) would count
-// towards switching the fix off, so none is taken.
-// pr: every fix on, and checked since its upgrade.
+// pr has every fix on and checked since its upgrade. parental-refusal's clean passes are the server's to record
+// (ParentalRefusal.cs), so a device's, which could only be forged, isn't taken.
 var parentalBefore = S(pr, "parental-refusal");
 var parentalClean = Controller(log2, pr).Checked(new CheckedReport { Fix = "parental-refusal", Result = "clean" });
-var parentalAfter = S(pr, "parental-refusal");
-Check("api: parental-refusal's clean passes are the server's: a device's clean -> 400, not counted", parentalBefore.Mode == FixMode.Checking && parentalClean is BadRequestResult && parentalAfter.Mode == FixMode.Checking && parentalAfter.Clean == parentalBefore.Clean, $"{parentalClean.GetType().Name} {parentalBefore.Mode} {parentalBefore.Clean} -> {parentalAfter.Mode} {parentalAfter.Clean}");
-Check("api: parental-refusal's step-in and its bug are still a device's to report", Controller(log2, pr).Applied(new AppliedReport { Fix = "parental-refusal" }) is NoContentResult && Controller(log2, pr).Checked(new CheckedReport { Fix = "parental-refusal", Result = "bug" }) is NoContentResult && S(pr, "parental-refusal").Mode == FixMode.Active);
+Check("api: parental-refusal's clean passes are the server's: a device's clean -> 400, not counted", parentalBefore.Mode == FixMode.Checking && parentalClean is BadRequestResult && S(pr, "parental-refusal") is { Mode: FixMode.Checking } parentalAfter && parentalAfter.Clean == parentalBefore.Clean, $"{parentalClean.GetType().Name} {parentalBefore.Mode} {parentalBefore.Clean} -> {S(pr, "parental-refusal").Mode} {S(pr, "parental-refusal").Clean}");
+Check("api: parental-refusal's step-in and its bug are still a device's to report", Controller(log2, pr).Applied(new AppliedReport { Fix = "parental-refusal" }) is NoContentResult && Controller(log2, pr).Checked(new CheckedReport { Fix = "parental-refusal", Result = "bug" }) is NoContentResult && S(pr, "parental-refusal").Mode == FixMode.Active, S(pr, "parental-refusal").Mode.ToString());
 var staleBefore = Count3("stale-player");
 Check("api: a step-ins report naming a fix made on the server alone and a device's: 400, the device's still counted", Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "stale-player" } }) is BadRequestResult && Count3("stale-player") == staleBefore + 1 && Count3("sessions-hardware") == 0, $"{Count3("stale-player") - staleBefore}");
 Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-audio").Reason!.Contains("on Test Phone: the audio output was still suspended", StringComparison.Ordinal), S(apiRetirement, "wake-audio").Reason);

@@ -442,8 +442,8 @@ the fixes it knows in a report it refuses for one it doesn't). A report of a fix
 refused with 400 and recorded nowhere: those count and check themselves, and today's script sends none, so it could only
 be forged (or come from a page still running a script up to 0.17.0, which checked playing-favorite on the device: refused
 on purpose). So is a clean pass of `parental-refusal` (`CleanOnServer` in the catalogue): the server records its clean
-passes and its script sends the bug alone, so a clean from a device could only be forged. For a fix switched off, a page loaded before the switch
-still runs it: its steps still count, but the server takes no check result for it. The settings page reads `GET /WebClientFixes/Status`
+passes, so a device's could only be forged. For a fix switched off, a page loaded before the switch still runs it: its
+steps still count, but the server takes no check result for it. The settings page reads `GET /WebClientFixes/Status`
 (each fix's state, with what a check needs to turn a fix off and, for a fix one look settles, what it waits for) into
 the row whose `data-fix` is the fix's id, and turns a fix back on with `POST /WebClientFixes/Restore?fix=<id>` (admins
 only).

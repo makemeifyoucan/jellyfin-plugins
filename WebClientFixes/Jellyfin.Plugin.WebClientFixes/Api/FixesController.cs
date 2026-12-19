@@ -173,12 +173,15 @@ public sealed class FixesController : ControllerBase
     private bool Record(AppliedReport? report, string? device, string? client) =>
         report is { Fix: { Length: > 0 } fix } && FromDevice(fix) && _log.Record(fix, device, client, report.Detail, null, report.Count ?? 1);
 
-    // A fix a device may report: not one made on the server alone, which counts and checks itself (a report of it, from
-    // any signed-in user, could retire it or count it). result, a check's: nor the clean pass of a fix whose clean passes
-    // the server records (FixInfo.CleanOnServer), which no device's script sends. Unknown ids and results are left to the
-    // log and retirement, which refuse them.
-    private static bool FromDevice(string fix, string? result = null) =>
-        FixCatalog.Find(fix) is not { } info || !(info.OnServer || (info.CleanOnServer && CheckResult.Read(result) == CheckResult.Clean));
+    // A report a device may make: none of a fix made on the server alone, which counts and checks itself, nor a clean of
+    // one whose clean passes the server records. Any signed-in user can post a report, and such a one could retire the
+    // fix or count for it. result: a check's.
+    private static bool FromDevice(string fix, string? result = null) => FixCatalog.Find(fix) switch
+    {
+        { OnServer: true } => false,
+        { CleanOnServer: true } => CheckResult.Read(result) != CheckResult.Clean,
+        _ => true // unknown ids too: the log and retirement refuse them, as they do unknown results
+    };
 
     /// <summary>A device checking a fix after a Jellyfin upgrade reports what it saw (as Applied, also outside an access schedule; not for a fix made on the server alone, nor a clean pass the server records itself: a 400).</summary>
     [HttpPost("Checked")]
