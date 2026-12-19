@@ -25,8 +25,9 @@
 //   A list of players (options.players):
 //     the order by priority; the player for an item; from one player to another and back; a queue across two players;
 //     a next item nobody takes; a first item nobody takes; a play rejected on its way; a stop from a player that is
-//     not current; the progress timer's tick; the public methods (no current player, the current one, another given,
-//     a null given); physical volume control; what is refused
+//     not current; the progress timer's tick; the manager's own reads of a player's state; nextTrack and
+//     previousTrack with no current player; a listed player made current by its name; the public methods (no current
+//     player, the current one, another given, a null given); physical volume control; what is refused
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -1075,6 +1076,86 @@ async function theProgressTick() {
     ]);
 }
 
+// ---- a list: the manager's own reads of a player's state
+
+// 12.4 reads a player's state through the manager itself (self.getPlayerState: 3388 for a start, 3777 for progress,
+// 3615 for a play over it, 3544 for a stop), so a wrapper on pm.getPlayerState sees each read and what it returns is
+// what gets reported. Web Client Fixes swaps it that way around a stop.
+async function theManagersOwnReads() {
+    const t = setupList([AUDIO, VIDEO]);
+    const own = t.pm.getPlayerState;
+    const reads = [];
+    t.pm.getPlayerState = function (p) {
+        const state = own.apply(this, arguments);
+        reads.push(p ? p.name : 'no player given');
+        state.PlayState.PositionTicks = 777;
+        return state;
+    };
+    await t.pm.play({ items: [book('b1'), book('b2')] });
+    await turns();
+    t.Events.trigger(t.by.audio, 'timeupdate');
+    t.pm.progress();
+    await t.pm.play({ items: [book('b3'), book('b4')] });
+    await turns();
+    t.by.audio.unload();
+    await turns();
+    await t.pm.stop();
+    await turns();
+    pinned("a list: every report carries what a wrapper on pm.getPlayerState returned",
+        t.since().filter(line => /^report/.test(line)).concat(`read for: ${reads.join()}`), [
+        'report start: b1 at 777',
+        'report progress: b1 at 777, on timeupdate',
+        'report progress: b1 at 777, on timeupdate',
+        'report stopped: b1 at 777, changing',
+        'report start: b3 at 777',
+        'report stopped: b3 at 777, stopped',
+        'report stopped: b3 at 777, changing',
+        'report start: b4 at 777',
+        'report stopped: b4 at 777, stopped',
+        'read for: audio,audio,audio,audio,audio,audio,audio,audio,audio'
+    ]);
+}
+
+// ---- a list: nextTrack and previousTrack with no current player
+
+// 12.4 reads the current player's media source first (getPreviousSource, 3187-3188, called at 3221 and 3247), which
+// throws with no player: nothing is cancelled and no message is shown.
+async function tracksWithNoCurrentPlayer() {
+    const t = setupList([AUDIO]);
+    await t.pm.play({ items: [book('b1'), book('b2'), video('v1')] });
+    await turns();
+    t.by.audio.unload();
+    await turns();
+    t.by.audio.unload();
+    await turns();
+    t.since();
+    pinned('a list: nextTrack and previousTrack with a queue and no current player',
+        [thrown(() => t.pm.nextTrack()), thrown(() => t.pm.previousTrack())].concat(await turns(), t.since()).filter(Boolean), [
+        'player cannot be null',
+        'player cannot be null',
+        '(current: none; queue: b1,b2,v1 at 1)'
+    ]);
+}
+
+// ---- a list: a listed player made current by its name
+
+// setActivePlayer and trySetActivePlayer look a name up among the players (814-818, 835-839); a name none of them has
+// is 'null player' (what is refused, below).
+async function aListedPlayerByName() {
+    const t = setupList([AUDIO, VIDEO]);
+    t.pm.setActivePlayer('video');
+    pinned('a list: setActivePlayer with the name of a listed player', t.since(), [
+        'pm playerchange: video, was none',
+        '(current: video; queue: empty at -1)'
+    ]);
+    t.pm.trySetActivePlayer('audio', { id: 'audio' });
+    await turns();
+    pinned('a list: trySetActivePlayer with the name of a listed player', t.since(), [
+        'pm playerchange: audio, was video',
+        '(current: audio; queue: empty at -1)'
+    ]);
+}
+
 // ---- a list: the public methods
 
 // Each method of the fake's header, from its 12.4 body, with the arguments given after its own: none, a player, or
@@ -1360,6 +1441,8 @@ async function whatIsRefused() {
         "not modelled: another device's player (Chromecast)",
         'not modelled: a player that manages its own queue (ExoPlayer)'
     ]);
+    check('a list: a list that is refused leaves its players as they were',
+        a.isLocalPlayer === undefined && a.currentState === undefined && a._callbacks.error === undefined, [a.isLocalPlayer, Object.keys(a._callbacks)]);
     const pm = makePlaybackManager(t.window, null, { players: [a], errorDelay: 0 });
     const since = t.manage(pm);
     pinned('a list: the players it refuses later', [
@@ -1380,13 +1463,16 @@ async function whatIsRefused() {
     ]);
     const byUrl = { Name: 'A radio', Url: 'http://radio/stream.mp3', MediaType: 'Audio' };
     const ebook = { Id: 'e1', Name: 'An ebook', Type: 'Book', MediaType: 'Book', ServerId: 'srv1' };
+    const photo = { Id: 'ph1', Name: 'A photo', Type: 'Photo', MediaType: 'Photo', ServerId: 'srv1' };
     pinned('a list: the items pm.play refuses', [
         await rejected(pm.play({ items: [byUrl] })),
         await rejected(pm.play({ items: [ebook] })),
+        await rejected(pm.play({ items: [photo] })),
         await rejected(pm.play({ items: [book('b1'), ebook] }))
     ].concat(since()), [
         'not modelled: an item without an Id',
         'not modelled: a Book (e1)',
+        'not modelled: a Photo (ph1)',
         'not modelled: a Book (e1)',
         '(current: none; queue: empty at -1)'
     ]);
@@ -1409,7 +1495,8 @@ const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlay
     anItemThePlayerDoesNotTake, aNextItemThePlayerDoesNotTake, methodsWithNoCurrentPlayer, theWaitsOfAPlay, aPlayerAttachedLater,
     jellyfinsOwnPlayer, theVideoPlayer,
     theOrderByPriority, thePlayerForAnItem, fromOnePlayerToAnother, aQueueAcrossTwoPlayers, aNextItemNobodyTakes, aFirstItemNobodyTakes,
-    aPlayRejectedOnItsWay, aStopFromAPlayerNotCurrent, theProgressTick, theListsMethods, physicalVolumeControl, whatIsRefused];
+    aPlayRejectedOnItsWay, aStopFromAPlayerNotCurrent, theProgressTick, theManagersOwnReads, tracksWithNoCurrentPlayer, aListedPlayerByName,
+    theListsMethods, physicalVolumeControl, whatIsRefused];
 
 run(async () => {
     for (const section of SECTIONS) {

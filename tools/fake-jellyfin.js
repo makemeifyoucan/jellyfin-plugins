@@ -120,10 +120,17 @@
  *   'playbackstop' (3594-3611).
  * - A player's timeupdate, pause, unpause and volumechange. Without: reported for the one player attached. With:
  *   for the player they are on (3659-3677).
- * - Another device's player, a player with getPlaylist, an item without an Id, a Book. Without: as above. With:
+ * - Another device's player, a player with getPlaylist, an item without an Id, a Book, a Photo. Without: as above. With:
  *   refused with an Error "not modelled: ...", thrown as the manager is made and by pm.attach, setActivePlayer and
  *   trySetActivePlayer; for an item it is pm.play's rejection (one that reaches a play through the queue is in
- *   failedPlays, and nothing plays).
+ *   failedPlays, and nothing plays). setActivePlayer and trySetActivePlayer take a listed player, or its name
+ *   (814-818, 835-839).
+ * - The manager's own reads of a player's state (for a start, progress, a play over it, a stop). Without: read
+ *   directly. With: through pm.getPlayerState, as 12.4's (3388, 3777, 3615, 3544): a wrapper on it sees each read,
+ *   and what it returns is what is reported.
+ * - nextTrack(p) and previousTrack(p), with an item to go to. Without: it plays. With: the media source of the player
+ *   given, or the current one, is read first (getPreviousSource, 3187-3188), which throws "player cannot be null"
+ *   with none.
  * - Public methods. Without: as described above. With: the list that follows.
  * With a list, from their 12.4 bodies: getPlayerState(p), duration(p), seek(ticks, p), seekRelative(offset, p),
  * stop(p), isPlaying(p), setVolume(v, p), getVolume(p), increasePlaybackRate(p), decreasePlaybackRate(p) and
@@ -139,8 +146,9 @@
  * _playQueueManager.getNextItemInfo() (the queue's next entry, {item, index} or null; the queue manager's only method
  * here). options.appHost (makeDeps' appHost): setVolume and getVolume leave a device with physical volume control
  * alone (appHost.supports('physicalvolumecontrol'): getVolume answers 1); without the option there is none. pm.player
- * is null; pm.progress() reports for the current player, and does nothing with none. The queue methods, the records and
- * the fake server are the same in both.
+ * is null; pm.progress() reports for the current player, and does nothing with none. The other queue methods, the
+ * records and the fake server are the same in both. The fake server answers for every item as for an audio one: a
+ * Video's address and mime type are an audio stream's.
  * Without a list, these stay other than 12.4's, as DogEar's suites use them: a next item the one player does not take
  * goes on to nextTrack (above); and with no current player getPlayerState, duration, getCurrentTicks and currentTime
  * answer for the attached player, seekPercent and seekMs go no further, increasePlaybackRate and decreasePlaybackRate
@@ -755,7 +763,7 @@ function makePlaybackManager(window, player, options) {
     // once; autocast.js and the cast menu use it, with the player's name). A local player needs no target given.
     const isLocalName = p => p === 'localplayer' || p.name === 'localplayer';
     const named = p => {
-        const found = typeof p === 'string' ? (options.remotePlayers || []).find(r => r.name === p) : p;
+        const found = typeof p === 'string' ? (listed ? players : options.remotePlayers || []).find(r => r.name === p) : p;
         if (!found) {
             throw new Error('null player');
         }
@@ -909,13 +917,16 @@ function makePlaybackManager(window, player, options) {
         state.MediaSource = source;
         return state;
     }
+    // The manager's own read of a player's state. With a list it goes through the manager, as 12.4's does
+    // (self.getPlayerState: 3388, 3544, 3615, 3777), so a wrapper on pm.getPlayerState sees it.
+    const stateOf = (p, item, source) => (listed ? pm.getPlayerState(p, item, source) : getPlayerState(p));
     function report(kind, state, eventName, via) {
         if (state.NowPlayingItem && state.NowPlayingItem.ServerId) {
             pm.reports.push(Object.assign({ kind, event: eventName || null, via: via || null, ItemId: state.NowPlayingItem.Id }, state.PlayState));
         }
     }
     function sendProgressUpdate(p, eventName) {
-        const state = getPlayerState(p);
+        const state = stateOf(p);
         const si = p.streamInfo;
         if (state.NowPlayingItem && si && si.started && !si.ended) {
             report('progress', state, eventName);
@@ -929,7 +940,7 @@ function makePlaybackManager(window, player, options) {
         streamInfo.playbackStartTimeTicks = Date.now() * 10000;
         p.audioStreamIndex = source ? source.DefaultAudioStreamIndex : null;
         playNextAfterEnded = true;
-        const state = getPlayerState(p);
+        const state = stateOf(p, streamInfo.item, streamInfo.mediaSource);
         report('start', state);
         Events.trigger(p, 'playbackstart', [state]);
         Events.trigger(pm, 'playbackstart', [p, state]);
@@ -967,13 +978,14 @@ function makePlaybackManager(window, player, options) {
     function getPlayer(item, playOptions) {
         return players.filter(p => canPlay(p, item, playOptions))[0];
     }
-    // What a list does not model of an item: one without an Id (12.4 plays it by its Url, 3063) and a Book (played
-    // without PlaybackInfo, 2660-2675).
+    // What a list does not model of an item: one without an Id (12.4 plays it by its Url, 3063), a Book (played
+    // without PlaybackInfo, 2660-2675) and a Photo (a play that starts with either is the player's own: playOther,
+    // 2343-2345, 2290-2298).
     function unmodelled(item) {
         if (!item.Id) {
             return notModelled('an item without an Id');
         }
-        return item.MediaType === 'Book' ? notModelled('a Book (' + item.Id + ')') : null;
+        return item.MediaType === 'Book' || item.MediaType === 'Photo' ? notModelled('a ' + item.MediaType + ' (' + item.Id + ')') : null;
     }
     // playAfterBitrateDetect with a list (2635-2658): the item's player, the current one stopped first, and with no
     // player for the item the play cancelled.
@@ -1068,7 +1080,7 @@ function makePlaybackManager(window, player, options) {
     // getPlayerState(activePlayer) comes first (3615), here only for this player (the fake's Jellyfin player gives {}).
     // The active player is stopped with false when the new item goes to it again, else with true (3626-3631).
     function onPlaybackChanging(activePlayer, newPlayer, newItem) {
-        const state = activePlayer === own ? {} : getPlayerState(activePlayer);
+        const state = activePlayer === own ? {} : stateOf(activePlayer);
         void pm.currentItem(current).ServerId;
         if (activePlayer === own) {
             return own.changing(newItem, newPlayer === own);
@@ -1104,7 +1116,7 @@ function makePlaybackManager(window, player, options) {
         if (player.isChangingStream) {
             return;
         }
-        const state = getPlayerState(player);
+        const state = stateOf(player);
         const streamInfo = player.streamInfo;
         const errorOccurred = displayErrorCode && typeof displayErrorCode === 'string';
         const nextItem = playNextAfterEnded && !errorOccurred ? nextItemInfo() : null;
@@ -1242,13 +1254,16 @@ function makePlaybackManager(window, player, options) {
     }
     // A player joins the list: only a local one that leaves its queue to playbackManager (enableLocalPlaylistManagement,
     // 42-48). The list is kept by priority, lowest first (3718-3721); equal ones stay in the order they came.
-    function addPlayer(p) {
+    function refusePlayer(p) {
         if (p.isLocalPlayer === false) {
             throw otherDevice(p);
         }
         if (p.getPlaylist) {
             throw notModelled('a player that manages its own queue (' + p.name + ')');
         }
+    }
+    function addPlayer(p) {
+        refusePlayer(p);
         players.push(p);
         players.sort((a, b) => (a.priority || 0) - (b.priority || 0));
         initMediaPlayer(p);
@@ -1491,17 +1506,26 @@ function makePlaybackManager(window, player, options) {
         pm.index = list.indexOf(at);
         Events.trigger(p || current, 'playlistitemmove', [{ playlistItemId, newIndex }]);
     };
-    pm.nextTrack = function () {
+    // getPreviousSource (3187-3188), read before nextTrack and previousTrack play (3221, 3247): with a list it is asked
+    // of the player given or the current one, and throws with none.
+    const previousSource = p => {
+        if (listed) {
+            pm.currentMediaSource(p || current);
+        }
+    };
+    pm.nextTrack = function (p) {
         const next = nextItemInfo();
         if (next) {
+            previousSource(p);
             const playOptions = next.item.playOptions || { fullscreen: true };
             playInternal(next.item, playOptions, () => { pm.index = next.index; });
         }
     };
-    pm.previousTrack = function () {
+    pm.previousTrack = function (p) {
         const i = pm.index - 1;
         const item = pm.playlist[i];
         if (i >= 0 && item) {
+            previousSource(p);
             const playOptions = item.playOptions || { fullscreen: true };
             playOptions.startPositionTicks = 0;
             playInternal(item, playOptions, () => { pm.index = i; });
@@ -1732,6 +1756,7 @@ function makePlaybackManager(window, player, options) {
                 sendProgressUpdate(current, 'timeupdate');
             }
         };
+        options.players.forEach(refusePlayer); // each one first: a list that is refused leaves its players as they were
         options.players.forEach(addPlayer);
     }
 
