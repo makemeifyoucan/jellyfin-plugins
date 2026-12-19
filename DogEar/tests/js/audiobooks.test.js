@@ -8959,17 +8959,21 @@ run(async () => {
         t.w.close();
     }
     {
-        // Paused, DogEar's Next into skipped end credits: the book ends there, and the song queued after it plays
-        // (creditsEnd), as when it plays.
+        // Paused, DogEar's Next into skipped end credits: the book stays paused at their start, and ends at Play, where
+        // the song queued after it plays (creditsEnd), as when it plays (dogear-paused-move-into-credits-plays-next;
+        // before, it ended at the press, and the song played after a Pause).
         const t = await queuedDuring({ at: 20 * 60 });
         await openQueue(t.w);
         t.doc.querySelector('.abp-player [data-act="play"]').click();
         await wait(500);
         const paused = t.a.paused;
         t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await wait(3000);
+        const waits = t.a.paused && !finished(t.calls) && !t.pm.jellyfinPlays.length;
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
         await waitFor(() => songPlays(t), 4000);
-        check('paused, DogEar\'s Next into skipped end credits: the book finished (once), and the song queued after it plays', paused && songPlays(t)
-            && finished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), atEnd(t));
+        check('paused, DogEar\'s Next into skipped end credits: still paused, nothing finished; at Play the book finished (once), and the song queued after it plays',
+            paused && waits && songPlays(t) && finished(t.calls) === 1 && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), Object.assign({ waits }, atEnd(t)));
         t.w.close();
     }
     {
@@ -10132,6 +10136,36 @@ run(async () => {
         await wait(8000);
         check('another book\'s start on its way, the book playing reaches its end: finished once, its series\' next book not started, the other book plays',
             finished(t.calls) === 1 && !nextStarted(t.calls) && playingItem(t) === MULTI_IDS[0], { finished: finished(t.calls), next: nextStarted(t.calls), item: playingItem(t) });
+        t.w.close();
+    }
+
+    // ---------------- a paused book moved into its skipped end credits stays paused, and ends at Play
+    // (dogear-paused-move-into-credits-plays-next; Will's rule of 14 Dec: a paused book stays paused). The credits book,
+    // its end credits a file of their own (Part 1, Part 2, End Credits) or inside its one file, paused in its last
+    // chapter before them; Next (DogEar's or Jellyfin's) or a skip into the credits (found: the book was marked finished
+    // at once and the next book of the series started, playing).
+    for (const [what, split, seconds, press] of [
+        ['DogEar\'s Next, the end credits in another file', true, 4 * 60, t => t.doc.querySelector('.abp-player [data-act="next"]').click()],
+        ['Jellyfin\'s Next, the end credits in another file', true, 4 * 60, t => t.pm.nextTrack()],
+        ['a skip forward into the end credits in another file', true, 5 * 60 - 10, t => t.doc.querySelector('.abp-player [data-act="fwd"]').click()],
+        ['DogEar\'s Next, the end credits in the file playing', false, 20 * 60, t => t.doc.querySelector('.abp-player [data-act="next"]').click()],
+        ['Jellyfin\'s Next, the end credits in the file playing', false, 20 * 60, t => t.pm.nextTrack()]
+    ]) {
+        const t = await setup('#/home', { ...CRED_ROUTES, ...(split ? { ...SPLIT_ROUTES, __play: placedPlay } : {}) });
+        await addAudio(t.w, split ? SPLIT_IDS[1] : CRED, seconds);
+        await wait(1300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(500);
+        press(t);
+        await wait(5000);
+        const a = t.hub.element(), early = finished(t.calls), started = nextStarted(t.calls), paused = !!a && a.paused;
+        check('the credits book paused, ' + what + ': not finished, the next book not started, still paused',
+            !early && !started && paused, { finished: early, next: started, paused, item: playingItem(t), t: a && a.currentTime });
+        t.doc.querySelector('.abp-player [data-act="play"]').click();
+        await wait(3000);
+        check('...' + what + ', then Play: the book ends there, finished once, the next book started', finished(t.calls) === 1 && nextStarted(t.calls) === 1,
+            { finished: finished(t.calls), next: nextStarted(t.calls), item: playingItem(t), t: t.hub.element() && t.hub.element().currentTime, paused: t.hub.element() && t.hub.element().paused });
         t.w.close();
     }
 

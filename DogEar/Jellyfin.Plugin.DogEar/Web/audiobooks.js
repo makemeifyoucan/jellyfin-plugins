@@ -2110,8 +2110,9 @@
             seekInFile(targetBookTicks - start); // into skipped end credits: the book ends as it lands (onSeeked)
         } else if (otherStart()) {
             return; // out of the file playing, a new start of this book: it would replace the other book's on its way
-        } else if (credits >= 0 && targetBookTicks >= credits) {
-            // Skipped end credits in another file: a start there would play them until the first look.
+        } else if (credits >= 0 && targetBookTicks >= credits && !pauseKept()) {
+            // Skipped end credits in another file: a start there would play them until the first look. Not a paused
+            // book's: its start there stays paused (startMove), and the book ends at Play, as in the file playing.
             creditsEnd(state.detail);
         } else {
             startMove({ bookPositionTicks: targetBookTicks }, inFile);
@@ -2332,8 +2333,10 @@
         var c = currentChapter(), next = c && chapters()[c.Index + 1], credits = skippedCreditsStart(d);
         if (next && credits >= 0 && next.BookStartTicks >= credits) {
             // The end credits, skipped: the book ends there. On a device controlled from here DogEar ends it as the
-            // seek to their start lands, before any of them plays (the look that each landing brings, onSeeked).
-            if (remoteDogEar()) {
+            // seek to their start lands, before any of them plays (the look that each landing brings, onSeeked). A
+            // paused book goes to their start and stays paused, to end at Play (the next book would start playing:
+            // dogear-paused-move-into-credits-plays-next).
+            if (remoteDogEar() || pauseKept()) {
                 seekBook(credits);
             } else {
                 creditsEnd(d);
