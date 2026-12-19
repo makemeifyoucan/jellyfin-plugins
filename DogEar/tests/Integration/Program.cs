@@ -115,10 +115,16 @@ IReadOnlyList<BaseItem> ItemList(InternalItemsQuery q)
 var userRoot = new TestRoot(collection);
 var favoriteIds = new List<Guid>();
 Action? duringItemIds = null; // runs once as the favourites are read, which then fail (GetItemIds throws)
+Action? whileItemIds = null; // runs once as the favourites are read, which then answer
+var itemIdsCalls = 0;
 List<Guid> ItemIds()
 {
+    Interlocked.Increment(ref itemIdsCalls);
     if (duringItemIds is not { } during)
     {
+        var meanwhile = whileItemIds;
+        whileItemIds = null;
+        meanwhile?.Invoke();
         return favoriteIds.ToList();
     }
 
@@ -5179,6 +5185,44 @@ SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", Tim
 Check("library list: unreadable with none read before: no lookup, paths count as managed, a book and a list answer 503, and Recently Added's pass runs again once it reads",
     !neverMeta.HasMetadata && holdCounter.Count == neverLookups && neverManaged && Code(neverBook) == 503 && Code(neverList) == 503 && neverWhileFailing == 0 && neverRetried,
     $"{neverMeta.HasMetadata} {holdCounter.Count - neverLookups} {neverManaged} {Code(neverBook)} {Code(neverList)} {neverWhileFailing} {neverRetried}");
+
+// ---------- favourites that can't be read: none kept, read again later; saves during a read show (R4)
+const string WatchStateType = "Jellyfin.Plugin.DogEar.Playback.WatchState";
+SetStatic(WatchStateType, "FavoritesRetry", TimeSpan.FromMilliseconds(500));
+var favLines = new List<string>();
+var favWatch = new WatchState(userDataMgr, library, store, index, new Lines<WatchState>(favLines));
+var favFailUser = new User("fav-fail", "Default", "Default");
+var favOtherUser = new User("fav-other", "Default", "Default");
+favoriteIds.Clear();
+favoriteIds.Add(phm.Id);
+var favCallsBefore = itemIdsCalls;
+duringItemIds = () => { }; // the first read fails
+var favDuringSpell = new[] { favWatch.IsFavorite(favFailUser, phm.Id), favWatch.IsFavorite(favFailUser, ch[0].Id), favWatch.IsFavorite(favFailUser, phm.Id), favWatch.IsFavorite(favOtherUser, phm.Id) };
+var favSpellCalls = itemIdsCalls - favCallsBefore;
+var favSpellWarnings = favLines.Count(l => l.StartsWith("Warning: DogEar couldn't read the favourites", StringComparison.Ordinal));
+Thread.Sleep(600);
+var favAfterSpell = favWatch.IsFavorite(favFailUser, phm.Id);
+Check("favourites: a failed read keeps no set; within the retry interval a list makes one query and one warning, another user none; after it they read",
+    favDuringSpell.All(f => !f) && favSpellCalls == 1 && favSpellWarnings == 1 && favAfterSpell, $"{string.Join(",", favDuringSpell)} {favSpellCalls} {favSpellWarnings} {favAfterSpell}");
+
+// A favourite saved while the first read runs, before its query returns or after, shows.
+var favDuring = new User("fav-during", "Default", "Default");
+favoriteIds.Clear();
+whileItemIds = () => Raise("UserDataSaved", Favourite(favDuring, true));
+var favSavedDuringQuery = favWatch.IsFavorite(favDuring, phm.Id);
+var favAfter = new User("fav-after", "Default", "Default");
+SetStatic(WatchStateType, "AfterFavoritesQuery", new Action<Guid>(id =>
+{
+    if (id == favAfter.Id)
+    {
+        Raise("UserDataSaved", Favourite(favAfter, true));
+    }
+}));
+var favSavedAfterQuery = favWatch.IsFavorite(favAfter, phm.Id);
+SetStatic(WatchStateType, "AfterFavoritesQuery", null);
+SetStatic(WatchStateType, "FavoritesRetry", TimeSpan.FromSeconds(30));
+favWatch.Dispose();
+Check("favourites: one saved while the first read runs shows, before its query returns or after", favSavedDuringQuery && favSavedAfterQuery, $"{favSavedDuringQuery} {favSavedAfterQuery}");
 
 // What lived for the rest of the run, after its last use (the shared fixtures, read at the start, live on).
 Release(scanState, news, combiner, killedData, killedPending, slowState);

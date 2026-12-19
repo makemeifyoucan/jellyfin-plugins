@@ -29,6 +29,19 @@ public sealed class WatchState : IDisposable
     // Per user, the ids of everything they marked a favourite: one query the first time, then kept by the event.
     private readonly ConcurrentDictionary<Guid, HashSet<Guid>> _favorites = new();
 
+    // Loads of favourites and the saves seen meanwhile take turns: per user, each load under way notes the changes saved
+    // during it, and lays them over its set as it stores it (the query runs outside the lock). After a failed query no
+    // load is tried, for anyone, until FavoritesRetry has passed: the query is of Jellyfin's library, not one user's.
+    private readonly object _loadLock = new();
+    private readonly Dictionary<Guid, List<List<(Guid Item, bool On)>>> _noting = new(); // under _loadLock
+    private DateTime _favoritesFailed = DateTime.MinValue; // under _loadLock
+
+    /// <summary>Gets or sets how long after a failed read of favourites none is tried (tests shorten it).</summary>
+    public static TimeSpan FavoritesRetry { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Test hook: runs after a load's query has returned, before its set is stored.</summary>
+    internal static Action<Guid>? AfterFavoritesQuery { get; set; }
+
     public WatchState(IUserDataManager userData, ILibraryManager library, ProgressStore store, Library.BookIndex index, ILogger<WatchState> logger)
     {
         _userData = userData;
@@ -51,33 +64,88 @@ public sealed class WatchState : IDisposable
         return ud is null ? default : new Entry(ud.PlaybackPositionTicks, ud.Played, ud.LastPlayedDate);
     }
 
-    /// <summary>Whether the user marked the item (a book's file or folder) a favourite, in Jellyfin or in the plugin.</summary>
+    /// <summary>
+    /// Whether the user marked the item (a book's file or folder) a favourite, in Jellyfin or in the plugin. False, with no
+    /// set kept, while the favourites can't be read: they are read again at a later look, once FavoritesRetry has passed.
+    /// </summary>
     public bool IsFavorite(User user, Guid itemId)
     {
-        var set = _favorites.GetOrAdd(user.Id, _ => LoadFavorites(user));
-        lock (set)
+        if ((_favorites.TryGetValue(user.Id, out var set) ? set : LoadFavorites(user)) is not { } known)
         {
-            return set.Contains(itemId);
+            return false;
+        }
+
+        lock (known)
+        {
+            return known.Contains(itemId);
         }
     }
 
     public void Dispose() => _userData.UserDataSaved -= OnSaved;
 
-    private HashSet<Guid> LoadFavorites(User user)
+    // Today's empty set kept on a failed query hid every favourite until a restart (dogear-favorites-cache-failure).
+    private HashSet<Guid>? LoadFavorites(User user)
     {
+        var notes = new List<(Guid Item, bool On)>();
+        lock (_loadLock)
+        {
+            if (DateTime.UtcNow - _favoritesFailed < FavoritesRetry)
+            {
+                return null; // one warning per spell, not one per book of a list
+            }
+
+            if (!_noting.TryGetValue(user.Id, out var loads))
+            {
+                _noting[user.Id] = loads = new();
+            }
+
+            loads.Add(notes);
+        }
+
+        HashSet<Guid>? loaded = null;
         try
         {
-            return _library.GetItemIds(new InternalItemsQuery(user)
+            loaded = _library.GetItemIds(new InternalItemsQuery(user)
             {
                 IsFavorite = true,
                 Recursive = true,
                 IncludeItemTypes = new[] { BaseItemKind.AudioBook, BaseItemKind.Folder }
             }).ToHashSet();
+            AfterFavoritesQuery?.Invoke(user.Id);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Could not read favourites of {User}", user.Id);
-            return new HashSet<Guid>();
+            _logger.LogWarning(ex, "DogEar couldn't read the favourites of {User}: books show as not favourites, and they are read again in {Seconds} seconds", user.Username, FavoritesRetry.TotalSeconds);
+        }
+
+        lock (_loadLock)
+        {
+            var loads = _noting[user.Id];
+            loads.Remove(notes);
+            if (loads.Count == 0)
+            {
+                _noting.Remove(user.Id);
+            }
+
+            if (loaded is null)
+            {
+                _favoritesFailed = DateTime.UtcNow; // the changes noted go with the failed load
+                return null;
+            }
+
+            foreach (var (item, on) in notes)
+            {
+                if (on)
+                {
+                    loaded.Add(item);
+                }
+                else
+                {
+                    loaded.Remove(item);
+                }
+            }
+
+            return _favorites.GetOrAdd(user.Id, loaded); // of two loads at once, the first stored is kept
         }
     }
 
@@ -109,17 +177,28 @@ public sealed class WatchState : IDisposable
             }
         }
 
-        if ((e.Item is AudioBook || e.Item is Folder) && _favorites.TryGetValue(e.UserId, out var set))
+        if (e.Item is AudioBook || e.Item is Folder)
         {
-            lock (set)
+            lock (_loadLock)
             {
-                if (ud.IsFavorite)
+                if (_noting.TryGetValue(e.UserId, out var loads))
                 {
-                    set.Add(e.Item.Id);
+                    loads.ForEach(notes => notes.Add((e.Item.Id, ud.IsFavorite)));
                 }
-                else
+
+                if (_favorites.TryGetValue(e.UserId, out var set))
                 {
-                    set.Remove(e.Item.Id);
+                    lock (set)
+                    {
+                        if (ud.IsFavorite)
+                        {
+                            set.Add(e.Item.Id);
+                        }
+                        else
+                        {
+                            set.Remove(e.Item.Id);
+                        }
+                    }
                 }
             }
         }
