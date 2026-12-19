@@ -176,6 +176,7 @@ or Custom CSS that restyles Jellyfin restyles them too.
   - Nothing is sent on a timer, so the playing device's screensaver can still start.
   - Both devices must be signed in as the same user.
   - A browser may need one tap before it plays sound, as with Jellyfin's own remote control. Voice boost can be switched remotely only after it has been turned on once on that device.
+- **An uploaded cover is sent once.** The edit dialog sends the file itself with the browser's `fetch`, as Jellyfin's `ApiClient` can't send a file. So it has none of `ApiClient`'s handling of a failed request: no second try on the server's other address, and no sign-in page when the session has ended. When the upload fails the dialog says the cover wasn't saved and stays open, with the file still picked: press Save again.
 - **Troubleshooting.** If a book doesn't start within a few seconds, DogEar tries once more. If that fails too, or the audio element reports an error, the device sends its recent playback events to Jellyfin's log. They appear as a warning starting with **DogEar diagnostics** (Dashboard › Logs). A device sends at most one report every two minutes, and the server takes at most one a minute per device. A start, stop or seek that takes more than 3 seconds to reach the player is reported the same way. Send that entry, with the time it happened.
 
 ## Renames, moves and new files
