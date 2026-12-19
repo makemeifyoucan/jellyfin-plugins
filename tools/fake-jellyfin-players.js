@@ -44,11 +44,8 @@ function mediaHelper(deps, Events) {
         }
     };
     h.getCrossOriginValue = mediaSource => (mediaSource.IsRemote ? null : 'anonymous'); // H 16-22
-    // H 112-119: neither fake player has a custom track to destroy
+    // H 112-119, without its destroyCustomTrack call: neither fake player has a custom track to destroy
     h.onErrorInternal = (instance, type) => {
-        if (instance.destroyCustomTrack) {
-            instance.destroyCustomTrack(instance._mediaElement);
-        }
         Events.trigger(instance, 'error', [{ type }]);
     };
     h.isValidDuration = duration => duration && !isNaN(duration) && duration !== Number.POSITIVE_INFINITY // H 121-126
@@ -674,4 +671,4 @@ function makeHtmlVideoPlayer(window, deps) {
     return self;
 }
 
-module.exports = { makeHtmlAudioPlayer, makeHtmlVideoPlayer, mediaHelper };
+module.exports = { makeHtmlAudioPlayer, makeHtmlVideoPlayer };

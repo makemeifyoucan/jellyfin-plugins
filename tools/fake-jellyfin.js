@@ -743,15 +743,18 @@ function makePlaybackManager(window, player, options) {
     const Events = eventsOf(window);
     const base = 'http://srv/';
     // A server round trip, on a timer of options.delay; a named one waits instead while its gate is held (Gates, below).
-    const gates = { items: null, precheck: null, playbackInfo: null, user: null, changeInfo: null, stopEncoding: null };
+    // fails: a failed step is modelled (pm.release(name, error)), where 12.4 handles the failure
+    const gates = {};
+    ['items', 'precheck', 'playbackInfo', 'user', 'changeInfo', 'stopEncoding'].forEach(name => {
+        gates[name] = { held: false, waiting: [], fails: name === 'items' || name === 'playbackInfo' };
+    });
     const gateOf = name => {
         if (!Object.prototype.hasOwnProperty.call(gates, name)) {
             throw new Error('no gate named ' + name);
         }
-        return name;
+        return gates[name];
     };
-    Object.keys(gates).forEach(name => { gates[name] = { held: false, waiting: [] }; });
-    (options.hold || []).forEach(name => { gates[gateOf(name)].held = true; });
+    (options.hold || []).forEach(name => { gateOf(name).held = true; });
     const later = (v, gate) => new window.Promise((resolve, reject) => {
         if (gate && gates[gate].held) {
             gates[gate].waiting.push({ resolve: () => resolve(v), reject });
@@ -1399,12 +1402,12 @@ function makePlaybackManager(window, player, options) {
     // and playbackInfo (on to onPlaybackRejection, 2409-2410). precheck stands for two calls 12.4 fails differently
     // (runInterceptors, detectBitrate: 2400-2412), and 12.4 puts no handler on the promises behind user, changeInfo and
     // stopEncoding (3597, 1757, 1791). pm.held(name) counts the waiting steps. An unknown name throws.
-    pm.hold = name => { gates[gateOf(name)].held = true; };
-    pm.unhold = name => { gates[gateOf(name)].held = false; };
-    pm.held = name => gates[gateOf(name)].waiting.length;
+    pm.hold = name => { gateOf(name).held = true; };
+    pm.unhold = name => { gateOf(name).held = false; };
+    pm.held = name => gateOf(name).waiting.length;
     pm.release = function (name, error) {
-        const gate = gates[gateOf(name)];
-        if (arguments.length > 1 && name !== 'items' && name !== 'playbackInfo') {
+        const gate = gateOf(name);
+        if (arguments.length > 1 && !gate.fails) {
             throw new Error('a failed ' + name + ' is not modelled');
         }
         const step = gate.waiting.shift();

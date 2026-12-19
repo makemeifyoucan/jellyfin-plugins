@@ -9,10 +9,11 @@
 // Map of the sections, in order:
 //   shared helpers (turns, the page, the trace, a play)
 //   The audio player: stop(true) fades; no timeupdate or volumechange while it fades; a fade cut short; destroy()
-//   before any play; no fade on a TV; a start position; a play the browser refuses; the element's errors; the page's
-//   own element; under the fake playbackManager
+//   before any play; no fade on a TV
+//   Both players: a start position; (the audio player) a play the browser refuses; the element's errors
+//   The audio player: the page's own element; under the fake playbackManager
 //   The video player: stop(false) twice; stop(true) destroys; a fullscreen play and one that is not; the saved volume;
-//   a start position; the element's errors; what it supports; both players under the fake playbackManager
+//   what it supports; both players under the fake playbackManager
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -57,6 +58,8 @@ function page(extra, options, video) {
         element: () => document.querySelector(video ? 'video' : '.mediaPlayerAudio'),
         container: () => document.querySelector('.videoPlayerContainer') };
 }
+
+const videoPage = extra => page(extra, null, true);
 
 // The stream info playbackManager gives a player (createStreamInfo), for a direct play from the server.
 const streamInfo = (id, more) => Object.assign({
@@ -180,20 +183,22 @@ async function noFadeOnATv() {
         && !lines.some(l => l.startsWith('element volumechange')) && t.element().volume === 0.5, lines);
 }
 
-// ---- the audio player: a start position
+// ---- both players: a start position
 
-// A 156-160: the start position goes on the URL as #t=<seconds>; at 'playing' the helper seeks there once the
-// duration is known (H 135-168), here at once.
+// A 156-160 and V 600-602: the start position goes on the URL as #t=<seconds>; at 'playing' the helper seeks there
+// once the duration is known (H 135-168), here at once.
 async function aStartPosition() {
-    const t = page();
-    const played = t.player.play(streamInfo('s1', { playerStartPositionTicks: 300000000 }));
-    await turns();
-    await played;
-    await turns();
-    const el = t.element();
-    check('audio: a start position: #t=30 on the source, and the element seeks to 30 s at its start',
-        el.getAttribute('src') === 'http://srv/Audio/s1/stream.mp3?Static=true#t=30' && el.currentTime === 30
-        && t.player.currentSrc() === 'http://srv/Audio/s1/stream.mp3?Static=true#t=30', { src: el.getAttribute('src'), time: el.currentTime });
+    for (const [kind, t, url] of [['audio', page(), 'http://srv/Audio/s1/stream.mp3?Static=true'],
+        ['video', videoPage(), 'http://srv/Videos/s1/stream.mp4?Static=true']]) {
+        const played = t.player.play((kind === 'video' ? videoInfo : streamInfo)('s1', { playerStartPositionTicks: 300000000 }));
+        await turns();
+        await played;
+        await turns();
+        const el = t.element();
+        check(kind + ': a start position: #t=30 on the source, and the element seeks to 30 s at its start',
+            el.getAttribute('src') === url + '#t=30' && el.currentTime === 30 && t.player.currentSrc() === url + '#t=30',
+            { src: el.getAttribute('src'), time: el.currentTime });
+    }
 }
 
 // ---- the audio player: a play the browser refuses
@@ -211,27 +216,29 @@ async function aRefusedPlay() {
         ['resolved', 'rejected NotSupportedError']);
 }
 
-// ---- the audio player: the element's errors
+// ---- both players: the element's errors
 
-// A 367-403 and H 112-119: codes 2, 3 and 4 are the player's 'error' with NETWORK_ERROR, MEDIA_DECODE_ERROR and
-// MEDIA_NOT_SUPPORTED; 1 (MEDIA_ERR_ABORTED) and an unknown code are dropped. The handler is bound once play() has
-// settled (H 194-196).
+// A 367-403, V 1193-1233 and H 112-119: codes 2, 3 and 4 are the player's 'error' with NETWORK_ERROR,
+// MEDIA_DECODE_ERROR and MEDIA_NOT_SUPPORTED; 1 (MEDIA_ERR_ABORTED) and an unknown code are dropped. The handler is
+// bound once play() has settled (H 194-196).
 async function theElementsErrors() {
-    const got = [];
-    for (const code of [1, 2, 3, 4, 5]) {
-        const t = page();
-        await playing(t);
-        t.media.fail(t.element(), code);
-        await turns();
-        got.push(code + ': ' + (t.since().filter(l => l.startsWith('player error')).join() || 'nothing'));
+    for (const kind of ['audio', 'video']) {
+        const got = [];
+        for (const code of [1, 2, 3, 4, 5]) {
+            const t = kind === 'video' ? videoPage() : page();
+            await playing(t);
+            t.media.fail(t.element(), code);
+            await turns();
+            got.push(code + ': ' + (t.since().filter(l => l.startsWith('player error')).join() || 'nothing'));
+        }
+        pinned(kind + ": the element's errors", got, [
+            '1: nothing',
+            '2: player error NETWORK_ERROR',
+            '3: player error MEDIA_DECODE_ERROR',
+            '4: player error MEDIA_NOT_SUPPORTED',
+            '5: nothing'
+        ]);
     }
-    pinned("audio: the element's errors", got, [
-        '1: nothing',
-        '2: player error NETWORK_ERROR',
-        '3: player error MEDIA_DECODE_ERROR',
-        '4: player error MEDIA_NOT_SUPPORTED',
-        '5: nothing'
-    ]);
 }
 
 // ---- the audio player: the page's own element
@@ -285,7 +292,7 @@ async function underTheManager() {
 // V doesn't read: currentSrc() is the private source (V 383-385), set at V 661 and cleared by no line of V, so it still
 // answers the URL, and the manager's isPlaying (P 987-991) says yes.
 async function videoStopFalseTwice() {
-    const t = page(null, null, true);
+    const t = videoPage();
     await playing(t);
     await t.player.stop(false);
     await t.player.stop(false);
@@ -302,7 +309,7 @@ async function videoStopFalseTwice() {
 // V 956-958, V 963-1006: the element leaves its container (V 991), the container the page (V 994-998), and hide-scroll
 // goes from the body; the next play makes a new container, the body's first child (V 1853).
 async function videoStopTrueDestroys() {
-    const t = page(null, null, true);
+    const t = videoPage();
     await playing(t);
     const first = t.element();
     await t.player.stop(true);
@@ -322,7 +329,7 @@ async function videoStopTrueDestroys() {
 // V 1884). A container used again (V 1894) gets no onTop. Without htmlvideoautoplay, the element has controls until it
 // plays (V 1820-1821, V 1109).
 async function videoFullscreenOrNot() {
-    const t = page(null, null, true);
+    const t = videoPage();
     const played = t.player.play(videoInfo('s1'));
     const atOnce = !!t.container();
     await Promise.resolve();
@@ -337,9 +344,9 @@ async function videoFullscreenOrNot() {
     await turns();
     await again;
     const reused = [t.container().className, t.document.body.className];
-    const t2 = page({ features: ['htmlvideoautoplay'] }, null, true);
+    const t2 = videoPage({ features: ['htmlvideoautoplay'] });
     await playing(t2, { fullscreen: false });
-    const t3 = page(null, null, true);
+    const t3 = videoPage();
     const fullAgain = t3.player.play(videoInfo('s1', { fullscreen: false }));
     await turns();
     await fullAgain;
@@ -362,9 +369,9 @@ async function videoFullscreenOrNot() {
 // element changes to is saved (V 1055-1062, H 10-14). The trace has the player's event first: the fake media logs an
 // element's event after its listeners ran.
 async function videoSavedVolume() {
-    const t = page({ settings: { volume: 0.25 } }, null, true);
+    const t = videoPage({ settings: { volume: 0.25 } });
     await playing(t);
-    const t2 = page({ settings: { volume: 0.25 }, features: ['physicalvolumecontrol'] }, null, true);
+    const t2 = videoPage({ settings: { volume: 0.25 }, features: ['physicalvolumecontrol'] });
     await playing(t2);
     t.player.setVolume(50);
     await turns();
@@ -373,48 +380,12 @@ async function videoSavedVolume() {
     ], [1, '0.125', ['player volumechange', 'element volumechange 0.13']]);
 }
 
-// ---- the video player: a start position
-
-// V 600-602: #t=<seconds> on the source; at the first 'playing' the helper seeks there (H 135-168).
-async function videoStartPosition() {
-    const t = page(null, null, true);
-    const played = t.player.play(videoInfo('s1', { playerStartPositionTicks: 300000000 }));
-    await turns();
-    await played;
-    await turns();
-    const el = t.element();
-    check('video: a start position: #t=30 on the source, and the element seeks to 30 s at its start',
-        el.getAttribute('src') === 'http://srv/Videos/s1/stream.mp4?Static=true#t=30' && el.currentTime === 30
-        && t.player.currentSrc() === 'http://srv/Videos/s1/stream.mp4?Static=true#t=30', { src: el.getAttribute('src'), time: el.currentTime });
-}
-
-// ---- the video player: the element's errors
-
-// V 1193-1233 (as A 367-403) and H 112-119.
-async function videoElementErrors() {
-    const got = [];
-    for (const code of [1, 2, 3, 4, 5]) {
-        const t = page(null, null, true);
-        await playing(t);
-        t.media.fail(t.element(), code);
-        await turns();
-        got.push(code + ': ' + (t.since().filter(l => l.startsWith('player error')).join() || 'nothing'));
-    }
-    pinned("video: the element's errors", got, [
-        '1: nothing',
-        '2: player error NETWORK_ERROR',
-        '3: player error MEDIA_DECODE_ERROR',
-        '4: player error MEDIA_NOT_SUPPORTED',
-        '5: nothing'
-    ]);
-}
-
 // ---- the video player: what it supports
 
 // V 1946-1976 on jsdom with the fake media: a numeric playbackRate, no picture in picture, no Safari. V 2186-2221: the
 // rates offered.
 async function videoSupports() {
-    const t = page(null, null, true);
+    const t = videoPage();
     const names = ['PictureInPicture', 'AirPlay', 'PlaybackRate', 'SetBrightness', 'SetAspectRatio', 'SecondarySubtitles'];
     pinned('video: supports PlaybackRate, SetBrightness, SetAspectRatio, SecondarySubtitles; the rates 12.4 offers', [
         names.filter(f => t.player.supports(f)), t.player.getSupportedPlaybackRates().map(r => r.name + '=' + r.id).join(),
@@ -459,7 +430,7 @@ async function bothPlayersUnderTheManager() {
 
 const SECTIONS = [stopTrueFades, nothingPassedOnWhileFading, aFadeCutShort, destroyBeforeAnyPlay, noFadeOnATv, aStartPosition,
     aRefusedPlay, theElementsErrors, thePagesOwnElement, underTheManager, videoStopFalseTwice, videoStopTrueDestroys,
-    videoFullscreenOrNot, videoSavedVolume, videoStartPosition, videoElementErrors, videoSupports, bothPlayersUnderTheManager];
+    videoFullscreenOrNot, videoSavedVolume, videoSupports, bothPlayersUnderTheManager];
 
 run(async () => {
     for (const section of SECTIONS) {
