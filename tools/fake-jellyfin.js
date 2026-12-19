@@ -147,13 +147,13 @@
  * here). options.appHost (makeDeps' appHost): setVolume and getVolume leave a device with physical volume control
  * alone (appHost.supports('physicalvolumecontrol'): getVolume answers 1); without the option there is none. pm.player
  * is null; pm.progress() reports for the current player, and does nothing with none. The other queue methods, the
- * records and the fake server are the same in both. The fake server answers for every item as for an audio one: a
- * Video's address and mime type are an audio stream's.
+ * records and the fake server are the same in both.
  * Without a list, these stay other than 12.4's, as DogEar's suites use them: a next item the one player does not take
  * goes on to nextTrack (above); and with no current player getPlayerState, duration, getCurrentTicks and currentTime
  * answer for the attached player, seekPercent and seekMs go no further, increasePlaybackRate and decreasePlaybackRate
  * throw a TypeError and getVolume returns nothing.
- * The "server" answers PlaybackInfo: direct play when the profile's DirectPlayProfiles take the item's Container and
+ * The "server" answers PlaybackInfo, for every item as for an audio one (a Video's address and mime type are an audio
+ * stream's): direct play when the profile's DirectPlayProfiles take the item's Container and
  * AudioCodec, else a transcode with the profile's first Streaming audio TranscodingProfile (HLS included, as the server
  * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
  * 'Transcode', or {method, copyTimestamps}), and play({method}) decides for one call. A retry (EnableDirectPlay false)
@@ -731,6 +731,8 @@ function makePlaybackManager(window, player, options) {
                 throw new Error('options.' + name + ' cannot be used with options.players');
             }
         });
+        // each player, before any is set up: a list that is refused leaves its players as they were
+        options.players.forEach(refusePlayer);
     }
     // jellyfin-web makes _currentPlayer in setCurrentPlayerInternal, when a player first becomes current (or none does):
     // a fresh page has no such property until then.
@@ -1252,8 +1254,7 @@ function makePlaybackManager(window, player, options) {
         });
         Events.on(p, 'stopped', onPlaybackStopped);
     }
-    // A player joins the list: only a local one that leaves its queue to playbackManager (enableLocalPlaylistManagement,
-    // 42-48). The list is kept by priority, lowest first (3718-3721); equal ones stay in the order they came.
+    // A list takes only a local player that leaves its queue to playbackManager (enableLocalPlaylistManagement, 42-48).
     function refusePlayer(p) {
         if (p.isLocalPlayer === false) {
             throw otherDevice(p);
@@ -1262,14 +1263,16 @@ function makePlaybackManager(window, player, options) {
             throw notModelled('a player that manages its own queue (' + p.name + ')');
         }
     }
+    // A player joins the list, which is kept by priority, lowest first (3718-3721); equal ones stay in the order they
+    // came.
     function addPlayer(p) {
-        refusePlayer(p);
         players.push(p);
         players.sort((a, b) => (a.priority || 0) - (b.priority || 0));
         initMediaPlayer(p);
     }
     pm.attach = function (p) {
         if (listed) {
+            refusePlayer(p);
             addPlayer(p);
         } else {
             player = p;
@@ -1756,7 +1759,6 @@ function makePlaybackManager(window, player, options) {
                 sendProgressUpdate(current, 'timeupdate');
             }
         };
-        options.players.forEach(refusePlayer); // each one first: a list that is refused leaves its players as they were
         options.players.forEach(addPlayer);
     }
 

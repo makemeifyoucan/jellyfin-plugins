@@ -15,7 +15,7 @@
 // A new section: a function of its own under a "// ---- " header, added to SECTIONS at the end and to this map.
 //
 // Map of the sections, in order:
-//   shared helpers (turns, the items, the stand-in player, the trace, the pages, pinned, called)
+//   shared helpers (turns, thrown and rejected, the items, the stand-in player, the trace, the pages, pinned, called)
 //   One player (the second argument):
 //     a play; stop(); a queue of two played through; a play over a playing item; a seek the player does itself; a seek
 //     that changes the stream; a play that fails; an item the player does not take; a next item the player does not
@@ -44,6 +44,16 @@ const { check, run } = checks({ onPass: () => virtualClock.progress() });
 // Lets the fake's server round trips and queued events run: each turn is one setTimeout(0).
 const turns = async (n = 20) => { for (let i = 0; i < n; i++) { await new Promise(r => setTimeout(r, 0)); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// What a call threw, or a promise was rejected with: the error's message.
+const thrown = fn => {
+    try {
+        fn();
+        return 'nothing thrown';
+    } catch (e) {
+        return e.message;
+    }
+};
+const rejected = promise => promise.then(() => 'resolved', e => e.message);
 
 // Items: a book direct-plays under PROFILE (m4b), a FLAC book is transcoded to mp3 over http, a video is no audio.
 const book = (id, more) => Object.assign({ Id: id, Name: 'Book ' + id, Type: 'AudioBook', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 6000000000, Container: 'm4b', AudioCodec: 'aac' }, more);
@@ -1129,8 +1139,9 @@ async function tracksWithNoCurrentPlayer() {
     t.by.audio.unload();
     await turns();
     t.since();
-    pinned('a list: nextTrack and previousTrack with a queue and no current player',
-        [thrown(() => t.pm.nextTrack()), thrown(() => t.pm.previousTrack())].concat(await turns(), t.since()).filter(Boolean), [
+    const threw = [thrown(() => t.pm.nextTrack()), thrown(() => t.pm.previousTrack())];
+    await turns();
+    pinned('a list: nextTrack and previousTrack with a queue and no current player', threw.concat(t.since()), [
         'player cannot be null',
         'player cannot be null',
         '(current: none; queue: b1,b2,v1 at 1)'
@@ -1407,15 +1418,6 @@ async function physicalVolumeControl() {
 
 // ---- a list: what is refused
 
-const thrown = fn => {
-    try {
-        fn();
-        return 'nothing thrown';
-    } catch (e) {
-        return e.message;
-    }
-};
-const rejected = promise => promise.then(() => 'resolved', e => e.message);
 async function whatIsRefused() {
     const t = page();
     const a = t.add('a', { name: 'a', id: 'a' });
