@@ -955,6 +955,13 @@ function makePlaybackManager(window, player, options) {
         state.MediaSource = source;
         return state;
     }
+    // jellyfin-web's onPlaybackStopped (3534-3612) and onPlaybackError (3496-3532) are a player's event handlers,
+    // applied to the player the event is on (Events.trigger does that; a direct call names it with call()). With a
+    // list they work for that player, as 12.4's; without one for the player attached, whichever the event came on (a
+    // player pm.attach replaced still has its handlers). The same holds where work goes on after a wait (a device
+    // profile, a stop, a player's play()) or after an event the manager triggers: without a list it goes on for the
+    // player attached by then.
+    const attachedOr = p => (listed ? p : player);
     // The manager's own read of a player's state. With a list it goes through the manager, as 12.4's does
     // (self.getPlayerState: 3388, 3544, 3615, 3777), so a wrapper on pm.getPlayerState sees it.
     const stateOf = (p, item, source) => (listed ? pm.getPlayerState(p, item, source) : getPlayerState(p));
@@ -1095,12 +1102,12 @@ function makePlaybackManager(window, player, options) {
             p.isChangingStream = false;
             p.streamInfo = streamInfo;
             pm.streamInfos.push(streamInfo);
-            return p.play(streamInfo).then(() => {
+            const started = () => {
                 onStarted();
                 onPlaybackStarted(attachedOr(p), streamInfo, source);
-            }, err => {
-                onStarted();
-                onPlaybackStarted(attachedOr(p), streamInfo, source);
+            };
+            return p.play(streamInfo).then(started, err => {
+                started();
                 window.setTimeout(() => onPlaybackError.call(p, err, { type: getMediaError(err), streamInfo }), errorDelay); // 2779
             });
         });
@@ -1160,13 +1167,6 @@ function makePlaybackManager(window, player, options) {
         const p = getPlayer(nextItem.item, nextItem.item.playOptions || { fullscreen: true });
         return p ? { isAnother: () => p !== stopped } : null;
     }
-    // jellyfin-web's onPlaybackStopped (3534-3612) and onPlaybackError (3496-3532) are a player's event handlers,
-    // applied to the player the event is on (Events.trigger does that; a direct call names it with call()). With a
-    // list they work for that player, as 12.4's; without one for the player attached, whichever the event came on (a
-    // player pm.attach replaced still has its handlers). The same holds where work goes on after a wait (a device
-    // profile, a stop, a player's play()) or after an event the manager triggers: without a list it goes on for the
-    // player attached by then.
-    const attachedOr = p => (listed ? p : player);
     function onPlaybackStopped(e, displayErrorCode) {
         let player = attachedOr(this);
         if (player.isChangingStream) {
