@@ -20,7 +20,7 @@
 //     a play; stop(); a queue of two played through; a play over a playing item; a seek the player does itself; a seek
 //     that changes the stream; a play that fails; an item the player does not take; a next item the player does not
 //     take; the public methods with no current player; the waits of a play; a player attached later; a player that
-//     pm.attach replaced
+//     pm.attach replaced; a player that pm.attach replaced inside a handler
 //   The stand-ins (options.jellyfinPlayer, options.videoPlayer):
 //     Jellyfin's own player; the Android app's video player
 //   A list of players (options.players):
@@ -750,6 +750,62 @@ async function aReplacedPlayersEvents() {
         'fourth play f1 Transcode from 1200000000',
         'report progress: f1 at 1200000000, on timeupdate',
         '(current: pin; queue: f1 at 0)'
+    ]);
+}
+
+// ---- a player that pm.attach replaced inside a handler
+
+// Without a list, a handler of one of the manager's events that attaches another player changes the player for the
+// rest of the step it is in: what follows the event is done to the attached one.
+async function aPlayerReplacedInAHandler() {
+    const replacedIn = async (target, event, ended) => {
+        const t = setup();
+        const next = t.add('next');
+        if (ended) {
+            await t.pm.play({ items: [book('b1')] });
+            await turns();
+            t.since();
+        }
+        let once = false;
+        t.Events.on(target(t), event, () => {
+            if (!once) {
+                once = true;
+                t.pm.attach(next);
+            }
+        });
+        if (ended) {
+            t.player.unload();
+        } else {
+            await t.pm.play({ items: [book('b1')] });
+        }
+        await turns();
+        return t.since();
+    };
+    pinned("a player replaced in a 'playerchange' handler as its play starts", await replacedIn(t => t.pm, 'playerchange'), [
+        'pin getDeviceProfile b1',
+        'pin play b1 DirectPlay from 0',
+        'pm playerchange: pin, was none',
+        'report start: b1 at 0',
+        'next playbackstart: b1',
+        'pm playbackstart: next, b1',
+        '(current: pin; queue: b1 at 0)'
+    ]);
+    pinned("a player replaced in its own 'playbackstart' handler", await replacedIn(t => t.player, 'playbackstart'), [
+        'pin getDeviceProfile b1',
+        'pin play b1 DirectPlay from 0',
+        'pm playerchange: pin, was none',
+        'report start: b1 at 0',
+        'pin playbackstart: b1',
+        'pm playbackstart: next, b1',
+        '(current: pin; queue: b1 at 0)'
+    ]);
+    pinned("a player replaced in its own 'playbackstop' handler as its item ends", await replacedIn(t => t.player, 'playbackstop', true), [
+        'report stopped: b1 at 0, stopped',
+        'pin playbackstop: b1',
+        'pm playbackstop: pin, b1, next nothing',
+        'next destroy',
+        'pm playerchange: none, was pin',
+        '(current: none; queue: empty at -1)'
     ]);
 }
 
@@ -1771,7 +1827,7 @@ async function aPlayerListedTwice() {
 
 const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlayerDoes, aSeekThatChangesTheStream, aPlayThatFails,
     anItemThePlayerDoesNotTake, aNextItemThePlayerDoesNotTake, methodsWithNoCurrentPlayer, theWaitsOfAPlay, aPlayerAttachedLater,
-    aReplacedPlayersEvents,
+    aReplacedPlayersEvents, aPlayerReplacedInAHandler,
     jellyfinsOwnPlayer, theVideoPlayer,
     theOrderByPriority, thePlayerForAnItem, fromOnePlayerToAnother, aQueueAcrossTwoPlayers, aNextItemNobodyTakes, aNextItemNotModelled,
     aFirstItemNobodyTakes,

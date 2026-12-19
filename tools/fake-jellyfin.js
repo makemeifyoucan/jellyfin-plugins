@@ -103,9 +103,9 @@
  * makePlaybackManager(window, null, { players: [a, b] }) is a jellyfin-web with a list of local players, each of its
  * paths from its 12.4 body. options.players may be empty. What changes with it, row by row (without a list, then
  * with one):
- * - The players. Without: one, the second argument, or pm.attach(p), which replaces it, for work under way too (a
- *   play or a change of stream that waits for a device profile, a stop or a player's play() goes on in the new one,
- *   and the old one's events are handled for the new one). With: a list by priority,
+ * - The players. Without: one, the second argument, or pm.attach(p), which replaces it, for work under way too: what
+ *   follows a wait (a device profile, a stop, a player's play()) or an event of the manager is done to the player
+ *   attached by then. With: a list by priority,
  *   lowest first, equal ones in the order given (initMediaPlayer, 3717-3721): sorted as the manager is made, and as
  *   pm.attach(p) adds one. The second argument must be null. A player is in the list once: a second time is refused
  *   ("not modelled: a player listed twice"), as the manager is made and by pm.attach.
@@ -974,6 +974,7 @@ function makePlaybackManager(window, player, options) {
     // ---- starting, stopping, errors
     function onPlaybackStarted(p, streamInfo, source) {
         setCurrent(p);
+        p = attachedOr(p); // 'playerchange' has been heard
         p.streamInfo = streamInfo;
         streamInfo.playbackStartTimeTicks = Date.now() * 10000;
         p.audioStreamIndex = source ? source.DefaultAudioStreamIndex : null;
@@ -981,6 +982,7 @@ function makePlaybackManager(window, player, options) {
         const state = stateOf(p, streamInfo.item, streamInfo.mediaSource);
         report('start', state);
         Events.trigger(p, 'playbackstart', [state]);
+        p = attachedOr(p);
         Events.trigger(pm, 'playbackstart', [p, state]);
         streamInfo.started = true;
         ticking.add(p); // 3400
@@ -1162,10 +1164,11 @@ function makePlaybackManager(window, player, options) {
     // applied to the player the event is on (Events.trigger does that; a direct call names it with call()). With a
     // list they work for that player, as 12.4's; without one for the player attached, whichever the event came on (a
     // player pm.attach replaced still has its handlers). The same holds where work goes on after a wait (a device
-    // profile, a stop, a player's play()): without a list it goes on for the player attached by then.
+    // profile, a stop, a player's play()) or after an event the manager triggers: without a list it goes on for the
+    // player attached by then.
     const attachedOr = p => (listed ? p : player);
     function onPlaybackStopped(e, displayErrorCode) {
-        const player = attachedOr(this);
+        let player = attachedOr(this);
         if (player.isChangingStream) {
             return;
         }
@@ -1187,6 +1190,7 @@ function makePlaybackManager(window, player, options) {
         Events.trigger(player, 'playbackstop', [state]);
         pm.stops.push(info);
         Events.trigger(pm, 'playbackstop', [info]);
+        player = attachedOr(player);
         const newPlayer = nextPlayer(nextItem, player);
         if (!newPlayer) {
             player.streamInfo = null;
