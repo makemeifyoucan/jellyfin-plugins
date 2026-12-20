@@ -5188,6 +5188,67 @@ run(async () => {
         done(t, 'a second book from idle, then the first again');
     }
     {
+        // ... and a book picked, stopped before its play() came (that play left unanswered, never settled), picked again,
+        // then another book as its file loads: the play settled is the one that asked for the file, the newest one asked
+        // before its play() came, so no play is left under way once the other book plays.
+        const A = book('a1', 300), B = book('b2', 300);
+        const t = await setup({ items: { w0: book('w0', 30), a1: A, b2: B }, durationOf: (url, id) => (id === 'a1' ? null : undefined) });
+        await watched(t);
+        t.clock(16000);
+        t.pm.hold('playbackInfo');
+        t.pm.play({ items: [A], startPositionTicks: 2 * MIN });
+        await turns();
+        await t.pm.stop();
+        t.pm.release('playbackInfo');
+        await turns();
+        const refused = notPlayed(t) === 1 && t.hub.item() === null;
+        t.clock(2000);
+        t.pm.play({ items: [Object.assign({}, A)], startPositionTicks: 2 * MIN });
+        await turns();
+        t.pm.release('playbackInfo');
+        await turns();
+        const loading = t.hub.item() && t.hub.item().Id === 'a1';
+        t.clock(100);
+        t.pm.play({ items: [B], startPositionTicks: 100 * MIN });
+        await turns();
+        t.pm.release('playbackInfo');
+        await turns(80);
+        check('a book stopped before its play() came, picked again, then another book as its file loads: no play is left under way once that one plays',
+            refused && loading && t.hub.item() === B && !t.hub.changing() && reportsOf(t, 'start', 'a1').length === 0,
+            { refused, loading, item: t.hub.item() && t.hub.item().Id, changing: t.hub.changing() });
+        done(t, 'a book stopped, picked again, then another');
+    }
+    {
+        // ... and A, B, then A again from idle, the third pick's play() coming before the first one's (its server answer
+        // first), then B's replacing its load: the play settled is the third, whose file loaded; the first is still on
+        // its way. Limit: a Stop then doesn't keep it back, as a Stop ends the latest move alone (see "a stop between two
+        // items"), and that one is over: the first pick plays after the Stop.
+        const A = book('a1', 300), B = book('b2', 300), A3 = Object.assign({}, A), gates = {};
+        const gate = key => new Promise(r => { gates[key] = r; });
+        const waits = { a1: gate('a1'), b2: gate('b2') };
+        const profile = (item, options) => (!options && (item === A || item === B) ? waits[item.Id].then(() => browserProfile()) : browserProfile());
+        const t = await setup({ items: { w0: book('w0', 30), a1: A, b2: B }, profile, durationOf: (url, id) => (id === 'a1' ? null : undefined) });
+        await watched(t);
+        t.clock(16000);
+        t.pm.play({ items: [A], startPositionTicks: 2 * MIN });
+        t.clock(100);
+        t.pm.play({ items: [B], startPositionTicks: 100 * MIN });
+        t.clock(100);
+        t.pm.play({ items: [A3], startPositionTicks: 2 * MIN });
+        await turns();
+        const loading = t.hub.item() === A3 && t.pm.getCurrentPlayer() == null;
+        gates.b2();
+        await turns(80);
+        const bPlays = t.hub.item() === B && !!t.hub.changing();
+        await t.pm.stop();
+        gates.a1();
+        await turns(80);
+        check('limit: A, B, then A again from idle, the third pick\'s play() first, B\'s replacing its load, then Stop: the first pick, still on its way, loads',
+            loading && bPlays && t.hub.item() === A && t.el().getAttribute('src') !== null && notPlayed(t) === 0,
+            { loading, bPlays, isA: t.hub.item() === A, starts: reportsOf(t, 'start').map(r => r.ItemId), notPlayed: notPlayed(t) });
+        done(t, 'a second book from idle, the first again, out of order');
+    }
+    {
         // ... and with this player current (another book playing), jellyfin-web stops the first one's start before the
         // second's (onPlaybackChanging): the first one's start is reported at its own place, as before.
         const Z = book('z0', 300), A = book('a1', 300), B = book('b2', 300);

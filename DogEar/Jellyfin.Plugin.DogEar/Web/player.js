@@ -1489,7 +1489,7 @@
         // the stream that gave way, to another player's start or a newer start here (replaced): its play() isn't answered
         var gaveWay = null;
         var stoppedStream = null; // the stream on its way when a Stop ended its move (see emptied)
-        // the moves of the plays asked of playbackManager, oldest first, by the id of the item each starts with
+        // the moves of the plays asked of playbackManager under way, by the id of the item each starts with
         var starts = {};
 
         // Another local player, current, holding an item and playing it (as jellyfin-web's isPlaying reads it: with a
@@ -1523,12 +1523,14 @@
 
         // The stream gave way, and the play that asked for its item is over: it never settles now, so it isn't under way
         // any more (see "changes of item"), and if its move is still the latest, no file is on its way here (see "a
-        // pause as a file comes"). That play is the oldest one of the item not settled, asked before the stream's play()
-        // came (asked): plays come to play() in the order they were asked, and a newer play of it (the book picked again)
-        // is still under way, as is one asked after (the page's first play isn't noted: it comes before the watch).
+        // pause as a file comes"). jellyfin-web passes nothing to play() that names its play: taken to be the newest play
+        // of the item asked before the stream's play() came (asked), not settled. A play asked after is still under way
+        // (the book picked again), and an older one is over (left unanswered at a Stop, or replaced by that newer one).
+        // Limit: with two plays of the book on their way at once, the newer is taken.
         function gaveWayFor(stream, asked) {
-            var m = (starts[bareId(stream.item && stream.item.Id)] || []).filter(function (s) { return !s.settled; })[0];
-            m = m && m.at <= asked ? m : null;
+            var m = (starts[bareId(stream.item && stream.item.Id)] || []).filter(function (s) {
+                return !s.settled && s.at <= asked && asked - s.at < PLAY_SETTLES;
+            }).pop();
             if (m) {
                 m.settle();
             }
