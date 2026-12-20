@@ -305,18 +305,15 @@
             // The status first: settings fetched after a "read" are never the defaults shown before the read.
             function load(visit) {
                 return getStatus().then(function (s) {
-                    return Promise.all([
-                        ApiClient.getPluginConfiguration(pluginId),
-                        ApiClient.getJSON(ApiClient.getUrl('Library/VirtualFolders'))
-                    ]).then(function (r) {
-                        if (visit !== visits) {
-                            return false;
-                        }
-                        fill(r[0], r[1]);
-                        loaded = true;
-                        showStatus(s, visit);
-                        return true;
-                    });
+                    return Promise.all([s, ApiClient.getPluginConfiguration(pluginId), ApiClient.getJSON(ApiClient.getUrl('Library/VirtualFolders'))]);
+                }).then(function (r) {
+                    if (visit !== visits) {
+                        return false;
+                    }
+                    fill(r[1], r[2]);
+                    loaded = true;
+                    showStatus(r[0], visit);
+                    return true;
                 });
             }
 

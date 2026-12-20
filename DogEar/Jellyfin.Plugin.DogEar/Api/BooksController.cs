@@ -218,13 +218,11 @@ public sealed class BooksController : DogEarControllerBase
             return Ok(new LocateDto { LibraryId = itemId });
         }
 
-        var book = Books.Index.FindByAnyId(itemId);
+        var book = Books.Index.FindListed(itemId);
         if (book is not null && Books.CanAccess(book, user, libraryIds))
         {
             return Ok(new LocateDto { LibraryId = book.LibraryId, BookId = book.Id, Author = book.Author, Series = book.Series });
         }
-
-        Books.Index.ThrowIfNeverListed(); // an index never built says nothing about the item
 
         var item = _library.GetItemById(itemId);
         if (item is not Folder || string.IsNullOrEmpty(item.Path))

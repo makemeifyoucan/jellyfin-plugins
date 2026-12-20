@@ -66,10 +66,9 @@ public abstract class DogEarControllerBase : ControllerBase
 
         try
         {
-            var book = Books.Index.FindByAnyId(id);
+            var book = Books.Index.FindListed(id);
             if (book is null)
             {
-                Books.Index.ThrowIfNeverListed(); // an index never built says nothing about the id
                 return (user, null, NotFound());
             }
 

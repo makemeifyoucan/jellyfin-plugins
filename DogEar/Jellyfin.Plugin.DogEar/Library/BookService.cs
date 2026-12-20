@@ -142,9 +142,7 @@ public sealed partial class BookService
     public IEnumerable<Book> GetVisibleBooks(User user, Guid? libraryId = null)
     {
         var visibleLibraries = GetUserLibraryIds(user);
-        var books = _index.GetBooks(libraryId);
-        _index.ThrowIfNeverListed();
-        return books.Where(b => CanList(b, user, visibleLibraries));
+        return _index.GetListedBooks(libraryId).Where(b => CanList(b, user, visibleLibraries));
     }
 
     /// <summary>
@@ -155,9 +153,7 @@ public sealed partial class BookService
     public List<Book> GetSeriesBooks(User user, string series, string? author, HashSet<Guid>? libraries = null)
     {
         libraries ??= GetUserLibraryIds(user);
-        var all = _index.GetBooks();
-        _index.ThrowIfNeverListed();
-        var books = all
+        var books = _index.GetListedBooks()
             .Where(b => string.Equals(b.Series, series, StringComparison.OrdinalIgnoreCase)
                         && (author is null || string.Equals(b.Author ?? string.Empty, author, StringComparison.OrdinalIgnoreCase))
                         && CanList(b, user, libraries));

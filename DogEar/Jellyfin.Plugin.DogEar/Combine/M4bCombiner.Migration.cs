@@ -296,21 +296,27 @@ public sealed partial class M4bCombiner
         var recorded = m.Bookmarks.GroupBy(b => b.UserId).ToDictionary(g => g.Key, g => g.ToList());
         foreach (var user in _store.UsersWithBookmarks(m.OldBookId))
         {
-            var mine = recorded.GetValueOrDefault(user) ?? new();
-            _store.MoveBookmarks(user, m.OldBookId, book.Id, live => mine.Count > 0 && mine.All(r => r.Id.Length == 0)
-                // A record written before bookmarks had ids can't tell its bookmarks from ones added
-                // since, so its list replaces the listener's, as then, each given an id of its own.
-                ? mine.Select(r => Placed(book, Guid.NewGuid().ToString("N"), r.BookPositionTicks, r.Note, r.CreatedUtc))
-                : live.Select(b => mine.Find(r => r.Id == b.Id) is { } r
-                    ? Placed(book, r.Id, r.BookPositionTicks, r.Note, r.CreatedUtc)
-                    : Placed(book, b.Id, OldPlace(m, book, b), b.Note, b.CreatedUtc)));
+            var mine = recorded.GetValueOrDefault(user) ?? [];
+            if (mine.Count > 0 && mine.All(r => r.Id.Length == 0))
+            {
+                // A record written before bookmarks had ids can't tell its bookmarks from ones added since, so its list
+                // replaces the listener's, as then, each given an id of its own.
+                _store.MoveBookmarks(user, m.OldBookId, book.Id, _ => mine.Select(r => Placed(book, null, r.BookPositionTicks, r.Note, r.CreatedUtc)));
+                continue;
+            }
+
+            _store.MoveBookmarks(user, m.OldBookId, book.Id, live => live.Select(b => mine.Find(r => r.Id == b.Id) is { } r
+                ? Placed(book, r.Id, r.BookPositionTicks, r.Note, r.CreatedUtc)
+                : Placed(book, b.Id, OldPlace(m, book, b), b.Note, b.CreatedUtc)));
         }
     }
 
-    private static Bookmark Placed(Book book, string id, long bookPositionTicks, string note, DateTime createdUtc)
+    // A null id: a new one.
+    private static Bookmark Placed(Book book, string? id, long bookPositionTicks, string note, DateTime createdUtc)
     {
         var (index, pos) = book.Locate(bookPositionTicks);
-        var moved = new Bookmark { Id = id, FileIndex = index, PositionTicks = pos, Note = note, CreatedUtc = createdUtc };
+        var moved = new Bookmark { FileIndex = index, PositionTicks = pos, Note = note, CreatedUtc = createdUtc };
+        moved.Id = id ?? moved.Id;
         moved.Follow(book.KeyAt(index));
         return moved;
     }
@@ -318,9 +324,11 @@ public sealed partial class M4bCombiner
     // A bookmark's place in the book as it was. A record written before the old files' starts were kept
     // can only guess: the same place in the new file of the same number (files converted each on their own are as long in
     // any format; one combined file is file 0). That reaches only a bookmark added in the minutes before the rescan.
-    private static long OldPlace(PendingMigration m, Book book, Bookmark b) => m.OldStarts.Count > 0
-        ? m.OldStarts[Math.Clamp(b.FileIndex, 0, m.OldStarts.Count - 1)] + b.PositionTicks
-        : book.StartOf(Math.Clamp(b.FileIndex, 0, book.Files.Count - 1)) + b.PositionTicks;
+    private static long OldPlace(PendingMigration m, Book book, Bookmark b)
+    {
+        var (count, startOf) = m.OldStarts.Count > 0 ? (m.OldStarts.Count, (Func<int, long>)(i => m.OldStarts[i])) : (book.Files.Count, book.StartOf);
+        return startOf(Math.Clamp(b.FileIndex, 0, count - 1)) + b.PositionTicks;
+    }
 
     public sealed class PendingMigration
     {

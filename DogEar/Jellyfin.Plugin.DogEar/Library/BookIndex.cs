@@ -74,12 +74,9 @@ public sealed partial class BookIndex : IDisposable
         return libs is not null;
     }
 
-    /// <summary>
-    /// Throws <see cref="LibrariesUnreadableException"/> while no build has worked yet (the library list couldn't be read,
-    /// or a build failed, and the next try waits for <see cref="MinRebuildInterval"/>): an empty index then says nothing
-    /// about which books there are (R4).
-    /// </summary>
-    public void ThrowIfNeverListed()
+    // While no build has worked yet (the library list couldn't be read, or a build failed, and the next try waits for
+    // MinRebuildInterval), an empty index says nothing about which books there are (R4).
+    private void ThrowIfNeverListed()
     {
         if (ReferenceEquals(_snapshot, Snapshot.Empty))
         {
@@ -131,6 +128,17 @@ public sealed partial class BookIndex : IDisposable
     }
 
     /// <summary>
+    /// <see cref="GetBooks"/> for an answer that says which books there are: throws <see cref="LibrariesUnreadableException"/>
+    /// while no index build has worked yet.
+    /// </summary>
+    public IReadOnlyList<Book> GetListedBooks(Guid? libraryId = null)
+    {
+        var books = GetBooks(libraryId); // builds the index first, when it can
+        ThrowIfNeverListed();
+        return books;
+    }
+
+    /// <summary>
     /// The path-independent key of a file in the index, if known.
     /// </summary>
     public FileKey? KeyOf(Guid fileId)
@@ -142,6 +150,21 @@ public sealed partial class BookIndex : IDisposable
     {
         var snap = GetSnapshot();
         return snap.ById.TryGetValue(id, out var b) ? b : null;
+    }
+
+    /// <summary>
+    /// <see cref="FindByAnyId"/> for an answer that says whether an id is a book: on a miss, throws
+    /// <see cref="LibrariesUnreadableException"/> while no index build has worked yet.
+    /// </summary>
+    public Book? FindListed(Guid id)
+    {
+        var book = FindByAnyId(id);
+        if (book is null)
+        {
+            ThrowIfNeverListed();
+        }
+
+        return book;
     }
 
     /// <summary>
