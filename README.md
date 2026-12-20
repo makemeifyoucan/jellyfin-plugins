@@ -225,7 +225,10 @@ with "N passed, M failed", and exits non-zero on a failure, which is what `build
 from `tools/checks.js` (`const { check, run } = require('../../../tools/checks').checks()`, then `run(async () => {
 ... })`): each FAIL detail on its line, a stray promise rejection or a run that stops early as a FAIL naming where
 (`onPass` and `onRejection` are in its header). A suite of a script that plays media can take the browser's media
-elements and jellyfin-web 12.4's playbackManager from `tools/fake-jellyfin.js` (its header says how). `build.sh` and
+elements and jellyfin-web 12.4's playbackManager from `tools/fake-jellyfin.js` (its header says how), with a list of
+players (`options.players`), named gates that hold a server round trip (`options.hold`, `pm.release`), and Jellyfin's
+own audio and video players, written from 12.4, from `tools/fake-jellyfin-players.js` (`makeHtmlAudioPlayer`,
+`makeHtmlVideoPlayer`; its header says what each leaves out). `build.sh` and
 `tools/package.py` find it by its `build.yaml`. Device scripts it sends without their comments are marked
 `Strip="true"` in its project (`<EmbeddedResource Include="Web\x.js" Strip="true" />`), and it sends the resource as
 it is: the build strips them, with no copy of the rule in the plugin. Add
