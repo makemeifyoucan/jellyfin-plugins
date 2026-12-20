@@ -27,6 +27,7 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
     private readonly BookProcessor _processor;
     private readonly ILogger<NewBookWatcher> _logger;
     private readonly ConcurrentDictionary<Guid, byte> _pending = new();
+    private volatile bool _heldBack; // a flush found books queued while held: the hold's end or a settings change runs them
     private readonly Timer _timer;
 
     public NewBookWatcher(ILibraryManager library, BookIndex index, BookProcessor processor, ILogger<NewBookWatcher> logger)
@@ -78,14 +79,12 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
     {
         if (Storage.DataHold.LookupsHeld)
         {
+            _heldBack = !_pending.IsEmpty;
             return 0;
         }
 
-        var ids = _pending.Keys.ToList();
-        foreach (var id in ids)
-        {
-            _pending.TryRemove(id, out _);
-        }
+        _heldBack = false;
+        var ids = _pending.Keys.Where(id => _pending.TryRemove(id, out _)).ToList(); // each claimed by one flush only
 
         if (ids.Count == 0)
         {
@@ -117,11 +116,19 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
         return processed;
     }
 
-    private void OnHoldEnded() => _ = FlushAsync();
+    // The hold's end, or settings saved or read again: books a flush held back while DogEar couldn't read its settings or
+    // data are processed now. Others wait for their quiet period (their files may still be copying).
+    private void OnHoldEnded() => FlushHeldBack();
 
-    // Settings saved, or read again: books added while they couldn't be read are processed now (FlushAsync returns at
-    // once when the queue is empty, or while still held).
-    private void OnConfigurationChanged(object? sender, MediaBrowser.Model.Plugins.BasePluginConfiguration e) => _ = FlushAsync();
+    private void OnConfigurationChanged(object? sender, MediaBrowser.Model.Plugins.BasePluginConfiguration e) => FlushHeldBack();
+
+    private void FlushHeldBack()
+    {
+        if (_heldBack)
+        {
+            _ = FlushAsync();
+        }
+    }
 
     private void OnItemAdded(object? sender, ItemChangeEventArgs e)
     {

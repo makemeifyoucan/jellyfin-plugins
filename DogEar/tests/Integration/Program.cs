@@ -141,10 +141,11 @@ List<Guid> ItemIds()
 CancellationTokenSource? abortRequest = null;
 var itemSaves = new List<Guid>();
 var peopleSaves = new List<Guid>();
+var peopleOf = new Dictionary<Guid, List<PersonInfo>>(); // the people last saved for each item
 (Guid Item, TaskCompletionSource Reached, TaskCompletionSource Gate)? peopleHeld = null;
-Task SavePeople(BaseItem item, CancellationToken ct)
+Task SavePeople(BaseItem item, CancellationToken ct, IEnumerable<PersonInfo>? people = null)
 {
-    lock (peopleSaves) { peopleSaves.Add(item.Id); }
+    lock (peopleSaves) { peopleSaves.Add(item.Id); peopleOf[item.Id] = (people ?? Array.Empty<PersonInfo>()).ToList(); }
     if (peopleHeld is not { } held || held.Item != item.Id) { return PeopleSaved(ct); }
     peopleHeld = null;
     held.Reached.TrySetResult();
@@ -185,7 +186,7 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
     "GetUserRootFolder" => userRoot,
     "GetPeople" when a!.Length == 1 => new List<PersonInfo>(),
     "GetItemIds" => ItemIds(),
-    "UpdatePeopleAsync" when a!.Length == 3 => SavePeople((BaseItem)a[0]!, (CancellationToken)a[2]!),
+    "UpdatePeopleAsync" when a!.Length == 3 => SavePeople((BaseItem)a[0]!, (CancellationToken)a[2]!, a[1] as IEnumerable<PersonInfo>),
     "UpdateItemAsync" when a!.Length == 4 => SaveItem((BaseItem)a[0]!, (CancellationToken)a[3]!),
     _ => Common(m, a)
 });
@@ -3583,6 +3584,8 @@ overrides.Set(index.FindByAnyId(layoutFile.Id)!.Key, layoutKept);
 index.Invalidate();
 var layoutRenamed = index.FindByAnyId(layoutFile.Id)!;
 var layoutShows = (layoutRenamed.Author, layoutRenamed.Series, layoutRenamed.SeriesIndex, layoutKept.Overview);
+// Jellyfin's item keeps the author and the series the edit didn't change (written from the folder's when not stored).
+var layoutItem = (layoutFile.SeriesName, string.Join(",", peopleOf.GetValueOrDefault(layoutFile.Id, new()).Where(p => p.Type == Jellyfin.Data.Enums.PersonKind.Author).Select(p => p.Name)));
 await svc.EditAsync(layoutRenamed, new EditRequest { Title = layoutRenamed.Title, Author = layoutRenamed.Author, Series = "", SeriesIndex = layoutRenamed.SeriesIndex }, default);
 index.Invalidate();
 var layoutCleared = index.FindByAnyId(layoutFile.Id)!.Series;
@@ -3590,9 +3593,9 @@ await svc.EditAsync(layoutRenamed, new EditRequest { Title = layoutRenamed.Title
 index.Invalidate();
 var layoutChanged = index.FindByAnyId(layoutFile.Id)!;
 Check("edit: a description edit doesn't pin author, series or number: renamed folders show; a cleared series, another author and number are kept",
-    layoutShows == ("Renamed Author", "Renamed Series", 2m, "Only this changed") && layoutCleared is null
+    layoutShows == ("Renamed Author", "Renamed Series", 2m, "Only this changed") && layoutItem == ("Pin Series", "Pin Author") && layoutCleared is null
     && (layoutChanged.Author, layoutChanged.Series, layoutChanged.SeriesIndex) == ("Other Author", "Renamed Series", 5m),
-    $"{layoutShows} {layoutCleared} {layoutChanged.Author} {layoutChanged.Series} {layoutChanged.SeriesIndex}");
+    $"{layoutShows} {layoutItem} {layoutCleared} {layoutChanged.Author} {layoutChanged.Series} {layoutChanged.SeriesIndex}");
 allItems.Remove(layoutFile);
 index.Invalidate();
 
@@ -4973,6 +4976,30 @@ index.Invalidate();
 BackToSharedPlugin(savedEnds);
 Check("settings: an admin's save that ends broken settings processes the books added meanwhile", savedEndsWhileBroken == 0 && savedEndsProcessed, $"{savedEndsWhileBroken} {savedEndsProcessed}");
 
+// An ordinary save, nothing held back: a book queued meanwhile waits for its quiet period (its files may still be
+// copying), and is processed once by the flush (review round 1).
+var quietPlugin = SettingsPlugin(SettingsDir(17));
+var quietState = new ScanState(PathsAt(DataDirWith()), NullLogger<ScanState>.Instance);
+var quietWatcher = new NewBookWatcher(library, index, new BookProcessor(holdMeta, overrides, chapterMgr, quietState, NullLogger<BookProcessor>.Instance), NullLogger<NewBookWatcher>.Instance);
+await quietWatcher.StartAsync(default);
+var quietItem = Ab($"{Root}/Held Author/Quiet Book/quiet.m4b", 30, mixed: false, name: "Quiet Book");
+quietItem.Size = 88_000_007;
+allItems.Add(quietItem);
+index.Invalidate();
+Raise("ItemAdded", new ItemChangeEventArgs { Item = quietItem });
+var quietReads = chapterReads;
+quietPlugin.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { SkipBackSeconds = 18 });
+Thread.Sleep(500);
+var quietBySave = chapterReads - quietReads;
+var quietFlushed = await quietWatcher.FlushAsync();
+await quietWatcher.StopAsync(default);
+Release(quietWatcher, quietState);
+allItems.Remove(quietItem);
+index.Invalidate();
+BackToSharedPlugin(quietPlugin);
+Check("settings: an ordinary save doesn't process a book queued meanwhile before its quiet period; the flush does",
+    quietBySave == 0 && quietFlushed == 1, $"{quietBySave} {quietFlushed}");
+
 // Held at start with a pending migration, then read again as broken: the migration runs with no library change and no
 // request (the hold's end), and only the lookups stay held.
 var brokenEndItem = Ab($"{Root}/Held Author/Broken End Book/broken-end.m4b", 30, mixed: false, name: "Broken End Book");
@@ -5002,6 +5029,38 @@ await brokenEndCombiner.StopAsync(default);
 Release(brokenEndCombiner);
 allItems.Remove(brokenEndItem);
 index.Invalidate();
+
+// ---------- a pending migration from an older record, its bookmarks without ids (review round 1): applied whole, the
+// listener's bookmark carried over, not stopped part way by two recorded bookmarks sharing the empty id.
+var noIdDir = Directory.CreateTempSubdirectory("abp-noid").FullName;
+var noIdFile = Path.Combine(noIdDir, "No Id.m4b");
+File.WriteAllBytes(noIdFile, new byte[10]);
+var noIdItem = new AudioBook { Id = Guid.NewGuid(), Path = noIdFile, Name = "No Id", RunTimeTicks = TimeSpan.FromMinutes(10).Ticks };
+var noIdListener = Guid.NewGuid();
+var noIdOld = Guid.NewGuid();
+var noIdMigration = new M4bCombiner.PendingMigration { NewPath = noIdFile, NewPaths = new() { noIdFile }, OldBookId = noIdOld, OldFileIds = new() { Guid.NewGuid() } };
+noIdMigration.Positions.Add(new M4bCombiner.PendingPosition { UserId = noIdListener, BookPositionTicks = TimeSpan.FromMinutes(2).Ticks, LastActivityUtc = DateTime.UtcNow });
+noIdMigration.Bookmarks.Add(new M4bCombiner.PendingBookmark { UserId = noIdListener, BookPositionTicks = TimeSpan.FromMinutes(1).Ticks, Note = "one" });
+noIdMigration.Bookmarks.Add(new M4bCombiner.PendingBookmark { UserId = noIdListener, BookPositionTicks = TimeSpan.FromMinutes(3).Ticks, Note = "two" });
+store.AddBookmark(noIdListener, noIdOld, 0, TimeSpan.FromMinutes(1).Ticks, "one");
+store.SaveSettings(noIdListener, noIdOld, 1.4, null, null, null);
+var noIdCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { noIdMigration }))));
+await noIdCombiner.StartAsync(default);
+var noIdApplied = 0;
+try
+{
+    noIdApplied = await noIdCombiner.ApplyPendingAsync(new[] { OneFileBook(noIdItem, noIdDir, "No Id") });
+}
+catch (ArgumentException)
+{
+    noIdApplied = -1;
+}
+
+await noIdCombiner.StopAsync(default);
+Release(noIdCombiner);
+Check("migration: an older record's bookmarks without ids don't stop it: bookmark and speed carried over",
+    noIdApplied == 1 && store.GetBookmarks(noIdListener, noIdItem.Id).Count == 1 && store.GetSettings(noIdListener, noIdItem.Id).Book.Speed == 1.4,
+    $"{noIdApplied} {store.GetBookmarks(noIdListener, noIdItem.Id).Count} {store.GetSettings(noIdListener, noIdItem.Id).Book.Speed}");
 
 // A disposed instance (a Restart's old one) reads nothing again and applies nothing.
 var disposedSettingsDir = SettingsDir(17);
@@ -5254,6 +5313,21 @@ SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", Tim
 Check("library list: unreadable with none read before: no lookup, paths count as managed, a book and a list answer 503, and Recently Added's pass runs again once it reads",
     !neverMeta.HasMetadata && holdCounter.Count == neverLookups && neverManaged && Code(neverBook) == 503 && Code(neverList) == 503 && neverWhileFailing == 0 && neverRetried,
     $"{neverMeta.HasMetadata} {holdCounter.Count - neverLookups} {neverManaged} {Code(neverBook)} {Code(neverList)} {neverWhileFailing} {neverRetried}");
+
+// The list reads again within MinRebuildInterval of a first build that failed: the index is built at once, so a book
+// is found, not answered "not a book" from the empty index (review round 1).
+var lateIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+var lateBooks = new BooksController(new BookService(lateIndex, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance),
+    users, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance) { ControllerContext = controller.ControllerContext };
+var lateId = index.GetBooks().First(b => svc.CanAccess(b, user)).Id;
+failVirtualFolders = true;
+var lateWhileFailing = Code(lateBooks.GetBook(lateId));
+failVirtualFolders = false;
+var lateOnceRead = Code(lateBooks.GetBook(lateId));
+var lateListed = Listed(lateBooks.GetBooks(null, null, null, null, null));
+lateIndex.Dispose();
+Check("library list: read again right after a first build failed: a book is found and a list holds the books, not 404 and empty",
+    lateWhileFailing == 503 && lateOnceRead == 200 && lateListed > 0, $"{lateWhileFailing} {lateOnceRead} {lateListed}");
 
 // ---------- favourites that can't be read: none kept, read again later; saves during a read show (R4)
 const string WatchStateType = "Jellyfin.Plugin.DogEar.Playback.WatchState";

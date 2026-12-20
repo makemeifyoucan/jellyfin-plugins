@@ -279,7 +279,9 @@ public sealed partial class BookIndex : IDisposable
         try
         {
             var changes = Interlocked.Read(ref _changes);
-            if (changes != _builtFrom && (_forceRebuild || DateTime.UtcNow - _attemptUtc > MinRebuildInterval))
+            // Until a build has worked, each read tries again: the empty index says nothing about which books there are,
+            // and ThrowIfNeverListed answers 503 only while the list can't be read (it may read again within the interval).
+            if (changes != _builtFrom && (_forceRebuild || _builtFrom == 0 || DateTime.UtcNow - _attemptUtc > MinRebuildInterval))
             {
                 // Cleared before building: an Invalidate that arrives meanwhile asks for one more. Marked as a forced
                 // build first, so a reader never sees neither.

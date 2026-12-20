@@ -274,6 +274,20 @@ run(async () => {
         s.w.close();
     }
     {
+        // Review round 1: the status can't be asked at load (the form may hold the defaults), and says "read" at Save:
+        // nothing is saved, the settings are loaded, and the next Save goes through.
+        const s = await open({ status: 'fail' });
+        s.status = READ;
+        s.config = Object.assign({}, CONFIG, { SkipBackSeconds: 25 });
+        await s.save();
+        const first = s.saved.length;
+        await s.save();
+        check('R4 save: status unknown at load and read at Save: loaded, not saved over, and said so; then saved',
+            first === 0 && /couldn't say whether its settings were read/.test(s.alerts.join()) && s.q('SkipBackSeconds').value === '25' && s.saved.length === 1 && s.loading === 0,
+            `${first} ${s.alerts.join(' | ')} ${s.q('SkipBackSeconds').value} ${s.saved.length}`);
+        s.w.close();
+    }
+    {
         let s = await open();
         let box = await s.health();
         check('health: nothing found says so', /Everything looks fine/.test(box.textContent), box.textContent);

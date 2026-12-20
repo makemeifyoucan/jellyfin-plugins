@@ -59,7 +59,7 @@ public sealed partial class BookService
             // The edit is recorded in its write, before the item is saved (ItemWrites): an Identify writing meanwhile
             // forgets the edits made before it, not this one, which is written after it; and a save Jellyfin fails
             // still leaves the edit recorded.
-            await ItemWrites.RunAsync(_library, book.Representative, item => ApplyItemEditsAsync(item, req.Title, RecordEdit(book, req))).ConfigureAwait(false);
+            await ItemWrites.RunAsync(_library, book.Representative, item => ApplyItemEditsAsync(item, book, req.Title, RecordEdit(book, req))).ConfigureAwait(false);
         }
         finally
         {
@@ -109,7 +109,7 @@ public sealed partial class BookService
         if (o.HasItemEdits)
         {
             await ItemWrites.RunAsync(_library, book.Representative, item => _overrides.Get(book.Key) is { HasItemEdits: true } now
-                ? ApplyItemEditsAsync(item, now.Title ?? book.Title, now)
+                ? ApplyItemEditsAsync(item, book, now.Title ?? book.Title, now)
                 : Task.CompletedTask).ConfigureAwait(false);
         }
 
@@ -130,8 +130,12 @@ public sealed partial class BookService
     // (`Jellyfin.Api/Controllers/ItemUpdateController.cs:109`). A request cut off part way would stop it at the people,
     // whose save honours the token (`Emby.Server.Implementations/Library/LibraryManager.cs:3747`), with the item changed
     // in memory only and nothing locked.
-    private async Task ApplyItemEditsAsync(BaseItem item, string? title, BookOverride o)
+    // The author and the series the edit keeps only where they differ from the folders' (Edited) are written as the book
+    // shows them: the folders' (or the files' tags') when not kept, so the item keeps them.
+    private async Task ApplyItemEditsAsync(BaseItem item, Book book, string? title, BookOverride o)
     {
+        var author = string.IsNullOrWhiteSpace(o.Author) ? book.FolderAuthor : o.Author;
+        var series = o.Series ?? book.FolderSeries;
         var locked = new HashSet<MetadataField>(item.LockedFields ?? Array.Empty<MetadataField>());
         if (!string.IsNullOrWhiteSpace(title))
         {
@@ -148,15 +152,15 @@ public sealed partial class BookService
         item.ProductionYear = o.Year == 0 ? null : o.Year ?? item.ProductionYear;
         if (item is AudioBook ab)
         {
-            ab.SeriesName = string.IsNullOrWhiteSpace(o.Series) ? null : o.Series;
+            ab.SeriesName = string.IsNullOrWhiteSpace(series) ? null : series;
         }
 
         Metadata.BookMetadataService.SetOrRemove(item, Metadata.ProviderKeys.Audible, o.Asin, remove: true);
 
         var people = new List<PersonInfo>();
-        if (!string.IsNullOrWhiteSpace(o.Author))
+        if (!string.IsNullOrWhiteSpace(author))
         {
-            people.AddRange(SplitNames(o.Author).Select(n => new PersonInfo { Name = n, Type = PersonKind.Author }));
+            people.AddRange(SplitNames(author).Select(n => new PersonInfo { Name = n, Type = PersonKind.Author }));
         }
 
         people.AddRange((o.Narrators ?? Array.Empty<string>()).Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator }));
