@@ -802,6 +802,11 @@ async function aBookPlaysByItsAddress() {
         && own.items && own.items[0] === r2 && own.startPositionTicks === 5 && !own.url, own);
     check(name + 'and the manager does nothing else: no PlaybackInfo, no start, no current player, no queue', t.pm.playbackInfos.length === 0
         && t.heard.length === 0 && t.pm.getCurrentPlayer() == null && t.pm.getCurrentPlaylistIndex() === -1, [t.heard, t.pm.getCurrentPlaylistIndex()]);
+    // play() normalizes the options first (2116, 657-659: fullscreen unless false given); playOther reads the start
+    // index as given, where playWithIntros took the first item for a bad one (2331-2335): no item, getPlayer's TypeError
+    check(name + "the reader's options are normalized: fullscreen", own.fullscreen === true, own.fullscreen);
+    const bad = await t.pm.play({ items: [ebook('r3')], startIndex: 5 }).then(() => 'resolved', e => e.name);
+    check(name + 'a start index past the items: the play rejects with a TypeError, the reader not asked', bad === 'TypeError' && t.reader.plays.length === 1, [bad, t.reader.plays.length]);
 }
 
 // ---- a picked version: the player is given a copy of the item

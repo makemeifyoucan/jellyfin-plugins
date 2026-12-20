@@ -1173,8 +1173,8 @@ function makePlaybackManager(window, player, options) {
     }
     // playOther (2289-2297), with a list: the player's own play(), given the options with the items; the manager does
     // nothing else (no player for it: a TypeError, the play's rejection).
-    function playOther(items, o, first) {
-        const p = getPlayer(first, o);
+    function playOther(items, o) {
+        const p = getPlayer(items[o.startIndex || 0], o); // the index as given: past the items, getPlayer's TypeError
         const refused = notListed(p);
         if (refused) {
             throw refused;
@@ -1677,6 +1677,7 @@ function makePlaybackManager(window, player, options) {
     // jellyfin-web's (playbackmanager.js 2115-2126, an async function): with another device's player current, the play
     // is that player's (a throw, or a player without play(), is a rejection).
     pm.play = function (o) {
+        o.fullscreen = o.fullscreen !== false; // normalizePlayOptions (2116, 657-659)
         if (cur() && !cur().isLocalPlayer) {
             const remote = cur();
             return new window.Promise(resolve => {
@@ -1700,7 +1701,7 @@ function makePlaybackManager(window, player, options) {
             return window.Promise.reject(refused);
         }
         if (listed && first.MediaType === 'Book') { // playWithIntros (2343-2345)
-            return later(undefined, 'items').then(() => playOther(items, o, first));
+            return later(undefined, 'items').then(() => playOther(items, o));
         }
         first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method, mediaSourceId: o.mediaSourceId };
         return later(undefined, 'items').then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));

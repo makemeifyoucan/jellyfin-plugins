@@ -17,8 +17,8 @@
 // rejection nothing catches while it is the window watched last), for the suite's own 'no errors' checks. Every such
 // rejection, with a window watched or not, is also counted by a last check that run() makes once main has returned and
 // a settling wait (pageErrors.settleMs, 150 ms by default) has let one a page leaves just after reach it: "no promise
-// rejected unhandled", with the first one's stack (one that comes back every tick would make the line huge) and the
-// check before each.
+// rejected unhandled" (also made when the run stops before its end or main throws, with one counted), with the first
+// one's stack (one that comes back every tick would make the line huge) and the check before each.
 //   const { check, run, watch } = checks({ pageErrors: true });
 const util = require('util');
 
@@ -89,23 +89,31 @@ function checks({ onPass = () => {}, onRejection, pageErrors } = {}) {
         return errors;
     }
     const settleMs = pageErrors && pageErrors.settleMs != null ? pageErrors.settleMs : 150;
+    const tally = () => check('no promise rejected unhandled', counted.length === 0, counted.join(' | '));
     const settled = async () => {
         if (pageErrors) {
             await new Promise(r => setTimeout(r, settleMs));
-            check('no promise rejected unhandled', counted.length === 0, counted.join(' | '));
+            tally();
         }
+    };
+    // A run that ends another way (it stops before its end, its main throws) still shows what was counted: often the
+    // cause.
+    const tallyEarly = () => {
+        if (pageErrors && counted.length) { tally(); }
     };
     // A run that stops before its end (a test awaiting a promise nothing settles, with no timer left) would exit 0 with no
     // summary. build.sh fails that too, but this FAIL line says where it stopped, and a run started by hand exits 1.
     process.on('beforeExit', () => {
-        check(`the run reaches its end (it stopped after "${lastCheck}")`, false);
+        const at = lastCheck;
+        tallyEarly();
+        check(`the run reaches its end (it stopped after "${at}")`, false);
         summary();
         process.exit(1);
     });
     // The summary waits one turn after main: Node reports a rejection left by main's last steps only once the microtasks
     // have run, and an exit at once would leave it uncounted. (Not one on a timer: the virtual clock runs none first.)
     function run(main) {
-        main().then(settled).then(() => { ended = true; setImmediate(() => { summary(); process.exit(fail ? 1 : 0); }); }, e => { console.error(e); process.exit(2); });
+        main().then(settled).then(() => { ended = true; setImmediate(() => { summary(); process.exit(fail ? 1 : 0); }); }, e => { tallyEarly(); console.error(e); process.exit(2); });
     }
     return pageErrors ? { check, run, watch } : { check, run };
 }

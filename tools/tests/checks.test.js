@@ -169,6 +169,18 @@ const ERR = "const errorOf = m => Object.assign(new Event('error'), { message: m
         r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: nobody watches')) && r.status === 1, r.lines);
 }
 {
+    const r = suite("check('a', true); Promise.reject(new Error('lost')); await new Promise(r => setTimeout(r, 10)); await new Promise(() => {});", FAST);
+    check('pageErrors: a run that stops before its end still shows the rejections counted, then where it stopped',
+        r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: lost\\n')) &&
+        r.lines.includes('FAIL the run reaches its end (it stopped after "a")') && r.status === 1 && last(r.lines) === '1 passed, 2 failed', r.lines);
+}
+{
+    const r = suite("check('a', true); Promise.reject(new Error('lost too')); await new Promise(r => setTimeout(r, 10)); throw new Error('main throws');", FAST);
+    check('pageErrors: a main that throws still shows the rejections counted, and exits 2 with no summary',
+        r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: lost too\\n')) && r.status === 2 &&
+        /Error: main throws/.test(r.stderr) && !r.lines.some(l => / passed, /.test(l)), r);
+}
+{
     const r = suite("check('a', true);", "pageErrors: true, onRejection: () => {}");
     check('pageErrors with onRejection: refused, the run never starts', r.status !== 0 && /pageErrors and onRejection/.test(r.stderr), r);
 }
