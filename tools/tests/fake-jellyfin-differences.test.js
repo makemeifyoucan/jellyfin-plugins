@@ -805,8 +805,17 @@ async function aBookPlaysByItsAddress() {
     // play() normalizes the options first (2116, 657-659: fullscreen unless false given); playOther reads the start
     // index as given, where playWithIntros took the first item for a bad one (2331-2335): no item, getPlayer's TypeError
     check(name + "the reader's options are normalized: fullscreen", own.fullscreen === true, own.fullscreen);
+    // play() adjusts the start index for additional parts first (2147-2155): past the items it reads none (a
+    // TypeError); a negative one becomes 0
     const bad = await t.pm.play({ items: [ebook('r3')], startIndex: 5 }).then(() => 'resolved', e => e.name);
     check(name + 'a start index past the items: the play rejects with a TypeError, the reader not asked', bad === 'TypeError' && t.reader.plays.length === 1, [bad, t.reader.plays.length]);
+    const r4 = ebook('r4');
+    await t.pm.play({ items: [r4], startIndex: -1 });
+    check(name + "a negative start index: 0, the reader's play() given the first item", t.reader.plays.length === 2
+        && t.reader.plays[1].startIndex === 0 && t.reader.plays[1].items[0] === r4, (t.reader.plays[1] || {}).startIndex);
+    const past = await t.pm.play({ items: [song('s9')], startIndex: 3 }).then(() => 'resolved', e => e.name);
+    check(name + 'any play with a start index past the items rejects with a TypeError, before anything plays', past === 'TypeError'
+        && t.pm.playbackInfos.length === 0, past);
 }
 
 // ---- a picked version: the player is given a copy of the item

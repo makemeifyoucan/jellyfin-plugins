@@ -181,6 +181,19 @@ const ERR = "const errorOf = m => Object.assign(new Event('error'), { message: m
         /Error: main throws/.test(r.stderr) && !r.lines.some(l => / passed, /.test(l)), r);
 }
 {
+    const r = suite("check('a', true); Promise.reject(new Error('same turn')); throw new Error('main throws');", FAST);
+    check('pageErrors: a rejection in the turn main throws in is still shown',
+        r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: same turn\\n')) && r.status === 2, r);
+}
+{
+    // as the virtual clock stops a stuck run: a throw from its own setImmediate, which nothing catches
+    const r = suite("check('a', true); Promise.reject(new Error('the cause')); await new Promise(r => setTimeout(r, 10));\n" +
+        "setImmediate(() => { throw new Error('page time passed 60 min'); }); await new Promise(() => {});", FAST);
+    check('pageErrors: a run ended by an uncaught exception still shows the rejections counted',
+        r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: the cause\\n')) && r.status !== 0 &&
+        /page time passed 60 min/.test(r.stderr), r);
+}
+{
     const r = suite("check('a', true);", "pageErrors: true, onRejection: () => {}");
     check('pageErrors with onRejection: refused, the run never starts', r.status !== 0 && /pageErrors and onRejection/.test(r.stderr), r);
 }

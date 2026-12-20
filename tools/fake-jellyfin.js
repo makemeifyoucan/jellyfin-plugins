@@ -1174,7 +1174,7 @@ function makePlaybackManager(window, player, options) {
     // playOther (2289-2297), with a list: the player's own play(), given the options with the items; the manager does
     // nothing else (no player for it: a TypeError, the play's rejection).
     function playOther(items, o) {
-        const p = getPlayer(items[o.startIndex || 0], o); // the index as given: past the items, getPlayer's TypeError
+        const p = getPlayer(items[o.startIndex || 0], o); // the adjusted index, as play() left it
         const refused = notListed(p);
         if (refused) {
             throw refused;
@@ -1688,6 +1688,18 @@ function makePlaybackManager(window, player, options) {
             });
         }
         const items = (o.items || o.ids.map(id => (options.library || {})[id])).slice();
+        // the start index adjusted for additional parts (2147-2155; each item is one here): past the items it reads
+        // none, a TypeError; a negative one becomes 0
+        if (o.startIndex) {
+            let adjusted = 0;
+            for (let i = 0; i < o.startIndex; i++) {
+                if (!items[i]) {
+                    return window.Promise.reject(new TypeError("Cannot read properties of undefined (reading 'length')"));
+                }
+                adjusted++;
+            }
+            o.startIndex = adjusted;
+        }
         let index = o.startIndex || 0;
         if (!items[index]) {
             index = 0;
