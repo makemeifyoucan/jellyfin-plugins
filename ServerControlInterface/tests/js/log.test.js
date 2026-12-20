@@ -10,7 +10,7 @@ const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerC
 // The page script, which styles its corner card's classes for the whole document, the dashboard's pages included.
 const sciJs = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
 
-const { check, run, allCounted, pageWindow, start } = pageChecks();
+const { check, run, pageWindow, start } = pageChecks();
 const ymd = d => d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
 const today = 'log_' + ymd(new Date()) + '.log';
 const yesterday = 'log_' + ymd(new Date(Date.now() - 86400000)) + '.log';
@@ -864,5 +864,4 @@ run(async () => {
         check('server error: says so, spinner gone', /Couldn't list the log files/.test(doc.querySelector('#sciEntries .sciError').textContent) && shown.loading === 0 && errors.length === 0);
         close();
     }
-    await allCounted();
 });

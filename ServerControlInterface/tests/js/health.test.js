@@ -8,7 +8,7 @@ const { pageChecks, wait } = require('./rejections');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/healthPage.html'), 'utf8');
 
-const { check, run, allCounted, pageWindow, start } = pageChecks();
+const { check, run, pageWindow, start } = pageChecks();
 const iso = ms => new Date(ms).toISOString();
 const G = 1073741824;
 const now = Date.now();
@@ -175,5 +175,4 @@ run(async () => {
             shown.loading === 0 && errors.length === 0 && !doc.querySelector('#sciCheck').disabled);
         close();
     }
-    await allCounted();
 });

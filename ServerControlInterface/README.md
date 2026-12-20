@@ -235,7 +235,7 @@ server that restarts, the settings page, and the Sessions and Server health page
 In a real Jellyfin, with this plugin alone:
 
 ```
-flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c '
+flock -o "$(tools/lock-path.sh)" bash -c '
 set -e
 trap "./tools/live-server.sh stop" EXIT
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
