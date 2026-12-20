@@ -4993,6 +4993,32 @@ Check("settings: held at start: the defaults, held, and an edit, Mark played and
     $"{heldAtStartSettings} {Code(settingsHeldEdit)} {Code(settingsHeldMark)} {Code(settingsHeldCombine)} {heldSettingsApplied} {heldSettingsChanged.Count}");
 BackToSharedPlugin(heldSettings);
 
+// Held at start, then read: the hold's end and the settings' change run Recently Added's pass once between them, not
+// once each (dogear-settings-read-double-rebuild): ConfigurationChanged is raised while the hold still holds that work.
+var onceDir = SettingsDir(17);
+var onceHold = HoldSettings(SettingsAt(onceDir));
+var oncePlugin = SettingsPlugin(onceDir);
+var oncePasses = 0;
+var onceUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => Interlocked.Increment(ref oncePasses) > 0 ? Array.Empty<User>() : null,
+    _ => Common(m, a)
+});
+var onceIntegration = new LibraryIntegration(onceUsers, index, NullLogger<LibraryIntegration>.Instance);
+using var onceStart = new CancellationTokenSource();
+await onceIntegration.StartAsync(onceStart.Token);
+var onceHeldWhenRaised = new List<bool>();
+oncePlugin.ConfigurationChanged += (_, _) => onceHeldWhenRaised.Add(Jellyfin.Plugin.DogEar.Storage.DataHold.Held);
+oncePlugin.ConfigurationChanged += (_, _) => throw new InvalidOperationException("a handler that fails"); // the settings still apply
+onceHold.Dispose();
+var onceRead = Soon(() => !oncePlugin.SettingsUnread && Volatile.Read(ref oncePasses) >= 1);
+Thread.Sleep(500);
+typeof(LibraryIntegration).GetField("_uninstalled", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(onceIntegration, true); // its start's delayed pass adds nothing
+await onceIntegration.StopAsync(default);
+BackToSharedPlugin(oncePlugin);
+Check("settings: read again after a hold at start: one Recently Added pass, ConfigurationChanged raised once while the hold still holds it; a handler that throws doesn't keep them held",
+    onceRead && oncePasses == 1 && onceHeldWhenRaised.SequenceEqual(new[] { true }), $"{onceRead} {oncePasses} {string.Join(",", onceHeldWhenRaised)}");
+
 // Held at start, let go, then a save before the read again: refused, the file as it was.
 SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromSeconds(30));
 var refusedDir = SettingsDir(17);

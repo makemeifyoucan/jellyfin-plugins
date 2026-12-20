@@ -541,9 +541,11 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
     }
 
     // The settings read again, outside every lock (a stalled mount), then applied under the save lock while they still
-    // can't be read and the plugin isn't disposed. Read: they apply, and ConfigurationChanged is raised after the lock.
-    // Corrupt: the defaults stay, nothing is raised, and the hold narrows to what broken settings hold. Never throws: an
-    // exception left in a timer's callback ends the process.
+    // can't be read and the plugin isn't disposed. Read: they apply, and ConfigurationChanged is raised after that lock
+    // but before their answer changes, while the hold still holds its handlers' work (the index read again, Recently
+    // Added's pass, new books' flush): the hold's end that the answer starts then runs it once, not once more after
+    // ConfigurationChanged (dogear-settings-read-double-rebuild). Corrupt: the defaults stay, nothing is raised, and the
+    // hold narrows to what broken settings hold. Never throws: an exception left in a timer's callback ends the process.
     private void ReadAgain()
     {
         try
@@ -554,16 +556,34 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
             }
 
             var (settings, answer) = LoadSettings(_answer);
+            if (answer == SettingsAnswer.Read)
+            {
+                lock (_saveLock)
+                {
+                    if (_disposed || !SettingsHeld)
+                    {
+                        return;
+                    }
+
+                    Configuration = settings;
+                }
+
+                try
+                {
+                    ConfigurationChanged?.Invoke(this, settings);
+                }
+                catch (Exception ex)
+                {
+                    // Their answer still changes: a handler that throws mustn't keep the settings held.
+                    _logger.LogError(ex, "A handler of DogEar's new settings failed");
+                }
+            }
+
             lock (_saveLock)
             {
                 if (_disposed || !SettingsHeld)
                 {
                     return;
-                }
-
-                if (answer == SettingsAnswer.Read)
-                {
-                    Configuration = settings;
                 }
 
                 Storage.DataHold.Change(() => _answer = answer);
@@ -583,7 +603,6 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
             if (answer == SettingsAnswer.Read)
             {
                 _logger.LogInformation("DogEar can read its settings again: they apply now");
-                ConfigurationChanged?.Invoke(this, settings);
             }
         }
         catch (Exception ex)
