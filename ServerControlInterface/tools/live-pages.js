@@ -17,46 +17,13 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const zlib = require('zlib');
-const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
 const { pluginsToCheck, ourPlugins } = require('../../tools/live-start.js');
 const { strip, withoutBom } = require('../../tools/strip.js');
+const { SERVER, BASE, PASSWORD, LIVE_DIR, DEVICES, check, failures, sleep, auth, apiAs, liveMovies, signIn } = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-pages');
-const SERVER = 'http://127.0.0.1:8096';
-const BASE = SERVER + '/web/';
-const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
-const LIVE_DIR = path.resolve(process.env.JELLYFIN_LIVE_DIR || '/tmp/jellyfin-live');
-const DEVICES = [
-    ['desktop', { viewport: { width: 1440, height: 900 } }],
-    ['phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]
-];
-
-let failed = 0;
-function check(name, ok, detail) {
-    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok || detail === undefined ? '' : ' (' + detail + ')'}`);
-    failed += ok ? 0 : 1;
-}
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-
-// The API, as a device of its own (so its session is not the browser's).
-function auth(device, token) {
-    return `MediaBrowser Client="SCI live check", Device="${device}", DeviceId="sci-live-${device.replace(/\W/g, '')}", Version="1.0"` + (token ? `, Token="${token}"` : '');
-}
-async function api(method, url, { device = 'Test TV', token, body } = {}) {
-    const r = await fetch(SERVER + url, { method, headers: { Authorization: auth(device, token), 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
-    if (!r.ok) { throw new Error(`${method} ${url}: ${r.status} ${await r.text()}`); }
-    const text = await r.text();
-    return text ? JSON.parse(text) : null;
-}
-
-// The shared live media's movies (README, *Checking the plugins in a real Jellyfin*): the files and the Movies library,
-// scanned to the end, made or added only when missing; then each item's id by its path under media/.
-function liveMovies() {
-    execFileSync(path.join(__dirname, '../../tools/live-media.py'), ['--sets', 'movies'], { stdio: ['ignore', 2, 2] });
-    return JSON.parse(fs.readFileSync(path.join(LIVE_DIR, 'media', 'items.json'), 'utf8'));
-}
-
+const { api } = apiAs('Test TV');
 // Fills live as it goes (item, token, socket, and the device's received messages), so cleanUp() undoes what was made
 // before a step failed.
 async function setUp(live) {
@@ -105,23 +72,6 @@ async function cleanUp({ token, item, socket }) {
     const unplayed = await api('DELETE', `/UserPlayedItems/${item.Id}`, { token }).catch(e => e);
     check('Delta put back to unplayed for the next check', unplayed && unplayed.Played === false && !unplayed.PlayCount, unplayed && (unplayed.message || JSON.stringify(unplayed)));
     await api('DELETE', '/Library/VirtualFolders?name=SCI%20Gone', { token }).catch(() => null);
-}
-
-async function signIn(page) {
-    await page.goto(BASE + '#/login', { waitUntil: 'networkidle' });
-    await page.waitForSelector('#txtManualName, .btnManual', { timeout: 30000 });
-    if (!(await page.isVisible('#txtManualName'))) { await page.click('.btnManual'); }
-    await page.fill('#txtManualName', 'admin');
-    await page.fill('#txtManualPassword', PASSWORD);
-    // The home screen loads the user's libraries once for jellyfin-web's toolbar and its older library menu together.
-    // Leaving it while that request runs cancels it, and the menu, which doesn't catch, reports "Uncaught
-    // CancelledError" (jellyfin-web's own, as tools/live-pages.js says): so the request is let finish first.
-    const libraries = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/UserViews'), { timeout: 30000 })
-        .then(r => r.finished()).catch(() => null);
-    await page.click('.manualLoginForm button[type=submit]');
-    await page.waitForURL(/#\/home/, { timeout: 30000 });
-    await libraries;
-    await page.waitForTimeout(500);
 }
 
 // A file as a browser asks for it (Node's fetch would decompress it out of sight): status, headers, the bytes sent, the
@@ -339,6 +289,6 @@ function getPage(headers, where = '/web/') {
             await cleanUp(live);
         }
     }
-    console.log(failed ? `\n${failed} failed` : '\nall passed');
-    process.exit(failed ? 1 : 0);
+    console.log(failures() ? `\n${failures()} failed` : '\nall passed');
+    process.exit(failures() ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
