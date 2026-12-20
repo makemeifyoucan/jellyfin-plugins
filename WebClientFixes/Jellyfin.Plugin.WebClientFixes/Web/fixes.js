@@ -5227,11 +5227,10 @@
     // of Jellyfin's players whose queue playbackManager runs is current (still the one that played the queue: the new
     // play's player becomes current just after, in onPlaybackStarted, line 3366) and the play started its item in one
     // too (not in another plugin's: DogEar's, for an audiobook's file in a playlist), it sets the mode the queue had
-    // again, on the queue itself. The play's player is the one whose stream hasn't started: playbackManager keeps the
-    // stream it hands a player on the player (playerData is the player, lines 2163-2178; streamInfo set at 2768) and
-    // marks it started only in onPlaybackStarted (3398), after the setPlaylist (a reload, setSrcIntoPlayer at 1806,
-    // as it plays: 1810). playbackstart follows at once (lines 2772-2773, 3390-3395), so the server and the playing bar hear the
-    // mode kept, and a change of Repeat while the play loaded is the mode kept. A play of other items starts with
+    // again, on the queue itself. The play's player is told by its stream (startsInJellyfins): playbackManager keeps
+    // the stream it hands a player on the player (playerData is the player, lines 2163-2178; streamInfo set at 2768)
+    // and marks it started only in onPlaybackStarted (3398), after the setPlaylist. playbackstart follows at once
+    // (lines 2772-2773, 3390-3395), so the server and the playing bar hear the mode kept, and a change of Repeat while the play loaded is the mode kept. A play of other items starts with
     // Repeat off, as Jellyfin has it (#6908 and #8595 ask for the mode to stay there too: left to Jellyfin).
     // Checking: such a reset is the bug; such a setPlaylist that kept the mode, a clean pass. Watching (off): the bug
     // is reported, and the fix, back on, puts the mode back.
@@ -5257,35 +5256,19 @@
         return mode;
     }
 
-    // Whether the play now replacing the queue starts in one of Jellyfin's queued players: one of them holds a stream
-    // of one of items that hasn't started (a reload made while it opens, too), and no other plugin's player holds an
-    // unstarted stream of this play's own (playsOne). A stream left over from a start that hung holds an older object,
-    // or other items, and says nothing of this play.
+    // Whether the play now replacing the queue starts in one of Jellyfin's queued players. Its stream is known by the
+    // playOptions playWithIntros sets afresh on the item it starts with (playbackmanager.js 2353): the stream holds that
+    // item, a copy of it for an item with versions (getItemOfMediaSource, 2988-3008), or, for a reload made while it
+    // opens, the item the player plays (1763), all keeping that object. Every player holding such a stream, not yet
+    // started, must be one of Jellyfin's queued players, and there must be one. A stream left over from another play
+    // holds other playOptions and says nothing of this one.
     function startsInJellyfins(pm, items) {
-        var ids = items.map(function (i) { return idOf(i && i.Id); }), ours = false;
         var players = typeof pm.getPlayers === 'function' ? pm.getPlayers() : [];
-        for (var i = 0; i < players.length; i++) {
-            var s = players[i] && players[i].streamInfo;
-            if (!s || s.started) {
-                continue;
-            }
-            if (queuedPlayer(players[i])) {
-                ours = ours || ids.indexOf(idOf(streamItem(s))) >= 0;
-            } else if (playsOne(s, items)) {
-                return false;
-            }
-        }
-        return ours;
-    }
-
-    // Whether a stream is of this play: it holds one of items itself, or a copy of the one the play starts with, for an
-    // item with versions (getItemOfMediaSource, playbackmanager.js 2988-3008), which keeps the playOptions playWithIntros
-    // sets afresh on that item at each play (line 2353).
-    function playsOne(s, items) {
-        var item = s.item;
-        return !!item && items.some(function (i) {
-            return i === item || (!!i && !!i.playOptions && i.playOptions === item.playOptions);
+        var its = players.filter(function (p) {
+            var s = p && p.streamInfo, item = s && !s.started && s.item;
+            return !!item && !!item.playOptions && items.some(function (i) { return !!i && i.playOptions === item.playOptions; });
         });
+        return its.length > 0 && its.every(queuedPlayer);
     }
 
     // After that setPlaylist: the mode it reset put back (the bug), or its keeping the mode noted (a clean pass).
