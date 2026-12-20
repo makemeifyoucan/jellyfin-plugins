@@ -473,6 +473,14 @@ Check("log: count, short source, latest message", dl.Count == 2 && dl.Source == 
 var mixed = HealthRules.ScanLog(new[] { "[2026-12-07 08:00:00.000 +00:00] [ERR] [1] Main: Database is locked", "[2026-12-07 08:01:00.000 +00:00] [FTL] [1] Main: Database is locked" }, DateTime.MinValue);
 Check("log: a message logged as an error and as fatal: one group, one of its two entries fatal", mixed.Count == 1 && mixed[0].Count == 2 && mixed[0].FatalCount == 1 && mixed[0].Fatal,
     string.Join(" | ", mixed.Select(g => $"{g.Count} {g.FatalCount}")));
+// A log written without the thread's id (a logging.json of one's own; Jellyfin 12.4 knows such older defaults:
+// Jellyfin.Server/Migrations/Routines/20250420060000_CreateUserLoggingConfigFile.cs:30-32): Health counts the errors
+// the Server log page shows as errors, line for line.
+string[] noThread = ["[2026-12-07 08:00:00.000 +00:00] [ERR] Emby.Server.Implementations.Library.LibraryManager: No thread here", "[2026-12-07 08:01:00.000 +00:00] [WRN] Main: Only a warning"];
+var noThreadGroups = HealthRules.ScanLog(noThread, DateTime.MinValue);
+var noThreadErrors = LogReader.Entries(noThread.Select((l, i) => ((long)i, l))).Count(e => e.Level == "Error");
+Check("log: an error without the thread's id counted, as the log page reads it", noThreadGroups.Count == 1 && noThreadGroups[0].Source == "LibraryManager" && noThreadErrors == 1,
+    $"{noThreadGroups.Count} groups, the page reads {noThreadErrors} errors");
 var withEx = HealthRules.ScanLog(log.Take(4), DateTime.MinValue);
 Check("log: the exception from the next line", withEx[0].Exception == "System.Net.Http.HttpRequestException: Connection refused (a:443)", withEx[0].Exception);
 var logFolder = new[] { "log_20261206.log", "log_20261206_001.log", "log_20261207.log", "log_20261207_001.log", "log_20261207_002.log", "log_20261208.log", "log_20261205_003.log", "log_20261207_x.log", "FFmpeg.Transcode-1.log" };

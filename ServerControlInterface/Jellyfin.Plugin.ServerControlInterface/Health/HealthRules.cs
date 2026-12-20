@@ -65,9 +65,6 @@ public static partial class HealthRules
             .OrderByDescending(d => d.Level).ThenBy(d => d.TotalBytes > 0 ? (double)d.FreeBytes / d.TotalBytes : 1).ToList();
     }
 
-    [GeneratedRegex(@"^\[(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d\d:\d\d)?)\] \[(?<level>ERR|FTL)\] \[[^\]]*\] (?<source>[^:]+): (?<message>.*)$")]
-    private static partial Regex ErrorLine();
-
     [GeneratedRegex(@"^\s*(?<type>[\w.]+(?:Exception|Error))(?:: (?<text>.*))?$")]
     private static partial Regex ExceptionLine();
 
@@ -75,8 +72,9 @@ public static partial class HealthRules
     private static partial Regex Variable();
 
     /// <summary>
-    /// The errors in Jellyfin's log lines since a time, grouped by source and message (with names, paths and numbers
-    /// taken out), the latest group first. Lines in another format are skipped.
+    /// The errors in Jellyfin's log lines since a time, read as the Server log page reads them (<see
+    /// cref="LogReader.EntryLine"/>), grouped by source and message (with names, paths and numbers taken out), the latest
+    /// group first. Lines in another format are skipped.
     /// </summary>
     public static List<LogGroup> ScanLog(IEnumerable<string> lines, DateTime sinceUtc)
     {
@@ -84,8 +82,8 @@ public static partial class HealthRules
         LogGroup? last = null;
         foreach (var line in lines)
         {
-            var m = ErrorLine().Match(line);
-            if (!m.Success)
+            var m = LogReader.EntryLine().Match(line);
+            if (!m.Success || m.Groups["level"].Value is not ("ERR" or "FTL"))
             {
                 // The line after an error often names its exception.
                 if (last is { Exception: null } && ExceptionLine().Match(line) is { Success: true } ex)

@@ -24,8 +24,13 @@ public static partial class LogReader
         ["VRB"] = "Verbose", ["DBG"] = "Debug", ["INF"] = "Information", ["WRN"] = "Warning", ["ERR"] = "Error", ["FTL"] = "Fatal"
     };
 
+    /// <summary>
+    /// A line that starts an entry in Jellyfin's log: its time, level (VRB to FTL), thread id when the format has one,
+    /// source and message (Jellyfin 12.4's outputTemplate: Jellyfin.Server/Resources/Configuration/logging.json:32). The
+    /// one parser of a line: the Server log page's and Health's.
+    /// </summary>
     [GeneratedRegex(@"^\[(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d\d:\d\d)?)\] \[(?<level>VRB|DBG|INF|WRN|ERR|FTL)\] (?:\[[^\]]*\] )?(?<source>[^:\[\]]+?): (?<message>.*)$")]
-    private static partial Regex EntryLine();
+    internal static partial Regex EntryLine();
 
     /// <summary>The rank of a level (0 Verbose to 5 Fatal), or -1 for none.</summary>
     public static int Rank(string? level) => level is null ? -1 : Array.IndexOf(Levels, level);
