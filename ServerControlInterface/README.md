@@ -151,7 +151,8 @@ Dashboard › Server log: Jellyfin's log, newest first, an entry with its detail
 kept together under **Details** rather than spread over many lines.
 
 - **File:** today's log is open; the earlier days are listed by day ("Yesterday", then the date) with their sizes, and
-  ffmpeg's logs of conversions apart, under *Conversions (ffmpeg)*. A day whose log reached Jellyfin's size limit for one
+  ffmpeg's logs of conversions apart, under *Conversions (ffmpeg)* (a Live TV recording's among them), and the
+  folder's other files, such as a log an app uploaded, under *Other*. A day whose log reached Jellyfin's size limit for one
   file (100,000,000 bytes, listed as 95.4 MB) comes in parts, each listed ("Today, part 2"), newest first. Today is the
   server's day, from its newest log.
 - **Show** everything, or information and above (no debug), or warnings and errors, or errors only. **Search** looks in
@@ -234,7 +235,7 @@ server that restarts, the settings page, and the Sessions and Server health page
 In a real Jellyfin, with this plugin alone:
 
 ```
-flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c '
+flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c '
 set -e
 trap "./tools/live-server.sh stop" EXIT
 JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
@@ -259,6 +260,9 @@ on as the administrator, runs the command it is given, and turns it off however 
 when maintenance mode is already on). 0.3.1.0's medians in the cloud container, with the default settings: 5.5-7.9 ms
 on first visits in four runs of five (12.1 ms in the fifth, the container's noise) and 1.6-2.1 ms on reloads; with
 maintenance mode on, 6.4-13.5 ms and 3.0-4.2 ms (five runs).
+
+The three live checks share `tools/live-common.js`: the server's address and password, their FAIL lines, the API as
+a device of their own, the shared films, and signing in through the web client.
 
 `live-restart.js` uses the real dashboard on a desktop and a phone. It schedules a restart and cancels it, then
 restarts with the Restart button, Now. It watches the card through each stage, the page's own reload and the report

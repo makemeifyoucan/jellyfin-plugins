@@ -39,7 +39,7 @@ plugin's README has the details.
 
 ```
 ./build.sh --plugin DogEar  # one plugin: its build, its tests, its zip (day-to-day work)
-./build.sh                  # every plugin together; needs the .NET 10 SDK, Node.js and Python 3
+./build.sh                  # every plugin together; needs the .NET 10 SDK, Node.js 22.8 or later and Python 3
 ./build.sh --refdir DIR     # offline, against a folder of Jellyfin's DLLs
 ```
 
@@ -56,14 +56,17 @@ lines and the white space around each line: `tools/strip.js`): nothing else in i
 literal text and no other `/* */` comment (`tools/check-served.js`, which prints each script's size whole and stripped).
 A script marked `Strip="true"` in its project is stripped by the build (`tools/strip-scripts.targets`, from
 `Directory.Build.targets`), which stops on a marked file that isn't a `.js` in the project's folder, or on two of one
-manifest name. Mark only a plugin's own scripts, files (not links) in its `Jellyfin.Plugin.*/` folder outside `bin/`,
-`obj/` and `node_modules/`: those are what `check-served.js` checks. Its server sends the resource as it is: stripped a
-second time, a script can lose more (`/* a */`, then `/* b */` on the next line, loses `/* b */` too). Any other script
-is sent as its plugin's server sends it, which may strip it in its own code by the same rule or send it whole. A build
-without the tests (`./build.sh --no-tests`, a plain `dotnet build`) strips without that check. A build whose strip step
-isn't up to date (from a clean `obj/`, or after a change to one of the inputs `tools/strip-scripts.targets` lists) needs
-Node.js: without it the build fails (`MSB3073`; on Linux, the `node` command's exit code 127) rather than embed a script
-with its comments. The stripped copies are in the project's `obj/<configuration>/net10.0/[<runtime
+manifest name. `tools/strip.js` then strips only what `check-served.js` checks, and stops the build on anything else: a
+plugin's own scripts (its folder holds a `build.yaml`), files (not links) in its `Jellyfin.Plugin.*/` folder outside
+`bin/`, `obj/` and `node_modules/` that it finds walking no linked folder (matched as the same file on disk, in
+whatever case its path is written). Its server sends the resource as it is: stripped a
+second time, a script can lose more (`/* a */`, then `/* b */` on the next line, loses `/* b */` too), which
+`check-served.js` finds. Any other script is sent as its plugin's server sends it, which may strip it in its own code by
+the same rule or send it whole. A build without the tests (`./build.sh --no-tests`, a plain `dotnet build`) strips
+without that check. A build whose strip step isn't up to date (from a clean `obj/`, or after a change to one of the
+inputs `tools/strip-scripts.targets` lists) needs Node.js 18.14 or later, 19.4 or later in 19 (`tools/strip.js` says so
+on an older one): without it the build fails (`MSB3073`; on Linux, the `node` command's exit code 127) rather than embed
+a script with its comments. The stripped copies are in the project's `obj/<configuration>/net10.0/[<runtime
 identifier>/]stripped/`.
 A compiler, analyzer or NuGet restore warning in a plugin's own project, an unused using included, fails its build,
 `build.sh`'s or a plain `dotnet build` (`Directory.Build.targets`; NuGet's audit warnings excepted). While you fix one,
@@ -98,7 +101,7 @@ names (only the plugin folders `JELLYFIN_LIVE_PLUGINS` names, when set, removing
 removes every other plugin in its data folder, and a name that is no plugin folder, or a missing zip for a plugin to
 install, stops it before it downloads or stops anything); it lists the plugins that loaded. A start runs only under
 the build lock (`tools/build-lock.sh`), taken around the whole check, which stops the server however it ends:
-`flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c
+`flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c
 'trap "./tools/live-server.sh stop" EXIT; ./tools/live-server.sh && ...'` (the main checkout's `.git`, from a worktree
 too). Outside it, the script refuses and prints that command. `build.sh`, `dev-check.sh`,
 `ServerControlInterface/tools/live-two-copies.sh` and `live-server.sh stop` take the lock themselves
@@ -142,7 +145,7 @@ plugin loading, how `index.html` is served). A plugin built for 12 loads on a ne
 ./build.sh --no-tests                                 # the zips, as users install them
 ./tools/dev-check.sh 13.0-rc1                         # or unstable, unstable-<YYYYMMDDHH>
 export JELLYFIN_VERSION=13.0-rc1 JELLYFIN_LIVE_DIR=/tmp/jellyfin-live-13.0-rc1   # a plugin's own checks on it, alone:
-flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
     'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=DogEar; ./tools/live-server.sh && <checks>'
 unset JELLYFIN_VERSION JELLYFIN_LIVE_DIR              # back to the stable server
 ```
@@ -222,7 +225,10 @@ with "N passed, M failed", and exits non-zero on a failure, which is what `build
 from `tools/checks.js` (`const { check, run } = require('../../../tools/checks').checks()`, then `run(async () => {
 ... })`): each FAIL detail on its line, a stray promise rejection or a run that stops early as a FAIL naming where
 (`onPass` and `onRejection` are in its header). A suite of a script that plays media can take the browser's media
-elements and jellyfin-web 12.4's playbackManager from `tools/fake-jellyfin.js` (its header says how). `build.sh` and
+elements and jellyfin-web 12.4's playbackManager from `tools/fake-jellyfin.js` (its header says how), with a list of
+players (`options.players`), named gates that hold a server round trip (`options.hold`, `pm.release`), and Jellyfin's
+own audio and video players, written from 12.4, from `tools/fake-jellyfin-players.js` (`makeHtmlAudioPlayer`,
+`makeHtmlVideoPlayer`; its header says what each leaves out). `build.sh` and
 `tools/package.py` find it by its `build.yaml`. Device scripts it sends without their comments are marked
 `Strip="true"` in its project (`<EmbeddedResource Include="Web\x.js" Strip="true" />`), and it sends the resource as
 it is: the build strips them, with no copy of the rule in the plugin. Add

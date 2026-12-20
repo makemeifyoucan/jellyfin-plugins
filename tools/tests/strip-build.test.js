@@ -1,6 +1,6 @@
-// tools/strip-scripts.targets and tools/strip.js in a real dotnet build: a throwaway console project in a temp folder
-// (outside the repository, so none of its Directory.Build files apply) imports temp copies of both, marks two scripts
-// Strip="true" beside an unmarked resource, and prints its own resources.
+// tools/strip-scripts.targets and tools/strip.js in a real dotnet build: a throwaway console project in a plugin's
+// folder in a temp folder (outside the repository, so none of its Directory.Build files apply) imports temp copies of
+// both, marks two scripts Strip="true" beside an unmarked resource, and prints its own resources.
 // - Each marked script is embedded as strip() gives it (a byte order mark left out first), under the name it would have
 //   unmarked; the unmarked one byte for byte.
 // - An edit to a marked script, or to strip.js, strips again; a build with nothing changed doesn't, and keeps the
@@ -9,7 +9,12 @@
 // - From a clean obj/, without node on the path, the build fails with MSB3073 for the node command (exit code 127)
 //   rather than embed a script with its comments.
 // - A marked resource that isn't a .js file, or two marked resources that share a manifest name, stop the build, and
-//   so does a marked script in UTF-16, with strip.js's reason at build.sh's verbosity.
+//   so do a marked script in UTF-16 and one tools/check-served.js doesn't check, with strip.js's reason at build.sh's
+//   verbosity.
+// - strip.js alone stops on a Node.js without buffer.isUtf8, naming the version it needs.
+// - strip.js alone refuses each script check-served doesn't check (in bin/, obj/ or node_modules/, named .JS, outside a
+//   plugin's Jellyfin.Plugin.*/ folder or one without a build.yaml, a link or under one) and strips a listed one, also
+//   through a link to the folder holding tools/.
 // - The repository's own Directory.Build.targets imports the step (a project in a scratch folder under its obj/).
 // Needs dotnet (skipped without it). Run: node tools/tests/strip-build.test.js
 'use strict';
@@ -46,7 +51,12 @@ for (const file of ['strip.js', 'strip-scripts.targets']) fs.copyFileSync(path.j
 fs.writeFileSync(path.join(scratch, 'Directory.Build.props'), '<Project />\n');
 fs.writeFileSync(path.join(scratch, 'Directory.Build.targets'),
     '<Project><Import Project="$(MSBuildThisFileDirectory)tools/strip-scripts.targets" /></Project>\n');
-const project = path.join(scratch, 'P');
+// A plugin's folder (a build.yaml in it, beside tools/) holding its project, as tools/strip.js strips only the scripts
+// tools/check-served.js checks.
+const pluginDir = path.join(scratch, 'Plug');
+fs.mkdirSync(pluginDir);
+fs.writeFileSync(path.join(pluginDir, 'build.yaml'), 'name: "P"\n');
+const project = path.join(pluginDir, 'Jellyfin.Plugin.P');
 const web = path.join(project, 'Web');
 const csproj = path.join(project, 'P.csproj');
 fs.mkdirSync(web, { recursive: true });
@@ -159,12 +169,71 @@ r = build();
 check('an edit to the project file: the next build strips again', r.status === 0 && mtime(strippedA) !== unedited,
     { status: r.status, unedited, now: mtime(strippedA) });
 
+// strip.js run alone on <file>, writing beside the scratch folder's own files.
+const stripRun = (file, env = {}) => spawnSync(process.execPath, [path.join(tools, 'strip.js')], { encoding: 'utf8',
+    env: { ...process.env, ...env, STRIP_IN: file, STRIP_OUT: path.join(scratch, 'run.out') } });
+const noOutput = () => fs.readdirSync(scratch).every((f) => !f.startsWith('run.out'));
+
 // A script that isn't UTF-8 (UTF-16, with its byte order mark): strip.js stops, writing nothing.
-fs.writeFileSync(path.join(scratch, 'utf16.js'), Buffer.from('\uFEFFvar a;\n', 'utf16le'));
-const run = spawnSync(process.execPath, [path.join(tools, 'strip.js')], { encoding: 'utf8',
-    env: { ...process.env, STRIP_IN: path.join(scratch, 'utf16.js'), STRIP_OUT: path.join(scratch, 'utf16.out') } });
+fs.writeFileSync(path.join(web, 'utf16.js'), Buffer.from('\uFEFFvar a;\n', 'utf16le'));
+let run = stripRun(path.join(web, 'utf16.js'));
 check('a script in UTF-16: strip.js stops, saying so, and writes nothing', run.status === 1 && run.stderr.includes("isn't UTF-8")
-    && fs.readdirSync(scratch).every((f) => !f.startsWith('utf16.out')), run);
+    && noOutput(), run);
+fs.rmSync(path.join(web, 'utf16.js'));
+
+// A Node.js without buffer.isUtf8 (before 18.14, or 19.4 in 19; here one with it taken out, by a module preloaded
+// through NODE_OPTIONS): strip.js stops, naming the version it needs, and writes nothing.
+fs.writeFileSync(path.join(scratch, 'old-node.js'), "delete require('buffer').isUtf8;\n");
+run = stripRun(path.join(web, 'b.js'), { NODE_OPTIONS: `--require ${path.join(scratch, 'old-node.js')}` });
+check('a Node.js without buffer.isUtf8: strip.js stops, naming the version it needs, and writes nothing', run.status === 2
+    && run.stderr === `tools/strip.js : error : needs Node.js 18.14 or later, 19.4 or later in 19 (for buffer.isUtf8): this is ${process.version}\n`
+    && noOutput(), run);
+
+// What tools/check-served.js doesn't check (scripts() of a plugin's folder): strip.js refuses it, writing nothing.
+// Each file holds a script that strips as any other would.
+const another = path.join(scratch, 'elsewhere');
+// Each case, and whether its file is written there (a link's is made below).
+const refused = [
+    ['in bin/', path.join(web, 'bin', 'x.js')], ['in obj/', path.join(web, 'obj', 'x.js')],
+    ['in node_modules/', path.join(web, 'node_modules', 'x.js')], ['in an obj/ deeper down', path.join(web, 'deep', 'obj', 'x.js')],
+    ['named .JS', path.join(web, 'd.JS')], ['in a test project', path.join(pluginDir, 'tests', 'js', 'x.js')],
+    ['in the plugin\'s folder, outside Jellyfin.Plugin.*/', path.join(pluginDir, 'x.js')],
+    ['in a folder with no build.yaml', path.join(another, 'Jellyfin.Plugin.Q', 'x.js')],
+    ['outside any plugin\'s folder', path.join(scratch, 'x.js')], ['that is a link', path.join(web, 'linked.js'), 'link'],
+    ['under a linked folder', path.join(web, 'linked', 'x.js'), 'link'],
+];
+for (const [, file, link] of refused) {
+    if (!link) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, B);
+    }
+}
+fs.mkdirSync(path.join(scratch, 'real'));
+fs.writeFileSync(path.join(scratch, 'real', 'x.js'), B);
+fs.symlinkSync(path.join(web, 'b.js'), path.join(web, 'linked.js'));
+fs.symlinkSync(path.join(scratch, 'real'), path.join(web, 'linked'));
+for (const [what, file] of refused) {
+    run = stripRun(file);
+    check(`a script ${what}: strip.js refuses it, saying why, and writes nothing`, run.status === 1
+        && run.stderr === `tools/strip.js : error : ${file} isn't a script tools/check-served.js checks (a .js file under a `
+            + 'plugin\'s Jellyfin.Plugin.*/ folder, outside bin/, obj/ and node_modules/, found walking no link)\n'
+        && noOutput(), run);
+}
+// ...and a listed one, matched as the same file on disk rather than by name (as a filesystem that ignores case finds
+// it under a name written in another case, which MSBuild's path keeps): by its path as written, through a link to the
+// scratch folder, and through a linked folder that is a listed one.
+const alias = path.join(os.tmpdir(), `${path.basename(scratch)}-alias`);
+fs.symlinkSync(scratch, alias);
+process.on('exit', () => fs.rmSync(alias, { force: true }));
+fs.symlinkSync(web, path.join(project, 'WebAlias'));
+for (const [what, file] of [['as written', path.join(web, 'b.js')],
+    ['through a link to the folder holding tools/', path.join(alias, 'Plug', 'Jellyfin.Plugin.P', 'Web', 'b.js')],
+    ['through a linked folder that is a listed one', path.join(project, 'WebAlias', 'b.js')]]) {
+    run = stripRun(file);
+    check(`a listed script, ${what}: strip.js strips it`, run.status === 0
+        && fs.readFileSync(path.join(scratch, 'run.out'), 'utf8') === strip(B), run);
+    fs.rmSync(path.join(scratch, 'run.out'), { force: true });
+}
 
 r = dotnet(['clean', '-c', 'Release', '-nologo', '-v', 'quiet', '-o', out]);
 check('dotnet clean: the stripped files go', r.status === 0 && (!fs.existsSync(stripped) || fs.readdirSync(stripped).length === 0),
@@ -199,12 +268,14 @@ for (const [what, items, says] of [
         ['<EmbeddedResource Update="Web\\c.css" Strip="true" />', ...['Web\\d.JS', '..\\outside.js', `..\\${path.basename(sibling)}\\e.js`]
             .map((file) => `<EmbeddedResource Include="${file}" Strip="true" />`)],
         // Each, in any order (MSBuild's batches set it).
-        new RegExp(`^${['Web.c\\.css', 'Web.d\\.JS', '\\.\\..outside\\.js', '\\.\\..P\u200b.e\\.js'].map((name) => `(?=.*marks .*${name})`).join('')}`
+        new RegExp(`^${['Web.c\\.css', 'Web.d\\.JS', '\\.\\..outside\\.js', '\\.\\..Jellyfin\\.Plugin\\.P\u200b.e\\.js'].map((name) => `(?=.*marks .*${name})`).join('')}`
             + '.*, which isn\'t a \\.js file in the project\'s folder', 'm')],
     ['a language\'s copy beside its script', ['<EmbeddedResource Include="Web\\a.de.js" Strip="true" />'],
         /marks more than one resource named Jellyfin\.Plugin\.P\.Web\.a\.js \(names compared ignoring case\):/],
     // What strip.js says shows at build.sh's verbosity (quiet), which hides what a command prints but its errors.
     ['a script in UTF-16', ['<EmbeddedResource Include="Web\\u.js" Strip="true" />'], /strip\.js : error : \S*Web.u\.js isn't UTF-8/],
+    ['a script tools/check-served.js doesn\'t check', ['<EmbeddedResource Include="Web\\node_modules\\x.js" Strip="true" />'],
+        /strip\.js : error : \S*Web.node_modules.x\.js isn't a script tools\/check-served\.js checks/],
 ]) {
     fs.writeFileSync(csproj, marked.replace('  </ItemGroup>', `${items.map((i) => `    ${i}\n`).join('')}  </ItemGroup>`));
     r = build();

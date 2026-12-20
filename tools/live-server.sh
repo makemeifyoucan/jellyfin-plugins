@@ -3,7 +3,7 @@
 # settings pages, APIs and device scripts live instead of only in jsdom and stylesheet renders.
 #
 #   ./build.sh                    (the zips the server installs)
-#   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+#   flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
 #       'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=<Folder>;
 #       ./tools/live-server.sh && node tools/live-pages.js out'
 #
@@ -26,7 +26,8 @@
 # other name stops it at once.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# No CDPATH: called by a relative path (tools/...), cd would look for that folder there first.
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 VERSION=${JELLYFIN_VERSION:-12.4}
 REPO=https://repo.jellyfin.org/files/server/linux
 
@@ -57,7 +58,9 @@ fi
 if [ -n "$LOCK" ] && ! build_lock_held "$LOCK"; then
     echo "tools/live-server.sh starts a server only under the build lock, so live checks and builds take turns" \
         "(CLAUDE.md, The lock), with a trap that stops it however the check ends:" >&2
-    echo "  flock -o $LOCK bash -c 'trap \"./tools/live-server.sh stop\" EXIT; ./tools/live-server.sh && <the checks>'" >&2
+    # quoted as the shell reads it, so the line can be pasted with a space in the checkout's path
+    printf '  flock -o %q bash -c %s\n' "$LOCK" \
+        "'trap \"./tools/live-server.sh stop\" EXIT; ./tools/live-server.sh && <the checks>'" >&2
     exit 1
 fi
 

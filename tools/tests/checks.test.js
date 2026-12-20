@@ -97,6 +97,25 @@ const last = list => list[list.length - 1];
         r.lines.includes('FAIL the run reaches its end (it stopped after "a")') && r.status === 1 && last(r.lines) === '1 passed, 1 failed', r);
 }
 {
+    // A value whose stack can't be read: an Error whose stack getter throws, a revoked Proxy (any read of it throws).
+    const r = suite("check('a', true);\n" +
+        "const e = new Error('no stack'); Object.defineProperty(e, 'stack', { get() { throw new Error('getter'); } });\n" +
+        "Promise.reject(e); const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); Promise.reject(proxy);\n" +
+        "await new Promise(r => setTimeout(r, 10)); check('b', true);");
+    const fails = r.lines.filter(l => l.startsWith('FAIL a promise rejected with nothing to catch it, after "a'));
+    check('a rejection whose stack can\'t be read: a FAIL line for each, and the run goes on to its end',
+        fails.length === 2 && fails[0].includes('no stack') && fails[1].includes('Revoked Proxy') && r.status === 1 &&
+        last(r.lines) === '2 passed, 2 failed', r);
+}
+{
+    const r = suite("Promise.reject(new Error('stray')); await new Promise(r => setTimeout(r, 10)); check('a', true);",
+        "onRejection: () => { const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); throw proxy; }");
+    check('onRejection that throws a value whose stack can\'t be read: both FAILs, and the run goes on',
+        r.lines.some(l => l.startsWith('FAIL a promise rejected with nothing to catch it, after "none yet" "Error: stray')) &&
+        r.lines.some(l => l.startsWith('FAIL onRejection handles it, after "none yet"') && l.includes('Revoked Proxy')) &&
+        r.status === 1 && last(r.lines) === '1 passed, 2 failed', r);
+}
+{
     const r = suite("check('a', true); throw new Error('main throws');");
     check('a main that throws: exit 2, the error on stderr', r.status === 2 && /Error: main throws/.test(r.stderr), r);
     check('a main that throws: no summary, so build.sh shows its output', !r.lines.some(l => / passed, /.test(l)), r.lines);

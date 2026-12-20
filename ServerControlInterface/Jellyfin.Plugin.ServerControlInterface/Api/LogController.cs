@@ -103,7 +103,7 @@ public sealed class LogController : ControllerBase
         return Directory.Exists(dir)
             ? Directory.EnumerateFiles(dir).Select(f => Path.GetFileName(f)).Where(n => LogReader.SafeName(n) && keep(n))
                 .Select(n => new FileInfo(Path.Combine(dir, n))).Where(f => f.Exists) // one read: Exists, Length and the time
-                .Select(f => new LogFileLine { Name = f.Name, Size = f.Length, ModifiedUtc = f.LastWriteTimeUtc, Kind = LogReader.KindOf(f.Name) })
+                .Select(f => LogReader.FileLine(f.Name, f.Length, f.LastWriteTimeUtc))
             : Array.Empty<LogFileLine>();
     }
 }

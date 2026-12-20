@@ -183,21 +183,23 @@
  * answer for the attached player, seekPercent and seekMs go no further, increasePlaybackRate and decreasePlaybackRate
  * throw a TypeError and getVolume returns nothing; seekPercent multiplies before it divides by 100, a tick below
  * 12.4's for some percents (4014-4015).
- * The "server" answers PlaybackInfo, for every item as for an audio one (a Video's address and mime type are an audio
- * stream's): direct play when the profile's DirectPlayProfiles take the item's Container and
- * AudioCodec, else a transcode with the profile's first Streaming audio TranscodingProfile (HLS included, as the server
- * would); options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
+ * The "server" answers PlaybackInfo: direct play when the profile's DirectPlayProfiles of the item's type take its
+ * Container and AudioCodec (and a Video's VideoCodec), else a transcode with the profile's first Streaming
+ * TranscodingProfile of its type (HLS included, as the server would; with none, mp3 over http for audio, ts with h264
+ * and aac over HLS for a video). A Video (MediaType) has a video stream and an audio one, Videos/ and /videos/ URLs and
+ * getMimeType's video type (183-216); any other item is answered as an audio one; options.answer(item, {profile, startTicks, enableDirectPlay, method}) may decide instead ('DirectPlay',
  * 'Transcode', or {method, copyTimestamps}), and play({method}) decides for one call. A retry (EnableDirectPlay false)
  * always transcodes, unless the item says SupportsTranscoding: false; AllowVideoStreamCopy and AllowAudioStreamCopy
  * false (a change of stream's params) end its URL with allowVideoStreamCopy=false and allowAudioStreamCopy=false, as
  * 12.4's server does, so a play that always fails is retried twice, then ends in 'playbackerror'. A transcode's URL is
  * the server's: /audio/<id>/master.m3u8 for HLS, /Audio/<id>/stream.<container> otherwise, where 12.4's server writes
  * /audio/ (lowercase) too: DogEar's player.test.js ('boost (a remote source the server transcodes): CORS kept') looks
- * for http://srv/Audio/t1/, so the fake keeps the old case there until that check changes. Items: {Id, Name, Type, MediaType, ServerId,
- * RunTimeTicks, Container, AudioCodec, IsRemote, Path, SupportsTranscoding}: a remote source (IsRemote) with an http
+ * for http://srv/Audio/t1/, so the fake keeps the old case there until that check changes (an audio item's
+ * only). Items: {Id, Name, Type, MediaType, ServerId, RunTimeTicks, Container (m4b; mp4 for a Video), AudioCodec (aac),
+ * VideoCodec (h264), IsRemote, Path, SupportsTranscoding}: a remote source (IsRemote) with an http
  * Path that direct-plays starts from that address, another origin (createStreamInfo's enableDirectPlay); without one,
  * or in a change of stream, from the server's.
- * Options: delay (ms of each server round trip, default 0), errorDelay (the real one waits 100 ms before handling a
+ * Options: delay (ms of each server round trip, default 0), hold (the gates held from the start), errorDelay (the real one waits 100 ms before handling a
  * rejected play(); default 100), library (id → item, for play({ids}) and what queue translates), episodes and folders
  * (above), remotePlayers (other devices' players, by name, for trySetActivePlayer and setActivePlayer).
  * Records: reports ({kind: start|progress|stopped, event, via, ItemId, PositionTicks, IsPaused, PlayMethod, ...}),
@@ -207,6 +209,14 @@
  * ({type, retried, ticks}), messages (error messages shown), playbackInfos (server answers), profiles, percentSeeks and
  * msSeeks (calls to seekPercent and seekMs: the now-playing bar's slider, the media session's seekto, the Android app's
  * notification; each goes on to seek, unless it names another player or nothing plays).
+ *
+ * Gates: six of the server round trips have a name, so that a test can hold one and let it go in its own order:
+ * items (pm.play: fetching and translating the items, 2134-2145), precheck (playInternal: runInterceptors and
+ * detectBitrate, 2400 and 2407), playbackInfo (the user, the source item and the PlaybackInfo before player.play, 2683
+ * and 2738), user (getCurrentUser before nextTrack at an end, 3597, in both players' paths), changeInfo (a change of
+ * stream's PlaybackInfo, 1757) and stopEncoding (stopActiveEncodings before its new source, 1791; the call after it,
+ * 1794, which 12.4 doesn't wait for, has no name). pm.hold, pm.unhold, pm.release and pm.held: section "gates". A
+ * round trip whose gate isn't held runs as before, on a timer of options.delay.
  *
  * makeDeps(window, pm, extra): events, loading, appSettings (get/set over a Map of strings; extra.settings),
  * playbackManager, globalize, appHost (supports(f) from extra.features, getDeviceProfile() resolving extra.profile, the
@@ -732,7 +742,26 @@ function makePlaybackManager(window, player, options) {
     options = options || {};
     const Events = eventsOf(window);
     const base = 'http://srv/';
-    const later = v => new window.Promise(resolve => window.setTimeout(() => resolve(v), options.delay || 0));
+    // A server round trip, on a timer of options.delay; a named one waits instead while its gate is held (Gates, below).
+    // fails: a failed step is modelled (pm.release(name, error)), where 12.4 handles the failure
+    const gates = {};
+    ['items', 'precheck', 'playbackInfo', 'user', 'changeInfo', 'stopEncoding'].forEach(name => {
+        gates[name] = { held: false, waiting: [], fails: name === 'items' || name === 'playbackInfo' };
+    });
+    const gateOf = name => {
+        if (!Object.prototype.hasOwnProperty.call(gates, name)) {
+            throw new Error('no gate named ' + name);
+        }
+        return gates[name];
+    };
+    (options.hold || []).forEach(name => { gateOf(name).held = true; });
+    const later = (v, gate) => new window.Promise((resolve, reject) => {
+        if (gate && gates[gate].held) {
+            gates[gate].waiting.push({ resolve: () => resolve(v), reject });
+        } else {
+            window.setTimeout(() => resolve(v), options.delay || 0);
+        }
+    });
     const errorDelay = options.errorDelay != null ? options.errorDelay : 100;
     let current = null;          // _currentPlayer
     let target = null;           // currentTargetInfo's id, kept apart from _currentPlayer
@@ -865,55 +894,74 @@ function makePlaybackManager(window, player, options) {
     };
 
     // ---- the server's PlaybackInfo, and createStreamInfo
+    // A Video (MediaType) is answered as a video: its container, video and audio codecs, its own profiles and URLs. Any
+    // other item as an audio one.
     const list = s => String(s || '').toLowerCase().split(',').filter(Boolean);
-    function directPlayable(profile, container, codec) {
-        return ((profile && profile.DirectPlayProfiles) || []).some(d => d.Type === 'Audio'
-            && (!d.Container || list(d.Container).includes(container)) && (!d.AudioCodec || list(d.AudioCodec).includes(codec)));
+    const takesAll = (wanted, value) => !wanted || list(wanted).includes(value);
+    function directPlayable(profile, type, container, codec, videoCodec) {
+        return ((profile && profile.DirectPlayProfiles) || []).some(d => d.Type === type && takesAll(d.Container, container)
+            && takesAll(d.AudioCodec, codec) && (type !== 'Video' || takesAll(d.VideoCodec, videoCodec)));
     }
-    function transcodingProfile(profile) {
-        const audio = ((profile && profile.TranscodingProfiles) || []).filter(t => t.Type === 'Audio');
-        return audio.find(t => t.Context === 'Streaming') || audio[0] || { Container: 'mp3', AudioCodec: 'mp3', Protocol: 'http' };
+    function transcodingProfile(profile, type) {
+        const mine = ((profile && profile.TranscodingProfiles) || []).filter(t => t.Type === type);
+        return mine.find(t => t.Context === 'Streaming') || mine[0] || (type === 'Video'
+            ? { Container: 'ts', VideoCodec: 'h264', AudioCodec: 'aac', Protocol: 'hls' }
+            : { Container: 'mp3', AudioCodec: 'mp3', Protocol: 'http' });
     }
     function playbackInfo(item, profile, q) {
-        const id = item.Id, container = (item.Container || 'm4b').toLowerCase(), codec = (item.AudioCodec || 'aac').toLowerCase();
+        const video = item.MediaType === 'Video', type = video ? 'Video' : 'Audio';
+        const id = item.Id, container = (item.Container || (video ? 'mp4' : 'm4b')).toLowerCase();
+        const codec = (item.AudioCodec || 'aac').toLowerCase(), videoCodec = video ? (item.VideoCodec || 'h264').toLowerCase() : null;
         let answer = options.answer ? options.answer(item, { profile, startTicks: q.startTicks, enableDirectPlay: q.enableDirectPlay, method: q.method }) : null;
         answer = typeof answer === 'string' ? { method: answer } : (answer || {});
         const canTranscode = item.SupportsTranscoding !== false;
-        let method = answer.method || q.method || (directPlayable(profile, container, codec) ? 'DirectPlay' : 'Transcode');
+        let method = answer.method || q.method
+            || (directPlayable(profile, type, container, codec, videoCodec) ? 'DirectPlay' : 'Transcode');
         if (q.enableDirectPlay === false && canTranscode) {
             method = 'Transcode';
         }
         const source = {
-            Id: id, Path: item.Path || '/books/' + id + '.' + container, Container: container, RunTimeTicks: item.RunTimeTicks,
-            IsRemote: !!item.IsRemote, Protocol: item.IsRemote ? 'Http' : 'File', ETag: 'etag' + id,
-            MediaStreams: [{ Type: 'Audio', Codec: codec, Index: 0 }], DefaultAudioStreamIndex: 0,
+            Id: id, Path: item.Path || (video ? '/movies/' : '/books/') + id + '.' + container, Container: container,
+            RunTimeTicks: item.RunTimeTicks, IsRemote: !!item.IsRemote, Protocol: item.IsRemote ? 'Http' : 'File', ETag: 'etag' + id,
+            MediaStreams: video ? [{ Type: 'Video', Codec: videoCodec, Index: 0 }, { Type: 'Audio', Codec: codec, Index: 1 }]
+                : [{ Type: 'Audio', Codec: codec, Index: 0 }],
+            DefaultAudioStreamIndex: video ? 1 : 0,
             SupportsDirectPlay: method === 'DirectPlay', SupportsDirectStream: false, SupportsTranscoding: canTranscode
         };
         if (method === 'Transcode' && canTranscode) {
-            const tp = transcodingProfile(profile), tc = tp.Container, protocol = tp.Protocol || 'http';
+            const tp = transcodingProfile(profile, type), tc = tp.Container, protocol = tp.Protocol || 'http';
             const query = 'DeviceId=dev1&MediaSourceId=' + id + '&PlaySessionId=ps' + (++sessions) + '&api_key=token&AudioCodec='
-                + (tp.AudioCodec || tc) + '&TranscodingContainer=' + tc + '&TranscodingProtocol=' + protocol
+                + (tp.AudioCodec || tc) + (video ? '&VideoCodec=' + (tp.VideoCodec || 'h264') : '')
+                + '&TranscodingContainer=' + tc + '&TranscodingProtocol=' + protocol
                 + '&StartTimeTicks=' + (q.startTicks || 0) + (answer.copyTimestamps ? '&CopyTimestamps=true' : '')
                 + '&TranscodeReasons=ContainerNotSupported'
                 // MediaInfoHelper.cs (12.4) 327-335: added after the URL when the request says so (null is true)
                 + (q.allowVideoStreamCopy === false ? '&allowVideoStreamCopy=false' : '')
                 + (q.allowAudioStreamCopy === false ? '&allowAudioStreamCopy=false' : '');
-            // StreamInfo.ToUrl (12.4, MediaBrowser.Model/Dlna/StreamInfo.cs 885-908): /audio/<id>/master.m3u8 for HLS, else
-            // /audio/<id>/stream.<container>; the progressive one keeps /Audio/ here (the header says why)
-            source.TranscodingUrl = (protocol === 'hls' ? '/audio/' + id + '/master.m3u8?' : '/Audio/' + id + '/stream.' + tc + '?') + query;
+            // StreamInfo.ToUrl (12.4, MediaBrowser.Model/Dlna/StreamInfo.cs 885-908): /audio/ or /videos/, then <id>/master.m3u8
+            // for HLS, else <id>/stream.<container>; an audio item's progressive one keeps /Audio/ here (the header says why)
+            const folder = video ? '/videos/' : '/audio/';
+            source.TranscodingUrl = (protocol === 'hls' ? folder + id + '/master.m3u8?'
+                : (video ? folder : '/Audio/') + id + '/stream.' + tc + '?') + query;
             source.TranscodingSubProtocol = protocol;
             source.TranscodingContainer = tc;
         }
         pm.playbackInfos.push({ itemId: id, startTicks: q.startTicks, enableDirectPlay: q.enableDirectPlay, method, source });
         return source;
     }
+    // getMimeType (12.4's playbackmanager.js 183-216) for a video; an audio item's stays audio/<container> here.
+    const VIDEO_MIME = { mkv: 'video/x-matroska', m4v: 'video/mp4', mov: 'video/quicktime', mpg: 'video/mpeg', flv: 'video/x-flv' };
+    const mimeOf = (item, container) => (item.MediaType === 'Video'
+        ? VIDEO_MIME[(container || '').toLowerCase()] || 'video/' + (container || '').toLowerCase() : 'audio/' + container);
     function createStreamInfo(item, source, startPosition) {
-        let url, playMethod = 'Transcode', offset = 0, mimeType = 'audio/' + source.Container;
+        let url, playMethod = 'Transcode', offset = 0, mimeType = mimeOf(item, source.Container);
         if (source.enableDirectPlay) {
             url = source.Path;
             playMethod = 'DirectPlay';
         } else if (source.SupportsDirectPlay || source.SupportsDirectStream) {
-            url = base + 'Audio/' + item.Id + '/stream.' + source.Container + '?Static=true&mediaSourceId=' + source.Id
+            // 2884-2901: Videos/ for a video
+            url = base + (item.MediaType === 'Video' ? 'Videos/' : 'Audio/') + item.Id + '/stream.' + source.Container
+                + '?Static=true&mediaSourceId=' + source.Id
                 + '&deviceId=dev1&ApiKey=token' + (source.ETag ? '&Tag=' + source.ETag : '');
             playMethod = source.SupportsDirectPlay ? 'DirectPlay' : 'DirectStream';
         } else if (source.SupportsTranscoding) {
@@ -921,7 +969,7 @@ function makePlaybackManager(window, player, options) {
             if (source.TranscodingSubProtocol === 'hls') {
                 mimeType = 'application/x-mpegURL';
             } else {
-                mimeType = 'audio/' + source.TranscodingContainer;
+                mimeType = mimeOf(item, source.TranscodingContainer);
                 if (url.toLowerCase().indexOf('copytimestamps=true') === -1) {
                     offset = startPosition || 0;
                 }
@@ -1128,7 +1176,7 @@ function makePlaybackManager(window, player, options) {
     // stopped (promise), its device profile, the server's PlaybackInfo, then its play().
     function playOn(p, promise, item, playOptions, onStarted) {
         const startPosition = playOptions.startPositionTicks;
-        return window.Promise.all([promise, p.getDeviceProfile(item), later()]).then(r => {
+        return window.Promise.all([promise, p.getDeviceProfile(item), later(undefined, 'playbackInfo')]).then(r => {
             p = attachedOr(p);
             const profile = r[1];
             pm.profiles.push(profile);
@@ -1154,7 +1202,7 @@ function makePlaybackManager(window, player, options) {
     }
     function playInternal(item, playOptions, onStarted) {
         playOptions.fullscreen = playOptions.fullscreen !== false;
-        return later().then(() => {
+        return later(undefined, 'precheck').then(() => {
             // an item a list does not model: thrown before the play begins, so it is no rejected play (nothing is
             // cancelled), only a failed one
             const refused = listed && unmodelled(item);
@@ -1247,7 +1295,7 @@ function makePlaybackManager(window, player, options) {
         } else if (newPlayer) {
             // apiClient.getCurrentUser() first: a video only with the user's EnableNextEpisodeAutoPlay. When another player
             // takes the next item, a second 'playbackstop' follows, naming the queue's entry ({item, index}), not the item.
-            later().then(() => {
+            later(undefined, 'user').then(() => {
                 if (options.nextEpisodeAutoPlay !== false || info.nextMediaType !== 'Video') {
                     pm.nextTrack();
                     if (newPlayer.isAnother()) {
@@ -1295,7 +1343,7 @@ function makePlaybackManager(window, player, options) {
         pm.changes.push(record);
         const item = dataOf.item(p); // self.currentItem, 1725
         const playSessionId = p.streamInfo.playSessionId;
-        p.getDeviceProfile(item, { isRetry: params.EnableDirectPlay === false }).then(later).then(profile => {
+        p.getDeviceProfile(item, { isRetry: params.EnableDirectPlay === false }).then(profile => later(profile, 'changeInfo')).then(profile => {
             p = attachedOr(p);
             if (ticks) {
                 ticks = parseInt(ticks, 10);
@@ -1308,7 +1356,8 @@ function makePlaybackManager(window, player, options) {
             p.isChangingStream = true;
             const set = () => setSrcIntoPlayer(attachedOr(p), streamInfo);
             if (p.streamInfo && playSessionId) {
-                later().then(() => set().then(later, later)); // stopActiveEncodings before and after
+                // stopActiveEncodings before (12.4 waits for it) and after (12.4 doesn't: no gate)
+                later(undefined, 'stopEncoding').then(() => set().then(later, later));
             } else {
                 set();
             }
@@ -1345,6 +1394,32 @@ function makePlaybackManager(window, player, options) {
         pm.index = -1;
         repeatMode = 'RepeatNone';
     }
+
+    // ---- gates: a test holds a server round trip and lets it go
+    // pm.hold(name) holds the gate's round trips from now on (options.hold: from the start), pm.unhold(name) stops
+    // holding it; a step already waiting stays until it is released. pm.release(name) lets the oldest waiting step go on
+    // at once; pm.release(name, error) fails it, only where 12.4 handles the failure: items (pm.play's promise rejects)
+    // and playbackInfo (on to onPlaybackRejection, 2409-2410). precheck stands for two calls 12.4 fails differently
+    // (runInterceptors, detectBitrate: 2400-2412), and 12.4 puts no handler on the promises behind user, changeInfo and
+    // stopEncoding (3597, 1757, 1791). pm.held(name) counts the waiting steps. An unknown name throws.
+    pm.hold = name => { gateOf(name).held = true; };
+    pm.unhold = name => { gateOf(name).held = false; };
+    pm.held = name => gateOf(name).waiting.length;
+    pm.release = function (name, error) {
+        const gate = gateOf(name);
+        if (arguments.length > 1 && !gate.fails) {
+            throw new Error('a failed ' + name + ' is not modelled');
+        }
+        const step = gate.waiting.shift();
+        if (!step) {
+            throw new Error('nothing waits at ' + name);
+        }
+        if (arguments.length > 1) {
+            step.reject(error);
+        } else {
+            step.resolve();
+        }
+    };
 
     // ---- what the rest of jellyfin-web calls
     // initMediaPlayer (3717-3762): the player marked local, its currentState, its events heard. With a list each
@@ -1495,7 +1570,7 @@ function makePlaybackManager(window, player, options) {
                 removeCurrentPlayer(own);
                 return;
             }
-            later().then(() => {
+            later(undefined, 'user').then(() => {
                 pm.nextTrack();
                 if (takes(nextItem.item, nextItem.item.playOptions)) { // the next item in another player: named again, its queue entry
                     const again = { player: own, state: {}, nextItem, nextMediaType: info.nextMediaType };
@@ -1567,7 +1642,7 @@ function makePlaybackManager(window, player, options) {
             return window.Promise.reject(refused);
         }
         first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method };
-        return later().then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));
+        return later(undefined, 'items').then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));
     };
     // What jellyfin-web queues for the items given, by the first one's type (translateItemsForPlayback,
     // `playbackmanager.js:1824`): a lone Episode, the series' episodes from it on (getEpisodePlaybackPromise, 2056); a

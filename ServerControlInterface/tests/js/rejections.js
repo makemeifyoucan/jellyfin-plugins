@@ -4,11 +4,17 @@
 // leaves rejected reaches this process. Each counts as an error of the window watched last (its case's 'no errors'
 // checks), and the suite's closing check, allCounted(), counts them all. One Node reports after main has returned is a
 // FAIL of its own (tools/checks.js).
-//   const { check, run, watch, allCounted } = pageChecks();
-//   const errors = watch(w) in each window's open(): its script errors and the rejections while it is the last one;
+//   const { check, run, allCounted, pageWindow, start } = pageChecks();
+//   const w = pageWindow(html, '<the page's name>'), then Dashboard and ApiClient set on it as the case needs, then
+//   const errors = await start(w, '<the page's element id>'): its scripts run, the page shown, and from then on its
+//   script errors and the rejections while it is the last window started;
 //   await allCounted() as main's last step.
 const util = require('util');
+const { JSDOM } = require('jsdom');
 const { checks } = require('../../../tools/checks');
+
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const until = async (ok, ms = 2000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) { await wait(5); } };
 
 // Any value: String() throws on a null-prototype object or a throwing toString (a template literal also on a Symbol).
 const text = e => { try { return String(e); } catch { return util.inspect(e); } };
@@ -40,7 +46,18 @@ function pageChecks() {
         await new Promise(r => setTimeout(r, 150));
         check('no promise rejected unhandled', unhandled.length === 0, unhandled.join(' | '));
     }
-    return { check, run, watch, allCounted };
+    // A plugin page as jellyfin-web's dashboard opens it: at its configurationpage URL, scripts run by the suite.
+    function pageWindow(html, name) {
+        return new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=' + name, runScripts: 'outside-only', pretendToBeVisual: true }).window;
+    }
+    async function start(w, pageId) {
+        const errors = watch(w);
+        for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
+        w.document.querySelector('#' + pageId).dispatchEvent(new w.Event('pageshow'));
+        await wait(50);
+        return errors;
+    }
+    return { check, run, allCounted, pageWindow, start };
 }
 
-module.exports = { pageChecks };
+module.exports = { pageChecks, wait, until };
