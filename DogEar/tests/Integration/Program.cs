@@ -357,6 +357,14 @@ connected = true;
 Check("auto-resume's seek isn't sent to a device that can't be reached", sentState.Count == 0, sentState.Count.ToString());
 sentState.Clear();
 
+// The listener stops the book before the wait ends (seen live on 12.4: jellyfin-web then threw 'player cannot be null'
+// at the Seek, with nothing playing): the seek isn't sent (dogear-autoresume-seek-after-early-stop).
+Raise("PlaybackStart", start);
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
+await Task.Delay(500);
+Check("auto-resume's seek isn't sent once the listener stopped the book during the wait", sentState.Count == 0, sentState.Count.ToString());
+sentState.Clear();
+
 // ---------- multi-file: listen into file 2, then a client plays the folder from file 1
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(10).Ticks, PlayedToCompletion = true, Session = session });
 await Task.Delay(20);
@@ -374,6 +382,16 @@ Check("folder play jumps to file 2", sentPlay.Count == 1 && sentPlay[0].StartInd
 Raise("PlaybackProgress", Prog(ch[0], 0.05));
 rp = svc.GetResume(mist, user);
 Check("near-zero report keeps a finished file finished", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks && store.Get(user.Id, ch[0].Id)!.F, $"{rp.FileIndex} {rp.PositionTicks}");
+
+// Stopped by the listener during the wait, within file 1's first seconds: the jump isn't sent, as it would start the
+// book again (dogear-autoresume-seek-after-early-stop). The stops a jump outlives come only once it is held or sent.
+sentPlay.Clear();
+svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
+await Task.Delay(500);
+Check("folder play stopped by the listener during the wait: no jump", sentPlay.Count == 0, sentPlay.Count.ToString());
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false); // the stop at 0:01 isn't the place
 
 // Paused during the wait (seen live on 12.4): the jump is a new play, which jellyfin-web plays, so it would undo the
 // Pause. It waits while the session's latest report says file 1 is paused, and goes when file 1 plays again; any other
