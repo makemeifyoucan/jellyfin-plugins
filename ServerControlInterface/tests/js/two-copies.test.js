@@ -38,7 +38,7 @@ const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0
 
 // The environment: git finds only the made-up repository, no lock is named from outside, the live folder is scratch.
 const env = { ...process.env, GIT_CEILING_DIRECTORIES: scratch, JELLYFIN_LIVE_DIR: path.join(scratch, 'live') };
-// No CDPATH from the caller's shell: build-lock.sh's cd misses the lock under one (all-lock-path-cdpath).
+// No CDPATH from the caller's shell: the CDPATH case below sets its own.
 for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'JELLYFIN_PLUGINS_BUILD_LOCK', 'JELLYFIN_LIVE_PLUGINS',
     'CDPATH']) {
     delete env[k];
@@ -89,8 +89,8 @@ run(async () => {
     check('under an outer flock -o bash -c: doesn\'t wait for itself', r.status === 1 && !waited(r) && r.ms < 10000 &&
         started(r), r);
     // A CDPATH holding a folder that also has ServerControlInterface/tools (another checkout, say): cd from the script's
-    // relative path must not go there. build-lock.sh's own cd misses the lock under it too (an all- item), so the outer
-    // flock -o stands in for it.
+    // relative path must not go there (live-two-copies.sh cds with CDPATH=, build-lock.sh unsets it). Under the outer
+    // flock -o, as the cases above.
     const decoy = path.join(scratch, 'decoy');
     fs.mkdirSync(path.join(decoy, 'ServerControlInterface', 'tools'), { recursive: true });
     env.CDPATH = decoy;
