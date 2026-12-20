@@ -32,7 +32,7 @@ JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin: is the bug Je
 ```
 
 A live check runs inside the lock (*The lock*), the server started and stopped there, from the repository's root:
-`flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+`flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
 'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=<Folder>;
 ./tools/live-server.sh && node tools/live-pages.js <out-dir>'`.
 
@@ -114,14 +114,15 @@ as its last line, and exits non-zero on a failure.
 
 - Full test suites, `./build.sh`, live checks and timing measurements take turns through one lock,
   `build.lock` in the main checkout's git folder (`tools/build-lock.sh`; every worktree shares it). Name it with
-  `$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock`, never an absolute path: the
+  `$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock`, never an absolute path: the
   checkout's folder differs between environments, and a worktree's `.git` is a file.
 - A script that runs itself again under the lock through `build_lock_enter` (`tools/build-lock.sh`) takes it itself,
   and says who holds it while it waits: `./build.sh`, `tools/dev-check.sh` (once its argument checks out),
   `ServerControlInterface/tools/live-two-copies.sh`, and `./tools/live-server.sh stop` (not a start: below).
 - Anything else goes inside
-  `flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c '…'`, run from
-  the repository. Always `-o`.
+  `flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c '…'`,
+  run from the repository. Always `-o`. (`CDPATH=`: from the root git gives the relative `.git`, which `cd` would look
+  for along a CDPATH first.)
   `tools/live-server.sh` refuses to start a server outside it. Scripts run inside it don't wait for it again.
 - A live check stops its server however it ends: `trap "./tools/live-server.sh stop" EXIT`.
 - Run them in the background with a long timeout (a full build can take over 30 minutes with the wait).
