@@ -45,6 +45,14 @@ public sealed class PlaybackMonitor : IHostedService
     // DropJump), or just sent, by session (Covers).
     private readonly ExpiringCache<string, PendingJump> _jumps = new(TimeSpan.FromHours(12), 1000);
 
+    // An auto-resume's seek waiting for the player to load (SeekLaterAsync), by session: any start replaces or drops it,
+    // as it does a jump. Limits (the user's choices, 2026-12-20; the rewrite is dogear-autoresume-wait-rewrite): the
+    // latest start is the latest start event, and Jellyfin raises each on its own task, so a play stopped and started
+    // again within the wait, its two start events swapped, still gets the first start's seek or jump; and StillPlays
+    // reads the session's now-playing item, which every report sets, so a report of the book handled after its stop
+    // still lets them go, and one of the item before it, handled after its start, drops them.
+    private readonly ExpiringCache<string, object> _seeks = new(TimeSpan.FromMinutes(1), 1000);
+
     private readonly ISessionManager _sessions;
     private readonly BookService _books;
     private readonly ProgressStore _store;
@@ -100,6 +108,7 @@ public sealed class PlaybackMonitor : IHostedService
         if (e.Session is { } playing)
         {
             _jumps.TryTake(playing.Id);
+            _seeks.TryTake(playing.Id);
         }
 
         if (e.Item is not AudioBook item || e.Session is null || e.Users is null || e.Users.Count == 0)
@@ -159,7 +168,9 @@ public sealed class PlaybackMonitor : IHostedService
                 return;
             }
 
-            _ = SeekLaterAsync(session, item, SmartRewind.ResumeAt(rp, DateTime.UtcNow));
+            var seek = new object();
+            _seeks.Set(session.Id, seek);
+            _ = SeekLaterAsync(session, item, seek, SmartRewind.ResumeAt(rp, DateTime.UtcNow));
         }
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
         {
@@ -185,13 +196,20 @@ public sealed class PlaybackMonitor : IHostedService
         _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true);
     }
 
-    private async Task SeekLaterAsync(SessionInfo session, AudioBook item, long ticks)
+    private async Task SeekLaterAsync(SessionInfo session, AudioBook item, object seek, long ticks)
     {
         try
         {
             // Give the player a moment to load before seeking.
             await Task.Delay(SeekDelay).ConfigureAwait(false);
             var name = item.Name;
+            // Another start meanwhile (a stop and a play again from elsewhere), or the file stopped: the seek is dropped.
+            if (!_seeks.TryTake(session.Id, s => ReferenceEquals(s, seek)) || !StillPlays(session, item.Id))
+            {
+                _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Name}' before its resume", DeviceOf(session), name);
+                return;
+            }
+
             if (!BookService.IsReachable(session))
             {
                 // Jellyfin drops a command for a session it can't reach (common on phones after sleep).
@@ -235,10 +253,11 @@ public sealed class PlaybackMonitor : IHostedService
         try
         {
             await Task.Delay(delay).ConfigureAwait(false); // the player's moment to load, at a start
-            // Something else started meanwhile (or a stop past file 1's start): the jump is dropped; paused, it waits.
-            if (!_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump))
+            // Something else started meanwhile (or a stop past file 1's start), or file 1 stopped: the jump is dropped;
+            // paused, it waits.
+            if (!_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump) || !StillPlays(session, jump.ItemId))
             {
-                _logger.LogInformation("DogEar: {Device} moved on from '{Title}' before its jump", DeviceOf(session), title);
+                _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Title}' before its jump", DeviceOf(session), title);
                 return;
             }
 
@@ -321,6 +340,15 @@ public sealed class PlaybackMonitor : IHostedService
         Resume(session, book, user, item, true);
         return true;
     }
+
+    // Whether the session still plays the file an auto-resume started for, by Jellyfin's own record: set as a start or a
+    // report comes, cleared as a stop does, before their events (SessionManager.cs 12.4 UpdateNowPlayingItem line 430,
+    // RemoveNowPlayingItem line 1137). Not the events: Jellyfin raises each on its own task
+    // (EventHelper.QueueEventIfNotNull), so a stop's can come before its start's, and an earlier play's stop after a
+    // newer start's. Sent once the listener stopped, the seek would throw in jellyfin-web (its Seek names no player and
+    // none plays: seen live on 12.4), and a folder's jump, a new play, would start the book again
+    // (dogear-autoresume-seek-after-early-stop).
+    private static bool StillPlays(SessionInfo session, Guid itemId) => session.NowPlayingItem?.Id == itemId;
 
     // A stop of file 1 that Covers keeps the jump: Jellyfin's idle check reports one for a client that sent no report for
     // 5 minutes (an app in the background while paused), at its last position or none, and no start follows when the
