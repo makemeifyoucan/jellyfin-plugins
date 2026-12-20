@@ -140,14 +140,14 @@ public static partial class LogReader
                     yield return Finish(current, detail);
                 }
 
-                var source = m.Groups["source"].Success ? m.Groups["source"].Value : null;
+                var (source, shortSource) = SourceOf(m);
                 current = new LogEntry
                 {
                     Offset = offset,
                     Time = m.Groups["at"].Value,
                     Level = Short[m.Groups["level"].Value],
                     FullSource = source,
-                    Source = source?[(source.LastIndexOf('.') + 1)..],
+                    Source = shortSource,
                     Message = Cut(m.Groups["message"].Value, MaxMessage)
                 };
                 detail = null;
@@ -260,6 +260,13 @@ public static partial class LogReader
         page.More = older;
         page.Last = last;
         return page;
+    }
+
+    /// <summary>An <see cref="EntryLine"/> match's source, in full and its last part ("ProviderManager"); nulls for none.</summary>
+    internal static (string? Full, string? Short) SourceOf(Match m)
+    {
+        var source = m.Groups["source"];
+        return source.Success ? (source.Value, source.Value[(source.Value.LastIndexOf('.') + 1)..]) : (null, null);
     }
 
     private static LogEntry Finish(LogEntry e, StringBuilder? detail)

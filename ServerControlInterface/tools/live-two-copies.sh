@@ -28,10 +28,10 @@ settings="$D/data/plugins/configurations/Jellyfin.Plugin.ServerControlInterface.
 elsewhere="$D/sci-settings-elsewhere.xml"
 kept="$D/sci-settings-kept.xml" # the live server's own settings, put back at the end
 newer_build=$(mktemp -d)
-# However it ends: a build still running stopped (set -e holds in the trap too, so neither step may fail), the server
-# stopped, the second copy removed and the settings file the one it was (or none, as before), so the next live check
-# runs with one copy and its own settings as before.
-trap '[ -z "${building:-}" ] || { kill "$building" 2>/dev/null || true; wait "$building" 2>/dev/null || true; }; ./tools/live-server.sh stop >/dev/null; rm -rf "$copy" "$newer_build"; if [ -f "$kept" ]; then rm -f "$settings"; mv "$kept" "$settings"; elif [ -L "$settings" ]; then rm -f "$settings"; fi; rm -f "$elsewhere"' EXIT
+# However it ends: a build still running stopped, the server stopped, the second copy removed and the settings file the
+# one it was (or none, as before), so the next live check runs with one copy and its own settings as before. Every step
+# runs (set -e would hold in the trap too, and end it at the first that fails); the run keeps its own exit status.
+trap 'set +e; [ -z "${building:-}" ] || { kill "$building" 2>/dev/null; wait "$building" 2>/dev/null; }; ./tools/live-server.sh stop >/dev/null; rm -rf "$copy" "$newer_build"; if [ -f "$kept" ]; then rm -f "$settings"; mv "$kept" "$settings"; elif [ -L "$settings" ]; then rm -f "$settings"; fi; rm -f "$elsewhere"' EXIT
 # A real newer build, its assembly's version the manifest's: Jellyfin saves a loaded copy's manifest as active only when
 # the two match (PluginManager.cs:635-652), and only then deletes the older copy at the next start, as it does after a
 # real install. Built into folders of its own, so the build's own output stays as it is; built while the server makes

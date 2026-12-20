@@ -106,13 +106,13 @@ public static partial class HealthRules
                 continue;
             }
 
-            var source = m.Groups["source"].Value.Trim();
-            var shortSource = source[(source.LastIndexOf('.') + 1)..];
+            var (fullSource, shortSource) = LogReader.SourceOf(m);
+            var source = fullSource ?? string.Empty;
             var message = m.Groups["message"].Value.Trim();
             var key = source + "|" + Variable().Replace(message, "…");
             if (!groups.TryGetValue(key, out var group))
             {
-                group = new LogGroup { Source = shortSource };
+                group = new LogGroup { Source = shortSource ?? string.Empty };
                 groups[key] = group;
             }
 
