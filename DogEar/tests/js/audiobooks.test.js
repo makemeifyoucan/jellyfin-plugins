@@ -11027,6 +11027,82 @@ run(async () => {
             playingItem(t) === MULTI_IDS[1] && !!a && a.paused, { item: playingItem(t), paused: a && a.paused, t: a && a.currentTime });
         t.w.close();
     }
+    {
+        // The same, the second pick once Jellyfin has stopped the old file for the first's (its file's stream held),
+        // DogEar's player holding nothing (one more review round on the fixes; found: jellyfin-web's own, which played).
+        const t = await repeatStart({ play: placedPlay });
+        const release = gateNext(t.deps, MULTI_IDS[2]);
+        t.pm.pause();
+        await wait(500);
+        await pickInQueue(t, 2);
+        await waitFor(() => !t.hub.item(), 5000);
+        const between = !t.hub.item();
+        await pickInQueue(t, 1);
+        await wait(500);
+        release();
+        await waitFor(() => playingItem(t) === MULTI_IDS[1], 5000);
+        await wait(2500);
+        const a = t.hub.element();
+        check('a paused book, a file picked in Jellyfin\'s queue, another picked once the old file has stopped for it: it goes there, still paused',
+            between && playingItem(t) === MULTI_IDS[1] && !!a && a.paused, { between, item: playingItem(t), paused: a && a.paused, t: a && a.currentTime });
+        t.w.close();
+    }
+    {
+        // A pick of the file playing while the first pick's start waits for the server's answer (its place not known):
+        // the book goes there, not to the first pick's place (one more review round; found: a seek on the old stream,
+        // then the first pick's start).
+        const t = await repeatStart({ play: (plan, q) => wait(2000).then(() => placedPlay(plan, q)) });
+        t.pm.pause();
+        await wait(500);
+        await pickInQueue(t, 2);
+        await wait(300);
+        await pickInQueue(t, 0);
+        await wait(6000);
+        const a = t.hub.element();
+        check('a paused book, a file picked in Jellyfin\'s queue, the file playing picked before the server answers: at its start, still paused',
+            playingItem(t) === MULTI_IDS[0] && !!a && a.paused && a.currentTime < 1, { item: playingItem(t), paused: a && a.paused, t: a && a.currentTime });
+        t.w.close();
+    }
+    {
+        // The book page's Play while the book plays (a start whose place the server's answer brings), Pause, then the
+        // file playing picked in Jellyfin's queue before the answer: the book goes to the file's start, still paused
+        // (one more review round; found: a seek on the old stream, then the start at the server's place).
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true }, __play: (plan, q) => wait(2000).then(() => placedPlay(plan, q)), ...BOOK2_LOCATE });
+        await addAudio(t.w, MULTI_IDS[1], 60);
+        await wait(1300);
+        t.w.location.hash = '#/details?id=' + BOOK2_PAGE + '&serverId=srv1';
+        await wait(800);
+        const play = t.doc.querySelector('.abp-book [data-act="resume"]');
+        if (play) {
+            play.click();
+        }
+        await wait(300);
+        t.pm.pause();
+        await wait(300);
+        await pickInQueue(t, 1);
+        await wait(7000);
+        const a = t.hub.element();
+        check('a book playing, the book page\'s Play, Pause, then the file playing picked before the server answers: at its start, still paused',
+            !!play && playingItem(t) === MULTI_IDS[1] && !!a && a.paused && a.currentTime < 1, { play: !!play, item: playingItem(t), paused: a && a.paused, t: a && a.currentTime });
+        t.w.close();
+    }
+    for (const at of [300, 2500]) {
+        // A pick while the first pick's start is on its way, then Stop before its play: nothing plays (one more review
+        // round: player.js notes a move for the pick DogEar takes, as for a Next DogEar takes).
+        const t = await repeatStart({ play: placedPlay });
+        t.pm.pause();
+        await wait(500);
+        await pickInQueue(t, 2);
+        await wait(at);
+        await pickInQueue(t, 1);
+        await wait(200);
+        t.pm.stop();
+        await wait(5000);
+        const a = t.hub.element();
+        check(`a paused book, a pick in Jellyfin's queue, another ${at} ms on, then Stop: nothing plays`, !a || a.paused,
+            { item: playingItem(t), paused: a && a.paused, t: a && a.currentTime });
+        t.w.close();
+    }
     for (const [what, act, ok] of [
         ['Jellyfin\'s Play', t => t.pm.unpause(), t => !t.hub.element().paused],
         ['Jellyfin\'s Play, then Pause', async t => { t.pm.unpause(); await wait(1000); t.pm.pause(); }, t => t.hub.element().paused],

@@ -3089,7 +3089,8 @@
     // queue's entry playing still in it: removeFromPlaylist, the entry playing removed, picks the queue's first
     // (line 3133), jellyfin-web's own as with no plugin. While the book plays, or for an entry of no file of the book (a
     // song queued after it), jellyfin-web's own too (dogear-paused-queue-pick-plays). A pick while DogEar's paused start
-    // of the book is on its way goes on from it, still paused (pausedShown counts the Pause kept for it), as Next does.
+    // of the book is on its way goes on from it, still paused (pausedShown counts the Pause kept for it), as Next does,
+    // also once jellyfin-web has stopped the old file for it and the player holds none.
     function hookQueuePick(pm) {
         var orig = pm.setCurrentPlaylistItem;
         if (typeof orig !== 'function') {
@@ -3097,7 +3098,7 @@
         }
         var ours = function (player) {
             return !pm.syncPlayEnabled && !!hub.player && (player || currentPlayer(pm)) === hub.player && pausedShown()
-                && audioEl();
+                && (!!audioEl() || planPending()); // its file, or DogEar's start of another on its way (none held between)
         };
         pm.setCurrentPlaylistItem = function (playlistItemId, player) {
             var args = arguments;
