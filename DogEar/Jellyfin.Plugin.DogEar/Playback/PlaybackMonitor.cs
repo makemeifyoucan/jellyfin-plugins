@@ -46,14 +46,12 @@ public sealed class PlaybackMonitor : IHostedService
     private readonly ExpiringCache<string, PendingJump> _jumps = new(TimeSpan.FromHours(12), 1000);
 
     // An auto-resume's seek waiting for the player to load (SeekLaterAsync), by session: any start replaces or drops it,
-    // as it does a jump. Limit (the user's choice, 2026-12-20): the latest start is the latest start event, and Jellyfin
-    // raises each on its own task, so a play stopped and started again within the wait, its two start events swapped,
-    // still gets the first start's seek or jump.
+    // as it does a jump. Limits (the user's choices, 2026-12-20; the rewrite is dogear-autoresume-wait-rewrite): the
+    // latest start is the latest start event, and Jellyfin raises each on its own task, so a play stopped and started
+    // again within the wait, its two start events swapped, still gets the first start's seek or jump; and StillPlays
+    // reads the session's now-playing item, which every report sets, so a report of the book handled after its stop
+    // still lets them go, and one of the item before it, handled after its start, drops them.
     private readonly ExpiringCache<string, object> _seeks = new(TimeSpan.FromMinutes(1), 1000);
-
-    // The plays stopped lately (PlayOf): an auto-resume's seek or jump for one isn't sent, whichever of its start's and
-    // its stop's events came first (Jellyfin raises each on its own task: EventHelper.QueueEventIfNotNull, 12.4).
-    private readonly ExpiringCache<PlayKey, bool> _stoppedPlays = new(TimeSpan.FromMinutes(1), 1000);
 
     private readonly ISessionManager _sessions;
     private readonly BookService _books;
@@ -111,10 +109,6 @@ public sealed class PlaybackMonitor : IHostedService
         {
             _jumps.TryTake(playing.Id);
             _seeks.TryTake(playing.Id);
-            if (e.PlaySessionId is null)
-            {
-                _stoppedPlays.TryTake(PlayOf(e)); // a client that names no play: its stop before this start was another play's
-            }
         }
 
         if (e.Item is not AudioBook item || e.Session is null || e.Users is null || e.Users.Count == 0)
@@ -153,11 +147,11 @@ public sealed class PlaybackMonitor : IHostedService
             return; // the client already resumed (e.g. native Resume button)
         }
 
-        Resume(e.Session, PlayOf(e), book, user, item, false);
+        Resume(e.Session, book, user, item, false);
     }
 
     // Resumes the book where the listener is, as it starts, or as file 1 plays again after the jump held (released).
-    private void Resume(SessionInfo session, PlayKey play, Book book, User user, AudioBook item, bool released)
+    private void Resume(SessionInfo session, Book book, User user, AudioBook item, bool released)
     {
         var config = Plugin.Config;
         var startedIndex = book.IndexOf(item.Id);
@@ -176,13 +170,13 @@ public sealed class PlaybackMonitor : IHostedService
 
             var seek = new object();
             _seeks.Set(session.Id, seek);
-            _ = SeekLaterAsync(session, item, play, seek, SmartRewind.ResumeAt(rp, DateTime.UtcNow));
+            _ = SeekLaterAsync(session, item, seek, SmartRewind.ResumeAt(rp, DateTime.UtcNow));
         }
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
         {
             // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
             var plan = _books.BuildPlan(book, user, null, null, false);
-            var jump = new PendingJump(user.Id, play);
+            var jump = new PendingJump(user.Id, item.Id);
             _jumps.Set(session.Id, jump);
             _ = JumpAsync(session, jump, plan, book.Title, released ? TimeSpan.Zero : ReplanDelay);
         }
@@ -202,7 +196,7 @@ public sealed class PlaybackMonitor : IHostedService
         _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true);
     }
 
-    private async Task SeekLaterAsync(SessionInfo session, AudioBook item, PlayKey play, object seek, long ticks)
+    private async Task SeekLaterAsync(SessionInfo session, AudioBook item, object seek, long ticks)
     {
         try
         {
@@ -210,7 +204,7 @@ public sealed class PlaybackMonitor : IHostedService
             await Task.Delay(SeekDelay).ConfigureAwait(false);
             var name = item.Name;
             // Another start meanwhile (a stop and a play again from elsewhere), or the file stopped: the seek is dropped.
-            if (!_seeks.TryTake(session.Id, s => ReferenceEquals(s, seek)) || Stopped(play))
+            if (!_seeks.TryTake(session.Id, s => ReferenceEquals(s, seek)) || !StillPlays(session, item.Id))
             {
                 _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Name}' before its resume", DeviceOf(session), name);
                 return;
@@ -261,7 +255,7 @@ public sealed class PlaybackMonitor : IHostedService
             await Task.Delay(delay).ConfigureAwait(false); // the player's moment to load, at a start
             // Something else started meanwhile (or a stop past file 1's start), or file 1 stopped: the jump is dropped;
             // paused, it waits.
-            if (!_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump) || Stopped(jump.Play))
+            if (!_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump) || !StillPlays(session, jump.ItemId))
             {
                 _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Title}' before its jump", DeviceOf(session), title);
                 return;
@@ -343,25 +337,18 @@ public sealed class PlaybackMonitor : IHostedService
             return false;
         }
 
-        // File 1 plays again: a client that names no play may have had Jellyfin's idle Stop recorded for it (Stopped).
-        var play = PlayOf(e);
-        _stoppedPlays.TryTake(play);
-        Resume(session, play, book, user, item, true);
+        Resume(session, book, user, item, true);
         return true;
     }
 
-    // Whether a play was stopped lately: an auto-resume for it then isn't sent. Sent once the listener stopped, the seek
-    // would throw in jellyfin-web (its Seek names no player and none plays: seen live on 12.4), and a folder's jump, a
-    // new play, would start the book again (dogear-autoresume-seek-after-early-stop). By the play's own stop, not the
-    // session's now-playing item, which every report sets whatever came before (SessionManager.cs 12.4
-    // UpdateNowPlayingItem line 430): a report handled after the stop names the book again, and one of the song before
-    // it, handled after its start, names the song.
-    private bool Stopped(PlayKey play) => _stoppedPlays.TryGet(play, out _);
-
-    // A play: jellyfin-web names each one (PlaySessionId), so a late stop of an earlier play of the same file isn't this
-    // one's; a client that names none falls back to its session (SessionOf), and for it a stop whose event comes before
-    // its start's isn't seen (a limit).
-    private static PlayKey PlayOf(PlaybackProgressEventArgs e) => new(SessionOf(e), e.Item?.Id ?? Guid.Empty);
+    // Whether the session still plays the file an auto-resume started for, by Jellyfin's own record: set as a start or a
+    // report comes, cleared as a stop does, before their events (SessionManager.cs 12.4 UpdateNowPlayingItem line 430,
+    // RemoveNowPlayingItem line 1137). Not the events: Jellyfin raises each on its own task
+    // (EventHelper.QueueEventIfNotNull), so a stop's can come before its start's, and an earlier play's stop after a
+    // newer start's. Sent once the listener stopped, the seek would throw in jellyfin-web (its Seek names no player and
+    // none plays: seen live on 12.4), and a folder's jump, a new play, would start the book again
+    // (dogear-autoresume-seek-after-early-stop).
+    private static bool StillPlays(SessionInfo session, Guid itemId) => session.NowPlayingItem?.Id == itemId;
 
     // A stop of file 1 that Covers keeps the jump: Jellyfin's idle check reports one for a client that sent no report for
     // 5 minutes (an app in the background while paused), at its last position or none, and no start follows when the
@@ -482,10 +469,6 @@ public sealed class PlaybackMonitor : IHostedService
     {
         var jump = JumpOf(e.Session);
         DropJump(e, jump);
-        if (e.Item is AudioBook)
-        {
-            _stoppedPlays.Set(PlayOf(e), true); // only a book's play has an auto-resume to hold back
-        }
         if (e.Item is not AudioBook || e.Users is null)
         {
             return;
@@ -542,13 +525,10 @@ public sealed class PlaybackMonitor : IHostedService
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);
 
-    // A play of a file on a session: its PlaySessionId (else the session, SessionOf) and the file (PlayOf).
-    private readonly record struct PlayKey(string Play, Guid Item);
-
-    // A folder's jump: whose, and the play of the started file (file 1) it is for; where the client's latest own report
-    // of that file was paused (-1: not paused), whether it is held, and when it was sent (ticks, 0: not yet). Changed in
-    // place, so the entry in _jumps stays the same object.
-    private sealed class PendingJump(Guid userId, PlayKey play)
+    // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
+    // paused (-1: not paused), whether it is held, and when it was sent (ticks, 0: not yet). Changed in place, so the
+    // entry in _jumps stays the same object.
+    private sealed class PendingJump(Guid userId, Guid itemId)
     {
         private long _pausedAt = -1;
         private long _sentAt;
@@ -556,9 +536,7 @@ public sealed class PlaybackMonitor : IHostedService
 
         public Guid UserId { get; } = userId;
 
-        public PlayKey Play { get; } = play; // the play of file 1 it is for (Stopped)
-
-        public Guid ItemId => Play.Item;
+        public Guid ItemId { get; } = itemId;
 
         public long PausedAt
         {
