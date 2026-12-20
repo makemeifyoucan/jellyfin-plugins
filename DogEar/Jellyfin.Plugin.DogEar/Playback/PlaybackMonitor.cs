@@ -166,7 +166,7 @@ public sealed class PlaybackMonitor : IHostedService
 
         var user = e.Users[0];
         var config = Plugin.Config;
-        if (!config.AutoResumeSingleFile && !config.AutoResumeMultiFile)
+        if (!config.AutoResumeOn())
         {
             return;
         }
@@ -208,7 +208,7 @@ public sealed class PlaybackMonitor : IHostedService
         if (rp.FileIndex == startedIndex && rp.PositionTicks > MinimumWorthResumingTicks)
         {
             var single = book.Files.Count == 1;
-            if ((single ? !config.AutoResumeSingleFile : !config.AutoResumeMultiFile) || !_turns.IfLive(turn, item.Id))
+            if (!config.AutoResumes(single) || !_turns.IfLive(turn, item.Id))
             {
                 return;
             }
@@ -263,18 +263,14 @@ public sealed class PlaybackMonitor : IHostedService
     // The seek waits for the player to load. Sent once the listener stopped, it would throw in jellyfin-web (its Seek
     // names no player and none plays: seen live on 12.4); sent after another start, it would move that play
     // (dogear-autoresume-seek-after-early-stop). So it goes only while its start is its device's latest, with no stop of
-    // the file since, by the requests' arrival (DeviceTurns): not by the events, which Jellyfin raises each on its own
-    // task, nor by the session's now-playing item, which a late report sets again and a transcoded play's Stop clears
-    // only once its transcode ends (PlaystateController.cs 12.4 lines 251-258, TranscodingJob.cs 12.4 line 315,
-    // TranscodeManager.cs 12.4 lines 240-275).
+    // the file since, by the requests' arrival (DeviceTurns says why not by the events or the now-playing item).
     private async Task SeekLaterAsync(SessionInfo session, AudioBook item, Turn turn, bool singleFile, long ticks)
     {
         try
         {
             await Task.Delay(SeekDelay).ConfigureAwait(false);
             var name = item.Name;
-            var config = Plugin.Config;
-            if ((singleFile ? !config.AutoResumeSingleFile : !config.AutoResumeMultiFile) || !await _turns.IsLiveAsync(turn, item.Id).ConfigureAwait(false))
+            if (!Plugin.Config.AutoResumes(singleFile) || !await _turns.IsLiveAsync(turn, item.Id).ConfigureAwait(false))
             {
                 _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Name}' before its resume", DeviceOf(session), name);
                 return;
@@ -326,7 +322,7 @@ public sealed class PlaybackMonitor : IHostedService
             // Something else started meanwhile, file 1 stopped, or auto-resume was turned off (as SeekLaterAsync): the
             // jump is dropped; paused, it waits. No await between this and the send, so a Pause reported during the
             // check's wait still holds it.
-            if (!Plugin.Config.AutoResumeMultiFile || jump.Turn is not { } turn || !await _turns.IsLiveAsync(turn, jump.ItemId).ConfigureAwait(false)
+            if (!Plugin.Config.AutoResumes(false) || jump.Turn is not { } turn || !await _turns.IsLiveAsync(turn, jump.ItemId).ConfigureAwait(false)
                 || !_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump))
             {
                 _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Title}' before its jump", DeviceOf(session), title);
@@ -539,18 +535,16 @@ public sealed class PlaybackMonitor : IHostedService
         // (DeviceTurns), kills it at its check, and Covers keeps file 1's Stop at its start from being the place, as
         // Jellyfin's idle check reports one for a client that sent no report for 5 minutes (SessionManager.cs 12.4
         // CheckForIdlePlayback, lines 639-662), with no start when the listener plays again.
-        var ticks = e.PlaybackPositionTicks ?? 0;
-        var jump = JumpOf(e.Session);
-        var landedCovers = e.Session is { } stopped && _landed.TryGet(stopped.Id, out var landed) && Covers(landed, e.Item?.Id, ticks);
-
         if (e.Item is not AudioBook || e.Users is null)
         {
             return false;
         }
 
+        var ticks = e.PlaybackPositionTicks ?? 0;
         var runtime = e.Item.RunTimeTicks ?? 0;
         Book? book = null;
-        var jumpPending = landedCovers || (jump is not null && Covers(jump, e.Item.Id, ticks));
+        var jumpPending = (e.Session is { } stopped && _landed.TryGet(stopped.Id, out var landed) && Covers(landed, e.Item.Id, ticks))
+            || (JumpOf(e.Session) is { } jump && Covers(jump, e.Item.Id, ticks));
         foreach (var user in e.Users)
         {
             if (e.PlaybackPositionTicks is long stoppedAt)

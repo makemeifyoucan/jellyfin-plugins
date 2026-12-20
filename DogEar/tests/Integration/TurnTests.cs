@@ -313,27 +313,27 @@ static class TurnTests
     private static async Task Turns(Action<string, bool, string?> check)
     {
         var turns = new DeviceTurns();
-        turns.Record(Key, 5, false, null);
-        turns.Record(Key, 3, false, null);
-        turns.Record(Key, 9, true, Song);
-        turns.Record(Key, 4, true, Song);
-        turns.Record(Key, 4, true, Book);
+        turns.RecordStart(Key, 5);
+        turns.RecordStart(Key, 3);
+        turns.RecordStop(Key, 9, Song);
+        turns.RecordStop(Key, 4, Song);
+        turns.RecordStop(Key, 4, Book);
         check("turns: the larger number kept, by key and by key and item",
             turns.IfLive(new Turn(Key, 5), Book) && !turns.IfLive(new Turn(Key, 3), Book) && !turns.IfLive(new Turn(Key, 5), Song), null);
-        turns.Record(Key, 6, true, Song);
+        turns.RecordStop(Key, 6, Song);
         var otherItem = turns.IfLive(new Turn(Key, 5), Book);
-        turns.Record(Key, 7, true, Book);
+        turns.RecordStop(Key, 7, Book);
         var ownItem = turns.IfLive(new Turn(Key, 5), Book);
         var withNone = new DeviceTurns();
-        withNone.Record(Key, 1, false, null);
-        withNone.Record(Key, 2, true, null);
+        withNone.RecordStart(Key, 1);
+        withNone.RecordStop(Key, 2, null);
         check("turns: a stop of another item doesn't kill a wait; one of its file, or of no item, does",
             otherItem && !ownItem && !withNone.IfLive(new Turn(Key, 1), Book), null);
         check("turns: a device with no entry dies", !turns.IfLive(new Turn("nobody", 1), Book), null);
         var ran = 0;
         turns = new DeviceTurns();
-        turns.Record(Key, 5, false, null);
-        turns.Record(Key, 6, true, Book);
+        turns.RecordStart(Key, 5);
+        turns.RecordStop(Key, 6, Book);
         var live = turns.IfLive(new Turn(Key, 5), Song, () => ran++);
         var dead = turns.IfLive(new Turn(Key, 5), Book, () => ran++);
         check("turns: IfLive runs its step only when live", live && !dead && ran == 1, null);
@@ -347,12 +347,12 @@ static class TurnTests
         var waiting = turns.IsLiveAsync(start, Book);
         await Task.Delay(50);
         var waited = !waiting.IsCompleted;
-        turns.Record(Key, looked, true, Song);
+        turns.RecordStop(Key, looked, Song);
         turns.Ended(looked);
         var songEnded = await waiting.WaitAsync(TimeSpan.FromSeconds(2));
         looked = turns.Arrived();
         waiting = turns.IsLiveAsync(start, Book);
-        turns.Record(Key, looked, true, Book);
+        turns.RecordStop(Key, looked, Book);
         turns.Ended(looked);
         var bookEnded = await waiting.WaitAsync(TimeSpan.FromSeconds(2));
         check("turns: a wait on a lookup still running waits for it: live after a stop of another item, not after one of its file",

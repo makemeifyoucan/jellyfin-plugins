@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Text.Json;
 using System.Threading.Tasks;
 using MediaBrowser.Controller.Net;
@@ -66,7 +67,12 @@ public sealed class DeviceTurnsFilter : IStartupFilter
     public static Route RouteOf(string method, string? path, out Guid? item)
     {
         item = null;
-        var parts = (path ?? string.Empty).Trim('/').Split('/');
+        if (path is null || !path.Contains("Playing", StringComparison.OrdinalIgnoreCase))
+        {
+            return Route.None; // every route below has it: the rest of the requests cost no split
+        }
+
+        var parts = path.Trim('/').Split('/');
         var n = parts.Length;
         var post = HttpMethods.IsPost(method);
         if (n >= 2 && post && Is(parts[n - 2], "Sessions") && Is(parts[n - 1], "Playing"))
@@ -124,35 +130,34 @@ public sealed class DeviceTurnsFilter : IStartupFilter
     // Asked of every request: the switch first (both settings off: nothing), then the path.
     private Task CountAsync(HttpContext context, RequestDelegate next)
     {
-        var config = Plugin.Config;
-        if (!config.AutoResumeSingleFile && !config.AutoResumeMultiFile)
+        if (!Plugin.Config.AutoResumeOn())
         {
             return next(context);
         }
 
         var route = RouteOf(context.Request.Method, context.Request.Path.Value, out var item);
-        if (route == Route.None || Plugin.StandsAside || _auth is null)
+        if (route == Route.None || Plugin.StandsAside || _auth is not { } auth)
         {
             return next(context);
         }
 
-        return NumberThenAsync(context, next, route, item);
+        return NumberThenAsync(context, next, auth, route, item);
     }
 
-    private async Task NumberThenAsync(HttpContext context, RequestDelegate next, Route route, Guid? pathItem)
+    private async Task NumberThenAsync(HttpContext context, RequestDelegate next, IAuthorizationContext auth, Route route, Guid? pathItem)
     {
         var number = _turns.Arrived(); // before any await: numbers follow arrival
         try
         {
             // The HttpRequest overload, as Jellyfin's own authentication uses (AuthService.cs 12.4 line 23): it writes
             // nothing to HttpContext.Items (AuthorizationContext.cs lines 53-58).
-            var who = await _auth!.GetAuthorizationInfo(context.Request).ConfigureAwait(false);
+            var who = await auth.GetAuthorizationInfo(context.Request).ConfigureAwait(false);
             if (who.User is not null)
             {
                 var key = DeviceTurns.KeyOf(who.Client, who.DeviceId, who.UserId);
                 if (route == Route.Start)
                 {
-                    _turns.Record(key, number, false, null);
+                    _turns.RecordStart(key, number);
                     context.Items[ItemsKey] = new Turn(key, number);
                 }
                 else
@@ -160,7 +165,7 @@ public sealed class DeviceTurnsFilter : IStartupFilter
                     // Read only once the sender is known: Jellyfin answers a request with no token or a bad one before
                     // reading its body.
                     var item = route == Route.StopWithBody ? await BodyItemAsync(context.Request).ConfigureAwait(false) : pathItem;
-                    _turns.Record(key, number, true, item);
+                    _turns.RecordStop(key, number, item);
                 }
             }
         }
@@ -180,25 +185,29 @@ public sealed class DeviceTurnsFilter : IStartupFilter
     // One that can't be read (an upload cut off) is a stop of every item.
     private async Task<Guid?> BodyItemAsync(HttpRequest request)
     {
-        var buffer = new byte[MaxBody + 1];
-        var total = 0;
+        // Rented: it may be longer than asked, so reads stop at MaxBody + 1 (one past: too long).
+        var buffer = ArrayPool<byte>.Shared.Rent(MaxBody + 1);
         try
         {
+            var total = 0;
             request.EnableBuffering();
             int read;
-            while (total < buffer.Length && (read = await request.Body.ReadAsync(buffer.AsMemory(total), request.HttpContext.RequestAborted).ConfigureAwait(false)) > 0)
+            while (total <= MaxBody && (read = await request.Body.ReadAsync(buffer.AsMemory(total, MaxBody + 1 - total), request.HttpContext.RequestAborted).ConfigureAwait(false)) > 0)
             {
                 total += read;
             }
 
             request.Body.Position = 0;
+            return total > MaxBody ? null : ItemOfBody(buffer.AsSpan(0, total));
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "DogEar: could not read the stop {Path}", request.Path.Value);
             return null;
         }
-
-        return total > MaxBody ? null : ItemOfBody(buffer.AsSpan(0, total));
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 }

@@ -72,14 +72,23 @@ public sealed class DeviceTurns
         }
     }
 
-    /// <summary>Records a numbered request whose sender is known: a start, or a stop of that item (null: of every item).</summary>
-    public void Record(string key, long number, bool isStop, Guid? stopOf)
+    /// <summary>Records a numbered start whose sender is known, as its device's latest.</summary>
+    public void RecordStart(string key, long number)
     {
         lock (_lock)
         {
-            if (isStop && stopOf is { } item)
+            KeepLarger(_latest, key, number);
+        }
+    }
+
+    /// <summary>Records a numbered stop whose sender is known: of that item, or with none (it can't be read) of every item, as a start is.</summary>
+    public void RecordStop(string key, long number, Guid? item)
+    {
+        lock (_lock)
+        {
+            if (item is { } stopped)
             {
-                KeepLarger(_stops, StopKey(key, item), number);
+                KeepLarger(_stops, StopKey(key, stopped), number);
             }
             else
             {
@@ -136,13 +145,13 @@ public sealed class DeviceTurns
             upTo = _sequence;
         }
 
-        var until = DateTime.UtcNow + LookupLimit;
+        Task? limit = null; // one timer for the whole wait, made only if it waits
         while (true)
         {
             Task ended;
             lock (_lock)
             {
-                if (upTo <= turn.Number || _unknown.GetViewBetween(turn.Number + 1, upTo).Count == 0)
+                if (upTo <= turn.Number || _unknown.Count == 0 || _unknown.GetViewBetween(turn.Number + 1, upTo).Count == 0)
                 {
                     return IsLive(turn, itemId);
                 }
@@ -150,8 +159,8 @@ public sealed class DeviceTurns
                 ended = _lookupEnded.Task;
             }
 
-            var left = until - DateTime.UtcNow;
-            if (left <= TimeSpan.Zero || await Task.WhenAny(ended, Task.Delay(left)).ConfigureAwait(false) != ended)
+            limit ??= Task.Delay(LookupLimit);
+            if (await Task.WhenAny(ended, limit).ConfigureAwait(false) != ended)
             {
                 return false;
             }

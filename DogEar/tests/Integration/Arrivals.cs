@@ -20,25 +20,16 @@ static class Arrivals
     {
         var key = KeyOf(session, user);
         var number = Shared.Arrived();
-        Shared.Record(key, number, false, null);
+        Shared.RecordStart(key, number);
         Shared.Ended(number);
         Shared.Tie(start, new Turn(key, number));
     }
 
     /// <summary>A stop request of that item reaching Jellyfin (null: one whose item can't be read).</summary>
-    public static void ArriveStop(SessionInfo session, User user, Guid? itemId)
-    {
-        var number = Shared.Arrived();
-        Shared.Record(KeyOf(session, user), number, true, itemId);
-        Shared.Ended(number);
-    }
+    public static void ArriveStop(SessionInfo session, User user, Guid? itemId) => Begin(session, user).End(itemId);
 
     /// <summary>A start with no request (a plugin's own call), numbered as its event is published.</summary>
-    public static void RaisedAlone(PlaybackStartEventArgs start)
-    {
-        var session = start.Session!; // the tests' starts always name their session
-        Shared.Tie(start, Shared.Alone(DeviceTurns.KeyOf(session.Client, session.DeviceId, session.UserId)));
-    }
+    public static void RaisedAlone(PlaybackStartEventArgs start) => new StartTurnConsumer(Shared).OnEvent(start).GetAwaiter().GetResult();
 
     /// <summary>A stop request reaching Jellyfin whose sender is still being looked up, until End.</summary>
     public static Lookup Begin(SessionInfo session, User user) => new(KeyOf(session, user), Shared.Arrived());
@@ -60,7 +51,7 @@ static class Arrivals
         /// <summary>The lookup ends: a stop of that item (null: of every item).</summary>
         public void End(Guid? itemId)
         {
-            Shared.Record(key, number, true, itemId);
+            Shared.RecordStop(key, number, itemId);
             Shared.Ended(number);
         }
     }

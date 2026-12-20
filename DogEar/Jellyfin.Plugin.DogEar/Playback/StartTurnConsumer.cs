@@ -27,8 +27,7 @@ public sealed class StartTurnConsumer : IEventConsumer<PlaybackStartEventArgs>
 
     public Task OnEvent(PlaybackStartEventArgs eventArgs)
     {
-        var config = Plugin.Config;
-        if ((!config.AutoResumeSingleFile && !config.AutoResumeMultiFile) || Plugin.StandsAside)
+        if (!Plugin.Config.AutoResumeOn() || Plugin.StandsAside)
         {
             return Task.CompletedTask;
         }
