@@ -1511,8 +1511,9 @@
     }
 
     // Jellyfin's queue as Up next read it (upNextFree): {book, entry}, entry undefined until the read is in.
-    var repeatSet = { n: 0, mode: null }; // how many repeat modes were set on DogEar's player, the last one (putBackRepeat)
     var upNextQueue = null;
+    // The last repeat mode set on DogEar's player ({mode}, a new one each time: putBackRepeat).
+    var repeatSet = { mode: null };
 
     // Whether Up next may count down to the next book of the series: nothing but the book's files is queued after the
     // book in Jellyfin's queue (an item queued there plays instead at the book's end: creditsEnd, hookPlaybackEvents;
@@ -1533,16 +1534,16 @@
     // jellyfin-web keeps the queue of DogEar's player, and tells the player each change to it: an item added (Add to
     // queue, Play next), removed or moved, the repeat or the shuffle mode changed. Up next reads it again then
     // (upNextFree), at once while it counts down; otherwise when it would start. Hooked as the player is ready (it is
-    // made once a page).
+    // made once a page). A repeat mode set is noted for a start's put-back too (putBackRepeat).
     function watchQueue(player) {
         onPlayerEvents(player, ['playlistitemadd', 'playlistitemremove', 'playlistitemmove', 'repeatmodechange',
-            'shufflequeuemodechange'], function () {
+            'shufflequeuemodechange'], function (e) {
+            if (e && e.type === 'repeatmodechange') {
+                var pm = playbackManager(); // the listener's or a put-back; a new queue's reset is silent
+                repeatSet = { mode: pm && pm.getRepeatMode() };
+            }
             upNextQueue = null;
             tickSoon();
-        });
-        onPlayerEvents(player, ['repeatmodechange'], function () {
-            var pm = playbackManager(); // a mode set (the listener's, or a put-back); a new queue's reset is silent
-            repeatSet = { n: repeatSet.n + 1, mode: pm && pm.getRepeatMode(player) };
         });
     }
 
@@ -1945,7 +1946,7 @@
         var files = (plan.ItemIds || []).map(normId);
         var queued = queuedWithBook(pm, files); // read before the play replaces Jellyfin's queue
         // Its new queue resets the repeat mode too (`playqueuemanager.js:42` at 12.4, setPlaylist): read now, put back below.
-        var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode(), setBefore = repeatSet.n;
+        var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode(), setBefore = repeatSet;
         try {
             hub.watch(); // from the page's first start on
             planned.sent = hub.plays(); // the plays asked before this one, for stopDropped
@@ -2023,9 +2024,9 @@
     // reset's RepeatNone, whatever happened since, so a newer start's own put-back leaves the mode already back. A mode
     // set since the start read it (the stream's load: before the reset, which tells nobody, `playqueuemanager.js:42`
     // at 12.4, while setRepeatMode tells the player, `playbackmanager.js:4258`) is the one put back, Repeat off
-    // included (dogear-repeat-set-during-start-lost). setBefore: how many modes were set as the start read it.
+    // included (dogear-repeat-set-during-start-lost). setBefore: the last mode set (repeatSet) as the start read it.
     function putBackRepeat(pm, files, mode, setBefore) {
-        var latest = repeatSet.n > setBefore ? repeatSet.mode : mode;
+        var latest = repeatSet !== setBefore ? repeatSet.mode : mode;
         return queueOf(pm).then(function (q) {
             if (holdsBook(q, files) && pm.getRepeatMode() === 'RepeatNone' && latest !== 'RepeatNone') {
                 pm.setRepeatMode(latest);
@@ -2965,6 +2966,12 @@
         return !!(state.playing && state.detail && state.detail.HasEmbeddedChapters);
     }
 
+    // The book shown plays here, paused (its own Pause or one kept for a start of it on its way: pauseKept), and no
+    // other book's start is on its way (pausedChapterNav, hookQueuePick).
+    function pausedShown() {
+        return !!(state.playing && state.detail && pauseKept() && !otherStart());
+    }
+
     // A paused book's Next and Previous are DogEar's chapter moves in any book, so they keep the Pause across files
     // (startMove). They go where the same press goes while the book plays (jellyfin-web's, to the queue's entry beside
     // the file): Previous to the start of the chapter before (past skipped opening credits, as checkCreditsAndUpNext
@@ -2979,8 +2986,8 @@
     // of it would replace that start.
     // Returns true for DogEar's move, false for Jellyfin's own, null for none.
     function pausedChapterNav(next) {
-        var c = state.playing && state.detail && pauseKept() && currentChapter();
-        if (!c || otherStart()) {
+        var c = pausedShown() && currentChapter();
+        if (!c) {
             return false; // none, or another book's start on its way, its details not yet shown: not the shown book's
         }
         if (next && atSkippedCredits(skippedCreditsStart(state.detail))) {
@@ -3083,7 +3090,7 @@
             return;
         }
         var paused = function () {
-            return !!(audioEl() && state.playing && state.detail && pauseKept() && !planPending() && !otherStart());
+            return !planPending() && pausedShown() && audioEl();
         };
         pm.setCurrentPlaylistItem = function (playlistItemId) {
             var args = arguments;
@@ -3093,11 +3100,11 @@
             return queueOf(pm).then(function (q) {
                 var entry = q && q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0];
                 var file = entry && paused() ? fileIndexOf(normId(entry.Id)) : -1;
-                var to = file < 0 ? -1 : chapters().map(function (c) { return c.FileIndex; }).indexOf(file);
-                if (to < 0) {
+                var c = chapters().filter(function (x) { return x.FileIndex === file; })[0]; // the file's first
+                if (!c) {
                     return orig.apply(pm, args);
                 }
-                goChapter(to, true); // as the file's own start would play it: its opening credits skipped as they come
+                goChapter(c.Index, true); // as the file's own start would play it: its opening credits skipped as they come
             });
         };
     }

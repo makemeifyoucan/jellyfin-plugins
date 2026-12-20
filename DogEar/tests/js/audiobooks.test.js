@@ -507,6 +507,12 @@ function nativeBarOpens(doc) {
 function tapBar(doc) { nativeBarOpens(doc); doc.querySelector('.nowPlayingBarText a').click(); }
 // Jellyfin's now-playing bar opens its Now Playing route; the plugin's player stands in there while a book plays.
 async function openQueue(w) { w.location.hash = '#/queue'; await wait(150); }
+
+// Jellyfin's queue entry at `index` picked, as Now Playing's queue does (setCurrentPlaylistItem); not waited for.
+async function pickInQueue(t, index) {
+    const entry = (await t.pm.getPlaylist())[index];
+    Promise.resolve(t.pm.setCurrentPlaylistItem(entry.PlaylistItemId)).catch(() => {});
+}
 // The chapter rows' ticks: 'x' for a chapter heard, '-' for one not.
 function doneMarks(rows) { return [...rows].map(r => r.classList.contains('abp-done') ? 'x' : '-').join(''); }
 // An action sheet item, by its data-id; the menu closes through the history like Jellyfin's.
@@ -10211,8 +10217,7 @@ run(async () => {
         await wait(1000);
         t.pm.pause();
         await wait(500);
-        const entry = (await t.pm.getPlaylist())[pick];
-        Promise.resolve(t.pm.setCurrentPlaylistItem(entry.PlaylistItemId)).catch(() => {});
+        await pickInQueue(t, pick);
         await waitFor(() => playingItem(t) === MULTI_IDS[pick], 4000);
         await wait(1500);
         const a = t.hub.element();
@@ -11439,8 +11444,7 @@ run(async () => {
         // Stop then ends that start, and the book isn't finished, whenever it comes.
         const t = await restingAtCredits();
         t.pmOptions.delay = delay;
-        const entry = (await t.pm.getPlaylist())[0];
-        Promise.resolve(t.pm.setCurrentPlaylistItem(entry.PlaylistItemId)).catch(() => {});
+        await pickInQueue(t, 0);
         await wait(after);
         const loaded = !!t.hub.item();
         t.pm.stop();
