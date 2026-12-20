@@ -2414,6 +2414,17 @@ Check("last file: a complete stop 3 minutes before its end is not the end", stor
 Raise("PlaybackStopped", Stop(parts[2], 28.5, completed: true));
 Check("last file: a complete stop in its last 2 minutes is the end", store.Get(user.Id, parts[2].Id) is { F: true } && svc.GetResume(spaceborn, user).IsFinished);
 
+// the next file's start handled before the complete stop of the file before it (a transcoded play's stop waits for its
+// transcode to end, 1.5 s or more; seen live 20 Dec): that file is finished all the same (dogear-finish-previous-late-stop)
+svc.ResetProgress(spaceborn, user);
+svc.RecordIntent(user.Id, svc.BuildPlan(spaceborn, user, 1, null, false));
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = parts[1], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+await Task.Delay(100);
+Raise("PlaybackStopped", Stop(parts[0], 28.5, completed: true));
+rp = svc.GetResume(spaceborn, user);
+Check("next file started before the complete stop of the file before it: that file finished, the place stays in the next",
+    store.Get(user.Id, parts[0].Id) is { F: true } && rp.FileIndex == 1 && !rp.IsFinished, $"{store.Get(user.Id, parts[0].Id)?.F} {rp.FileIndex} {rp.IsFinished}");
+
 // ---------- end credits skipped: the player ends the book where they start; Jellyfin's reports after that don't reopen it
 var ecFile = Ab($"{Root}/Mary Doria Russell/The Sparrow/The Sparrow.m4b", 60, mixed: false, name: "The Sparrow");
 ecFile.Size = 66_000_001;

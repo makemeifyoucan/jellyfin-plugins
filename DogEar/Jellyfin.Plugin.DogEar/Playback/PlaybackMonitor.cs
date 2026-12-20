@@ -37,6 +37,11 @@ public sealed class PlaybackMonitor : IHostedService
     // OnPlaybackStopped and FinishPrevious).
     private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(TimeSpan.FromSeconds(30), 1000);
 
+    // Book files whose start came in the last 10 s: a complete stop of the file before one is handled after it when the
+    // stop waited for its transcode to end (PlaystateController.cs v12.4 lines 251-258, TranscodeManager.cs 240-275: 1.5 s
+    // or more; dogear-finish-previous-late-stop), and that file is finished then, as FinishPrevious would have.
+    private readonly ExpiringCache<(Guid User, Guid Item), bool> _starts = new(TimeSpan.FromSeconds(10), 1000);
+
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Report> _reports = new(ListeningCounter.MaxGap * 2, 2000);
@@ -126,6 +131,7 @@ public sealed class PlaybackMonitor : IHostedService
         foreach (var u in e.Users)
         {
             _books.StartedPlaying(book, u, e.Session.DeviceId);
+            _starts.Set((u.Id, item.Id), true);
             FinishPrevious(book, u, item.Id);
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
         }
@@ -194,6 +200,13 @@ public sealed class PlaybackMonitor : IHostedService
 
         var previous = book.Files[at - 1];
         _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true);
+    }
+
+    // Whether the book's file after itemId started for the user in the last 10 s (_starts).
+    private bool NextStarted(Book book, User user, Guid itemId)
+    {
+        var at = book.IndexOf(itemId);
+        return at >= 0 && at + 1 < book.Files.Count && _starts.TryTake((user.Id, book.Files[at + 1].Id));
     }
 
     private async Task SeekLaterAsync(SessionInfo session, AudioBook item, object seek, long ticks)
@@ -501,6 +514,13 @@ public sealed class PlaybackMonitor : IHostedService
 
             if (!finished && e.PlayedToCompletion)
             {
+                book ??= _books.Index.FindByAnyId(e.Item.Id);
+                if (book is not null && NextStarted(book, user, e.Item.Id))
+                {
+                    _books.SetFileProgress(book, user, e.Item.Id, runtime, true);
+                    continue;
+                }
+
                 _completeStops.Set((user.Id, e.Item.Id), true);
             }
 
