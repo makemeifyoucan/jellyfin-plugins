@@ -331,8 +331,9 @@ public sealed partial class M4bCombiner
 
     // A bookmark's place in the book as it was, or null when it can't be known. A record written before the old files'
     // starts were kept (an older version's) knows them only when the files were converted each on their own: each new
-    // file is as long as its old one, in any format. Into one combined file, the old starts are lost: a bookmark added
-    // in the minutes before the rescan is then dropped, as that version did, rather than put at a guessed place.
+    // file is as long as its old one, in any format. Into one combined file, only the first old file's start is known
+    // (0): a bookmark added in another in the minutes before the rescan is dropped, as that version did, rather than put
+    // at a guessed place.
     private static long? OldPlace(PendingMigration m, Book book, Bookmark b)
     {
         if (m.OldStarts.Count > 0)
@@ -340,8 +341,8 @@ public sealed partial class M4bCombiner
             return m.OldStarts[Math.Clamp(b.FileIndex, 0, m.OldStarts.Count - 1)] + b.PositionTicks;
         }
 
-        return m.EachOnItsOwn && b.FileIndex >= 0 && b.FileIndex < book.Files.Count
-            ? book.StartOf(b.FileIndex) + b.PositionTicks
+        return b.FileIndex == 0 ? b.PositionTicks
+            : m.EachOnItsOwn && b.FileIndex > 0 && b.FileIndex < book.Files.Count ? book.StartOf(b.FileIndex) + b.PositionTicks
             : null;
     }
 

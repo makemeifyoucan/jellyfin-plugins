@@ -5085,6 +5085,7 @@ var oldCombineListener = Guid.NewGuid();
 var oldCombineOld = Guid.NewGuid();
 var oldCombineKept = store.AddBookmark(oldCombineListener, oldCombineOld, 1, TimeSpan.FromMinutes(1).Ticks, "recorded")!;
 store.AddBookmark(oldCombineListener, oldCombineOld, 2, TimeSpan.FromMinutes(2).Ticks, "added since");
+store.AddBookmark(oldCombineListener, oldCombineOld, 0, TimeSpan.FromMinutes(5).Ticks, "added since in the first file"); // its start is 0 (round 5)
 var oldCombineMigration = new M4bCombiner.PendingMigration
 {
     NewPath = oldCombineFile, NewPaths = new() { oldCombineFile }, OldBookId = oldCombineOld, OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() }
@@ -5099,8 +5100,9 @@ var oldCombineApplied = await oldCombiner.ApplyPendingAsync(new[] { OneFileBook(
 await oldCombiner.StopAsync(default);
 Release(oldCombiner);
 var oldCombineMarks = store.GetBookmarks(oldCombineListener, oldCombineItem.Id);
-Check("migration: an older combine record without the old files' starts keeps the recorded bookmark at its place and drops one added since, not at a guess",
-    oldCombineApplied == 1 && oldCombineMarks is [{ Note: "recorded" } oldCombineMark] && oldCombineMark.PositionTicks == TimeSpan.FromMinutes(11).Ticks,
+Check("migration: an older combine record without the old files' starts keeps the recorded bookmark at its place, one added since in the first file at its own, and drops one added in another, not at a guess",
+    oldCombineApplied == 1 && oldCombineMarks.OrderBy(b => b.PositionTicks).ToList() is [{ Note: "added since in the first file" } oldCombineFirst, { Note: "recorded" } oldCombineMark]
+    && oldCombineFirst.PositionTicks == TimeSpan.FromMinutes(5).Ticks && oldCombineMark.PositionTicks == TimeSpan.FromMinutes(11).Ticks,
     $"{oldCombineApplied} {string.Join(",", oldCombineMarks.Select(b => $"{b.Note}@{b.FileIndex}:{b.PositionTicks}"))}");
 
 // A disposed instance (a Restart's old one) reads nothing again and applies nothing.
