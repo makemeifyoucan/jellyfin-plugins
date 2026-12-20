@@ -5222,76 +5222,61 @@
     // Every playbackManager.play that puts a queue in place turns Repeat off: once the player's play has settled,
     // playWithIntros' callback hands the items to the queue's setPlaylist (jellyfin-web v12.4 playbackmanager.js 2370),
     // which sets RepeatNone (playqueuemanager.js 42). So with an album queued and Repeat all on, Play on one of its
-    // tracks turns Repeat off, while picking the same track in the queue (setCurrentPlaylistItem) keeps it. A play of
-    // the very items already queued, in the same order, keeps the mode: put back once the play has settled, when the
-    // mode is the reset's RepeatNone, the queue holds the same items in the same order, and one of Jellyfin's players
-    // whose queue playbackManager runs is current. A play of other items starts with Repeat off, as Jellyfin has it
-    // (#6908 and #8595 ask for the mode to stay there too: left to Jellyfin). The mode kept is the last one set before
-    // the reset (setRepeatMode's repeatmodechange, line 4258), so a change of Repeat while the play loads stays.
-    // Checking: such a play that turned the mode off is the bug; one that replaced the queue (new PlaylistItemIds) and
-    // kept the mode is a clean pass. Watching (off): the bug is reported, and the fix, back on, puts the mode back.
-    var repeatPlays = []; // the plays under way of a queue Jellyfin's player plays: { ids, entries, mode }
+    // tracks turns Repeat off, while picking the same track in the queue (setCurrentPlaylistItem) keeps it. The fix
+    // steps into that setPlaylist: handed the very items already queued, in the same order, while one of Jellyfin's
+    // players whose queue playbackManager runs is current (still the one that played the queue: the new play's player
+    // becomes current just after, in onPlaybackStarted, line 3366), it sets the mode the queue had again, on the queue
+    // itself. playbackstart follows at once (lines 2772-2773, 3390-3395), so the server and the playing bar hear the
+    // mode kept, and a change of Repeat while the play loaded is the mode kept. A play of other items starts with
+    // Repeat off, as Jellyfin has it (#6908 and #8595 ask for the mode to stay there too: left to Jellyfin).
+    // Checking: such a reset is the bug; such a setPlaylist that kept the mode, a clean pass. Watching (off): the bug
+    // is reported, and the fix, back on, puts the mode back.
 
-    // The queue playbackManager runs for the current player, as its items' ids and its entries' PlaylistItemIds, with its
-    // repeat mode, or null when that player isn't one of Jellyfin's own with such a queue.
-    function queueNow(pm) {
-        var queue = pm._playQueueManager;
-        if (!queuedPlayer(pm.getCurrentPlayer()) || !queue || typeof queue.getPlaylist !== 'function') {
+    // The mode to keep through the queue's setPlaylist(items): its own, unless RepeatNone, when items are its items in
+    // the same order and the current player is one of Jellyfin's that it plays for; else null.
+    function repeatToKeep(pm, queue, items) {
+        var mode = queue.getRepeatMode();
+        if (mode === 'RepeatNone' || !Array.isArray(items) || !queuedPlayer(pm.getCurrentPlayer())) {
             return null;
         }
         var list = queue.getPlaylist();
-        return {
-            ids: list.map(function (i) { return idOf(i && i.Id); }).join(),
-            entries: list.map(function (i) { return (i && i.PlaylistItemId) || ''; }).join(),
-            mode: pm.getRepeatMode()
-        };
+        if (!list.length || list.length !== items.length) {
+            return null;
+        }
+        for (var i = 0; i < list.length; i++) {
+            if (idOf(list[i] && list[i].Id) !== idOf(items[i] && items[i].Id)) {
+                return null;
+            }
+        }
+        return mode;
     }
 
-    // A play of before's queue has settled: the mode put back where the play reset it on the same items.
-    function repeatSettled(pm, before) {
-        repeatPlays.splice(repeatPlays.indexOf(before), 1);
-        var now = queueNow(pm);
-        if (!now || now.ids !== before.ids || !before.ids || before.mode === 'RepeatNone') {
-            return;
-        }
-        if (now.mode === before.mode) {
-            if (now.entries !== before.entries) {
-                evidence('repeat-mode', 'clean', 'the queued items played again kept ' + now.mode);
-            }
-        } else if (now.mode === 'RepeatNone' && bug('repeat-mode', 'the queued items played again turned ' + before.mode + ' off')) {
-            pm.setRepeatMode(before.mode);
-            applied('repeat-mode', 'put back ' + before.mode);
+    // After that setPlaylist: the mode it reset put back (the bug), or its keeping the mode noted (a clean pass).
+    function keepRepeat(queue, mode) {
+        var now = queue.getRepeatMode();
+        if (now === mode) {
+            evidence('repeat-mode', 'clean', 'the queued items played again kept ' + mode);
+        } else if (now === 'RepeatNone' && bug('repeat-mode', 'the queued items played again turned ' + mode + ' off')) {
+            queue.setRepeatMode(mode);
+            applied('repeat-mode', 'put back ' + mode);
         }
     }
 
     function hookRepeat(pm) {
-        if (typeof pm.getRepeatMode !== 'function' || typeof pm.setRepeatMode !== 'function') {
+        var queue = pm._playQueueManager;
+        if (!queue || ['getPlaylist', 'getRepeatMode', 'setRepeatMode'].some(function (m) { return typeof queue[m] !== 'function'; })) {
             return;
         }
-        chainMethod(pm, 'play', function (play) {
-            return function () {
-                var self = this, args = arguments, run = function () {
-                    return play.apply(self, args);
-                };
-                var before = attempt('playbackManager.play', queueNow, [pm]);
-                if (!before) {
-                    return run();
+        chainMethod(queue, 'setPlaylist', function (setPlaylist) {
+            return function (items) {
+                var mode = attempt('the queue\'s setPlaylist', repeatToKeep, [pm, queue, items]);
+                var result = setPlaylist.apply(this, arguments);
+                if (mode) {
+                    attempt('the queue\'s setPlaylist', keepRepeat, [queue, mode]);
                 }
-                repeatPlays.push(before);
-                return afterSettling(run, function () {
-                    attempt('a play settling', repeatSettled, [pm, before]);
-                });
+                return result;
             };
         }, '__wcfRepeat');
-        // The mode set while a play loads is the one it keeps (Jellyfin's queue triggers nothing as it resets it).
-        onTrigger('repeatmodechange', function (obj, args, dispatch) {
-            var result = dispatch();
-            if (repeatPlays.length) {
-                var mode = pm.getRepeatMode();
-                repeatPlays.forEach(function (p) { p.mode = mode; });
-            }
-            return result;
-        });
     }
 
     FIXES['repeat-mode'] = function () {

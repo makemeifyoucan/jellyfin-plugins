@@ -1054,11 +1054,11 @@ async function speedChanges(fixes, opts = {}) {
         const player = 'player.play:4,player.getDeviceProfile:1';
         const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
-            'Storage.setItem:1,Events.trigger:1,playbackManager.play:4,playbackManager.stop:2,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
+            'Storage.setItem:1,Events.trigger:1,playbackManager.play:3,playbackManager.stop:2,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
             'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
         const browser = pmMethods => ['window.fetch:1,AudioContext.createMediaElementSource:1', common, 'Storage.getItem:1,Events.trigger:1', pmMethods, pmStreams, player].join();
-        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:3,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1'), chrome);
-        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:3,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:2,playbackManager.previousTrack:2'), desktop);
+        check('wrapper guard: Chrome on a computer: what the script wraps', chrome === browser('playbackManager.play:2,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1'), chrome);
+        check('wrapper guard: Jellyfin Desktop: what the script wraps', desktop === browser('playbackManager.play:2,playbackManager.stop:2,playbackManager.seek:1,playbackManager.nextTrack:2,playbackManager.previousTrack:2'), desktop);
     });
     test('set-up', async check => {
         // Every section shares the script's one scope, where a second function of the same name silently replaces the
@@ -6975,10 +6975,10 @@ async function speedChanges(fixes, opts = {}) {
 
     // ================================================================ repeat-mode (#6908, #8595)
     // playbackManager as far as the repeat mode goes (jellyfin-web v12.4 playbackmanager.js, playqueuemanager.js): once
-    // the player's play has settled (the test settles it: settle()), a play hands its items to the queue's setPlaylist,
-    // which gives them new PlaylistItemIds and sets RepeatNone (opts.keeps: a Jellyfin that keeps the mode), and then
-    // play's promise settles; setRepeatMode sets the queue's mode and triggers repeatmodechange on the player.
-    const tracks = (...ids) => ids.map(id => ({ Id: id, MediaType: 'Audio' }));
+    // the player's play has settled (the test settles it), a play hands its items to the queue's setPlaylist, which
+    // gives them new PlaylistItemIds and sets RepeatNone (opts.keeps: a Jellyfin that keeps the mode), the start is
+    // reported with the mode then (startedWith), and play's promise settles; setRepeatMode sets the queue's mode and triggers repeatmodechange on the player.
+    const tracks = (...ids) => ids.map(song);
     let repeatEntry = 0;
     const repeatPm = (ev, player, opts = {}) => {
         const queue = {
@@ -6987,7 +6987,9 @@ async function speedChanges(fixes, opts = {}) {
             setPlaylist(items) {
                 this.list = items.map(i => Object.assign({}, i, { PlaylistItemId: 'playlistItem' + (repeatEntry++) }));
                 if (!opts.keeps) { this.mode = 'RepeatNone'; }
-            }
+            },
+            getRepeatMode() { return this.mode; },
+            setRepeatMode(mode) { this.mode = mode; }
         };
         return currentPm(player, {
             _playQueueManager: queue, starts: [],
@@ -6995,10 +6997,11 @@ async function speedChanges(fixes, opts = {}) {
                 let go;
                 const started = new Promise((resolve, reject) => { go = { resolve, reject }; });
                 this.starts.push(go);
-                return started.then(() => queue.setPlaylist(o.items));
+                // the start reported (onPlaybackStarted's playbackstart) right after the queue is replaced
+                return started.then(() => { queue.setPlaylist(o.items); this.startedWith = queue.getRepeatMode(); });
             },
-            getRepeatMode() { return queue.mode; },
-            setRepeatMode(mode) { queue.mode = mode; ev.trigger(this._currentPlayer, 'repeatmodechange'); }
+            getRepeatMode() { return queue.getRepeatMode(); },
+            setRepeatMode(mode) { queue.setRepeatMode(mode); ev.trigger(this._currentPlayer, 'repeatmodechange'); }
         });
     };
     // A page with an album of four queued in Jellyfin's audio player (opts.player: another), Repeat as given.
@@ -7011,23 +7014,24 @@ async function speedChanges(fixes, opts = {}) {
         pm._playQueueManager.mode = mode;
         return Object.assign(r, { ev, pm });
     };
-    // A play of items (from the server: new objects), settled at once, or by the test (during(pm) first).
-    const replay = async (pm, items, during) => {
+    // A play of items (from the server: new objects): during(pm) while it loads, then its player's play settled (or,
+    // with fail, failed before the queue is replaced).
+    const replay = async (pm, items, during, fail) => {
         const played = pm.play({ items, startIndex: 2 });
         if (during) { during(pm); }
-        pm.starts[pm.starts.length - 1].resolve();
-        await played;
+        const start = pm.starts[pm.starts.length - 1];
+        if (fail) { start.reject(new Error('stopped')); } else { start.resolve(); }
+        await played.catch(() => {});
         await wait(0);
     };
     test('repeat-mode', async check => {
         const { w, pm } = await repeatPage(['repeat-mode'], 'RepeatAll');
-        check('repeat-mode: playbackManager.play stepped into', pm.play.__wcfRepeat === true);
-        const played = pm.play({ items: tracks('a', 'b', 'c', 'd'), startIndex: 2 });
-        check('repeat-mode: while the play loads, the mode is as it was', pm.getRepeatMode() === 'RepeatAll');
-        pm.starts[0].resolve();
-        await played;
-        await wait(0);
+        check('repeat-mode: the queue\'s setPlaylist stepped into', pm._playQueueManager.setPlaylist.__wcfRepeat === true);
+        let loading = null;
+        await replay(pm, tracks('a', 'b', 'c', 'd'), p => { loading = p.getRepeatMode(); });
+        check('repeat-mode: while the play loads, the mode is as it was', loading === 'RepeatAll');
         check('repeat-mode: the queued album played again from track 3 keeps Repeat all', pm.getRepeatMode() === 'RepeatAll' && pm._playQueueManager.list[0].PlaylistItemId !== 'playlistItem0', pm.getRepeatMode());
+        check('repeat-mode: the start is reported with Repeat all already back', pm.startedWith === 'RepeatAll', pm.startedWith);
         check('repeat-mode: counted', appliedCount(w, 'repeat-mode') === 1 && logDetail(w, 0) === 'put back RepeatAll', logDetail(w, 0));
         pm.setRepeatMode('RepeatOne');
         await replay(pm, tracks('a', 'b', 'c', 'd'));
@@ -7046,10 +7050,7 @@ async function speedChanges(fixes, opts = {}) {
         await replay(pm, tracks('a', 'b', 'c', 'd'), p => p.setRepeatMode('RepeatNone'));
         check('repeat-mode: ...Repeat turned off while it loads stays off', pm.getRepeatMode() === 'RepeatNone' && appliedCount(w, 'repeat-mode') === 1);
         pm.setRepeatMode('RepeatAll');
-        const played = pm.play({ items: tracks('a', 'b', 'c', 'd') });
-        pm.starts[pm.starts.length - 1].reject(new Error('no player'));
-        await played.catch(() => {});
-        await wait(0);
+        await replay(pm, tracks('a', 'b', 'c', 'd'), null, true);
         check('repeat-mode: a play that failed before replacing the queue: left alone', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 1 && !w.__webClientFixes.failed.length, w.__webClientFixes.failed.join());
     });
     test('repeat-mode', async check => {
@@ -7066,9 +7067,7 @@ async function speedChanges(fixes, opts = {}) {
         check('repeat-mode check: the mode turned off is the bug, and put back', checks(posts).join() === 'repeat-mode:bug' && pm.getRepeatMode() === 'RepeatAll', checks(posts).join());
         const kept = await repeatPage('f=&c=repeat-mode', 'RepeatAll', { keeps: true });
         await replay(kept.pm, tracks('d', 'b'));
-        const stopped = kept.pm.play({ items: tracks('d', 'b') });
-        kept.pm.starts[kept.pm.starts.length - 1].reject(new Error('stopped'));
-        await stopped.catch(() => {});
+        await replay(kept.pm, tracks('d', 'b'), null, true);
         await wait(20);
         check('repeat-mode check: no clean pass for other items, nor a play that didn\'t replace the queue', !checks(kept.posts).length, checks(kept.posts).join());
         await replay(kept.pm, tracks('d', 'b'));
@@ -7088,7 +7087,7 @@ async function speedChanges(fixes, opts = {}) {
     test('repeat-mode', async check => {
         const { pm } = await repeatPage([], 'RepeatAll');
         await replay(pm, tracks('a', 'b', 'c', 'd'));
-        check('repeat-mode: off: the queued album played again turns Repeat off (the bug the fix is for)', pm.getRepeatMode() === 'RepeatNone' && !pm.play.__wcfRepeat);
+        check('repeat-mode: off: the queued album played again turns Repeat off (the bug the fix is for)', pm.getRepeatMode() === 'RepeatNone' && !pm._playQueueManager.setPlaylist.__wcfRepeat);
     });
 
     // ================================================================ library-flash (#8489)
