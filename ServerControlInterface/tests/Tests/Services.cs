@@ -91,6 +91,24 @@ static class Services
     // (the public line) and in the gate's refusal.
     private static async Task StateChecks(Action<string, bool, string?> check, string root)
     {
+        // An unreadable maintenance.json: maintenance mode starts off, and turning it on writes a readable one.
+        TwoCopies.StateFile(root, "maintenance.json", "{not json");
+        string? unreadable = null;
+        try
+        {
+            var fresh = Maintenance(TwoCopies.PathsIn(root));
+            var off = fresh.Line();
+            await fresh.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
+            var reread = Maintenance(TwoCopies.PathsIn(root)).Line();
+            unreadable = !off.On && reread is { On: true, Message: "Back soon", Mode: "now", By: "admin" } ? null : $"{off.On} / {reread.On} {reread.Message} {reread.Mode} {reread.By}";
+        }
+        catch (Exception ex)
+        {
+            unreadable = ex.GetType().Name + ": " + ex.Message;
+        }
+
+        check("maint: an unreadable maintenance.json starts off; turned on, it is saved and read back", unreadable is null, unreadable);
+
         TwoCopies.StateFile(root, "maintenance.json", "{\"on\":true,\"message\":null,\"mode\":null,\"by\":null,\"finishing\":null}");
         MaintenanceService? maintenance = null;
         MaintenanceLine? line = null;
