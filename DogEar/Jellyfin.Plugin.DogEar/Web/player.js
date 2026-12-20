@@ -1466,6 +1466,7 @@
         // with the player made current and holding the item, for a play() that failed too (lines 2775-2778), so a book
         // may give way to an item that then fails, and nothing plays.
         var gaveWay = null; // the stream that gave way: its play() isn't answered
+        var stoppedStream = null; // the stream on its way when a Stop ended its move (see emptied)
         var starts = {}; // the move of each play asked of playbackManager under way, by the id of the item it starts with
 
         // Another local player, current, holding an item and playing it (as jellyfin-web's isPlaying reads it: with a
@@ -1609,6 +1610,7 @@
             }
             if (m) {
                 m.stopped = true;
+                stoppedStream = opts; // its play() isn't a start, whatever move comes next (emptied)
             }
             if (changeAt) {
                 endedFor(); // forgets those over 15 s old
@@ -1643,8 +1645,9 @@
 
         // Whether a play() that resolved was overtaken and its element emptied: one whose stream is still this player's
         // wasn't emptied (the Stop went to another player, a video player or a reader left current) and is a start.
+        // A Stop that ended its move counts even once a newer move is under way (stoppedStream).
         function emptied(streamInfo) {
-            return opts !== streamInfo && overtaken(streamInfo); // giveWay empties opts too
+            return opts !== streamInfo && (streamInfo === stoppedStream || overtaken(streamInfo)); // giveWay empties opts too
         }
 
         // Whether a change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES) named the item a play() brings:

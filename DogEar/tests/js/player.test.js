@@ -5288,6 +5288,38 @@ run(async () => {
             { item: t.hub.item() && t.hub.item().Id, cur: who(t) });
         done(t, 'stop: a song, then a book, as its file loads, play() resolved');
     }
+    for (const after of ['a song', 'idle']) {
+        // ... and another book picked at once after the Stop, its move under way as the stopped book's play() settles.
+        const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20);
+        const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2', 'c3') });
+        const starts = [];
+        t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        if (after === 'a song') {
+            await t.pm.play({ items: [song('s1')] });
+        }
+        await turns();
+        const held = heldPlay(t);
+        t.pm.play({ items: [B] });
+        await turns();
+        held.restore();
+        const loading = t.hub.item() === B && who(t) === (after === 'a song' ? 'jellyfin' : null) && !!held.resolve;
+        await t.pm.stop();
+        t.pm.play({ items: [C] });
+        held.resolve();
+        await turns(10);
+        const b2 = reportsOf(t, 'start', 'b2').length;
+        if (t.el().getAttribute('src') !== null && t.el().readyState === 0) {
+            t.media.metadata(t.el(), 1200);
+        }
+        await turns();
+        check(`after ${after}, a book, Stop while its file loads and another book picked at once, the first book's play() resolving: no start for it, the other book plays`,
+            loading && b2 === 0 && !starts.includes('b2 started') && t.hub.item() === C && reportsOf(t, 'start', 'c3').length === 1,
+            { loading, b2, starts, item: t.hub.item() && t.hub.item().Id, cur: who(t) });
+        done(t, `stop: after ${after}, a book, as its file loads, then another book, play() resolved`);
+    }
     {
         // ... but a Stop that went to another player (Jellyfin's video player or a reader left current with nothing
         // loaded, which isn't left behind): the book's element isn't emptied, and its play() resolving is a start.
