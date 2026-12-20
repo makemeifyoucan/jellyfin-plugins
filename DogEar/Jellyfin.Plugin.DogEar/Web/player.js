@@ -187,6 +187,7 @@
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
         var pausedAt = 0;         // when the listener paused (smart rewind)
+        var userPaused = false;   // the stream playing is paused by the listener (a Pause, not its end): its changes come paused
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // {id, ms}: where the last stream cut short ended (see ended)
@@ -298,11 +299,12 @@
             el.addEventListener('pause', function () {
                 if (opts && !stopping && !el.ended) {
                     pausedAt = Date.now();
+                    userPaused = true;
                 }
                 fire('pause');
             });
             el.addEventListener('play', function () {
-                startPaused = false;
+                startPaused = userPaused = false;
                 elementPlayed();
                 announceToPlasma();
                 rewindAfterPause();
@@ -644,12 +646,21 @@
             set: function (v) { streams = [streams[1], v]; }
         });
 
-        function fileAsked() {
+        function fileAsked(streamInfo) {
+            userPaused = false;
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
             supersede(seeksMade, true);
             startAskedAt = Date.now();
             heldOver = false;
             afterOther = !!leftBehind(watchedPm);
+        }
+
+        // A change of the stream playing while the listener has it paused comes paused: jellyfin-web asks for a new
+        // stream at a seek, smart rewind's included, and a retry (changeStream), and its play() would undo the Pause
+        // (dogear-pause-lost-at-stream-change). Read before the new source empties the element: when the Pause was
+        // (pausedAt, 0 after a seek asked while paused), or null when the stream plays.
+        function pauseKept(streamInfo) {
+            return streamChange(streamInfo) && userPaused && opts && el.paused ? pausedAt : null;
         }
 
         self.play = function (streamInfo) {
@@ -660,11 +671,11 @@
             if (overtaken(streamInfo) || yields(streamInfo)) {
                 return unanswered(streamInfo); // a Stop overtook it on its way, or another player plays by now
             }
-            var a = element();
+            var a = element(), held = pauseKept(streamInfo);
             watchPlaybackManager();
             watchSeeks();
             if (!streamChange(streamInfo)) {
-                fileAsked();
+                fileAsked(streamInfo);
             }
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
@@ -674,7 +685,7 @@
             pendingStartS = !transcode && startTicks > 0 ? startTicks / TICKS : null;
             startSeek = false;
             finalAt = null;
-            pausedAt = 0;
+            pausedAt = held || 0; // kept paused, its break goes on (smart rewind at Play)
             errorsLive = false;
             streamStarting(streamInfo);
             var asked = playAskedAt = Date.now();
@@ -700,7 +711,7 @@
             a.src = streamInfo.url + (pendingStartS ? '#t=' + pendingStartS : '');
             applyRate();
             applyVolume();
-            var p = startsPaused(streamChange(streamInfo)) ? null : a.play();
+            var p = startsPaused(streamChange(streamInfo)) || held != null ? null : a.play();
             var failed = new Promise(function (resolve, reject) {
                 failStart = function (code) {
                     var e = new Error('media error ' + code);

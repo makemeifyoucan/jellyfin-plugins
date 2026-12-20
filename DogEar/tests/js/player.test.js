@@ -3807,6 +3807,83 @@ run(async () => {
             && plays() === before && t.hub.position() === 10 * MIN, { started, played: el.getAttribute('src') === change.url, elPaused: el.paused, plays: plays() - before });
         done(t, 'pause between files, then a seek');
     }
+    // A Pause of the stream playing, in a transcode: a seek's new stream (a drag of the slider, a skip), or smart
+    // rewind's, comes paused, as Jellyfin's own audio player doesn't (htmlAudioPlayer/plugin.js 12.4 line 210 plays
+    // every new source): its play() would undo the Pause (dogear-pause-lost-at-stream-change).
+    async function pausedTranscode(g) {
+        const A = book('a1', 60);
+        const t = await setup({ items: { a1: A }, profile: g ? g.profile : undefined, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 5);
+        return { t, el, plays: () => t.media.log.filter(e => e.el === el && e.type === 'play').length };
+    }
+    const pausedState = (t, el) => ({ elPaused: el.paused, paused: t.player.paused(), src: el.getAttribute('src') === last(t.pm.streamInfos).url, changes: t.pm.changes.length });
+    {
+        const { t, el, plays } = await pausedTranscode();
+        t.pm.pause();
+        await turns();
+        const before = plays();
+        t.pm.seek(25 * MIN);
+        await turns(80);
+        check('a Pause, then a seek in a transcode: the new stream comes paused', t.pm.changes.length === 1 && el.getAttribute('src') === last(t.pm.streamInfos).url
+            && el.paused === true && t.player.paused() === true && plays() === before && t.hub.position() === 25 * MIN, pausedState(t, el));
+        t.pm.unpause();
+        await turns();
+        check('a Pause, then a seek in a transcode: Play plays it from there, with no rewind', el.paused === false && t.rec.rewindAsked.length === 0
+            && t.pm.changes.length === 1 && t.hub.position() === 25 * MIN, { elPaused: el.paused, asked: t.rec.rewindAsked, changes: t.pm.changes.length });
+        done(t, 'pause, then a seek in a transcode');
+    }
+    {
+        const g = gatedProfile();
+        const { t, el, plays } = await pausedTranscode(g);
+        t.pm.seek(25 * MIN);
+        await turns();
+        t.pm.pause();
+        await turns();
+        const before = plays();
+        g.release();
+        await turns(80);
+        check('a seek, then a Pause before its stream comes (a transcode): the stream comes paused', el.getAttribute('src') === last(t.pm.streamInfos).url
+            && el.paused === true && t.player.paused() === true && plays() === before && t.hub.position() === 25 * MIN, pausedState(t, el));
+        done(t, 'seek, then a pause in a transcode');
+    }
+    {
+        const g = gatedProfile();
+        const { t, el, plays } = await pausedTranscode(g);
+        t.pm.pause();
+        await turns();
+        t.clock(120000);
+        t.pm.unpause();
+        await turns();
+        const rewound = t.rec.rewindAsked.length === 1 && t.pm.changes.length === 1;
+        t.pm.pause();
+        await turns();
+        const before = plays();
+        g.release();
+        await turns(80);
+        check('a Pause, Play (smart rewind\'s new stream), Pause again before it comes (a transcode): the stream comes paused', rewound
+            && el.getAttribute('src') === last(t.pm.streamInfos).url && el.paused === true && t.player.paused() === true && plays() === before, pausedState(t, el));
+        done(t, 'rewind, then a pause in a transcode');
+    }
+    {
+        // ... and Play pressed while that stream is on its way plays it.
+        const g = gatedProfile();
+        const { t, el } = await pausedTranscode(g);
+        t.pm.pause();
+        await turns();
+        t.pm.seek(25 * MIN);
+        await turns();
+        t.pm.unpause();
+        await turns();
+        g.release();
+        await turns(80);
+        check('a Pause, a seek, then Play before its stream comes (a transcode): the stream plays', el.getAttribute('src') === last(t.pm.streamInfos).url
+            && el.paused === false && t.player.paused() === false, pausedState(t, el));
+        done(t, 'pause, seek, then play in a transcode');
+    }
     {
         const { t, el, g, A2, told, plays } = await pauseBetweenFiles();
         t.pm.playPause();
@@ -4814,9 +4891,9 @@ run(async () => {
 
     {
         // A book's file loads after a song, the book is sought (DogEar's seek, a change of stream asked of this player
-        // before its element can seek) and Pause comes at once: the book plays from the place sought once its file comes
-        // (a Pause undone by the new stream, as in dogear-pause-lost-at-stream-change; today it never reached the book).
-        // The end state only: whether the start is reported paused differs with the fixes.
+        // before its element can seek) and Pause comes at once: the Pause reaches the book (see "a pause as a file
+        // comes"), and the stream sought comes paused, at the place sought (dogear-pause-lost-at-stream-change). Play
+        // then plays it from there.
         const B = book('b2', 20);
         const t = await setup({ items: { w0: book('w0', 30), b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
         await watched(t);
@@ -4829,11 +4906,14 @@ run(async () => {
         await turns();
         t.media.metadata(t.el(), 1200);
         await turns();
+        const kept = who(t) === 'dogear' && t.hub.item() === B && t.el().paused === true && t.player.paused() === true && t.hub.position() === 5 * MIN;
+        t.pm.unpause();
+        await turns();
         t.media.advance(t.el(), 30);
         await turns();
-        check('limit: a book loads after a song, a seek, then Pause at once: once its file comes it plays from the place sought, here',
-            who(t) === 'dogear' && t.hub.item() === B && t.el().paused === false && Math.round(t.el().currentTime) === 330,
-            { cur: who(t), paused: t.el().paused, time: t.el().currentTime });
+        check('a book loads after a song, a seek, then Pause at once: once its file comes it stays paused at the place sought; Play plays it from there',
+            kept && t.el().paused === false && Math.round(t.el().currentTime) === 330,
+            { kept, cur: who(t), paused: t.el().paused, time: t.el().currentTime });
         done(t, 'pause: at once after a seek of a loading book');
     }
     {
