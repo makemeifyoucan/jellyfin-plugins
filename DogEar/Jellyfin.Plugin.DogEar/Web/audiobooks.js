@@ -3070,6 +3070,36 @@
                 return orig.apply(pm, args);
             };
         });
+        hookQueuePick(pm);
+    }
+
+    // A file of the paused book picked in Now Playing's queue (`playbackmanager.js` setCurrentPlaylistItem, 12.4 line
+    // 3091: jellyfin-web plays the entry from its start) is DogEar's move to that file's first chapter (startMove), which
+    // keeps the Pause, as Jellyfin's Next does while the book is paused (pausedChapterNav); while the book plays, or for
+    // an entry of no file of the book (a song queued after it), jellyfin-web's own (dogear-paused-queue-pick-plays).
+    function hookQueuePick(pm) {
+        var orig = pm.setCurrentPlaylistItem;
+        if (typeof orig !== 'function') {
+            return;
+        }
+        var paused = function () {
+            return !!(audioEl() && state.playing && state.detail && pauseKept() && !planPending() && !otherStart());
+        };
+        pm.setCurrentPlaylistItem = function (playlistItemId) {
+            var args = arguments;
+            if (!paused()) {
+                return orig.apply(pm, args);
+            }
+            return queueOf(pm).then(function (q) {
+                var entry = q && q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0];
+                var file = entry && paused() ? fileIndexOf(normId(entry.Id)) : -1;
+                var to = file < 0 ? -1 : chapters().map(function (c) { return c.FileIndex; }).indexOf(file);
+                if (to < 0) {
+                    return orig.apply(pm, args);
+                }
+                goChapter(to, true); // as the file's own start would play it: its opening credits skipped as they come
+            });
+        };
     }
 
     // ------------------------------------------------------------------ lock screen and notification

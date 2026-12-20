@@ -10202,6 +10202,25 @@ run(async () => {
         t.w.close();
     }
 
+    // A paused book, then another of its files picked in Now Playing's queue (jellyfin-web's setCurrentPlaylistItem):
+    // it goes there and stays paused, as Jellyfin's Next does while it is paused (dogear-paused-queue-pick-plays; found:
+    // the picked file played).
+    for (const pick of [2, 0]) {
+        const t = await repeatStart({});
+        await addAudio(t.w, MULTI_IDS[1], 60);
+        await wait(1000);
+        t.pm.pause();
+        await wait(500);
+        const entry = (await t.pm.getPlaylist())[pick];
+        Promise.resolve(t.pm.setCurrentPlaylistItem(entry.PlaylistItemId)).catch(() => {});
+        await waitFor(() => playingItem(t) === MULTI_IDS[pick], 4000);
+        await wait(1500);
+        const a = t.hub.element();
+        check(`a paused book, its file ${pick + 1} picked in Jellyfin's queue: it goes there, still paused`, playingItem(t) === MULTI_IDS[pick] && !!a && a.paused,
+            { item: playingItem(t), paused: a && a.paused, t: a && a.currentTime });
+        t.w.close();
+    }
+
     // ---------------- fix 8: Jellyfin's own Pause between two files (dogear-pause-between-button): the lock screen's, a
     // headset's or Jellyfin's bar's (playbackManager.pause) while the book changes files reaches only the player, which
     // keeps it for the next file: DogEar shows it at once (the button, the sleep timer standing still), not when the
@@ -11415,9 +11434,9 @@ run(async () => {
         t.w.close();
     }
     for (const [delay, after, still, where] of [[1500, 300, true, 'before Jellyfin has stopped the book'], [400, 600, false, 'once Jellyfin has stopped the book for it']]) {
-        // The same by a pick in Jellyfin's queue (the book's file again, from its start: a move, not a play). Once
-        // Jellyfin has stopped the book for it, its stop named the item that comes, and the rest was over; before
-        // that, the move asked of playbackManager tells (found by /simplify of this round's fixes: only plays counted).
+        // The same by a pick in Jellyfin's queue (the book's file again, from its start). The book is paused there, so
+        // the pick is DogEar's move to that file's start, which keeps the Pause (dogear-paused-queue-pick-plays): the
+        // Stop then ends that start, and the book isn't finished, whenever it comes.
         const t = await restingAtCredits();
         t.pmOptions.delay = delay;
         const entry = (await t.pm.getPlaylist())[0];
@@ -11427,7 +11446,7 @@ run(async () => {
         t.pm.stop();
         await wait(4000);
         check(`the credits book at rest at its skipped end credits, its entry picked in Jellyfin's queue, then Stop ${where}: not finished`,
-            t.rests && loaded === still && !finished(t.calls), { rests: t.rests, loaded, finished: finished(t.calls), item: playingItem(t) });
+            t.rests && !finished(t.calls), { rests: t.rests, loaded, still, finished: finished(t.calls), item: playingItem(t) });
         t.w.close();
     }
     for (const own of [true, false]) {
@@ -11941,6 +11960,8 @@ run(async () => {
             // notification)
             'audiobooks.js: playbackManager.seekPercent', 'audiobooks.js: playbackManager.seekMs',
             'audiobooks.js: playbackManager.nextTrack', 'audiobooks.js: playbackManager.previousTrack',
+            // and a file of the paused book picked in Now Playing's queue, a move that keeps the Pause
+            'audiobooks.js: playbackManager.setCurrentPlaylistItem',
             'audiobooks.js: the now-playing bar\'s slider.getBubbleText', 'audiobooks.js: the now-playing bar\'s slider.setBufferedRanges',
             'audiobooks.js: navigator.mediaSession.metadata',
             'audiobooks.js: NativeShell.updateMediaSession', 'audiobooks.js: NativeShell.hideMediaSession',
