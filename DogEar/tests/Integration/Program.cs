@@ -5608,6 +5608,18 @@ firstIndex.Dispose();
 Check("index never built: a file's book is found as soon as the library list reads again, within MinRebuildInterval; a miss while it can't",
     firstWhileFailing is null && firstOnceRead?.Id == firstBook.Id, $"{firstWhileFailing?.Id} {firstOnceRead?.Id} {firstBook.Id}");
 
+// The list reads but the first build fails for another reason: misses within MinRebuildInterval don't force a build
+// each (a walk of the library per playback report).
+var brokenIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+failItemList = true;
+var brokenListsBefore = audioItemLists;
+var brokenFound = Enumerable.Range(0, 5).Count(i => brokenIndex.FindByAnyId(firstBook.Files[0].Id) is not null);
+var brokenBuilds = audioItemLists - brokenListsBefore;
+failItemList = false;
+brokenIndex.Dispose();
+Check("index never built: a build that fails with the list read is tried once in MinRebuildInterval, not on every miss",
+    brokenFound == 0 && brokenBuilds == 1, $"{brokenFound} {brokenBuilds}");
+
 // The library list fails with none read before: a library scan's events and repeated requests read it once in the
 // window, not once each (dogear-library-list-failure-cached); a read after the window, and one after an Invalidate,
 // read it again.

@@ -174,13 +174,14 @@ public sealed partial class BookIndex : IDisposable
     /// Maps any related id (book id, chapter file id, book folder id, disc sub-folder id) to its book. A miss while no
     /// build has worked yet builds the index now if the library list reads (dogear-playback-before-first-index): playback
     /// reports have no one to answer 503 to, and a book's start, progress or finish would otherwise be lost as "not a
-    /// book" until MinRebuildInterval has passed since the failed build.
+    /// book" until MinRebuildInterval has passed since the failed build. Not when a list read before is cached: the build
+    /// failed for another reason, and forcing one more on every miss would walk the library on every report.
     /// </summary>
     public Book? FindByAnyId(Guid id)
     {
         var snap = GetSnapshot();
         var book = FindIn(snap, id);
-        if (book is null && Unbuilt(snap) && TryCurrentLibraries(fresh: true) is not null)
+        if (book is null && Unbuilt(snap) && _libraries is null && TryCurrentLibraries(fresh: true) is not null)
         {
             ForceRebuild();
             book = FindIn(GetSnapshot(), id);
