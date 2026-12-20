@@ -1304,13 +1304,23 @@ Check("combine: originals counted", oc == 3 && ob > 0);
 // Jellyfin adds the new file: progress and bookmarks follow
 var newItem = new AudioBook { Id = Guid.NewGuid(), Path = outFile, Name = "Combine Me", RunTimeTicks = TimeSpan.FromSeconds(12).Ticks };
 var newBook = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Representative = newItem, Files = new[] { newItem }, Title = "Combine Me", FolderTitle = "Combine Me", FolderPath = bookDir, DateAdded = DateTime.UtcNow, Keys = new FileKey?[] { new FileKey(1, "combine me.m4b") } };
+// Bookmarks added on the book page between the change and Jellyfin's rescan (it still lists the old files): one by the
+// listener whose bookmarks were recorded, one by a listener who had none (dogear-convert-window-bookmarks).
+store.AddBookmark(user.Id, combBook.Id, 1, TimeSpan.FromSeconds(1).Ticks, "in the window");
+var windowListener = Guid.NewGuid();
+store.AddBookmark(windowListener, combBook.Id, 0, TimeSpan.FromSeconds(2).Ticks, "another listener");
 Check("combine: migration applied once", await combiner.ApplyPendingAsync(new[] { newBook }) == 1 && await combiner.ApplyPendingAsync(new[] { newBook }) == 0);
 Check("combine: position moved to the book position", bookPosBefore > 0 && store.Get(user.Id, newItem.Id)?.P == bookPosBefore && store.Get(user.Id, combItems[1].Id) is null, store.Get(user.Id, newItem.Id)?.P.ToString());
 var movedBm = store.GetBookmarks(user.Id, newItem.Id);
 Check("combine: speed and voice boost moved", svc.ToDetail(newBook, user).Settings is { Speed: 1.3, Boost: true } && store.GetSettings(user.Id, combBook.Id).Book.Speed is null);
 Check("combine: listening history moved", listening.TimesFinished(user.Id, newItem.Id) == 1 && listening.TimesFinished(user.Id, combBook.Id) == 0
     && listening.Snapshot(user.Id).Hours.Values.Sum(h => h.GetValueOrDefault(newItem.Id)) == 600);
-Check("combine: bookmark moved", movedBm.Count == 1 && movedBm[0].FileIndex == 0 && movedBm[0].PositionTicks == TimeSpan.FromSeconds(8).Ticks && store.GetBookmarks(user.Id, combBook.Id).Count == 0);
+Check("combine: bookmark moved", movedBm.Any(b => b.Note == "near the end" && b.FileIndex == 0 && b.PositionTicks == TimeSpan.FromSeconds(8).Ticks) && store.GetBookmarks(user.Id, combBook.Id).Count == 0);
+Check("combine: bookmarks added between the change and the rescan are kept, at their place in the book, whoever added them",
+    movedBm.Count == 2 && movedBm.Any(b => b.Note == "in the window" && b.FileIndex == 0 && b.PositionTicks == TimeSpan.FromSeconds(4).Ticks)
+    && store.GetBookmarks(windowListener, newItem.Id) is [{ Note: "another listener", FileIndex: 0 } otherMark] && otherMark.PositionTicks == TimeSpan.FromSeconds(2).Ticks
+    && store.GetBookmarks(windowListener, combBook.Id).Count == 0,
+    string.Join(",", movedBm.Select(b => $"{b.Note}:{b.FileIndex}:{b.PositionTicks}")) + " | " + string.Join(",", store.GetBookmarks(windowListener, newItem.Id).Select(b => b.Note)));
 var singleNew = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Representative = newItem, Files = new[] { newItem }, Title = "Combine Me", FolderTitle = "Combine Me", FolderPath = bookDir, DateAdded = DateTime.UtcNow };
 // Right after the change Jellyfin still lists the old files until it scans the folder again (seen live on 12.4): the
 // originals stay, and the page is told why (dogear-page-server-reasons).
@@ -1847,6 +1857,7 @@ var mxRep = new Folder { Id = Guid.NewGuid(), Path = mxDir, Name = "Mixed Parts"
 var mxBook = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxItems, Title = "Mixed Parts", FolderTitle = "Mixed Parts", Author = "Author", FolderPath = mxDir, DateAdded = DateTime.UtcNow, Keys = mxFiles.Select(f => FileKey.From(new FileInfo(f).Length, f)).ToList() };
 store.Set(user.Id, mxItems[1].Id, TimeSpan.FromSeconds(2).Ticks, false);
 store.AddBookmark(user.Id, mxBook.Id, 0, TimeSpan.FromSeconds(1).Ticks, "first file");
+store.AddBookmark(user.Id, mxBook.Id, 1, TimeSpan.FromSeconds(1).Ticks, "deleted after the change");
 store.SaveSettings(user.Id, mxBook.Id, null, null, true, mxBook.KeyAt(0));
 // Jellyfin marks the first file played (heard twice, in an app of its own): its converted file gets the same mark
 var mxPlayedAt = new DateTime(2026, 11, 3, 20, 15, 0, DateTimeKind.Utc);
@@ -1871,7 +1882,15 @@ var mxNewItems = new List<AudioBook> { FileItem(mxNewFiles[0], 6), FileItem(mxNe
 var mxNew = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxNewItems, Title = "Mixed Parts", FolderTitle = "Mixed Parts", Author = "Author", FolderPath = mxDir, DateAdded = DateTime.UtcNow, Keys = mxNewItems.Select(i => FileKey.From(new FileInfo(i.Path).Length, i.Path)).ToList() };
 Check("convert each: not applied until the book is exactly the new files", await combiner.ApplyPendingAsync(new[] { new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxNewItems.Take(2).ToList(), Title = "Mixed Parts", FolderTitle = "Mixed Parts", FolderPath = mxDir, DateAdded = DateTime.UtcNow } }) == 0);
 store.Set(user.Id, mxItems[2].Id, TimeSpan.FromSeconds(1).Ticks, false); // heard meanwhile in the file left as it is: the place moved is still the latest
+// The book keeps its id: on the page meanwhile, the recorded bookmark deleted and another added.
+var mxRecorded = store.GetBookmarks(user.Id, mxBook.Id).Single(b => b.Note == "deleted after the change").Id;
+store.DeleteBookmark(user.Id, mxBook.Id, mxRecorded);
+store.AddBookmark(user.Id, mxBook.Id, 2, TimeSpan.FromSeconds(2).Ticks, "added since");
 Check("convert each: migration applied", await combiner.ApplyPendingAsync(new[] { mxNew }) == 1);
+var mxWindowMarks = store.GetBookmarks(user.Id, mxBook.Id);
+Check("convert each: a bookmark added between the change and the rescan is kept, and one deleted then stays deleted",
+    mxWindowMarks.Count == 2 && mxWindowMarks.Single(b => b.Note != "first file") is { Note: "added since", FileIndex: 2 } mxSince && mxSince.PositionTicks == TimeSpan.FromSeconds(2).Ticks,
+    string.Join(",", mxWindowMarks.Select(b => $"{b.Note}:{b.FileIndex}:{b.PositionTicks}")));
 Check("convert each: position moved to the same place in the new file", store.Get(user.Id, mxNewItems[1].Id)?.P == TimeSpan.FromSeconds(2).Ticks && store.Get(user.Id, mxItems[1].Id) is null
     && svc.GetResume(mxNew, user) is { FileIndex: 1, BookPositionTicks: var mxAt } && mxAt == TimeSpan.FromSeconds(8).Ticks);
 Check("convert each: Jellyfin gets the time the place is kept at (past the file heard meanwhile), so its own resume row agrees",
@@ -1908,7 +1927,7 @@ catch (Exception ex) { pmFailed = "threw " + ex.Message; }
 failRead = null;
 Check("convert marks: a read from Jellyfin that fails takes the index's copy, doesn't fail the convert after its encode, and isn't tried again",
     pmFailed == "0:1,1:3" && pmIndexOnly && itemReads == 1, $"{pmFailed} {pmIndexOnly} reads {itemReads}");
-var mxMarks = store.GetBookmarks(user.Id, mxRep.Id);
+var mxMarks = store.GetBookmarks(user.Id, mxRep.Id).Where(b => b.Note == "first file").ToList();
 Check("convert each: bookmark follows its new file, the book keeps its voice boost", mxMarks.Count == 1 && mxMarks[0].FileIndex == 0 && mxMarks[0].PositionTicks == TimeSpan.FromSeconds(1).Ticks
     && mxMarks[0].Key?.Name == "01 one.mp3" && svc.ToDetail(mxNew, user).Settings is { Boost: true });
 var mxEdit = overrides.Get(mxDir);

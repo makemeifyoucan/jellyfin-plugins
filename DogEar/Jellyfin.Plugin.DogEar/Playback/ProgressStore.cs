@@ -318,6 +318,23 @@ public sealed class ProgressStore : IDisposable
     }
 
     /// <summary>
+    /// Replaces one book's bookmarks, as they are now, with what <paramref name="moved"/> makes of copies of them, under a
+    /// (possibly new) book id, in one hold of the lock: one added or deleted meanwhile is neither lost nor brought back.
+    /// </summary>
+    public void MoveBookmarks(Guid userId, Guid fromBook, Guid toBook, Func<IReadOnlyList<Bookmark>, IEnumerable<Bookmark>> moved)
+    {
+        lock (_lock)
+        {
+            if (!_users.TryGetValue(userId, out var u) || !u.Bookmarks.TryGetValue(fromBook, out var list))
+            {
+                return; // none left: every one was deleted since
+            }
+
+            MoveBookmarks(userId, fromBook, toBook, moved(list.Select(b => b.Copy()).ToList()).ToList());
+        }
+    }
+
+    /// <summary>
     /// Puts a book's bookmarks on other files of the same book, by bookmark id (one deleted meanwhile stays deleted), and
     /// says how many moved.
     /// </summary>

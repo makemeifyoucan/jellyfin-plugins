@@ -36,7 +36,8 @@ public sealed partial class M4bCombiner
             NewPaths = newPaths.ToList(),
             OldBookId = book.Id,
             OldFileIds = book.Files.Select(f => f.Id).ToList(),
-            OldKeys = book.FileKeys()
+            OldKeys = book.FileKeys(),
+            OldStarts = Enumerable.Range(0, book.Files.Count).Select(book.StartOf).ToList()
         };
         var indexOnly = false;
         foreach (var user in _users.GetUsers())
@@ -205,16 +206,7 @@ public sealed partial class M4bCombiner
             WatchSync.Push(_users, _userData, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = at });
         }
 
-        foreach (var g in m.Bookmarks.GroupBy(b => b.UserId))
-        {
-            _store.MoveBookmarks(g.Key, m.OldBookId, book.Id, g.Select(b =>
-            {
-                var (index, pos) = book.Locate(b.BookPositionTicks);
-                var moved = new Bookmark { Id = b.Id, FileIndex = index, PositionTicks = pos, Note = b.Note, CreatedUtc = b.CreatedUtc };
-                moved.Follow(book.KeyAt(index));
-                return moved;
-            }));
-        }
+        MoveBookmarks(m, book);
 
         var key = book.KeyAt(0);
         _store.MoveSettings(null, m.OldBookId, book.Id, key); // everyone's speed and voice boost for the book
@@ -294,6 +286,40 @@ public sealed partial class M4bCombiner
         return !_pendingUnsaved;
     }
 
+    // Each user's bookmarks as they are now, not as recorded: the book page lists the old files until the index holds the
+    // new ones (one to three minutes after the commit, live), and a bookmark can be added or deleted there meanwhile. The
+    // live list wins, by bookmark id: a recorded one goes to its recorded place in the book, one added since to its place
+    // in the old files (OldStarts), and one deleted since stays deleted. A file kept as it was keeps its id, so the list is
+    // read and replaced in one hold of the store's lock.
+    private void MoveBookmarks(PendingMigration m, Book book)
+    {
+        var recorded = m.Bookmarks.GroupBy(b => b.UserId).ToDictionary(g => g.Key, g => g.ToDictionary(b => b.Id, StringComparer.Ordinal));
+        var users = recorded.Keys.Union(_store.AllBookmarks(id => id == m.OldBookId).Select(b => b.User)).ToList();
+        foreach (var user in users)
+        {
+            var mine = recorded.GetValueOrDefault(user);
+            _store.MoveBookmarks(user, m.OldBookId, book.Id, live => live.Select(b => mine?.GetValueOrDefault(b.Id) is { } r
+                ? Placed(book, r.Id, r.BookPositionTicks, r.Note, r.CreatedUtc)
+                : Placed(book, b.Id, OldPlace(m, book, b), b.Note, b.CreatedUtc)));
+        }
+    }
+
+    private static Bookmark Placed(Book book, string id, long bookPositionTicks, string note, DateTime createdUtc)
+    {
+        var (index, pos) = book.Locate(bookPositionTicks);
+        var moved = new Bookmark { Id = id, FileIndex = index, PositionTicks = pos, Note = note, CreatedUtc = createdUtc };
+        moved.Follow(book.KeyAt(index));
+        return moved;
+    }
+
+    // A bookmark's place in the book as it was. A record written before the old starts were kept: the same place in the
+    // new file of the same number (files converted each on their own are as long in any format; one combined file is
+    // file 0).
+    private static long OldPlace(PendingMigration m, Book book, Bookmark b) =>
+        b.FileIndex >= 0 && b.FileIndex < m.OldStarts.Count
+            ? m.OldStarts[b.FileIndex] + b.PositionTicks
+            : book.StartOf(Math.Clamp(b.FileIndex, 0, book.Files.Count - 1)) + b.PositionTicks;
+
     public sealed class PendingMigration
     {
         /// <summary>Gets or sets the first of the new files (the only one, in entries written before there could be several).</summary>
@@ -311,6 +337,12 @@ public sealed partial class M4bCombiner
 
         /// <summary>Gets or sets the old files' keys, in the book's order (empty in entries written before they were kept).</summary>
         public List<FileKey?> OldKeys { get; set; } = new();
+
+        /// <summary>
+        /// Gets or sets where each old file started in the book, in its order, for a bookmark added after the record (empty
+        /// in entries written before they were kept).
+        /// </summary>
+        public List<long> OldStarts { get; set; } = new();
 
         public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
 
