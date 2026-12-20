@@ -49,25 +49,22 @@ public static partial class LogReader
             && (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// Jellyfin's own log: Serilog's file, log_yyyyMMdd.log by default, going on in log_yyyyMMdd_001.log, _002 and so on
-    /// once a day's reaches its size limit (Jellyfin 12.4: Jellyfin.Server/Resources/Configuration/logging.json:27-31;
-    /// the fallback in Jellyfin.Server/Helpers/StartupHelpers.cs:278). A logging.json of one's own in the config folder
-    /// (Jellyfin.Server/Program.cs:403) may roll by another interval, and Serilog then stamps the name yyyyMMddHHmm,
-    /// yyyyMMddHH, yyyyMM, yyyy or nothing. The one rule for it: the Server log page's and Health's.
+    /// A day's server log: Serilog's daily file, log_yyyyMMdd.log, going on in log_yyyyMMdd_001.log, _002 and so on once a
+    /// day's reaches its size limit (Jellyfin 12.4: Jellyfin.Server/Resources/Configuration/logging.json:27-31; the
+    /// fallback in Jellyfin.Server/Helpers/StartupHelpers.cs:278).
     /// </summary>
-    [GeneratedRegex(@"^log_(?<stamp>(?:\d{4}(?:\d\d){0,4})?)(?:_(?<part>\d{3,9}))?\.log$")]
-    public static partial Regex ServerLogName();
+    [GeneratedRegex(@"^log_(?<day>\d{8})(?:_(?<part>\d{3,9}))?\.log$")]
+    private static partial Regex DayLogName();
 
     /// <summary>
-    /// A day's server log (stamped yyyyMMdd): its day, the server's own date, and part (0 for log_yyyyMMdd.log, 1 for
-    /// _001…). Null for another file, a server log rolled by another interval among them.
+    /// A day's server log (<see cref="DayLogName"/>): its day, the server's own date, and part (0 for log_yyyyMMdd.log,
+    /// 1 for _001…). Null for another file: a server log under a name of one's own (below) among them. The rule Health
+    /// picks its files by, and the log page words its days by.
     /// </summary>
     public static (string Day, int Part)? DayLog(string name)
     {
-        var m = ServerLogName().Match(name);
-        return m.Success && m.Groups["stamp"].Length == 8
-            ? (m.Groups["stamp"].Value, m.Groups["part"].Success ? int.Parse(m.Groups["part"].Value, CultureInfo.InvariantCulture) : 0)
-            : null;
+        var m = DayLogName().Match(name);
+        return m.Success ? (m.Groups["day"].Value, m.Groups["part"].Success ? int.Parse(m.Groups["part"].Value, CultureInfo.InvariantCulture) : 0) : null;
     }
 
     /// <summary>A file of the log folder as the Server log page lists it: its kind, and a day's log's day and part.</summary>
@@ -78,15 +75,17 @@ public static partial class LogReader
     }
 
     /// <summary>
-    /// What a file in the log folder is: "server" for Jellyfin's own (<see cref="ServerLogName"/>); "ffmpeg" for a
-    /// conversion's (FFmpeg.Transcode-…, MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs:467) or a Live TV
-    /// recording's (record-transcode-….txt, src/Jellyfin.LiveTv/IO/EncodedRecorder.cs:99); "other" for the rest, an app's
-    /// uploaded log among them (upload_….log, MediaBrowser.Controller/ClientEvent/ClientEventLogger.cs:27).
+    /// What a file in the log folder is. Jellyfin 12.4 writes three kinds of file there besides its own log: a
+    /// conversion's ffmpeg log (FFmpeg.Transcode-…, MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs:467) and
+    /// a Live TV recording's (record-transcode-….txt, src/Jellyfin.LiveTv/IO/EncodedRecorder.cs:99), "ffmpeg"; and an
+    /// app's uploaded log (upload_….log, MediaBrowser.Controller/ClientEvent/ClientEventLogger.cs:27), "other". Every
+    /// other file is Jellyfin's own, "server": a logging.json of one's own in the config folder (Jellyfin.Server/
+    /// Program.cs:403) may name it otherwise, or roll it by another interval than the day.
     /// </summary>
     public static string KindOf(string name)
-        => ServerLogName().IsMatch(name) ? "server"
-            : name.StartsWith("FFmpeg", StringComparison.OrdinalIgnoreCase) || name.StartsWith("record-transcode-", StringComparison.Ordinal) ? "ffmpeg"
-            : "other";
+        => name.StartsWith("FFmpeg", StringComparison.OrdinalIgnoreCase) || name.StartsWith("record-transcode-", StringComparison.Ordinal) ? "ffmpeg"
+            : name.StartsWith("upload_", StringComparison.Ordinal) ? "other"
+            : "server";
 
     /// <summary>
     /// The lines of a stream from its position, each with the byte offset it starts at. A last line without its end

@@ -704,8 +704,8 @@ Check("log: the newest of Jellyfin's own logs first", LogReader.Newest(new[] {
     new LogFileLine { Name = "log_20261206.log", Kind = "server", ModifiedUtc = t0.AddDays(-1) },
     new LogFileLine { Name = "log_20261207.log", Kind = "server", ModifiedUtc = t0 } }) == "log_20261207.log" && LogReader.KindOf("FFmpeg.Transcode-z.log") == "ffmpeg");
 // The folder's other files, from Jellyfin 12.4: a Live TV recording's ffmpeg log (src/Jellyfin.LiveTv/IO/EncodedRecorder.cs:99)
-// and an app's uploaded log (MediaBrowser.Controller/ClientEvent/ClientEventLogger.cs:27). Jellyfin's own logs are the
-// ones Health picks from, by the same rule, with the day and part the page words them by.
+// and an app's uploaded log (MediaBrowser.Controller/ClientEvent/ClientEventLogger.cs:27). Every other file is Jellyfin's
+// own; Health picks only days' logs from them, those the page words by their day and part.
 string[] otherLogs = ["record-transcode-0c6d1b9a-2f3e-4d5c-8b7a-1e2f3a4b5c6d.txt", "upload_Jellyfin Android_2.7.3_20261219083000_0123456789abcdef0123456789abcdef.log", "notes.txt"];
 var kinds = string.Join(",", otherLogs.Select(LogReader.KindOf));
 var countedAsServer = string.Join(",", logFolder.Where(n => LogReader.KindOf(n) == "server"));
@@ -715,15 +715,18 @@ var countedAsServer = string.Join(",", logFolder.Where(n => LogReader.KindOf(n) 
 string[] otherIntervals = ["log_202612201405.log", "log_2026122014.log", "log_2026122014_001.log", "log_202612.log", "log_2026.log", "log_.log"];
 var intervalKinds = string.Join(",", otherIntervals.Select(LogReader.KindOf));
 var hourLine = LogReader.FileLine("log_2026122014.log", 1, t0);
+// ...or writes Jellyfin's log under a name of its own: still Jellyfin's, as every file but the known others.
+var ownName = string.Join(",", new[] { "jellyfin_20261220.log", "log-.txt" }.Select(LogReader.KindOf));
+Check("log: Jellyfin's log under a name of one's own is Jellyfin's", ownName == "server,server", ownName);
 Check("log: names rolled by another interval are Jellyfin's own, with no day to word them by; Health reads only days' files",
     intervalKinds == "server,server,server,server,server,server" && hourLine is { Kind: "server", Day: null } && HealthRules.LogFiles(otherIntervals, t0, TimeZoneInfo.Utc).Count == 0,
     $"{intervalKinds} / {hourLine.Kind} {hourLine.Day} {hourLine.Part}");
 var partLine = LogReader.FileLine("log_20261207_002.log", 1, t0);
 var otherLine = LogReader.FileLine("log_20261207_x.log", 1, t0);
-Check("log: Jellyfin's own logs by one rule, Health's and the page's: a recording's ffmpeg log is a conversion's, an app's uploaded log and anything else neither; the day and part from the name",
-    kinds == "ffmpeg,other,other" && countedAsServer == "log_20261206.log,log_20261206_001.log,log_20261207.log,log_20261207_001.log,log_20261207_002.log,log_20261208.log,log_20261205_003.log"
+Check("log: Jellyfin's own logs: a recording's ffmpeg log is a conversion's, an app's uploaded log is neither, the rest Jellyfin's; Health picks days' logs only; the day and part from the name",
+    kinds == "ffmpeg,other,server" && countedAsServer == "log_20261206.log,log_20261206_001.log,log_20261207.log,log_20261207_001.log,log_20261207_002.log,log_20261208.log,log_20261205_003.log,log_20261207_x.log"
     && HealthRules.LogFiles(logFolder, t0, TimeZoneInfo.Utc).All(n => LogReader.KindOf(n) == "server")
-    && partLine is { Kind: "server", Day: "20261207", Part: 2 } && otherLine is { Kind: "other", Day: null, Part: null },
+    && partLine is { Kind: "server", Day: "20261207", Part: 2 } && otherLine is { Kind: "server", Day: null, Part: null },
     $"{kinds} / {countedAsServer} / {partLine.Day} {partLine.Part} / {otherLine.Kind} {otherLine.Day} {otherLine.Part}");
 // In an order that is neither the names' nor its reverse, so an order that keeps ties as they came doesn't pass by luck.
 LogFileLine[] logFiles =
