@@ -37,6 +37,7 @@ public sealed partial class LibraryHealth
     public List<HealthIssueDto> Check()
     {
         var books = _index.GetBooks();
+        _index.ThrowIfNeverListed(); // an index never built has no books to look at, not a library with no issues
         var issues = new List<HealthIssueDto>();
         void Add(Book b, string kind, string detail) => issues.Add(new HealthIssueDto
         {

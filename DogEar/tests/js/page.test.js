@@ -32,11 +32,11 @@ const FOLDERS = [
 const READ = { Settings: 'read', SettingsPath: '/config/plugins/configurations/Jellyfin.Plugin.DogEar.xml', UnreadFiles: [] };
 // opts: load ('ok'|'fail'|'slow': 100 ms), save ('ok'|'fail'), health (array or 'fail'), status (what DogEar can't read,
 // as Audiobooks/DataStatus answers; 'fail' fails the request). s.failLoads makes later loads fail; s.status changes the
-// status from then on. The page's 30-second status timer is held in s.timers and run by s.tick(); s.hidden hides the page.
+// status from then on; s.onStatus(s) runs as the status is answered. The page's 30-second status timer is held in s.timers and run by s.tick(); s.hidden hides the page.
 async function open(opts = {}) {
     const dom = new JSDOM(HTML, { runScripts: 'outside-only' });
     const w = dom.window;
-    const s = { w, alerts: [], saved: [], loading: 0, pluginLists: 0, status: opts.status || READ, statusReads: 0, configReads: 0, timers: [], hidden: false };
+    const s = { w, alerts: [], saved: [], loading: 0, pluginLists: 0, onStatus: opts.onStatus, status: opts.status || READ, statusReads: 0, configReads: 0, timers: [], hidden: false };
     const realSetTimeout = w.setTimeout.bind(w), realClearTimeout = w.clearTimeout.bind(w);
     w.setTimeout = (fn, ms) => {
         if (ms < 30000) {
@@ -68,6 +68,9 @@ async function open(opts = {}) {
             }
             if (/Audiobooks\/DataStatus/.test(url)) {
                 s.statusReads++;
+                if (s.onStatus) {
+                    s.onStatus(s);
+                }
                 return s.status === 'fail' ? Promise.reject(new Error('500')) : Promise.resolve(JSON.parse(JSON.stringify(s.status)));
             }
             if (/Health/.test(url)) {
@@ -293,6 +296,14 @@ run(async () => {
         check('R4 save: status unknown at load, settings as they were: saved at once, what was typed kept',
             t.saved.length === 1 && t.saved[0].SkipForwardSeconds === 50 && t.alerts.length === 0, `${t.saved.length} ${t.alerts.join(' | ')}`);
         t.w.close();
+    }
+    {
+        // The settings read again as the page opens: the status answers "read" once they have, and the page shows them,
+        // not the defaults it would have fetched alongside the status (review round 3).
+        const s = await open({ onStatus: t => { t.config = Object.assign({}, CONFIG, { HomeShelfLimit: 20 }); } });
+        check('R4 load: settings that read as the page opens are shown, not the defaults fetched before the read',
+            s.q('HomeShelfLimit').value === '20', s.q('HomeShelfLimit').value);
+        s.w.close();
     }
     {
         // Another admin saved meanwhile: not written over; a change the page doesn't write (Recently Added's record)

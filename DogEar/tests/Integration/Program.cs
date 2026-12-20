@@ -5049,6 +5049,8 @@ noIdMigration.Positions.Add(new M4bCombiner.PendingPosition { UserId = noIdListe
 noIdMigration.Bookmarks.Add(new M4bCombiner.PendingBookmark { UserId = noIdListener, BookPositionTicks = TimeSpan.FromMinutes(1).Ticks, Note = "one" });
 noIdMigration.Bookmarks.Add(new M4bCombiner.PendingBookmark { UserId = noIdListener, BookPositionTicks = TimeSpan.FromMinutes(3).Ticks, Note = "two" });
 store.AddBookmark(noIdListener, noIdOld, 0, TimeSpan.FromMinutes(5).Ticks, "one"); // since moved: the record's place is kept
+var noIdOther = Guid.NewGuid(); // not in the record: a bookmark added since, kept (review round 3)
+store.AddBookmark(noIdOther, noIdOld, 0, TimeSpan.FromMinutes(4).Ticks, "other's");
 store.SaveSettings(noIdListener, noIdOld, 1.4, null, null, null);
 var noIdCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { noIdMigration }))));
 await noIdCombiner.StartAsync(default);
@@ -5064,10 +5066,14 @@ catch (ArgumentException)
 
 await noIdCombiner.StopAsync(default);
 Release(noIdCombiner);
-Check("migration: an older record (no ids, no file starts) moves its recorded bookmarks as before, whole: bookmark at its recorded place, and speed",
-    noIdApplied == 1 && store.GetBookmarks(noIdListener, noIdItem.Id) is [{ Note: "one" } noIdMark] && noIdMark.PositionTicks == TimeSpan.FromMinutes(1).Ticks
-    && store.GetSettings(noIdListener, noIdItem.Id).Book.Speed == 1.4,
-    $"{noIdApplied} {store.GetBookmarks(noIdListener, noIdItem.Id).Count} {store.GetSettings(noIdListener, noIdItem.Id).Book.Speed}");
+var noIdMarks = store.GetBookmarks(noIdListener, noIdItem.Id).OrderBy(b => b.PositionTicks).ToList();
+var noIdOthers = store.GetBookmarks(noIdOther, noIdItem.Id);
+Check("migration: an older record (no ids, no file starts) moves its recorded bookmarks as then, every one at its recorded place with an id of its own; a listener it doesn't name keeps theirs; speed carried over",
+    noIdApplied == 1 && noIdMarks is [{ Note: "one" } noIdOne, { Note: "two" } noIdTwo] && noIdOne.PositionTicks == TimeSpan.FromMinutes(1).Ticks
+    && noIdTwo.PositionTicks == TimeSpan.FromMinutes(3).Ticks && noIdOne.Id.Length > 0 && noIdTwo.Id.Length > 0 && noIdOne.Id != noIdTwo.Id
+    && noIdOthers is [{ Note: "other's" } noIdOthersMark] && noIdOthersMark.PositionTicks == TimeSpan.FromMinutes(4).Ticks
+    && store.GetBookmarks(noIdOther, noIdOld).Count == 0 && store.GetSettings(noIdListener, noIdItem.Id).Book.Speed == 1.4,
+    $"{noIdApplied} {string.Join(",", noIdMarks.Select(b => $"{b.Note}@{b.PositionTicks}#{b.Id}"))} {noIdOthers.Count} {store.GetSettings(noIdListener, noIdItem.Id).Book.Speed}");
 
 // A disposed instance (a Restart's old one) reads nothing again and applies nothing.
 var disposedSettingsDir = SettingsDir(17);
@@ -5332,6 +5338,18 @@ failVirtualFolders = true;
 var lateWhileFailing = Code(lateBooks.GetBook(lateId));
 failVirtualFolders = false;
 var lateWithin = (Code(lateBooks.GetBook(lateId)), Code(lateBooks.GetBooks(null, null, null, null, null)));
+var lateLocate = Code(lateBooks.Locate(lateId));
+bool lateHealthRefused;
+try
+{
+    new LibraryHealth(lateIndex, chapterMgr, NullLogger<LibraryHealth>.Instance).Check();
+    lateHealthRefused = false;
+}
+catch (LibrariesUnreadableException)
+{
+    lateHealthRefused = true;
+}
+
 var lateInterval = BookIndex.MinRebuildInterval;
 BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
 Thread.Sleep(100);
@@ -5339,8 +5357,9 @@ var lateOnceRead = Code(lateBooks.GetBook(lateId));
 var lateListed = Listed(lateBooks.GetBooks(null, null, null, null, null));
 BookIndex.MinRebuildInterval = lateInterval;
 lateIndex.Dispose();
-Check("library list: read again right after a first build failed: 503 until a build works, not 404 and empty; then the books",
-    lateWhileFailing == 503 && lateWithin == (503, 503) && lateOnceRead == 200 && lateListed > 0, $"{lateWhileFailing} {lateWithin} {lateOnceRead} {lateListed}");
+Check("library list: read again right after a first build failed: 503 until a build works (a book, the list, Locate; Library health refuses), not 404, empty or 'fine'; then the books",
+    lateWhileFailing == 503 && lateWithin == (503, 503) && lateLocate == 503 && lateHealthRefused && lateOnceRead == 200 && lateListed > 0,
+    $"{lateWhileFailing} {lateWithin} {lateLocate} {lateHealthRefused} {lateOnceRead} {lateListed}");
 
 // ---------- favourites that can't be read: none kept, read again later; saves during a read show (R4)
 const string WatchStateType = "Jellyfin.Plugin.DogEar.Playback.WatchState";

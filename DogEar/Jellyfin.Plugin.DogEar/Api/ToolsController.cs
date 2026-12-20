@@ -37,7 +37,7 @@ public sealed class ToolsController : DogEarControllerBase
     /// <summary>Books that need attention (admins).</summary>
     [HttpGet("Health")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public ActionResult<List<HealthIssueDto>> GetHealth() => _health.Check();
+    public ActionResult<List<HealthIssueDto>> GetHealth() => Listed<List<HealthIssueDto>>(() => _health.Check());
 
     /// <summary>What DogEar can't read just now, its settings and its data files, for the settings page (admins: it names paths).</summary>
     [HttpGet("DataStatus")]

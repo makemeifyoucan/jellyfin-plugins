@@ -224,6 +224,8 @@ public sealed class BooksController : DogEarControllerBase
             return Ok(new LocateDto { LibraryId = book.LibraryId, BookId = book.Id, Author = book.Author, Series = book.Series });
         }
 
+        Books.Index.ThrowIfNeverListed(); // an index never built says nothing about the item
+
         var item = _library.GetItemById(itemId);
         if (item is not Folder || string.IsNullOrEmpty(item.Path))
         {

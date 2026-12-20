@@ -302,19 +302,21 @@
             }
 
             // Answers whether the form was filled (false for a stale showing).
+            // The status first: settings fetched after a "read" are never the defaults shown before the read.
             function load(visit) {
-                return Promise.all([
-                    ApiClient.getPluginConfiguration(pluginId),
-                    ApiClient.getJSON(ApiClient.getUrl('Library/VirtualFolders')),
-                    getStatus()
-                ]).then(function (r) {
-                    if (visit !== visits) {
-                        return false;
-                    }
-                    fill(r[0], r[1]);
-                    loaded = true;
-                    showStatus(r[2], visit);
-                    return true;
+                return getStatus().then(function (s) {
+                    return Promise.all([
+                        ApiClient.getPluginConfiguration(pluginId),
+                        ApiClient.getJSON(ApiClient.getUrl('Library/VirtualFolders'))
+                    ]).then(function (r) {
+                        if (visit !== visits) {
+                            return false;
+                        }
+                        fill(r[0], r[1]);
+                        loaded = true;
+                        showStatus(s, visit);
+                        return true;
+                    });
                 });
             }
 
