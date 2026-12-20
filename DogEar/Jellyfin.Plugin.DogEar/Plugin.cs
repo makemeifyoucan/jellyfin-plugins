@@ -558,14 +558,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
             var (settings, answer) = LoadSettings(_answer);
             if (answer == SettingsAnswer.Read)
             {
-                lock (_saveLock)
+                if (!WhileHeld(() => Configuration = settings))
                 {
-                    if (_disposed || !SettingsHeld)
-                    {
-                        return;
-                    }
-
-                    Configuration = settings;
+                    return;
                 }
 
                 try
@@ -579,14 +574,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
                 }
             }
 
-            lock (_saveLock)
+            if (!WhileHeld(() => Storage.DataHold.Change(() => _answer = answer)))
             {
-                if (_disposed || !SettingsHeld)
-                {
-                    return;
-                }
-
-                Storage.DataHold.Change(() => _answer = answer);
+                return;
             }
 
             if (SettingsHeld)
@@ -609,6 +599,21 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
         {
             _logger.LogError(ex, "DogEar couldn't read its settings again; it tries again later");
             ReadAgainIn(ReadAgainEvery);
+        }
+    }
+
+    // Runs change under the save lock while the settings still can't be read and the plugin isn't disposed; says whether it did.
+    private bool WhileHeld(Action change)
+    {
+        lock (_saveLock)
+        {
+            if (_disposed || !SettingsHeld)
+            {
+                return false;
+            }
+
+            change();
+            return true;
         }
     }
 

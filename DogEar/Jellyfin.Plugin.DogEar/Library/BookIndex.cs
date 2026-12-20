@@ -85,7 +85,9 @@ public sealed partial class BookIndex : IDisposable
     // MinRebuildInterval), an empty index says nothing about which books there are (R4). Asked of the snapshot read, not
     // the field: a first build that lands meanwhile doesn't make an answer from the empty one pass.
     private static Snapshot Listed(Snapshot snap) =>
-        ReferenceEquals(snap, Snapshot.Empty) ? throw new LibrariesUnreadableException() : snap;
+        Unbuilt(snap) ? throw new LibrariesUnreadableException() : snap;
+
+    private static bool Unbuilt(Snapshot snap) => ReferenceEquals(snap, Snapshot.Empty);
 
     /// <summary>
     /// Whether a path is one of the managed libraries' folders or inside one. While the list can't be read (none read
@@ -178,7 +180,7 @@ public sealed partial class BookIndex : IDisposable
     {
         var snap = GetSnapshot();
         var book = FindIn(snap, id);
-        if (book is null && ReferenceEquals(snap, Snapshot.Empty) && TryCurrentLibraries(fresh: true) is not null)
+        if (book is null && Unbuilt(snap) && TryCurrentLibraries(fresh: true) is not null)
         {
             ForceRebuild();
             book = FindIn(GetSnapshot(), id);

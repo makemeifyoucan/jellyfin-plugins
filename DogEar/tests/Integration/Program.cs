@@ -4999,9 +4999,15 @@ var onceDir = SettingsDir(17);
 var onceHold = HoldSettings(SettingsAt(onceDir));
 var oncePlugin = SettingsPlugin(onceDir);
 var oncePasses = 0;
+User[] CountPass()
+{
+    Interlocked.Increment(ref oncePasses);
+    return Array.Empty<User>();
+}
+
 var onceUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 {
-    "GetUsers" => Interlocked.Increment(ref oncePasses) > 0 ? Array.Empty<User>() : null,
+    "GetUsers" => CountPass(),
     _ => Common(m, a)
 });
 var onceIntegration = new LibraryIntegration(onceUsers, index, NullLogger<LibraryIntegration>.Instance);
