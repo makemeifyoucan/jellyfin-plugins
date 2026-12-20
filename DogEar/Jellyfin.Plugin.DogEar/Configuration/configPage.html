@@ -19,6 +19,8 @@
         #AudiobooksConfigPage .abDot { display: inline-block; width: .55em; height: .55em; margin-right: .4em; border-radius: 50%; background: var(--jf-palette-warning-main, #f2b01e); }
         #AudiobooksConfigPage .abPair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.5em; }
         #AudiobooksConfigPage .abSave { margin-top: 1em; }
+        /* Jellyfin's raised buttons have no look of their own when off (jellyfin-web v12.4 emby-button.scss): faded, as the notice says Save is off. */
+        #AudiobooksConfigPage .abSave button:disabled { opacity: .5; cursor: default; }
         #AudiobooksConfigPage .abHealth { margin-top: 2em; }
         #AudiobooksConfigPage .abHealthHead { gap: .5em; margin: 0 0 1em; }
         #AudiobooksConfigPage .abHealthHead > .sectionTitle { flex-grow: 1; font-weight: 700; }

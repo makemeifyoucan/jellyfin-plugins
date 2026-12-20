@@ -197,6 +197,7 @@ run(async () => {
         // R4: the settings file can't be read for now. The page shows the defaults DogEar runs on, says so and keeps Save
         // off, reads the status again every 30 seconds (not while hidden), and loads the settings once they read.
         const s = await open({ status: Object.assign({}, READ, { Settings: 'unavailable' }) });
+        check('R4 page: a Save that is off looks off (Jellyfin\'s raised button has no look of its own for it)', /\.abSave button:disabled \{ opacity: \.5/.test(HTML));
         check('R4 page: settings that can\'t be read for now: a notice names the file, Save is off',
             s.notice() && /can't read its settings file just now/.test(s.line()) && s.line().includes(READ.SettingsPath) && s.saveOff(), s.line());
         await s.save();
