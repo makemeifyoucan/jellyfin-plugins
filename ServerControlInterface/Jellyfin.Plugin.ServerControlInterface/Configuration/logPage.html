@@ -125,36 +125,31 @@
                 var m = /^(\d{4})-(\d\d)-(\d\d) (\d\d:\d\d:\d\d)/.exec(t || '');
                 return m ? m[4] : '';
             }
-            // A server log's day, from its name (log_20261207.log): the server's local date.
-            function dateOf(name) {
-                var m = /^log_(\d{4})(\d\d)(\d\d)/.exec(name || '');
-                return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
+            // A server log's day, as the server read it from the name (LogReader.ServerLog): the server's local date.
+            function dateOf(f) {
+                return f && f.Day ? new Date(+f.Day.slice(0, 4), +f.Day.slice(4, 6) - 1, +f.Day.slice(6, 8)) : null;
             }
-            // A day's log full at its size limit goes on in log_20261207_001.log, _002 and so on (logging.default.json's
-            // rollOnFileSizeLimit: Jellyfin.Server/Resources/Configuration/logging.json, lines 27-31): the first is part 1.
-            function partOf(name) {
-                var m = /^(log_\d{8})(?:_(\d+))?\.log$/.exec(name || '');
-                return m ? { day: m[1], n: m[2] ? +m[2] + 1 : 1 } : null;
-            }
-            // A file in words. Today is the server's day, its newest log's, not the browser's: the two can differ.
+            // A file in words. Today is the server's day, its newest log's, not the browser's: the two can differ. A day's
+            // log full at its size limit goes on in log_20261207_001.log, _002 and so on (Jellyfin.Server/Resources/
+            // Configuration/logging.json, lines 27-31, in 12.4): the server's Part 0 is part 1.
             function fileWords(f) {
-                var d = f.Kind === 'server' && dateOf(f.Name); // Jellyfin's own only: another file's name may start alike
+                var d = dateOf(f);
                 if (!d) {
                     return f.Name + ' (' + size(f.Size) + ')';
                 }
-                var today = dateOf(newestServerLog()) || new Date();
+                var today = dateOf(newestServerFile()) || new Date();
                 var yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
                 var day = d.toDateString() === today.toDateString() ? 'Today' : d.toDateString() === yesterday.toDateString() ? 'Yesterday'
                     : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
-                var part = partOf(f.Name);
-                var parts = part ? files.filter(function (o) { var p = partOf(o.Name); return p && p.day === part.day; }).length : 1;
-                return day + (parts > 1 ? ', part ' + part.n : '') + ' (' + size(f.Size) + ')';
+                var parts = files.filter(function (o) { return o.Day === f.Day; }).length;
+                return day + (parts > 1 ? ', part ' + (f.Part + 1) : '') + ' (' + size(f.Size) + ')';
             }
 
-            function newestServerLog() {
-                var s = files.filter(function (f) { return f.Kind === 'server'; });
-                return s.length ? s[0].Name : null;
+            // The newest of Jellyfin's own logs (the list is newest first), or null; and its name.
+            function newestServerFile() {
+                return files.filter(function (f) { return f.Kind === 'server'; })[0] || null;
             }
+            function newestServerLog() { var f = newestServerFile(); return f ? f.Name : null; }
             function canFollow() { return q('sciFile').value && q('sciFile').value === newestServerLog(); }
 
             function drawFiles(keep) {

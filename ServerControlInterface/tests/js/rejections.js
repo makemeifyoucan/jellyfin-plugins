@@ -4,11 +4,11 @@
 // leaves rejected reaches this process. Each counts as an error of the window watched last (its case's 'no errors'
 // checks), and the suite's closing check, allCounted(), counts them all. One Node reports after main has returned is a
 // FAIL of its own (tools/checks.js).
-//   const { check, run, watch, allCounted, pageWindow, start } = pageChecks();
-//   const errors = watch(w) in each window's open(): its script errors and the rejections while it is the last one;
+//   const { check, run, allCounted, pageWindow, start } = pageChecks();
+//   const w = pageWindow(html, '<the page's name>'), then Dashboard and ApiClient set on it as the case needs, then
+//   const errors = await start(w, '<the page's element id>'): its scripts run, the page shown, and from then on its
+//   script errors and the rejections while it is the last window started;
 //   await allCounted() as main's last step.
-// The suites' window: const w = pageWindow(html, '<the page's name>'), then Dashboard and ApiClient set on it as each
-// test needs, then const errors = await start(w, '<the page's element id>'): watched, its scripts run, the page shown.
 const util = require('util');
 const { JSDOM } = require('jsdom');
 const { checks } = require('../../../tools/checks');
@@ -57,7 +57,7 @@ function pageChecks() {
         await wait(50);
         return errors;
     }
-    return { check, run, watch, allCounted, pageWindow, start };
+    return { check, run, allCounted, pageWindow, start };
 }
 
 module.exports = { pageChecks, wait, until };

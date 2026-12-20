@@ -11,7 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
-const { BASE, DEVICES, check, failures, signIn } = require('./live-common.js');
+const { BASE, DEVICES, check, finish, signIn } = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-restart');
 (async () => {
@@ -102,5 +102,5 @@ const out = path.resolve(process.argv[2] || 'live-restart');
         await context.close();
     }
     await browser.close();
-    process.exit(failures() ? 1 : 0);
+    finish();
 })().catch(e => { console.error(e); process.exit(2); });

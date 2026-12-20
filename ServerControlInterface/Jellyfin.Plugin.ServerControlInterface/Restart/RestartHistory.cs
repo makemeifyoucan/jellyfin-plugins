@@ -82,7 +82,7 @@ public sealed class RestartHistory
     /// <summary>Reads and removes the record of the last stop, or null when the server didn't stop cleanly.</summary>
     public StopRecord? TakeStopping()
     {
-        var record = JsonStateFile.Read<StopRecord>(StopPath, _logger, "starting fresh");
+        var record = JsonStateFile.Read<StopRecord>(StopPath, _logger, "taken as a start without a clean stop");
         if (!File.Exists(StopPath))
         {
             return record; // nothing to remove (and, on a first start, no folder yet)

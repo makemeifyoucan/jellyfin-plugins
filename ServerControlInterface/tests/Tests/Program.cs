@@ -247,7 +247,7 @@ sent = scriptApi.GetScript() as Microsoft.AspNetCore.Mvc.FileContentResult;
 Check("endpoint: plain without Accept-Encoding, not cached without ?v", sent?.FileContents == served.Plain && string.IsNullOrEmpty(scriptApi.Response.Headers.ContentEncoding)
     && scriptApi.Response.Headers.CacheControl == "no-cache");
 
-string Kb(int bytes) => (bytes / 1024.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " KB";
+string Kb(int bytes) => (bytes / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " KB";
 var scriptSize = $"sci.js {Kb(served.Brotli.Length)} as devices get it (Brotli; gzip {Kb(served.Gzip.Length)}, plain {Kb(served.Plain.Length)} stripped from {Kb(Encoding.UTF8.GetByteCount(source))}), budget {Kb((int)(ScriptBudgetKb * 1024))}";
 Check("budget: " + scriptSize, served.Brotli.Length <= ScriptBudgetKb * 1024);
 
@@ -415,7 +415,7 @@ Check("sessions: a song with its audio copied = remux (no video to convert)", so
 var silent = Transcoded(videoCopied: true, audioCopied: false, audioCodec: null);
 Check("sessions: a video with no audio, copied = remux (no audio to convert)", silent == PlayHow.Remux, silent.ToString());
 // As the API sends it: Jellyfin's own JSON options write How by name (Jellyfin.Extensions/Json/JsonDefaults.cs:42 in 12.4).
-var howSent = System.Text.Json.JsonSerializer.Serialize(new PlayingLine { How = Transcoded(videoCopied: true, audioCopied: false) }, Jellyfin.Extensions.Json.JsonDefaults.PascalCaseOptions);
+var howSent = JsonSerializer.Serialize(new PlayingLine { How = Transcoded(videoCopied: true, audioCopied: false) }, Jellyfin.Extensions.Json.JsonDefaults.PascalCaseOptions);
 Check("sessions: How sent by name", howSent.Contains("\"How\":\"AudioTranscode\"", StringComparison.Ordinal), howSent);
 Check("sessions: transcode with no info yet", SessionsService.How(PlayMethod.Transcode, null) == PlayHow.Transcode);
 
@@ -688,17 +688,17 @@ Check("log: the newest of Jellyfin's own logs first", LogReader.Newest(new[] {
     new LogFileLine { Name = "log_20261207.log", Kind = "server", ModifiedUtc = t0 } }) == "log_20261207.log" && LogReader.KindOf("FFmpeg.Transcode-z.log") == "ffmpeg");
 // The folder's other files, from Jellyfin 12.4: a Live TV recording's ffmpeg log (src/Jellyfin.LiveTv/IO/EncodedRecorder.cs:99)
 // and an app's uploaded log (MediaBrowser.Controller/ClientEvent/ClientEventLogger.cs:27). Jellyfin's own logs are the
-// files Health scans, by the same rule: of logFolder (above), every name the page counts as Jellyfin's is one Health
-// would pick on its day.
+// ones Health picks from, by the same rule, with the day and part the page words them by.
 string[] otherLogs = ["record-transcode-0c6d1b9a-2f3e-4d5c-8b7a-1e2f3a4b5c6d.txt", "upload_Jellyfin Android_2.7.3_20261219083000_0123456789abcdef0123456789abcdef.log", "notes.txt"];
 var kinds = string.Join(",", otherLogs.Select(LogReader.KindOf));
-var countedAsServer = logFolder.Where(n => LogReader.KindOf(n) == "server").OrderBy(n => n, StringComparer.Ordinal).ToList();
-// Health's rule at noon (UTC) on each name's own day, read as Health reads it, or on any day for a name with none.
-var healthWouldScan = logFolder.Where(n => (n.Length >= 12 && DateTime.TryParseExact(n.Substring(4, 8), "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var day) ? new[] { day } : new[] { t0 })
-    .Any(day => HealthRules.LogFiles([n], day.AddHours(12), TimeZoneInfo.Utc).Count == 1)).OrderBy(n => n, StringComparer.Ordinal).ToList();
-Check("log: Jellyfin's own logs by one rule, the one Health scans by: a recording's ffmpeg log is a conversion's, an app's uploaded log and anything else neither",
-    kinds == "ffmpeg,other,other" && string.Join(",", countedAsServer) == string.Join(",", healthWouldScan) && countedAsServer.Count == 7,
-    kinds + " / " + string.Join(",", countedAsServer) + " / " + string.Join(",", healthWouldScan));
+var countedAsServer = string.Join(",", logFolder.Where(n => LogReader.KindOf(n) == "server"));
+var partLine = LogReader.FileLine("log_20261207_002.log", 1, t0);
+var otherLine = LogReader.FileLine("log_20261207_x.log", 1, t0);
+Check("log: Jellyfin's own logs by one rule, Health's and the page's: a recording's ffmpeg log is a conversion's, an app's uploaded log and anything else neither; the day and part from the name",
+    kinds == "ffmpeg,other,other" && countedAsServer == "log_20261206.log,log_20261206_001.log,log_20261207.log,log_20261207_001.log,log_20261207_002.log,log_20261208.log,log_20261205_003.log"
+    && HealthRules.LogFiles(logFolder, t0, TimeZoneInfo.Utc).All(n => LogReader.KindOf(n) == "server")
+    && partLine is { Kind: "server", Day: "20261207", Part: 2 } && otherLine is { Kind: "other", Day: null, Part: null },
+    $"{kinds} / {countedAsServer} / {partLine.Day} {partLine.Part} / {otherLine.Kind} {otherLine.Day} {otherLine.Part}");
 // In an order that is neither the names' nor its reverse, so an order that keeps ties as they came doesn't pass by luck.
 LogFileLine[] logFiles =
 [

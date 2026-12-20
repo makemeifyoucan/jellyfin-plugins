@@ -1,5 +1,5 @@
 'use strict';
-// What the plugin's live tools share (live-pages.js, live-restart.js, live-maintenance.js): the server
+// What the plugin's live tools share (live-pages.js, live-restart.js, live-maintenance.js, maintenance.js): the server
 // tools/live-server.sh started, its checks' output, its API as a device of its own, the shared live media's movies,
 // and signing in through the real web client.
 const fs = require('fs');
@@ -20,8 +20,11 @@ function check(name, ok, detail) {
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok || detail === undefined ? '' : ' (' + detail + ')'}`);
     failed += ok ? 0 : 1;
 }
-// How many checks failed so far.
-const failures = () => failed;
+// The run's end: how many checks failed, and the exit status.
+function finish() {
+    console.log(failed ? `\n${failed} failed` : '\nall passed');
+    process.exit(failed ? 1 : 0);
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // The API, as a device of its own (so its session is not the browser's). raw() answers whatever came; api() throws on a
@@ -66,4 +69,4 @@ async function signIn(page, name = 'admin', pw = PASSWORD) {
     await page.waitForTimeout(500);
 }
 
-module.exports = { SERVER, BASE, PASSWORD, LIVE_DIR, DEVICES, check, failures, sleep, auth, apiAs, liveMovies, signIn };
+module.exports = { SERVER, BASE, PASSWORD, LIVE_DIR, DEVICES, check, finish, sleep, auth, apiAs, liveMovies, signIn };

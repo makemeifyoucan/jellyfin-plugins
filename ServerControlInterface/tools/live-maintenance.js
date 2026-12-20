@@ -19,7 +19,7 @@
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
-const { SERVER, BASE, PASSWORD, check, failures, sleep, apiAs, liveMovies, signIn: browserSignIn } = require('./live-common.js');
+const { SERVER, BASE, PASSWORD, check, finish, sleep, apiAs, liveMovies, signIn: browserSignIn } = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-maintenance');
 const VIEWER = 'viewer', VIEWER_PASSWORD = 'viewer-pass';
@@ -203,6 +203,5 @@ async function setUp(admin) {
         await browser.close();
         await api('DELETE', '/ServerControlInterface/Maintenance', { token: admin }).catch(() => null);
     }
-    console.log(failures() ? `\n${failures()} failed` : '\nall passed');
-    process.exit(failures() ? 1 : 0);
+    finish();
 })().catch(e => { console.error(e); process.exit(1); });

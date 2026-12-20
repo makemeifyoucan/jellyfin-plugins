@@ -20,7 +20,7 @@ const zlib = require('zlib');
 const { chromium } = require('playwright');
 const { pluginsToCheck, ourPlugins } = require('../../tools/live-start.js');
 const { strip, withoutBom } = require('../../tools/strip.js');
-const { SERVER, BASE, PASSWORD, LIVE_DIR, DEVICES, check, failures, sleep, auth, apiAs, liveMovies, signIn } = require('./live-common.js');
+const { SERVER, BASE, PASSWORD, LIVE_DIR, DEVICES, check, finish, sleep, auth, apiAs, liveMovies, signIn } = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-pages');
 const { api } = apiAs('Test TV');
@@ -289,6 +289,5 @@ function getPage(headers, where = '/web/') {
             await cleanUp(live);
         }
     }
-    console.log(failures() ? `\n${failures()} failed` : '\nall passed');
-    process.exit(failures() ? 1 : 0);
+    finish();
 })().catch(e => { console.error(e); process.exit(1); });

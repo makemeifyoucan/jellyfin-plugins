@@ -45,7 +45,10 @@ function makeServer() {
         },
         read(u) {
             if (this.fails) { return Promise.reject(new Error('500')); }
-            if (u.pathname.endsWith('/Log/Files')) { return Promise.resolve(this.files); }
+            // A server log's day and part, as LogReader.FileLine reads them from its name.
+            if (u.pathname.endsWith('/Log/Files')) {
+                return Promise.resolve(this.files.map(f => f.Kind !== 'server' ? f : Object.assign({ Day: f.Name.slice(4, 12), Part: +((/^log_\d{8}_(\d+)\.log$/.exec(f.Name) || [0, 0])[1]) }, f)));
+            }
             const rank = ['Verbose', 'Debug', 'Information', 'Warning', 'Error', 'Fatal'];
             const level = u.searchParams.get('level'), q = (u.searchParams.get('q') || '').toLowerCase();
             const before = u.searchParams.get('before'), after = u.searchParams.get('after'), limit = this.limit;

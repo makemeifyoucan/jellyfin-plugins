@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -58,6 +59,20 @@ public static partial class LogReader
     /// recording's (record-transcode-….txt, src/Jellyfin.LiveTv/IO/EncodedRecorder.cs:99); "other" for the rest, an app's
     /// uploaded log among them (upload_….log, MediaBrowser.Controller/ClientEvent/ClientEventLogger.cs:27).
     /// </summary>
+    /// <summary>A server log's day (yyyyMMdd, the server's own date) and part (0 for log_yyyyMMdd.log, 1 for _001…), or null for another file.</summary>
+    public static (string Day, int Part)? ServerLog(string name)
+    {
+        var m = ServerLogName().Match(name);
+        return m.Success ? (m.Groups["day"].Value, m.Groups["part"].Success ? int.Parse(m.Groups["part"].Value, CultureInfo.InvariantCulture) : 0) : null;
+    }
+
+    /// <summary>A file of the log folder as the Server log page lists it: its kind, and a server log's day and part.</summary>
+    public static LogFileLine FileLine(string name, long size, DateTime modifiedUtc)
+    {
+        var log = ServerLog(name);
+        return new LogFileLine { Name = name, Size = size, ModifiedUtc = modifiedUtc, Kind = KindOf(name), Day = log?.Day, Part = log?.Part };
+    }
+
     public static string KindOf(string name)
         => ServerLogName().IsMatch(name) ? "server"
             : name.StartsWith("FFmpeg", StringComparison.OrdinalIgnoreCase) || name.StartsWith("record-transcode-", StringComparison.Ordinal) ? "ffmpeg"

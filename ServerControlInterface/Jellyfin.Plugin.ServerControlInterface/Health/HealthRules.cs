@@ -82,8 +82,9 @@ public static partial class HealthRules
         LogGroup? last = null;
         foreach (var line in lines)
         {
-            var m = LogReader.EntryLine().Match(line);
-            if (!m.Success || m.Groups["level"].Value is not ("ERR" or "FTL"))
+            // Most lines are another level's: told apart before the whole line is matched.
+            var m = line.Contains("] [ERR] ", StringComparison.Ordinal) || line.Contains("] [FTL] ", StringComparison.Ordinal) ? LogReader.EntryLine().Match(line) : null;
+            if (m is null || !m.Success || m.Groups["level"].Value is not ("ERR" or "FTL"))
             {
                 // The line after an error often names its exception.
                 if (last is { Exception: null } && ExceptionLine().Match(line) is { Success: true } ex)
@@ -144,14 +145,12 @@ public static partial class HealthRules
         var parts = new Dictionary<string, List<(int Part, string Name)>>(StringComparer.Ordinal);
         foreach (var name in names)
         {
-            var m = LogReader.ServerLogName().Match(name);
-            if (!m.Success)
+            if (LogReader.ServerLog(name) is not { } log)
             {
                 continue;
             }
 
-            var day = m.Groups["day"].Value;
-            var part = m.Groups["part"].Success ? int.Parse(m.Groups["part"].Value, CultureInfo.InvariantCulture) : 0;
+            var (day, part) = log;
             if (!parts.TryGetValue(day, out var list))
             {
                 parts[day] = list = new List<(int Part, string Name)>();
