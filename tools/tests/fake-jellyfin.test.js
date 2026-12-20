@@ -31,7 +31,9 @@
 //     player's data; its other calls of its own methods; nextTrack and previousTrack with no current player; a listed
 //     player made current by its name; the public methods (no current player, the current one, another given, a null
 //     given); seekPercent's arithmetic; physical volume control; what is refused; a player that is not in the list,
-//     given to a method; a player that comes another way; a player listed twice
+//     given to a method; a player that comes another way; a player listed twice; a video item in the fake server
+//   Named gates (options.hold, pm.hold, pm.release): each gate held and let go; two steps of one gate; a release with
+//   nothing waiting; a failed step; the names
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -1990,7 +1992,7 @@ async function aPlayerNotInTheListGiven() {
     await turns();
     pinned('a list: a player that is not in the list, given to a method, is refused', answers.concat(t.since()), [
         '41 methods: not modelled: a player that is not in the list (stray)',
-        'the other methods: setActivePlayer,trySetActivePlayer,getPlayerInfo,attach,jellyfinEnded,play,getCurrentPlayer,progress,getPlayers',
+        'the other methods: setActivePlayer,trySetActivePlayer,getPlayerInfo,hold,unhold,held,release,attach,jellyfinEnded,play,getCurrentPlayer,progress,getPlayers',
         "nextTrack(another device's): not modelled: another device's player (Chromecast)",
         "seek(ticks, another device's): not modelled: another device's player (Chromecast)",
         'getPlaylist(one with its own queue): not modelled: a player that manages its own queue (exo)',
@@ -2183,6 +2185,190 @@ async function aPlayerListedTwice() {
     ]);
 }
 
+// ---- a list: a video item in the fake server
+
+// The server answers a Video as a video: a DirectPlayProfiles entry of Type Video that takes its container and both
+// codecs plays it direct, from Videos/ (12.4's playbackmanager.js 2900-2901); otherwise the profile's Video transcoding
+// profile, from /videos/ (StreamInfo.cs 885-909: master.m3u8 for HLS, stream.<container> else), or the fake's own ts,
+// h264 and aac over HLS when it has none. Its mime type is getMimeType's (183-216), or HLS's for an HLS transcode
+// (2907-2908). An audio item under the same profile is answered as before.
+const VIDEO_PROFILE = {
+    DirectPlayProfiles: [{ Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' },
+        { Type: 'Audio', Container: 'm4b', AudioCodec: 'aac' }],
+    TranscodingProfiles: [{ Type: 'Video', Context: 'Streaming', Container: 'ts', VideoCodec: 'h264', AudioCodec: 'aac', Protocol: 'hls' },
+        { Type: 'Audio', Context: 'Streaming', Container: 'mp3', AudioCodec: 'mp3', Protocol: 'http' }]
+};
+async function aVideoInTheServer() {
+    const played = async (item, profile, startPositionTicks) => {
+        const t = setupList([AUDIO, VIDEO], { answer: null });
+        t.by.video.getDeviceProfile = t.by.audio.getDeviceProfile = () => t.window.Promise.resolve(profile);
+        await t.pm.play({ items: [item], startPositionTicks });
+        await turns();
+        const info = t.pm.streamInfos[0] || {}, source = info.mediaSource || {};
+        return [info.url, info.mimeType, info.playMethod, String(info.transcodingOffsetTicks),
+            JSON.stringify(source.MediaStreams), String(source.DefaultAudioStreamIndex)];
+    };
+    pinned('a list: a video the profile takes, played direct from Videos/', await played(video('v1'), VIDEO_PROFILE), [
+        'http://srv/Videos/v1/stream.mp4?Static=true&mediaSourceId=v1&deviceId=dev1&ApiKey=token&Tag=etagv1',
+        'video/mp4',
+        'DirectPlay',
+        '0',
+        '[{"Type":"Video","Codec":"h264","Index":0},{"Type":"Audio","Codec":"aac","Index":1}]',
+        '1'
+    ]);
+    pinned('a list: a video the profile does not take (mkv, hevc), transcoded over HLS from /videos/',
+        await played(Object.assign(video('v2'), { Container: 'mkv', VideoCodec: 'hevc' }), VIDEO_PROFILE, 300000000), [
+            'http://srv/videos/v2/master.m3u8?DeviceId=dev1&MediaSourceId=v2&PlaySessionId=ps1&api_key=token&AudioCodec=aac'
+                + '&VideoCodec=h264&TranscodingContainer=ts&TranscodingProtocol=hls&StartTimeTicks=300000000&TranscodeReasons=ContainerNotSupported',
+            'application/x-mpegURL',
+            'Transcode',
+            '0',
+            '[{"Type":"Video","Codec":"hevc","Index":0},{"Type":"Audio","Codec":"aac","Index":1}]',
+            '1'
+        ]);
+    const progressive = { DirectPlayProfiles: [], TranscodingProfiles: [{ Type: 'Video', Context: 'Streaming', Container: 'mkv', VideoCodec: 'hevc', AudioCodec: 'opus', Protocol: 'http' }] };
+    pinned('a list: a video transcoded over http: stream.<container> from /videos/, its mime type getMimeType\'s, the offset the start',
+        await played(video('v3'), progressive, 300000000), [
+            'http://srv/videos/v3/stream.mkv?DeviceId=dev1&MediaSourceId=v3&PlaySessionId=ps1&api_key=token&AudioCodec=opus'
+                + '&VideoCodec=hevc&TranscodingContainer=mkv&TranscodingProtocol=http&StartTimeTicks=300000000&TranscodeReasons=ContainerNotSupported',
+            'video/x-matroska',
+            'Transcode',
+            '300000000',
+            '[{"Type":"Video","Codec":"h264","Index":0},{"Type":"Audio","Codec":"aac","Index":1}]',
+            '1'
+        ]);
+    pinned('a list: a video under a profile with no Video transcoding profile: ts, h264 and aac over HLS',
+        (await played(Object.assign(video('v4'), { Container: 'avi' }), PROFILE))[0], 'http://srv/videos/v4/master.m3u8?DeviceId=dev1&MediaSourceId=v4'
+            + '&PlaySessionId=ps1&api_key=token&AudioCodec=aac&VideoCodec=h264&TranscodingContainer=ts&TranscodingProtocol=hls&StartTimeTicks=0'
+            + '&TranscodeReasons=ContainerNotSupported');
+    pinned('a list: a book under the video profile, answered as before (a play\'s pin)', await played(book('b1'), VIDEO_PROFILE), [
+        'http://srv/Audio/b1/stream.m4b?Static=true&mediaSourceId=b1&deviceId=dev1&ApiKey=token&Tag=etagb1',
+        'audio/m4b',
+        'DirectPlay',
+        '0',
+        '[{"Type":"Audio","Codec":"aac","Index":0}]',
+        '0'
+    ]);
+}
+
+// ---- named gates: each gate held and let go
+
+// A held gate's round trip waits for pm.release; the steps after it wait with it. The plays (pin play ...) show where a
+// play is. items, precheck and playbackInfo are a play's three round trips before player.play; user comes at an end,
+// before the next item; changeInfo and stopEncoding are a change of stream's two (theWaitsOfAPlay counts them).
+async function eachGateHeldAndLetGo() {
+    const plays = t => t.since().filter(l => / play /.test(l));
+    const t = setup({ hold: ['items', 'precheck', 'playbackInfo'] });
+    const played = t.pm.play({ items: [book('b1'), book('b2')] });
+    const at = [];
+    for (const name of ['items', 'precheck', 'playbackInfo']) {
+        await turns();
+        at.push(name + ' ' + ['items', 'precheck', 'playbackInfo'].map(n => t.pm.held(n)).join('') + ' ' + plays(t).length);
+        t.pm.release(name);
+    }
+    await turns();
+    await played;
+    pinned('gates: a play waits at items, then precheck, then playbackInfo, and plays once all three are let go', [at, plays(t)], [
+        ['items 100 0', 'precheck 010 0', 'playbackInfo 001 0'], ['pin play b1 DirectPlay from 0']
+    ]);
+    t.pm.hold('user');
+    t.player.ms = 600000;
+    t.player.unload();
+    await turns();
+    const ended = [t.pm.held('user'), plays(t)];
+    ['items', 'precheck', 'playbackInfo'].forEach(t.pm.unhold);
+    t.pm.release('user');
+    await turns();
+    pinned('gates: at an end, the next item waits at user; let go, it plays', [ended, plays(t)], [[1, []], ['pin play b2 DirectPlay from 0']]);
+    const c = setup({ hold: ['changeInfo', 'stopEncoding'] });
+    c.player.canSeek = false;
+    await c.pm.play({ items: [flac('f1')] });
+    await turns();
+    c.since();
+    c.pm.seek(1200000000);
+    const steps = [];
+    for (const name of ['changeInfo', 'stopEncoding']) {
+        await turns();
+        steps.push(name + ' ' + c.pm.held('changeInfo') + c.pm.held('stopEncoding') + ' ' + plays(c).length);
+        c.pm.release(name);
+    }
+    await turns();
+    pinned('gates: a change of stream waits at changeInfo, then stopEncoding, then plays', [steps, plays(c)], [
+        ['changeInfo 10 0', 'stopEncoding 01 0'], ['pin play f1 Transcode from 1200000000']
+    ]);
+}
+
+// ---- named gates: two steps of one gate
+
+// pm.release lets the oldest waiting step go: two plays held at items go on in the order they came.
+async function twoStepsOfOneGate() {
+    const t = setup({ hold: ['items'] });
+    t.pm.play({ items: [book('b1')] });
+    t.pm.play({ items: [book('b2')] });
+    await turns();
+    const both = t.pm.held('items');
+    t.pm.release('items');
+    await turns();
+    const first = t.since().filter(l => / play /.test(l));
+    t.pm.release('items');
+    await turns();
+    pinned('gates: two steps of one gate, let go oldest first', [both, first, t.since().filter(l => / play /.test(l)), t.pm.held('items')], [
+        2, ['pin play b1 DirectPlay from 0'], ['pin play b2 DirectPlay from 0'], 0
+    ]);
+}
+
+// ---- named gates: a release with nothing waiting
+
+async function aReleaseWithNothingWaiting() {
+    const t = setup();
+    t.pm.hold('items');
+    pinned('gates: a release with nothing waiting throws', thrown(() => t.pm.release('items')), 'nothing waits at items');
+}
+
+// ---- named gates: a failed step
+
+// pm.release(name, error): items rejects the promise pm.play returned; playbackInfo goes on to onPlaybackRejection
+// (2409-2410: the play cancelled, ErrorDefault shown). The other gates refuse an error: 12.4 handles none there.
+async function aFailedStep() {
+    const t = setup({ hold: ['items'] });
+    const play = t.pm.play({ items: [book('b1')] });
+    await turns();
+    t.pm.release('items', new Error('no items'));
+    const items = await rejected(play);
+    const t2 = setup({ hold: ['playbackInfo'] });
+    t2.pm.play({ items: [book('b1')] });
+    await turns();
+    t2.pm.release('playbackInfo', new Error('no PlaybackInfo'));
+    await turns();
+    const others = ['precheck', 'user', 'changeInfo', 'stopEncoding'].map(name => thrown(() => t2.pm.release(name, new Error('x'))));
+    pinned('gates: a failed items rejects pm.play; a failed playbackInfo cancels the play; the others are not modelled', [
+        items, t2.since(), t2.pm.messages.slice(), t2.pm.failedPlays.map(f => f.error), others
+    ], [
+        'no items', ['pin getDeviceProfile b1', 'pm playbackcancelled', 'message ErrorDefault', 'a play fails inside playInternal: b1',
+            '(current: none; queue: empty at -1)'], ['ErrorDefault'], ['no PlaybackInfo'],
+        ['a failed precheck is not modelled', 'a failed user is not modelled', 'a failed changeInfo is not modelled',
+            'a failed stopEncoding is not modelled']
+    ]);
+}
+
+// ---- named gates: the names
+
+async function theGatesNames() {
+    const t = setup();
+    pinned('gates: an unknown name throws, in options.hold and in each method', [
+        thrown(() => makePlaybackManager(t.window, null, { hold: ['nope'] })),
+        thrown(() => t.pm.hold('nope')), thrown(() => t.pm.unhold('nope')), thrown(() => t.pm.held('nope')),
+        thrown(() => t.pm.release('nope'))
+    ], ['no gate named nope', 'no gate named nope', 'no gate named nope', 'no gate named nope', 'no gate named nope']);
+    t.pm.hold('items');
+    t.pm.unhold('items');
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    pinned('gates: a gate no longer held lets a new step go on its timer', [t.pm.held('items'), t.since().filter(l => / play /.test(l))], [
+        0, ['pin play b1 DirectPlay from 0']
+    ]);
+}
+
 // ---- the run
 
 const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlayerDoes, aSeekThatChangesTheStream, aPlayThatFails,
@@ -2193,7 +2379,8 @@ const SECTIONS = [aPlay, aStop, aQueueOfTwo, aPlayOverAPlayingItem, aSeekThePlay
     aFirstItemNobodyTakes,
     aPlayRejectedOnItsWay, aListedPlayersErrors, aStopFromAPlayerNotCurrent, theProgressTick, aChangeToTheQueue, theManagersOwnReads, theManagersReadsOfTheQueue, thePlayersOwnData, theManagersOtherCalls,
     tracksWithNoCurrentPlayer, aListedPlayerByName, theListsMethods, seekPercentsArithmetic, physicalVolumeControl, whatIsRefused,
-    aPlayerNotInTheListGiven, aPlayerFromElsewhere, aPlayerListedTwice];
+    aPlayerNotInTheListGiven, aPlayerFromElsewhere, aPlayerListedTwice, aVideoInTheServer,
+    eachGateHeldAndLetGo, twoStepsOfOneGate, aReleaseWithNothingWaiting, aFailedStep, theGatesNames];
 
 run(async () => {
     for (const section of SECTIONS) {
