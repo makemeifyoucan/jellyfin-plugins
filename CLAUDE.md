@@ -225,16 +225,16 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   2. Every fix of an error or a gap starts with a test that fails on the reviewed code (or the probe that showed the
      finding; for a statement in a document, its source read again), then the fix. A missing test is itself the fix;
      a nit's fix needs none.
-  3. A fix round: `/code-review high <commit>..HEAD`, `<commit>` the head the last round reviewed, so that it sees that
-     round's fixes alone (with their `/simplify`), until one finds only nits or none.
+  3. A fix round: `/code-review high <commit>..HEAD`, `<commit>` the head the last round reviewed (or step 5's last
+     commit), so that it sees that round's fixes alone (with their `/simplify`), until one finds only nits or none.
   4. Then a final round: `/code-review high` on the whole batch. When it finds only nits or none, the review has
      ended; otherwise its fixes go back to step 3 (until the stop at a fourth round, below).
-  5. When two rounds' errors or gaps land in the same area (a function, a section, a sentence), make it plainer
-     instead of reviewing it again (not `/simplify`, which is below): code, a *Simplify* commit with its pinning test
-     first, or a probe that settles what reading doesn't; a document, a plainer statement. It is one of the review's
-     fixes, in commits of its own (an exception to one commit per round) made before that round's other fixes, and
-     the next fix round starts its range after them; the final round sees it with the rest. A redesign is not this:
-     it becomes an item, or a question for the user.
+  5. When two rounds' errors or gaps land in the same area (a function, a section, a sentence), fix the second
+     round's ones there as step 2 says, then make the area plainer instead of reviewing it again (not `/simplify`,
+     which is below): code, a *Simplify* commit with its pinning test first, or a probe that settles what reading
+     doesn't; a document, a plainer statement. Commit both before that round's other fixes (an exception to one commit
+     per round); the next fix round starts after them, and the final round sees them with the rest. A redesign is not
+     this: it becomes an item, or a question for the user.
   Give the command its level each round: with none, it reuses the last one typed. `max` only when the user asks. A
   plugin's file sets no level.
 - Rounds count within one batch's review. Work added after it ended gets a review of its own, from round 1; work added
@@ -264,8 +264,8 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   document. Its third round fails the document when it finds an error: report the round to the user in full, with
   nothing it found fixed. A fix or a rewrite, and the review from round 1 that follows it, wait for the user's word.
   With no error, fix what it found: the document has passed, and the review ends.
-- The whole plugin (`/code-review <level> <Folder>/`, its own rounds by the same rules, in round 1 and the final
-  round, one run per lane over 2,000 lines, a round being every lane's run; a fix round is one run on the fixes)
+- The whole plugin (`/code-review <level> <Folder>/`, its own rounds by the same rules, with one run per lane over
+  2,000 lines in round 1 and the final round (a round being every lane's run); a fix round is one run on the fixes)
   before its first release, after a batch over 1,000 lines, and when the user asks.
 - Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file. A
   first release and a batch over 1,000 lines reorganize before the next version commit. Reorganize only when no other
