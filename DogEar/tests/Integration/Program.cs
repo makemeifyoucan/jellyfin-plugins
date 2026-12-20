@@ -181,9 +181,15 @@ bool ItemReadHook(Guid id)
     return false;
 }
 var failedListReads = 0; // GetVirtualFolders calls that failed, counted where a test resets it
+var listFailAfterMs = 0; // how long a failing GetVirtualFolders blocks before it throws (a stalled mount)
+bool BlockThen(int ms)
+{
+    Thread.Sleep(ms);
+    return true;
+}
 var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
-    "GetVirtualFolders" when failVirtualFolders && ++failedListReads > 0 => throw new IOException("a library's options file can't be read"),
+    "GetVirtualFolders" when failVirtualFolders && ++failedListReads > 0 && BlockThen(listFailAfterMs) => throw new IOException("a library's options file can't be read"),
     "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
     "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => ItemList(q),
     "FindByPath" => FindByPath((string)a![0]!),
@@ -5622,12 +5628,35 @@ Check("index never built: a file's book is found once the library list reads aga
 var brokenIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
 failItemList = true;
 var brokenListsBefore = audioItemLists;
-var brokenFound = Enumerable.Range(0, 5).Count(i => brokenIndex.FindByAnyId(firstBook.Files[0].Id) is not null);
+var brokenFound = Enumerable.Range(0, 5).Count(i =>
+{
+    Thread.Sleep(60); // past ListReadAgainAfter (50 ms here) each time: the list reads, so it isn't what fails (fix round 1)
+    return brokenIndex.FindByAnyId(firstBook.Files[0].Id) is not null;
+});
 var brokenBuilds = audioItemLists - brokenListsBefore;
 failItemList = false;
 brokenIndex.Dispose();
-Check("index never built: a build that fails with the list read is tried once in ListReadAgainAfter, not on every miss",
+Check("index never built: a build that fails with the list read is tried again after MinRebuildInterval, not on every miss",
     brokenFound == 0 && brokenBuilds == 1, $"{brokenFound} {brokenBuilds}");
+
+// A first build whose list read blocks, then fails: the retry waits for the list's own window, counted from the
+// failure, rather than failing at once on the standing failure and putting the next try off again (fix round 1).
+BookIndex.ListReadAgainAfter = TimeSpan.FromMilliseconds(400);
+var stallIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+failVirtualFolders = true;
+listFailAfterMs = 300;
+var stallStart = DateTime.UtcNow;
+var stallWhileFailing = stallIndex.FindByAnyId(firstBook.Files[0].Id); // attempt at 0, failure at 300 ms
+listFailAfterMs = 0;
+failVirtualFolders = false;
+Thread.Sleep(Math.Max(0, 500 - (int)(DateTime.UtcNow - stallStart).TotalMilliseconds));
+var stallInWindow = stallIndex.FindByAnyId(firstBook.Files[0].Id); // 500 ms: the failure still stands
+Thread.Sleep(Math.Max(0, 780 - (int)(DateTime.UtcNow - stallStart).TotalMilliseconds));
+var stallAfter = stallIndex.FindByAnyId(firstBook.Files[0].Id); // 780 ms: past the failure's window
+stallIndex.Dispose();
+BookIndex.ListReadAgainAfter = TimeSpan.FromMilliseconds(50);
+Check("index never built: a stalled list read that fails is tried again once its window from the failure has passed",
+    stallWhileFailing is null && stallInWindow is null && stallAfter?.Id == firstBook.Id, $"{stallWhileFailing?.Id} {stallInWindow?.Id} {stallAfter?.Id}");
 
 // A flush whose first lookup misses in the index never built, the list reading again during the second: the books
 // missed in the index never built wait for the next flush rather than being dropped (review round 1: a first build that

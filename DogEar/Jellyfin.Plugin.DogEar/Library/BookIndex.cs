@@ -33,6 +33,7 @@ public sealed partial class BookIndex : IDisposable
     private DateTime _attemptUtc = DateTime.MinValue;
     private volatile bool _forceRebuild;
     private volatile bool _forcedBuilding; // the rebuild running is one Invalidate asked for
+    private bool _listUnreadAtBuild; // the last build failed because the library list couldn't be read (under _lock)
     private volatile Libraries? _libraries;
     // When the list was last read and failed, in UTC ticks (0: the last read worked, or Invalidate came since). Reads
     // inside ListReadAgainAfter of it answer as that read did: a library scan raises thousands of events, each asking
@@ -47,10 +48,7 @@ public sealed partial class BookIndex : IDisposable
     /// <summary>Gets or sets the shortest time between two rebuilds (a library scan raises thousands of changes).</summary>
     public static TimeSpan MinRebuildInterval { get; set; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>
-    /// Gets or sets how long a failed read of the library list stands before the list is read again, and, until a build
-    /// has worked, how long after a failed build the next is tried (tests shorten it).
-    /// </summary>
+    /// <summary>Gets or sets how long a failed read of the library list stands before the list is read again (tests shorten it).</summary>
     public static TimeSpan ListReadAgainAfter { get; set; } = TimeSpan.FromSeconds(1);
 
     public BookIndex(ILibraryManager libraryManager, BookOverrides overrides, ILogger<BookIndex> logger)
@@ -84,9 +82,9 @@ public sealed partial class BookIndex : IDisposable
         return libs is not null;
     }
 
-    // While no build has worked yet (the library list couldn't be read, or a build failed, and the next try waits for
-    // ListReadAgainAfter), an empty index says nothing about which books there are (R4). Asked of the snapshot read, not
-    // the field: a first build that lands meanwhile doesn't make an answer from the empty one pass.
+    // While no build has worked yet (the library list couldn't be read, or a build failed and the next try waits), an
+    // empty index says nothing about which books there are (R4). Asked of the snapshot read, not the field: a first
+    // build that lands meanwhile doesn't make an answer from the empty one pass.
     private static Snapshot Listed(Snapshot snap) =>
         ReferenceEquals(snap, Snapshot.Empty) ? throw new LibrariesUnreadableException() : snap;
 
@@ -322,10 +320,12 @@ public sealed partial class BookIndex : IDisposable
         try
         {
             var changes = Interlocked.Read(ref _changes);
-            // Until a build has worked, the next is tried as soon as the list may read again: a book's playback reports
-            // meanwhile are lost as "not a book" (dogear-playback-before-first-index).
-            var interval = _builtFrom == 0 ? ListReadAgainAfter : MinRebuildInterval;
-            if (changes != _builtFrom && (_forceRebuild || DateTime.UtcNow - _attemptUtc > interval))
+            // A first build that failed on the library list is tried again as soon as the list reads (itself read at most
+            // once per ListReadAgainAfter): until then a book's playback reports are lost as "not a book"
+            // (dogear-playback-before-first-index). A build that failed otherwise waits MinRebuildInterval.
+            if (changes != _builtFrom
+                && (_forceRebuild || DateTime.UtcNow - _attemptUtc > MinRebuildInterval
+                    || (_builtFrom == 0 && _listUnreadAtBuild && TryCurrentLibraries() is not null)))
             {
                 // Cleared before building: an Invalidate that arrives meanwhile asks for one more. Marked as a forced
                 // build first, so a reader never sees neither.
@@ -340,6 +340,7 @@ public sealed partial class BookIndex : IDisposable
                 }
                 catch (Exception ex)
                 {
+                    _listUnreadAtBuild = ex is LibrariesUnreadableException;
                     _logger.LogError(ex, "Failed to index audiobooks");
                 }
                 finally
