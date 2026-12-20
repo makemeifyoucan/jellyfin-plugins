@@ -229,12 +229,12 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
      round's fixes alone (with their `/simplify`), until one finds only nits or none.
   4. Then a final round: `/code-review high` on the whole batch. When it finds only nits or none, the review has
      ended; otherwise its fixes go back to step 3 (until the stop at a fourth round, below).
-  5. When two rounds' errors or gaps land in the same area (a function, a section, a sentence), simplify it instead
-     of reviewing it again: once that round's errors and gaps are fixed, simplify the area (code: a *Simplify*
-     commit, its pinning test first, or a probe that settles what reading doesn't; a document: a plainer statement).
-     It is one of the review's fixes, in commits of its own (an exception to one commit per round); the next fix round
-     leaves it out, and the final round sees it with the rest. A redesign is not a simplify: it becomes an item, or a
-     question for the user.
+  5. When two rounds' errors or gaps land in the same area (a function, a section, a sentence), make it plainer
+     instead of reviewing it again (not `/simplify`, which is below): code, a *Simplify* commit with its pinning test
+     first, or a probe that settles what reading doesn't; a document, a plainer statement. It is one of the review's
+     fixes, in commits of its own (an exception to one commit per round) made before that round's other fixes, and
+     the next fix round starts its range after them; the final round sees it with the rest. A redesign is not this:
+     it becomes an item, or a question for the user.
   Give the command its level each round: with none, it reuses the last one typed. `max` only when the user asks. A
   plugin's file sets no level.
 - Rounds count within one batch's review. Work added after it ended gets a review of its own, from round 1; work added
@@ -254,8 +254,9 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   further round, and the user decides what follows.
 - When a round's fixes change 50 lines or more (added plus removed), `/simplify` those fixes alone before the next
   round; what it changes is part of the next round's diff. After a round that ended the review (round 1 or a final
-  round), what `/simplify` changes gets a fix round, then the final round again; after the stop (above), none. What
-  `/simplify` finds is not an error, a gap or a nit; a bug it finds is still a fix (*Simplify*, above).
+  round), what `/simplify` changes gets a fix round, then a final round; after the stop (above), none: the user is
+  told what it changed, and any bug it fixed, to decide what follows. What `/simplify` finds is not an error, a gap or
+  a nit; a bug it finds is still a fix (*Simplify*, above).
 - A plan's review, or another document's outside a batch, runs when the user asks for it: a fresh reviewer each round,
   always on the whole document (no fix rounds: the user's decision, 2026-12-20), with the round's level set as that
   reviewer's effort (round 1 `xhigh`, later rounds `high`), three rounds at most and no `/simplify`. Its rounds class,
@@ -263,9 +264,9 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   document. Its third round fails the document when it finds an error: report the round to the user in full, with
   nothing it found fixed. A fix or a rewrite, and the review from round 1 that follows it, wait for the user's word.
   With no error, fix what it found: the document has passed, and the review ends.
-- The whole plugin (`/code-review <level> <Folder>/`, its own rounds by the same rules, in round 1 and the final round
-  one run per lane over 2,000 lines, a round being every lane's run; a fix round is one run on the fixes) before its
-  first release, after a batch over 1,000 lines, and when the user asks.
+- The whole plugin (`/code-review <level> <Folder>/`, its own rounds by the same rules, in round 1 and the final
+  round, one run per lane over 2,000 lines, a round being every lane's run; a fix round is one run on the fixes)
+  before its first release, after a batch over 1,000 lines, and when the user asks.
 - Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file. A
   first release and a batch over 1,000 lines reorganize before the next version commit. Reorganize only when no other
   open branch changes the same files, and never between a version commit and its manifest. When another open branch that
