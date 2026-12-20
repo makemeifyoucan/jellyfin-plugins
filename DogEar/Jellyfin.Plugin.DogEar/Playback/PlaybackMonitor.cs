@@ -535,8 +535,16 @@ public sealed class PlaybackMonitor : IHostedService
     // Handles a Stop under _lateStop; false when it isn't a book's, and nothing was written.
     private bool Stopped(PlaybackStopEventArgs e)
     {
+        // File 1's late Stop after its jump landed (_landed) is the jump's, whatever jump the session has armed since:
+        // not the place, and it leaves that newer jump alone.
+        var ticks = e.PlaybackPositionTicks ?? 0;
         var jump = JumpOf(e.Session);
-        DropJump(e, jump);
+        var landedCovers = e.Session is { } stopped && _landed.TryGet(stopped.Id, out var landed) && Covers(landed, e.Item?.Id, ticks);
+        if (!landedCovers)
+        {
+            DropJump(e, jump);
+        }
+
         if (e.Item is not AudioBook || e.Users is null)
         {
             return false;
@@ -544,12 +552,7 @@ public sealed class PlaybackMonitor : IHostedService
 
         var runtime = e.Item.RunTimeTicks ?? 0;
         Book? book = null;
-        if (jump is null && e.Session is { } stopped && _landed.TryGet(stopped.Id, out var landed))
-        {
-            jump = landed;
-        }
-
-        var jumpPending = jump is not null && Covers(jump, e.Item.Id, e.PlaybackPositionTicks ?? 0);
+        var jumpPending = landedCovers || (jump is not null && Covers(jump, e.Item.Id, ticks));
         foreach (var user in e.Users)
         {
             if (e.PlaybackPositionTicks is long stoppedAt)

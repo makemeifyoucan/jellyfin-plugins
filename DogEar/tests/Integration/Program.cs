@@ -713,6 +713,20 @@ Raise("PlaybackStopped", Stop(ch[0], 10.8 / 60));
 Check("a jump that landed: file 1's late Stop after another start that followed keeps file 1 finished",
     store.Get(user.Id, ch[0].Id) is { F: true }, $"{store.Get(user.Id, ch[0].Id)?.F} {store.Get(user.Id, ch[0].Id)?.P}");
 ResetLateStop();
+
+// The jump lands in file 2, then a folder play of another book arms a jump of its own in the same session before file
+// 1's late Stop comes: that Stop is still not the place, and doesn't drop the other book's jump either.
+JumpJustSent();
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(12).Ticks, Session = session });
+var otherJump = Activator.CreateInstance(sentJump, user.Id, Guid.NewGuid())!;
+setJump.Invoke(jumpCache, new[] { session.Id, otherJump });
+Raise("PlaybackStopped", Stop(ch[0], 10.8 / 60));
+var jumpArgs = new object?[] { session.Id, null };
+var otherKept = (bool)jumpCache.GetType().GetMethod("TryGet")!.Invoke(jumpCache, jumpArgs)! && ReferenceEquals(jumpArgs[1], otherJump);
+Check("a jump that landed: file 1's late Stop after another book's jump was armed keeps file 1 finished and that jump",
+    store.Get(user.Id, ch[0].Id) is { F: true } && otherKept, $"{store.Get(user.Id, ch[0].Id)?.F} {store.Get(user.Id, ch[0].Id)?.P} {otherKept}");
+jumpCache.GetType().GetMethod("Clear")!.Invoke(jumpCache, null);
+ResetLateStop();
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
