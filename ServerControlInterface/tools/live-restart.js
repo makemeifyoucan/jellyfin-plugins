@@ -3,7 +3,7 @@
 // dashboard's Restart button, the plugin's dialog, Now. Then it watches the corner card through the restart, the
 // page's own reload and the report after it, and saves screenshots of the dialog and each stage of the card.
 // From the repository root, inside the build lock (CLAUDE.md The lock: live-server.sh starts a server only there):
-//   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+//   flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
 //     'trap "./tools/live-server.sh stop" EXIT;
 //     JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh &&
 //     node ServerControlInterface/tools/live-restart.js <out-dir>'
