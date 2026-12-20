@@ -7003,9 +7003,12 @@ async function speedChanges(fixes, opts = {}) {
                 this.starts.push(go);
                 // playWithIntros sets the first item's playOptions (playbackmanager.js 2353); o.copy: an item with versions,
                 // whose stream holds a copy (getItemOfMediaSource, 3002-3007)
+                // o.intros: playWithIntros puts them first (2362), without playOptions, and the stream starts with the first
                 const first = o.items[o.startIndex || 0];
                 first.playOptions = {};
-                const to = o.to || this._currentPlayer, streamInfo = { item: o.copy ? Object.assign({}, first) : first, resetSubtitleOffset: true };
+                const played = o.intros ? o.intros[0] : o.copy ? Object.assign({}, first) : first;
+                if (o.intros) { o.items = o.intros.concat(o.items); }
+                const to = o.to || this._currentPlayer, streamInfo = { item: played, resetSubtitleOffset: true };
                 if (to && this.players.indexOf(to) < 0) { this.players.push(to); }
                 if (to) { to.streamInfo = streamInfo; }
                 return started.then(() => {
@@ -7144,6 +7147,17 @@ async function speedChanges(fixes, opts = {}) {
         audio.streamInfo = { item: song('a'), resetSubtitleOffset: true };
         await replay(pm, tracks('a', 'b', 'c', 'd'), null, false, other, true);
         check('repeat-mode: a play of an item with versions into another plugin\'s player: left alone', pm.getRepeatMode() === 'RepeatNone' && appliedCount(w, 'repeat-mode') === 3, pm.getRepeatMode());
+    });
+    test('repeat-mode', async check => {
+        // Round 6: a movie queued after its pre-roll (cinema mode), played again: the stream starts with the intro, which
+        // has no playOptions (playbackmanager.js 2353, 2362, 1743).
+        const videos = (...ids) => ids.map(id => ({ Id: id, MediaType: 'Video' }));
+        const { w, pm } = await repeatPage(['repeat-mode'], 'RepeatAll', { player: htmlVideoPlayer(), queue: videos('preroll', 'movie') });
+        const played = pm.play({ items: videos('movie'), intros: videos('preroll') });
+        pm.starts[0].resolve();
+        await played;
+        await wait(0);
+        check('repeat-mode: the movie played again after its intro: Repeat kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 1, pm.getRepeatMode());
     });
     test('repeat-mode', async check => {
         // Review round 1: items with no Id (playTrailers' remote trailers: Name and Url) are not the same items.

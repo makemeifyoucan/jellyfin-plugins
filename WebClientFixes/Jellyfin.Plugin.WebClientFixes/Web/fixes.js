@@ -5256,17 +5256,19 @@
         return mode;
     }
 
-    // Whether the play now replacing the queue starts in one of Jellyfin's queued players. Its stream is known by the
-    // playOptions playWithIntros sets afresh on the item it starts with (playbackmanager.js 2353): the stream holds that
-    // item, a copy of it for an item with versions (getItemOfMediaSource, 2988-3008), or, for a reload made while it
-    // opens, the item the player plays (1763), all keeping that object. Every player holding such a stream, not yet
-    // started, must be one of Jellyfin's queued players, and there must be one. A stream left over from another play
-    // holds other playOptions and says nothing of this one.
+    // Whether the play now replacing the queue starts in one of Jellyfin's queued players. Its stream holds one of the
+    // items handed to setPlaylist (an intro in front of them too: playWithIntros, playbackmanager.js 2362), or a copy of
+    // the one it starts with for an item with versions (getItemOfMediaSource, 2988-3008), which keeps the playOptions
+    // playWithIntros sets afresh on it (2353); a reload made while it opens holds the item the player plays (1763).
+    // Every player holding such a stream, not yet started, must be one of Jellyfin's queued players, and there must be
+    // one. A stream left over from another play holds other objects and says nothing of this one.
     function startsInJellyfins(pm, items) {
         var players = typeof pm.getPlayers === 'function' ? pm.getPlayers() : [];
         var its = players.filter(function (p) {
             var s = p && p.streamInfo, item = s && !s.started && s.item;
-            return !!item && !!item.playOptions && items.some(function (i) { return !!i && i.playOptions === item.playOptions; });
+            return !!item && items.some(function (i) {
+                return i === item || (!!i && !!item.playOptions && i.playOptions === item.playOptions);
+            });
         });
         return its.length > 0 && its.every(queuedPlayer);
     }
