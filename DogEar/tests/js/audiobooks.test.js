@@ -6464,6 +6464,12 @@ run(async () => {
         const pos = q.chapterIndex ? multiFiles[Number(q.chapterIndex)].BookStartTicks : Number(q.bookPositionTicks || 0), i = Math.min(2, Math.floor(pos / (5 * MIN)));
         r(Object.assign(plan, { StartIndex: i, StartPositionTicks: pos - i * 5 * MIN }));
     }, 1500));
+    // The server's plan for a start of book d by the place asked for (a chapter's or a place in the book), at once.
+    const byPlace = d => (plan, q) => {
+        const pos = q.chapterIndex != null ? d.Chapters[Number(q.chapterIndex)].BookStartTicks : Number(q.bookPositionTicks || 0);
+        const f = d.Files.filter(x => x.BookStartTicks <= pos).pop();
+        return Object.assign(plan, { StartIndex: f.Index, StartPositionTicks: pos - f.BookStartTicks });
+    };
     // A move made once jellyfin-web has the server's answer for the start on its way: it stops the old stream, then asks
     // the server how to stream the start's, and the player holds nothing meanwhile (jellyfin-web playbackmanager.js 2646
     // onPlaybackChanging, 3627 its stop, then 2770 player.play): a second or two here, each round trip taking one.
@@ -10963,21 +10969,6 @@ run(async () => {
         // Opening credits in a file of their own, the book paused in the file after it: a pick of the credits' file
         // stays paused at the book's start, and Play skips the credits as they come, as the file's own start would
         // (found: the credits picked as a chapter, allowed, and played).
-        const credA = 'eeee0001eeee0001eeee0001eeee0001', credB = 'eeee0002eeee0002eeee0002eeee0002';
-        const credMulti = {
-            Book: { Id: 'bookC', Title: 'Credits First', Author: 'X', DurationTicks: 11 * MIN, FileCount: 2, Progress: { IsStarted: false } },
-            Overview: null, Genres: [], People: [], HasEmbeddedChapters: false, ProviderIds: {}, Bookmarks: [],
-            Files: [{ Index: 0, ItemId: credA, Name: 'Opening Credits', RuntimeTicks: 1 * MIN, BookStartTicks: 0 }, { Index: 1, ItemId: credB, Name: 'Chapter 1', RuntimeTicks: 10 * MIN, BookStartTicks: 1 * MIN }],
-            Chapters: [
-                { Index: 0, Title: 'Opening Credits', FileIndex: 0, ItemId: credA, StartTicks: 0, BookStartTicks: 0, DurationTicks: 1 * MIN, IsCredits: true },
-                { Index: 1, Title: 'Chapter 1', FileIndex: 1, ItemId: credB, StartTicks: 0, BookStartTicks: 1 * MIN, DurationTicks: 10 * MIN }
-            ]
-        };
-        const byPlace = d => (plan, q) => {
-            const pos = q.chapterIndex != null ? d.Chapters[Number(q.chapterIndex)].BookStartTicks : Number(q.bookPositionTicks || 0);
-            const f = d.Files.filter(x => x.BookStartTicks <= pos).pop();
-            return Object.assign(plan, { StartIndex: f.Index, StartPositionTicks: pos - f.BookStartTicks });
-        };
         const t = await setup('#/home', { 'Audiobooks/Books/bookC': credMulti, ['Audiobooks/Resolve/' + credA]: credMulti.Book, ['Audiobooks/Resolve/' + credB]: credMulti.Book,
             __cfg: CFG16, __play: byPlace(credMulti) });
         await addAudio(t.w, credB, 3 * 60);
@@ -10986,10 +10977,12 @@ run(async () => {
         t.doc.querySelector('.abp-player [data-act="play"]').click();
         await wait(500);
         await pickInQueue(t, 0);
-        await wait(4000);
+        await waitFor(() => playingItem(t) === credA, 4000);
+        await wait(1000);
         const a = t.hub.element(), there = playingItem(t), paused = !!a && a.paused;
         t.doc.querySelector('.abp-player [data-act="play"]').click();
-        await wait(4000);
+        await waitFor(() => playingItem(t) === credB, 4000);
+        await wait(1000);
         const b = t.hub.element();
         check('opening credits in a file of their own, the book paused after them, their file picked in Jellyfin\'s queue: paused there; at Play the credits are skipped',
             there === credA && paused && playingItem(t) === credB && !!b && !b.paused,
@@ -11005,18 +10998,14 @@ run(async () => {
                 { Index: 1, Title: 'Two', FileIndex: 1, ItemId: MULTI_IDS[1], StartTicks: 2 * MIN, BookStartTicks: 7 * MIN, DurationTicks: 8 * MIN }
             ]
         });
-        const byPlace = (plan, q) => {
-            const pos = q.chapterIndex != null ? spanning.Chapters[Number(q.chapterIndex)].BookStartTicks : Number(q.bookPositionTicks || 0);
-            const i = Math.min(2, Math.floor(pos / (5 * MIN)));
-            return Object.assign(plan, { StartIndex: i, StartPositionTicks: pos - i * 5 * MIN });
-        };
-        const t = await setup('#/home', { 'Audiobooks/Books/book2': spanning, __play: byPlace });
+        const t = await setup('#/home', { 'Audiobooks/Books/book2': spanning, __play: byPlace(spanning) });
         await addAudio(t.w, MULTI_IDS[0], 60);
         await wait(1300);
         t.pm.pause();
         await wait(500);
         await pickInQueue(t, 1);
-        await wait(4000);
+        await waitFor(() => playingItem(t) === MULTI_IDS[1], 4000);
+        await wait(1000);
         const a = t.hub.element();
         check('a chapter running on into the next file, the book paused, that file picked in Jellyfin\'s queue: paused at the file\'s start',
             playingItem(t) === MULTI_IDS[1] && !!a && a.paused && a.currentTime < 1, { item: playingItem(t), paused: a && a.paused, t: a && a.currentTime });
@@ -11032,7 +11021,8 @@ run(async () => {
         const cur = t.pm.playlist[t.pm.index].PlaylistItemId;
         await t.pm.removeFromPlaylist([cur]);
         Promise.resolve(t.pm.setCurrentPlaylistItem(t.pm.playlist[0].PlaylistItemId)).catch(() => {}); // as 3133 does
-        await wait(4000);
+        await waitFor(() => playingItem(t) === MULTI_IDS[1], 4000);
+        await wait(1000);
         check('a paused book, the entry playing removed from Jellyfin\'s queue: jellyfin-web\'s own move to the first entry, no start of DogEar\'s',
             !posted(t.calls, 'Audiobooks/Books/book2/Play').length && playingItem(t) === MULTI_IDS[1] && queueIds(t) === [MULTI_IDS[1], MULTI_IDS[2], SONG].join(), queueNow(t));
         t.w.close();
@@ -11047,7 +11037,7 @@ run(async () => {
         t.pm.pause();
         await wait(500);
         Promise.resolve(how(t)).catch(() => {});
-        await wait(4000);
+        await wait(1500);
         check('a paused book, a pick in Jellyfin\'s queue ' + what + ': passed on, no start of DogEar\'s', !posted(t.calls, 'Audiobooks/Books/book2/Play').length,
             queueNow(t));
         t.w.close();
