@@ -6,6 +6,7 @@ using Jellyfin.Plugin.DogEar.Storage;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -44,10 +45,6 @@ public sealed class PlaybackMonitor : IHostedService
     // A folder's jump on its way (JumpAsync), held while the listener has paused file 1 (HoldWhilePaused, OnJumpReport,
     // DropJump), or just sent, by session (Covers).
     private readonly ExpiringCache<string, PendingJump> _jumps = new(TimeSpan.FromHours(12), 1000);
-
-    // An auto-resume's seek waiting for the player to load (SeekLaterAsync), by session: any start replaces or drops it,
-    // as it does a jump.
-    private readonly ExpiringCache<string, object> _seeks = new(TimeSpan.FromMinutes(1), 1000);
 
     private readonly ISessionManager _sessions;
     private readonly BookService _books;
@@ -104,7 +101,6 @@ public sealed class PlaybackMonitor : IHostedService
         if (e.Session is { } playing)
         {
             _jumps.TryTake(playing.Id);
-            _seeks.TryTake(playing.Id);
         }
 
         if (e.Item is not AudioBook item || e.Session is null || e.Users is null || e.Users.Count == 0)
@@ -143,11 +139,11 @@ public sealed class PlaybackMonitor : IHostedService
             return; // the client already resumed (e.g. native Resume button)
         }
 
-        Resume(e.Session, book, user, item, false);
+        Resume(e.Session, e.MediaInfo, book, user, item, false);
     }
 
     // Resumes the book where the listener is, as it starts, or as file 1 plays again after the jump held (released).
-    private void Resume(SessionInfo session, Book book, User user, AudioBook item, bool released)
+    private void Resume(SessionInfo session, BaseItemDto? playing, Book book, User user, AudioBook item, bool released)
     {
         var config = Plugin.Config;
         var startedIndex = book.IndexOf(item.Id);
@@ -164,15 +160,13 @@ public sealed class PlaybackMonitor : IHostedService
                 return;
             }
 
-            var seek = new object();
-            _seeks.Set(session.Id, seek);
-            _ = SeekLaterAsync(session, item, seek, SmartRewind.ResumeAt(rp, DateTime.UtcNow));
+            _ = SeekLaterAsync(session, playing, item, SmartRewind.ResumeAt(rp, DateTime.UtcNow));
         }
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
         {
             // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
             var plan = _books.BuildPlan(book, user, null, null, false);
-            var jump = new PendingJump(user.Id, item.Id);
+            var jump = new PendingJump(user.Id, item.Id, playing);
             _jumps.Set(session.Id, jump);
             _ = JumpAsync(session, jump, plan, book.Title, released ? TimeSpan.Zero : ReplanDelay);
         }
@@ -192,15 +186,14 @@ public sealed class PlaybackMonitor : IHostedService
         _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true);
     }
 
-    private async Task SeekLaterAsync(SessionInfo session, AudioBook item, object seek, long ticks)
+    private async Task SeekLaterAsync(SessionInfo session, BaseItemDto? playing, AudioBook item, long ticks)
     {
         try
         {
             // Give the player a moment to load before seeking.
             await Task.Delay(SeekDelay).ConfigureAwait(false);
             var name = item.Name;
-            // Another start meanwhile (a stop and a play again from elsewhere), or the file stopped: the seek is dropped.
-            if (!_seeks.TryTake(session.Id, s => ReferenceEquals(s, seek)) || !StillPlays(session, item.Id))
+            if (!StillPlays(session, playing))
             {
                 _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Name}' before its resume", DeviceOf(session), name);
                 return;
@@ -251,7 +244,7 @@ public sealed class PlaybackMonitor : IHostedService
             await Task.Delay(delay).ConfigureAwait(false); // the player's moment to load, at a start
             // Something else started meanwhile (or a stop past file 1's start), or file 1 stopped: the jump is dropped;
             // paused, it waits.
-            if (!_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump) || !StillPlays(session, jump.ItemId))
+            if (!_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump) || !StillPlays(session, jump.Playing))
             {
                 _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Title}' before its jump", DeviceOf(session), title);
                 return;
@@ -333,18 +326,20 @@ public sealed class PlaybackMonitor : IHostedService
             return false;
         }
 
-        Resume(session, book, user, item, true);
+        Resume(session, e.MediaInfo, book, user, item, true);
         return true;
     }
 
-    // Whether the session still plays the file an auto-resume started for, by Jellyfin's own record: set as a start or a
-    // report comes, cleared as a stop does, before their events (SessionManager.cs 12.4 UpdateNowPlayingItem line 430,
-    // RemoveNowPlayingItem line 1137). Not the events: Jellyfin raises each on its own task
-    // (EventHelper.QueueEventIfNotNull), so a stop's can come before its start's, and an earlier play's stop after a
-    // newer start's. Sent once the listener stopped, the seek would throw in jellyfin-web (its Seek names no player and
+    // Whether the session still plays what an auto-resume was started for, by Jellyfin's own record of that play: the
+    // now-playing object a start sets, kept by its item's reports and cleared by a stop, before their events; the event's
+    // MediaInfo is it (SessionManager.cs 12.4 UpdateNowPlayingItem lines 401-430, RemoveNowPlayingItem line 1137,
+    // OnPlaybackStart line 807). A play again after a stop is a new object. Not the events: Jellyfin raises each on its
+    // own task (EventHelper.QueueEventIfNotNull), so a stop's can come before its start's, and one play's start after a
+    // newer one's. Sent once the listener stopped, the seek would throw in jellyfin-web (its Seek names no player and
     // none plays: seen live on 12.4), and a folder's jump, a new play, would start the book again
     // (dogear-autoresume-seek-after-early-stop).
-    private static bool StillPlays(SessionInfo session, Guid itemId) => session.NowPlayingItem?.Id == itemId;
+    private static bool StillPlays(SessionInfo session, BaseItemDto? playing) =>
+        playing is not null && ReferenceEquals(session.NowPlayingItem, playing);
 
     // A stop of file 1 that Covers keeps the jump: Jellyfin's idle check reports one for a client that sent no report for
     // 5 minutes (an app in the background while paused), at its last position or none, and no start follows when the
@@ -521,10 +516,10 @@ public sealed class PlaybackMonitor : IHostedService
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);
 
-    // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
+    // A folder's jump: whose, the started file (file 1) it is for and Jellyfin's record of that play (StillPlays); where the client's latest own report of that file was
     // paused (-1: not paused), whether it is held, and when it was sent (ticks, 0: not yet). Changed in place, so the
     // entry in _jumps stays the same object.
-    private sealed class PendingJump(Guid userId, Guid itemId)
+    private sealed class PendingJump(Guid userId, Guid itemId, BaseItemDto? playing)
     {
         private long _pausedAt = -1;
         private long _sentAt;
@@ -533,6 +528,8 @@ public sealed class PlaybackMonitor : IHostedService
         public Guid UserId { get; } = userId;
 
         public Guid ItemId { get; } = itemId;
+
+        public BaseItemDto? Playing { get; } = playing; // the play it is for (StillPlays)
 
         public long PausedAt
         {
