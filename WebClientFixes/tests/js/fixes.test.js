@@ -7129,7 +7129,9 @@ async function speedChanges(fixes, opts = {}) {
         await replay(pm, tracks('a', 'b', 'c', 'd'));
         check('repeat-mode: another plugin\'s player holding a stream of other items that never started: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 1, pm.getRepeatMode());
         const audio = pm._currentPlayer;
-        await replay(pm, tracks('a', 'b', 'c', 'd'), () => { audio.streamInfo = { item: song('c'), resetSubtitleOffset: false }; });
+        // changeStream's reload holds the item the player plays (currentItem: its stream's item, playbackmanager.js
+        // 742-743, 1763)
+        await replay(pm, tracks('a', 'b', 'c', 'd'), () => { audio.streamInfo = { item: audio.streamInfo.item, resetSubtitleOffset: false }; });
         check('repeat-mode: a reload made while the item opens: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 2, pm.getRepeatMode());
         // Final round: such a stream of one of the items again (an audiobook's file in the playlist, its start hung
         // earlier) is still not this play's, whose stream holds the play's own item object (getItemOfMediaSource,
