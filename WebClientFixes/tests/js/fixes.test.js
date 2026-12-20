@@ -7001,7 +7001,11 @@ async function speedChanges(fixes, opts = {}) {
                 let go;
                 const started = new Promise((resolve, reject) => { go = { resolve, reject }; });
                 this.starts.push(go);
-                const to = o.to || this._currentPlayer, streamInfo = { item: o.items[o.startIndex || 0], resetSubtitleOffset: true };
+                // playWithIntros sets the first item's playOptions (playbackmanager.js 2353); o.copy: an item with versions,
+                // whose stream holds a copy (getItemOfMediaSource, 3002-3007)
+                const first = o.items[o.startIndex || 0];
+                first.playOptions = {};
+                const to = o.to || this._currentPlayer, streamInfo = { item: o.copy ? Object.assign({}, first) : first, resetSubtitleOffset: true };
                 if (to && this.players.indexOf(to) < 0) { this.players.push(to); }
                 if (to) { to.streamInfo = streamInfo; }
                 return started.then(() => {
@@ -7033,8 +7037,8 @@ async function speedChanges(fixes, opts = {}) {
     };
     // A play of items (from the server: new objects): during(pm) while it loads, then its player's play settled (or,
     // with fail, failed before the queue is replaced).
-    const replay = async (pm, items, during, fail, to) => {
-        const played = pm.play({ items, startIndex: Math.min(2, items.length - 1), to });
+    const replay = async (pm, items, during, fail, to, copy) => {
+        const played = pm.play({ items, startIndex: Math.min(2, items.length - 1), to, copy });
         if (during) { during(pm); }
         const start = pm.starts[pm.starts.length - 1];
         if (fail) { start.reject(new Error('stopped')); } else { start.resolve(); }
@@ -7133,6 +7137,11 @@ async function speedChanges(fixes, opts = {}) {
         other.streamInfo = { item: song('b'), resetSubtitleOffset: true };
         await replay(pm, tracks('a', 'b', 'c', 'd'));
         check('repeat-mode: another plugin\'s player holding a hung stream of one of the items: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 3, pm.getRepeatMode());
+        // Round 5: Jellyfin's player holding a hung stream of one of the items, and the play going to another plugin's
+        // player with an item that has versions (its stream holds a copy of the play's item): left alone.
+        audio.streamInfo = { item: song('a'), resetSubtitleOffset: true };
+        await replay(pm, tracks('a', 'b', 'c', 'd'), null, false, other, true);
+        check('repeat-mode: a play of an item with versions into another plugin\'s player: left alone', pm.getRepeatMode() === 'RepeatNone' && appliedCount(w, 'repeat-mode') === 3, pm.getRepeatMode());
     });
     test('repeat-mode', async check => {
         // Review round 1: items with no Id (playTrailers' remote trailers: Name and Url) are not the same items.
