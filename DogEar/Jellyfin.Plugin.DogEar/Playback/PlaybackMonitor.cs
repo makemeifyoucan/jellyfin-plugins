@@ -45,6 +45,10 @@ public sealed class PlaybackMonitor : IHostedService
     // DropJump), or just sent, by session (Covers).
     private readonly ExpiringCache<string, PendingJump> _jumps = new(TimeSpan.FromHours(12), 1000);
 
+    // An auto-resume's seek waiting for the player to load (SeekLaterAsync), by session: any start replaces or drops it,
+    // as it does a jump.
+    private readonly ExpiringCache<string, object> _seeks = new(TimeSpan.FromMinutes(1), 1000);
+
     private readonly ISessionManager _sessions;
     private readonly BookService _books;
     private readonly ProgressStore _store;
@@ -100,6 +104,7 @@ public sealed class PlaybackMonitor : IHostedService
         if (e.Session is { } playing)
         {
             _jumps.TryTake(playing.Id);
+            _seeks.TryTake(playing.Id);
         }
 
         if (e.Item is not AudioBook item || e.Session is null || e.Users is null || e.Users.Count == 0)
@@ -159,7 +164,9 @@ public sealed class PlaybackMonitor : IHostedService
                 return;
             }
 
-            _ = SeekLaterAsync(session, item, SmartRewind.ResumeAt(rp, DateTime.UtcNow));
+            var seek = new object();
+            _seeks.Set(session.Id, seek);
+            _ = SeekLaterAsync(session, item, seek, SmartRewind.ResumeAt(rp, DateTime.UtcNow));
         }
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
         {
@@ -185,14 +192,15 @@ public sealed class PlaybackMonitor : IHostedService
         _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true);
     }
 
-    private async Task SeekLaterAsync(SessionInfo session, AudioBook item, long ticks)
+    private async Task SeekLaterAsync(SessionInfo session, AudioBook item, object seek, long ticks)
     {
         try
         {
             // Give the player a moment to load before seeking.
             await Task.Delay(SeekDelay).ConfigureAwait(false);
             var name = item.Name;
-            if (!StillPlays(session, item.Id))
+            // Another start meanwhile (a stop and a play again from elsewhere), or the file stopped: the seek is dropped.
+            if (!_seeks.TryTake(session.Id, s => ReferenceEquals(s, seek)) || !StillPlays(session, item.Id))
             {
                 _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Name}' before its resume", DeviceOf(session), name);
                 return;

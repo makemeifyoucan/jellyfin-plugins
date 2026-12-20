@@ -397,6 +397,15 @@ Check("auto-resume seeks when the book is played again, the earlier play's stop 
     sentState.Count == 1 && sentState[0].Command == PlaystateCommand.Seek, sentState.Count.ToString());
 sentState.Clear();
 svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false); // the stop at 3:00 moved the place
+// Stopped, then played again within the wait from the listener's own place (Jellyfin's Resume: past 10 s, no seek of its
+// own): the first start's seek isn't sent, though the session plays the file again.
+Raise("PlaybackStart", start);
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(2.4).Ticks, Session = session });
+await Task.Delay(500);
+Check("auto-resume's seek isn't sent once the book was stopped and played again from elsewhere during the wait", sentState.Count == 0, sentState.Count.ToString());
+sentState.Clear();
+svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false);
 
 // ---------- multi-file: listen into file 2, then a client plays the folder from file 1
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(10).Ticks, PlayedToCompletion = true, Session = session });
