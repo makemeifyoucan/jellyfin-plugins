@@ -219,9 +219,20 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - Every batch, before its pull request: `/simplify` (skip under 50 changed lines), then `/code-review <level>` on the
   result. A batch of documents alone may take one fresh reviewer each round instead of `/code-review`, with the
   round's level as its effort; its review is still a batch's review. No release without a review of all it ships.
-- Review level, by round: round 1 `xhigh`, round 2 `high`, round 3 `medium`, any later round `high`, whatever the
-  change (code, tests, tools or docs). Give the command its level each round: with none, it reuses the last one typed.
-  `max` only when the user asks. A plugin's file sets no level.
+- The rounds, whatever the change (code, tests, tools or docs; the user's decision, 2026-12-20): most errors after
+  round 1 land in the last round's fixes, so later rounds look there, at full strength.
+  1. Round 1: `/code-review xhigh` on the whole batch.
+  2. Every fix starts with a test that fails on the reviewed code (or the probe that showed the finding; for a
+     statement in a document, its source read again), then the fix.
+  3. A fix round: `/code-review high` on the last round's fixes alone (their commits, with their `/simplify`), until
+     one finds only nits or none.
+  4. Then a final round: `/code-review high` on the whole batch. When it finds only nits or none, the review has
+     ended; otherwise its fixes go back to step 3.
+  5. When two rounds' errors or gaps land in the same area (a function, a section, a sentence), don't review it again:
+     simplify it first (a plainer design or statement, or a probe that settles it where reading doesn't: a *Simplify*
+     commit, with its pinning test first), and the next fix round reviews that.
+  Give the command its level each round: with none, it reuses the last one typed. `max` only when the user asks. A
+  plugin's file sets no level.
 - Rounds count within one batch's review. Work added after it ended gets a review of its own, from round 1; work added
   during it starts it again from round 1. The review's fixes and their `/simplify` are not added work; a new behaviour
   the review leads to is.
@@ -235,22 +246,19 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   then counts as a nit does below; once an open item holds it, a later round doesn't file or count it again. One that
   needs the user's decision is put to the user, and the next round waits for the answer. The change made on the answer
   is one of the review's fixes; when the review has ended, it gets a review of its own.
-- Another round, up to the third, unless the last one's confirmed findings were nits or none: the review has then
-  ended. A batch's third or later round that found more than nits: fix it and stop, and the user decides what
-  follows. A later round runs only when the user asks, or after a `/simplify` of the last round's fixes that changed
-  something; that round follows its own rule (below), whatever its number.
+- A batch's fourth or later round that found more than nits: fix it and stop, and the user decides what follows.
 - When a round's fixes change 50 lines or more (added plus removed), `/simplify` those fixes alone before the next
-  round. The last round's too, however the review ended: what `/simplify` changes there, and any bug it fixes, gets
-  one more round at `high`, whatever its number. That round is the review's last, with no further `/simplify`: fix
-  what it finds, and when it found more than nits the user decides what follows. What `/simplify` finds is not an
-  error, a gap or a nit; a bug it finds is still a fix (*Simplify*, above).
+  round; what it changes is part of the next fix round's diff. The final round's fixes too: what `/simplify` changes
+  there gets a fix round, then the final round again. What `/simplify` finds is not an error, a gap or a nit; a bug it
+  finds is still a fix (*Simplify*, above).
 - A plan's review, or another document's outside a batch, runs when the user asks for it: a fresh reviewer each round,
-  with the round's level set as that reviewer's effort, three rounds at most and no `/simplify`. Its first two rounds
-  follow the rules above, and a round that ends the review passes the document. Its third round fails the document
-  when it finds an error: report the round to the user in full, with nothing it found fixed. A fix or a rewrite, and
-  the review from round 1 that follows it, wait for the user's word. With no error, fix what it found: the document
-  has passed, and the review ends.
-- The whole plugin (`/code-review <level> <Folder>/`, its own rounds by the same levels, one run per lane over 2,000
+  always on the whole document (no fix rounds), with the round's level set as that reviewer's effort (round 1 `xhigh`,
+  later rounds `high`), three rounds at most and no `/simplify`. Its first two rounds follow the rules above, and a
+  round that finds only nits or none passes the document. Its third round fails the document when it finds an error:
+  report the round to the user in full, with nothing it found fixed. A fix or a rewrite, and the review from round 1
+  that follows it, wait for the user's word. With no error, fix what it found: the document has passed, and the review
+  ends.
+- The whole plugin (`/code-review <level> <Folder>/`, its own rounds by the same rules, one run per lane over 2,000
   lines, a round being every lane's run) before its first release, after a batch over 1,000 lines, and when the user
   asks.
 - Reorganize when a file's map is out of step or a rule above is broken, right after the batch that changes that file. A
