@@ -52,6 +52,9 @@ public sealed class Book
     /// <summary>Gets the series as the folders (or the files' tags) give it, before any edit (null: none).</summary>
     public string? FolderSeries { get; init; }
 
+    /// <summary>Gets a value indicating whether <see cref="FolderSeries"/> comes from the folders, not the item's own series.</summary>
+    public bool SeriesFromFolders { get; init; }
+
     /// <summary>Gets the number in the series as the folder gives it, before any edit.</summary>
     public decimal? FolderSeriesIndex { get; init; }
 

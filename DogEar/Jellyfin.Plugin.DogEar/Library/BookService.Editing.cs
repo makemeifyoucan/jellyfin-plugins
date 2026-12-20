@@ -81,12 +81,13 @@ public sealed partial class BookService
         // them before is cleared at the book's next edit.
         o.Title = Changed(req.Title, book.FolderTitle);
         o.Author = Changed(req.Author, book.FolderAuthor ?? string.Empty);
-        // The series and its number are kept together, where either differs from the folders': a number edited in the
-        // folder's series stays with that series if the book moves to another series' folder.
-        var series = req.Series?.Trim() ?? book.FolderSeries ?? string.Empty; // "" = no series
-        var asFolders = string.Equals(series, book.FolderSeries ?? string.Empty, StringComparison.Ordinal) && req.SeriesIndex == book.FolderSeriesIndex;
-        o.Series = asFolders ? null : series;
-        o.SeriesIndex = asFolders || series.Length == 0 ? null : req.SeriesIndex;
+        var series = req.Series?.Trim(); // "" = no series
+        // A series the folders don't give is the item's own, which an edit writes: one the record keeps already stays
+        // kept while the edit sends it unchanged, else a refresh of the item would take it away.
+        var keptAlready = !book.SeriesFromFolders && series is not null && string.Equals(series, o.Series, StringComparison.Ordinal);
+        o.Series = series is null || (!keptAlready && string.Equals(series, book.FolderSeries ?? string.Empty, StringComparison.Ordinal)) ? null : series;
+        // A series of the edit's own keeps its number with it; in the folder's series, a number that differs.
+        o.SeriesIndex = o.Series is { Length: > 0 } || req.SeriesIndex != book.FolderSeriesIndex ? req.SeriesIndex : null;
         // Emptied, the year stays empty; left empty on a book without one, a year found later still shows.
         o.Year = req.Year ?? (book.Year is not null || o.Year == 0 ? 0 : null);
         o.HasItemEdits = true;

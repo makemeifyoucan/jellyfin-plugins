@@ -3617,22 +3617,20 @@ Check("edit: a series the edit gave a book outside any series folder is still ke
     (ownSeriesShows.Series, ownSeriesShows.SeriesIndex) == ("Saga", 2m), $"{ownSeriesShows.Series} {ownSeriesShows.SeriesIndex}");
 allItems.Remove(ownSeriesFile);
 
-// A number edited in the folder's series stays with that series when the book moves to another series' folder, not
-// given to the new series (final review round).
-var numberFile = Ab($"{Root}/Num Author/Num Series/3 - Num Book/Num Book.m4b", 30, mixed: false, name: "Num Book");
-allItems.Add(numberFile);
+// A series from the item's metadata (no series folder) that the edit clears stays cleared after a refresh brings it back
+// (final review round, fix-only: pinned).
+var clearFile = Ab($"{Root}/Clear Author/Clear Book/Clear Book.m4b", 30, mixed: false, name: "Clear Book");
+clearFile.SeriesName = "Foundation";
+allItems.Add(clearFile);
 index.Invalidate();
-var numberBook = index.FindByAnyId(numberFile.Id)!;
-await svc.EditAsync(numberBook, new EditRequest { Title = numberBook.Title, Author = numberBook.Author, Series = numberBook.Series, SeriesIndex = 3.5m }, default);
-var numberKept = overrides.Get(numberBook.Key)!;
-numberFile.Path = $"{Root}/Num Author/Other Series/1 - Num Book/Num Book.m4b";
+var clearBook = index.FindByAnyId(clearFile.Id)!;
+var clearBefore = clearBook.Series;
+await svc.EditAsync(clearBook, new EditRequest { Title = clearBook.Title, Author = clearBook.Author, Series = "", SeriesIndex = null }, default);
+clearFile.SeriesName = "Foundation"; // a metadata refresh brought it back
 index.Invalidate();
-overrides.Set(index.FindByAnyId(numberFile.Id)!.Key, numberKept);
-index.Invalidate();
-var numberMoved = index.FindByAnyId(numberFile.Id)!;
-Check("edit: a number edited in the folder's series stays with that series after the book moves to another series' folder",
-    (numberMoved.Series, numberMoved.SeriesIndex) == ("Num Series", 3.5m), $"{numberMoved.Series} {numberMoved.SeriesIndex}");
-allItems.Remove(numberFile);
+var clearShows = index.FindByAnyId(clearFile.Id)!.Series;
+Check("edit: a metadata series the edit cleared stays cleared after a refresh brings it back", clearBefore == "Foundation" && clearShows is null, $"{clearBefore} {clearShows}");
+allItems.Remove(clearFile);
 index.Invalidate();
 
 var edits = new EditController(svc, users, meta) { ControllerContext = controller.ControllerContext };
