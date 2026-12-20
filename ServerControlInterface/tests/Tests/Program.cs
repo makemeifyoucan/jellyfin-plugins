@@ -476,12 +476,12 @@ Check("log: count, short source, latest message", dl.Count == 2 && dl.Source == 
 var mixed = HealthRules.ScanLog(new[] { "[2026-12-07 08:00:00.000 +00:00] [ERR] [1] Main: Database is locked", "[2026-12-07 08:01:00.000 +00:00] [FTL] [1] Main: Database is locked" }, DateTime.MinValue);
 Check("log: a message logged as an error and as fatal: one group, one of its two entries fatal", mixed.Count == 1 && mixed[0].Count == 2 && mixed[0].FatalCount == 1 && mixed[0].Fatal,
     string.Join(" | ", mixed.Select(g => $"{g.Count} {g.FatalCount}")));
-// A log written without the thread's id (a logging.json of one's own): Health counts the errors the Server log page
-// shows as errors, line for line.
-string[] noThread = ["[2026-12-07 08:00:00.000 +00:00] [ERR] Emby.Server.Implementations.Library.LibraryManager: No thread here", "[2026-12-07 08:01:00.000 +00:00] [WRN] Main: Only a warning"];
+// A log written without the thread's id: Health counts the errors the Server log page shows as errors, line for
+// line, each with no source (in such a format the words before a colon are the message's own).
+string[] noThread = ["[2026-12-07 08:00:00.000 +00:00] [ERR] No thread here", "[2026-12-07 08:01:00.000 +00:00] [WRN] Only a warning"];
 var noThreadGroups = HealthRules.ScanLog(noThread, DateTime.MinValue);
 var noThreadErrors = LogReader.Entries(noThread.Select((l, i) => ((long)i, l))).Count(e => e.Level == "Error");
-Check("log: an error without the thread's id counted, as the log page reads it", noThreadGroups.Count == 1 && noThreadGroups[0].Source == "LibraryManager" && noThreadErrors == 1,
+Check("log: an error without the thread's id counted, as the log page reads it", noThreadGroups.Count == 1 && noThreadGroups[0].Source == string.Empty && noThreadErrors == 1,
     $"{noThreadGroups.Count} groups, the page reads {noThreadErrors} errors");
 // Jellyfin's older default file formats, which a logging.json kept from then still writes: "[{Level:u3}] {Message}", with
 // no thread and no source (Jellyfin 12.4 knows them: Jellyfin.Server/Migrations/Routines/
@@ -489,6 +489,13 @@ Check("log: an error without the thread's id counted, as the log page reads it",
 // error about two items is one group, and the page shows it with its level and no source.
 string[] noSource = ["[2026-12-07 08:00:00.000 +00:00] [ERR] Error processing request for item 1234: Not found", "[2026-12-07 08:01:00.000 +00:00] [ERR] Error processing request for item 5678: Not found"];
 var noSourceGroups = HealthRules.ScanLog(noSource, DateTime.MinValue);
+// ...nor a first word that runs into the colon, a file's name: no source ("mkv"), on Health or on the page.
+string[] fileFirstLines = ["[2026-12-07 08:00:00.000 +00:00] [ERR] Movie.2020.mkv: probe failed", "[2026-12-07 08:01:00.000 +00:00] [ERR] Show.S01E02.mkv: probe failed"];
+var fileFirst = HealthRules.ScanLog(fileFirstLines, DateTime.MinValue);
+var fileFirstEntry = LogReader.Entries(fileFirstLines.Select((l, i) => ((long)i, l))).First();
+Check("log: an older format's error starting with a file's name: no source taken from it", fileFirst.Count > 0 && fileFirst.All(g => g.Source == string.Empty)
+    && fileFirstEntry is { Level: "Error", Source: null, Message: "Movie.2020.mkv: probe failed" },
+    string.Join(" | ", fileFirst.Select(g => $"{g.Source}: {g.Message} x{g.Count}")) + $" / {fileFirstEntry.Source}");
 var noSourceEntry = LogReader.Entries(noSource.Select((l, i) => ((long)i, l))).First();
 Check("log: an older format's error, with no source: one group for alike messages, the page's entry with its level, no source, the whole message",
     noSourceGroups.Count == 1 && noSourceGroups[0].Count == 2 && noSourceGroups[0].Source == string.Empty

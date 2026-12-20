@@ -26,13 +26,14 @@ public static partial class LogReader
     };
 
     /// <summary>
-    /// A line that starts an entry in Jellyfin's log: its time, level (VRB to FTL), thread id and source when the format
-    /// has them, and message (Jellyfin 12.4's outputTemplate: Jellyfin.Server/Resources/Configuration/logging.json:32).
-    /// A source is a type's name (SourceContext): Jellyfin's older default formats wrote none, "[{Level:u3}] {Message}"
-    /// (Jellyfin.Server/Migrations/Routines/20250420060000_CreateUserLoggingConfigFile.cs:28-32), so a message's own
-    /// words before a colon aren't taken for one. The one parser of a line: the Server log page's and Health's.
+    /// A line that starts an entry in Jellyfin's log: its time, level (VRB to FTL), and, where the format has them, the
+    /// thread's id and the source, then the message (Jellyfin 12.4's outputTemplate: Jellyfin.Server/Resources/
+    /// Configuration/logging.json:32, "[{ThreadId}] {SourceContext}: {Message}"). The format tells whether a source is
+    /// there: Jellyfin's older default formats, "[{Level:u3}] {Message}" (Jellyfin.Server/Migrations/Routines/
+    /// 20250420060000_CreateUserLoggingConfigFile.cs:28-32), wrote neither, so without the thread's id the whole rest is
+    /// the message, whatever comes before a colon in it. The one parser of a line: the Server log page's and Health's.
     /// </summary>
-    [GeneratedRegex(@"^\[(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d\d:\d\d)?)\] \[(?<level>VRB|DBG|INF|WRN|ERR|FTL)\] (?:\[[^\]]*\] )?(?:(?<source>[\w.`+]+): )?(?<message>.*)$")]
+    [GeneratedRegex(@"^\[(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d\d:\d\d)?)\] \[(?<level>VRB|DBG|INF|WRN|ERR|FTL)\] (?:\[[^\]]*\] (?<source>[^:\[\]]+?): )?(?<message>.*)$")]
     internal static partial Regex EntryLine();
 
     /// <summary>The rank of a level (0 Verbose to 5 Fatal), or -1 for none.</summary>
