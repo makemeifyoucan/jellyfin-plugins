@@ -5520,7 +5520,7 @@ Check("visibility: a book whose check fails answers 503, and so does Locate; a l
 // managed, a book and a book list answer 503 while no build has worked, and Recently Added's pass is tried again.
 SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromMilliseconds(300));
 var listReadAgainAfter = BookIndex.ListReadAgainAfter;
-BookIndex.ListReadAgainAfter = TimeSpan.FromMilliseconds(50); // the reads again below come within the default's window
+BookIndex.ListReadAgainAfter = TimeSpan.FromSeconds(1); // the checks within the window below have a second (final round)
 var neverIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
 var neverSvc = new BookService(neverIndex, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance);
 var neverBooks = new BooksController(neverSvc, users, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance) { ControllerContext = controller.ControllerContext };
@@ -5577,6 +5577,7 @@ catch (LibrariesUnreadableException)
 
 var lateInterval = BookIndex.MinRebuildInterval;
 BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
+BookIndex.ListReadAgainAfter = TimeSpan.FromMilliseconds(50); // from here on: the reads again come after a short window
 Thread.Sleep(100);
 var lateOnceRead = Code(lateBooks.GetBook(lateId));
 var lateListed = Listed(lateBooks.GetBooks(null, null, null, null, null));
@@ -5641,22 +5642,38 @@ Check("index never built: a build that fails with the list read is tried again a
 
 // A first build whose list read blocks, then fails: the retry waits for the list's own window, counted from the
 // failure, rather than failing at once on the standing failure and putting the next try off again (fix round 1).
-BookIndex.ListReadAgainAfter = TimeSpan.FromMilliseconds(400);
+BookIndex.ListReadAgainAfter = TimeSpan.FromSeconds(1);
 var stallIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
 failVirtualFolders = true;
 listFailAfterMs = 300;
 var stallStart = DateTime.UtcNow;
-var stallWhileFailing = stallIndex.FindByAnyId(firstBook.Files[0].Id); // attempt at 0, failure at 300 ms
+var stallWhileFailing = stallIndex.FindByAnyId(firstBook.Files[0].Id); // attempt at 0, failure at 300 ms or later
 listFailAfterMs = 0;
 failVirtualFolders = false;
 Thread.Sleep(Math.Max(0, 500 - (int)(DateTime.UtcNow - stallStart).TotalMilliseconds));
-var stallInWindow = stallIndex.FindByAnyId(firstBook.Files[0].Id); // 500 ms: the failure still stands
-Thread.Sleep(Math.Max(0, 780 - (int)(DateTime.UtcNow - stallStart).TotalMilliseconds));
-var stallAfter = stallIndex.FindByAnyId(firstBook.Files[0].Id); // 780 ms: past the failure's window
+var stallInWindow = stallIndex.FindByAnyId(firstBook.Files[0].Id); // 500 ms: the failure (window 1 s) still stands
+Thread.Sleep(Math.Max(0, 1800 - (int)(DateTime.UtcNow - stallStart).TotalMilliseconds));
+var stallAfter = stallIndex.FindByAnyId(firstBook.Files[0].Id); // 1.8 s: past the failure's window
 stallIndex.Dispose();
 BookIndex.ListReadAgainAfter = TimeSpan.FromMilliseconds(50);
 Check("index never built: a stalled list read that fails is tried again once its window from the failure has passed",
     stallWhileFailing is null && stallInWindow is null && stallAfter?.Id == firstBook.Id, $"{stallWhileFailing?.Id} {stallInWindow?.Id} {stallAfter?.Id}");
+
+// A stalled list read that fails after an Invalidate doesn't undo it: the read right after the Invalidate still reads
+// the list (final round).
+var raceIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+failVirtualFolders = true;
+listFailAfterMs = 400;
+var raceStalled = Task.Run(() => raceIndex.IsManagedPath($"{Root}/Someone/Book/a.m4b")); // fails at about 400 ms
+Thread.Sleep(150);
+listFailAfterMs = 0;
+failVirtualFolders = false;
+raceIndex.Invalidate();
+await raceStalled;
+var raceRead = raceIndex.TryGetLibraries(out var raceLibs);
+raceIndex.Dispose();
+Check("library list: a stalled read that fails after an Invalidate doesn't keep the next read from reading",
+    raceRead && raceLibs.Count == 1, $"{raceRead} {raceLibs.Count}");
 
 // A flush whose first lookup misses in the index never built, the list reading again during the second: the books
 // missed in the index never built wait for the next flush rather than being dropped (review round 1: a first build that

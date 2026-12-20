@@ -39,6 +39,7 @@ public sealed partial class BookIndex : IDisposable
     // inside ListReadAgainAfter of it answer as that read did: a library scan raises thousands of events, each asking
     // IsManagedPath (dogear-library-list-failure-cached). Logged at the first failure only, until a read works.
     private long _listFailedTicks;
+    private long _invalidations; // counts Invalidate: a read that fails after one began before it leaves no window
 
     /// <summary>
     /// Raised (on a worker thread) after the index has been rebuilt from the library.
@@ -208,6 +209,7 @@ public sealed partial class BookIndex : IDisposable
     public void Invalidate()
     {
         _libraries = null;
+        Interlocked.Increment(ref _invalidations);
         Interlocked.Exchange(ref _listFailedTicks, 0);
         _forceRebuild = true;
         Interlocked.Increment(ref _changes);
@@ -263,6 +265,7 @@ public sealed partial class BookIndex : IDisposable
             return libs;
         }
 
+        var invalidations = Interlocked.Read(ref _invalidations);
         var wanted = Plugin.Config.LibraryIds ?? Array.Empty<Guid>();
         var list = new List<(Guid, string, string[])>();
         try
@@ -280,7 +283,11 @@ public sealed partial class BookIndex : IDisposable
         }
         catch (Exception ex)
         {
-            Interlocked.Exchange(ref _listFailedTicks, DateTime.UtcNow.Ticks);
+            if (Interlocked.Read(ref _invalidations) == invalidations)
+            {
+                Interlocked.Exchange(ref _listFailedTicks, DateTime.UtcNow.Ticks);
+            }
+
             if (failed == 0)
             {
                 _logger.LogWarning(ex, "Could not read the library list (not logged again until it reads)");
