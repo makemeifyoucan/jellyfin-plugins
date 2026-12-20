@@ -150,11 +150,9 @@ public sealed class SessionsService
             playing.AudioDirect = t.IsAudioDirect;
             playing.ToVideoCodec = t.VideoCodec;
             playing.ToAudioCodec = t.AudioCodec;
-            playing.ToContainer = t.Container;
             playing.ToWidth = t.Width;
             playing.ToHeight = t.Height;
             playing.Bitrate = t.Bitrate;
-            playing.Framerate = t.Framerate;
             playing.Hardware = t.HardwareAccelerationType?.ToString();
             playing.Reasons = ReasonNames(t.TranscodeReasons);
         }
@@ -178,7 +176,6 @@ public sealed class SessionsService
             playing.FromHdr = video is not null && video.VideoRangeType.ToString() is var range && range != "SDR" && range != "Unknown" ? range : null;
             playing.FromAudioCodec = audio?.Codec;
             playing.FromAudioChannels = audio?.Channels;
-            playing.FromBitrate = video?.BitRate ?? audio?.BitRate;
         }
         catch (Exception ex)
         {

@@ -104,21 +104,15 @@ public sealed class PlayingLine
 
     public int? FromAudioChannels { get; set; }
 
-    public int? FromBitrate { get; set; }
-
     public string? ToVideoCodec { get; set; }
 
     public string? ToAudioCodec { get; set; }
-
-    public string? ToContainer { get; set; }
 
     public int? ToWidth { get; set; }
 
     public int? ToHeight { get; set; }
 
     public int? Bitrate { get; set; }
-
-    public float? Framerate { get; set; }
 
     /// <summary>
     /// Gets or sets the server's hardware acceleration setting (Jellyfin's HardwareAccelerationType: none, vaapi, qsv,
