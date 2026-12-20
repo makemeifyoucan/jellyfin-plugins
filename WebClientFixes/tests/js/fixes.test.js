@@ -1052,7 +1052,7 @@ async function speedChanges(fixes, opts = {}) {
         check('wrapper guard: a function jellyfin-web calls often runs through one link at most (a table of handlers is one)', !crowded.length, crowded.join());
         const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
         const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
-        const player = 'player.play:5,player.getDeviceProfile:1';
+        const player = 'player.play:4,player.getDeviceProfile:1';
         const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:1,playQueueManager.setPlaylist:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
             'Storage.setItem:1,Events.trigger:1,playbackManager.play:3,playbackManager.stop:2,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
@@ -6976,14 +6976,13 @@ async function speedChanges(fixes, opts = {}) {
 
     // ================================================================ repeat-mode (#6908, #8595)
     // playbackManager as far as the repeat mode goes (jellyfin-web v12.4 playbackmanager.js, playqueuemanager.js): once
-    // the test settles it, a play starts its item in its player (the current one, or o.to: play(streamInfo)), then
-    // hands its items to the queue's setPlaylist, which gives them new PlaylistItemIds and sets RepeatNone (opts.keeps:
+    // the test settles it, a play starts its item in its player (the current one, or o.to: its streamInfo set on it,
+    // then play(streamInfo)), then hands its items to the queue's setPlaylist, which gives them new PlaylistItemIds and sets RepeatNone (opts.keeps:
     // a Jellyfin that keeps the mode); then that player is made current and the start reported (playbackstart) with the
-    // mode then (startedWith), and play's promise settles. setRepeatMode sets the queue's mode and triggers
+    // mode then (startedWith), its stream marked started, and play's promise settles. getPlayers: every player seen. setRepeatMode sets the queue's mode and triggers
     // repeatmodechange on the player.
     const tracks = (...ids) => ids.map(song);
     let repeatEntry = 0;
-    const withPlay = player => player && Object.assign(player, { play: player.play || (() => Promise.resolve()) });
     const repeatPm = (ev, player, opts = {}) => {
         const queue = {
             list: [], mode: 'RepeatNone',
@@ -6996,18 +6995,21 @@ async function speedChanges(fixes, opts = {}) {
             setRepeatMode(mode) { this.mode = mode; }
         };
         return currentPm(player, {
-            _playQueueManager: queue, starts: [],
+            _playQueueManager: queue, starts: [], players: player ? [player] : [],
+            getPlayers() { return this.players.slice(); },
             play(o) {
                 let go;
                 const started = new Promise((resolve, reject) => { go = { resolve, reject }; });
                 this.starts.push(go);
-                const to = withPlay(o.to || this._currentPlayer), item = o.items[o.startIndex || 0];
-                return started.then(() => to && to.play({ item, resetSubtitleOffset: true })).then(() => {
+                const to = o.to || this._currentPlayer, streamInfo = { item: o.items[o.startIndex || 0], resetSubtitleOffset: true };
+                if (to && this.players.indexOf(to) < 0) { this.players.push(to); }
+                return started.then(() => { if (to) { to.streamInfo = streamInfo; } }).then(() => {
                     queue.setPlaylist(o.items);
                     this.startedWith = queue.getRepeatMode();
                     if (to) {
                         this._currentPlayer = to;
                         ev.trigger(this, 'playbackstart', [to]);
+                        streamInfo.started = true;
                     }
                 });
             },
@@ -7024,7 +7026,7 @@ async function speedChanges(fixes, opts = {}) {
         pm._playQueueManager.setPlaylist(opts.queue || tracks('a', 'b', 'c', 'd'));
         pm._playQueueManager.mode = mode;
         if (pm._currentPlayer) {
-            ev.trigger(pm, 'playbackstart', [withPlay(pm._currentPlayer)]); // the queue's first item started in it
+            pm._currentPlayer.streamInfo = { item: pm._playQueueManager.list[0], started: true }; // the queue's first item
         }
         return Object.assign(r, { ev, pm });
     };
