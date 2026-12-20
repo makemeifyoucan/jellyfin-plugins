@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -89,16 +90,36 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
         }
 
         _index.Invalidate();
-        var found = ids.Select(id => (Id: id, Book: _index.FindByAnyId(id))).ToList();
+        var found = new List<(Guid Id, Book? Book)>();
+        var unsure = new List<Guid>(); // ids not found that may be books the index doesn't hold yet
+        foreach (var id in ids)
+        {
+            try
+            {
+                found.Add((id, _index.FindListed(id)));
+            }
+            catch (LibrariesUnreadableException)
+            {
+                unsure.Add(id);
+            }
+        }
+
         if (!_index.IsCurrent)
         {
-            // The rebuild failed (Jellyfin's library list can't be read, say): an id not found may be a book the index
-            // doesn't hold yet, so it waits for the next flush rather than being dropped.
-            foreach (var (id, _) in found.Where(f => f.Book is null))
-            {
-                _pending[id] = 0;
-            }
+            // The rebuild failed (Jellyfin's library list can't be read, say). FindListed refuses a miss in an index never
+            // built, so an id looked up before a first build that works partway through the loop waits too, though the
+            // index is current by then.
+            unsure.AddRange(found.Where(f => f.Book is null).Select(f => f.Id));
+        }
 
+        // Each waits for the next flush rather than being dropped.
+        foreach (var id in unsure)
+        {
+            _pending[id] = 0;
+        }
+
+        if (unsure.Count > 0)
+        {
             QuietAgain();
         }
 

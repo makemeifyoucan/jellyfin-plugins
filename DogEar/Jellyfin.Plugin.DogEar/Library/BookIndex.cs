@@ -34,9 +34,9 @@ public sealed partial class BookIndex : IDisposable
     private volatile bool _forceRebuild;
     private volatile bool _forcedBuilding; // the rebuild running is one Invalidate asked for
     private volatile Libraries? _libraries;
-    // When a read of the list failed, in UTC ticks (0: the last read worked, or Invalidate came since). Reads inside
-    // ListReadAgainAfter of it answer as that read did, unread and unlogged: a library scan raises thousands of events,
-    // each asking IsManagedPath (dogear-library-list-failure-cached).
+    // When the list was last read and failed, in UTC ticks (0: the last read worked, or Invalidate came since). Reads
+    // inside ListReadAgainAfter of it answer as that read did: a library scan raises thousands of events, each asking
+    // IsManagedPath (dogear-library-list-failure-cached). Logged at the first failure only, until a read works.
     private long _listFailedTicks;
 
     /// <summary>
@@ -47,8 +47,11 @@ public sealed partial class BookIndex : IDisposable
     /// <summary>Gets or sets the shortest time between two rebuilds (a library scan raises thousands of changes).</summary>
     public static TimeSpan MinRebuildInterval { get; set; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>Gets or sets how long a failed read of the library list stands before the list is read again (tests shorten it).</summary>
-    public static TimeSpan ListReadAgainAfter { get; set; } = TimeSpan.FromSeconds(5);
+    /// <summary>
+    /// Gets or sets how long a failed read of the library list stands before the list is read again, and, until a build
+    /// has worked, how long after a failed build the next is tried (tests shorten it).
+    /// </summary>
+    public static TimeSpan ListReadAgainAfter { get; set; } = TimeSpan.FromSeconds(1);
 
     public BookIndex(ILibraryManager libraryManager, BookOverrides overrides, ILogger<BookIndex> logger)
     {
@@ -82,12 +85,10 @@ public sealed partial class BookIndex : IDisposable
     }
 
     // While no build has worked yet (the library list couldn't be read, or a build failed, and the next try waits for
-    // MinRebuildInterval), an empty index says nothing about which books there are (R4). Asked of the snapshot read, not
+    // ListReadAgainAfter), an empty index says nothing about which books there are (R4). Asked of the snapshot read, not
     // the field: a first build that lands meanwhile doesn't make an answer from the empty one pass.
     private static Snapshot Listed(Snapshot snap) =>
-        Unbuilt(snap) ? throw new LibrariesUnreadableException() : snap;
-
-    private static bool Unbuilt(Snapshot snap) => ReferenceEquals(snap, Snapshot.Empty);
+        ReferenceEquals(snap, Snapshot.Empty) ? throw new LibrariesUnreadableException() : snap;
 
     /// <summary>
     /// Whether a path is one of the managed libraries' folders or inside one. While the list can't be read (none read
@@ -171,24 +172,9 @@ public sealed partial class BookIndex : IDisposable
     }
 
     /// <summary>
-    /// Maps any related id (book id, chapter file id, book folder id, disc sub-folder id) to its book. A miss while no
-    /// build has worked yet builds the index now if the library list reads (dogear-playback-before-first-index): playback
-    /// reports have no one to answer 503 to, and a book's start, progress or finish would otherwise be lost as "not a
-    /// book" until MinRebuildInterval has passed since the failed build. Not when a list read before is cached: the build
-    /// failed for another reason, and forcing one more on every miss would walk the library on every report.
+    /// Maps any related id (book id, chapter file id, book folder id, disc sub-folder id) to its book.
     /// </summary>
-    public Book? FindByAnyId(Guid id)
-    {
-        var snap = GetSnapshot();
-        var book = FindIn(snap, id);
-        if (book is null && Unbuilt(snap) && _libraries is null && TryCurrentLibraries(fresh: true) is not null)
-        {
-            ForceRebuild();
-            book = FindIn(GetSnapshot(), id);
-        }
-
-        return book;
-    }
+    public Book? FindByAnyId(Guid id) => FindIn(GetSnapshot(), id);
 
     private Book? FindIn(Snapshot snap, Guid id)
     {
@@ -225,11 +211,6 @@ public sealed partial class BookIndex : IDisposable
     {
         _libraries = null;
         Interlocked.Exchange(ref _listFailedTicks, 0);
-        ForceRebuild();
-    }
-
-    private void ForceRebuild()
-    {
         _forceRebuild = true;
         Interlocked.Increment(ref _changes);
     }
@@ -269,8 +250,8 @@ public sealed partial class BookIndex : IDisposable
     private Libraries CurrentLibraries() => TryCurrentLibraries() ?? Libraries.None;
 
     // The list, read at most once a minute; the one read before when a read fails; null when a read fails with none.
-    // A failed read stands for ListReadAgainAfter, and is logged once in it; fresh reads again inside it all the same.
-    private Libraries? TryCurrentLibraries(bool fresh = false)
+    // A failed read stands for ListReadAgainAfter.
+    private Libraries? TryCurrentLibraries()
     {
         var libs = _libraries;
         if (libs is not null && DateTime.UtcNow - libs.Read < LibrariesLifetime)
@@ -279,8 +260,7 @@ public sealed partial class BookIndex : IDisposable
         }
 
         var failed = Interlocked.Read(ref _listFailedTicks);
-        var standing = failed != 0 && DateTime.UtcNow.Ticks - failed < ListReadAgainAfter.Ticks;
-        if (standing && !fresh)
+        if (failed != 0 && DateTime.UtcNow.Ticks - failed < ListReadAgainAfter.Ticks)
         {
             return libs;
         }
@@ -302,10 +282,10 @@ public sealed partial class BookIndex : IDisposable
         }
         catch (Exception ex)
         {
-            if (!standing)
+            Interlocked.Exchange(ref _listFailedTicks, DateTime.UtcNow.Ticks);
+            if (failed == 0)
             {
-                Interlocked.Exchange(ref _listFailedTicks, DateTime.UtcNow.Ticks);
-                _logger.LogWarning(ex, "Could not read the library list");
+                _logger.LogWarning(ex, "Could not read the library list (not logged again until it reads)");
             }
 
             return libs;
@@ -342,7 +322,10 @@ public sealed partial class BookIndex : IDisposable
         try
         {
             var changes = Interlocked.Read(ref _changes);
-            if (changes != _builtFrom && (_forceRebuild || DateTime.UtcNow - _attemptUtc > MinRebuildInterval))
+            // Until a build has worked, the next is tried as soon as the list may read again: a book's playback reports
+            // meanwhile are lost as "not a book" (dogear-playback-before-first-index).
+            var interval = _builtFrom == 0 ? ListReadAgainAfter : MinRebuildInterval;
+            if (changes != _builtFrom && (_forceRebuild || DateTime.UtcNow - _attemptUtc > interval))
             {
                 // Cleared before building: an Invalidate that arrives meanwhile asks for one more. Marked as a forced
                 // build first, so a reader never sees neither.
