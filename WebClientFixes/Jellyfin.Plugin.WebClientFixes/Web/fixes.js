@@ -5257,19 +5257,23 @@
         return mode;
     }
 
-    // Whether the play now replacing the queue starts in one of Jellyfin's queued players: the play's player holds a
-    // stream of one of items that hasn't started (a reload made while it opens, too), and no other plugin's player
-    // does (the play may be its). A stream of other items (a start that hung) says nothing of this play.
+    // Whether the play now replacing the queue starts in one of Jellyfin's queued players: one of them holds a stream
+    // of one of items that hasn't started (a reload made while it opens, too), and no other plugin's player holds an
+    // unstarted stream of one of items itself (the play's stream carries the play's own item object, or a copy for an
+    // item with versions: getItemOfMediaSource, playbackmanager.js 2988-3008), which would make the play its. A stream
+    // left over from a start that hung holds an older object, or other items, and says nothing of this play.
     function startsInJellyfins(pm, items) {
         var ids = items.map(function (i) { return idOf(i && i.Id); }), ours = false;
         var players = typeof pm.getPlayers === 'function' ? pm.getPlayers() : [];
         for (var i = 0; i < players.length; i++) {
             var s = players[i] && players[i].streamInfo;
-            if (s && !s.started && ids.indexOf(idOf(streamItem(s))) >= 0) {
-                if (!queuedPlayer(players[i])) {
-                    return false;
-                }
-                ours = true;
+            if (!s || s.started) {
+                continue;
+            }
+            if (queuedPlayer(players[i])) {
+                ours = ours || ids.indexOf(idOf(streamItem(s))) >= 0;
+            } else if (items.indexOf(s.item) >= 0) {
+                return false;
             }
         }
         return ours;

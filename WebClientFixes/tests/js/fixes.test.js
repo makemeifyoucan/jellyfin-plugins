@@ -7127,6 +7127,12 @@ async function speedChanges(fixes, opts = {}) {
         const audio = pm._currentPlayer;
         await replay(pm, tracks('a', 'b', 'c', 'd'), () => { audio.streamInfo = { item: song('c'), resetSubtitleOffset: false }; });
         check('repeat-mode: a reload made while the item opens: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 2, pm.getRepeatMode());
+        // Final round: such a stream of one of the items again (an audiobook's file in the playlist, its start hung
+        // earlier) is still not this play's, whose stream holds the play's own item object (getItemOfMediaSource,
+        // playbackmanager.js 2988-2991).
+        other.streamInfo = { item: song('b'), resetSubtitleOffset: true };
+        await replay(pm, tracks('a', 'b', 'c', 'd'));
+        check('repeat-mode: another plugin\'s player holding a hung stream of one of the items: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 3, pm.getRepeatMode());
     });
     test('repeat-mode', async check => {
         // Review round 1: items with no Id (playTrailers' remote trailers: Name and Url) are not the same items.
