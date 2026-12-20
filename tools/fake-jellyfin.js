@@ -1687,37 +1687,39 @@ function makePlaybackManager(window, player, options) {
                 resolve(remote.play(o));
             });
         }
-        const items = (o.items || o.ids.map(id => (options.library || {})[id])).slice();
-        // the start index adjusted for additional parts (2147-2155; each item is one here): past the items it reads
-        // none, a TypeError; a negative one becomes 0
-        if (o.startIndex) {
-            let adjusted = 0;
-            for (let i = 0; i < o.startIndex; i++) {
-                if (!items[i]) {
-                    return window.Promise.reject(new TypeError("Cannot read properties of undefined (reading 'length')"));
-                }
-                adjusted++;
-            }
-            o.startIndex = adjusted;
-        }
-        let index = o.startIndex || 0;
-        if (!items[index]) {
-            index = 0;
-        }
-        const first = items[index];
-        if (!first) {
-            return Promise.reject(new Error('nothing to play'));
-        }
+        // by ids, the server's answer: the items it finds (getItemsForPlayback, 134-158), with no hole for one it doesn't
+        const items = o.items ? o.items.slice() : o.ids.map(id => (options.library || {})[id]).filter(Boolean);
         const refused = listed && items.map(item => item && unmodelled(item)).find(Boolean);
         if (refused) {
             return window.Promise.reject(refused);
         }
-        if (listed && first.MediaType === 'Book') { // playWithIntros (2343-2345)
-            return later(undefined, 'items').then(() => playOther(items, o));
-        }
-        first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method, mediaSourceId: o.mediaSourceId };
-        return later(undefined, 'items').then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));
+        // Once the items are fetched (the items' wait), the start (2147-2155, then playWithIntros 2328-2345)
+        return later(undefined, 'items').then(() => {
+            const index = startIndex(items, o);
+            const first = items[index];
+            if (!first) {
+                throw new Error('nothing to play');
+            }
+            if (listed && first.MediaType === 'Book') {
+                return playOther(items, o);
+            }
+            first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method, mediaSourceId: o.mediaSourceId };
+            return playInternal(first, first.playOptions, () => setPlaylist(items, index));
+        });
     };
+    // play()'s start index, adjusted for additional parts (2147-2155; each item is one here): past the items it reads
+    // none, a TypeError; a negative one becomes 0. Then playWithIntros' (2328-2335): one with no item is 0.
+    function startIndex(items, o) {
+        if (o.startIndex) {
+            for (let i = 0; i < o.startIndex; i++) {
+                if (!items[i]) {
+                    throw new TypeError("Cannot read properties of undefined (reading 'length')");
+                }
+            }
+            o.startIndex = Math.max(0, o.startIndex);
+        }
+        return items[o.startIndex || 0] ? o.startIndex || 0 : 0;
+    }
     // What jellyfin-web queues for the items given, by the first one's type (translateItemsForPlayback,
     // `playbackmanager.js:1824`): a lone Episode, the series' episodes from it on (getEpisodePlaybackPromise, 2056); a
     // Photo, its folder's (getNonItemTypePromise, 1928); each a new item. Otherwise the items themselves.

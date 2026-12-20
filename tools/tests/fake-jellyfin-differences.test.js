@@ -816,6 +816,22 @@ async function aBookPlaysByItsAddress() {
     const past = await t.pm.play({ items: [song('s9')], startIndex: 3 }).then(() => 'resolved', e => e.name);
     check(name + 'any play with a start index past the items rejects with a TypeError, before anything plays', past === 'TypeError'
         && t.pm.playbackInfos.length === 0, past);
+    // ...once the items are fetched (2141-2155): after the items' wait
+    t.pm.hold('items');
+    let settledAs = null;
+    t.pm.play({ items: [song('s9')], startIndex: 3 }).then(() => { settledAs = 'resolved'; }, e => { settledAs = e.name; });
+    await turns();
+    const whileHeld = settledAs;
+    t.pm.unhold('items');
+    t.pm.release('items');
+    await turns();
+    check(name + "a start index past the items: the play waits for the items, then rejects", whileHeld === null && settledAs === 'TypeError', [whileHeld, settledAs]);
+    // ...and the server leaves out an id it can't find (getItemsForPlayback, 134-158): the list has no hole
+    const u = listPage({ library: { a1: song('a1'), a2: song('a2') } });
+    await u.pm.play({ ids: ['gone', 'a1', 'a2'], serverId: 'srv1', startIndex: 1 });
+    await turns();
+    check(name + 'a play by ids with one the library lacks: the others, from the start index', u.pm.playbackInfos.map(i => i.itemId).join() === 'a2'
+        && u.pm.getCurrentPlaylistIndex() === 1, [u.pm.playbackInfos.map(i => i.itemId), u.pm.getCurrentPlaylistIndex()]);
 }
 
 // ---- a picked version: the player is given a copy of the item
