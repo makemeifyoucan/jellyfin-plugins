@@ -3243,6 +3243,35 @@ run(async () => {
         done(t, 'stop before change');
     }
     {
+        // A seek near the end of a transcoded file whose stream comes once the file has run out and ended (the seek
+        // late), before jellyfin-web's nextTrack (its getCurrentUser, held here): jellyfin-web still holds the ended
+        // file's stream for the next file's start (`playbackmanager.js` 12.4 lines 3585-3589), which reads
+        // currentItem(activePlayer).ServerId (3617). The refused change gives that stream back, and the next file plays.
+        const A1 = book('a1', 30), A2 = book('a2', 30), g = gatedProfile();
+        const t = await setup({ items: { a1: A1, a2: A2 }, profile: g.profile, pm: { answer: () => 'Transcode', hold: ['user'] } });
+        await t.pm.play({ items: [A1, A2], startPositionTicks: 29 * MIN });
+        await turns();
+        const el = t.el(), ended = t.pm.streamInfos[0];
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 30);
+        t.pm.seek(28 * MIN);
+        await turns();
+        t.media.finish(el, 60);
+        await turns();
+        t.clock(16000);
+        await turns();
+        const between = t.hub.item() === null && t.pm.held('user') === 1 && t.player.streamInfo === ended;
+        g.release();
+        await turns();
+        const given = t.player.streamInfo === ended && logged(t, 'stream change after a stop: not played').length === 1;
+        t.pm.release('user');
+        await turns(80);
+        check('a seek\'s stream arriving between two files: refused, the ended file\'s stream given back, and the next file plays', between && given
+            && t.hub.item() === A2 && t.pm.failedPlays.length === 0 && reportsOf(t, 'start', 'a2').length === 1 && t.pm.getCurrentPlayer() === t.player,
+        { between, given, item: t.hub.item() && t.hub.item().Id, failed: t.pm.failedPlays, starts: reportsOf(t, 'start').map(r => r.ItemId) });
+        done(t, 'stale change between files');
+    }
+    {
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode', delay: 30 } });
         await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });

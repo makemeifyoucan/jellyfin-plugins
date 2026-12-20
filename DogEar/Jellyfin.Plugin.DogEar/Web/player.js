@@ -630,6 +630,20 @@
             return Promise.resolve(base).then(deviceProfile);
         };
 
+        // jellyfin-web's stream for this player (its getPlayerData is the player: `playbackmanager.js` 12.4 lines
+        // 2163-2179), and the one it held before it last set it: a refused change of stream gives that back. Between
+        // two files that is the ended file's stream, not the null this player holds: jellyfin-web keeps it when a next
+        // file follows (lines 3585-3589), and that file's start reads its item (currentItem(activePlayer).ServerId, line
+        // 3617), which would throw on none, and that file and every later play with it
+        // (dogear-stale-change-between-files).
+        var streams = [null, null];
+        Object.defineProperty(self, 'streamInfo', {
+            configurable: true,
+            enumerable: true,
+            get: function () { return streams[1]; },
+            set: function (v) { streams = [streams[1], v]; }
+        });
+
         function fileAsked() {
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
             supersede(seeksMade, true);
@@ -640,7 +654,7 @@
 
         self.play = function (streamInfo) {
             if (streamChange(streamInfo) && staleChange(streamInfo)) {
-                self.streamInfo = opts; // jellyfin-web set it before play(): given back, so it reports nothing for it
+                self.streamInfo = streams[0]; // jellyfin-web set it before play(): given back, so it reports nothing for it
                 return Promise.resolve();
             }
             if (overtaken(streamInfo) || yields(streamInfo)) {
