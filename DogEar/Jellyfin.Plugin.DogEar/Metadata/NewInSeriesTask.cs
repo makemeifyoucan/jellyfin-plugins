@@ -40,7 +40,9 @@ public sealed class NewInSeriesTask : IScheduledTask, IConfigurableScheduledTask
 
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        if (!Plugin.StandsAside)
+        // Not on the defaults while the settings can't be read, nor while a data file can't be (Storage.DataHold):
+        // tomorrow's run does it.
+        if (!Plugin.StandsAside && !Storage.DataHold.LookupsHeld)
         {
             await _newInSeries.CheckAsync(cancellationToken).ConfigureAwait(false);
         }

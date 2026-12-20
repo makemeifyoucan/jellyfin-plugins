@@ -51,6 +51,7 @@ public sealed partial class BookIndex : IDisposable
         _libraryManager.ItemAdded += OnLibraryChanged;
         _libraryManager.ItemRemoved += OnLibraryChanged;
         _libraryManager.ItemUpdated += OnLibraryChanged;
+        Storage.DataHold.Ending += OnHoldEnding;
     }
 
     /// <summary>
@@ -60,7 +61,29 @@ public sealed partial class BookIndex : IDisposable
     public IReadOnlyList<(Guid Id, string Name, string[] Locations)> GetLibraries() => CurrentLibraries().List;
 
     /// <summary>
-    /// Whether a path is one of the managed libraries' folders or inside one.
+    /// As <see cref="GetLibraries"/>, saying when the list couldn't be read with none read before (R4): an empty list
+    /// would then be taken as "no Books library", by a build (no books), Recently Added's pass (every exclusion taken
+    /// out) or the metadata provider (a match on the file's name).
+    /// </summary>
+    /// <param name="libraries">The libraries; empty when the read failed.</param>
+    /// <returns>Whether the list was read (now or before).</returns>
+    public bool TryGetLibraries(out IReadOnlyList<(Guid Id, string Name, string[] Locations)> libraries)
+    {
+        var libs = TryCurrentLibraries();
+        libraries = libs?.List ?? (IReadOnlyList<(Guid, string, string[])>)Array.Empty<(Guid, string, string[])>();
+        return libs is not null;
+    }
+
+    // While no build has worked yet (the library list couldn't be read, or a build failed, and the next try waits for
+    // MinRebuildInterval), an empty index says nothing about which books there are (R4). Asked of the snapshot read, not
+    // the field: a first build that lands meanwhile doesn't make an answer from the empty one pass.
+    private static Snapshot Listed(Snapshot snap) =>
+        ReferenceEquals(snap, Snapshot.Empty) ? throw new LibrariesUnreadableException() : snap;
+
+    /// <summary>
+    /// Whether a path is one of the managed libraries' folders or inside one. While the list can't be read (none read
+    /// before), any path is: a library change is then counted (at worst one rebuild more) and a new file is queued, its
+    /// flush skipping what isn't a book.
     /// </summary>
     public bool IsManagedPath(string? path)
     {
@@ -69,7 +92,12 @@ public sealed partial class BookIndex : IDisposable
             return false;
         }
 
-        foreach (var root in CurrentLibraries().Roots)
+        if (TryCurrentLibraries() is not { } libs)
+        {
+            return true;
+        }
+
+        foreach (var root in libs.Roots)
         {
             if (path.StartsWith(root, StringComparison.Ordinal)
                 && (path.Length == root.Length || path[root.Length] == Path.DirectorySeparatorChar || path[root.Length] == Path.AltDirectorySeparatorChar))
@@ -89,11 +117,19 @@ public sealed partial class BookIndex : IDisposable
     /// <summary>
     /// All books of every managed library, or of one.
     /// </summary>
-    public IReadOnlyList<Book> GetBooks(Guid? libraryId = null)
-    {
-        var snap = GetSnapshot();
-        return libraryId is null ? snap.Books : snap.Books.Where(b => b.LibraryId.Equals(libraryId.Value)).ToList();
-    }
+    public IReadOnlyList<Book> GetBooks(Guid? libraryId = null) => BooksIn(GetSnapshot(), libraryId);
+
+    /// <summary>Gets a value indicating whether the index holds every library change counted (its last build worked).</summary>
+    public bool IsCurrent => Interlocked.Read(ref _changes) == Interlocked.Read(ref _builtFrom);
+
+    /// <summary>
+    /// <see cref="GetBooks"/> for an answer that says which books there are: throws <see cref="LibrariesUnreadableException"/>
+    /// while no index build has worked yet.
+    /// </summary>
+    public IReadOnlyList<Book> GetListedBooks(Guid? libraryId = null) => BooksIn(Listed(GetSnapshot()), libraryId);
+
+    private static IReadOnlyList<Book> BooksIn(Snapshot snap, Guid? libraryId) =>
+        libraryId is null ? snap.Books : snap.Books.Where(b => b.LibraryId.Equals(libraryId.Value)).ToList();
 
     /// <summary>
     /// The path-independent key of a file in the index, if known.
@@ -110,11 +146,28 @@ public sealed partial class BookIndex : IDisposable
     }
 
     /// <summary>
-    /// Maps any related id (book id, chapter file id, book folder id, disc sub-folder id) to its book.
+    /// <see cref="FindByAnyId"/> for an answer that says whether an id is a book: on a miss, throws
+    /// <see cref="LibrariesUnreadableException"/> while no index build has worked yet.
     /// </summary>
-    public Book? FindByAnyId(Guid id)
+    public Book? FindListed(Guid id)
     {
         var snap = GetSnapshot();
+        var book = FindIn(snap, id);
+        if (book is null)
+        {
+            _ = Listed(snap); // a miss in an index never built says nothing
+        }
+
+        return book;
+    }
+
+    /// <summary>
+    /// Maps any related id (book id, chapter file id, book folder id, disc sub-folder id) to its book.
+    /// </summary>
+    public Book? FindByAnyId(Guid id) => FindIn(GetSnapshot(), id);
+
+    private Book? FindIn(Snapshot snap, Guid id)
+    {
         if (snap.ById.TryGetValue(id, out var b) || snap.ByFileId.TryGetValue(id, out b))
         {
             return b;
@@ -156,6 +209,22 @@ public sealed partial class BookIndex : IDisposable
         _libraryManager.ItemAdded -= OnLibraryChanged;
         _libraryManager.ItemRemoved -= OnLibraryChanged;
         _libraryManager.ItemUpdated -= OnLibraryChanged;
+        Storage.DataHold.Ending -= OnHoldEnding;
+    }
+
+    // Once every data file reads, the index is read again: the edits read show, and Rebuilt runs what waited (the pending
+    // migrations, RenameTracker), with no library change or request needed.
+    private void OnHoldEnding()
+    {
+        try
+        {
+            Invalidate();
+            GetBooks();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar: could not rebuild the book index after its data could be read again");
+        }
     }
 
     // Scans of other libraries raise thousands of these; only changes inside the audiobook folders matter.
@@ -167,7 +236,10 @@ public sealed partial class BookIndex : IDisposable
         }
     }
 
-    private Libraries CurrentLibraries()
+    private Libraries CurrentLibraries() => TryCurrentLibraries() ?? Libraries.None;
+
+    // The list, read at most once a minute; the one read before when a read fails; null when a read fails with none.
+    private Libraries? TryCurrentLibraries()
     {
         var libs = _libraries;
         if (libs is not null && DateTime.UtcNow - libs.Read < LibrariesLifetime)
@@ -193,7 +265,7 @@ public sealed partial class BookIndex : IDisposable
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Could not read the library list");
-            return libs ?? new Libraries(list);
+            return libs;
         }
 
         libs = new Libraries(list);
@@ -276,6 +348,8 @@ public sealed partial class BookIndex : IDisposable
 
     private sealed class Libraries
     {
+        public static readonly Libraries None = new(new List<(Guid, string, string[])>());
+
         public Libraries(List<(Guid, string, string[])> list)
         {
             List = list;

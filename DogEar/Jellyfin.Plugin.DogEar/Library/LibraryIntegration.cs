@@ -24,12 +24,24 @@ public sealed class LibraryIntegration : IHostedService
     private readonly ILogger<LibraryIntegration> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    // Set as the plugin is uninstalled: no pass adds an exclusion after it (gap 4). Never cleared: Jellyfin removes the
+    // plugin at its next start.
+    private volatile bool _uninstalled;
+
+    // A pass that found the library list unreadable runs again after RetryAfter; StopAsync stops it (a Restart).
+    private readonly object _retryLock = new();
+    private Timer? _retry;
+    private bool _stopped;
+
     public LibraryIntegration(IUserManager users, BookIndex index, ILogger<LibraryIntegration> logger)
     {
         _users = users;
         _index = index;
         _logger = logger;
     }
+
+    /// <summary>Gets or sets how long after a pass that couldn't read the library list it runs again (tests shorten it).</summary>
+    public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromSeconds(60);
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -44,6 +56,7 @@ public sealed class LibraryIntegration : IHostedService
         }
 
         Plugin.Uninstalling += OnUninstalling;
+        Storage.DataHold.Ended += OnHoldEnded;
 
         // Libraries may not be loaded the instant the server starts; give it a moment.
         _ = Task.Delay(TimeSpan.FromSeconds(20), cancellationToken).ContinueWith(_ => ApplyAsync(), TaskScheduler.Default);
@@ -58,6 +71,14 @@ public sealed class LibraryIntegration : IHostedService
         }
 
         Plugin.Uninstalling -= OnUninstalling;
+        Storage.DataHold.Ended -= OnHoldEnded;
+        lock (_retryLock)
+        {
+            _stopped = true;
+            _retry?.Dispose();
+            _retry = null;
+        }
+
         return Task.CompletedTask;
     }
 
@@ -65,18 +86,43 @@ public sealed class LibraryIntegration : IHostedService
     /// Brings every user's "exclude from latest" list in line with the plugin setting. Not in a copy of the plugin that
     /// stands aside (a new user's, say): it would save its own settings, as they were when it started, over the file.
     /// Nor on the defaults the plugin runs on while its settings file couldn't be read (Plugin.SettingsUnread): they
-    /// would keep every Books library out of every user's Recently Added.
+    /// would keep every Books library out of every user's Recently Added. Nor while DogEar holds its work
+    /// (Storage.DataHold): the hold's end runs it.
     /// </summary>
     public Task ApplyAsync() =>
-        Plugin.Instance is { } plugin && !Plugin.StandsAside && !plugin.SettingsUnread
+        Plugin.Instance is { } plugin && !Plugin.StandsAside && !plugin.SettingsUnread && !Storage.DataHold.Held
             ? ApplyAsync(() => plugin.Configuration, plugin.SaveExcludedForUsers, removeAll: false)
             : Task.CompletedTask;
 
     /// <summary>
-    /// Takes the plugin's additions out of every user's list again (the plugin is being uninstalled).
+    /// Takes the plugin's additions out of every user's list again (the plugin is being uninstalled). Their record is in
+    /// the settings: while those are unread the plugin holds the defaults' empty record, so the file is read once more
+    /// (Plugin.SettingsOnRecord). When it still can't be read the exclusions stay, which is logged, and the uninstall goes
+    /// on: refusing it would leave an admin no way to remove a DogEar whose settings can't be read.
     /// </summary>
-    public Task RemoveAllAsync() =>
-        Plugin.Instance is { } plugin ? ApplyAsync(() => plugin.Configuration, plugin.SaveExcludedForUsers, removeAll: true) : Task.CompletedTask;
+    /// <returns>Whether the removal ran.</returns>
+    public async Task<bool> RemoveAllAsync()
+    {
+        if (Plugin.Instance is not { } plugin)
+        {
+            return false;
+        }
+
+        if (!plugin.SettingsUnread)
+        {
+            await ApplyAsync(() => plugin.Configuration, plugin.SaveExcludedForUsers, removeAll: true).ConfigureAwait(false);
+            return true;
+        }
+
+        if (plugin.SettingsOnRecord() is { } onRecord)
+        {
+            await ApplyAsync(() => onRecord, plugin.SaveExcludedForUsers, removeAll: true).ConfigureAwait(false); // unread settings save nothing
+            return true;
+        }
+
+        _logger.LogError("DogEar can't read its settings, which record the Recently Added exclusions it added to users' home settings: they stay in users' lists after the uninstall");
+        return false;
+    }
 
     /// <summary>
     /// The work itself, on the settings as they are once it has its turn (a pass that waited for another sees what
@@ -88,14 +134,29 @@ public sealed class LibraryIntegration : IHostedService
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (!removeAll && _uninstalled)
+            {
+                return; // a pass that waited on the gate during the uninstall, or came after it, adds nothing
+            }
+
             var config = settings();
             var record = (config.ExcludedForUsers ?? Array.Empty<UserExclusions>())
                 .GroupBy(x => x.UserId)
                 .ToDictionary(g => g.Key, g => g.SelectMany(x => x.LibraryIds ?? Array.Empty<Guid>()).ToHashSet());
             var next = new Dictionary<Guid, HashSet<Guid>>(); // the present users' additions; users that are gone drop out
-            var wanted = !removeAll && config.HideNativeRecentlyAdded
-                ? _index.GetLibraries().Select(l => l.Id).ToHashSet()
-                : new HashSet<Guid>();
+            var wanted = new HashSet<Guid>();
+            if (!removeAll && config.HideNativeRecentlyAdded)
+            {
+                // An empty list would take every exclusion out: leave them, and the record, as they are.
+                if (!_index.TryGetLibraries(out var libraries))
+                {
+                    _logger.LogWarning("DogEar couldn't read Jellyfin's library list: Recently Added's exclusions stay as they are, and are checked again in {Seconds} seconds", RetryAfter.TotalSeconds);
+                    RetryLater();
+                    return;
+                }
+
+                wanted = libraries.Select(l => l.Id).ToHashSet();
+            }
 
             foreach (var user in _users.GetUsers())
             {
@@ -172,13 +233,32 @@ public sealed class LibraryIntegration : IHostedService
         _ = ApplyAsync();
     }
 
+    private void OnHoldEnded() => _ = ApplyAsync();
+
+    private void RetryLater()
+    {
+        lock (_retryLock)
+        {
+            if (_stopped)
+            {
+                return;
+            }
+
+            _retry ??= new Timer(_ => _ = ApplyAsync(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _retry.Change(RetryAfter, Timeout.InfiniteTimeSpan);
+        }
+    }
+
     // Jellyfin's uninstall doesn't wait for anything, so this finishes before returning.
     private void OnUninstalling(object? sender, EventArgs e)
     {
+        _uninstalled = true;
         try
         {
-            RemoveAllAsync().GetAwaiter().GetResult();
-            _logger.LogInformation("DogEar: removed its Recently Added exclusions before being uninstalled");
+            if (RemoveAllAsync().GetAwaiter().GetResult())
+            {
+                _logger.LogInformation("DogEar: removed its Recently Added exclusions before being uninstalled");
+            }
         }
         catch (Exception ex)
         {

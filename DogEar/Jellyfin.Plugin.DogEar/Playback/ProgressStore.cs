@@ -25,7 +25,15 @@ public sealed class ProgressStore : IDisposable
         var file = new Storage.JsonFile(paths, "progress.json", logger);
         _users = file.Read<Dictionary<Guid, UserProgress>>() ?? new();
         // Changes are written in batches (and at once when playback stops) rather than on every progress report.
-        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_users), TimeSpan.FromSeconds(30));
+        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_users), TimeSpan.FromSeconds(30), logger);
+        _save.ReadAgainWith<Dictionary<Guid, UserProgress>>(read =>
+        {
+            _users.Clear();
+            foreach (var (user, progress) in read ?? new())
+            {
+                _users[user] = progress;
+            }
+        });
     }
 
     // ------------------------------------------------------------------ positions
@@ -306,6 +314,62 @@ public sealed class ProgressStore : IDisposable
             }
 
             MarkDirty();
+        }
+    }
+
+    /// <summary>
+    /// Replaces one book's bookmarks, as they are now, with what <paramref name="moved"/> makes of copies of them, under a
+    /// (possibly new) book id, in one hold of the lock: one added or deleted meanwhile is neither lost nor brought back.
+    /// </summary>
+    public void MoveBookmarks(Guid userId, Guid fromBook, Guid toBook, Func<IReadOnlyList<Bookmark>, IEnumerable<Bookmark>> moved)
+    {
+        lock (_lock)
+        {
+            if (!_users.TryGetValue(userId, out var u) || !u.Bookmarks.TryGetValue(fromBook, out var list))
+            {
+                return; // none left: every one was deleted since
+            }
+
+            MoveBookmarks(userId, fromBook, toBook, moved(list.Select(b => b.Copy()).ToList()).ToList());
+        }
+    }
+
+    /// <summary>The users with bookmarks in a book.</summary>
+    public List<Guid> UsersWithBookmarks(Guid book)
+    {
+        lock (_lock)
+        {
+            return _users.Where(u => u.Value.Bookmarks.ContainsKey(book)).Select(u => u.Key).ToList();
+        }
+    }
+
+    /// <summary>
+    /// Puts the keyed bookmarks of the books <paramref name="include"/> picks on the file number <paramref name="fileOf"/>
+    /// gives for their book and key (null: they stay), in place under the lock, and says how many moved.
+    /// </summary>
+    public int RepointBookmarks(Func<Guid, bool> include, Func<Guid, Library.FileKey, int?> fileOf)
+    {
+        lock (_lock)
+        {
+            var moved = 0;
+            foreach (var (book, list) in _users.Values.SelectMany(u => u.Bookmarks).Where(b => include(b.Key)))
+            {
+                foreach (var b in list)
+                {
+                    if (b.Key is { } key && fileOf(book, key) is int index && index != b.FileIndex)
+                    {
+                        b.FileIndex = index;
+                        moved++;
+                    }
+                }
+            }
+
+            if (moved > 0)
+            {
+                MarkDirty();
+            }
+
+            return moved;
         }
     }
 

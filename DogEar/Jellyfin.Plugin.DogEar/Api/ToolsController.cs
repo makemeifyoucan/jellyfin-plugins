@@ -37,7 +37,17 @@ public sealed class ToolsController : DogEarControllerBase
     /// <summary>Books that need attention (admins).</summary>
     [HttpGet("Health")]
     [Authorize(Policy = Policies.RequiresElevation)]
-    public ActionResult<List<HealthIssueDto>> GetHealth() => _health.Check();
+    public ActionResult<List<HealthIssueDto>> GetHealth() => Listed<List<HealthIssueDto>>(() => _health.Check());
+
+    /// <summary>What DogEar can't read just now, its settings and its data files, for the settings page (admins: it names paths).</summary>
+    [HttpGet("DataStatus")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult<DataStatusDto> GetDataStatus() => new DataStatusDto
+    {
+        Settings = Plugin.Instance?.SettingsState ?? "read",
+        SettingsPath = Plugin.Instance?.ConfigurationFilePath,
+        UnreadFiles = Storage.DataHold.UnreadFiles(),
+    };
 
     /// <summary>Books of a series that aren't in the library, from Audible; the ones out since it was first looked at are new.</summary>
     [HttpGet("Series/Missing")]
@@ -54,7 +64,16 @@ public sealed class ToolsController : DogEarControllerBase
             return new List<MissingBookDto>();
         }
 
-        var missing = await _series.MissingAsync(user, series, author, ct).ConfigureAwait(false);
+        List<MissingBookDto> missing;
+        try
+        {
+            missing = await _series.MissingAsync(user, series, author, ct).ConfigureAwait(false);
+        }
+        catch (LibrariesUnreadableException)
+        {
+            return LibrariesUnreadable();
+        }
+
         var fresh = _newInSeries.NewAsins(series, author);
         missing.ForEach(m => m.IsNew = m.Asin is not null && fresh.Contains(m.Asin));
         return missing;
@@ -69,9 +88,9 @@ public sealed class ToolsController : DogEarControllerBase
         CancellationToken ct)
     {
         var (_, book, error) = Resolve(id);
-        if (error is not null)
+        if ((error ?? WhileHeld()) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         request ??= new CombineRequest();
@@ -130,9 +149,9 @@ public sealed class ToolsController : DogEarControllerBase
     public ActionResult DeleteOriginals([FromRoute] Guid id)
     {
         var (_, book, error) = Resolve(id);
-        if (error is not null)
+        if ((error ?? WhileHeld()) is { } refused)
         {
-            return error;
+            return refused;
         }
 
         // The reason goes to the page, which shows it (audiobooks.js toastWhy): a bare 404 left the admin guessing
@@ -144,6 +163,11 @@ public sealed class ToolsController : DogEarControllerBase
         }
 
         var refusal = new CombineStatusDto { State = "failed", Message = why };
-        return why == M4bCombiner.DeleteFailed ? StatusCode(500, refusal) : Conflict(refusal);
+        return why switch
+        {
+            M4bCombiner.DeleteFailed => StatusCode(500, refusal),
+            M4bCombiner.ChangeUnderWay => StatusCode(503, refusal), // try again later: nothing is wrong with the book
+            _ => Conflict(refusal)
+        };
     }
 }

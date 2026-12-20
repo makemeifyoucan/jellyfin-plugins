@@ -51,12 +51,25 @@ public sealed class AudiobookScanTask : IScheduledTask, IConfigurableScheduledTa
 
     public Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        return Plugin.StandsAside ? Task.CompletedTask : RunAsync(progress, Plugin.Config.OverwriteExistingMetadata, cancellationToken);
+        return Plugin.StandsAside || Held() ? Task.CompletedTask : RunAsync(progress, Plugin.Config.OverwriteExistingMetadata, cancellationToken);
     }
 
     public Task Run(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        return Plugin.Config.FetchMetadataAfterScan && !Plugin.StandsAside ? RunAsync(progress, false, cancellationToken) : Task.CompletedTask;
+        return Plugin.Config.FetchMetadataAfterScan && !Plugin.StandsAside && !Held() ? RunAsync(progress, false, cancellationToken) : Task.CompletedTask;
+    }
+
+    // Not on the defaults while the settings can't be read, nor while a data file can't be (Storage.DataHold): the next
+    // scan or scheduled run does it.
+    private bool Held()
+    {
+        if (!Storage.DataHold.LookupsHeld)
+        {
+            return false;
+        }
+
+        _logger.LogWarning("DogEar: the metadata scan is skipped: DogEar can't read its settings or data just now");
+        return true;
     }
 
     private async Task RunAsync(IProgress<double> progress, bool overwrite, CancellationToken ct)

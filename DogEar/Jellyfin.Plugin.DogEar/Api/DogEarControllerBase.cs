@@ -4,6 +4,7 @@ using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Library;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Book = Jellyfin.Plugin.DogEar.Library.Book;
 
@@ -41,6 +42,16 @@ public abstract class DogEarControllerBase : ControllerBase
     protected (User? User, Book? Book, ActionResult? Error) Resolve(Guid id) => Resolve(id, out _);
 
     /// <summary>
+    /// A 503 for a request that would act outside DogEar's own files while it holds its work (Storage.DataHold), before
+    /// anything is written; null otherwise. <paramref name="lookup"/>: a metadata lookup, held while the settings are
+    /// unread for any reason too.
+    /// </summary>
+    protected ActionResult? WhileHeld(bool lookup = false) =>
+        Storage.DataHold.Held ? Unavailable(Storage.DataHold.Message)
+        : lookup && Storage.DataHold.LookupsHeld ? Unavailable(Storage.DataHold.SettingsMessage)
+        : null;
+
+    /// <summary>
     /// As <see cref="Resolve(Guid)"/>, with the user's library ids the book was checked against (null when there was no
     /// book to check), so a caller that checks more of the user's books doesn't list them again.
     /// </summary>
@@ -53,13 +64,43 @@ public abstract class DogEarControllerBase : ControllerBase
             return (null, null, Unauthorized());
         }
 
-        var book = Books.Index.FindByAnyId(id);
-        if (book is null)
+        try
         {
-            return (user, null, NotFound());
-        }
+            var book = Books.Index.FindListed(id);
+            if (book is null)
+            {
+                return (user, null, NotFound());
+            }
 
-        libraries = Books.GetUserLibraryIds(user);
-        return Books.CanAccess(book, user, libraries) ? (user, book, null) : (user, null, NotFound());
+            libraries = Books.GetUserLibraryIds(user);
+            return Books.CanAccess(book, user, libraries) ? (user, book, null) : (user, null, NotFound());
+        }
+        catch (LibrariesUnreadableException)
+        {
+            libraries = null;
+            return (user, null, LibrariesUnreadable());
+        }
+    }
+
+    /// <summary>
+    /// The 503 for a request whose answer depends on which libraries there are or which the user can open, when Jellyfin
+    /// can't say (<see cref="LibrariesUnreadableException"/>, logged where it was thrown): a 404 or an empty list would be
+    /// taken as an answer.
+    /// </summary>
+    protected ActionResult LibrariesUnreadable() => Unavailable(LibrariesUnreadableException.Reason);
+
+    private ObjectResult Unavailable(string message) => StatusCode(StatusCodes.Status503ServiceUnavailable, new MessageDto { Message = message });
+
+    /// <summary>Runs a request, answering <see cref="LibrariesUnreadable"/> when Jellyfin can't say which libraries the user can open.</summary>
+    protected ActionResult<T> Listed<T>(Func<ActionResult<T>> request)
+    {
+        try
+        {
+            return request();
+        }
+        catch (LibrariesUnreadableException)
+        {
+            return LibrariesUnreadable();
+        }
     }
 }

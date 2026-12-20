@@ -36,7 +36,8 @@ public sealed partial class M4bCombiner
             NewPaths = newPaths.ToList(),
             OldBookId = book.Id,
             OldFileIds = book.Files.Select(f => f.Id).ToList(),
-            OldKeys = book.FileKeys()
+            OldKeys = book.FileKeys(),
+            OldStarts = Enumerable.Range(0, book.Files.Count).Select(book.StartOf).ToList()
         };
         var indexOnly = false;
         foreach (var user in _users.GetUsers())
@@ -104,9 +105,17 @@ public sealed partial class M4bCombiner
 
     private void OnRebuilt(object? sender, EventArgs e) => _ = ApplyPendingAsync(_index.GetBooks());
 
-    /// <summary>Moves progress and bookmarks to new files that are now in the library.</summary>
+    /// <summary>
+    /// Moves progress and bookmarks to new files that are now in the library. Not while DogEar holds its work
+    /// (Storage.DataHold): the hold's end reads the index, whose rebuild runs it.
+    /// </summary>
     public async Task<int> ApplyPendingAsync(IEnumerable<Book> books)
     {
+        if (Storage.DataHold.Held)
+        {
+            return 0;
+        }
+
         List<PendingMigration> todo;
         lock (_pendingLock)
         {
@@ -166,7 +175,7 @@ public sealed partial class M4bCombiner
         // Played marks first (files converted each on their own: the old file i is m.Paths[i] now), so a place that the
         // new lengths put a moment before the end of a played file doesn't keep the mark off it, and a finished book's
         // last file keeps its play count. A file kept as it was is the same item, with its marks.
-        if (m.Paths.Count == m.OldFileIds.Count)
+        if (m.EachOnItsOwn)
         {
             var paths = book.Files.Select(f => f.Path).ToList();
             foreach (var p in m.Played.Where(p => p.FileIndex >= 0 && p.FileIndex < m.Paths.Count))
@@ -197,16 +206,7 @@ public sealed partial class M4bCombiner
             WatchSync.Push(_users, _userData, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = at });
         }
 
-        foreach (var g in m.Bookmarks.GroupBy(b => b.UserId))
-        {
-            _store.MoveBookmarks(g.Key, m.OldBookId, book.Id, g.Select(b =>
-            {
-                var (index, pos) = book.Locate(b.BookPositionTicks);
-                var moved = new Bookmark { Id = b.Id, FileIndex = index, PositionTicks = pos, Note = b.Note, CreatedUtc = b.CreatedUtc };
-                moved.Follow(book.KeyAt(index));
-                return moved;
-            }));
-        }
+        MoveBookmarks(m, book);
 
         var key = book.KeyAt(0);
         _store.MoveSettings(null, m.OldBookId, book.Id, key); // everyone's speed and voice boost for the book
@@ -286,6 +286,66 @@ public sealed partial class M4bCombiner
         return !_pendingUnsaved;
     }
 
+    // Each user's bookmarks as they are now, not as recorded: the book page lists the old files until the index holds the
+    // new ones (one to three minutes after the commit, live), and a bookmark can be added or deleted there meanwhile. The
+    // live list wins, by bookmark id: a recorded one goes to its recorded place in the book, one added since to its place
+    // in the old files (OldPlace), and one deleted since stays deleted. A file kept as it was keeps its id, so the list is
+    // read and replaced in one hold of the store's lock. A listener with none left under the old id deleted them all.
+    private void MoveBookmarks(PendingMigration m, Book book)
+    {
+        var recorded = m.Bookmarks.GroupBy(b => b.UserId).ToDictionary(g => g.Key, g => g.ToList());
+        foreach (var user in _store.UsersWithBookmarks(m.OldBookId))
+        {
+            var mine = recorded.GetValueOrDefault(user) ?? [];
+            if (mine.Count > 0 && mine.All(r => r.Id.Length == 0))
+            {
+                // A record written before bookmarks had ids can't tell its bookmarks from ones added since, so its list
+                // replaces the listener's, as then, each given an id of its own.
+                _store.MoveBookmarks(user, m.OldBookId, book.Id, _ => mine.Select(r => Placed(book, null, r.BookPositionTicks, r.Note, r.CreatedUtc)));
+                continue;
+            }
+
+            Bookmark? Moved(Bookmark b)
+            {
+                if (mine.Find(r => r.Id == b.Id) is { } r)
+                {
+                    return Placed(book, r.Id, r.BookPositionTicks, r.Note, r.CreatedUtc);
+                }
+
+                return OldPlace(m, book, b) is { } at ? Placed(book, b.Id, at, b.Note, b.CreatedUtc) : null;
+            }
+
+            _store.MoveBookmarks(user, m.OldBookId, book.Id, live => live.Select(Moved).OfType<Bookmark>());
+        }
+    }
+
+    // A null id: a new one.
+    private static Bookmark Placed(Book book, string? id, long bookPositionTicks, string note, DateTime createdUtc)
+    {
+        var (index, pos) = book.Locate(bookPositionTicks);
+        var moved = new Bookmark { FileIndex = index, PositionTicks = pos, Note = note, CreatedUtc = createdUtc };
+        moved.Id = id ?? moved.Id;
+        moved.Follow(book.KeyAt(index));
+        return moved;
+    }
+
+    // A bookmark's place in the book as it was, or null when it can't be known. A record written before the old files'
+    // starts were kept (an older version's) knows them only when the files were converted each on their own: each new
+    // file is as long as its old one, in any format. Into one combined file, only the first old file's start is known
+    // (0): a bookmark added in another in the minutes before the rescan is dropped, as that version did, rather than put
+    // at a guessed place.
+    private static long? OldPlace(PendingMigration m, Book book, Bookmark b)
+    {
+        if (m.OldStarts.Count > 0)
+        {
+            return m.OldStarts[Math.Clamp(b.FileIndex, 0, m.OldStarts.Count - 1)] + b.PositionTicks;
+        }
+
+        return b.FileIndex == 0 ? b.PositionTicks
+            : m.EachOnItsOwn && b.FileIndex > 0 && b.FileIndex < book.Files.Count ? book.StartOf(b.FileIndex) + b.PositionTicks
+            : null;
+    }
+
     public sealed class PendingMigration
     {
         /// <summary>Gets or sets the first of the new files (the only one, in entries written before there could be several).</summary>
@@ -297,12 +357,22 @@ public sealed partial class M4bCombiner
         [JsonIgnore]
         public IReadOnlyList<string> Paths => NewPaths.Count > 0 ? NewPaths : new[] { NewPath };
 
+        /// <summary>Gets a value indicating whether the files were converted each on their own (not combined into one).</summary>
+        [JsonIgnore]
+        public bool EachOnItsOwn => Paths.Count == OldFileIds.Count;
+
         public Guid OldBookId { get; set; }
 
         public List<Guid> OldFileIds { get; set; } = new();
 
         /// <summary>Gets or sets the old files' keys, in the book's order (empty in entries written before they were kept).</summary>
         public List<FileKey?> OldKeys { get; set; } = new();
+
+        /// <summary>
+        /// Gets or sets where each old file started in the book, in its order, for a bookmark added after the record (empty
+        /// in entries written before they were kept).
+        /// </summary>
+        public List<long> OldStarts { get; set; } = new();
 
         public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
 

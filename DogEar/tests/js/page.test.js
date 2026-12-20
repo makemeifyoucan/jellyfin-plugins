@@ -29,11 +29,31 @@ const FOLDERS = [
     { Name: 'Kids <books>', CollectionType: 'books', ItemId: 'bbbb2222', LibraryOptions: { EnableRealtimeMonitor: false } },
     { Name: 'Movies', CollectionType: 'movies', ItemId: 'cccc3333' }
 ];
-// opts: load ('ok'|'fail'|'slow': 100 ms), save ('ok'|'fail'), health (array or 'fail'). s.failLoads makes later loads fail.
+const READ = { Settings: 'read', SettingsPath: '/config/plugins/configurations/Jellyfin.Plugin.DogEar.xml', UnreadFiles: [] };
+// opts: load ('ok'|'fail'|'slow': 100 ms), save ('ok'|'fail'), health (array or 'fail'), status (what DogEar can't read,
+// as Audiobooks/DataStatus answers; 'fail' fails the request). s.failLoads makes later loads fail; s.status changes the
+// status from then on; s.onStatus(s) runs as the status is answered. The page's 30-second status timer is held in s.timers and run by s.tick(); s.hidden hides the page.
 async function open(opts = {}) {
     const dom = new JSDOM(HTML, { runScripts: 'outside-only' });
     const w = dom.window;
-    const s = { w, alerts: [], saved: [], loading: 0, pluginLists: 0 };
+    const s = { w, alerts: [], saved: [], loading: 0, pluginLists: 0, onStatus: opts.onStatus, status: opts.status || READ, statusReads: 0, configReads: 0, timers: [], hidden: false };
+    const realSetTimeout = w.setTimeout.bind(w), realClearTimeout = w.clearTimeout.bind(w);
+    w.setTimeout = (fn, ms) => {
+        if (ms < 30000) {
+            return realSetTimeout(fn, ms);
+        }
+        const t = { fn };
+        s.timers.push(t);
+        return t;
+    };
+    w.clearTimeout = t => {
+        if (!t || !t.fn) {
+            realClearTimeout(t);
+        } else if (s.timers.indexOf(t) >= 0) {
+            s.timers.splice(s.timers.indexOf(t), 1);
+        }
+    };
+    Object.defineProperty(w.document, 'hidden', { get: () => s.hidden, configurable: true });
     w.Dashboard = {
         showLoadingMsg() { s.loading++; }, hideLoadingMsg() { s.loading--; }, alert(m) { s.alerts.push(m); },
         processPluginConfigurationUpdateResult() { s.loading--; }
@@ -46,12 +66,19 @@ async function open(opts = {}) {
                 return opts.load === 'fail' || s.failLoads ? Promise.reject(new Error('500'))
                     : opts.load === 'slow' ? wait(100).then(() => FOLDERS) : Promise.resolve(FOLDERS);
             }
+            if (/Audiobooks\/DataStatus/.test(url)) {
+                s.statusReads++;
+                if (s.onStatus) {
+                    s.onStatus(s);
+                }
+                return s.status === 'fail' ? Promise.reject(new Error('500')) : Promise.resolve(JSON.parse(JSON.stringify(s.status)));
+            }
             if (/Health/.test(url)) {
                 return opts.health === 'fail' ? Promise.reject(new Error('500')) : Promise.resolve(opts.health || []);
             }
             return Promise.reject(new Error('unexpected ' + url));
         },
-        getPluginConfiguration: () => Promise.resolve(JSON.parse(JSON.stringify(CONFIG))),
+        getPluginConfiguration: () => { s.configReads++; return Promise.resolve(JSON.parse(JSON.stringify(s.config || CONFIG))); },
         updatePluginConfiguration: (id, c) => { s.saved.push(c); return opts.save === 'fail' ? Promise.reject(new Error('400')) : Promise.resolve({}); }
     };
     w.eval(w.document.querySelector('script').textContent);
@@ -64,6 +91,15 @@ async function open(opts = {}) {
         w.document.querySelector('#AudiobooksConfigPage').dispatchEvent(new w.Event('pageshow'));
         await wait(20);
     };
+    s.hide = () => w.document.querySelector('#AudiobooksConfigPage').dispatchEvent(new w.Event('pagehide'));
+    s.tick = async () => {
+        s.timers.splice(0).forEach(t => t.fn());
+        await wait(20);
+    };
+    s.notice = () => s.w.document.querySelector('#AudiobooksConfigPage .infoBanner');
+    s.noticeHtml = () => (s.notice() ? s.notice().innerHTML : '');
+    s.line = () => (s.notice() ? s.notice().textContent : '');
+    s.saveOff = () => w.document.querySelector('.abSave button').disabled;
     s.health = async () => {
         s.q('abHealthRun').click();
         await wait(20);
@@ -158,6 +194,129 @@ run(async () => {
         const s = await open({ save: 'fail' });
         await s.save();
         check('save fails: says so, spinner gone', s.alerts.length === 1 && s.loading === 0, s.alerts.join());
+        s.w.close();
+    }
+    {
+        // R4: the settings file can't be read for now. The page shows the defaults DogEar runs on, says so and keeps Save
+        // off, reads the status again every 30 seconds (not while hidden), and loads the settings once they read.
+        const s = await open({ status: Object.assign({}, READ, { Settings: 'unavailable' }) });
+        check('R4 page: a Save that is off looks off (Jellyfin\'s raised button has no look of its own for it)', /\.abSave button:disabled \{ opacity: \.5/.test(HTML));
+        check('R4 page: settings that can\'t be read for now: a notice names the file, Save is off',
+            s.notice() && /can't read its settings file just now/.test(s.line()) && s.line().includes(READ.SettingsPath) && s.saveOff(), s.line());
+        await s.save();
+        check('R4 save: refused while the settings can\'t be read, and says so', s.saved.length === 0 && /nothing was saved/.test(s.alerts.join()) && s.loading === 0, s.alerts.join(' | '));
+        s.hidden = true;
+        const readsHidden = s.statusReads;
+        await s.tick();
+        check('R4 page: no status read while the page is hidden, and one waits', s.statusReads === readsHidden && s.timers.length === 1, `${s.statusReads - readsHidden} ${s.timers.length}`);
+        s.hidden = false;
+        await s.tick();
+        check('R4 page: still unreadable: the notice stays, Save off, and another read waits', s.saveOff() && /can't read its settings/.test(s.line()) && s.timers.length === 1);
+        s.config = Object.assign({}, CONFIG, { SkipBackSeconds: 25 });
+        s.status = READ;
+        const configsBefore = s.configReads;
+        await s.tick();
+        check('R4 page: once they read, the page loads them, the notice goes and Save is on, with no more reads',
+            s.configReads === configsBefore + 1 && s.q('SkipBackSeconds').value === '25' && !s.notice() && !s.saveOff() && s.timers.length === 0,
+            `${s.configReads - configsBefore} ${s.q('SkipBackSeconds').value} ${s.line()} ${s.saveOff()} ${s.timers.length}`);
+        await s.save();
+        check('R4 save: then saves as shown', s.saved.length === 1 && s.saved[0].SkipBackSeconds === 25, JSON.stringify(s.saved));
+        s.w.close();
+    }
+    {
+        // R4: broken settings at load, then read (another admin saved them, or Jellyfin restarted and read them): the form
+        // holds the defaults, so Save doesn't write them over the settings: it loads them and says so.
+        const s = await open({ status: Object.assign({}, READ, { Settings: 'broken' }) });
+        check('R4 page: broken settings: the notice says Save replaces the broken file, and Save is on',
+            /settings file is broken/.test(s.line()) && /Save replaces the broken file/.test(s.line()) && !s.saveOff(), s.line());
+        s.status = READ;
+        s.config = Object.assign({}, CONFIG, { SkipBackSeconds: 25 });
+        s.q('SkipForwardSeconds').value = '60';
+        await s.save();
+        check('R4 save: settings unread at load and read now aren\'t saved over: loaded, and said so',
+            s.saved.length === 0 && /changed since this page loaded \(they were read again, or saved elsewhere\), so nothing was saved/.test(s.alerts.join()) && s.q('SkipBackSeconds').value === '25' &&
+            !s.notice() && s.loading === 0, `${s.saved.length} ${s.alerts.join(' | ')} ${s.q('SkipBackSeconds').value} ${s.loading}`);
+        await s.save();
+        check('R4 save: then saves as shown', s.saved.length === 1 && s.saved[0].SkipBackSeconds === 25, JSON.stringify(s.saved));
+        s.w.close();
+    }
+    {
+        // R4: broken at load and at Save: Save replaces the file, the notice goes, and the next Save isn't held up.
+        const s = await open({ status: Object.assign({}, READ, { Settings: 'broken' }) });
+        await s.save();
+        const first = s.saved.length;
+        s.status = READ;
+        await wait(20);
+        await s.save();
+        check('R4 save: broken settings are saved over, the notice then goes, and a later Save goes through',
+            first === 1 && s.saved.length === 2 && !s.notice() && s.alerts.length === 0 && s.loading === 0,
+            `${first} ${s.saved.length} ${s.line()} ${s.alerts.join(' | ')}`);
+        s.w.close();
+    }
+    {
+        // R4: data files that can't be read: named (escaped), Save on; read again every 30 seconds until they read.
+        const s = await open({ status: Object.assign({}, READ, { UnreadFiles: ['/data/progress.json', '/data/<odd>.json'] }) });
+        check('R4 page: unread data files are named, escaped, and Save stays on',
+            /can't read these saved-data files just now/.test(s.line()) && s.line().includes('/data/progress.json') && s.noticeHtml().includes('&lt;odd&gt;') &&
+            !s.saveOff() && s.timers.length === 1, s.line());
+        s.hide();
+        const readsBefore = s.statusReads;
+        await s.tick();
+        check('R4 page: left: no more status reads', s.statusReads === readsBefore && s.timers.length === 0, `${s.statusReads - readsBefore} ${s.timers.length}`);
+        await s.show();
+        s.status = READ;
+        await s.tick();
+        check('R4 page: shown again and the files read: the notice goes, no more reads', !s.notice() && s.timers.length === 0, s.line());
+        s.w.close();
+    }
+    {
+        // R4: a status that can't be asked for doesn't stand in the way: no notice, and Save saves.
+        const s = await open({ status: 'fail' });
+        await s.save();
+        check('R4 page: a status request that fails: no notice, and Save saves', !s.notice() && !s.saveOff() && s.saved.length === 1 && s.loading === 0);
+        s.w.close();
+    }
+    {
+        // Review rounds 1 and 2: the status can't be asked at load (the form may hold the defaults). At Save, settings
+        // that changed since are loaded and not saved over; settings as they were are saved at once.
+        const s = await open({ status: 'fail' });
+        s.status = READ;
+        s.config = Object.assign({}, CONFIG, { SkipBackSeconds: 25 });
+        await s.save();
+        const first = s.saved.length;
+        await s.save();
+        check('R4 save: status unknown at load, settings changed by Save: loaded, not saved over, and said so; then saved',
+            first === 0 && /changed since this page loaded/.test(s.alerts.join()) && s.q('SkipBackSeconds').value === '25' && s.saved.length === 1 && s.loading === 0,
+            `${first} ${s.alerts.join(' | ')} ${s.q('SkipBackSeconds').value} ${s.saved.length}`);
+        s.w.close();
+        const t = await open({ status: 'fail' });
+        t.status = READ;
+        t.q('SkipForwardSeconds').value = '50';
+        await t.save();
+        check('R4 save: status unknown at load, settings as they were: saved at once, what was typed kept',
+            t.saved.length === 1 && t.saved[0].SkipForwardSeconds === 50 && t.alerts.length === 0, `${t.saved.length} ${t.alerts.join(' | ')}`);
+        t.w.close();
+    }
+    {
+        // The settings read again as the page opens: the status answers "read" once they have, and the page shows them,
+        // not the defaults it would have fetched alongside the status (review round 3).
+        const s = await open({ onStatus: t => { t.config = Object.assign({}, CONFIG, { HomeShelfLimit: 20 }); } });
+        check('R4 load: settings that read as the page opens are shown, not the defaults fetched before the read',
+            s.q('HomeShelfLimit').value === '20', s.q('HomeShelfLimit').value);
+        s.w.close();
+    }
+    {
+        // Another admin saved meanwhile: not written over; a change the page doesn't write (Recently Added's record)
+        // doesn't stop a Save.
+        const s = await open();
+        s.config = Object.assign({}, CONFIG, { HomeShelfLimit: 20 });
+        await s.save();
+        const first = s.saved.length;
+        s.config = Object.assign({}, CONFIG, { HomeShelfLimit: 20, ExcludedForUsers: [{ UserId: 'u1', LibraryIds: ['aaaa1111'] }] });
+        await s.save();
+        check('R4 save: settings another admin saved since load are loaded, not saved over; a change the page doesn\'t write doesn\'t stop a Save',
+            first === 0 && /changed since this page loaded/.test(s.alerts.join()) && s.q('HomeShelfLimit').value === '20' && s.saved.length === 1 && s.loading === 0,
+            `${first} ${s.alerts.join(' | ')} ${s.q('HomeShelfLimit').value} ${s.saved.length}`);
         s.w.close();
     }
     {

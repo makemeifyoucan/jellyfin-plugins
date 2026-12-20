@@ -59,7 +59,7 @@ public sealed partial class BookService
             // The edit is recorded in its write, before the item is saved (ItemWrites): an Identify writing meanwhile
             // forgets the edits made before it, not this one, which is written after it; and a save Jellyfin fails
             // still leaves the edit recorded.
-            await ItemWrites.RunAsync(_library, book.Representative, item => ApplyItemEditsAsync(item, req.Title, RecordEdit(book, req))).ConfigureAwait(false);
+            await ItemWrites.RunAsync(_library, book.Representative, item => ApplyItemEditsAsync(item, book, req.Title, RecordEdit(book, req))).ConfigureAwait(false);
         }
         finally
         {
@@ -76,10 +76,18 @@ public sealed partial class BookService
 
     private static BookOverride Edited(BookOverride o, Book book, EditRequest req)
     {
+        // Each layout field is kept only where it differs from what the folders give, so a later rename of the author's
+        // or the series' folder still shows: the edit dialog sends them all, whatever was changed. A record that pinned
+        // them before is cleared at the book's next edit.
         o.Title = Changed(req.Title, book.FolderTitle);
-        o.Author = Trimmed(req.Author);
-        o.Series = req.Series is null ? null : req.Series.Trim();
-        o.SeriesIndex = req.SeriesIndex;
+        o.Author = Changed(req.Author, book.FolderAuthor ?? string.Empty);
+        var series = req.Series?.Trim(); // "" = no series
+        // A series the folders don't give is the item's own, which an edit writes: one the record keeps already stays
+        // kept while the edit sends it unchanged, else a refresh of the item would take it away.
+        var keptAlready = !book.SeriesFromFolders && series is not null && string.Equals(series, o.Series, StringComparison.Ordinal);
+        o.Series = series is null || (!keptAlready && string.Equals(series, book.FolderSeries ?? string.Empty, StringComparison.Ordinal)) ? null : series;
+        // A series of the edit's own keeps its number with it; in the folder's series, a number that differs.
+        o.SeriesIndex = o.Series is { Length: > 0 } || req.SeriesIndex != book.FolderSeriesIndex ? req.SeriesIndex : null;
         // Emptied, the year stays empty; left empty on a book without one, a year found later still shows.
         o.Year = req.Year ?? (book.Year is not null || o.Year == 0 ? 0 : null);
         o.HasItemEdits = true;
@@ -104,7 +112,7 @@ public sealed partial class BookService
         if (o.HasItemEdits)
         {
             await ItemWrites.RunAsync(_library, book.Representative, item => _overrides.Get(book.Key) is { HasItemEdits: true } now
-                ? ApplyItemEditsAsync(item, now.Title ?? book.Title, now)
+                ? ApplyItemEditsAsync(item, book, now.Title ?? book.Title, now)
                 : Task.CompletedTask).ConfigureAwait(false);
         }
 
@@ -125,8 +133,12 @@ public sealed partial class BookService
     // (`Jellyfin.Api/Controllers/ItemUpdateController.cs:109`). A request cut off part way would stop it at the people,
     // whose save honours the token (`Emby.Server.Implementations/Library/LibraryManager.cs:3747`), with the item changed
     // in memory only and nothing locked.
-    private async Task ApplyItemEditsAsync(BaseItem item, string? title, BookOverride o)
+    // The author and the series the edit keeps only where they differ from the folders' (Edited) are written as the book
+    // shows them: the folders' (or the files' tags') when not kept, so the item keeps them.
+    private async Task ApplyItemEditsAsync(BaseItem item, Book book, string? title, BookOverride o)
     {
+        var author = string.IsNullOrWhiteSpace(o.Author) ? book.FolderAuthor : o.Author;
+        var series = o.Series ?? book.FolderSeries;
         var locked = new HashSet<MetadataField>(item.LockedFields ?? Array.Empty<MetadataField>());
         if (!string.IsNullOrWhiteSpace(title))
         {
@@ -143,15 +155,15 @@ public sealed partial class BookService
         item.ProductionYear = o.Year == 0 ? null : o.Year ?? item.ProductionYear;
         if (item is AudioBook ab)
         {
-            ab.SeriesName = string.IsNullOrWhiteSpace(o.Series) ? null : o.Series;
+            ab.SeriesName = string.IsNullOrWhiteSpace(series) ? null : series;
         }
 
         Metadata.BookMetadataService.SetOrRemove(item, Metadata.ProviderKeys.Audible, o.Asin, remove: true);
 
         var people = new List<PersonInfo>();
-        if (!string.IsNullOrWhiteSpace(o.Author))
+        if (!string.IsNullOrWhiteSpace(author))
         {
-            people.AddRange(SplitNames(o.Author).Select(n => new PersonInfo { Name = n, Type = PersonKind.Author }));
+            people.AddRange(SplitNames(author).Select(n => new PersonInfo { Name = n, Type = PersonKind.Author }));
         }
 
         people.AddRange((o.Narrators ?? Array.Empty<string>()).Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator }));
@@ -397,6 +409,7 @@ public sealed partial class BookService
         // Keep a copy so the cover survives a rename of the book's folder (the override stores its full path). The
         // upload is written straight there and Jellyfin reads it from there, so it is never held in memory whole.
         var copy = System.IO.Path.Combine(_overrides.CoverDirectory, Guid.NewGuid().ToString("N") + extension);
+        _overrides.MakeCoverDirectory(); // its folder may have been out of reach when the plugin started
         try
         {
             var output = System.IO.File.Create(copy);

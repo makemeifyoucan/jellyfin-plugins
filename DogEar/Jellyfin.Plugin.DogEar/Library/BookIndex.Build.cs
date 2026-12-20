@@ -87,8 +87,14 @@ public sealed partial class BookIndex
             _sizeCache.Remove(stale);
         }
 
+        // A list that can't be read fails the build, which is tried again: an empty one would list no books.
+        if (!TryGetLibraries(out var libraries))
+        {
+            throw new LibrariesUnreadableException();
+        }
+
         var books = new List<Book>();
-        foreach (var (libId, _, locations) in GetLibraries())
+        foreach (var (libId, _, locations) in libraries)
         {
             var items = _libraryManager.GetItemList(new InternalItemsQuery
             {
@@ -109,13 +115,13 @@ public sealed partial class BookIndex
                 var author = loc.Author;
                 if (string.IsNullOrEmpty(author) && first is MediaBrowser.Controller.Entities.Audio.Audio audio)
                 {
-                    author = audio.AlbumArtists.FirstOrDefault() ?? audio.Artists.FirstOrDefault();
+                    author = (audio.AlbumArtists.FirstOrDefault() ?? audio.Artists.FirstOrDefault())?.Trim(); // as an edit sends it
                 }
 
                 var series = loc.Series;
                 if (string.IsNullOrEmpty(series) && rep is AudioBook ab && !string.IsNullOrEmpty(ab.SeriesName))
                 {
-                    series = ab.SeriesName;
+                    series = ab.SeriesName.Trim(); // as an edit sends it
                 }
 
                 var title = loc.Title;
@@ -126,6 +132,7 @@ public sealed partial class BookIndex
 
                 decimal? seriesIndex = series is null ? null : loc.SeriesIndex;
                 int? year = loc.Year ?? rep.ProductionYear;
+                var (folderAuthor, folderSeries, folderSeriesIndex) = (author, series, seriesIndex);
 
                 // Edits made in the plugin win over the folder layout.
                 if (_overrides.Get(loc.Key) is { } o)
@@ -154,6 +161,10 @@ public sealed partial class BookIndex
                     Files = files,
                     Title = title,
                     FolderTitle = loc.Title,
+                    FolderAuthor = folderAuthor,
+                    FolderSeries = folderSeries,
+                    SeriesFromFolders = !string.IsNullOrEmpty(loc.Series), // as the fallback above reads it
+                    FolderSeriesIndex = folderSeriesIndex,
                     Author = author,
                     Series = series,
                     SeriesIndex = seriesIndex,

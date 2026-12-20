@@ -23,14 +23,26 @@ public sealed class BookOverrides : IDisposable
     private readonly Storage.JsonFile _file;
     private readonly Storage.BatchedSave _save;
     private readonly Dictionary<string, BookOverride> _items;
+    private readonly ILogger _logger;
 
     public BookOverrides(IApplicationPaths paths, ILogger<BookOverrides> logger)
     {
+        _logger = logger;
         _file = new Storage.JsonFile(paths, "overrides.json", logger);
         _items = new Dictionary<string, BookOverride>(_file.Read<Dictionary<string, BookOverride>>() ?? new(), StringComparer.Ordinal);
         CoverDirectory = Path.Combine(_file.Directory, "covers");
-        Directory.CreateDirectory(CoverDirectory);
-        _save = new Storage.BatchedSave(_file, _lock, () => JsonSerializer.Serialize(_items), RetryEvery);
+        MakeCoverDirectory();
+        _save = new Storage.BatchedSave(_file, _lock, () => JsonSerializer.Serialize(_items), RetryEvery, logger);
+        _save.ReadAgainWith<Dictionary<string, BookOverride>>(
+            read =>
+            {
+                _items.Clear();
+                foreach (var (key, edit) in read ?? new())
+                {
+                    _items[key] = edit;
+                }
+            },
+            () => MakeCoverDirectory());
     }
 
     /// <summary>
@@ -147,6 +159,25 @@ public sealed class BookOverrides : IDisposable
 
     /// <summary>Stops the retries, and tries a failed write once more (the server stopping).</summary>
     public void Dispose() => _save.Dispose();
+
+    /// <summary>
+    /// Makes the covers folder, at start, at each read again of the edits and before a cover is saved, so a data folder
+    /// out of reach at start (dogear-data-folder-stops-start) neither stops the plugin nor keeps covers out once it is
+    /// back. False, logged, when it can't be made.
+    /// </summary>
+    public bool MakeCoverDirectory()
+    {
+        try
+        {
+            Directory.CreateDirectory(CoverDirectory);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "DogEar: could not make the covers folder {Folder}", CoverDirectory);
+            return false;
+        }
+    }
 
     // Called under the lock, so writes happen in the order of the changes. JsonFile.Write used to have its failure
     // dropped here: the edit was answered as saved and lost at the next restart (dogear-edit-save-ignored).

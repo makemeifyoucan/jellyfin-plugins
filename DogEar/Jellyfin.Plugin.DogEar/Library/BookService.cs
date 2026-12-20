@@ -80,16 +80,35 @@ public sealed partial class BookService
     public ListeningLog Listening => _listening;
 
     /// <summary>
-    /// Whether the user may see this book (library access and parental controls).
+    /// Whether the user may see this book (library access and parental controls). Throws
+    /// <see cref="LibrariesUnreadableException"/> when Jellyfin can't say (the user's libraries, or the book's visibility):
+    /// for one book that is a 503, not a 404. A list asks <see cref="CanList"/>.
     /// </summary>
     /// <param name="book">The book.</param>
     /// <param name="user">The user.</param>
     /// <param name="libraries">The user's library ids (<see cref="GetUserLibraryIds"/>), when the caller checks many books.</param>
     public bool CanAccess(Book book, User user, HashSet<Guid>? libraries = null) =>
-        (libraries ?? GetUserLibraryIds(user)).Contains(book.LibraryId) && SafeIsVisible(book.Representative, user);
+        (libraries ?? GetUserLibraryIds(user)).Contains(book.LibraryId) && IsVisible(book.Representative, user);
 
     /// <summary>
-    /// Ids of the libraries the user can open (same source as the user's home screen views).
+    /// As <see cref="CanAccess"/>, for a book of a list: a book whose visibility check fails is left out (logged at
+    /// Warning), so that one item whose check always fails can't take down every list it is in.
+    /// </summary>
+    public bool CanList(Book book, User user, HashSet<Guid> libraries)
+    {
+        try
+        {
+            return CanAccess(book, user, libraries);
+        }
+        catch (LibrariesUnreadableException)
+        {
+            return false; // logged by IsVisible
+        }
+    }
+
+    /// <summary>
+    /// Ids of the libraries the user can open (same source as the user's home screen views). Throws
+    /// <see cref="LibrariesUnreadableException"/> when Jellyfin can't say: an empty set would read as "none".
     /// </summary>
     public HashSet<Guid> GetUserLibraryIds(User user)
     {
@@ -99,40 +118,50 @@ public sealed partial class BookService
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Could not list libraries for {User}", user.Username);
-            return new HashSet<Guid>();
+            _logger.LogWarning(ex, "DogEar couldn't read which libraries {User} can open", user.Username);
+            throw new LibrariesUnreadableException(LibrariesUnreadableException.Reason, ex);
         }
     }
 
-    /// <summary>The audiobook libraries the user can open.</summary>
+    /// <summary>The audiobook libraries the user can open. Throws <see cref="LibrariesUnreadableException"/> when Jellyfin can't say.</summary>
     public List<(Guid Id, string Name, string[] Locations)> GetUserLibraries(User user)
     {
         var visible = GetUserLibraryIds(user);
-        return Index.GetLibraries().Where(l => visible.Contains(l.Id)).ToList();
+        if (!Index.TryGetLibraries(out var libraries))
+        {
+            throw new LibrariesUnreadableException();
+        }
+
+        return libraries.Where(l => visible.Contains(l.Id)).ToList();
     }
 
+    /// <summary>
+    /// The user's books. Throws <see cref="LibrariesUnreadableException"/> when the user's libraries can't be read, or when
+    /// no index build has worked yet and the library list can't be read; a book whose visibility check fails is left out.
+    /// </summary>
     public IEnumerable<Book> GetVisibleBooks(User user, Guid? libraryId = null)
     {
         var visibleLibraries = GetUserLibraryIds(user);
-        return _index.GetBooks(libraryId).Where(b => CanAccess(b, user, visibleLibraries));
+        return _index.GetListedBooks(libraryId).Where(b => CanList(b, user, visibleLibraries));
     }
 
     /// <summary>
     /// The user's books of one series (and author, when given), in reading order. Filters by series before the
     /// per-book visibility check, which is the expensive part. <paramref name="libraries"/>: the user's library ids
-    /// (<see cref="GetUserLibraryIds"/>), when the caller has them already.
+    /// (<see cref="GetUserLibraryIds"/>), when the caller has them already. Fails as <see cref="GetVisibleBooks"/> does.
     /// </summary>
     public List<Book> GetSeriesBooks(User user, string series, string? author, HashSet<Guid>? libraries = null)
     {
         libraries ??= GetUserLibraryIds(user);
-        var books = _index.GetBooks()
+        var books = _index.GetListedBooks()
             .Where(b => string.Equals(b.Series, series, StringComparison.OrdinalIgnoreCase)
                         && (author is null || string.Equals(b.Author ?? string.Empty, author, StringComparison.OrdinalIgnoreCase))
-                        && CanAccess(b, user, libraries));
+                        && CanList(b, user, libraries));
         return Book.InSeriesOrder(books, b => b).ToList();
     }
 
-    private bool SafeIsVisible(BaseItem item, User user)
+    // Jellyfin's own check (library access, parental rating, tags). One that fails says nothing about the book: passed on.
+    private bool IsVisible(BaseItem item, User user)
     {
         try
         {
@@ -140,8 +169,8 @@ public sealed partial class BookService
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Visibility check failed for {Id}", item.Id);
-            return false;
+            _logger.LogWarning(ex, "DogEar couldn't check whether {User} may see {Id}", user.Username, item.Id);
+            throw new LibrariesUnreadableException(LibrariesUnreadableException.Reason, ex);
         }
     }
 

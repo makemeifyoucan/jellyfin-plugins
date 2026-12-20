@@ -24,10 +24,9 @@ public sealed class ScanState : IDisposable
     public ScanState(IApplicationPaths paths, ILogger<ScanState> logger)
     {
         var file = new Storage.JsonFile(paths, "scan-state.json", logger);
-        _data = file.Read<Data>() ?? new Data();
-        _data.Tried = new Dictionary<string, DateTime>(_data.Tried ?? new(), StringComparer.Ordinal);
-        _data.Chapters ??= new();
-        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_data), TimeSpan.FromSeconds(30));
+        _data = Normalized(file.Read<Data>());
+        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_data), TimeSpan.FromSeconds(30), logger);
+        _save.ReadAgainWith<Data>(read => _data = Normalized(read));
     }
 
     /// <summary>True when this exact book (key, title and author) was tried without result within the retry period.</summary>
@@ -127,6 +126,15 @@ public sealed class ScanState : IDisposable
     public void Dispose() => _save.Dispose();
 
     private void MarkDirty() => _save.MarkDirty();
+
+    // The file's data, with its lists as the store uses them (older files may lack one).
+    private static Data Normalized(Data? read)
+    {
+        var data = read ?? new Data();
+        data.Tried = new Dictionary<string, DateTime>(data.Tried ?? new(), StringComparer.Ordinal);
+        data.Chapters ??= new();
+        return data;
+    }
 
     private sealed class Data
     {
