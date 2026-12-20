@@ -615,5 +615,4 @@ run(async () => {
         check('maintenance: an older server without it shows nothing of it', doc.querySelector('#sciMaint').innerHTML === '' && doc.querySelector('#sciMaintForm').classList.contains('hide') &&
             doc.querySelector('#sciMaintOff').classList.contains('hide'));
     }
-
 });
