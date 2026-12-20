@@ -135,14 +135,7 @@ public sealed class WatchState : IDisposable
 
             foreach (var (item, on) in notes)
             {
-                if (on)
-                {
-                    loaded.Add(item);
-                }
-                else
-                {
-                    loaded.Remove(item);
-                }
+                Mark(loaded, item, on);
             }
 
             return _favorites.GetOrAdd(user.Id, loaded); // of two loads at once, the first stored is kept
@@ -190,17 +183,22 @@ public sealed class WatchState : IDisposable
                 {
                     lock (set)
                     {
-                        if (ud.IsFavorite)
-                        {
-                            set.Add(e.Item.Id);
-                        }
-                        else
-                        {
-                            set.Remove(e.Item.Id);
-                        }
+                        Mark(set, e.Item.Id, ud.IsFavorite);
                     }
                 }
             }
+        }
+    }
+
+    private static void Mark(HashSet<Guid> favorites, Guid item, bool on)
+    {
+        if (on)
+        {
+            favorites.Add(item);
+        }
+        else
+        {
+            favorites.Remove(item);
         }
     }
 

@@ -46,17 +46,10 @@ public abstract class DogEarControllerBase : ControllerBase
     /// anything is written; null otherwise. <paramref name="lookup"/>: a metadata lookup, held while the settings are
     /// unread for any reason too.
     /// </summary>
-    protected ActionResult? WhileHeld(bool lookup = false)
-    {
-        if (Storage.DataHold.Held)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new MessageDto { Message = Storage.DataHold.Message });
-        }
-
-        return lookup && Storage.DataHold.LookupsHeld
-            ? StatusCode(StatusCodes.Status503ServiceUnavailable, new MessageDto { Message = Storage.DataHold.SettingsMessage })
-            : null;
-    }
+    protected ActionResult? WhileHeld(bool lookup = false) =>
+        Storage.DataHold.Held ? Unavailable(Storage.DataHold.Message)
+        : lookup && Storage.DataHold.LookupsHeld ? Unavailable(Storage.DataHold.SettingsMessage)
+        : null;
 
     /// <summary>
     /// As <see cref="Resolve(Guid)"/>, with the user's library ids the book was checked against (null when there was no
@@ -95,8 +88,9 @@ public abstract class DogEarControllerBase : ControllerBase
     /// can't say (<see cref="LibrariesUnreadableException"/>, logged where it was thrown): a 404 or an empty list would be
     /// taken as an answer.
     /// </summary>
-    protected ActionResult LibrariesUnreadable() =>
-        StatusCode(StatusCodes.Status503ServiceUnavailable, new MessageDto { Message = LibrariesUnreadableException.Reason });
+    protected ActionResult LibrariesUnreadable() => Unavailable(LibrariesUnreadableException.Reason);
+
+    private ObjectResult Unavailable(string message) => StatusCode(StatusCodes.Status503ServiceUnavailable, new MessageDto { Message = message });
 
     /// <summary>Runs a request, answering <see cref="LibrariesUnreadable"/> when Jellyfin can't say which libraries the user can open.</summary>
     protected ActionResult<T> Listed<T>(Func<ActionResult<T>> request)

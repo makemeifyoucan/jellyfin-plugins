@@ -67,7 +67,7 @@ public static class DataHold
     public static bool LookupsHeld => Held || Plugin.Instance?.SettingsUnread == true;
 
     /// <summary>The files unread now, for the settings page and the log.</summary>
-    public static IReadOnlyList<string> UnreadFiles()
+    public static List<string> UnreadFiles()
     {
         lock (Lock)
         {

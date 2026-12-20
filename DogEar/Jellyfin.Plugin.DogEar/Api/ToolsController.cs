@@ -46,7 +46,7 @@ public sealed class ToolsController : DogEarControllerBase
     {
         Settings = Plugin.Instance?.SettingsState ?? "read",
         SettingsPath = Plugin.Instance?.ConfigurationFilePath,
-        UnreadFiles = new List<string>(Storage.DataHold.UnreadFiles()),
+        UnreadFiles = Storage.DataHold.UnreadFiles(),
     };
 
     /// <summary>Books of a series that aren't in the library, from Audible; the ones out since it was first looked at are new.</summary>

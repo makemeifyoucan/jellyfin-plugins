@@ -290,12 +290,11 @@ public sealed partial class M4bCombiner
     // new ones (one to three minutes after the commit, live), and a bookmark can be added or deleted there meanwhile. The
     // live list wins, by bookmark id: a recorded one goes to its recorded place in the book, one added since to its place
     // in the old files (OldStarts), and one deleted since stays deleted. A file kept as it was keeps its id, so the list is
-    // read and replaced in one hold of the store's lock.
+    // read and replaced in one hold of the store's lock. A listener with none left under the old id deleted them all.
     private void MoveBookmarks(PendingMigration m, Book book)
     {
         var recorded = m.Bookmarks.GroupBy(b => b.UserId).ToDictionary(g => g.Key, g => g.ToDictionary(b => b.Id, StringComparer.Ordinal));
-        var users = recorded.Keys.Union(_store.AllBookmarks(id => id == m.OldBookId).Select(b => b.User)).ToList();
-        foreach (var user in users)
+        foreach (var user in _store.UsersWithBookmarks(m.OldBookId))
         {
             var mine = recorded.GetValueOrDefault(user);
             _store.MoveBookmarks(user, m.OldBookId, book.Id, live => live.Select(b => mine?.GetValueOrDefault(b.Id) is { } r

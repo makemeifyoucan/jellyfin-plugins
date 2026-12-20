@@ -334,26 +334,33 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
-    /// <summary>
-    /// Puts a book's bookmarks on other files of the same book, by bookmark id (one deleted meanwhile stays deleted), and
-    /// says how many moved.
-    /// </summary>
-    public int RepointBookmarks(Guid userId, Guid book, IReadOnlyDictionary<string, int> fileIndexes)
+    /// <summary>The users with bookmarks in a book.</summary>
+    public List<Guid> UsersWithBookmarks(Guid book)
     {
         lock (_lock)
         {
-            if (!_users.TryGetValue(userId, out var u) || !u.Bookmarks.TryGetValue(book, out var list))
-            {
-                return 0;
-            }
+            return _users.Where(u => u.Value.Bookmarks.ContainsKey(book)).Select(u => u.Key).ToList();
+        }
+    }
 
+    /// <summary>
+    /// Puts the keyed bookmarks of the books <paramref name="include"/> picks on the file number <paramref name="fileOf"/>
+    /// gives for their book and key (null: they stay), in place under the lock, and says how many moved.
+    /// </summary>
+    public int RepointBookmarks(Func<Guid, bool> include, Func<Guid, Library.FileKey, int?> fileOf)
+    {
+        lock (_lock)
+        {
             var moved = 0;
-            foreach (var b in list)
+            foreach (var (book, list) in _users.Values.SelectMany(u => u.Bookmarks).Where(b => include(b.Key)))
             {
-                if (fileIndexes.TryGetValue(b.Id, out var index) && b.FileIndex != index)
+                foreach (var b in list)
                 {
-                    b.FileIndex = index;
-                    moved++;
+                    if (b.Key is { } key && fileOf(book, key) is int index && index != b.FileIndex)
+                    {
+                        b.FileIndex = index;
+                        moved++;
+                    }
                 }
             }
 

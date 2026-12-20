@@ -333,7 +333,11 @@
                 q('abStatus').innerHTML = lines.length ? '<div class="infoBanner">' + lines.map(function (l) { return '<p>' + l + '</p>'; }).join('') + '</div>' : '';
                 page.querySelector('.abSave button').disabled = !!s && s.Settings === 'unavailable';
                 clearTimeout(statusTimer);
-                statusTimer = lines.length ? setTimeout(function () { readStatus(visit); }, STATUS_EVERY) : null;
+                statusTimer = lines.length ? later(visit) : null;
+            }
+
+            function later(visit) {
+                return setTimeout(function () { readStatus(visit); }, STATUS_EVERY);
             }
 
             function readStatus(visit) {
@@ -341,7 +345,7 @@
                     return;
                 }
                 if (document.hidden) {
-                    statusTimer = setTimeout(function () { readStatus(visit); }, STATUS_EVERY);
+                    statusTimer = later(visit);
                     return;
                 }
                 getStatus().then(function (s) {

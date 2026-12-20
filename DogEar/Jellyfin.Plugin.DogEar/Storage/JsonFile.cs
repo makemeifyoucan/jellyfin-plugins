@@ -97,19 +97,7 @@ public sealed class JsonFile : IDisposable
     /// (<see cref="Unread"/>).
     /// </summary>
     public T? Read<T>(JsonSerializerOptions? options = null)
-        where T : class
-    {
-        var outcome = Look<T>(options, again: false, out var value);
-        if (outcome != Outcome.Unread)
-        {
-            lock (_writeLock)
-            {
-                SetAnswer(outcome == Outcome.Read ? Answer.Read : Answer.Fresh);
-            }
-        }
-
-        return outcome == Outcome.Read ? value : null;
-    }
+        where T : class => ReadNow<T>(options, missingAfterRead: false);
 
     /// <summary>
     /// Reads the file once more after it was read (the cleanup after a stopped change, which reads its record again when
@@ -120,12 +108,13 @@ public sealed class JsonFile : IDisposable
     public T? Reread<T>(JsonSerializerOptions? options = null)
         where T : class
     {
-        if (_answer == Answer.Fresh)
-        {
-            return null;
-        }
+        return _answer == Answer.Fresh ? null : ReadNow<T>(options, missingAfterRead: true);
+    }
 
-        var outcome = Look<T>(options, again: false, out var value, missingAfterRead: true);
+    private T? ReadNow<T>(JsonSerializerOptions? options, bool missingAfterRead)
+        where T : class
+    {
+        var outcome = Look<T>(options, again: false, out var value, missingAfterRead);
         if (outcome != Outcome.Unread)
         {
             lock (_writeLock)
