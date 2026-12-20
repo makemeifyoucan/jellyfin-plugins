@@ -632,6 +632,20 @@ Check("folder play paused during the wait: the jump's own Stop of file 1 past 10
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
+// The same with file 1 transcoded: its Stop waits for the transcode to end (1.5 s or more, seen live 20 Dec), so file
+// 2's start, which takes the jump out, comes first; that late Stop isn't the place either (dogear-finish-previous-late-stop).
+var heldLate = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60, paused: true));
+Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60));
+var jumpedLate = JumpedTo(1);
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = sentPlay[0].StartPositionTicks, Session = session });
+await Task.Delay(100);
+Raise("PlaybackStopped", Stop(ch[0], 10.8 / 60));
+Check("folder play paused during the wait: file 1's Stop past 10 s that comes after file 2's start keeps it finished",
+    heldLate && jumpedLate && store.Get(user.Id, ch[0].Id)!.F && svc.GetResume(mist, user).FileIndex == 1, $"{heldLate} {jumpedLate} {store.Get(user.Id, ch[0].Id)?.P} {svc.GetResume(mist, user).FileIndex}");
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+
 // File 1 with no record at all, and Jellyfin's idle Stop with no position: still no place for file 1.
 store.Remove(user.Id, new[] { ch[0].Id });
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(2).Ticks, false);

@@ -50,6 +50,11 @@ public sealed class PlaybackMonitor : IHostedService
     // DropJump), or just sent, by session (Covers).
     private readonly ExpiringCache<string, PendingJump> _jumps = new(TimeSpan.FromHours(12), 1000);
 
+    // A jump another file's start took out of _jumps, by session, for 10 s: file 1's own Stop can come after that start
+    // when file 1 was transcoded (its Stop waits for the transcode to end: PlaystateController.cs v12.4 lines 251-258,
+    // TranscodeManager.cs 240-275), and Covers still keeps it from being the place (dogear-finish-previous-late-stop).
+    private readonly ExpiringCache<string, PendingJump> _landed = new(TimeSpan.FromSeconds(10), 1000);
+
     // An auto-resume's seek waiting for the player to load (SeekLaterAsync), by session: any start replaces or drops it,
     // as it does a jump. Limits (the user's choices, 2026-12-20; the rewrite is dogear-autoresume-wait-rewrite): the
     // latest start is the latest start event, and Jellyfin raises each on its own task, so a play stopped and started
@@ -112,7 +117,11 @@ public sealed class PlaybackMonitor : IHostedService
     {
         if (e.Session is { } playing)
         {
-            _jumps.TryTake(playing.Id);
+            if (_jumps.TryTake(playing.Id, out var taken) && e.Item?.Id != taken.ItemId)
+            {
+                _landed.Set(playing.Id, taken);
+            }
+
             _seeks.TryTake(playing.Id);
         }
 
@@ -489,6 +498,11 @@ public sealed class PlaybackMonitor : IHostedService
 
         var runtime = e.Item.RunTimeTicks ?? 0;
         Book? book = null;
+        if (jump is null && e.Session is { } stopped && _landed.TryGet(stopped.Id, out var landed))
+        {
+            jump = landed;
+        }
+
         var jumpPending = jump is not null && Covers(jump, e.Item.Id, e.PlaybackPositionTicks ?? 0);
         foreach (var user in e.Users)
         {
