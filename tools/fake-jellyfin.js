@@ -132,7 +132,15 @@
  *   playlistitemremove, playlistitemadd). Without: no progress report. With: one for each, named by the event
  *   (3679-3702, bound at 3739-3743); the fake's report does not carry the queue, as 12.4's does for the three
  *   playlist events (3691, 3696, 3701).
- * - Another device's player, a player with getPlaylist, an item without an Id, a Book, a Photo. Without: as above. With:
+ * - A Book. Without: as any item. With: a play() that starts with one is its player's own (playOther, 2289-2297: that
+ *   player's play() given the play's options, with the items; nothing else); one reached through the queue plays by its
+ *   address (2660-2675: createStreamInfoFromUrlItem's stream, no device profile, no PlaybackInfo; a rejected play() is
+ *   answered by stop(player) and the message it gave, or ErrorDefault, with no start).
+ * - A version picked (play's mediaSourceId other than the item's Id), both: the server's media source is the version,
+ *   with hasAlternateVersions (3019-3021), kept by a change of stream, and the player's item is a copy with the version
+ *   item's Chapters and Trickplay (getItemOfMediaSource, 2988-3008; the version item options.library's, or one with that
+ *   Id alone).
+ * - Another device's player, a player with getPlaylist, an item without an Id, a Photo. Without: as above. With:
  *   refused with an Error "not modelled: ...", thrown as the manager is made and by pm.attach, setActivePlayer and
  *   trySetActivePlayer; for an item it is pm.play's rejection (one that reaches a play through the queue is in
  *   failedPlays, and nothing plays; one that comes up as an item ends is in failedPlays before any player is asked
@@ -924,16 +932,19 @@ function makePlaybackManager(window, player, options) {
             method = 'Transcode';
         }
         const source = {
-            Id: id, Path: item.Path || (video ? '/movies/' : '/books/') + id + '.' + container, Container: container,
+            Id: q.mediaSourceId || id, Path: item.Path || (video ? '/movies/' : '/books/') + id + '.' + container, Container: container,
             RunTimeTicks: item.RunTimeTicks, IsRemote: !!item.IsRemote, Protocol: item.IsRemote ? 'Http' : 'File', ETag: 'etag' + id,
             MediaStreams: video ? [{ Type: 'Video', Codec: videoCodec, Index: 0 }, { Type: 'Audio', Codec: codec, Index: 1 }]
                 : [{ Type: 'Audio', Codec: codec, Index: 0 }],
             DefaultAudioStreamIndex: video ? 1 : 0,
             SupportsDirectPlay: method === 'DirectPlay', SupportsDirectStream: false, SupportsTranscoding: canTranscode
         };
+        if (q.mediaSourceId && q.mediaSourceId !== id) {
+            source.hasAlternateVersions = true; // 3019-3021
+        }
         if (method === 'Transcode' && canTranscode) {
             const tp = transcodingProfile(profile, type), tc = tp.Container, protocol = tp.Protocol || 'http';
-            const query = 'DeviceId=dev1&MediaSourceId=' + id + '&PlaySessionId=ps' + (++sessions) + '&api_key=token&AudioCodec='
+            const query = 'DeviceId=dev1&MediaSourceId=' + source.Id + '&PlaySessionId=ps' + (++sessions) + '&api_key=token&AudioCodec='
                 + (tp.AudioCodec || tc) + (video ? '&VideoCodec=' + (tp.VideoCodec || 'h264') : '')
                 + '&TranscodingContainer=' + tc + '&TranscodingProtocol=' + protocol
                 + '&StartTimeTicks=' + (q.startTicks || 0) + (answer.copyTimestamps ? '&CopyTimestamps=true' : '')
@@ -1113,14 +1124,14 @@ function makePlaybackManager(window, player, options) {
     // The player for an item is one of the list's. Another, which only a suite's own pm.getPlayers() can give, was
     // never set up (its events are not heard): what refuses it, before anything plays, or null.
     const notListed = p => (p && !known.has(p) ? unlisted(p) : null);
-    // What a list does not model of an item: one without an Id (12.4 plays it by its Url, 3063), a Book (played
-    // without PlaybackInfo, 2660-2675) and a Photo (a play that starts with either is the player's own: playOther,
-    // 2343-2345, 2290-2298).
+    // What a list does not model of an item: one without an Id (12.4 plays it by its Url, 3063) and a Photo. A Book is
+    // modelled: a play() that starts with one is its player's own (playOther), and one reached through the queue plays
+    // by its address (playByAddress).
     function unmodelled(item) {
         if (!item.Id) {
             return notModelled('an item without an Id');
         }
-        return item.MediaType === 'Book' || item.MediaType === 'Photo' ? notModelled('a ' + item.MediaType + ' (' + item.Id + ')') : null;
+        return item.MediaType === 'Photo' ? notModelled('a Photo (' + item.Id + ')') : null;
     }
     const failedPlay = (item, e) => pm.failedPlays.push({ itemId: item.Id, error: String(e && (e.message || e)) });
     // playAfterBitrateDetect with a list (2635-2658): the item's player, the current one stopped first, and with no
@@ -1136,7 +1147,29 @@ function makePlaybackManager(window, player, options) {
             playNextAfterEnded = false;
             promise = onPlaybackChanging(cur(), p, item);
         }
-        return p ? playOn(p, promise, item, playOptions, onStarted) : noPlayerFor(promise);
+        if (!p) {
+            return noPlayerFor(promise);
+        }
+        return item.MediaType === 'Book' ? playByAddress(p, promise, item, playOptions, onStarted) : playOn(p, promise, item, playOptions, onStarted);
+    }
+    // A Book (2660-2675, with a list; 12.4 takes an item that isn't the server's this way too, which a list refuses):
+    // once the active player has stopped, its player's play() with createStreamInfoFromUrlItem's stream (161-170), no
+    // device profile and no PlaybackInfo. Started once its play() resolves; a rejection (or a throw in the start) is
+    // answered by stop(player), through the manager, and the error's message: no start, nothing cancelled.
+    function playByAddress(p, promise, item, playOptions, onStarted) {
+        return promise.then(() => {
+            const streamInfo = { url: item.Url || item.Path, playMethod: 'DirectPlay', item, textTracks: [], mediaType: item.MediaType };
+            streamInfo.fullscreen = playOptions.fullscreen;
+            p.isChangingStream = false;
+            pm.streamInfos.push(streamInfo);
+            return p.play(streamInfo).then(() => {
+                onStarted();
+                onPlaybackStarted(attachedOr(p), streamInfo, null);
+            }).catch(errorCode => {
+                pm.stop(p);
+                pm.messages.push(errorCode || 'ErrorDefault');
+            });
+        });
     }
     function playAfterBitrateDetect(item, playOptions, onStarted) {
         if (listed) {
@@ -1175,6 +1208,16 @@ function makePlaybackManager(window, player, options) {
         }
         return mine ? playOn(player, promise, item, playOptions, onStarted) : noPlayerFor(promise);
     }
+    // getItemOfMediaSource (2988-3008, at 2758): for a version other than the item (a mediaSourceId other than its Id
+    // given: hasAlternateVersions, 3019-3021), a copy with the version item's Chapters and Trickplay; the version item is
+    // the one fetched for playback (2680), options.library's or else one with that Id alone. Otherwise the item.
+    function itemOfMediaSource(item, source) {
+        if (!source.hasAlternateVersions || source.Id === item.Id) {
+            return item;
+        }
+        const version = (options.library || {})[source.Id] || { Id: source.Id };
+        return Object.assign({}, item, { Chapters: version.Chapters, Trickplay: Object.assign({}, item.Trickplay, version.Trickplay) });
+    }
     // The rest of playAfterBitrateDetect (2683-2786), on the player the item goes to: once the player before it has
     // stopped (promise), its device profile, the server's PlaybackInfo, then its play().
     function playOn(p, promise, item, playOptions, onStarted) {
@@ -1183,12 +1226,12 @@ function makePlaybackManager(window, player, options) {
             p = attachedOr(p);
             const profile = r[1];
             pm.profiles.push(profile);
-            const source = playbackInfo(item, profile, { startTicks: startPosition, method: playOptions.method });
+            const source = playbackInfo(item, profile, { startTicks: startPosition, method: playOptions.method, mediaSourceId: playOptions.mediaSourceId });
             // getOptimalMediaSource's supportsDirectPlay (12.4 lines 508-545 and 610-630; only for a start, not a change
             // of stream): a remote source at an http address, direct-playable, plays from that address (a browser's
             // appHost has RemoteVideo, and its host answers here).
             source.enableDirectPlay = source.SupportsDirectPlay && source.Protocol === 'Http' && /^https?:/.test(source.Path);
-            const streamInfo = createStreamInfo(item, source, startPosition);
+            const streamInfo = createStreamInfo(itemOfMediaSource(item, source), source, startPosition);
             streamInfo.fullscreen = playOptions.fullscreen;
             p.isChangingStream = false;
             p.streamInfo = streamInfo;
@@ -1346,12 +1389,13 @@ function makePlaybackManager(window, player, options) {
         pm.changes.push(record);
         const item = dataOf.item(p); // self.currentItem, 1725
         const playSessionId = p.streamInfo.playSessionId;
+        const mediaSourceId = p.streamInfo.mediaSource ? p.streamInfo.mediaSource.Id : null; // currentMediaSource.Id (1756)
         p.getDeviceProfile(item, { isRetry: params.EnableDirectPlay === false }).then(profile => later(profile, 'changeInfo')).then(profile => {
             p = attachedOr(p);
             if (ticks) {
                 ticks = parseInt(ticks, 10);
             }
-            const source = playbackInfo(item, profile, { startTicks: ticks, enableDirectPlay: params.EnableDirectPlay,
+            const source = playbackInfo(item, profile, { startTicks: ticks, mediaSourceId, enableDirectPlay: params.EnableDirectPlay,
                 allowVideoStreamCopy: params.AllowVideoStreamCopy, allowAudioStreamCopy: params.AllowAudioStreamCopy });
             const streamInfo = createStreamInfo(item, source, ticks);
             streamInfo.resetSubtitleOffset = false;
@@ -1644,7 +1688,20 @@ function makePlaybackManager(window, player, options) {
         if (refused) {
             return window.Promise.reject(refused);
         }
-        first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method };
+        if (listed && first.MediaType === 'Book') {
+            // playWithIntros (2343-2345), playOther (2289-2297): the player's own play(), given the options with the
+            // items; the manager does nothing else (no player for it: a TypeError, the play's rejection)
+            return later(undefined, 'items').then(() => {
+                const p = getPlayer(first, o);
+                const refusedPlayer = notListed(p);
+                if (refusedPlayer) {
+                    throw refusedPlayer;
+                }
+                o.items = items;
+                return p.play(o);
+            });
+        }
+        first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method, mediaSourceId: o.mediaSourceId };
         return later(undefined, 'items').then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));
     };
     // What jellyfin-web queues for the items given, by the first one's type (translateItemsForPlayback,
