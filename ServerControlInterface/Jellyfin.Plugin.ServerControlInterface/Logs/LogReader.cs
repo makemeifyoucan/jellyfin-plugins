@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -24,8 +25,16 @@ public static partial class LogReader
         ["VRB"] = "Verbose", ["DBG"] = "Debug", ["INF"] = "Information", ["WRN"] = "Warning", ["ERR"] = "Error", ["FTL"] = "Fatal"
     };
 
-    [GeneratedRegex(@"^\[(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d\d:\d\d)?)\] \[(?<level>VRB|DBG|INF|WRN|ERR|FTL)\] (?:\[[^\]]*\] )?(?<source>[^:\[\]]+?): (?<message>.*)$")]
-    private static partial Regex EntryLine();
+    /// <summary>
+    /// A line that starts an entry in Jellyfin's log: its time, level (VRB to FTL), and, where the format has them, the
+    /// thread's id and the source, then the message (Jellyfin 12.4's outputTemplate: Jellyfin.Server/Resources/
+    /// Configuration/logging.json:32, "[{ThreadId}] {SourceContext}: {Message}"). The format tells whether a source is
+    /// there: Jellyfin's older default formats, "[{Level:u3}] {Message}" (Jellyfin.Server/Migrations/Routines/
+    /// 20250420060000_CreateUserLoggingConfigFile.cs:28-32), wrote neither, so without the thread's id the whole rest is
+    /// the message, whatever comes before a colon in it. The one parser of a line: the Server log page's and Health's.
+    /// </summary>
+    [GeneratedRegex(@"^\[(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d\d:\d\d)?)\] \[(?<level>VRB|DBG|INF|WRN|ERR|FTL)\] (?:\[[^\]]*\] (?<source>[^:\[\]]+?): )?(?<message>.*)$")]
+    internal static partial Regex EntryLine();
 
     /// <summary>The rank of a level (0 Verbose to 5 Fatal), or -1 for none.</summary>
     public static int Rank(string? level) => level is null ? -1 : Array.IndexOf(Levels, level);
@@ -39,7 +48,44 @@ public static partial class LogReader
         => !string.IsNullOrEmpty(name) && name == Path.GetFileName(name) && !name.StartsWith('.')
             && (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase));
 
-    public static string KindOf(string name) => name.StartsWith("FFmpeg", StringComparison.OrdinalIgnoreCase) ? "ffmpeg" : "server";
+    /// <summary>
+    /// A day's server log: Serilog's daily file, log_yyyyMMdd.log, going on in log_yyyyMMdd_001.log, _002 and so on once a
+    /// day's reaches its size limit (Jellyfin 12.4: Jellyfin.Server/Resources/Configuration/logging.json:27-31; the
+    /// fallback in Jellyfin.Server/Helpers/StartupHelpers.cs:278).
+    /// </summary>
+    [GeneratedRegex(@"^log_(?<day>\d{8})(?:_(?<part>\d{3,9}))?\.log$")]
+    private static partial Regex DayLogName();
+
+    /// <summary>
+    /// A day's server log (<see cref="DayLogName"/>): its day, the server's own date, and part (0 for log_yyyyMMdd.log,
+    /// 1 for _001…). Null for another file: a server log under a name of one's own (below) among them. The rule Health
+    /// picks its files by, and the log page words its days by.
+    /// </summary>
+    public static (string Day, int Part)? DayLog(string name)
+    {
+        var m = DayLogName().Match(name);
+        return m.Success ? (m.Groups["day"].Value, m.Groups["part"].Success ? int.Parse(m.Groups["part"].Value, CultureInfo.InvariantCulture) : 0) : null;
+    }
+
+    /// <summary>A file of the log folder as the Server log page lists it: its kind, and a day's log's day and part.</summary>
+    public static LogFileLine FileLine(string name, long size, DateTime modifiedUtc)
+    {
+        var day = DayLog(name);
+        return new LogFileLine { Name = name, Size = size, ModifiedUtc = modifiedUtc, Kind = KindOf(name), Day = day?.Day, Part = day?.Part };
+    }
+
+    /// <summary>
+    /// What a file in the log folder is. Jellyfin 12.4 writes three kinds of file there besides its own log: a
+    /// conversion's ffmpeg log (FFmpeg.Transcode-…, MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs:467) and
+    /// a Live TV recording's (record-transcode-….txt, src/Jellyfin.LiveTv/IO/EncodedRecorder.cs:99), "ffmpeg"; and an
+    /// app's uploaded log (upload_….log, MediaBrowser.Controller/ClientEvent/ClientEventLogger.cs:27), "other". Every
+    /// other file is Jellyfin's own, "server": a logging.json of one's own in the config folder (Jellyfin.Server/
+    /// Program.cs:403) may name it otherwise, or roll it by another interval than the day.
+    /// </summary>
+    public static string KindOf(string name)
+        => name.StartsWith("FFmpeg", StringComparison.OrdinalIgnoreCase) || name.StartsWith("record-transcode-", StringComparison.Ordinal) ? "ffmpeg"
+            : name.StartsWith("upload_", StringComparison.Ordinal) ? "other"
+            : "server";
 
     /// <summary>
     /// The lines of a stream from its position, each with the byte offset it starts at. A last line without its end
@@ -94,14 +140,14 @@ public static partial class LogReader
                     yield return Finish(current, detail);
                 }
 
-                var source = m.Groups["source"].Value.Trim();
+                var (source, shortSource) = SourceOf(m);
                 current = new LogEntry
                 {
                     Offset = offset,
                     Time = m.Groups["at"].Value,
                     Level = Short[m.Groups["level"].Value],
                     FullSource = source,
-                    Source = source[(source.LastIndexOf('.') + 1)..],
+                    Source = shortSource,
                     Message = Cut(m.Groups["message"].Value, MaxMessage)
                 };
                 detail = null;
@@ -216,6 +262,13 @@ public static partial class LogReader
         return page;
     }
 
+    /// <summary>An <see cref="EntryLine"/> match's source, in full and its last part ("ProviderManager"); nulls for none.</summary>
+    internal static (string? Full, string? Short) SourceOf(Match m)
+    {
+        var source = m.Groups["source"];
+        return source.Success ? (source.Value, source.Value[(source.Value.LastIndexOf('.') + 1)..]) : (null, null);
+    }
+
     private static LogEntry Finish(LogEntry e, StringBuilder? detail)
     {
         if (detail is { Length: > 0 })
@@ -241,7 +294,15 @@ public static partial class LogReader
     public static IOrderedEnumerable<LogFileLine> Ordered(IEnumerable<LogFileLine> files)
         => files.OrderByDescending(f => f.ModifiedUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal);
 
-    /// <summary>The file a page shows first: the newest of Jellyfin's own logs.</summary>
+    /// <summary>
+    /// The file a page shows first and follows: the newest of Jellyfin's own logs, a day's log (<see cref="DayLog"/>)
+    /// whenever there is one, so another file written since (a tool's log, which <see cref="KindOf"/> can't tell from
+    /// Jellyfin's) isn't taken for today's; the newest of the others on a server that names its log otherwise.
+    /// </summary>
     public static string? Newest(IEnumerable<LogFileLine> files)
-        => Ordered(files.Where(f => f.Kind == "server")).Select(f => f.Name).FirstOrDefault();
+    {
+        var server = files.Where(f => f.Kind == "server").ToList();
+        var days = server.Where(f => f.Day is not null).ToList();
+        return Ordered(days.Count > 0 ? days : server).Select(f => f.Name).FirstOrDefault();
+    }
 }

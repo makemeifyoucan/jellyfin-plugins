@@ -97,6 +97,23 @@ check('path: none outside a git repository', r.status === 0 && r.out === '', r);
 r = bash('build_lock_path .', { env: { JELLYFIN_PLUGINS_BUILD_LOCK: '/x/y.lock' } });
 check('path: JELLYFIN_PLUGINS_BUILD_LOCK names another', r.out === '/x/y.lock', r);
 
+// Under a CDPATH (a user's CDPATH=~, say, with dotfiles kept in ~/.git): cd searches it for a relative folder that
+// doesn't start with ./ or ../ (git's .git, from the repository's root) and prints the folder it found, so the path
+// must not move to the decoy's .git or take in the printed line.
+const decoy = path.join(scratch, 'decoy');
+fs.mkdirSync(path.join(decoy, '.git'), { recursive: true });
+fs.mkdirSync(path.join(decoy, 'tools'), { recursive: true });
+r = bash('build_lock_path .', { env: { CDPATH: decoy } });
+check('path: a CDPATH with another .git changes nothing', r.status === 0 && r.out === LOCK && r.err === '', r);
+r = bash('build_lock_path .', { env: { CDPATH: '/tmp:.' } });
+check('path: a CDPATH that cd prints from changes nothing', r.status === 0 && r.out === LOCK && r.err === '', r);
+// The form the docs give for flock -o (CLAUDE.md, README), run at the repository's root: the same lock under a CDPATH.
+for (const doc of ['CLAUDE.md', 'README.md']) {
+    const form = fs.readFileSync(path.join(ROOT, doc), 'utf8').match(/flock -o "(\$\(.*?\)\/build\.lock)"/);
+    r = form ? run(['bash', '-c', `printf %s "${form[1]}"`], { env: { CDPATH: decoy } }) : { out: 'no form found' };
+    check(`path: ${doc}'s flock -o form names this lock under a CDPATH`, r.out === LOCK, { form: form && form[1], r });
+}
+
 // ---- who holds it ----
 
 r = bash(`build_lock_held "${LOCK}" && echo held || echo free`);
@@ -222,6 +239,27 @@ check('dev-check.sh: under an outer flock -o, doesn\'t wait for itself', r.statu
 r = run(['bash', 'tools/live-server.sh'], { env: { JELLYFIN_LIVE_PLUGINS: 'Bogus' } });
 check('live-server.sh: a start without the lock is refused, naming the command', r.status === 1 &&
     r.err.includes(`flock -o ${LOCK} bash -c 'trap "./tools/live-server.sh stop" EXIT`) && !r.err.includes('Bogus'), r);
+// Called by a relative path under a CDPATH with a tools/ folder elsewhere: its root is still this repository.
+r = run(['bash', 'tools/live-server.sh'], { env: { JELLYFIN_LIVE_PLUGINS: 'Bogus', CDPATH: decoy } });
+check('live-server.sh: under a CDPATH, the same refusal, naming this lock', r.status === 1 &&
+    r.err.includes(`flock -o ${LOCK} bash -c`), r);
+// The other scripts called by a relative path under that CDPATH: each still works from this repository, and prints no
+// folder cd found there. check-moves.sh stops on an unknown option; npm-install.sh offline finds the packages current.
+r = run(['bash', 'tools/check-moves.sh', '--bogus'], { cwd: ROOT, env: { CDPATH: decoy } });
+check('check-moves.sh: under a CDPATH, from this repository, printing no folder', r.status === 2 && r.out === ''
+    && r.err === 'unknown option: --bogus\n', r);
+r = run(['bash', 'tools/npm-install.sh', 'offline'], { cwd: ROOT, env: { CDPATH: decoy } });
+check('npm-install.sh: under a CDPATH, from this repository, printing no folder', r.status === 0 && r.out === '', r);
+// The command it gives is pasted as it is: a lock's path with a space in it is quoted.
+const spaced = path.join(scratch, 'with space');
+for (const f of ['tools/build-lock.sh', 'tools/live-server.sh']) {
+    write(path.join(spaced, f), fs.readFileSync(path.join(ROOT, f), 'utf8'), 0o755);
+}
+spawnSync('git', ['init', '-q'], { cwd: spaced, env });
+r = run(['bash', 'tools/live-server.sh'], { cwd: spaced, env: { JELLYFIN_LIVE_PLUGINS: 'Bogus' } });
+const quoted = path.join(spaced, '.git', 'build.lock').replace(/ /g, '\\ ');
+check('live-server.sh: a lock\'s path with a space is quoted in the command it gives', r.status === 1 &&
+    r.err.includes(`flock -o ${quoted} bash -c`), { quoted, r });
 r = underLock(['bash', 'tools/live-server.sh'], { env: { JELLYFIN_LIVE_PLUGINS: 'Bogus' } });
 check('live-server.sh: a start under the lock goes on', r.status === 1 && r.err.includes('"Bogus" isn\'t a plugin folder') &&
     !r.err.includes('build lock'), r);

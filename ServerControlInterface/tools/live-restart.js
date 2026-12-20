@@ -3,7 +3,7 @@
 // dashboard's Restart button, the plugin's dialog, Now. Then it watches the corner card through the restart, the
 // page's own reload and the report after it, and saves screenshots of the dialog and each stage of the card.
 // From the repository root, inside the build lock (CLAUDE.md The lock: live-server.sh starts a server only there):
-//   flock -o "$(cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+//   flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
 //     'trap "./tools/live-server.sh stop" EXIT;
 //     JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh &&
 //     node ServerControlInterface/tools/live-restart.js <out-dir>'
@@ -11,37 +11,9 @@
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
+const { BASE, DEVICES, check, finish, signIn } = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-restart');
-const BASE = 'http://127.0.0.1:8096/web/';
-const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
-const DEVICES = [
-    ['desktop', { viewport: { width: 1440, height: 900 } }],
-    ['phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]
-];
-
-let failed = 0;
-function check(name, ok, detail) {
-    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok || detail === undefined ? '' : ' (' + detail + ')'}`);
-    failed += ok ? 0 : 1;
-}
-
-async function signIn(page) {
-    await page.goto(BASE + '#/login', { waitUntil: 'networkidle' });
-    await page.waitForSelector('#txtManualName, .btnManual', { timeout: 30000 });
-    if (!(await page.isVisible('#txtManualName'))) {
-        await page.click('.btnManual');
-    }
-    await page.fill('#txtManualName', 'admin');
-    await page.fill('#txtManualPassword', PASSWORD);
-    const libraries = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/UserViews'), { timeout: 30000 })
-        .then(r => r.finished()).catch(() => null);
-    await page.click('.manualLoginForm button[type=submit]');
-    await page.waitForURL(/#\/home/, { timeout: 30000 });
-    await libraries;
-    await page.waitForTimeout(500);
-}
-
 (async () => {
     fs.mkdirSync(out, { recursive: true });
     const browser = await chromium.launch();
@@ -130,5 +102,5 @@ async function signIn(page) {
         await context.close();
     }
     await browser.close();
-    process.exit(failed ? 1 : 0);
+    finish();
 })().catch(e => { console.error(e); process.exit(2); });

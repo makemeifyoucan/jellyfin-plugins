@@ -37,11 +37,13 @@ more.
 
 - `player.js` and `audiobooks.js` open with a map of their sections: keep it in step with the headers.
 - `player.js` never acts on Jellyfin's players. Jellyfin's own audio player can be left current with nothing loaded
-  after a song as a book starts in DogEar's player (`leftBehind`). While the book's file is on its way, a Pause or a
-  Play meant for the book (`pause`, `unpause`, `playPause`) is passed on naming DogEar's player (`pauseIsMine`); a Stop
-  (`stop`) is too once the file's `play()` has come (`watchStop`), and before then is passed on as it came. The Stop,
-  and a Pause or a Play before the file's `play()` has come, go there only while the move is under 15 s old
-  (`PLAY_SETTLES`; past that, a limit: dogear-stop-while-loading-limits). A Stop naming DogEar's player while no player
+  after a song as a book starts in DogEar's player (`leftBehind`). While the book's file is on its way, what is meant
+  for the book is passed on naming DogEar's player (`pauseIsMine`): a Pause or a Play (`pause`, `unpause`,
+  `playPause`) at once; a skip or a seek (`fastForward`, `rewind`, `seek`: one naming the left-behind player only
+  past 0, as `seekPercent` works its place out from that empty player) and a Stop (`stop`, `watchStop`) once the
+  file's `play()` has come (a Stop before then is passed on as it came). A speed isn't: `audiobooks.js` would put the
+  book's saved one back (a limit). The Stop, and a Pause or a Play before the file's `play()` has come, go there only
+  while the move is under 15 s old (`PLAY_SETTLES`; past that, a limit: dogear-stop-while-loading-limits). A Stop naming DogEar's player while no player
   is current and its file is on its way, within those 15 s, is taken as the Stop naming none (`watchStop`: the
   now-playing bar and the media session still name it after it was let go as a leftover). When the book's start never
   comes, within those 15 s, DogEar gets that player out of the way, which isn't acting on it (the root's *One plugin per
@@ -72,7 +74,11 @@ more.
   it loaded, whose aborted `play()` still counts as started), and the book plays. The `play()` is left unanswered and
   nothing is fired, so the two don't play together. It doesn't act on that player. Limits: a theme song that starts
   there counts as any other item, and jellyfin-web reports a start for a play that failed too (lines 2775-2778), so a
-  book may give way to an item that then fails, and nothing plays.
+  book may give way to an item that then fails, and nothing plays. Its file still loading also gives way to the play()
+  of another item's start here (`replaced`: a second book picked as the first one's file loads; not another start of
+  the same item, a double tap), left unanswered so jellyfin-web reports no start for it at the second book's place
+  (dogear-second-start-reports-first). The play taken to be over is the newest of the item asked before that file's
+  `play()` came (`gaveWayFor`): nothing jellyfin-web passes along names it.
 - Between two files `player.js` holds nothing and still answers `paused()`, which Jellyfin's bar, lock screen and
   headset controls go by: true for a Pause kept for the file that comes (`pauseNext`: that file starts paused), and for
   a file that was paused when a move stopped it, while a move is under way with no Stop (`heldOver`: no file starts

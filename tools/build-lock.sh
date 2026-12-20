@@ -22,8 +22,10 @@ build_lock_path() {
     local git
     command -v flock >/dev/null || return 0
     if [ -n "${JELLYFIN_PLUGINS_BUILD_LOCK:-}" ]; then echo "$JELLYFIN_PLUGINS_BUILD_LOCK"; return 0; fi
-    # Relative to DIR when git gives it so (git before 2.31 has no --path-format=absolute).
-    git=$(cd "$1" && git=$(git rev-parse --git-common-dir 2>/dev/null) && cd "$git" && pwd -P) || return 0
+    # Relative to DIR when git gives it so (git before 2.31 has no --path-format=absolute). Without CDPATH: cd would
+    # look for git's relative .git there first (another repository's), and print the folder it found into the path.
+    git=$(unset CDPATH; cd -- "$1" && git=$(git rev-parse --git-common-dir 2>/dev/null) && cd -- "$git" && pwd -P) ||
+        return 0
     # A git folder this user can't write (a checkout mounted read-only, another user's): no lock, as without flock.
     if ! { : >> "$git/build.lock"; } 2>/dev/null; then
         echo "build lock: can't open $git/build.lock: running without it" >&2

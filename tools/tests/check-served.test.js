@@ -158,8 +158,19 @@ found = texts('/*/ x\n */\ny;\n');
 check('an opening block whose first line is /*/: its /* isn\'t its */, so the block goes whole', found.length === 0
     && findAll('/*/ x\n */\ny;\n').stripped === 'y;', found);
 found = texts('\n/*\n * map\n */\nx;\n');
-check('a block after a blank first line isn\'t the opening one (the rule keeps it)', found.length === 1
-    && found[0].startsWith('2: a /* */ comment over lines (lines 2-4)'), found);
+check('a block after a blank first line isn\'t the opening one (the rule keeps it), so it opens the stripped script',
+    found.length === 2 && found[0].startsWith('2: a /* */ comment over lines (lines 2-4)')
+    && found[1].startsWith('2: stripped twice, it loses more: its first 3 lines,'), found);
+// ---- check(): stripped once ----
+found = texts('/* a */\n/* b */\nc;\n');
+check('a second /* */ block on a line of its own after the opening one: stripped twice, the script loses it',
+    found.length === 1 && found[0] === '2: stripped twice, it loses more: its first line, a /* */ block it opens with'
+    + ' once stripped (it is sent stripped once)', found);
+found = texts('/* a */\n// b\n\n  /* c */ /* d */\nx;\n');
+check('...filed at its line in the source, past the lines the strip drops', found.length === 1
+    && found[0].startsWith('4: stripped twice, it loses more: its first line,'), found);
+found = texts('/* a */\nx;\n/* b */\ny;\n');
+check('...a block after code is kept stripped twice: nothing found', found.length === 0, found);
 found = texts(bom + '/* a\n */\ny();\n');
 check('a byte order mark first is left out, as the build\'s strip does: then as without it (the block goes)',
     found.length === 0, found);
