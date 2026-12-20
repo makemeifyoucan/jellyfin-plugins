@@ -187,7 +187,6 @@
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
         var pausedAt = 0;         // when the listener paused (smart rewind)
-        var userPaused = false;   // the stream playing is paused by the listener (a Pause, not its end): its changes come paused
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // {id, ms}: where the last stream cut short ended (see ended)
@@ -298,13 +297,16 @@
             });
             el.addEventListener('pause', function () {
                 if (opts && !stopping && !el.ended) {
+                    // the listener's Pause (not the stream's end): a change of this stream comes paused, as jellyfin-web
+                    // asks for a new one at a seek, smart rewind's included, and a retry (changeStream), and its play()
+                    // would undo the Pause (dogear-pause-lost-at-stream-change)
                     pausedAt = Date.now();
-                    userPaused = true;
+                    startPaused = true;
                 }
                 fire('pause');
             });
             el.addEventListener('play', function () {
-                startPaused = userPaused = false;
+                startPaused = false;
                 elementPlayed();
                 announceToPlasma();
                 rewindAfterPause();
@@ -638,17 +640,17 @@
         // file follows (lines 3585-3589), and that file's start reads its item (currentItem(activePlayer).ServerId, line
         // 3617), which would throw on none, and that file and every later play with it
         // (dogear-stale-change-between-files).
-        var streams = [null, null];
+        // Every write counts, the player's own give-backs too: none may come between jellyfin-web's set and play().
+        var heldNow = null, heldBefore = null;
         Object.defineProperty(self, 'streamInfo', {
             configurable: true,
             enumerable: true,
-            get: function () { return streams[1]; },
-            set: function (v) { streams = [streams[1], v]; }
+            get: function () { return heldNow; },
+            set: function (v) { heldBefore = heldNow; heldNow = v; }
         });
 
         function fileAsked(streamInfo) {
             replaced(streamInfo);
-            userPaused = false;
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
             supersede(seeksMade, true);
             startAskedAt = Date.now();
@@ -656,23 +658,15 @@
             afterOther = !!leftBehind(watchedPm);
         }
 
-        // A change of the stream playing while the listener has it paused comes paused: jellyfin-web asks for a new
-        // stream at a seek, smart rewind's included, and a retry (changeStream), and its play() would undo the Pause
-        // (dogear-pause-lost-at-stream-change). Read before the new source empties the element: when the Pause was
-        // (pausedAt, 0 after a seek asked while paused), or null when the stream plays.
-        function pauseKept(streamInfo) {
-            return streamChange(streamInfo) && userPaused && opts && el.paused ? pausedAt : null;
-        }
-
         self.play = function (streamInfo) {
             if (streamChange(streamInfo) && staleChange(streamInfo)) {
-                self.streamInfo = streams[0]; // jellyfin-web set it before play(): given back, so it reports nothing for it
+                self.streamInfo = heldBefore; // jellyfin-web set it before play(): given back, so it reports nothing for it
                 return Promise.resolve();
             }
             if (overtaken(streamInfo) || yields(streamInfo)) {
                 return unanswered(streamInfo); // a Stop overtook it on its way, or another player plays by now
             }
-            var a = element(), held = pauseKept(streamInfo);
+            var a = element();
             watchPlaybackManager();
             watchSeeks();
             if (!streamChange(streamInfo)) {
@@ -686,7 +680,7 @@
             pendingStartS = !transcode && startTicks > 0 ? startTicks / TICKS : null;
             startSeek = false;
             finalAt = null;
-            pausedAt = held || 0; // kept paused, its break goes on (smart rewind at Play)
+            pausedAt = streamChange(streamInfo) && startPaused ? pausedAt : 0; // kept paused: its break goes on
             errorsLive = false;
             streamStarting(streamInfo);
             var asked = playAskedAt = Date.now();
@@ -712,7 +706,7 @@
             a.src = streamInfo.url + (pendingStartS ? '#t=' + pendingStartS : '');
             applyRate();
             applyVolume();
-            var p = startsPaused(streamChange(streamInfo)) || held != null ? null : a.play();
+            var p = startsPaused(streamChange(streamInfo)) ? null : a.play();
             var failed = new Promise(function (resolve, reject) {
                 failStart = function (code) {
                     var e = new Error('media error ' + code);
@@ -1483,7 +1477,8 @@
         // play is. The other player isn't touched. Limits: a theme song that starts there counts as any other item; and jellyfin-web reports a start,
         // with the player made current and holding the item, for a play() that failed too (lines 2775-2778), so a book
         // may give way to an item that then fails, and nothing plays.
-        var gaveWay = null; // the stream that gave way: its play() isn't answered
+        // the stream that gave way, to another player's start or a newer start here (replaced): its play() isn't answered
+        var gaveWay = null;
         var starts = {}; // the move of each play asked of playbackManager under way, by the id of the item it starts with
 
         // Another local player, current, holding an item and playing it (as jellyfin-web's isPlaying reads it: with a
@@ -1553,7 +1548,7 @@
         // change of stream (`playbackmanager.js` 12.4 line 1725).
         function replaced(streamInfo) {
             var was = opts && opts.item, item = streamInfo.item;
-            if (failStart && !errorsLive && !streamChange(opts) && was && item && was.Id !== item.Id) {
+            if (failStart && !streamChange(opts) && was && item && was.Id !== item.Id) {
                 log('replaced by another start as the file loaded: not played', { item: was.Id });
                 gaveWayFor(opts);
             }
@@ -1667,7 +1662,8 @@
         }
 
         // A play a Stop overtook on its way (a change of the stream playing is "a stop during a stream change"'s), or
-        // one whose load ended for another player's start (gaveWay, see "a start elsewhere as a file loads").
+        // one whose load ended for another player's start or a newer one here (gaveWay, see "a start elsewhere as a file
+        // loads").
         function overtaken(streamInfo) {
             var m = moveUnderWay();
             return gaveWay === streamInfo || (!streamChange(streamInfo) && ((m && m.stopped) || endedFor(streamInfo.item)));
@@ -1854,7 +1850,8 @@
         // listener's Play was lost and the file came paused (dogear-play-between-files-after-paused-move). So this
         // player stays paused between the two files (heldOver) while a move is under way with no Stop: a Play there
         // takes it back and is told. No file starts paused for it.
-        var pauseNext = false, startPaused = false; // the kept Pause: true between two files, or the move it's taken in
+        var pauseNext = false, startPaused = false; // the kept Pause: true between two files, or the move it's taken in;
+        // startPaused: the stream playing came paused, or the listener paused it, and its changes come paused
         var heldOver = false; // the file last stopped was paused: this player is, between two files (pausedBetween)
 
         // A pause (paused) or play between two files, kept and told; false when not between two files.
