@@ -414,6 +414,9 @@ var songCopied = Transcoded(videoCopied: false, audioCopied: true, videoCodec: n
 Check("sessions: a song with its audio copied = remux (no video to convert)", songCopied == "Remux", songCopied);
 var silent = Transcoded(videoCopied: true, audioCopied: false, audioCodec: null);
 Check("sessions: a video with no audio, copied = remux (no audio to convert)", silent == "Remux", silent);
+// As the API sends it: Jellyfin's own JSON options write How by name (Jellyfin.Extensions/Json/JsonDefaults.cs:42 in 12.4).
+var howSent = System.Text.Json.JsonSerializer.Serialize(new PlayingLine { How = Transcoded(videoCopied: true, audioCopied: false) }, Jellyfin.Extensions.Json.JsonDefaults.PascalCaseOptions);
+Check("sessions: How sent by name", howSent.Contains("\"How\":\"AudioTranscode\"", StringComparison.Ordinal), howSent);
 Check("sessions: transcode with no info yet", SessionsService.How(PlayMethod.Transcode, null) == "Transcode");
 
 // ---------------- Health: disks
