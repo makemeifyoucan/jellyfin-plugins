@@ -38,9 +38,9 @@ public sealed class PlaybackMonitor : IHostedService
     // end is the end too (VBR lengths can be off by a minute; Jellyfin's own rule is the last 5 minutes).
     private static readonly long LastFileEndTicks = TimeSpan.FromMinutes(2).Ticks;
 
-    // Files whose stop Jellyfin called complete though their position was short of the end, for 30 s (see
+    // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow (see
     // OnPlaybackStopped and FinishPrevious).
-    private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(TimeSpan.FromSeconds(30), 1000);
+    private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
 
     // Book files whose start came in the last LateStopWindow: a complete stop of the file before one is handled after
     // it when the stop waited for its transcode to end (PlaystateController.cs v12.4 lines 251-258, TranscodeManager.cs
@@ -224,11 +224,7 @@ public sealed class PlaybackMonitor : IHostedService
     private void FinishPrevious(Book book, User user, Guid startedId)
     {
         var at = book.IndexOf(startedId);
-        if (at >= 0 && at + 1 < book.Files.Count)
-        {
-            _starts.TryTake((user.Id, book.Files[at + 1].Id));
-        }
-
+        TakeNextStart(book, user, at);
         if (at <= 0)
         {
             return;
@@ -245,11 +241,11 @@ public sealed class PlaybackMonitor : IHostedService
     }
 
     // Whether the book's file after itemId started for the user in the last LateStopWindow (_starts).
-    private bool NextStarted(Book book, User user, Guid itemId)
-    {
-        var at = book.IndexOf(itemId);
-        return at >= 0 && at + 1 < book.Files.Count && _starts.TryTake((user.Id, book.Files[at + 1].Id));
-    }
+    private bool NextStarted(Book book, User user, Guid itemId) => TakeNextStart(book, user, book.IndexOf(itemId));
+
+    // Takes the start of the book's file after the one at index `at` kept in _starts.
+    private bool TakeNextStart(Book book, User user, int at) =>
+        at >= 0 && at + 1 < book.Files.Count && _starts.TryTake((user.Id, book.Files[at + 1].Id));
 
     private async Task SeekLaterAsync(SessionInfo session, AudioBook item, object seek, long ticks)
     {

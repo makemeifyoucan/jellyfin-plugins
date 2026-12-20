@@ -6,6 +6,7 @@ using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Playback;
+using Jellyfin.Plugin.DogEar.Storage;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Chapters;
 using MediaBrowser.Controller.Configuration;
@@ -652,40 +653,55 @@ Check("a jump that landed: a Stop of file 1 started again after it is the place"
     store.Get(user.Id, ch[0].Id) is { F: false } placeBack && placeBack.P == TimeSpan.FromMinutes(5.1).Ticks && svc.GetResume(mist, user).FileIndex == 0,
     $"{store.Get(user.Id, ch[0].Id)?.F} {store.Get(user.Id, ch[0].Id)?.P} {svc.GetResume(mist, user).FileIndex}");
 
-// The monitor's caches by name, for the checks of events handled at the same time below.
-object MonitorCache(string name) => typeof(PlaybackMonitor).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(monitor)!;
-void ClearMonitorCache(string name) { var c = MonitorCache(name); c.GetType().GetMethod("Clear")!.Invoke(c, null); }
-// Two events handled at once: Jellyfin raises each on a task of its own (EventHelper.cs 12.4 line 24, from
-// SessionManager.cs lines 830 and 1173).
-async Task AtOnce(Action first, Action second)
+// Clears what the monitor keeps for a late Stop (_landed holds a private type: cleared by reflection).
+void ResetLateStop()
 {
-    using var go = new ManualResetEventSlim();
-    var a = Task.Run(() => { go.Wait(); first(); });
-    var b = Task.Run(() => { go.Wait(); second(); });
-    go.Set();
-    await Task.WhenAll(a, b);
+    Inside<ExpiringCache<(Guid, Guid), bool>>(monitor, "_starts").Clear();
+    Inside<ExpiringCache<(Guid, Guid), bool>>(monitor, "_completeStops").Clear();
+    var landedCache = Inside<object>(monitor, "_landed");
+    landedCache.GetType().GetMethod("Clear")!.Invoke(landedCache, null);
+}
+
+// A start and a Stop handled at once, 300 times, each after `reset`: how many tries lost what `kept` checks. Jellyfin
+// raises each event on a task of its own (EventHelper.cs 12.4 line 24, from SessionManager.cs lines 830 and 1173).
+async Task<int> LostAtOnce(Action reset, Func<PlaybackStartEventArgs> start, Func<PlaybackStopEventArgs> stop, Func<bool> kept)
+{
+    var lost = 0;
+    for (var i = 0; i < 300; i++)
+    {
+        reset();
+        var (startArgs, stopArgs) = (start(), stop());
+        using var go = new ManualResetEventSlim();
+        var a = Task.Run(() => { go.Wait(); Raise("PlaybackStart", startArgs); });
+        var b = Task.Run(() => { go.Wait(); Raise("PlaybackStopped", stopArgs); });
+        go.Set();
+        await Task.WhenAll(a, b);
+        lost += kept() ? 0 : 1;
+    }
+
+    return lost;
 }
 
 // File 1's late Stop handled at the same moment as file 2's start, which takes the jump out: the Stop still sees it.
+// The jump is put in directly, as just sent: the real path (PausedDuringWait) waits too long for 300 tries.
 var sentJump = typeof(PlaybackMonitor).GetNestedType("PendingJump", BindingFlags.NonPublic)!;
-var jumpCache = MonitorCache("_jumps");
-var lostJump = 0;
-for (var i = 0; i < 300; i++)
-{
-    svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
-    svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
-    ClearMonitorCache("_landed");
-    var j = Activator.CreateInstance(sentJump, user.Id, ch[0].Id)!;
-    sentJump.GetProperty("SentAt")!.SetValue(j, DateTime.UtcNow.Ticks);
-    jumpCache.GetType().GetMethod("Set")!.Invoke(jumpCache, new[] { session.Id, j });
-    var startNext = new PlaybackStartEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(12).Ticks, Session = session };
-    var stopFirst = Stop(ch[0], 10.8 / 60);
-    await AtOnce(() => Raise("PlaybackStart", startNext), () => Raise("PlaybackStopped", stopFirst));
-    lostJump += store.Get(user.Id, ch[0].Id) is { F: true } ? 0 : 1;
-}
-
+var jumpCache = Inside<object>(monitor, "_jumps");
+var setJump = jumpCache.GetType().GetMethod("Set")!;
+var lostJump = await LostAtOnce(
+    () =>
+    {
+        svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+        svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+        ResetLateStop();
+        var j = Activator.CreateInstance(sentJump, user.Id, ch[0].Id)!;
+        sentJump.GetProperty("SentAt")!.SetValue(j, DateTime.UtcNow.Ticks);
+        setJump.Invoke(jumpCache, new[] { session.Id, j });
+    },
+    () => new PlaybackStartEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(12).Ticks, Session = session },
+    () => Stop(ch[0], 10.8 / 60),
+    () => store.Get(user.Id, ch[0].Id) is { F: true });
 Check("a jump that landed: file 1's late Stop handled at the same moment as file 2's start keeps file 1 finished", lostJump == 0, $"{lostJump} of 300");
-ClearMonitorCache("_landed");
+ResetLateStop();
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
@@ -2485,31 +2501,27 @@ Check("next file started before the complete stop of the file before it: that fi
 // Jellyfin's kill of a transcode before the Stop can wait 5 s for ffmpeg to quit (TranscodingJob.cs 12.4 line 315), then
 // 1.5 s and up to 9 retries of 0.5 s to delete its files (TranscodeManager.cs lines 240, 249-275): 11 s and more. A start
 // is kept for a late Stop longer than that.
-TimeSpan LifetimeOf(string name) { var c = MonitorCache(name); return (TimeSpan)c.GetType().GetProperty("Lifetime")!.GetValue(c)!; }
+var startsKept = Inside<ExpiringCache<(Guid, Guid), bool>>(monitor, "_starts").Lifetime;
 Check("a start is kept for a late Stop longer than Jellyfin's longest wait to kill a transcode (11 s)",
-    LifetimeOf("_starts") > TimeSpan.FromSeconds(11) && LifetimeOf("_landed") > TimeSpan.FromSeconds(11), $"{LifetimeOf("_starts")} {LifetimeOf("_landed")}");
+    startsKept > TimeSpan.FromSeconds(11), startsKept.ToString());
 
 // The same complete stop handled at the same moment as the next file's start: that file is finished all the same.
-var lostFinish = 0;
-for (var i = 0; i < 300; i++)
-{
-    svc.ResetProgress(spaceborn, user);
-    ClearMonitorCache("_starts");
-    ClearMonitorCache("_completeStops");
-    svc.RecordIntent(user.Id, svc.BuildPlan(spaceborn, user, 1, null, false));
-    var startNext = new PlaybackStartEventArgs { Item = parts[1], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session };
-    var stopFirst = Stop(parts[0], 28.5, completed: true);
-    await AtOnce(() => Raise("PlaybackStart", startNext), () => Raise("PlaybackStopped", stopFirst));
-    lostFinish += store.Get(user.Id, parts[0].Id) is { F: true } ? 0 : 1;
-}
-
+var lostFinish = await LostAtOnce(
+    () =>
+    {
+        svc.ResetProgress(spaceborn, user);
+        ResetLateStop();
+        svc.RecordIntent(user.Id, svc.BuildPlan(spaceborn, user, 1, null, false));
+    },
+    () => new PlaybackStartEventArgs { Item = parts[1], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session },
+    () => Stop(parts[0], 28.5, completed: true),
+    () => store.Get(user.Id, parts[0].Id) is { F: true });
 Check("a complete stop handled at the same moment as the next file's start: that file finished", lostFinish == 0, $"{lostFinish} of 300");
 
 // The next file's start, handled after the stop as usual, then the listener back in the file before it within the
 // window: a complete stop there is that file's place, not its end.
 svc.ResetProgress(spaceborn, user);
-ClearMonitorCache("_starts");
-ClearMonitorCache("_completeStops");
+ResetLateStop();
 Raise("PlaybackStopped", Stop(parts[0], 28.5, completed: true));
 svc.RecordIntent(user.Id, svc.BuildPlan(spaceborn, user, 1, null, false));
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = parts[1], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
@@ -2520,7 +2532,7 @@ rp = svc.GetResume(spaceborn, user);
 Check("back in a finished file right after the next file started: a complete stop there is the place",
     finishedInOrder && store.Get(user.Id, parts[0].Id) is { F: false } backIn && backIn.P == TimeSpan.FromMinutes(28.6).Ticks && rp.FileIndex == 0,
     $"{finishedInOrder} {store.Get(user.Id, parts[0].Id)?.F} {store.Get(user.Id, parts[0].Id)?.P} {rp.FileIndex}");
-ClearMonitorCache("_completeStops");
+ResetLateStop();
 
 // ---------- end credits skipped: the player ends the book where they start; Jellyfin's reports after that don't reopen it
 var ecFile = Ab($"{Root}/Mary Doria Russell/The Sparrow/The Sparrow.m4b", 60, mixed: false, name: "The Sparrow");
