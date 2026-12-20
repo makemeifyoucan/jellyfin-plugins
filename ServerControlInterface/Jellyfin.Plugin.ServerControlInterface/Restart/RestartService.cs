@@ -110,18 +110,6 @@ public sealed class RestartService : IHostedService, IDisposable
         _timer?.Dispose();
     }
 
-    // A tick queued as the server shuts down can find the timer disposed: it is stopped then anyway.
-    private void StopTimer()
-    {
-        try
-        {
-            _timer?.Change(Timeout.Infinite, Timeout.Infinite);
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-    }
-
     /// <summary>
     /// Restarts the server in a moment (after the answer to the request that asked has gone out); false, restarting
     /// nothing more, once Jellyfin restarts or stops.
@@ -255,7 +243,7 @@ public sealed class RestartService : IHostedService, IDisposable
             if (Plugin.StandsAside)
             {
                 // Started before the copies could be told apart (see the remarks on Plugin): stop for good.
-                StopTimer();
+                Timers.Stop(_timer);
                 return;
             }
 

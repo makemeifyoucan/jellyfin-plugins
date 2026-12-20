@@ -103,23 +103,11 @@ public sealed class HealthService : IHostedService, IDisposable
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        StopTimer();
+        Timers.Stop(_timer);
         return Task.CompletedTask;
     }
 
     public void Dispose() => _timer?.Dispose();
-
-    // A tick queued as the server shuts down can find the timer disposed: it is stopped then anyway.
-    private void StopTimer()
-    {
-        try
-        {
-            _timer?.Change(Timeout.Infinite, Timeout.Infinite);
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-    }
 
     /// <summary>
     /// The alerts' check: the quick parts, one check at a time; none while the alerts are off, or before Jellyfin has
@@ -129,7 +117,7 @@ public sealed class HealthService : IHostedService, IDisposable
     {
         if (Plugin.StandsAside)
         {
-            StopTimer(); // started before the copies could be told apart (see the remarks on Plugin)
+            Timers.Stop(_timer); // started before the copies could be told apart (see the remarks on Plugin)
             return;
         }
 
