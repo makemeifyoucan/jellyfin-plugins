@@ -5223,17 +5223,22 @@
     // playWithIntros' callback hands the items to the queue's setPlaylist (jellyfin-web v12.4 playbackmanager.js 2370),
     // which sets RepeatNone (playqueuemanager.js 42). So with an album queued and Repeat all on, Play on one of its
     // tracks turns Repeat off, while picking the same track in the queue (setCurrentPlaylistItem) keeps it. The fix
-    // steps into that setPlaylist: handed the very items already queued, in the same order, while one of Jellyfin's
-    // players whose queue playbackManager runs is current (still the one that played the queue: the new play's player
-    // becomes current just after, in onPlaybackStarted, line 3366), it sets the mode the queue had again, on the queue
-    // itself. playbackstart follows at once (lines 2772-2773, 3390-3395), so the server and the playing bar hear the
+    // steps into that setPlaylist: handed the very items already queued (each with its Id), in the same order, while one
+    // of Jellyfin's players whose queue playbackManager runs is current (still the one that played the queue: the new
+    // play's player becomes current just after, in onPlaybackStarted, line 3366) and the play started its item in one
+    // too (its play(streamInfo), the last a player was handed before this setPlaylist; not another plugin's, which the
+    // fix can't see: DogEar's, for an audiobook's file in a playlist), it sets the mode the queue had again, on the
+    // queue itself. playbackstart follows at once (lines 2772-2773, 3390-3395), so the server and the playing bar hear the
     // mode kept, and a change of Repeat while the play loaded is the mode kept. A play of other items starts with
     // Repeat off, as Jellyfin has it (#6908 and #8595 ask for the mode to stay there too: left to Jellyfin).
     // Checking: such a reset is the bug; such a setPlaylist that kept the mode, a clean pass. Watching (off): the bug
     // is reported, and the fix, back on, puts the mode back.
 
+    var repeatStart = null; // the player of Jellyfin's last handed a new item, until an item's start is announced
+
     // The mode to keep through the queue's setPlaylist(items): its own, unless RepeatNone, when items are its items in
-    // the same order and the current player is one of Jellyfin's that it plays for; else null.
+    // the same order (with Ids: items without, such as trailers' URLs, can't be told apart) and the current player is
+    // one of Jellyfin's that it plays for; else null.
     function repeatToKeep(pm, queue, items) {
         var mode = queue.getRepeatMode();
         if (mode === 'RepeatNone' || !Array.isArray(items) || !queuedPlayer(pm.getCurrentPlayer())) {
@@ -5244,7 +5249,8 @@
             return null;
         }
         for (var i = 0; i < list.length; i++) {
-            if (idOf(list[i] && list[i].Id) !== idOf(items[i] && items[i].Id)) {
+            var id = idOf(list[i] && list[i].Id);
+            if (!id || id !== idOf(items[i] && items[i].Id)) {
                 return null;
             }
         }
@@ -5267,9 +5273,25 @@
         if (!queue || ['getPlaylist', 'getRepeatMode', 'setRepeatMode'].some(function (m) { return typeof queue[m] !== 'function'; })) {
             return;
         }
+        // The player a play starts its item in: one of Jellyfin's, seen as it is handed the stream (a reload of the
+        // item playing isn't a start); forgotten once an item's start is announced (playbackstart, right after the
+        // play's setPlaylist), so another plugin's player starting the next play leaves none.
+        onEachPlayer(function (player) {
+            if (queuedPlayer(player)) {
+                onPlay(player, '__wcfRepeat', function (streamInfo, play) {
+                    repeatStart = isReload(streamInfo) ? repeatStart : player;
+                    return play();
+                });
+            }
+        });
+        onPlayerStart(function () {
+            repeatStart = null;
+        });
         chainMethod(queue, 'setPlaylist', function (setPlaylist) {
             return function (items) {
-                var mode = attempt('the queue\'s setPlaylist', repeatToKeep, [pm, queue, items]);
+                var started = repeatStart;
+                repeatStart = null;
+                var mode = started ? attempt('the queue\'s setPlaylist', repeatToKeep, [pm, queue, items]) : null;
                 var result = setPlaylist.apply(this, arguments);
                 if (mode) {
                     attempt('the queue\'s setPlaylist', keepRepeat, [queue, mode]);

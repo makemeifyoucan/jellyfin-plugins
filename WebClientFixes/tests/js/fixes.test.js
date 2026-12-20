@@ -1020,6 +1020,7 @@ async function speedChanges(fixes, opts = {}) {
         const methods = names => Object.fromEntries(names.map(n => [n, n === 'getPlayers' ? () => [] : () => {}]));
         const page = async (ua, app, desktop) => {
             const events = jellyfinEvents(), pm = fakePm(methods(pmNames.filter(n => !(n in fakePm())))), shell = methods(shellNames);
+            pm._playQueueManager = methods(['getPlaylist', 'getRepeatMode', 'setRepeatMode', 'setPlaylist']); // its queue (repeat-mode)
             const { w } = await setup(all, { events, ua, app: app && pm, before: win => {
                 win.fetch = () => Promise.resolve({ ok: true, status: 200 });
                 if (app) {
@@ -1040,7 +1041,7 @@ async function speedChanges(fixes, opts = {}) {
             events.trigger({}, 'registered', [video]);
             events.trigger(pm, 'playbackstart', [video]);
             await wait(20);
-            return [['window', w]].concat(prototypes(w), [['Events', events], ['playbackManager', pm], ['NativeShell', shell], ['player', video], ['playerClass', playerClass]])
+            return [['window', w]].concat(prototypes(w), [['Events', events], ['playbackManager', pm], ['playQueueManager', pm._playQueueManager], ['NativeShell', shell], ['player', video], ['playerClass', playerClass]])
                 .flatMap(([label, obj]) => wrapsOf(label, obj));
         };
         const pages = await Promise.all([page(UA.webview, true), page(UA.chrome, false), page(UA.chrome, false, true)]);
@@ -1051,8 +1052,8 @@ async function speedChanges(fixes, opts = {}) {
         check('wrapper guard: a function jellyfin-web calls often runs through one link at most (a table of handlers is one)', !crowded.length, crowded.join());
         const [android, chrome, desktop] = pages.map(wraps => wraps.map(([name, , links]) => name + ':' + links).join());
         const common = 'XMLHttpRequest.open:1,XMLHttpRequest.responseText:1';
-        const player = 'player.play:4,player.getDeviceProfile:1';
-        const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:1';
+        const player = 'player.play:5,player.getDeviceProfile:1';
+        const pmStreams = 'playbackManager.setMaxStreamingBitrate:1,playbackManager.setAudioStreamIndex:1,playbackManager.setSubtitleStreamIndex:1,playbackManager.setCurrentPlaylistItem:1,playQueueManager.setPlaylist:1';
         check('wrapper guard: the Android app: what the script wraps', android === ['window.fetch:1,AudioContext.createMediaElementSource:1,NetworkInformation.downlinkMax:1,HTMLMediaElement.play:1', common,
             'Storage.setItem:1,Events.trigger:1,playbackManager.play:3,playbackManager.stop:2,playbackManager.seekMs:1,playbackManager.seek:1,playbackManager.nextTrack:1,playbackManager.previousTrack:1', pmStreams,
             'NativeShell.enableFullscreen:1,NativeShell.disableFullscreen:1,NativeShell.updateMediaSession:1,NativeShell.hideMediaSession:1', player].join(), android);
@@ -6975,11 +6976,14 @@ async function speedChanges(fixes, opts = {}) {
 
     // ================================================================ repeat-mode (#6908, #8595)
     // playbackManager as far as the repeat mode goes (jellyfin-web v12.4 playbackmanager.js, playqueuemanager.js): once
-    // the player's play has settled (the test settles it), a play hands its items to the queue's setPlaylist, which
-    // gives them new PlaylistItemIds and sets RepeatNone (opts.keeps: a Jellyfin that keeps the mode), the start is
-    // reported with the mode then (startedWith), and play's promise settles; setRepeatMode sets the queue's mode and triggers repeatmodechange on the player.
+    // the test settles it, a play starts its item in its player (the current one, or o.to: play(streamInfo)), then
+    // hands its items to the queue's setPlaylist, which gives them new PlaylistItemIds and sets RepeatNone (opts.keeps:
+    // a Jellyfin that keeps the mode); then that player is made current and the start reported (playbackstart) with the
+    // mode then (startedWith), and play's promise settles. setRepeatMode sets the queue's mode and triggers
+    // repeatmodechange on the player.
     const tracks = (...ids) => ids.map(song);
     let repeatEntry = 0;
+    const withPlay = player => player && Object.assign(player, { play: player.play || (() => Promise.resolve()) });
     const repeatPm = (ev, player, opts = {}) => {
         const queue = {
             list: [], mode: 'RepeatNone',
@@ -6997,8 +7001,15 @@ async function speedChanges(fixes, opts = {}) {
                 let go;
                 const started = new Promise((resolve, reject) => { go = { resolve, reject }; });
                 this.starts.push(go);
-                // the start reported (onPlaybackStarted's playbackstart) right after the queue is replaced
-                return started.then(() => { queue.setPlaylist(o.items); this.startedWith = queue.getRepeatMode(); });
+                const to = withPlay(o.to || this._currentPlayer), item = o.items[o.startIndex || 0];
+                return started.then(() => to && to.play({ item, resetSubtitleOffset: true })).then(() => {
+                    queue.setPlaylist(o.items);
+                    this.startedWith = queue.getRepeatMode();
+                    if (to) {
+                        this._currentPlayer = to;
+                        ev.trigger(this, 'playbackstart', [to]);
+                    }
+                });
             },
             getRepeatMode() { return queue.getRepeatMode(); },
             setRepeatMode(mode) { queue.setRepeatMode(mode); ev.trigger(this._currentPlayer, 'repeatmodechange'); }
@@ -7010,14 +7021,17 @@ async function speedChanges(fixes, opts = {}) {
         const r = await setup(fixes, { events: ev });
         const pm = repeatPm(ev, 'player' in opts ? opts.player : htmlAudioPlayer(), opts);
         r.w.Events.on(pm, 'playbackstart', () => {});
-        pm._playQueueManager.setPlaylist(tracks('a', 'b', 'c', 'd'));
+        pm._playQueueManager.setPlaylist(opts.queue || tracks('a', 'b', 'c', 'd'));
         pm._playQueueManager.mode = mode;
+        if (pm._currentPlayer) {
+            ev.trigger(pm, 'playbackstart', [withPlay(pm._currentPlayer)]); // the queue's first item started in it
+        }
         return Object.assign(r, { ev, pm });
     };
     // A play of items (from the server: new objects): during(pm) while it loads, then its player's play settled (or,
     // with fail, failed before the queue is replaced).
-    const replay = async (pm, items, during, fail) => {
-        const played = pm.play({ items, startIndex: 2 });
+    const replay = async (pm, items, during, fail, to) => {
+        const played = pm.play({ items, startIndex: Math.min(2, items.length - 1), to });
         if (during) { during(pm); }
         const start = pm.starts[pm.starts.length - 1];
         if (fail) { start.reject(new Error('stopped')); } else { start.resolve(); }
@@ -7083,6 +7097,26 @@ async function speedChanges(fixes, opts = {}) {
         await replay(quiet.pm, tracks('d', 'b'));
         await wait(20);
         check('repeat-mode watch: a play of other items: nothing reported, still watching', !checks(quiet.posts).length && modeOf(quiet.w, 'repeat-mode') === 'watch');
+    });
+    test('repeat-mode', async check => {
+        // Review round 1: the queue's player is Jellyfin's, the play's another plugin's (DogEar's, for an audiobook's
+        // file in a playlist): the player current at setPlaylist is still the old one (onPlaybackStarted makes the new
+        // one current after it, playbackmanager.js 3366).
+        const { w, pm } = await repeatPage(['repeat-mode'], 'RepeatAll');
+        const audio = pm._currentPlayer;
+        await replay(pm, tracks('a', 'b', 'c', 'd'), null, false, otherPlayer());
+        check('repeat-mode: the queued items played again in another plugin\'s player: left alone', pm.getRepeatMode() === 'RepeatNone' && pm._currentPlayer.id === 'otherplayer' && appliedCount(w, 'repeat-mode') === 0, pm.getRepeatMode());
+        pm._currentPlayer = audio;
+        pm.setRepeatMode('RepeatAll');
+        await replay(pm, tracks('a', 'b', 'c', 'd'));
+        check('repeat-mode: ...then in Jellyfin\'s player again: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 1, pm.getRepeatMode());
+    });
+    test('repeat-mode', async check => {
+        // Review round 1: items with no Id (playTrailers' remote trailers: Name and Url) are not the same items.
+        const urls = (...names) => names.map(n => ({ Name: n, Url: 'https://example.org/' + n, MediaType: 'Video', Type: 'Trailer' }));
+        const { w, pm } = await repeatPage(['repeat-mode'], 'RepeatAll', { player: htmlVideoPlayer(), queue: urls('x1', 'x2') });
+        await replay(pm, urls('y1', 'y2'));
+        check('repeat-mode: items with no Id: another list, Repeat off as Jellyfin has it', pm.getRepeatMode() === 'RepeatNone' && appliedCount(w, 'repeat-mode') === 0, pm.getRepeatMode());
     });
     test('repeat-mode', async check => {
         const { pm } = await repeatPage([], 'RepeatAll');
