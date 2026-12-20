@@ -1958,7 +1958,7 @@ async function whatIsRefused() {
 // the fake's table) refuses one that is not in the list, as setActivePlayer does, and nothing happens. The manager's
 // other methods are pinned by name: a new one that takes a player belongs in both lists.
 async function aPlayerNotInTheListGiven() {
-    const t = setupList([AUDIO]);
+    const t = setupList([AUDIO], { skips: true });
     await t.pm.play({ items: [book('b1'), book('b2')] });
     await turns();
     t.since();
@@ -1968,7 +1968,7 @@ async function aPlayerNotInTheListGiven() {
             'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates', 'getPlaybackRate', 'getVolume',
             'isMuted', 'getBufferedRanges', 'getPlayerState', 'getCurrentTicks', 'currentTime', 'duration',
             'getCurrentPlaylistIndex', 'getRepeatMode', 'nextTrack', 'previousTrack', 'stop', 'paused', 'pause', 'unpause',
-            'playPause'],
+            'playPause', 'fastForward', 'rewind'],
         ['isPlayingMediaType', 'setPlaybackRate', 'setVolume', 'setMute', 'seek', 'seekRelative', 'seekPercent', 'seekMs',
             'setCurrentPlaylistItem', 'removeFromPlaylist', 'queue', 'queueNext', 'setRepeatMode'],
         ['movePlaylistItem']];
@@ -1991,7 +1991,7 @@ async function aPlayerNotInTheListGiven() {
         `pause(the listed player): ${thrown(() => t.pm.pause(t.by.audio))}`);
     await turns();
     pinned('a list: a player that is not in the list, given to a method, is refused', answers.concat(t.since()), [
-        '41 methods: not modelled: a player that is not in the list (stray)',
+        '43 methods: not modelled: a player that is not in the list (stray)',
         'the other methods: setActivePlayer,trySetActivePlayer,getPlayerInfo,hold,unhold,held,release,attach,jellyfinEnded,play,getCurrentPlayer,progress,getPlayers',
         "nextTrack(another device's): not modelled: another device's player (Chromecast)",
         "seek(ticks, another device's): not modelled: another device's player (Chromecast)",

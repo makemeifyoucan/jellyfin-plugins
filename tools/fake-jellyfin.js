@@ -88,7 +88,10 @@
  * false). Only those, getCurrentPlayer, currentItem (the player given: with none it throws), isPlaying (the player
  * given, or else the current one, for a null given too), paused, pause, unpause and playPause (the player given, or
  * the current one when the argument is left out: a null given reaches none; playPause asks the player's own playPause
- * first) and the events: the rest of this fake works on its one local player.
+ * first), setPlaybackRate and getPlaybackRate (the same), seekRelative (the player given, or else the current one: one
+ * other than this local player is refused, "not modelled", as its position isn't) and the events: the rest of this
+ * fake works on its one local player. options.skips adds 12.4's fastForward and rewind (3974-3995), with and without
+ * a list: the player's own when it has one (given 30 s and 10 s, userSettings' defaults), else seekRelative.
  * options.nextEpisodeAutoPlay false: the user's EnableNextEpisodeAutoPlay off (onPlaybackStopped goes on to a Video
  * only with it on). Like jellyfin-web's, nextTrack, previousTrack and setCurrentPlaylistItem (by the entry's
  * PlaylistItemId, given as the queue is set) return nothing. The queue (records: playlist, index) is
@@ -1758,7 +1761,16 @@ function makePlaybackManager(window, player, options) {
         need(p || cur());
         changeStream(player, Math.max(0, ticks));
     };
-    pm.seekRelative = function (offsetTicks) { pm.seek(getCurrentTicks(player) + offsetTicks); };
+    // jellyfin-web's seekRelative (1675-1683): the position of the player given, or the current one, read, then seek.
+    // Only this one player's position is modelled: Jellyfin's own (options.jellyfinPlayer) and another device's are
+    // refused.
+    pm.seekRelative = function (offsetTicks, p) {
+        p = need(p || cur());
+        if (p !== player) {
+            throw new Error('not modelled: seekRelative of a player other than the one attached');
+        }
+        return pm.seek(getCurrentTicks(p) + offsetTicks, p);
+    };
     // jellyfin-web's seekPercent and seekMs, on to seek. One for another player (a device this page controls, whose seek
     // isn't modelled) or with nothing playing goes no further here (jellyfin-web would throw, with no player).
     const ours = p => !!player && (!p || p === player) && !!player.streamInfo;
@@ -1835,13 +1847,14 @@ function makePlaybackManager(window, player, options) {
         }
         return p.paused() ? pm.unpause(p) : pm.pause(p);
     };
-    pm.setPlaybackRate = function (value) {
-        if (cur() && cur().setPlaybackRate) {
-            cur().setPlaybackRate(value);
+    // jellyfin-web's (4120-4135): the player given, or the current one when the argument is left out.
+    pm.setPlaybackRate = function (value, p = cur()) {
+        if (p && p.setPlaybackRate) {
+            p.setPlaybackRate(value);
             window.sessionStorage.setItem('playbackRateSpeed', value);
         }
     };
-    pm.getPlaybackRate = () => (cur() && cur().getPlaybackRate ? cur().getPlaybackRate() : null);
+    pm.getPlaybackRate = (p = cur()) => (p && p.getPlaybackRate ? p.getPlaybackRate() : null);
     function stepRate(step) {
         const rates = cur().getSupportedPlaybackRates();
         const i = rates.findIndex(r => r.id === cur().getPlaybackRate());
@@ -1855,6 +1868,22 @@ function makePlaybackManager(window, player, options) {
     pm.isMuted = () => (cur() ? cur().isMuted() : false);
     pm.getBufferedRanges = () => (cur() && cur().getBufferedRanges ? cur().getBufferedRanges() : []);
     pm.progress = () => sendProgressUpdate(player, 'timeupdate'); // the 10 s progress timer's tick
+    // jellyfin-web's fastForward and rewind (3974-3995), with and without a list, given options.skips (a plugin that
+    // wraps every playbackManager method it finds would see two more: its suites opt in once they expect them): the
+    // player given, or the current one when the argument is left out (none: it throws, reading player.fastForward);
+    // its own fastForward or rewind with the skip's length when it has one, else seekRelative through the manager. The
+    // lengths are userSettings' defaults (userSettings.js 400-419): 30 s forward, 10 s back.
+    const skip = (name, ms) => function (p = cur()) {
+        if (p[name] != null) {
+            p[name](ms);
+            return;
+        }
+        pm.seekRelative((name === 'rewind' ? -ms : ms) * 10000, p);
+    };
+    if (options.skips) {
+        pm.fastForward = skip('fastForward', 30000);
+        pm.rewind = skip('rewind', 10000);
+    }
 
     // ---- with a list of players: the public methods from their 12.4 bodies
     // Each works on the player given or the current one (the header says which take a null), and calls the others
@@ -1959,11 +1988,14 @@ function makePlaybackManager(window, player, options) {
             'isPlayingAudio', 'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates',
             'getPlaybackRate', 'getVolume', 'isMuted', 'getBufferedRanges', 'getPlayerState', 'getCurrentTicks',
             'currentTime', 'duration', 'getCurrentPlaylistIndex', 'getRepeatMode', 'nextTrack', 'previousTrack', 'stop',
-            'paused', 'pause', 'unpause', 'playPause'],
+            'paused', 'pause', 'unpause', 'playPause', 'fastForward', 'rewind'],
         ['isPlayingMediaType', 'setPlaybackRate', 'setVolume', 'setMute', 'seek', 'seekRelative', 'seekPercent',
             'seekMs', 'setCurrentPlaylistItem', 'removeFromPlaylist', 'queue', 'queueNext', 'setRepeatMode'],
         ['movePlaylistItem']].forEach((names, at) => names.forEach(name => {
             const method = pm[name];
+            if (!method) { // fastForward and rewind without options.skips
+                return;
+            }
             pm[name] = function (...args) {
                 if (args[at]) {
                     inList(args[at]);

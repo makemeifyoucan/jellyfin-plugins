@@ -19,6 +19,8 @@
 //     current; onPlaybackChanging reads the state first; currentMediaSource and playMethod; isPlaying; before its first
 //     play; destroyed when playback leaves it; a stop after destroy is reported; a play's 'unpause' a turn later;
 //     destroyed by a stop with nothing next
+//   Skips and speeds (all-fake-jellyfin-speed-skips): fastForward, rewind, seekRelative and setPlaybackRate reach the
+//   player named
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -664,13 +666,82 @@ async function stopWithNothingNextDestroys() {
     check(name + "playbackManager's stop: destroyed twice", t.own.destroys === 3, t.own.destroys);
 }
 
+// ---- skips and speeds reach the player named
+
+// Plugin TODOs all-fake-jellyfin-speed-skips. fastForward and rewind (playbackmanager.js 3974-3995): the player given,
+// or the current one; its own fastForward or rewind with the skip's length when it has one (userSettings.js 400-419:
+// 30 s forward, 10 s back by default), else seekRelative(offset, player); given options.skips. seekRelative (1675-1683) reads the position of
+// the player given, or the current one, and seeks it. setPlaybackRate and getPlaybackRate (4120-4135): the player
+// given, or the current one when the argument is left out. Without a list and with one.
+async function skipsAndSpeeds() {
+    const name = 'skips and speeds: ';
+    const seeker = p => Object.assign(p, {
+        ms: 60000, rate: 1,
+        currentTime(ms) {
+            if (ms == null) {
+                return p.ms;
+            }
+            p.ms = ms;
+            return undefined;
+        },
+        seekable: () => true,
+        getPlaybackRate: () => p.rate,
+        setPlaybackRate(rate) { p.rate = rate; }
+    });
+    for (const list of [false, true]) {
+        const mode = list ? 'a list: ' : 'one player: ';
+        const t = list ? (() => {
+            const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
+            const Events = eventsOf(dom.window);
+            const player = seeker(standIn(dom.window, Events));
+            return { window: dom.window, player, pm: makePlaybackManager(dom.window, null, { errorDelay: 0, skips: true, players: [player] }) };
+        })() : setup({ skips: true });
+        if (!list) {
+            seeker(t.player);
+        }
+        await t.pm.play({ items: [book('b1')] });
+        await turns();
+        t.player.ms = 60000;
+        t.pm.fastForward();
+        check(name + mode + 'fastForward with no player named: the current one, 30 s on (seekRelative)', t.player.ms === 90000, t.player.ms);
+        t.pm.rewind(t.player);
+        check(name + mode + 'rewind naming it: 10 s back', t.player.ms === 80000, t.player.ms);
+        const asked = [];
+        t.player.fastForward = ms => asked.push('fastForward ' + ms);
+        t.player.rewind = ms => asked.push('rewind ' + ms);
+        t.pm.fastForward();
+        t.pm.rewind();
+        check(name + mode + "a player's own fastForward and rewind, given the skip's length", asked.join() === 'fastForward 30000,rewind 10000' && t.player.ms === 80000, [asked, t.player.ms]);
+        check(name + mode + 'fastForward with no player at all throws, as 12.4 reads player.fastForward',
+            thrown(() => t.pm.fastForward(null)) !== null && thrown(() => t.pm.rewind(null)) !== null);
+    }
+    // Without a list: Jellyfin's own player current (a song), the stand-in named
+    const t = setup({ skips: true });
+    seeker(t.player);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    check(name + "(Jellyfin's player current, playing the song)", t.pm.getCurrentPlayer() === t.own, t.pm.jellyfinPlays);
+    t.pm.setPlaybackRate(1.5, t.player);
+    check(name + 'setPlaybackRate naming the stand-in reaches it, not the current player', t.player.rate === 1.5, t.player.rate);
+    check(name + 'getPlaybackRate naming the stand-in asks it', t.pm.getPlaybackRate(t.player) === 1.5, t.pm.getPlaybackRate(t.player));
+    t.player.ms = 60000;
+    check(name + "seekRelative naming the stand-in, stopped for the song, throws reading its stream (canPlayerSeek, 1693)",
+        /null/.test(thrown(() => t.pm.seekRelative(100000000, t.player)) || '') && t.player.ms === 60000, t.player.ms);
+    const refused = thrown(() => t.pm.fastForward());
+    check(name + "a skip with Jellyfin's player current and none named: refused (its position is not modelled), the stand-in left alone",
+        /not modelled/.test(refused || '') && t.player.ms === 60000, [refused, t.player.ms]);
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
     pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
     failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
-    leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, playUnpausesATurnLater, stopWithNothingNextDestroys];
+    leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, playUnpausesATurnLater, stopWithNothingNextDestroys,
+    skipsAndSpeeds];
 
 run(async () => {
     for (const section of SECTIONS) {
