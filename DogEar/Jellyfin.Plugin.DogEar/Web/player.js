@@ -588,8 +588,8 @@
         }
 
         // jellyfin-web's seeks for this player (playbackManager.seek: the one it names, else the current one), from its
-        // first play on. They go on as they are, but for one naming no player while this player's file is on its way:
-        // passed on naming this player (see "a pause as a file comes").
+        // first play on. They go on as they are, but for one meant for this player's file on its way: passed on naming
+        // this player (see "a pause as a file comes").
         function watchSeeks() {
             var pm = deps.playbackManager;
             if (seeksWatched || !pm || typeof pm.seek !== 'function') {
@@ -599,9 +599,10 @@
             var seek = pm.seek;
             pm.seek = function (ticks, player) {
                 var t = Number(ticks), args = arguments;
-                // Naming none only: one naming the left-behind player (the bar's slider, seekPercent) was worked out from
-                // that empty player (0), and goes on as it came. fastForward and rewind come here named already.
-                if (!player && pauseIsMine(pm, null, true)) { // its file on its way (see "a pause as a file comes")
+                // Naming none, or the left-behind player (seekMs names the current one itself, 4019-4022) with a place
+                // past 0: seekPercent works its place out from that empty player's length, 0 (4011-4017), and that seek
+                // goes on as it came. fastForward and rewind come here named already.
+                if ((!player || t > 0) && pauseIsMine(pm, player, true)) { // its file on its way (see "a pause as a file comes")
                     player = self;
                     args = [ticks, self];
                 }
@@ -1870,12 +1871,12 @@
         // 4088-4118). While this player's file is on its way, none is current, or Jellyfin's own is with nothing loaded
         // (leftBehind), and the Pause is lost. It is passed on naming this player then: kept as between two files before
         // play() arrives (once the move's profile was asked here), the element paused while the file loads. So, once the
-        // file's play() has come, are a speed (setPlaybackRate, 4120-4127), a skip (fastForward and rewind, 3974-3995: with
-        // no player they throw, and with Jellyfin's they seek it) and a seek naming none (watchSeeks): the keyboard's keys
-        // and another device's commands (dogear-seek-rate-while-loading-lost). A speed before then would be undone by
-        // audiobooks.js, which puts the book's saved speed back as its file comes (applySavedRate): a limit.
+        // file's play() has come, are a skip (fastForward and rewind, 3974-3995: with no player they throw, and with
+        // Jellyfin's they seek it) and a seek (watchSeeks): the keyboard's keys and another device's commands
+        // (dogear-seek-rate-while-loading-lost). Not a speed: audiobooks.js puts the book's saved speed back once it
+        // knows the file (applySavedRate), a limit.
         // [name, the player's argument, whether it waits for the file's play()]
-        var PASSED_ON = [['pause', 0], ['unpause', 0], ['playPause', 0], ['setPlaybackRate', 1, true], ['fastForward', 0, true], ['rewind', 0, true]];
+        var PASSED_ON = [['pause', 0], ['unpause', 0], ['playPause', 0], ['fastForward', 0, true], ['rewind', 0, true]];
         function watchPause(pm) {
             PASSED_ON.forEach(function (w) {
                 var fn = pm[w[0]];
@@ -1893,7 +1894,7 @@
         }
 
         // Whether Jellyfin's Pause or Play naming `player` (or none) is meant for this player's file on its way; with
-        // afterPlay (a speed, a seek, a skip), only once the file's play() has come.
+        // afterPlay (a seek, a skip), only once the file's play() has come.
         function pauseIsMine(pm, player, afterPlay) {
             var cur = pm._currentPlayer, m = moveUnderWay();
             return (opts || !afterPlay) && (!player || player === cur) && (!cur || (!opts || afterOther) && leftBehind(pm))

@@ -5597,21 +5597,34 @@ run(async () => {
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a seek or a speed as a book's file comes
-    // As a Pause (above): a seek, a skip or a speed naming no player, or Jellyfin's left with nothing loaded, while a
-    // book's file loads goes to that player or none, and is lost (dogear-seek-rate-while-loading-lost). It is passed on
-    // naming this player. setPlaybackRate, fastForward and rewind are given 12.4's bodies here (playbackmanager.js
-    // 4120-4127, 3974-3995: skips of 30 s and 10 s): the fake's take the current player whatever is named, or are missing.
+    // As a Pause (above): a seek or a skip naming no player, or Jellyfin's left with nothing loaded, while a book's file
+    // loads goes to that player or none, and is lost (dogear-seek-rate-while-loading-lost). Once the file's play() has
+    // come it is passed on naming this player. A speed isn't (audiobooks.js would put the saved one back): it goes on
+    // as it came. setPlaybackRate, seekMs, fastForward and rewind are given 12.4's bodies here (playbackmanager.js
+    // 4120-4127, 4019-4022, 3974-3995: skips of 30 s and 10 s): the fake's take the current player whatever is named,
+    // or are missing.
     // A seek before the element can seek is a new stream from there, which interrupts the first one's play() (as for
     // DogEar's own seek of a loading book): the book's start is reported once, for the stream that plays.
     // [what, the call, where the book plays from (s), its speed]
-    const seekRateCalls = [['a seek to 1:00', pm => pm.seek(60 * TICKS), 60, 1], ['1.5x', pm => pm.setPlaybackRate(1.5), 0, 1.5],
+    const seekRateCalls = [['a seek to 1:00', pm => pm.seek(60 * TICKS), 60, 1], ['a seek in ms to 1:00 (seekMs)', pm => pm.seekMs(60000), 60, 1],
         ['a skip forward', pm => pm.fastForward(), 30, 1], ['a skip back', pm => pm.rewind(), 0, 1]];
     const seekRateCases = [];
     for (const after of ['idle', 'a song']) {
         seekRateCalls.forEach(([how, call, at, rate]) => seekRateCases.push({ after, how, call, at, rate }));
     }
-    // 12.4's bodies of setPlaybackRate, fastForward and rewind (see above).
+    // 12.4's bodies of setPlaybackRate, seekMs, fastForward and rewind (see above), and its seek's throw for Jellyfin's
+    // empty player (canPlayerSeek with no stream, 1686-1694): the fake's seek changes this player's stream whoever is named.
     const jellyfinSpeedAndSkips = t => {
+        const seek = t.pm.seek;
+        t.pm.seek = function (ticks, p) {
+            if ((p || this._currentPlayer) === this.jellyfinPlayer && !this.currentItem(this.jellyfinPlayer)) {
+                throw new Error('player cannot be null');
+            }
+            return seek.apply(this, arguments);
+        };
+        t.pm.seekMs = function (ms, player = this._currentPlayer) {
+            this.seek(ms * 10000, player);
+        };
         t.pm.setPlaybackRate = function (value, player = this._currentPlayer) {
             if (player && player.setPlaybackRate) {
                 player.setPlaybackRate(value);
@@ -5655,7 +5668,7 @@ run(async () => {
         await turns();
         t.clock(2000);
         await turns();
-        check(`after ${after}, ${how} naming no player while a book's file loads: passed on here, the book plays from ${at} s at ${rate}x`,
+        check(`after ${after}, ${how} naming no player while a book's file loads: passed on here, the book plays from ${at} s`,
             loading && threw === null && t.hub.item() === B && t.el().paused === false && who(t) === 'dogear' && near(t.el().currentTime, at, 2)
             && t.el().playbackRate === rate && last(starts) === 'b2 started' && reportsOf(t, 'start', 'b2').length === 1,
             { loading, threw, cur: who(t), time: t.el().currentTime, rate: t.el().playbackRate, starts, item: t.hub.item() && t.hub.item().Id });
@@ -5667,13 +5680,7 @@ run(async () => {
         // from where it was started.
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
-        const seek = t.pm.seek; // the fake's changes this player's stream whoever is named; 12.4's throws for that empty one
-        t.pm.seek = function (ticks, p) {
-            if ((p || this._currentPlayer) === this.jellyfinPlayer) {
-                throw new Error('player cannot be null'); // canPlayerSeek, with no stream (playbackmanager.js 12.4 1686-1694)
-            }
-            return seek.apply(this, arguments);
-        };
+        jellyfinSpeedAndSkips(t);
         await t.pm.play({ items: [A] });
         await turns();
         await t.pm.stop();
