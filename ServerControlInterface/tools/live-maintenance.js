@@ -10,7 +10,7 @@
 // The devices say they play Alpha and Bravo, two films of the shared live media (tools/live-media.py's movies, which it
 // runs first: it makes only what is missing); nothing streams, so the films' length doesn't matter.
 // From the repository root, inside the build lock (CLAUDE.md The lock: live-server.sh starts a server only there):
-//   flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+//   flock -o "$(tools/lock-path.sh)" bash -c \
 //     'trap "./tools/live-server.sh stop" EXIT;
 //     JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh &&
 //     node ServerControlInterface/tools/live-maintenance.js <out-dir>'
