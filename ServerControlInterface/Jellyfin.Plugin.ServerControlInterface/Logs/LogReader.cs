@@ -26,11 +26,13 @@ public static partial class LogReader
     };
 
     /// <summary>
-    /// A line that starts an entry in Jellyfin's log: its time, level (VRB to FTL), thread id when the format has one,
-    /// source and message (Jellyfin 12.4's outputTemplate: Jellyfin.Server/Resources/Configuration/logging.json:32). The
-    /// one parser of a line: the Server log page's and Health's.
+    /// A line that starts an entry in Jellyfin's log: its time, level (VRB to FTL), thread id and source when the format
+    /// has them, and message (Jellyfin 12.4's outputTemplate: Jellyfin.Server/Resources/Configuration/logging.json:32).
+    /// A source is a type's name (SourceContext): Jellyfin's older default formats wrote none, "[{Level:u3}] {Message}"
+    /// (Jellyfin.Server/Migrations/Routines/20250420060000_CreateUserLoggingConfigFile.cs:28-32), so a message's own
+    /// words before a colon aren't taken for one. The one parser of a line: the Server log page's and Health's.
     /// </summary>
-    [GeneratedRegex(@"^\[(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d\d:\d\d)?)\] \[(?<level>VRB|DBG|INF|WRN|ERR|FTL)\] (?:\[[^\]]*\] )?(?<source>[^:\[\]]+?): (?<message>.*)$")]
+    [GeneratedRegex(@"^\[(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d\d:\d\d)?)\] \[(?<level>VRB|DBG|INF|WRN|ERR|FTL)\] (?:\[[^\]]*\] )?(?:(?<source>[\w.`+]+): )?(?<message>.*)$")]
     internal static partial Regex EntryLine();
 
     /// <summary>The rank of a level (0 Verbose to 5 Fatal), or -1 for none.</summary>
@@ -46,12 +48,33 @@ public static partial class LogReader
             && (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// Jellyfin's own log: Serilog's daily file, log_yyyyMMdd.log, going on in log_yyyyMMdd_001.log, _002 and so on once a
-    /// day's reaches its size limit (Jellyfin 12.4: Jellyfin.Server/Resources/Configuration/logging.json:27-31; the
-    /// fallback in Jellyfin.Server/Helpers/StartupHelpers.cs:278). The one rule for it: the Server log page's and Health's.
+    /// Jellyfin's own log: Serilog's file, log_yyyyMMdd.log by default, going on in log_yyyyMMdd_001.log, _002 and so on
+    /// once a day's reaches its size limit (Jellyfin 12.4: Jellyfin.Server/Resources/Configuration/logging.json:27-31;
+    /// the fallback in Jellyfin.Server/Helpers/StartupHelpers.cs:278). A logging.json of one's own in the config folder
+    /// (Jellyfin.Server/Program.cs:403) may roll by another interval, and Serilog then stamps the name yyyyMMddHHmm,
+    /// yyyyMMddHH, yyyyMM, yyyy or nothing. The one rule for it: the Server log page's and Health's.
     /// </summary>
-    [GeneratedRegex(@"^log_(?<day>\d{8})(?:_(?<part>\d{3,9}))?\.log$")]
+    [GeneratedRegex(@"^log_(?<stamp>(?:\d{4}(?:\d\d){0,4})?)(?:_(?<part>\d{3,9}))?\.log$")]
     public static partial Regex ServerLogName();
+
+    /// <summary>
+    /// A day's server log (stamped yyyyMMdd): its day, the server's own date, and part (0 for log_yyyyMMdd.log, 1 for
+    /// _001…). Null for another file, a server log rolled by another interval among them.
+    /// </summary>
+    public static (string Day, int Part)? DayLog(string name)
+    {
+        var m = ServerLogName().Match(name);
+        return m.Success && m.Groups["stamp"].Length == 8
+            ? (m.Groups["stamp"].Value, m.Groups["part"].Success ? int.Parse(m.Groups["part"].Value, CultureInfo.InvariantCulture) : 0)
+            : null;
+    }
+
+    /// <summary>A file of the log folder as the Server log page lists it: its kind, and a day's log's day and part.</summary>
+    public static LogFileLine FileLine(string name, long size, DateTime modifiedUtc)
+    {
+        var day = DayLog(name);
+        return new LogFileLine { Name = name, Size = size, ModifiedUtc = modifiedUtc, Kind = KindOf(name), Day = day?.Day, Part = day?.Part };
+    }
 
     /// <summary>
     /// What a file in the log folder is: "server" for Jellyfin's own (<see cref="ServerLogName"/>); "ffmpeg" for a
@@ -59,20 +82,6 @@ public static partial class LogReader
     /// recording's (record-transcode-….txt, src/Jellyfin.LiveTv/IO/EncodedRecorder.cs:99); "other" for the rest, an app's
     /// uploaded log among them (upload_….log, MediaBrowser.Controller/ClientEvent/ClientEventLogger.cs:27).
     /// </summary>
-    /// <summary>A server log's day (yyyyMMdd, the server's own date) and part (0 for log_yyyyMMdd.log, 1 for _001…), or null for another file.</summary>
-    public static (string Day, int Part)? ServerLog(string name)
-    {
-        var m = ServerLogName().Match(name);
-        return m.Success ? (m.Groups["day"].Value, m.Groups["part"].Success ? int.Parse(m.Groups["part"].Value, CultureInfo.InvariantCulture) : 0) : null;
-    }
-
-    /// <summary>A file of the log folder as the Server log page lists it: its kind, and a server log's day and part.</summary>
-    public static LogFileLine FileLine(string name, long size, DateTime modifiedUtc)
-    {
-        var log = ServerLog(name);
-        return new LogFileLine { Name = name, Size = size, ModifiedUtc = modifiedUtc, Kind = KindOf(name), Day = log?.Day, Part = log?.Part };
-    }
-
     public static string KindOf(string name)
         => ServerLogName().IsMatch(name) ? "server"
             : name.StartsWith("FFmpeg", StringComparison.OrdinalIgnoreCase) || name.StartsWith("record-transcode-", StringComparison.Ordinal) ? "ffmpeg"
@@ -131,14 +140,14 @@ public static partial class LogReader
                     yield return Finish(current, detail);
                 }
 
-                var source = m.Groups["source"].Value.Trim();
+                var source = m.Groups["source"].Success ? m.Groups["source"].Value : null;
                 current = new LogEntry
                 {
                     Offset = offset,
                     Time = m.Groups["at"].Value,
                     Level = Short[m.Groups["level"].Value],
                     FullSource = source,
-                    Source = source[(source.LastIndexOf('.') + 1)..],
+                    Source = source?[(source.LastIndexOf('.') + 1)..],
                     Message = Cut(m.Groups["message"].Value, MaxMessage)
                 };
                 detail = null;

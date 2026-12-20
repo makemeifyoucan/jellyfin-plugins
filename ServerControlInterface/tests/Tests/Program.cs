@@ -476,14 +476,24 @@ Check("log: count, short source, latest message", dl.Count == 2 && dl.Source == 
 var mixed = HealthRules.ScanLog(new[] { "[2026-12-07 08:00:00.000 +00:00] [ERR] [1] Main: Database is locked", "[2026-12-07 08:01:00.000 +00:00] [FTL] [1] Main: Database is locked" }, DateTime.MinValue);
 Check("log: a message logged as an error and as fatal: one group, one of its two entries fatal", mixed.Count == 1 && mixed[0].Count == 2 && mixed[0].FatalCount == 1 && mixed[0].Fatal,
     string.Join(" | ", mixed.Select(g => $"{g.Count} {g.FatalCount}")));
-// A log written without the thread's id (a logging.json of one's own; Jellyfin 12.4 knows such older defaults:
-// Jellyfin.Server/Migrations/Routines/20250420060000_CreateUserLoggingConfigFile.cs:30-32): Health counts the errors
-// the Server log page shows as errors, line for line.
+// A log written without the thread's id (a logging.json of one's own): Health counts the errors the Server log page
+// shows as errors, line for line.
 string[] noThread = ["[2026-12-07 08:00:00.000 +00:00] [ERR] Emby.Server.Implementations.Library.LibraryManager: No thread here", "[2026-12-07 08:01:00.000 +00:00] [WRN] Main: Only a warning"];
 var noThreadGroups = HealthRules.ScanLog(noThread, DateTime.MinValue);
 var noThreadErrors = LogReader.Entries(noThread.Select((l, i) => ((long)i, l))).Count(e => e.Level == "Error");
 Check("log: an error without the thread's id counted, as the log page reads it", noThreadGroups.Count == 1 && noThreadGroups[0].Source == "LibraryManager" && noThreadErrors == 1,
     $"{noThreadGroups.Count} groups, the page reads {noThreadErrors} errors");
+// Jellyfin's older default file formats, which a logging.json kept from then still writes: "[{Level:u3}] {Message}", with
+// no thread and no source (Jellyfin 12.4 knows them: Jellyfin.Server/Migrations/Routines/
+// 20250420060000_CreateUserLoggingConfigFile.cs:28-32). A message's own words before a colon aren't its source: one
+// error about two items is one group, and the page shows it with its level and no source.
+string[] noSource = ["[2026-12-07 08:00:00.000 +00:00] [ERR] Error processing request for item 1234: Not found", "[2026-12-07 08:01:00.000 +00:00] [ERR] Error processing request for item 5678: Not found"];
+var noSourceGroups = HealthRules.ScanLog(noSource, DateTime.MinValue);
+var noSourceEntry = LogReader.Entries(noSource.Select((l, i) => ((long)i, l))).First();
+Check("log: an older format's error, with no source: one group for alike messages, the page's entry with its level, no source, the whole message",
+    noSourceGroups.Count == 1 && noSourceGroups[0].Count == 2 && noSourceGroups[0].Source == string.Empty
+    && noSourceEntry is { Level: "Error", Source: null, FullSource: null, Message: "Error processing request for item 1234: Not found" },
+    string.Join(" | ", noSourceGroups.Select(g => $"{g.Source}: {g.Message} x{g.Count}")) + $" / {noSourceEntry.Level} {noSourceEntry.Source} {noSourceEntry.Message}");
 var withEx = HealthRules.ScanLog(log.Take(4), DateTime.MinValue);
 Check("log: the exception from the next line", withEx[0].Exception == "System.Net.Http.HttpRequestException: Connection refused (a:443)", withEx[0].Exception);
 var logFolder = new[] { "log_20261206.log", "log_20261206_001.log", "log_20261207.log", "log_20261207_001.log", "log_20261207_002.log", "log_20261208.log", "log_20261205_003.log", "log_20261207_x.log", "FFmpeg.Transcode-1.log" };
@@ -692,6 +702,15 @@ Check("log: the newest of Jellyfin's own logs first", LogReader.Newest(new[] {
 string[] otherLogs = ["record-transcode-0c6d1b9a-2f3e-4d5c-8b7a-1e2f3a4b5c6d.txt", "upload_Jellyfin Android_2.7.3_20261219083000_0123456789abcdef0123456789abcdef.log", "notes.txt"];
 var kinds = string.Join(",", otherLogs.Select(LogReader.KindOf));
 var countedAsServer = string.Join(",", logFolder.Where(n => LogReader.KindOf(n) == "server"));
+// A logging.json of one's own may roll by another interval than the day (Jellyfin 12.4 reads one from the config folder:
+// Jellyfin.Server/Program.cs:403); Serilog then stamps the names yyyyMMddHHmm, yyyyMMddHH, yyyyMM, yyyy, or nothing.
+// Jellyfin's own logs still, the page's newest and followed; only a day's file is worded as its day, and read by Health.
+string[] otherIntervals = ["log_202612201405.log", "log_2026122014.log", "log_2026122014_001.log", "log_202612.log", "log_2026.log", "log_.log"];
+var intervalKinds = string.Join(",", otherIntervals.Select(LogReader.KindOf));
+var hourLine = LogReader.FileLine("log_2026122014.log", 1, t0);
+Check("log: names rolled by another interval are Jellyfin's own, with no day to word them by; Health reads only days' files",
+    intervalKinds == "server,server,server,server,server,server" && hourLine is { Kind: "server", Day: null } && HealthRules.LogFiles(otherIntervals, t0, TimeZoneInfo.Utc).Count == 0,
+    $"{intervalKinds} / {hourLine.Kind} {hourLine.Day} {hourLine.Part}");
 var partLine = LogReader.FileLine("log_20261207_002.log", 1, t0);
 var otherLine = LogReader.FileLine("log_20261207_x.log", 1, t0);
 Check("log: Jellyfin's own logs by one rule, Health's and the page's: a recording's ffmpeg log is a conversion's, an app's uploaded log and anything else neither; the day and part from the name",

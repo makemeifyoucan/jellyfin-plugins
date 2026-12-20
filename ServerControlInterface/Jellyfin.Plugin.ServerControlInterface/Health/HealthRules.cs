@@ -135,7 +135,7 @@ public static partial class HealthRules
     }
 
     /// <summary>
-    /// Of the log folder's files, Jellyfin's own (<see cref="LogReader.ServerLogName"/>) that cover the last 24 hours,
+    /// Of the log folder's files, Jellyfin's own days' logs (<see cref="LogReader.DayLog"/>) that cover the last 24 hours,
     /// newest first: for each day, the newest part of its log and the one before it. Once a day's log is full (at 100 MB,
     /// Jellyfin.Server/Resources/Configuration/logging.json:30 in 12.4) the newest part holds the day's latest entries;
     /// right after a roll it holds almost none, and the part before holds the errors written just before.
@@ -145,7 +145,7 @@ public static partial class HealthRules
         var parts = new Dictionary<string, List<(int Part, string Name)>>(StringComparer.Ordinal);
         foreach (var name in names)
         {
-            if (LogReader.ServerLog(name) is not { } log)
+            if (LogReader.DayLog(name) is not { } log)
             {
                 continue;
             }
