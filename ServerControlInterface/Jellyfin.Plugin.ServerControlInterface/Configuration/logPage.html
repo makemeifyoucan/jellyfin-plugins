@@ -138,7 +138,7 @@
             }
             // A file in words. Today is the server's day, its newest log's, not the browser's: the two can differ.
             function fileWords(f) {
-                var d = dateOf(f.Name);
+                var d = f.Kind === 'server' && dateOf(f.Name); // Jellyfin's own only: another file's name may start alike
                 if (!d) {
                     return f.Name + ' (' + size(f.Size) + ')';
                 }
@@ -160,9 +160,12 @@
             function drawFiles(keep) {
                 var server = files.filter(function (f) { return f.Kind === 'server'; });
                 var ffmpeg = files.filter(function (f) { return f.Kind === 'ffmpeg'; });
+                // The rest: an app's uploaded log, or a file of anyone's (LogReader.KindOf).
+                var other = files.filter(function (f) { return f.Kind !== 'server' && f.Kind !== 'ffmpeg'; });
                 var option = function (f) { return '<option value="' + esc(f.Name) + '">' + esc(fileWords(f)) + '</option>'; };
                 q('sciFile').innerHTML = (server.length ? '<optgroup label="Jellyfin">' + server.map(option).join('') + '</optgroup>' : '') +
-                    (ffmpeg.length ? '<optgroup label="Conversions (ffmpeg)">' + ffmpeg.map(option).join('') + '</optgroup>' : '');
+                    (ffmpeg.length ? '<optgroup label="Conversions (ffmpeg)">' + ffmpeg.map(option).join('') + '</optgroup>' : '') +
+                    (other.length ? '<optgroup label="Other">' + other.map(option).join('') + '</optgroup>' : '');
                 q('sciFile').value = keep && files.some(function (f) { return f.Name === keep; }) ? keep : (newestServerLog() || (files[0] && files[0].Name) || '');
             }
 

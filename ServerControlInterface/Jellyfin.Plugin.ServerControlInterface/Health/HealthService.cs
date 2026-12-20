@@ -436,7 +436,7 @@ public sealed class HealthService : IHostedService, IDisposable
         List<string> names;
         try
         {
-            names = HealthRules.LogFiles(Directory.EnumerateFiles(_paths.LogDirectoryPath, "log_*.log").Select(f => Path.GetFileName(f)), nowUtc, TimeZoneInfo.Local);
+            names = HealthRules.LogFiles(Directory.EnumerateFiles(_paths.LogDirectoryPath).Select(f => Path.GetFileName(f)), nowUtc, TimeZoneInfo.Local);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

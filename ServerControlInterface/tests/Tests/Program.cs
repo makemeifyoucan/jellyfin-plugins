@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
@@ -674,6 +675,19 @@ Check("log: the newest of Jellyfin's own logs first", LogReader.Newest(new[] {
     new LogFileLine { Name = "FFmpeg.Transcode-z.log", Kind = "ffmpeg", ModifiedUtc = t0.AddHours(2) },
     new LogFileLine { Name = "log_20261206.log", Kind = "server", ModifiedUtc = t0.AddDays(-1) },
     new LogFileLine { Name = "log_20261207.log", Kind = "server", ModifiedUtc = t0 } }) == "log_20261207.log" && LogReader.KindOf("FFmpeg.Transcode-z.log") == "ffmpeg");
+// The folder's other files, from Jellyfin 12.4: a Live TV recording's ffmpeg log (src/Jellyfin.LiveTv/IO/EncodedRecorder.cs:99)
+// and an app's uploaded log (MediaBrowser.Controller/ClientEvent/ClientEventLogger.cs:27). Jellyfin's own logs are the
+// files Health scans, by the same rule: of logFolder (above), every name the page counts as Jellyfin's is one Health
+// would pick on its day.
+string[] otherLogs = ["record-transcode-0c6d1b9a-2f3e-4d5c-8b7a-1e2f3a4b5c6d.txt", "upload_Jellyfin Android_2.7.3_20261219083000_0123456789abcdef0123456789abcdef.log", "notes.txt"];
+var kinds = string.Join(",", otherLogs.Select(LogReader.KindOf));
+var countedAsServer = logFolder.Where(n => LogReader.KindOf(n) == "server").OrderBy(n => n, StringComparer.Ordinal).ToList();
+// Health's rule at noon (UTC) on each name's own day, read as Health reads it, or on any day for a name with none.
+var healthWouldScan = logFolder.Where(n => (n.Length >= 12 && DateTime.TryParseExact(n.Substring(4, 8), "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var day) ? new[] { day } : new[] { t0 })
+    .Any(day => HealthRules.LogFiles([n], day.AddHours(12), TimeZoneInfo.Utc).Count == 1)).OrderBy(n => n, StringComparer.Ordinal).ToList();
+Check("log: Jellyfin's own logs by one rule, the one Health scans by: a recording's ffmpeg log is a conversion's, an app's uploaded log and anything else neither",
+    kinds == "ffmpeg,other,other" && string.Join(",", countedAsServer) == string.Join(",", healthWouldScan) && countedAsServer.Count == 7,
+    kinds + " / " + string.Join(",", countedAsServer) + " / " + string.Join(",", healthWouldScan));
 // In an order that is neither the names' nor its reverse, so an order that keeps ties as they came doesn't pass by luck.
 LogFileLine[] logFiles =
 [

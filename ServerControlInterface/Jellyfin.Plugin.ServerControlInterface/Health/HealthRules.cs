@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Jellyfin.Plugin.ServerControlInterface.Logs;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Health;
 
@@ -135,18 +136,17 @@ public static partial class HealthRules
     }
 
     /// <summary>
-    /// Of the log folder's files, the ones that cover the last 24 hours, newest first: for each day, the newest part of
-    /// its log and the one before it. A day's log is log_yyyyMMdd.log, and once that is full Jellyfin's logging goes on in
-    /// log_yyyyMMdd_001.log, _002 and so on (rollOnFileSizeLimit at 100 MB, Jellyfin.Server/Resources/Configuration/
-    /// logging.json:30), so the newest part holds the day's latest entries; right after a roll it holds almost none,
-    /// and the part before holds the errors written just before.
+    /// Of the log folder's files, Jellyfin's own (<see cref="LogReader.ServerLogName"/>) that cover the last 24 hours,
+    /// newest first: for each day, the newest part of its log and the one before it. Once a day's log is full (at 100 MB,
+    /// Jellyfin.Server/Resources/Configuration/logging.json:30 in 12.4) the newest part holds the day's latest entries;
+    /// right after a roll it holds almost none, and the part before holds the errors written just before.
     /// </summary>
     public static List<string> LogFiles(IEnumerable<string> names, DateTime nowUtc, TimeZoneInfo zone)
     {
         var parts = new Dictionary<string, List<(int Part, string Name)>>(StringComparer.Ordinal);
         foreach (var name in names)
         {
-            var m = LogFileName().Match(name);
+            var m = LogReader.ServerLogName().Match(name);
             if (!m.Success)
             {
                 continue;
@@ -173,9 +173,6 @@ public static partial class HealthRules
 
         return days.Where(parts.ContainsKey).SelectMany(day => parts[day].OrderByDescending(p => p.Part).Take(2).Select(p => p.Name)).ToList();
     }
-
-    [GeneratedRegex(@"^log_(?<day>\d{8})(?:_(?<part>\d{3,9}))?\.log$")]
-    private static partial Regex LogFileName();
 
     private static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";
 }

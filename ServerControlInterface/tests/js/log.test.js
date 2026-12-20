@@ -134,6 +134,16 @@ run(async () => {
         close();
     }
     {
+        // The folder's other files (an app's uploaded log, newer than today's): listed apart, never picked for Jellyfin's.
+        const server = makeServer();
+        server.files.unshift({ Name: 'upload_Jellyfin Android_2.7.3_20261219083000_abc.log', Size: 4096, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'other' });
+        const { doc, errors, close } = await open(server);
+        const groups = [...doc.querySelectorAll('#sciFile optgroup')].map(g => g.label + ': ' + [...g.querySelectorAll('option')].map(o => o.value).join(','));
+        check('files: others listed in a group of their own, today still picked', groups.length === 3 && groups[2] === 'Other: upload_Jellyfin Android_2.7.3_20261219083000_abc.log' &&
+            doc.querySelector('#sciFile').value === today && errors.length === 0, groups.join(' | '));
+        close();
+    }
+    {
         // Following: new entries at the top, marked; the last one read again, replaced rather than repeated.
         const server = makeServer();
         const { w, doc, errors, rows, close } = await open(server);

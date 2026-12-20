@@ -39,7 +39,24 @@ public static partial class LogReader
         => !string.IsNullOrEmpty(name) && name == Path.GetFileName(name) && !name.StartsWith('.')
             && (name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase));
 
-    public static string KindOf(string name) => name.StartsWith("FFmpeg", StringComparison.OrdinalIgnoreCase) ? "ffmpeg" : "server";
+    /// <summary>
+    /// Jellyfin's own log: Serilog's daily file, log_yyyyMMdd.log, going on in log_yyyyMMdd_001.log, _002 and so on once a
+    /// day's reaches its size limit (Jellyfin 12.4: Jellyfin.Server/Resources/Configuration/logging.json:27-31; the
+    /// fallback in Jellyfin.Server/Helpers/StartupHelpers.cs:278). The one rule for it: the Server log page's and Health's.
+    /// </summary>
+    [GeneratedRegex(@"^log_(?<day>\d{8})(?:_(?<part>\d{3,9}))?\.log$")]
+    public static partial Regex ServerLogName();
+
+    /// <summary>
+    /// What a file in the log folder is: "server" for Jellyfin's own (<see cref="ServerLogName"/>); "ffmpeg" for a
+    /// conversion's (FFmpeg.Transcode-…, MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs:467) or a Live TV
+    /// recording's (record-transcode-….txt, src/Jellyfin.LiveTv/IO/EncodedRecorder.cs:99); "other" for the rest, an app's
+    /// uploaded log among them (upload_….log, MediaBrowser.Controller/ClientEvent/ClientEventLogger.cs:27).
+    /// </summary>
+    public static string KindOf(string name)
+        => ServerLogName().IsMatch(name) ? "server"
+            : name.StartsWith("FFmpeg", StringComparison.OrdinalIgnoreCase) || name.StartsWith("record-transcode-", StringComparison.Ordinal) ? "ffmpeg"
+            : "other";
 
     /// <summary>
     /// The lines of a stream from its position, each with the byte offset it starts at. A last line without its end
