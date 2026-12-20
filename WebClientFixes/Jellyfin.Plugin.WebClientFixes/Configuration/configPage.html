@@ -666,6 +666,23 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="repeat-mode">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixRepeatMode"><span>Repeat turns off when the album playing is played again</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">With Repeat on, playing the album (or list) that is already queued again, from one of its tracks, turns Repeat off. Picking the track in the queue keeps it.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin turns Repeat off at every play that sets up a queue. When the play is of the very items already queued, in the same order, the fix puts Repeat back as it was. A play of other items starts with Repeat off, as Jellyfin has it. Jellyfin issues:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/6908" target="_blank" rel="noopener">jellyfin-web #6908</a>,
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8595" target="_blank" rel="noopener">#8595</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="library-flash">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">

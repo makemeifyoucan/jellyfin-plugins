@@ -24,11 +24,11 @@
 //   The stand-ins (options.jellyfinPlayer, options.videoPlayer):
 //     Jellyfin's own player; the Android app's video player
 //   A list of players (options.players):
-//     the order by priority; the player for an item; from one player to another and back; a queue across two players;
-//     a next item nobody takes; a next item the list does not model; a first item nobody takes; a play rejected on
-//     its way; a player's errors; a stop from a player that is not current; the progress timer's tick; a change to
-//     the queue or the repeat mode; the manager's own reads of a player's state; its reads of the queue and of a
-//     player's data; its other calls of its own methods; nextTrack and previousTrack with no current player; a listed
+//     the order by priority; the player for an item; from one player to another and back; a queue across two players; a
+//     next item nobody takes; a next item the list does not model, and a Book next; a first item nobody takes; a play
+//     rejected on its way; a player's errors; a stop from a player that is not current; the progress timer's tick; a
+//     change to the queue or the repeat mode; the manager's own reads of a player's state; its reads of the queue and of
+//     a player's data; its other calls of its own methods; nextTrack and previousTrack with no current player; a listed
 //     player made current by its name; the public methods (no current player, the current one, another given, a null
 //     given); seekPercent's arithmetic; physical volume control; what is refused; a player that is not in the list,
 //     given to a method; a player that comes another way; a player listed twice; a video item in the fake server
@@ -1114,15 +1114,16 @@ async function aNextItemNobodyTakes() {
     ]);
 }
 
-// ---- a list: a next item the list does not model
+// ---- a list: a next item the list does not model, and a Book next
 
-// An item without an Id, a Book or a Photo, put in the queue (pm.play refuses one), that comes up at an item's end is
-// refused before any player is asked for it: it is in failedPlays, and the ended player is destroyed and no longer
-// current, as when nobody takes the next.
+// An item without an Id or a Photo, put in the queue (pm.play refuses one), that comes up at an item's end is refused
+// before any player is asked for it: it is in failedPlays, and the ended player is destroyed and no longer current, as
+// when nobody takes the next. A Book is modelled: its player plays it by its address (2660-2675), with no device
+// profile and no PlaybackInfo, after the second 'playbackstop' for another player (3594-3611).
 async function aNextItemNotModelled() {
     const asked = [];
-    const reader = ['reader', { canPlayMediaType: type => { asked.push(type); return type === 'Book'; } }];
-    const t = setupList([AUDIO, reader]);
+    const reader = ['reader', { canPlayMediaType: type => { asked.push(type); return type === 'Book' || type === 'Photo'; } }];
+    let t = setupList([AUDIO, reader]);
     await t.pm.play({ items: [book('b1')] });
     await t.pm.queue({ items: [ebook] });
     await turns();
@@ -1134,12 +1135,38 @@ async function aNextItemNotModelled() {
         'report stopped: b1 at 0, stopped',
         'audio playbackstop: b1',
         'pm playbackstop: audio, b1, next e1',
-        'a play fails inside playInternal: e1',
+        'pm playbackstop: audio, b1, next e1@1',
+        'audio stop(true)',
+        'audio destroy',
+        'report stopped: b1 at 0, changing',
+        'pm playbackstop: audio, b1, next e1',
+        'reader play e1 DirectPlay from 0',
+        'pm playerchange: reader, was audio',
+        'report start: e1 at 0',
+        'reader playbackstart: e1',
+        'pm playbackstart: reader, e1',
+        '(current: reader; queue: b1,e1 at 1)',
+        'the reader was asked 2 times',
+        '[]'
+    ]);
+    t = setupList([AUDIO, reader]);
+    await t.pm.play({ items: [book('b1')] });
+    await t.pm.queue({ items: [{ Id: 'ph1', Name: 'A photo', Type: 'Photo', MediaType: 'Photo', ServerId: 'srv1' }] });
+    await turns();
+    t.since();
+    asked.length = 0;
+    t.by.audio.unload();
+    await turns();
+    pinned('a list: an item ends, and the next is a Photo', t.since().concat(`the reader was asked ${asked.length} times`, JSON.stringify(t.pm.failedPlays)), [
+        'report stopped: b1 at 0, stopped',
+        'audio playbackstop: b1',
+        'pm playbackstop: audio, b1, next ph1',
+        'a play fails inside playInternal: ph1',
         'audio destroy',
         'pm playerchange: none, was audio',
-        '(current: none; queue: b1,e1 at 0)',
+        '(current: none; queue: b1,ph1 at 0)',
         'the reader was asked 0 times',
-        '[{"itemId":"e1","error":"not modelled: a Book (e1)"}]'
+        '[{"itemId":"ph1","error":"not modelled: a Photo (ph1)"}]'
     ]);
 }
 
@@ -1926,29 +1953,38 @@ async function whatIsRefused() {
     ]);
     const byUrl = { Name: 'A radio', Url: 'http://radio/stream.mp3', MediaType: 'Audio' };
     const photo = { Id: 'ph1', Name: 'A photo', Type: 'Photo', MediaType: 'Photo', ServerId: 'srv1' };
+    // (a play() that starts with a Book is its player's own, playOther 2289-2297: with none for it, 12.4's TypeError)
     pinned('a list: the items pm.play refuses', [
         await rejected(pm.play({ items: [byUrl] })),
-        await rejected(pm.play({ items: [ebook] })),
         await rejected(pm.play({ items: [photo] })),
-        await rejected(pm.play({ items: [book('b1'), ebook] }))
+        await rejected(pm.play({ items: [book('b1'), photo] })),
+        await rejected(pm.play({ items: [ebook] }))
     ].concat(since()), [
         'not modelled: an item without an Id',
-        'not modelled: a Book (e1)',
         'not modelled: a Photo (ph1)',
-        'not modelled: a Book (e1)',
+        'not modelled: a Photo (ph1)',
+        "Cannot read properties of undefined (reading 'play')",
         '(current: none; queue: empty at -1)'
     ]);
-    // One that reaches a play through the queue: nothing plays, and the play is in failedPlays
+    // A Book that reaches a play through the queue, with no player for it: the current player stopped, the play
+    // cancelled, ErrorPlayerNotFound (2651-2658)
     await pm.play({ items: [book('b1')] });
     await turns();
     since();
     await pm.queue({ items: [ebook] });
     pm.setCurrentPlaylistItem(ebook.PlaylistItemId);
     await turns();
-    pinned('a list: a Book that reaches a play through the queue', since(), [
+    pinned('a list: a Book that reaches a play through the queue, with no player for it', since(), [
         'report progress: b1 at 0, on playlistitemadd',
-        'a play fails inside playInternal: e1',
-        '(current: a; queue: b1,e1 at 0)'
+        'a stop(true)',
+        'a destroy',
+        'report stopped: b1 at 0, changing',
+        'pm playbackstop: a, b1, next e1',
+        'a destroy',
+        'pm playerchange: none, was a',
+        'pm playbackcancelled',
+        'message ErrorPlayerNotFound',
+        '(current: none; queue: b1,e1 at 0)'
     ]);
 }
 
@@ -1958,7 +1994,7 @@ async function whatIsRefused() {
 // the fake's table) refuses one that is not in the list, as setActivePlayer does, and nothing happens. The manager's
 // other methods are pinned by name: a new one that takes a player belongs in both lists.
 async function aPlayerNotInTheListGiven() {
-    const t = setupList([AUDIO]);
+    const t = setupList([AUDIO], { skips: true });
     await t.pm.play({ items: [book('b1'), book('b2')] });
     await turns();
     t.since();
@@ -1968,7 +2004,7 @@ async function aPlayerNotInTheListGiven() {
             'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates', 'getPlaybackRate', 'getVolume',
             'isMuted', 'getBufferedRanges', 'getPlayerState', 'getCurrentTicks', 'currentTime', 'duration',
             'getCurrentPlaylistIndex', 'getRepeatMode', 'nextTrack', 'previousTrack', 'stop', 'paused', 'pause', 'unpause',
-            'playPause'],
+            'playPause', 'fastForward', 'rewind'],
         ['isPlayingMediaType', 'setPlaybackRate', 'setVolume', 'setMute', 'seek', 'seekRelative', 'seekPercent', 'seekMs',
             'setCurrentPlaylistItem', 'removeFromPlaylist', 'queue', 'queueNext', 'setRepeatMode'],
         ['movePlaylistItem']];
@@ -1991,7 +2027,7 @@ async function aPlayerNotInTheListGiven() {
         `pause(the listed player): ${thrown(() => t.pm.pause(t.by.audio))}`);
     await turns();
     pinned('a list: a player that is not in the list, given to a method, is refused', answers.concat(t.since()), [
-        '41 methods: not modelled: a player that is not in the list (stray)',
+        '43 methods: not modelled: a player that is not in the list (stray)',
         'the other methods: setActivePlayer,trySetActivePlayer,getPlayerInfo,hold,unhold,held,release,attach,jellyfinEnded,play,getCurrentPlayer,progress,getPlayers',
         "nextTrack(another device's): not modelled: another device's player (Chromecast)",
         "seek(ticks, another device's): not modelled: another device's player (Chromecast)",

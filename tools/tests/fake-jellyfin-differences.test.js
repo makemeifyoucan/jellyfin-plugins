@@ -19,6 +19,10 @@
 //     current; onPlaybackChanging reads the state first; currentMediaSource and playMethod; isPlaying; before its first
 //     play; destroyed when playback leaves it; a stop after destroy is reported; a play's 'unpause' a turn later;
 //     destroyed by a stop with nothing next
+//   Skips and speeds (all-fake-jellyfin-speed-skips): fastForward, rewind, seekRelative and setPlaybackRate reach the
+//   player named
+//   The play path (all-fake-jellyfin-book-path): a Book plays by its address; a picked version: the player is given a
+//   copy of the item
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -664,13 +668,210 @@ async function stopWithNothingNextDestroys() {
     check(name + "playbackManager's stop: destroyed twice", t.own.destroys === 3, t.own.destroys);
 }
 
+// ---- skips and speeds reach the player named
+
+// Plugin TODOs all-fake-jellyfin-speed-skips. fastForward and rewind (playbackmanager.js 3974-3995): the player given,
+// or the current one; its own fastForward or rewind with the skip's length when it has one (userSettings.js 400-419:
+// 30 s forward, 10 s back by default), else seekRelative(offset, player); given options.skips. seekRelative (1675-1683) reads the position of
+// the player given, or the current one, and seeks it. setPlaybackRate and getPlaybackRate (4120-4135): the player
+// given, or the current one when the argument is left out. Without a list and with one.
+async function skipsAndSpeeds() {
+    const name = 'skips and speeds: ';
+    const seeker = p => Object.assign(p, {
+        ms: 60000, rate: 1,
+        currentTime(ms) {
+            if (ms == null) {
+                return p.ms;
+            }
+            p.ms = ms;
+            return undefined;
+        },
+        seekable: () => true,
+        getPlaybackRate: () => p.rate,
+        setPlaybackRate(rate) { p.rate = rate; }
+    });
+    for (const list of [false, true]) {
+        const mode = list ? 'a list: ' : 'one player: ';
+        const t = list ? listPage({ skips: true }, false) : setup({ skips: true });
+        if (list) {
+            t.player = t.audio;
+        }
+        seeker(t.player);
+        await t.pm.play({ items: [book('b1')] });
+        await turns();
+        t.player.ms = 60000;
+        t.pm.fastForward();
+        check(name + mode + 'fastForward with no player named: the current one, 30 s on (seekRelative)', t.player.ms === 90000, t.player.ms);
+        t.pm.rewind(t.player);
+        check(name + mode + 'rewind naming it: 10 s back', t.player.ms === 80000, t.player.ms);
+        const asked = [];
+        t.player.fastForward = ms => asked.push('fastForward ' + ms);
+        t.player.rewind = ms => asked.push('rewind ' + ms);
+        t.pm.fastForward();
+        t.pm.rewind();
+        check(name + mode + "a player's own fastForward and rewind, given the skip's length", asked.join() === 'fastForward 30000,rewind 10000' && t.player.ms === 80000, [asked, t.player.ms]);
+        check(name + mode + 'fastForward with no player at all throws, as 12.4 reads player.fastForward',
+            thrown(() => t.pm.fastForward(null)) !== null && thrown(() => t.pm.rewind(null)) !== null);
+    }
+    // Without a list: Jellyfin's own player current (a song), the stand-in named
+    const t = setup({ skips: true });
+    seeker(t.player);
+    await t.pm.play({ items: [book('b1')] });
+    await turns();
+    await t.pm.play({ items: [song('s1')] });
+    await turns();
+    check(name + "(Jellyfin's player current, playing the song)", t.pm.getCurrentPlayer() === t.own, t.pm.jellyfinPlays);
+    t.pm.setPlaybackRate(1.5, t.player);
+    check(name + 'setPlaybackRate naming the stand-in reaches it, not the current player', t.player.rate === 1.5, t.player.rate);
+    check(name + 'getPlaybackRate naming the stand-in asks it', t.pm.getPlaybackRate(t.player) === 1.5, t.pm.getPlaybackRate(t.player));
+    t.player.ms = 60000;
+    check(name + "seekRelative naming the stand-in, stopped for the song, throws reading its stream (canPlayerSeek, 1693)",
+        /null/.test(thrown(() => t.pm.seekRelative(100000000, t.player)) || '') && t.player.ms === 60000, t.player.ms);
+    const refused = thrown(() => t.pm.fastForward());
+    check(name + "a skip with Jellyfin's player current and none named: refused (its position is not modelled), the stand-in left alone",
+        /not modelled/.test(refused || '') && t.player.ms === 60000, [refused, t.player.ms]);
+}
+
+// ---- a Book plays by its address
+
+// Plugin TODOs all-fake-jellyfin-book-path, with a list of players. playAfterBitrateDetect (playbackmanager.js
+// 2660-2675): an item of MediaType 'Book' reached through playInternal (a queue's next entry) goes to its player's
+// play() with createStreamInfoFromUrlItem's stream (161-170: its Url or Path, DirectPlay, the item itself), once the
+// active player has stopped, with no device profile and no PlaybackInfo; a rejection is answered by stop(player) and the
+// error's message (or ErrorDefault), with no start and nothing cancelled. A play() that starts with a Book is the
+// player's own (playWithIntros 2343-2345, playOther 2289-2297): its play() given the options, items and all.
+function listPage(options, withReader = true) {
+    const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
+    const window = dom.window;
+    const Events = eventsOf(window);
+    const audio = standIn(window, Events);
+    audio.canPlayItem = () => true;
+    const reader = Object.assign(standIn(window, Events), {
+        name: 'Reader', id: 'reader', canPlayMediaType: type => type === 'Book', canPlayItem: () => true, plays: [], refuse: null,
+        getDeviceProfile() { throw new Error("a reader's device profile is never asked for"); },
+        play(o) {
+            reader.plays.push(o);
+            return reader.refuse ? window.Promise.reject(reader.refuse.with) : window.Promise.resolve();
+        }
+    });
+    const pm = makePlaybackManager(window, null, Object.assign({ errorDelay: 0, players: withReader ? [audio, reader] : [audio] }, options));
+    const heard = [];
+    ['playbackstart', 'playbackcancelled'].forEach(name => Events.on(pm, name, (e, p) => heard.push(name + (p && p.name ? ' ' + p.name : ''))));
+    return { window, Events, audio, reader, pm, heard };
+}
+const ebook = id => ({ Id: id, Name: 'Book ' + id, Type: 'Book', MediaType: 'Book', ServerId: 'srv1', Path: '/books/' + id + '.epub' });
+async function aBookPlaysByItsAddress() {
+    const name = 'a Book: ';
+    let t = listPage();
+    const r1 = ebook('r1');
+    await t.pm.play({ items: [song('s1'), r1] });
+    await turns();
+    t.pm.nextTrack();
+    await turns();
+    const info = t.reader.plays[0] || {};
+    check(name + "the queue's next Book goes to the reader's play(), with its address as the stream", t.reader.plays.length === 1
+        && info.url === '/books/r1.epub' && info.playMethod === 'DirectPlay' && info.item === r1 && info.mediaType === 'Book'
+        && info.textTracks.length === 0, info);
+    check(name + 'no PlaybackInfo is asked for it', t.pm.playbackInfos.map(i => i.itemId).join() === 's1', t.pm.playbackInfos);
+    check(name + 'once it plays: the reader current, started, the queue on it', t.pm.getCurrentPlayer() === t.reader
+        && t.heard.join() === 'playbackstart Stand-in Audio Player,playbackstart Reader' && t.pm.getCurrentPlaylistIndex() === 1
+        && t.reader.streamInfo === info, [t.heard, t.pm.getCurrentPlaylistIndex()]);
+    t = listPage();
+    t.reader.refuse = { with: 'ErrorReader' };
+    await t.pm.play({ items: [song('s1'), ebook('r1')] });
+    await turns();
+    const stops = t.reader.stops;
+    t.pm.nextTrack();
+    await turns();
+    check(name + "a reader's play that rejects: stop(reader) and its message; no start, nothing cancelled, no failed play",
+        t.reader.stops === stops + 1 && t.pm.messages.join() === 'ErrorReader' && t.heard.join() === 'playbackstart Stand-in Audio Player'
+        && t.pm.failedPlays.length === 0 && t.pm.stopCalls === 1, { stops: t.reader.stops, messages: t.pm.messages, heard: t.heard, failed: t.pm.failedPlays });
+    t = listPage();
+    t.reader.refuse = { with: undefined };
+    await t.pm.play({ items: [song('s1'), ebook('r1')] });
+    await turns();
+    t.pm.nextTrack();
+    await turns();
+    check(name + 'one that rejects with nothing: ErrorDefault', t.pm.messages.join() === 'ErrorDefault', t.pm.messages);
+    t = listPage();
+    const r2 = ebook('r2');
+    await t.pm.play({ items: [r2, song('s1')], startPositionTicks: 5 });
+    await turns();
+    const own = t.reader.plays[0] || {};
+    check(name + "a play() that starts with a Book is the reader's own: its play() given the options and the items", t.reader.plays.length === 1
+        && own.items && own.items[0] === r2 && own.startPositionTicks === 5 && !own.url, own);
+    check(name + 'and the manager does nothing else: no PlaybackInfo, no start, no current player, no queue', t.pm.playbackInfos.length === 0
+        && t.heard.length === 0 && t.pm.getCurrentPlayer() == null && t.pm.getCurrentPlaylistIndex() === -1, [t.heard, t.pm.getCurrentPlaylistIndex()]);
+    // play() normalizes the options first (2116, 657-659: fullscreen unless false given); playOther reads the start
+    // index as given, where playWithIntros took the first item for a bad one (2331-2335): no item, getPlayer's TypeError
+    check(name + "the reader's options are normalized: fullscreen", own.fullscreen === true, own.fullscreen);
+    // play() adjusts the start index for additional parts first (2147-2155): past the items it reads none (a
+    // TypeError); a negative one becomes 0
+    const bad = await t.pm.play({ items: [ebook('r3')], startIndex: 5 }).then(() => 'resolved', e => e.name);
+    check(name + 'a start index past the items: the play rejects with a TypeError, the reader not asked', bad === 'TypeError' && t.reader.plays.length === 1, [bad, t.reader.plays.length]);
+    const r4 = ebook('r4');
+    await t.pm.play({ items: [r4], startIndex: -1 });
+    check(name + "a negative start index: 0, the reader's play() given the first item", t.reader.plays.length === 2
+        && t.reader.plays[1].startIndex === 0 && t.reader.plays[1].items[0] === r4, (t.reader.plays[1] || {}).startIndex);
+    const past = await t.pm.play({ items: [song('s9')], startIndex: 3 }).then(() => 'resolved', e => e.name);
+    check(name + 'any play with a start index past the items rejects with a TypeError, before anything plays', past === 'TypeError'
+        && t.pm.playbackInfos.length === 0, past);
+    // ...once the items are fetched (2141-2155): a play by ids, after the items' wait (the fetch, 2134-2141)
+    t.pm.hold('items');
+    let settledAs = null;
+    t.pm.play({ ids: ['r4'], serverId: 'srv1', startIndex: 3 }).then(() => { settledAs = 'resolved'; }, e => { settledAs = e.name; });
+    await turns();
+    const whileHeld = settledAs;
+    t.pm.unhold('items');
+    t.pm.release('items');
+    await turns();
+    check(name + "a start index past the items: the play waits for the items, then rejects", whileHeld === null && settledAs === 'TypeError', [whileHeld, settledAs]);
+    // ...and the server leaves out an id it can't find (getItemsForPlayback, 134-158): the list has no hole
+    const u = listPage({ library: { a1: song('a1'), a2: song('a2') } });
+    await u.pm.play({ ids: ['gone', 'a1', 'a2'], serverId: 'srv1', startIndex: 1 });
+    await turns();
+    check(name + 'a play by ids with one the library lacks: the others, from the start index', u.pm.playbackInfos.map(i => i.itemId).join() === 'a2'
+        && u.pm.getCurrentPlaylistIndex() === 1, [u.pm.playbackInfos.map(i => i.itemId), u.pm.getCurrentPlaylistIndex()]);
+}
+
+// ---- a picked version: the player is given a copy of the item
+
+// getItemOfMediaSource (playbackmanager.js 2988-3008, called at 2758): when the media source has alternate versions
+// (3019-3021: a mediaSourceId other than the item's given) and its Id differs from the item's, the stream's item is a
+// copy, with the version item's Chapters and Trickplay (the version item fetched for playback at 2680, here
+// options.library's, else one with that Id alone). Otherwise the item itself.
+async function aPickedVersionIsACopy() {
+    const name = 'a picked version: ';
+    const t = setup({ library: { b1v2: { Id: 'b1v2', Chapters: [{ Name: 'Two', StartPositionTicks: 0 }], Trickplay: { b1v2: {} } } } });
+    const plays = [];
+    const play = t.player.play;
+    t.player.play = streamInfo => { plays.push(streamInfo); return play(streamInfo); };
+    const b1 = Object.assign(book('b1'), { Chapters: [{ Name: 'One', StartPositionTicks: 0 }], Trickplay: { b1: {} } });
+    await t.pm.play({ items: [b1], mediaSourceId: 'b1v2' });
+    await turns();
+    const copy = (plays[0] || {}).item || {};
+    check(name + "the player's item is a copy, with the version's chapters and both trickplays", plays.length === 1 && copy !== b1
+        && copy.Id === 'b1' && copy.Chapters[0].Name === 'Two' && Object.keys(copy.Trickplay).join() === 'b1,b1v2', copy);
+    check(name + 'its media source is the version, with alternate versions', plays[0].mediaSource.Id === 'b1v2'
+        && plays[0].mediaSource.hasAlternateVersions === true && /mediaSourceId=b1v2/.test(plays[0].url), plays[0].mediaSource);
+    await t.pm.play({ items: [book('b3')], mediaSourceId: 'b3v2' });
+    await turns();
+    check(name + 'a version not in the library: a copy all the same (Chapters undefined)', plays[1].item.Id === 'b3' && plays[1].item.Chapters === undefined
+        && plays[1].mediaSource.Id === 'b3v2', plays[1].item);
+    const b2 = book('b2');
+    await t.pm.play({ items: [b2] });
+    await turns();
+    check(name + 'no version picked: the item itself', plays[2].item === b2 && plays[2].mediaSource.Id === 'b2' && !plays[2].mediaSource.hasAlternateVersions);
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
     pauseReachesThePlayerGiven, rejectionDestroysTheCurrentPlayer, noPlayerCancelsPlayback, emptySrcLoadsNothing,
     failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
-    leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, playUnpausesATurnLater, stopWithNothingNextDestroys];
+    leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, playUnpausesATurnLater, stopWithNothingNextDestroys,
+    skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy];
 
 run(async () => {
     for (const section of SECTIONS) {

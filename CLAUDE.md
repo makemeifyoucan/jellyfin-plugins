@@ -32,7 +32,7 @@ JELLYFIN_LIVE_PLUGINS=none ./tools/live-server.sh     # no plugin: is the bug Je
 ```
 
 A live check runs inside the lock (*The lock*), the server started and stopped there, from the repository's root:
-`flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+`flock -o "$(tools/lock-path.sh)" bash -c \
 'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=<Folder>;
 ./tools/live-server.sh && node tools/live-pages.js <out-dir>'`.
 
@@ -84,14 +84,14 @@ as its last line, and exits non-zero on a failure.
   starts in DogEar's player, when the book's start never comes (refused, or stopped as its file loads), as
   jellyfin-web's `removeCurrentPlayer` would, even while a song picked after the book, not yet at `onPlaybackChanging`,
   is on its way to that player; while the book starts, it passes a Pause or a Play meant for the book (`pause`,
-  `unpause`, `playPause`) on naming its own player, and a Stop (`stop`) too once the book's file has come to it
-  (`DogEar/CLAUDE.md` *DogEar's code*). In the Android app, Web Client Fixes' stale-player fix drops the same
-  left-behind player too, by clearing the current player alone, with no `playerchange`; it leaves other plugins' players
-  alone. Each does so only while that player is still current, so neither undoes the other, whichever goes first.
-  Neither plugin looks for the other. A hook both wrap (`Events.trigger`, playbackManager's `play`, `stop`, `seek`,
-  `seekMs`, `nextTrack`, `previousTrack`, `setCurrentPlaylistItem`) is wrapped once by each, and each passes the call
-  on. Web Client Fixes' wrappers keep the marks other plugins set on theirs (DogEar's `__dogearStop`, through
-  `keepMarks`). Either can load first.
+  `unpause`, `playPause`) on naming its own player, and a skip, a seek (`fastForward`, `rewind`, `seek`) and a Stop
+  (`stop`) too once the book's file has come to it, but not a speed (`DogEar/CLAUDE.md` *DogEar's code*). In the Android
+  app, Web Client Fixes' stale-player fix drops the same left-behind player too, by clearing the current player alone,
+  with no `playerchange`; it leaves other plugins' players alone. Each does so only while that player is still current,
+  so neither undoes the other, whichever goes first. Neither plugin looks for the other. A hook both wrap
+  (`Events.trigger`, playbackManager's `play`, `stop`, `seek`, `seekMs`, `nextTrack`, `previousTrack`,
+  `setCurrentPlaylistItem`) is wrapped once by each, and each passes the call on. Web Client Fixes' wrappers keep the
+  marks other plugins set on theirs (DogEar's `__dogearStop`, through `keepMarks`). Either can load first.
 - Shipped code (what goes in a plugin's zip) is never shared. A patch two plugins need is written in each. The first to
   fix it puts a copy (commit, code, tests) in an item for the other, and does the same for later changes. DogEar first:
   a `wcf-` item when the bug also hits Jellyfin's own players. Web Client Fixes first: a `dogear-` item only when it
@@ -114,15 +114,13 @@ as its last line, and exits non-zero on a failure.
 
 - Full test suites, `./build.sh`, live checks and timing measurements take turns through one lock,
   `build.lock` in the main checkout's git folder (`tools/build-lock.sh`; every worktree shares it). Name it with
-  `$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock`, never an absolute path: the
-  checkout's folder differs between environments, and a worktree's `.git` is a file.
+  `"$(tools/lock-path.sh)"`, never an absolute path or a copy of how to find it: the checkout's folder differs between
+  environments, a worktree's `.git` is a file, and the script finds it under a CDPATH too.
 - A script that runs itself again under the lock through `build_lock_enter` (`tools/build-lock.sh`) takes it itself,
   and says who holds it while it waits: `./build.sh`, `tools/dev-check.sh` (once its argument checks out),
   `ServerControlInterface/tools/live-two-copies.sh`, and `./tools/live-server.sh stop` (not a start: below).
-- Anything else goes inside
-  `flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c '…'`,
-  run from the repository. Always `-o`. (`CDPATH=`: from the root git gives the relative `.git`, which `cd` would look
-  for along a CDPATH first.)
+- Anything else goes inside `flock -o "$(tools/lock-path.sh)" bash -c '…'`, run from the repository's root. Always
+  `-o`. Where there is no lock to take (no flock, outside git), `tools/lock-path.sh` prints nothing and `flock` fails.
   `tools/live-server.sh` refuses to start a server outside it. Scripts run inside it don't wait for it again.
 - A live check stops its server however it ends: `trap "./tools/live-server.sh stop" EXIT`.
 - Run them in the background with a long timeout (a full build can take over 30 minutes with the wait).

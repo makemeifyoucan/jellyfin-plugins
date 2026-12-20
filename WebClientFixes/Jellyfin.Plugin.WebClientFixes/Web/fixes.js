@@ -16,7 +16,8 @@
  * function that installs its hooks. playing-favorite, app-script-cache, sessions-hardware and library-add-scan have no
  * section: they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs, Web/SessionsHardware.cs,
  * Web/LibraryAddScan.cs). The sections over 300 lines are split into sub-sections
- * (// ---): dashboard-live (the Devices list; the Activity and Alerts lists; the hooks), home-rows (rows marked stale
+ * (// ---): shared: playback (playbackManager and its events; Jellyfin's players and media elements; hooks into plays
+ * and events), dashboard-live (the Devices list; the Activity and Alerts lists; the hooks), home-rows (rows marked stale
  * and their fetches; watch-status changes; the hooks) and next-stop (the gap, the move and the players; a Stop in a gap
  * or a move; the Stop carried out; the next item's plays; the hooks). Then the start, which calls those for the fixes
  * that are on, each on its own so one failing can't stop the others.
@@ -882,6 +883,8 @@
     }
 
     // ================================================================== shared: playback: playbackManager, its players, media elements
+    // ------------------------------------------------------------------ playback: playbackManager and its events
+
     // jellyfin-web's playbackManager (foundPm, once found). The Android app hands it out as
     // NavigationHelper.playbackManager. Browsers don't expose it, but jellyfin-web's own components subscribe to its
     // events through window.Events (library pages, the header) before anyone can press play: the first object
@@ -988,6 +991,8 @@
         return result;
     }
 
+    // ------------------------------------------------------------------ playback: Jellyfin's players and media elements
+
     // Jellyfin's own local players, the only ones the fixes act on: jellyfin-web's (its audio and video players, and those
     // for photos, books, PDFs, comics and YouTube), Jellyfin Desktop's (mpv), the Android app's (ExoPlayer, an external
     // app), the iOS app's (its native audio and video players, jellyfin-expo's NativeAudioPlayer and NativeVideoPlayer)
@@ -1000,6 +1005,11 @@
 
     function jellyfinPlayer(player) {
         return !!player && !!player.isLocalPlayer && JELLYFIN_PLAYERS.indexOf(player.id) >= 0;
+    }
+
+    // One of Jellyfin's own players whose queue playbackManager runs (enableLocalPlaylistManagement: no getPlaylist).
+    function queuedPlayer(player) {
+        return jellyfinPlayer(player) && typeof player.getPlaylist !== 'function';
     }
 
     // Whether a media element has media loaded: its src attribute, or a source it picked itself (from <source> children)
@@ -1075,6 +1085,8 @@
             });
         }
     }
+
+    // ------------------------------------------------------------------ playback: hooks into plays and events
 
     // run(step) (a fix's handler), step() handing on to next() (Jellyfin's own, or the handler before): the handler
     // failing goes on as if that fix weren't there, listed as what: before it calls step(), next() then; after, step()'s
@@ -5205,6 +5217,94 @@
         withPlaybackManager(hookShuffle);
     };
 
+    // ================================================================== fix: repeat-mode: jellyfin-web #6908, #8595
+    //
+    // Every playbackManager.play that puts a queue in place turns Repeat off: once the player's play has settled,
+    // playWithIntros' callback hands the items to the queue's setPlaylist (jellyfin-web v12.4 playbackmanager.js 2370),
+    // which sets RepeatNone (playqueuemanager.js 42). So with an album queued and Repeat all on, Play on one of its
+    // tracks turns Repeat off, while picking the same track in the queue (setCurrentPlaylistItem) keeps it. The fix
+    // steps into that setPlaylist: handed the very items already queued (each with its Id), in the same order, while one
+    // of Jellyfin's players whose queue playbackManager runs is current (still the one that played the queue: the new
+    // play's player becomes current just after, in onPlaybackStarted, line 3366) and the play started its item in one
+    // too (not in another plugin's: DogEar's, for an audiobook's file in a playlist), it sets the mode the queue had
+    // again, on the queue itself. The play's player is told by its stream (startsInJellyfins): playbackManager keeps
+    // the stream it hands a player on the player (playerData is the player, lines 2163-2178; streamInfo set at 2768)
+    // and marks it started only in onPlaybackStarted (3398), after the setPlaylist. playbackstart follows at once
+    // (lines 2772-2773, 3390-3395), so the server and the playing bar hear the mode kept, and a change of Repeat while the play loaded is the mode kept. A play of other items starts with
+    // Repeat off, as Jellyfin has it (#6908 and #8595 ask for the mode to stay there too: left to Jellyfin).
+    // Checking: such a reset is the bug; such a setPlaylist that kept the mode, a clean pass. Watching (off): the bug
+    // is reported, and the fix, back on, puts the mode back.
+
+    // The mode to keep through the queue's setPlaylist(items): its own, unless RepeatNone, when items are its items in
+    // the same order (with Ids: items without, such as trailers' URLs, can't be told apart) and the current player is
+    // one of Jellyfin's that it plays for, as is the one the play starts in; else null.
+    function repeatToKeep(pm, queue, items) {
+        var mode = queue.getRepeatMode();
+        if (mode === 'RepeatNone' || !Array.isArray(items) || !queuedPlayer(pm.getCurrentPlayer()) || !startsInJellyfins(pm, items)) {
+            return null;
+        }
+        var list = queue.getPlaylist();
+        if (!list.length || list.length !== items.length) {
+            return null;
+        }
+        for (var i = 0; i < list.length; i++) {
+            var id = idOf(list[i] && list[i].Id);
+            if (!id || id !== idOf(items[i] && items[i].Id)) {
+                return null;
+            }
+        }
+        return mode;
+    }
+
+    // Whether the play now replacing the queue starts in one of Jellyfin's queued players. Its stream holds one of the
+    // items handed to setPlaylist (an intro in front of them too: playWithIntros, playbackmanager.js 2362), or a copy of
+    // the one it starts with for an item with versions (getItemOfMediaSource, 2988-3008), which keeps the playOptions
+    // playWithIntros sets afresh on it (2353); a reload made while it opens holds the item the player plays (1763).
+    // Every player holding such a stream, not yet started, must be one of Jellyfin's queued players, and there must be
+    // one. A stream left over from another play holds other objects and says nothing of this one.
+    function startsInJellyfins(pm, items) {
+        var players = typeof pm.getPlayers === 'function' ? pm.getPlayers() : [];
+        var its = players.filter(function (p) {
+            var s = p && p.streamInfo, item = s && !s.started && s.item;
+            return !!item && items.some(function (i) {
+                return i === item || (!!i && !!item.playOptions && i.playOptions === item.playOptions);
+            });
+        });
+        return its.length > 0 && its.every(queuedPlayer);
+    }
+
+    // After that setPlaylist: the mode it reset put back (the bug), or its keeping the mode noted (a clean pass).
+    function keepRepeat(queue, mode) {
+        var now = queue.getRepeatMode();
+        if (now === mode) {
+            evidence('repeat-mode', 'clean', 'the queued items played again kept ' + mode);
+        } else if (now === 'RepeatNone' && bug('repeat-mode', 'the queued items played again turned ' + mode + ' off')) {
+            queue.setRepeatMode(mode);
+            applied('repeat-mode', 'put back ' + mode);
+        }
+    }
+
+    function hookRepeat(pm) {
+        var queue = pm._playQueueManager;
+        if (!queue || ['getPlaylist', 'getRepeatMode', 'setRepeatMode'].some(function (m) { return typeof queue[m] !== 'function'; })) {
+            return;
+        }
+        chainMethod(queue, 'setPlaylist', function (setPlaylist) {
+            return function (items) {
+                var mode = attempt('the queue\'s setPlaylist', repeatToKeep, [pm, queue, items]);
+                var result = setPlaylist.apply(this, arguments);
+                if (mode) {
+                    attempt('the queue\'s setPlaylist', keepRepeat, [queue, mode]);
+                }
+                return result;
+            };
+        }, '__wcfRepeat');
+    }
+
+    FIXES['repeat-mode'] = function () {
+        withPlaybackManager(hookRepeat);
+    };
+
     // ================================================================== fix: library-flash: jellyfin-web #8489
     //
     // Entering a library (or another of its tabs), its items show for a moment in Name order with the default filters,
@@ -6193,11 +6293,6 @@
     function nextOf(info) {
         var next = info.nextItem;
         return (next && (next.Id || (next.item && next.item.Id))) || null;
-    }
-
-    // One of Jellyfin's own players whose queue playbackManager runs (enableLocalPlaylistManagement: no getPlaylist).
-    function queuedPlayer(player) {
-        return jellyfinPlayer(player) && typeof player.getPlaylist !== 'function';
     }
 
     // Another plugin's local player whose queue playbackManager runs (DogEar's for books, say).
