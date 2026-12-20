@@ -16,7 +16,8 @@
  * function that installs its hooks. playing-favorite, app-script-cache, sessions-hardware and library-add-scan have no
  * section: they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs, Web/SessionsHardware.cs,
  * Web/LibraryAddScan.cs). The sections over 300 lines are split into sub-sections
- * (// ---): dashboard-live (the Devices list; the Activity and Alerts lists; the hooks), home-rows (rows marked stale
+ * (// ---): shared: playback (playbackManager and its events; Jellyfin's players and media elements; hooks into plays
+ * and events), dashboard-live (the Devices list; the Activity and Alerts lists; the hooks), home-rows (rows marked stale
  * and their fetches; watch-status changes; the hooks) and next-stop (the gap, the move and the players; a Stop in a gap
  * or a move; the Stop carried out; the next item's plays; the hooks). Then the start, which calls those for the fixes
  * that are on, each on its own so one failing can't stop the others.
@@ -882,6 +883,8 @@
     }
 
     // ================================================================== shared: playback: playbackManager, its players, media elements
+    // ------------------------------------------------------------------ playback: playbackManager and its events
+
     // jellyfin-web's playbackManager (foundPm, once found). The Android app hands it out as
     // NavigationHelper.playbackManager. Browsers don't expose it, but jellyfin-web's own components subscribe to its
     // events through window.Events (library pages, the header) before anyone can press play: the first object
@@ -988,6 +991,8 @@
         return result;
     }
 
+    // ------------------------------------------------------------------ playback: Jellyfin's players and media elements
+
     // Jellyfin's own local players, the only ones the fixes act on: jellyfin-web's (its audio and video players, and those
     // for photos, books, PDFs, comics and YouTube), Jellyfin Desktop's (mpv), the Android app's (ExoPlayer, an external
     // app), the iOS app's (its native audio and video players, jellyfin-expo's NativeAudioPlayer and NativeVideoPlayer)
@@ -1000,6 +1005,11 @@
 
     function jellyfinPlayer(player) {
         return !!player && !!player.isLocalPlayer && JELLYFIN_PLAYERS.indexOf(player.id) >= 0;
+    }
+
+    // One of Jellyfin's own players whose queue playbackManager runs (enableLocalPlaylistManagement: no getPlaylist).
+    function queuedPlayer(player) {
+        return jellyfinPlayer(player) && typeof player.getPlaylist !== 'function';
     }
 
     // Whether a media element has media loaded: its src attribute, or a source it picked itself (from <source> children)
@@ -1075,6 +1085,8 @@
             });
         }
     }
+
+    // ------------------------------------------------------------------ playback: hooks into plays and events
 
     // run(step) (a fix's handler), step() handing on to next() (Jellyfin's own, or the handler before): the handler
     // failing goes on as if that fix weren't there, listed as what: before it calls step(), next() then; after, step()'s
@@ -6193,11 +6205,6 @@
     function nextOf(info) {
         var next = info.nextItem;
         return (next && (next.Id || (next.item && next.item.Id))) || null;
-    }
-
-    // One of Jellyfin's own players whose queue playbackManager runs (enableLocalPlaylistManagement: no getPlaylist).
-    function queuedPlayer(player) {
-        return jellyfinPlayer(player) && typeof player.getPlaylist !== 'function';
     }
 
     // Another plugin's local player whose queue playbackManager runs (DogEar's for books, say).
