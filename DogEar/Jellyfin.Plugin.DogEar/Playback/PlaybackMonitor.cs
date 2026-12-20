@@ -22,6 +22,9 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 public sealed class PlaybackMonitor : IHostedService
 {
     private static readonly long StartedAtBeginningTicks = TimeSpan.FromSeconds(10).Ticks;
+
+    // How long a start is kept for a Stop that comes after it (_starts, _landed).
+    private static readonly TimeSpan LateStopWindow = TimeSpan.FromSeconds(10);
     private static readonly long SentCoverTicks = TimeSpan.FromSeconds(30).Ticks;
     private static readonly long StepBackTicks = TimeSpan.FromSeconds(5).Ticks;
     private static readonly long MinimumWorthResumingTicks = TimeSpan.FromSeconds(20).Ticks;
@@ -37,10 +40,11 @@ public sealed class PlaybackMonitor : IHostedService
     // OnPlaybackStopped and FinishPrevious).
     private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(TimeSpan.FromSeconds(30), 1000);
 
-    // Book files whose start came in the last 10 s: a complete stop of the file before one is handled after it when the
-    // stop waited for its transcode to end (PlaystateController.cs v12.4 lines 251-258, TranscodeManager.cs 240-275: 1.5 s
-    // or more; dogear-finish-previous-late-stop), and that file is finished then, as FinishPrevious would have.
-    private readonly ExpiringCache<(Guid User, Guid Item), bool> _starts = new(TimeSpan.FromSeconds(10), 1000);
+    // Book files whose start came in the last LateStopWindow: a complete stop of the file before one is handled after
+    // it when the stop waited for its transcode to end (PlaystateController.cs v12.4 lines 251-258, TranscodeManager.cs
+    // 240-275: 1.5 s or more; dogear-finish-previous-late-stop), and that file is finished then, as FinishPrevious
+    // would have.
+    private readonly ExpiringCache<(Guid User, Guid Item), bool> _starts = new(LateStopWindow, 1000);
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
@@ -50,10 +54,11 @@ public sealed class PlaybackMonitor : IHostedService
     // DropJump), or just sent, by session (Covers).
     private readonly ExpiringCache<string, PendingJump> _jumps = new(TimeSpan.FromHours(12), 1000);
 
-    // A jump another file's start took out of _jumps, by session, for 10 s: file 1's own Stop can come after that start
-    // when file 1 was transcoded (its Stop waits for the transcode to end: PlaystateController.cs v12.4 lines 251-258,
-    // TranscodeManager.cs 240-275), and Covers still keeps it from being the place (dogear-finish-previous-late-stop).
-    private readonly ExpiringCache<string, PendingJump> _landed = new(TimeSpan.FromSeconds(10), 1000);
+    // A jump another file's start took out of _jumps, by session, for LateStopWindow: file 1's own Stop can come after
+    // that start when file 1 was transcoded (its Stop waits for the transcode to end: PlaystateController.cs v12.4 lines
+    // 251-258, TranscodeManager.cs 240-275), and Covers still keeps it from being the place
+    // (dogear-finish-previous-late-stop).
+    private readonly ExpiringCache<string, PendingJump> _landed = new(LateStopWindow, 1000);
 
     // An auto-resume's seek waiting for the player to load (SeekLaterAsync), by session: any start replaces or drops it,
     // as it does a jump. Limits (the user's choices, 2026-12-20; the rewrite is dogear-autoresume-wait-rewrite): the
@@ -211,7 +216,7 @@ public sealed class PlaybackMonitor : IHostedService
         _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true);
     }
 
-    // Whether the book's file after itemId started for the user in the last 10 s (_starts).
+    // Whether the book's file after itemId started for the user in the last LateStopWindow (_starts).
     private bool NextStarted(Book book, User user, Guid itemId)
     {
         var at = book.IndexOf(itemId);
@@ -529,13 +534,11 @@ public sealed class PlaybackMonitor : IHostedService
             if (!finished && e.PlayedToCompletion)
             {
                 book ??= _books.Index.FindByAnyId(e.Item.Id);
-                if (book is not null && NextStarted(book, user, e.Item.Id))
+                finished = book is not null && NextStarted(book, user, e.Item.Id);
+                if (!finished)
                 {
-                    _books.SetFileProgress(book, user, e.Item.Id, runtime, true);
-                    continue;
+                    _completeStops.Set((user.Id, e.Item.Id), true);
                 }
-
-                _completeStops.Set((user.Id, e.Item.Id), true);
             }
 
             if (!finished && jumpPending)
