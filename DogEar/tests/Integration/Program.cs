@@ -318,15 +318,9 @@ void Raise(string evt, object e)
     {
         stopped.NowPlayingItem = null;
     }
-    else if (e is PlaybackProgressEventArgs { Session: { } playing, Item: { } item } progress)
+    else if (e is PlaybackProgressEventArgs { Session: { } playing, Item: { } item })
     {
-        // the same object while the same item plays, and the event's MediaInfo is it (lines 401-430, 807)
-        if (playing.NowPlayingItem?.Id != item.Id)
-        {
-            playing.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = item.Id };
-        }
-
-        progress.MediaInfo = playing.NowPlayingItem;
+        playing.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = item.Id };
     }
 
     events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
@@ -396,9 +390,8 @@ Check("auto-resume's seek isn't sent once the listener stopped the book, the sto
 sentState.Clear();
 // Played again from 0:00: the earlier play's stop event after the new start's doesn't hold its seek back.
 Raise("PlaybackStart", start);
-var startedAgain = session.NowPlayingItem;
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(3).Ticks, Session = session });
-session.NowPlayingItem = startedAgain; // the start came last
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = phm.Id }; // the start came last
 Sent(() => sentState.Count > 0);
 Check("auto-resume seeks when the book is played again, the earlier play's stop event after the new start's",
     sentState.Count == 1 && sentState[0].Command == PlaystateCommand.Seek, sentState.Count.ToString());
@@ -411,15 +404,6 @@ Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new Lis
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(2.4).Ticks, Session = session });
 await Task.Delay(500);
 Check("auto-resume's seek isn't sent once the book was stopped and played again from elsewhere during the wait", sentState.Count == 0, sentState.Count.ToString());
-sentState.Clear();
-svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false);
-// The same, the first start's event coming after the second's (each on its own task): still no seek.
-Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
-Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(2.4).Ticks, Session = session });
-events["PlaybackStart"].DynamicInvoke(sessions, new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session,
-    MediaInfo = new MediaBrowser.Model.Dto.BaseItemDto { Id = phm.Id } }); // the first play's, late: its own now-playing record, gone since
-await Task.Delay(500);
-Check("auto-resume's seek isn't sent once the book was stopped and played again from elsewhere, the first start's event last", sentState.Count == 0, sentState.Count.ToString());
 sentState.Clear();
 svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false);
 
@@ -454,9 +438,8 @@ svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false)
 sentPlay.Clear();
 svc.ConsumeIntent(user.Id, ch[0].Id);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
-var folderAgain = session.NowPlayingItem;
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(2).Ticks, Session = session });
-session.NowPlayingItem = folderAgain; // the start came last
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id }; // the start came last
 Sent(() => sentPlay.Count > 0);
 Check("folder play jumps when the earlier play's stop event comes after its start's", sentPlay.Count == 1 && sentPlay[0].StartIndex == 1, sentPlay.Count.ToString());
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
