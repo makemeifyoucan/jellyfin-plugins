@@ -253,7 +253,7 @@ public sealed class PlaybackMonitor : IHostedService
             // paused, it waits.
             if (!_jumps.TryGet(session.Id, out var now) || !ReferenceEquals(now, jump) || !StillPlays(session, jump.ItemId))
             {
-                _logger.LogInformation("DogEar: {Device} moved on from '{Title}' before its jump", DeviceOf(session), title);
+                _logger.LogInformation("DogEar: {Device} stopped or moved on from '{Title}' before its jump", DeviceOf(session), title);
                 return;
             }
 
@@ -341,8 +341,9 @@ public sealed class PlaybackMonitor : IHostedService
     // report comes, cleared as a stop does, before their events (SessionManager.cs 12.4 UpdateNowPlayingItem line 430,
     // RemoveNowPlayingItem line 1137). Not the events: Jellyfin raises each on its own task
     // (EventHelper.QueueEventIfNotNull), so a stop's can come before its start's, and an earlier play's stop after a
-    // newer start's. Sent once the listener stopped, the seek would throw in jellyfin-web (its Seek names no player and none plays: seen live on 12.4), and a
-    // folder's jump, a new play, would start the book again (dogear-autoresume-seek-after-early-stop).
+    // newer start's. Sent once the listener stopped, the seek would throw in jellyfin-web (its Seek names no player and
+    // none plays: seen live on 12.4), and a folder's jump, a new play, would start the book again
+    // (dogear-autoresume-seek-after-early-stop).
     private static bool StillPlays(SessionInfo session, Guid itemId) => session.NowPlayingItem?.Id == itemId;
 
     // A stop of file 1 that Covers keeps the jump: Jellyfin's idle check reports one for a client that sent no report for
