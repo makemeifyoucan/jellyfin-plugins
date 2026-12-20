@@ -265,6 +265,7 @@ public sealed partial class BookIndex : IDisposable
         // A rebuild for library changes doesn't hold readers up (every API call, every playback report): while one runs
         // they read the index as it was, a delay MinRebuildInterval allows anyway. The first build, and one Invalidate
         // asked for (the plugin's own changes must read back), are waited for.
+        var attemptSeen = _attemptUtc; // a reader that waited while another tried a first build takes that try's answer
         if (_forceRebuild || _forcedBuilding || Interlocked.Read(ref _builtFrom) == 0)
         {
             Monitor.Enter(_lock);
@@ -279,9 +280,10 @@ public sealed partial class BookIndex : IDisposable
         try
         {
             var changes = Interlocked.Read(ref _changes);
-            // Until a build has worked, each read tries again: the empty index says nothing about which books there are,
-            // and ThrowIfNeverListed answers 503 only while the list can't be read (it may read again within the interval).
-            if (changes != _builtFrom && (_forceRebuild || _builtFrom == 0 || DateTime.UtcNow - _attemptUtc > MinRebuildInterval))
+            // Until a build has worked, each read tries again, but not one that waited out another's try: the empty index
+            // says nothing about which books there are, and ThrowIfNeverListed answers 503 only while the list can't be
+            // read (it may read again within the interval).
+            if (changes != _builtFrom && (_forceRebuild || (_builtFrom == 0 && _attemptUtc == attemptSeen) || DateTime.UtcNow - _attemptUtc > MinRebuildInterval))
             {
                 // Cleared before building: an Invalidate that arrives meanwhile asks for one more. Marked as a forced
                 // build first, so a reader never sees neither.

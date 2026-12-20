@@ -296,7 +296,7 @@ public sealed partial class M4bCombiner
         // Records written before bookmarks had ids hold them with an empty one: those match no bookmark kept now, which
         // then goes to its place in the old files.
         var recorded = m.Bookmarks.Where(b => b.Id.Length > 0).GroupBy(b => b.UserId)
-            .ToDictionary(g => g.Key, g => g.GroupBy(b => b.Id, StringComparer.Ordinal).ToDictionary(i => i.Key, i => i.First(), StringComparer.Ordinal));
+            .ToDictionary(g => g.Key, g => g.DistinctBy(b => b.Id, StringComparer.Ordinal).ToDictionary(b => b.Id, StringComparer.Ordinal));
         foreach (var user in _store.UsersWithBookmarks(m.OldBookId))
         {
             var mine = recorded.GetValueOrDefault(user);
