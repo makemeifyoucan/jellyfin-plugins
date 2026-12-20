@@ -74,7 +74,11 @@ more.
   it loaded, whose aborted `play()` still counts as started), and the book plays. The `play()` is left unanswered and
   nothing is fired, so the two don't play together. It doesn't act on that player. Limits: a theme song that starts
   there counts as any other item, and jellyfin-web reports a start for a play that failed too (lines 2775-2778), so a
-  book may give way to an item that then fails, and nothing plays.
+  book may give way to an item that then fails, and nothing plays. Its file still loading also gives way to the play()
+  of another item's start here (`replaced`: a second book picked as the first one's file loads; not another start of
+  the same item, a double tap), left unanswered so jellyfin-web reports no start for it at the second book's place
+  (dogear-second-start-reports-first). The play taken to be over is the newest of the item asked before that file's
+  `play()` came (`gaveWayFor`): nothing jellyfin-web passes along names it.
 - Between two files `player.js` holds nothing and still answers `paused()`, which Jellyfin's bar, lock screen and
   headset controls go by: true for a Pause kept for the file that comes (`pauseNext`: that file starts paused), and for
   a file that was paused when a move stopped it, while a move is under way with no Stop (`heldOver`: no file starts
