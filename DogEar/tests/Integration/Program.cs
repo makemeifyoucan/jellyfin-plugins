@@ -5075,6 +5075,34 @@ Check("migration: an older record (no ids, no file starts) moves its recorded bo
     && store.GetBookmarks(noIdOther, noIdOld).Count == 0 && store.GetSettings(noIdListener, noIdItem.Id).Book.Speed == 1.4,
     $"{noIdApplied} {string.Join(",", noIdMarks.Select(b => $"{b.Note}@{b.PositionTicks}#{b.Id}"))} {noIdOthers.Count} {store.GetSettings(noIdListener, noIdItem.Id).Book.Speed}");
 
+// ---------- a pending combine from an older record (ids, no old file starts): a bookmark added since can't be placed in
+// the one new file, so it is dropped as that version did, not put at a guessed place (review round 4).
+var oldCombineDir = Directory.CreateTempSubdirectory("abp-oldcombine").FullName;
+var oldCombineFile = Path.Combine(oldCombineDir, "Old Combine.m4b");
+File.WriteAllBytes(oldCombineFile, new byte[10]);
+var oldCombineItem = new AudioBook { Id = Guid.NewGuid(), Path = oldCombineFile, Name = "Old Combine", RunTimeTicks = TimeSpan.FromMinutes(30).Ticks };
+var oldCombineListener = Guid.NewGuid();
+var oldCombineOld = Guid.NewGuid();
+var oldCombineKept = store.AddBookmark(oldCombineListener, oldCombineOld, 1, TimeSpan.FromMinutes(1).Ticks, "recorded")!;
+store.AddBookmark(oldCombineListener, oldCombineOld, 2, TimeSpan.FromMinutes(2).Ticks, "added since");
+var oldCombineMigration = new M4bCombiner.PendingMigration
+{
+    NewPath = oldCombineFile, NewPaths = new() { oldCombineFile }, OldBookId = oldCombineOld, OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() }
+};
+oldCombineMigration.Bookmarks.Add(new M4bCombiner.PendingBookmark
+{
+    UserId = oldCombineListener, Id = oldCombineKept.Id, BookPositionTicks = TimeSpan.FromMinutes(11).Ticks, Note = "recorded", CreatedUtc = oldCombineKept.CreatedUtc
+});
+var oldCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { oldCombineMigration }))));
+await oldCombiner.StartAsync(default);
+var oldCombineApplied = await oldCombiner.ApplyPendingAsync(new[] { OneFileBook(oldCombineItem, oldCombineDir, "Old Combine") });
+await oldCombiner.StopAsync(default);
+Release(oldCombiner);
+var oldCombineMarks = store.GetBookmarks(oldCombineListener, oldCombineItem.Id);
+Check("migration: an older combine record without the old files' starts keeps the recorded bookmark at its place and drops one added since, not at a guess",
+    oldCombineApplied == 1 && oldCombineMarks is [{ Note: "recorded" } oldCombineMark] && oldCombineMark.PositionTicks == TimeSpan.FromMinutes(11).Ticks,
+    $"{oldCombineApplied} {string.Join(",", oldCombineMarks.Select(b => $"{b.Note}@{b.FileIndex}:{b.PositionTicks}"))}");
+
 // A disposed instance (a Restart's old one) reads nothing again and applies nothing.
 var disposedSettingsDir = SettingsDir(17);
 var disposedSettingsHold = HoldSettings(SettingsAt(disposedSettingsDir));

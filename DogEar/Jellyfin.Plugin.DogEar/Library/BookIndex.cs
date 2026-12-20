@@ -75,14 +75,10 @@ public sealed partial class BookIndex : IDisposable
     }
 
     // While no build has worked yet (the library list couldn't be read, or a build failed, and the next try waits for
-    // MinRebuildInterval), an empty index says nothing about which books there are (R4).
-    private void ThrowIfNeverListed()
-    {
-        if (ReferenceEquals(_snapshot, Snapshot.Empty))
-        {
-            throw new LibrariesUnreadableException();
-        }
-    }
+    // MinRebuildInterval), an empty index says nothing about which books there are (R4). Asked of the snapshot read, not
+    // the field: a first build that lands meanwhile doesn't make an answer from the empty one pass.
+    private static Snapshot Listed(Snapshot snap) =>
+        ReferenceEquals(snap, Snapshot.Empty) ? throw new LibrariesUnreadableException() : snap;
 
     /// <summary>
     /// Whether a path is one of the managed libraries' folders or inside one. While the list can't be read (none read
@@ -121,22 +117,16 @@ public sealed partial class BookIndex : IDisposable
     /// <summary>
     /// All books of every managed library, or of one.
     /// </summary>
-    public IReadOnlyList<Book> GetBooks(Guid? libraryId = null)
-    {
-        var snap = GetSnapshot();
-        return libraryId is null ? snap.Books : snap.Books.Where(b => b.LibraryId.Equals(libraryId.Value)).ToList();
-    }
+    public IReadOnlyList<Book> GetBooks(Guid? libraryId = null) => BooksIn(GetSnapshot(), libraryId);
 
     /// <summary>
     /// <see cref="GetBooks"/> for an answer that says which books there are: throws <see cref="LibrariesUnreadableException"/>
     /// while no index build has worked yet.
     /// </summary>
-    public IReadOnlyList<Book> GetListedBooks(Guid? libraryId = null)
-    {
-        var books = GetBooks(libraryId); // builds the index first, when it can
-        ThrowIfNeverListed();
-        return books;
-    }
+    public IReadOnlyList<Book> GetListedBooks(Guid? libraryId = null) => BooksIn(Listed(GetSnapshot()), libraryId);
+
+    private static IReadOnlyList<Book> BooksIn(Snapshot snap, Guid? libraryId) =>
+        libraryId is null ? snap.Books : snap.Books.Where(b => b.LibraryId.Equals(libraryId.Value)).ToList();
 
     /// <summary>
     /// The path-independent key of a file in the index, if known.
@@ -158,10 +148,11 @@ public sealed partial class BookIndex : IDisposable
     /// </summary>
     public Book? FindListed(Guid id)
     {
-        var book = FindByAnyId(id);
+        var snap = GetSnapshot();
+        var book = FindIn(snap, id);
         if (book is null)
         {
-            ThrowIfNeverListed();
+            _ = Listed(snap); // a miss in an index never built says nothing
         }
 
         return book;
@@ -170,9 +161,10 @@ public sealed partial class BookIndex : IDisposable
     /// <summary>
     /// Maps any related id (book id, chapter file id, book folder id, disc sub-folder id) to its book.
     /// </summary>
-    public Book? FindByAnyId(Guid id)
+    public Book? FindByAnyId(Guid id) => FindIn(GetSnapshot(), id);
+
+    private Book? FindIn(Snapshot snap, Guid id)
     {
-        var snap = GetSnapshot();
         if (snap.ById.TryGetValue(id, out var b) || snap.ByFileId.TryGetValue(id, out b))
         {
             return b;

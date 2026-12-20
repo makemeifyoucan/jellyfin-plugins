@@ -307,7 +307,7 @@ public sealed partial class M4bCombiner
 
             _store.MoveBookmarks(user, m.OldBookId, book.Id, live => live.Select(b => mine.Find(r => r.Id == b.Id) is { } r
                 ? Placed(book, r.Id, r.BookPositionTicks, r.Note, r.CreatedUtc)
-                : Placed(book, b.Id, OldPlace(m, book, b), b.Note, b.CreatedUtc)));
+                : OldPlace(m, book, b) is { } at ? Placed(book, b.Id, at, b.Note, b.CreatedUtc) : null).OfType<Bookmark>());
         }
     }
 
@@ -321,13 +321,20 @@ public sealed partial class M4bCombiner
         return moved;
     }
 
-    // A bookmark's place in the book as it was. A record written before the old files' starts were kept
-    // can only guess: the same place in the new file of the same number (files converted each on their own are as long in
-    // any format; one combined file is file 0). That reaches only a bookmark added in the minutes before the rescan.
-    private static long OldPlace(PendingMigration m, Book book, Bookmark b)
+    // A bookmark's place in the book as it was, or null when it can't be known. A record written before the old files'
+    // starts were kept (an older version's) knows them only when the files were converted each on their own: each new
+    // file is as long as its old one, in any format. Into one combined file, the old starts are lost: a bookmark added
+    // in the minutes before the rescan is then dropped, as that version did, rather than put at a guessed place.
+    private static long? OldPlace(PendingMigration m, Book book, Bookmark b)
     {
-        var (count, startOf) = m.OldStarts.Count > 0 ? (m.OldStarts.Count, (Func<int, long>)(i => m.OldStarts[i])) : (book.Files.Count, book.StartOf);
-        return startOf(Math.Clamp(b.FileIndex, 0, count - 1)) + b.PositionTicks;
+        if (m.OldStarts.Count > 0)
+        {
+            return m.OldStarts[Math.Clamp(b.FileIndex, 0, m.OldStarts.Count - 1)] + b.PositionTicks;
+        }
+
+        return m.Paths.Count == m.OldFileIds.Count && b.FileIndex >= 0 && b.FileIndex < book.Files.Count
+            ? book.StartOf(b.FileIndex) + b.PositionTicks
+            : null;
     }
 
     public sealed class PendingMigration
