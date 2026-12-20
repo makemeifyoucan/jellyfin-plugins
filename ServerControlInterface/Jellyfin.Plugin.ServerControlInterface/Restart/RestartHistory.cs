@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Restart;
@@ -18,8 +17,6 @@ public sealed class RestartHistory
     /// <summary>A restart longer than this is a server that was off for a while, not a restart's own time.</summary>
     public static readonly TimeSpan LongestRestart = TimeSpan.FromMinutes(15);
 
-    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false };
-
     private readonly object _lock = new();
     private readonly ILogger _logger;
     private readonly List<RestartEntry> _entries;
@@ -32,7 +29,7 @@ public sealed class RestartHistory
         Existed = File.Exists(FilePath);
         // A file edited by hand can hold null where the rest of the code expects a value: an entry (the typical time,
         // the snapshot and the health check would throw on it), or an entry's plugins.
-        _entries = (Read<List<RestartEntry>>(FilePath) ?? new List<RestartEntry>()).Where(e => e is not null).ToList();
+        _entries = (JsonStateFile.Read<List<RestartEntry>>(FilePath, logger, "starting fresh") ?? new List<RestartEntry>()).Where(e => e is not null).ToList();
         foreach (var e in _entries)
         {
             e.FailedPlugins ??= new List<string>();
@@ -85,7 +82,7 @@ public sealed class RestartHistory
     /// <summary>Reads and removes the record of the last stop, or null when the server didn't stop cleanly.</summary>
     public StopRecord? TakeStopping()
     {
-        var record = Read<StopRecord>(StopPath);
+        var record = JsonStateFile.Read<StopRecord>(StopPath, _logger, "taken as a start without a clean stop");
         if (!File.Exists(StopPath))
         {
             return record; // nothing to remove (and, on a first start, no folder yet)
@@ -120,32 +117,11 @@ public sealed class RestartHistory
         Write(FilePath, copy);
     }
 
-    private T? Read<T>(string path)
-        where T : class
-    {
-        try
-        {
-            return File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path), Json) : null;
-        }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
-        {
-            _logger.LogWarning(ex, "Server Control Interface: couldn't read {Path}, starting fresh", path);
-            return null;
-        }
-    }
-
     private void Write<T>(string path, T value)
     {
         lock (_lock)
         {
-            try
-            {
-                AtomicFile.Write(path, JsonSerializer.SerializeToUtf8Bytes(value, Json));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger.LogError(ex, "Server Control Interface: couldn't write {Path}", path);
-            }
+            JsonStateFile.Write(path, value, _logger);
         }
     }
 }

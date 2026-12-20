@@ -91,6 +91,24 @@ static class Services
     // (the public line) and in the gate's refusal.
     private static async Task StateChecks(Action<string, bool, string?> check, string root)
     {
+        // An unreadable maintenance.json: maintenance mode starts off, and turning it on writes a readable one.
+        TwoCopies.StateFile(root, "maintenance.json", "{not json");
+        string? unreadable = null;
+        try
+        {
+            var fresh = Maintenance(TwoCopies.PathsIn(root));
+            var off = fresh.Line();
+            await fresh.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
+            var reread = Maintenance(TwoCopies.PathsIn(root)).Line();
+            unreadable = !off.On && reread is { On: true, Message: "Back soon", Mode: "now", By: "admin" } ? null : $"{off.On} / {reread.On} {reread.Message} {reread.Mode} {reread.By}";
+        }
+        catch (Exception ex)
+        {
+            unreadable = ex.GetType().Name + ": " + ex.Message;
+        }
+
+        check("maint: an unreadable maintenance.json starts off; turned on, it is saved and read back", unreadable is null, unreadable);
+
         TwoCopies.StateFile(root, "maintenance.json", "{\"on\":true,\"message\":null,\"mode\":null,\"by\":null,\"finishing\":null}");
         MaintenanceService? maintenance = null;
         MaintenanceLine? line = null;
@@ -427,10 +445,19 @@ static class Services
         var ffmpeg = Path.Combine(sameTime, "log", "FFmpeg.Transcode-2026-12-12_00-00-00_x.log");
         File.WriteAllText(ffmpeg, "ffmpeg version 7.1\n");
         File.SetLastWriteTimeUtc(ffmpeg, now.AddMinutes(1));
+        // Nor does a Live TV recording's ffmpeg log or an app's uploaded log (Jellyfin 12.4: src/Jellyfin.LiveTv/IO/
+        // EncodedRecorder.cs:99, MediaBrowser.Controller/ClientEvent/ClientEventLogger.cs:27), written since too.
+        foreach (var other in new[] { "record-transcode-0c6d1b9a-2f3e-4d5c-8b7a-1e2f3a4b5c6d.txt", "upload_Jellyfin Web_10.11.0_20261212000100_0123456789abcdef0123456789abcdef.log" })
+        {
+            var file = Path.Combine(sameTime, "log", other);
+            File.WriteAllText(file, "{}\n");
+            File.SetLastWriteTimeUtc(file, now.AddMinutes(2));
+        }
+
         var followed = logApi.Read($"log_{day}.log", null, null, null, 0, null).Value;
         var read = logApi.Read($"log_{day}.log", null, null, null, null, null).Value;
         var newest = logApi.Read(null, null, null, null, null, null).Value;
-        check("log: a follow names the newest server log, a conversion's newer log not counted; a plain read names none; no file reads the newest",
+        check("log: a follow names the newest server log, a conversion's, a recording's or an app's newer log not counted; a plain read names none; no file reads the newest",
             followed?.Newest == $"log_{day}_002.log" && read is { Newest: null } && newest?.File == $"log_{day}_002.log",
             $"{followed?.Newest} / {read?.Newest} / {newest?.File}");
     }
