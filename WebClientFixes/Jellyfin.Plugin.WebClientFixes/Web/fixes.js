@@ -1567,7 +1567,8 @@
     // (playerchange, which the media session and the now-playing bar follow) is announced, and nothing counted. A leftover formed some other way (a video player's, for a video the app's player takes), or
     // before the fix found playbackManager, is cleared before every play, and once it has sat idle 3 s, looked at when
     // playbackManager announces a stop and when the app comes back to the front: no timer runs between. Another plugin's
-    // player left current with nothing loaded is that plugin's to let go: neither cleared nor judged.
+    // player left current with nothing loaded is left for that plugin to let go: the fix could drop one, and
+    // chooses not to. Neither cleared nor judged.
     // Every change of item looks the same for a moment: playbackManager stops the old item (onPlaybackChanging sets its
     // streamInfo to null and announces the stop) and sets the new one only once the server has answered (getItem,
     // PlaybackInfo), so while a play is under way the looks judge and clear nothing: from playbackManager.play until the
