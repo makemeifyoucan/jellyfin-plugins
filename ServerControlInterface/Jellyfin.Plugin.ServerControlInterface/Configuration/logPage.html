@@ -145,9 +145,11 @@
                 return day + (parts > 1 ? ', part ' + (f.Part + 1) : '') + ' (' + size(f.Size) + ')';
             }
 
-            // The newest of Jellyfin's own logs (the list is newest first), or null; and its name.
+            // The newest of Jellyfin's own logs (the list is newest first), or null; and its name. A day's log whenever there
+            // is one, as the server picks it (LogReader.Newest): another file written since isn't taken for today's.
             function newestServerFile() {
-                return files.filter(function (f) { return f.Kind === 'server'; })[0] || null;
+                var server = files.filter(function (f) { return f.Kind === 'server'; });
+                return server.filter(function (f) { return f.Day; })[0] || server[0] || null;
             }
             function newestServerLog() { var f = newestServerFile(); return f ? f.Name : null; }
             function canFollow() { return q('sciFile').value && q('sciFile').value === newestServerLog(); }

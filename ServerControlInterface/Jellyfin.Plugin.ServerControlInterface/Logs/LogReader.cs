@@ -294,7 +294,15 @@ public static partial class LogReader
     public static IOrderedEnumerable<LogFileLine> Ordered(IEnumerable<LogFileLine> files)
         => files.OrderByDescending(f => f.ModifiedUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal);
 
-    /// <summary>The file a page shows first: the newest of Jellyfin's own logs.</summary>
+    /// <summary>
+    /// The file a page shows first and follows: the newest of Jellyfin's own logs, a day's log (<see cref="DayLog"/>)
+    /// whenever there is one, so another file written since (a tool's log, which <see cref="KindOf"/> can't tell from
+    /// Jellyfin's) isn't taken for today's; the newest of the others on a server that names its log otherwise.
+    /// </summary>
     public static string? Newest(IEnumerable<LogFileLine> files)
-        => Ordered(files.Where(f => f.Kind == "server")).Select(f => f.Name).FirstOrDefault();
+    {
+        var server = files.Where(f => f.Kind == "server").ToList();
+        var days = server.Where(f => f.Day is not null).ToList();
+        return Ordered(days.Count > 0 ? days : server).Select(f => f.Name).FirstOrDefault();
+    }
 }

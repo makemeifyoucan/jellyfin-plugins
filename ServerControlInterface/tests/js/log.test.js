@@ -43,12 +43,16 @@ function makeServer() {
             const ms = this.delay ? this.delay(u) : 0;
             return ms ? new Promise(r => setTimeout(r, ms)).then(() => this.read(u)) : this.read(u);
         },
+        // The files as LogReader.FileLine lists them: a day's log with its day and part.
+        listed() {
+            return this.files.map(f => {
+                const m = /^log_(\d{8})(?:_(\d+))?\.log$/.exec(f.Name);
+                return m ? Object.assign({ Day: m[1], Part: m[2] ? +m[2] : 0 }, f) : f;
+            });
+        },
         read(u) {
             if (this.fails) { return Promise.reject(new Error('500')); }
-            // A server log's day and part, as LogReader.FileLine reads them from its name.
-            if (u.pathname.endsWith('/Log/Files')) {
-                return Promise.resolve(this.files.map(f => f.Kind !== 'server' ? f : Object.assign({ Day: f.Name.slice(4, 12), Part: +((/^log_\d{8}_(\d+)\.log$/.exec(f.Name) || [0, 0])[1]) }, f)));
-            }
+            if (u.pathname.endsWith('/Log/Files')) { return Promise.resolve(this.listed()); }
             const rank = ['Verbose', 'Debug', 'Information', 'Warning', 'Error', 'Fatal'];
             const level = u.searchParams.get('level'), q = (u.searchParams.get('q') || '').toLowerCase();
             const before = u.searchParams.get('before'), after = u.searchParams.get('after'), limit = this.limit;
@@ -58,7 +62,8 @@ function makeServer() {
             if (before !== null) { found = found.filter(e => e.Offset < +before); }
             const page = found.slice(-limit).reverse();
             const last = this.log.length ? this.log[this.log.length - 1].Offset : 0;
-            const newest = after === null ? null : (this.files.find(f => f.Kind === 'server') || {}).Name || null;
+            const listed = this.listed();
+            const newest = after === null ? null : (listed.find(f => f.Day) || listed.find(f => f.Kind === 'server') || {}).Name || null;
             return Promise.resolve({ File: u.searchParams.get('file'), Entries: page, More: found.length > limit, Last: last,
                 Size: this.log.length ? last + 50 + (this.log[this.log.length - 1].Detail || '').length : 0, Cut: after === null && !!this.cut, Newest: newest });
         }
@@ -137,6 +142,15 @@ run(async () => {
         const groups = [...doc.querySelectorAll('#sciFile optgroup')].map(g => g.label + ': ' + [...g.querySelectorAll('option')].map(o => o.value).join(','));
         check('files: others listed in a group of their own, today still picked', groups.length === 3 && groups[2] === 'Other: upload_Jellyfin Android_2.7.3_20261219083000_abc.log' &&
             doc.querySelector('#sciFile').value === today && errors.length === 0, groups.join(' | '));
+        close();
+    }
+    {
+        // A file of anyone's that the server counts as Jellyfin's (a tool's log, written since): today's log still picked.
+        const server = makeServer();
+        server.files.unshift({ Name: 'mytool.log', Size: 512, ModifiedUtc: new Date(Date.now() + 1000).toISOString(), Kind: 'server' });
+        const { doc, errors, close } = await open(server);
+        check('files: a day\'s log picked over a newer file with no day', doc.querySelector('#sciFile').value === today && !doc.querySelector('#sciFollow').disabled && errors.length === 0,
+            doc.querySelector('#sciFile').value);
         close();
     }
     {

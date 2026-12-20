@@ -718,6 +718,13 @@ var hourLine = LogReader.FileLine("log_2026122014.log", 1, t0);
 // ...or writes Jellyfin's log under a name of its own: still Jellyfin's, as every file but the known others.
 var ownName = string.Join(",", new[] { "jellyfin_20261220.log", "log-.txt" }.Select(LogReader.KindOf));
 Check("log: Jellyfin's log under a name of one's own is Jellyfin's", ownName == "server,server", ownName);
+// The newest of them: a day's log whenever there is one, so a file of anyone's written since (a tool's log) isn't taken
+// for today's; a log under a name of one's own when there is none.
+var stray = LogReader.FileLine("mytool.log", 1, t0.AddMinutes(1));
+var newestWithDay = LogReader.Newest(new[] { LogReader.FileLine("log_20261207.log", 1, t0), stray });
+var newestOwnName = LogReader.Newest(new[] { LogReader.FileLine("jellyfin_20261207.log", 1, t0), LogReader.FileLine("jellyfin_20261206.log", 1, t0.AddDays(-1)) });
+Check("log: the newest is a day's log whenever there is one, else the newest of the others", newestWithDay == "log_20261207.log" && newestOwnName == "jellyfin_20261207.log",
+    $"{newestWithDay} / {newestOwnName}");
 Check("log: names rolled by another interval are Jellyfin's own, with no day to word them by; Health reads only days' files",
     intervalKinds == "server,server,server,server,server,server" && hourLine is { Kind: "server", Day: null } && HealthRules.LogFiles(otherIntervals, t0, TimeZoneInfo.Utc).Count == 0,
     $"{intervalKinds} / {hourLine.Kind} {hourLine.Day} {hourLine.Part}");
