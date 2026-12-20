@@ -336,7 +336,22 @@ var mistCh = svc.GetChapters(mist, out var emb2);
 Check("file chapters", !emb2 && mistCh.Count == 3 && mistCh[2].BookStartTicks == TimeSpan.FromMinutes(40).Ticks);
 
 // ---------- progress tracking via playback events
-void Raise(string evt, object e) => events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
+void Raise(string evt, object e)
+{
+    // Jellyfin keeps the session's now-playing item as a start, a report or a stop comes, before raising its event
+    // (SessionManager.cs 12.4 UpdateNowPlayingItem line 430, RemoveNowPlayingItem line 1137): the fake session manager
+    // keeps nothing, so it is kept here. A test of events out of that order sets it after.
+    if (e is PlaybackStopEventArgs { Session: { } stopped })
+    {
+        stopped.NowPlayingItem = null;
+    }
+    else if (e is PlaybackProgressEventArgs { Session: { } playing, Item: { } item })
+    {
+        playing.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = item.Id };
+    }
+
+    events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
+}
 PlaybackProgressEventArgs Prog(BaseItem item, double minutes, bool paused = false) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, IsPaused = paused, Session = session };
 // The home rows the way the controller asks for them, from the user's books.
 HomeDto Home(int limit, bool nextInSeries, bool includeListenAgain = false) =>
@@ -384,6 +399,41 @@ connected = true;
 Check("auto-resume's seek isn't sent to a device that can't be reached", sentState.Count == 0, sentState.Count.ToString());
 sentState.Clear();
 
+// The listener stops the book before the wait ends (seen live on 12.4: jellyfin-web then threw 'player cannot be null'
+// at the Seek, with nothing playing): the seek isn't sent (dogear-autoresume-seek-after-early-stop).
+Raise("PlaybackStart", start);
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
+await Task.Delay(500);
+Check("auto-resume's seek isn't sent once the listener stopped the book during the wait", sentState.Count == 0, sentState.Count.ToString());
+sentState.Clear();
+
+// Jellyfin raises each event on its own task (EventHelper.QueueEventIfNotNull, 12.4), so they can come out of the order
+// the client's start and stop came in: the session's own record decides. The stop's event first: still no seek.
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
+Raise("PlaybackStart", start);
+session.NowPlayingItem = null; // the stop came last
+await Task.Delay(500);
+Check("auto-resume's seek isn't sent once the listener stopped the book, the stop's event before the start's", sentState.Count == 0, sentState.Count.ToString());
+sentState.Clear();
+// Played again from 0:00: the earlier play's stop event after the new start's doesn't hold its seek back.
+Raise("PlaybackStart", start);
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(3).Ticks, Session = session });
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = phm.Id }; // the start came last
+Sent(() => sentState.Count > 0);
+Check("auto-resume seeks when the book is played again, the earlier play's stop event after the new start's",
+    sentState.Count == 1 && sentState[0].Command == PlaystateCommand.Seek, sentState.Count.ToString());
+sentState.Clear();
+svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false); // the stop at 3:00 moved the place
+// Stopped, then played again within the wait from the listener's own place (Jellyfin's Resume: past 10 s, no seek of its
+// own): the first start's seek isn't sent, though the session plays the file again.
+Raise("PlaybackStart", start);
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(2.4).Ticks, Session = session });
+await Task.Delay(500);
+Check("auto-resume's seek isn't sent once the book was stopped and played again from elsewhere during the wait", sentState.Count == 0, sentState.Count.ToString());
+sentState.Clear();
+svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false);
+
 // ---------- multi-file: listen into file 2, then a client plays the folder from file 1
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(10).Ticks, PlayedToCompletion = true, Session = session });
 await Task.Delay(20);
@@ -402,16 +452,34 @@ Raise("PlaybackProgress", Prog(ch[0], 0.05));
 rp = svc.GetResume(mist, user);
 Check("near-zero report keeps a finished file finished", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks && store.Get(user.Id, ch[0].Id)!.F, $"{rp.FileIndex} {rp.PositionTicks}");
 
+// Stopped by the listener during the wait, within file 1's first seconds: the jump isn't sent, as it would start the
+// book again (dogear-autoresume-seek-after-early-stop). The stops a jump outlives come only once it is held or sent.
+sentPlay.Clear();
+svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
+await Task.Delay(500);
+Check("folder play stopped by the listener during the wait: no jump", sentPlay.Count == 0, sentPlay.Count.ToString());
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false); // the stop at 0:01 isn't the place
+// The earlier play of file 1's stop event after the new folder play's start: the jump still goes.
+sentPlay.Clear();
+svc.ConsumeIntent(user.Id, ch[0].Id);
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(2).Ticks, Session = session });
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id }; // the start came last
+Sent(() => sentPlay.Count > 0);
+Check("folder play jumps when the earlier play's stop event comes after its start's", sentPlay.Count == 1 && sentPlay[0].StartIndex == 1, sentPlay.Count.ToString());
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+
 // Paused during the wait (seen live on 12.4): the jump is a new play, which jellyfin-web plays, so it would undo the
 // Pause. It waits while the session's latest report says file 1 is paused, and goes when file 1 plays again; any other
 // stop drops it (dogear-autoresume-replan-drops-pause). Jellyfin keeps the session's state from its reports
-// (SessionManager.UpdateNowPlayingItem): set here by hand, as the fake session manager keeps nothing.
+// (SessionManager.UpdateNowPlayingItem): Raise keeps its now-playing item, the paused state is set here by hand.
 // A new folder play of file 1, paused during the wait and played again: tells whether no jump came while paused.
 async Task<bool> PausedDuringWait()
 {
     sentPlay.Clear(); sentState.Clear();
     svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
-    session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id };
     Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
     session.PlayState.IsPaused = true;
     Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
@@ -524,7 +592,6 @@ Check("folder play paused during the wait: Jellyfin's automated report isn't Pla
 // Pause can set back to playing (SessionInfo.OnProgressTimerCallback, 12.4).
 sentPlay.Clear(); sentState.Clear();
 svc.ConsumeIntent(user.Id, ch[0].Id);
-session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id };
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 session.PlayState.IsPaused = false; // as the automated tick left it
 Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
