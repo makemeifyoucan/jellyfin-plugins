@@ -726,7 +726,7 @@
                         startAtTap(streamInfo);
                     }
                     tellStart(streamInfo, name === 'notallowederror' ? 'refused' : 'interrupted', asked);
-                    if (name === 'aborterror' && overtaken(streamInfo)) {
+                    if (name === 'aborterror' && emptied(streamInfo)) {
                         return unanswered(streamInfo); // a Stop overtook it as it loaded ("a stop between two items")
                     }
                     return undefined; // blocked until a tap (the listener can press play), or replaced by a newer source
@@ -1643,7 +1643,7 @@
             return gaveWay === streamInfo || (!streamChange(streamInfo) && ((m && m.stopped) || endedFor(streamInfo.item)));
         }
 
-        // Whether a play() that resolved was overtaken and its element emptied: one whose stream is still this player's
+        // Whether a play() that settled was overtaken and its element emptied: one whose stream is still this player's
         // wasn't emptied (the Stop went to another player, a video player or a reader left current) and is a start.
         // A Stop that ended its move counts even once a newer move is under way (stoppedStream).
         function emptied(streamInfo) {

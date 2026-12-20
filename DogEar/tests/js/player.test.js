@@ -4552,8 +4552,8 @@ run(async () => {
     // The element's next play() held until the test resolves it, as an element emptied just as it became ready does
     // (Chromium): resolve() answers it, restore() gives the element its own play() back.
     const heldPlay = t => {
-        const el = t.el(), real = el.play, held = { resolve: null, restore: () => { el.play = real; } };
-        el.play = () => new Promise(r => { held.resolve = r; });
+        const el = t.el(), real = el.play, held = { resolve: null, reject: null, restore: () => { el.play = real; } };
+        el.play = () => new Promise((r, j) => { held.resolve = r; held.reject = j; });
         return held;
     };
     // This player's 'pause', 'unpause' and 'stopped' from here on.
@@ -5288,8 +5288,9 @@ run(async () => {
             { item: t.hub.item() && t.hub.item().Id, cur: who(t) });
         done(t, 'stop: a song, then a book, as its file loads, play() resolved');
     }
-    for (const after of ['a song', 'idle']) {
-        // ... and another book picked at once after the Stop, its move under way as the stopped book's play() settles.
+    for (const [after, settles] of [['a song', 'resolves'], ['idle', 'resolves'], ['a song', 'rejects'], ['idle', 'rejects']]) {
+        // ... and another book picked at once after the Stop, its move under way as the stopped book's play() settles
+        // (resolves: an element that had just become ready; rejects: one still loading, AbortError).
         const A = book('a1', 30), B = book('b2', 20), C = book('c3', 20);
         const t = await setup({ items: { a1: A, b2: B, c3: C }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2', 'c3') });
         const starts = [];
@@ -5308,17 +5309,24 @@ run(async () => {
         const loading = t.hub.item() === B && who(t) === (after === 'a song' ? 'jellyfin' : null) && !!held.resolve;
         await t.pm.stop();
         t.pm.play({ items: [C] });
-        held.resolve();
+        // Chromium rejects a pending play() of an element emptied by a task queued at the load (the fake does at once)
+        if (settles === 'resolves') {
+            held.resolve();
+        } else {
+            const e = new Error('The play() request was interrupted by a new load request.');
+            e.name = 'AbortError';
+            held.reject(e);
+        }
         await turns(10);
         const b2 = reportsOf(t, 'start', 'b2').length;
         if (t.el().getAttribute('src') !== null && t.el().readyState === 0) {
             t.media.metadata(t.el(), 1200);
         }
         await turns();
-        check(`after ${after}, a book, Stop while its file loads and another book picked at once, the first book's play() resolving: no start for it, the other book plays`,
+        check(`after ${after}, a book, Stop while its file loads and another book picked at once, the first book's play() ${settles === 'resolves' ? 'resolving' : 'rejected'}: no start for it, the other book plays`,
             loading && b2 === 0 && !starts.includes('b2 started') && t.hub.item() === C && reportsOf(t, 'start', 'c3').length === 1,
             { loading, b2, starts, item: t.hub.item() && t.hub.item().Id, cur: who(t) });
-        done(t, `stop: after ${after}, a book, as its file loads, then another book, play() resolved`);
+        done(t, `stop: after ${after}, a book, as its file loads, then another book, play() ${settles}`);
     }
     {
         // ... but a Stop that went to another player (Jellyfin's video player or a reader left current with nothing
