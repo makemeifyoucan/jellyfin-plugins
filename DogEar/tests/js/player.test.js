@@ -5153,6 +5153,40 @@ run(async () => {
         { loading, reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId + ' ' + r.PositionTicks / MIN), item: t.hub.item() && t.hub.item().Id, changing: t.hub.changing() });
         done(t, 'a second book from idle as the first loads');
     }
+    // ... and A, B, then A again from idle, the third pick still waiting for the server when B's play() replaces A's
+    // load: the play A's load answered is the first, not the third, which is still under way, so a Stop before its
+    // play() comes keeps it back. watch: DogEar's start before (hub.watch), else the page's first play is A's, before
+    // playbackManager is watched.
+    for (const watch of [true, false]) {
+        const A = book('a1', 300), B = book('b2', 300), first = watch ? 'after a start' : 'the page\'s first';
+        const t = await setup({ items: { w0: book('w0', 30), a1: A, b2: B }, durationOf: (url, id) => (id === 'a1' ? null : undefined) });
+        if (watch) {
+            await watched(t);
+            t.clock(16000);
+        }
+        t.pm.hold('playbackInfo');
+        t.pm.play({ items: [A], startPositionTicks: 2 * MIN });
+        await turns();
+        t.pm.release('playbackInfo');
+        await turns();
+        const loading = t.hub.item() === A && t.pm.getCurrentPlayer() == null;
+        t.clock(100);
+        t.pm.play({ items: [B], startPositionTicks: 100 * MIN });
+        t.clock(100);
+        t.pm.play({ items: [Object.assign({}, A)], startPositionTicks: 2 * MIN });
+        await turns();
+        t.pm.release('playbackInfo');
+        await turns(80);
+        const bPlays = t.hub.item() === B && t.pm.reports.filter(r => r.ItemId === 'a1').length === 0;
+        const under = !!t.hub.changing();
+        await t.pm.stop();
+        t.pm.release('playbackInfo');
+        await turns(80);
+        check(`A, B, then A again from idle (${first}), B's play() replacing A's load, then Stop before the third pick's play() comes: it isn't played`,
+            loading && bPlays && under && t.hub.item() === null && t.el().getAttribute('src') === null && reportsOf(t, 'start', 'a1').length === 0 && notPlayed(t) === 1,
+            { loading, bPlays, under, item: t.hub.item() && t.hub.item().Id, notPlayed: notPlayed(t) });
+        done(t, 'a second book from idle, then the first again');
+    }
     {
         // ... and with this player current (another book playing), jellyfin-web stops the first one's start before the
         // second's (onPlaybackChanging): the first one's start is reported at its own place, as before.

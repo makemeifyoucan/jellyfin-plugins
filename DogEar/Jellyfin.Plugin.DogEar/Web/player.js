@@ -1405,6 +1405,7 @@
                 pauseNext = false;
                 var settled = m.settle = function () { // m.settle: see gaveWayFor
                     var i = playsUnderWay.indexOf(at);
+                    m.settled = true;
                     if (i >= 0) {
                         playsUnderWay.splice(i, 1);
                     }
@@ -1488,7 +1489,8 @@
         // the stream that gave way, to another player's start or a newer start here (replaced): its play() isn't answered
         var gaveWay = null;
         var stoppedStream = null; // the stream on its way when a Stop ended its move (see emptied)
-        var starts = {}; // the move of each play asked of playbackManager under way, by the id of the item it starts with
+        // the moves of the plays asked of playbackManager, oldest first, by the id of the item each starts with
+        var starts = {};
 
         // Another local player, current, holding an item and playing it (as jellyfin-web's isPlaying reads it: with a
         // source, playbackmanager.js 12.4 lines 984-992). A player stopped as its item loaded may hold that item again
@@ -1510,23 +1512,24 @@
         function noteStart(options, m) {
             var now = Date.now(), o = options || {}, first = (o.items || o.ids || [])[o.startIndex || 0];
             Object.keys(starts).forEach(function (id) {
-                if (now - starts[id].at >= PLAY_SETTLES) {
-                    delete starts[id];
-                }
+                starts[id] = starts[id].filter(function (s) { return !s.settled && now - s.at < PLAY_SETTLES; });
             });
             if (first) {
-                starts[bareId(first.Id || first)] = m;
+                var id = bareId(first.Id || first);
+                starts[id] = (starts[id] || []).concat(m);
             }
             return m;
         }
 
         // The stream gave way, and the play that asked for its item is over: it never settles now, so it isn't under way
         // any more (see "changes of item"), and if its move is still the latest, no file is on its way here (see "a
-        // pause as a file comes").
-        function gaveWayFor(stream) {
-            var id = bareId(stream.item && stream.item.Id), m = starts[id];
+        // pause as a file comes"). That play is the oldest one of the item not settled, asked before the stream's play()
+        // came (asked): plays come to play() in the order they were asked, and a newer play of it (the book picked again)
+        // is still under way, as is one asked after (the page's first play isn't noted: it comes before the watch).
+        function gaveWayFor(stream, asked) {
+            var m = (starts[bareId(stream.item && stream.item.Id)] || []).filter(function (s) { return !s.settled; })[0];
+            m = m && m.at <= asked ? m : null;
             if (m) {
-                delete starts[id];
                 m.settle();
             }
             gaveWay = stream;
@@ -1540,7 +1543,7 @@
                 return;
             }
             log('another player started as the file loaded: not played', { item: opts.item && opts.item.Id });
-            gaveWayFor(opts); // its play(), settling, tells DogEar
+            gaveWayFor(opts, startAskedAt); // its play(), settling, tells DogEar
             opts = null;
             heldOver = false;
             el.pause();
@@ -1559,7 +1562,7 @@
             var was = opts && opts.item, item = streamInfo.item;
             if (failStart && !streamChange(opts) && was && item && was.Id !== item.Id) {
                 log('replaced by another start as the file loaded: not played', { item: was.Id });
-                gaveWayFor(opts);
+                gaveWayFor(opts, startAskedAt);
             }
         }
 
@@ -1568,7 +1571,7 @@
                 return false;
             }
             log('another player plays as the file comes: not played', { item: streamInfo.item && streamInfo.item.Id });
-            gaveWayFor(streamInfo);
+            gaveWayFor(streamInfo, Date.now());
             tellStart(streamInfo, 'interrupted', Date.now()); // untold, DogEar would send its own start again
             return true;
         }
