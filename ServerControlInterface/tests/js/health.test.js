@@ -4,13 +4,11 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { JSDOM } = require('jsdom');
-const { pageChecks } = require('./rejections');
+const { pageChecks, wait } = require('./rejections');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/healthPage.html'), 'utf8');
 
-const wait = ms => new Promise(r => setTimeout(r, ms));
-const { check, run, watch, allCounted } = pageChecks();
+const { check, run, allCounted, pageWindow, start } = pageChecks();
 const iso = ms => new Date(ms).toISOString();
 const G = 1073741824;
 const now = Date.now();
@@ -40,8 +38,7 @@ const fine = { CheckedUtc: iso(now), Findings: [], Disks: [{ Id: 'a', FreeBytes:
     Missing: [], FailedTasks: [], LogErrors: [], FfmpegPath: '/ffmpeg', FfmpegVersion: '7.1', HardwareAcceleration: 'qsv', ServerVersion: '12.4.0', StartedUtc: iso(now - 30000), UncleanStarts: 0 };
 
 async function open(answers) {
-    const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=ServerControlHealth', runScripts: 'outside-only', pretendToBeVisual: true });
-    const w = dom.window;
+    const w = pageWindow(html, 'ServerControlHealth');
     // shown.hold: each check waits for the test to answer it (shown.held[i](report or Error)).
     const shown = { loading: 0, gets: [], hold: false, held: [] };
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
@@ -57,10 +54,7 @@ async function open(answers) {
             return a instanceof Error ? Promise.reject(a) : Promise.resolve(JSON.parse(JSON.stringify(a)));
         }
     };
-    const errors = watch(w);
-    for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
-    w.document.querySelector('#SciHealthPage').dispatchEvent(new w.Event('pageshow'));
-    await wait(50);
+    const errors = await start(w, 'SciHealthPage');
     return { w, doc: w.document, shown, errors, close: () => setTimeout(() => w.close(), 80) };
 }
 

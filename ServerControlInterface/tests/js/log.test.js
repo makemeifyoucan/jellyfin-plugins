@@ -4,16 +4,13 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { JSDOM } = require('jsdom');
-const { pageChecks } = require('./rejections');
+const { pageChecks, wait, until } = require('./rejections');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/logPage.html'), 'utf8');
 // The page script, which styles its corner card's classes for the whole document, the dashboard's pages included.
 const sciJs = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Web/sci.js'), 'utf8');
 
-const wait = ms => new Promise(r => setTimeout(r, ms));
-const until = async (ok, ms = 2000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) { await wait(5); } };
-const { check, run, watch, allCounted } = pageChecks();
+const { check, run, allCounted, pageWindow, start } = pageChecks();
 const ymd = d => d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
 const today = 'log_' + ymd(new Date()) + '.log';
 const yesterday = 'log_' + ymd(new Date(Date.now() - 86400000)) + '.log';
@@ -66,17 +63,13 @@ function makeServer() {
 }
 
 async function open(server) {
-    const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=ServerControlLog', runScripts: 'outside-only', pretendToBeVisual: true });
-    const w = dom.window;
+    const w = pageWindow(html, 'ServerControlLog');
     const shown = { loading: 0 };
     w.SCI_TEST_LOG_EVERY = 40;
     w.Dashboard = { showLoadingMsg: () => { shown.loading++; }, hideLoadingMsg: () => { shown.loading--; } };
     w.ApiClient = { getUrl: p => 'http://srv/' + p, getJSON: url => server.answer(url).then(x => JSON.parse(JSON.stringify(x))) };
-    const errors = watch(w);
-    for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
+    const errors = await start(w, 'SciLogPage');
     const pageEl = w.document.querySelector('#SciLogPage');
-    pageEl.dispatchEvent(new w.Event('pageshow'));
-    await wait(50);
     const doc = w.document;
     return { w, doc, shown, errors, rows: () => [...doc.querySelectorAll('#sciEntries tbody tr')], close: () => { pageEl.dispatchEvent(new w.Event('pagehide')); setTimeout(() => w.close(), 80); } };
 }
