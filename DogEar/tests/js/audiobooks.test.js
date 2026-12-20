@@ -10184,6 +10184,24 @@ run(async () => {
         t.w.close();
     }
 
+    // A mode the listener sets while the start's stream loads (the file's PlaybackInfo held 1.5 s), after the start read
+    // the mode: it stands, Repeat off too, rather than the mode read (dogear-repeat-set-during-start-lost).
+    for (const [from, set] of [['RepeatAll', 'RepeatOne'], ['RepeatAll', 'RepeatNone'], [null, 'RepeatOne']]) {
+        const t = await repeatStart({ mode: from });
+        const release = gateNext(t.deps, MULTI_IDS[2]);
+        pickChapter(t, 2);
+        await wait(700);
+        const before = t.pm.getRepeatMode(), asked = t.calls.some(c => /\/Play$/.test(c.path));
+        t.pm.setRepeatMode(set);
+        await wait(800);
+        release();
+        await waitFor(() => playingItem(t) === MULTI_IDS[2], 4000);
+        await wait(1000);
+        check(`${from || 'RepeatNone'}, a chapter in another file, then ${set} set while its stream loads: it plays there at ${set}`, asked && playingItem(t) === MULTI_IDS[2]
+            && t.pm.getRepeatMode() === set, Object.assign({ before, asked }, repeatNow(t)));
+        t.w.close();
+    }
+
     // ---------------- fix 8: Jellyfin's own Pause between two files (dogear-pause-between-button): the lock screen's, a
     // headset's or Jellyfin's bar's (playbackManager.pause) while the book changes files reaches only the player, which
     // keeps it for the next file: DogEar shows it at once (the button, the sleep timer standing still), not when the

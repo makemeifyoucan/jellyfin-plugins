@@ -1511,6 +1511,7 @@
     }
 
     // Jellyfin's queue as Up next read it (upNextFree): {book, entry}, entry undefined until the read is in.
+    var repeatSet = { n: 0, mode: null }; // how many repeat modes were set on DogEar's player, the last one (putBackRepeat)
     var upNextQueue = null;
 
     // Whether Up next may count down to the next book of the series: nothing but the book's files is queued after the
@@ -1538,6 +1539,10 @@
             'shufflequeuemodechange'], function () {
             upNextQueue = null;
             tickSoon();
+        });
+        onPlayerEvents(player, ['repeatmodechange'], function () {
+            var pm = playbackManager(); // a mode set (the listener's, or a put-back); a new queue's reset is silent
+            repeatSet = { n: repeatSet.n + 1, mode: pm && pm.getRepeatMode(player) };
         });
     }
 
@@ -1940,7 +1945,7 @@
         var files = (plan.ItemIds || []).map(normId);
         var queued = queuedWithBook(pm, files); // read before the play replaces Jellyfin's queue
         // Its new queue resets the repeat mode too (`playqueuemanager.js:42` at 12.4, setPlaylist): read now, put back below.
-        var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode();
+        var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode(), setBefore = repeatSet.n;
         try {
             hub.watch(); // from the page's first start on
             planned.sent = hub.plays(); // the plays asked before this one, for stopDropped
@@ -1950,8 +1955,8 @@
                 return false;
             });
             planned.queueBack = Promise.resolve(queued).then(function (kept) {
-                if (kept && repeat && repeat !== 'RepeatNone') {
-                    played.then(function () { return putBackRepeat(pm, files, repeat); }).then(null, function () {});
+                if (kept && repeat) {
+                    played.then(function () { return putBackRepeat(pm, files, repeat, setBefore); }).then(null, function () {});
                 }
                 return kept && kept.length && played.then(function (ok) {
                     return ok && putBackQueued(pm, files, kept); // not after a failed play: told above
@@ -2016,11 +2021,14 @@
     // (jellyfin-web resets it in the play's own callback, which runs before, whether the player's play went or failed:
     // `playbackmanager.js` 2369-2373 and 2770-2777 at 12.4): only while the queue still holds the book and the mode is still the
     // reset's RepeatNone, whatever happened since, so a newer start's own put-back leaves the mode already back. A mode
-    // set during the stream's load is lost (dogear-repeat-set-during-start-lost).
-    function putBackRepeat(pm, files, mode) {
+    // set since the start read it (the stream's load: before the reset, which tells nobody, `playqueuemanager.js:42`
+    // at 12.4, while setRepeatMode tells the player, `playbackmanager.js:4258`) is the one put back, Repeat off
+    // included (dogear-repeat-set-during-start-lost). setBefore: how many modes were set as the start read it.
+    function putBackRepeat(pm, files, mode, setBefore) {
+        var latest = repeatSet.n > setBefore ? repeatSet.mode : mode;
         return queueOf(pm).then(function (q) {
-            if (holdsBook(q, files) && pm.getRepeatMode() === 'RepeatNone') {
-                pm.setRepeatMode(mode);
+            if (holdsBook(q, files) && pm.getRepeatMode() === 'RepeatNone' && latest !== 'RepeatNone') {
+                pm.setRepeatMode(latest);
             }
         });
     }
