@@ -255,12 +255,12 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   round, then the final round again. What `/simplify` finds is not an error, a gap or a nit; a bug it finds is still a
   fix (*Simplify*, above).
 - A plan's review, or another document's outside a batch, runs when the user asks for it: a fresh reviewer each round,
-  always on the whole document (no fix rounds), with the round's level set as that reviewer's effort (round 1 `xhigh`,
-  later rounds `high`), three rounds at most and no `/simplify`. Its rounds class, confirm and fix their findings as
-  above (steps 3 to 5 aside), and a round that finds only nits or none passes the document. Its third round fails the
-  document when it finds an error: report the round to the user in full, with nothing it found fixed. A fix or a
-  rewrite, and the review from round 1 that follows it, wait for the user's word. With no error, fix what it found:
-  the document has passed, and the review ends.
+  always on the whole document (no fix rounds: the user's decision, 2026-12-20), with the round's level set as that
+  reviewer's effort (round 1 `xhigh`, later rounds `high`), three rounds at most and no `/simplify`. Its rounds class,
+  confirm and fix their findings as above (steps 3 to 5 aside), and a round that finds only nits or none passes the
+  document. Its third round fails the document when it finds an error: report the round to the user in full, with
+  nothing it found fixed. A fix or a rewrite, and the review from round 1 that follows it, wait for the user's word.
+  With no error, fix what it found: the document has passed, and the review ends.
 - The whole plugin (`/code-review <level> <Folder>/`, its own rounds by the same rules, one run per lane over 2,000
   lines in round 1 and the final round, a round being every lane's run; a fix round is one run on the fixes) before
   its first release, after a batch over 1,000 lines, and when the user asks.
