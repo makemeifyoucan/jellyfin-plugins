@@ -90,13 +90,21 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
         }
 
         _index.Invalidate();
-        var found = new List<(Guid Id, Book? Book)>();
+        var found = new List<Book>();
+        var missed = new List<Guid>();
         var unsure = new List<Guid>(); // ids not found that may be books the index doesn't hold yet
         foreach (var id in ids)
         {
             try
             {
-                found.Add((id, _index.FindListed(id)));
+                if (_index.FindListed(id) is { } book)
+                {
+                    found.Add(book);
+                }
+                else
+                {
+                    missed.Add(id);
+                }
             }
             catch (LibrariesUnreadableException)
             {
@@ -109,7 +117,7 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
             // The rebuild failed (Jellyfin's library list can't be read, say). FindListed refuses a miss in an index never
             // built, so an id looked up before a first build that works partway through the loop waits too, though the
             // index is current by then.
-            unsure.AddRange(found.Where(f => f.Book is null).Select(f => f.Id));
+            unsure.AddRange(missed);
         }
 
         // Each waits for the next flush rather than being dropped.
@@ -123,7 +131,7 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
             QuietAgain();
         }
 
-        var books = found.Select(f => f.Book).OfType<Book>().DistinctBy(b => b.Id).ToList();
+        var books = found.DistinctBy(b => b.Id).ToList();
         var processed = 0;
         foreach (var book in books)
         {
