@@ -2026,8 +2026,8 @@
     // at 12.4, while setRepeatMode tells the player, `playbackmanager.js:4258`) is the one put back, Repeat off
     // included (dogear-repeat-set-during-start-lost). setBefore: the last mode set (repeatSet) as the start read it.
     function putBackRepeat(pm, files, mode, setBefore) {
-        var latest = repeatSet !== setBefore ? repeatSet.mode : mode;
         return queueOf(pm).then(function (q) {
+            var latest = repeatSet !== setBefore ? repeatSet.mode : mode; // once the queue is in: one set during its read too
             if (holdsBook(q, files) && pm.getRepeatMode() === 'RepeatNone' && latest !== 'RepeatNone') {
                 pm.setRepeatMode(latest);
             }
@@ -3088,15 +3088,16 @@
     // (its NoActivePlayer keeps this function as its local one, `syncPlay/ui/players/NoActivePlayer.js` 47), with the
     // queue's entry playing still in it: removeFromPlaylist, the entry playing removed, picks the queue's first
     // (line 3133), jellyfin-web's own as with no plugin. While the book plays, or for an entry of no file of the book (a
-    // song queued after it), jellyfin-web's own too (dogear-paused-queue-pick-plays).
+    // song queued after it), jellyfin-web's own too (dogear-paused-queue-pick-plays). A pick while DogEar's paused start
+    // of the book is on its way goes on from it, still paused (pausedShown counts the Pause kept for it), as Next does.
     function hookQueuePick(pm) {
         var orig = pm.setCurrentPlaylistItem;
         if (typeof orig !== 'function') {
             return;
         }
         var ours = function (player) {
-            return !pm.syncPlayEnabled && !!hub.player && (player || currentPlayer(pm)) === hub.player && !planPending()
-                && pausedShown() && audioEl();
+            return !pm.syncPlayEnabled && !!hub.player && (player || currentPlayer(pm)) === hub.player && pausedShown()
+                && audioEl();
         };
         pm.setCurrentPlaylistItem = function (playlistItemId, player) {
             var args = arguments;

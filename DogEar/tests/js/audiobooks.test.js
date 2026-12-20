@@ -10214,6 +10214,28 @@ run(async () => {
         t.w.close();
     }
 
+    {
+        // Repeat off chosen as the start's put-back reads the queue, that read slow (another plugin's getPlaylist): it
+        // stands (final review round of dogear-repeat-set-during-start-lost; found: Repeat all put back over it).
+        const t = await repeatStart({ mode: 'RepeatAll' });
+        // Once the file plays, a read of the queue (the put-back's) is slow, and Repeat off is set during it.
+        const getPlaylist = t.pm.getPlaylist;
+        let during = 0;
+        t.pm.getPlaylist = function () {
+            if (playingItem(t) !== MULTI_IDS[2] || during) {
+                return getPlaylist.apply(this, arguments);
+            }
+            during = 1;
+            setTimeout(() => { t.pm.setRepeatMode('RepeatNone'); during = 2; }, 300);
+            return wait(1500).then(() => getPlaylist.apply(this, arguments));
+        };
+        pickChapter(t, 2);
+        await waitFor(() => during === 2, 6000);
+        await wait(2500);
+        check('repeat all, a chapter in another file, Repeat off set as the put-back reads the queue slowly: it stands', during === 2 && t.pm.getRepeatMode() === 'RepeatNone',
+            Object.assign({ during }, repeatNow(t)));
+        t.w.close();
+    }
     // A paused book, then another of its files picked in Now Playing's queue (jellyfin-web's setCurrentPlaylistItem):
     // it goes there and stays paused, as Jellyfin's Next does while it is paused (dogear-paused-queue-pick-plays; found:
     // the picked file played).
@@ -10987,6 +11009,43 @@ run(async () => {
         check('opening credits in a file of their own, the book paused after them, their file picked in Jellyfin\'s queue: paused there; at Play the credits are skipped',
             there === credA && paused && playingItem(t) === credB && !!b && !b.paused,
             { there, paused, item: playingItem(t), t: b && b.currentTime, playing: !!b && !b.paused });
+        t.w.close();
+    }
+    {
+        // A second pick while the first pick's paused start is on its way: it goes there too, still paused, as Next
+        // there would (final review round; found: jellyfin-web's own, which played the file).
+        const t = await repeatStart({ play: placedPlay });
+        t.pm.pause();
+        await wait(500);
+        await pickInQueue(t, 2);
+        await wait(300);
+        await pickInQueue(t, 1);
+        await waitFor(() => playingItem(t) === MULTI_IDS[1], 5000);
+        await wait(2500);
+        const a = t.hub.element();
+        check('a paused book, a file picked in Jellyfin\'s queue, another picked while the first loads: it goes there, still paused',
+            playingItem(t) === MULTI_IDS[1] && !!a && a.paused, { item: playingItem(t), paused: a && a.paused, t: a && a.currentTime });
+        t.w.close();
+    }
+    for (const [what, act, ok] of [
+        ['Jellyfin\'s Play', t => t.pm.unpause(), t => !t.hub.element().paused],
+        ['Jellyfin\'s Play, then Pause', async t => { t.pm.unpause(); await wait(1000); t.pm.pause(); }, t => t.hub.element().paused],
+        ['Jellyfin\'s Stop, then Play on DogEar\'s player', async t => { t.pm.stop(); await wait(1500); t.doc.querySelector('.abp-player [data-act="play"]').click(); },
+            t => !!t.hub.element() && !t.hub.element().paused && playingItem(t) === MULTI_IDS[0]]
+    ]) {
+        // The file playing picked again (DogEar's seek to its start, no change of item), then within 15 s: as with no
+        // pick (final review round: player.js notes a move under way for a pick it passes on).
+        const t = await repeatStart({ play: placedPlay });
+        await openQueue(t.w);
+        t.pm.pause();
+        await wait(500);
+        await pickInQueue(t, 0);
+        await wait(800);
+        const back = t.hub.element() && t.hub.element().currentTime;
+        await act(t);
+        await wait(3000);
+        check('a paused book, the file playing picked in Jellyfin\'s queue, then ' + what + ': as with no pick', back < 1 && ok(t),
+            { back, item: playingItem(t), paused: t.hub.element() && t.hub.element().paused, t: t.hub.element() && t.hub.element().currentTime });
         t.w.close();
     }
     {
