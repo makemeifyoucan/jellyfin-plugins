@@ -22,6 +22,11 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 public sealed class PlaybackMonitor : IHostedService
 {
     private static readonly long StartedAtBeginningTicks = TimeSpan.FromSeconds(10).Ticks;
+
+    // How long a start is kept for a Stop that comes after it (_starts, _landed): longer than Jellyfin's longest wait to
+    // kill a transcode before that Stop (TranscodingJob.cs v12.4 line 315: 5 s for ffmpeg to quit; TranscodeManager.cs
+    // lines 240, 249-275: 1.5 s, then up to 9 retries of 0.5 s to delete its files).
+    private static readonly TimeSpan LateStopWindow = TimeSpan.FromSeconds(30);
     private static readonly long SentCoverTicks = TimeSpan.FromSeconds(30).Ticks;
     private static readonly long StepBackTicks = TimeSpan.FromSeconds(5).Ticks;
     private static readonly long MinimumWorthResumingTicks = TimeSpan.FromSeconds(20).Ticks;
@@ -33,9 +38,16 @@ public sealed class PlaybackMonitor : IHostedService
     // end is the end too (VBR lengths can be off by a minute; Jellyfin's own rule is the last 5 minutes).
     private static readonly long LastFileEndTicks = TimeSpan.FromMinutes(2).Ticks;
 
-    // Files whose stop Jellyfin called complete though their position was short of the end, for 30 s (see
+    // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow (see
     // OnPlaybackStopped and FinishPrevious).
-    private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(TimeSpan.FromSeconds(30), 1000);
+    private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
+
+    // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
+    // whose queue moved on; another device's play of the same book is its own): a complete stop of the file before one
+    // is handled after it when the stop waited for its transcode to end (PlaystateController.cs v12.4 lines 251-258,
+    // TranscodeManager.cs 240-275: 1.5 s or more; dogear-finish-previous-late-stop), and that file is finished then, as
+    // FinishPrevious would have.
+    private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _starts = new(LateStopWindow, 1000);
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
@@ -44,6 +56,17 @@ public sealed class PlaybackMonitor : IHostedService
     // A folder's jump on its way (JumpAsync), held while the listener has paused file 1 (HoldWhilePaused, OnJumpReport,
     // DropJump), or just sent, by session (Covers).
     private readonly ExpiringCache<string, PendingJump> _jumps = new(TimeSpan.FromHours(12), 1000);
+
+    // A jump another file's start took out of _jumps, by session, for LateStopWindow: file 1's own Stop can come after
+    // that start when file 1 was transcoded (its Stop waits for the transcode to end: PlaystateController.cs v12.4 lines
+    // 251-258, TranscodeManager.cs 240-275), and Covers still keeps it from being the place
+    // (dogear-finish-previous-late-stop).
+    private readonly ExpiringCache<string, PendingJump> _landed = new(LateStopWindow, 1000);
+
+    // Held while a Stop is handled, and while a start hands its jump to _landed and pairs with a complete stop
+    // (FinishPrevious): Jellyfin raises each event on a task of its own (EventHelper.cs v12.4 line 24), so a late Stop
+    // can be handled at the same moment as the next start, and without it neither would see the other.
+    private readonly object _lateStop = new();
 
     // An auto-resume's seek waiting for the player to load (SeekLaterAsync), by session: any start replaces or drops it,
     // as it does a jump. Limits (the user's choices, 2026-12-20; the rewrite is dogear-autoresume-wait-rewrite): the
@@ -107,7 +130,16 @@ public sealed class PlaybackMonitor : IHostedService
     {
         if (e.Session is { } playing)
         {
-            _jumps.TryTake(playing.Id);
+            lock (_lateStop)
+            {
+                // File 1 started again: its Stop is a place again, not the late one of a jump that landed.
+                _landed.TryTake(playing.Id, j => j.ItemId == e.Item?.Id);
+                if (_jumps.TryTake(playing.Id, out var taken) && e.Item?.Id != taken.ItemId)
+                {
+                    _landed.Set(playing.Id, taken);
+                }
+            }
+
             _seeks.TryTake(playing.Id);
         }
 
@@ -126,7 +158,11 @@ public sealed class PlaybackMonitor : IHostedService
         foreach (var u in e.Users)
         {
             _books.StartedPlaying(book, u, e.Session.DeviceId);
-            FinishPrevious(book, u, item.Id);
+            lock (_lateStop)
+            {
+                FinishPrevious(book, u, e.Session.Id, item.Id);
+            }
+
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
         }
 
@@ -183,18 +219,35 @@ public sealed class PlaybackMonitor : IHostedService
     }
 
     // The book's next file started right after a stop Jellyfin called complete: the queue moved on, so that file ended
-    // (short of the length Jellyfin measured for it).
-    private void FinishPrevious(Book book, User user, Guid startedId)
+    // (short of the length Jellyfin measured for it). With no such stop yet, the start is kept for one that comes late
+    // (_starts, NextStarted). A start of a file itself drops a start of its next file kept that way: back in it, its
+    // complete stop is a place again.
+    private void FinishPrevious(Book book, User user, string sessionId, Guid startedId)
     {
         var at = book.IndexOf(startedId);
-        if (at <= 0 || !_completeStops.TryTake((user.Id, book.Files[at - 1].Id)))
+        TakeNextStart(book, user, sessionId, at);
+        if (at <= 0)
         {
             return;
         }
 
         var previous = book.Files[at - 1];
+        if (!_completeStops.TryTake((user.Id, previous.Id)))
+        {
+            _starts.Set((user.Id, sessionId, startedId), true);
+            return;
+        }
+
         _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true);
     }
+
+    // Whether the book's file after itemId started for the user in this session in the last LateStopWindow (_starts).
+    private bool NextStarted(Book book, User user, string? sessionId, Guid itemId) =>
+        sessionId is not null && TakeNextStart(book, user, sessionId, book.IndexOf(itemId));
+
+    // Takes the start of the book's file after the one at index `at` kept in _starts for this session.
+    private bool TakeNextStart(Book book, User user, string sessionId, int at) =>
+        at >= 0 && at + 1 < book.Files.Count && _starts.TryTake((user.Id, sessionId, book.Files[at + 1].Id));
 
     private async Task SeekLaterAsync(SessionInfo session, AudioBook item, object seek, long ticks)
     {
@@ -467,16 +520,39 @@ public sealed class PlaybackMonitor : IHostedService
 
     private void OnPlaybackStopped(object? sender, PlaybackStopEventArgs e)
     {
+        bool wrote;
+        lock (_lateStop)
+        {
+            wrote = Stopped(e);
+        }
+
+        if (wrote)
+        {
+            _store.Flush();
+        }
+    }
+
+    // Handles a Stop under _lateStop; false when it isn't a book's, and nothing was written.
+    private bool Stopped(PlaybackStopEventArgs e)
+    {
+        // File 1's late Stop after its jump landed (_landed) is the jump's, whatever jump the session has armed since:
+        // not the place, and it leaves that newer jump alone.
+        var ticks = e.PlaybackPositionTicks ?? 0;
         var jump = JumpOf(e.Session);
-        DropJump(e, jump);
+        var landedCovers = e.Session is { } stopped && _landed.TryGet(stopped.Id, out var landed) && Covers(landed, e.Item?.Id, ticks);
+        if (!landedCovers)
+        {
+            DropJump(e, jump);
+        }
+
         if (e.Item is not AudioBook || e.Users is null)
         {
-            return;
+            return false;
         }
 
         var runtime = e.Item.RunTimeTicks ?? 0;
         Book? book = null;
-        var jumpPending = jump is not null && Covers(jump, e.Item.Id, e.PlaybackPositionTicks ?? 0);
+        var jumpPending = landedCovers || (jump is not null && Covers(jump, e.Item.Id, ticks));
         foreach (var user in e.Users)
         {
             if (e.PlaybackPositionTicks is long stoppedAt)
@@ -501,7 +577,12 @@ public sealed class PlaybackMonitor : IHostedService
 
             if (!finished && e.PlayedToCompletion)
             {
-                _completeStops.Set((user.Id, e.Item.Id), true);
+                book ??= _books.Index.FindByAnyId(e.Item.Id);
+                finished = book is not null && NextStarted(book, user, e.Session?.Id, e.Item.Id);
+                if (!finished)
+                {
+                    _completeStops.Set((user.Id, e.Item.Id), true);
+                }
             }
 
             if (!finished && jumpPending)
@@ -518,7 +599,7 @@ public sealed class PlaybackMonitor : IHostedService
             SetProgress(user, e.Item.Id, ref book, finished ? runtime : pos, finished);
         }
 
-        _store.Flush();
+        return true;
     }
 
     private static bool IsLastFile(Book? book, Guid itemId) => book is not null && book.IndexOf(itemId) == book.Files.Count - 1;
