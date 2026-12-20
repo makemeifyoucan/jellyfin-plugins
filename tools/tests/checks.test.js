@@ -11,7 +11,7 @@ function check(name, ok, detail) {
 // A suite of a few lines, its main's body `body`: its exit code, its stdout's lines with something on them, its stderr.
 // `options`, when given, is the source of more of checks()'s options.
 const suite = (body, options = '') => {
-    const code = `const { check, run } = require(${JSON.stringify(path.join(__dirname, '..', 'checks'))}).checks({ onPass: () => console.log('progress'), ${options} });\n` +
+    const code = `const { check, run, watch } = require(${JSON.stringify(path.join(__dirname, '..', 'checks'))}).checks({ onPass: () => console.log('progress'), ${options} });\n` +
         `run(async () => {\n${body}\n});\n`;
     const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', timeout: 30000 });
     return { status: r.status, lines: r.stdout.split('\n').filter(l => l.trim()), stderr: r.stderr };
@@ -126,6 +126,76 @@ const last = list => list[list.length - 1];
         "check('listeners', process.listenerCount('unhandledRejection') === 1 && process.listenerCount('beforeExit') === 1);");
     check('checks() a second time in a run: it throws, adding no listeners', r.lines.includes('FAIL second: checks() is called once per run') &&
         last(r.lines) === '2 passed, 1 failed', r.lines);
+}
+
+// pageErrors: each rejection nothing catches is an error of the window watched last (watch(w)'s list, with that window's
+// 'error' events), and run() ends with the check that counts them all, after a settling wait.
+// (No settling wait where a case doesn't test it: its rejections come within main.)
+const FAST = 'pageErrors: { settleMs: 0 }';
+const ERR = "const errorOf = m => Object.assign(new Event('error'), { message: m });\n";
+{
+    const r = suite(ERR + "const w = new EventTarget(); const errors = watch(w); check('a', true);\n" +
+        "Promise.reject(new Error('in the page')); w.dispatchEvent(errorOf('a script error'));\n" +
+        "await new Promise(r => setTimeout(r, 10)); check('errors', errors.join() === 'a script error,unhandled: Error: in the page', errors);", FAST);
+    check('pageErrors: a rejection and a script error go to the watched window\'s list, no FAIL of their own',
+        !r.lines.some(l => l.startsWith('FAIL a promise rejected') || l.startsWith('FAIL errors')), r.lines);
+    check('pageErrors: the closing check counts the rejection, with its stack and the check before it',
+        r.lines.some(l => /^FAIL no promise rejected unhandled "Error: in the page\\n +at .* \(after \\"a\\"\)"$/.test(l)) &&
+        r.status === 1 && last(r.lines) === '2 passed, 1 failed', r.lines);
+}
+{
+    const r = suite("const errors = watch(new EventTarget()); check('a', errors.length === 0);", FAST);
+    check('pageErrors: with no rejection the closing check passes, counted', r.status === 0 && last(r.lines) === '2 passed, 0 failed', r);
+}
+{
+    const r = suite("check('a', true); setTimeout(() => Promise.reject(new Error('just after main')), 50);", 'pageErrors: { settleMs: 100 }');
+    check('pageErrors: a rejection in the settling wait after main is counted by the closing check, not a FAIL of its own',
+        r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: just after main')) &&
+        !r.lines.some(l => l.startsWith('FAIL a promise rejected')) && r.status === 1 && last(r.lines) === '1 passed, 1 failed', r.lines);
+}
+{
+    const r = suite("const w1 = new EventTarget(), w2 = new EventTarget(); const e1 = watch(w1); const e2 = watch(w2);\n" +
+        "Promise.reject(new Error('first')); Promise.reject(new Error('second')); Promise.reject(Symbol('s')); Promise.reject(Object.create(null));\n" +
+        "await new Promise(r => setTimeout(r, 10)); check('the last window watched', e1.length === 0 && e2.length === 4, [e1, e2]);", FAST);
+    const tally = r.lines.find(l => l.startsWith('FAIL no promise rejected unhandled ')) || '';
+    check('pageErrors: rejections go to the window watched last', !r.lines.some(l => l.startsWith('FAIL the last window')), r.lines);
+    check('pageErrors: only the first stack is kept, and a Symbol or a null-prototype object is shown',
+        /^FAIL no promise rejected unhandled "Error: first\\n +at /.test(tally) && tally.includes(' | Error: second (after')
+        && tally.includes('Symbol(s)') && tally.includes('[Object: null prototype]'), tally.slice(0, 400));
+}
+{
+    const r = suite("check('a', true); Promise.reject(new Error('nobody watches'));\nawait new Promise(r => setTimeout(r, 10));", FAST);
+    check('pageErrors: a rejection with no window watched is counted by the closing check',
+        r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: nobody watches')) && r.status === 1, r.lines);
+}
+{
+    const r = suite("check('a', true); Promise.reject(new Error('lost')); await new Promise(r => setTimeout(r, 10)); await new Promise(() => {});", FAST);
+    check('pageErrors: a run that stops before its end still shows the rejections counted, then where it stopped',
+        r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: lost\\n')) &&
+        r.lines.includes('FAIL the run reaches its end (it stopped after "a")') && r.status === 1 && last(r.lines) === '1 passed, 2 failed', r.lines);
+}
+{
+    const r = suite("check('a', true); Promise.reject(new Error('lost too')); await new Promise(r => setTimeout(r, 10)); throw new Error('main throws');", FAST);
+    check('pageErrors: a main that throws still shows the rejections counted, and exits 2 with no summary',
+        r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: lost too\\n')) && r.status === 2 &&
+        /Error: main throws/.test(r.stderr) && !r.lines.some(l => / passed, /.test(l)), r);
+}
+{
+    const r = suite("check('a', true); Promise.reject(new Error('same turn')); throw new Error('main throws');", FAST);
+    check('pageErrors: a rejection in the turn main throws in is still shown',
+        r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: same turn\\n')) && r.status === 2, r);
+}
+{
+    // as the virtual clock stops a stuck run: a throw from its own setImmediate, which nothing catches
+    const r = suite("check('a', true); Promise.reject(new Error('the cause')); await new Promise(r => setTimeout(r, 10));\n" +
+        "setImmediate(() => { throw new Error('page time passed 60 min'); }); await new Promise(() => {});", FAST);
+    check('pageErrors: a run ended by an uncaught exception still shows the rejections counted',
+        r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: the cause\\n')) && r.status !== 0 &&
+        /page time passed 60 min/.test(r.stderr), r);
+}
+{
+    const r = suite("check('a', true);", "pageErrors: true, onRejection: () => {}");
+    check('pageErrors with onRejection: refused, the run never starts', r.status !== 0 && /pageErrors and onRejection/.test(r.stderr), r);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

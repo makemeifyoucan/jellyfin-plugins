@@ -101,9 +101,8 @@ names (only the plugin folders `JELLYFIN_LIVE_PLUGINS` names, when set, removing
 removes every other plugin in its data folder, and a name that is no plugin folder, or a missing zip for a plugin to
 install, stops it before it downloads or stops anything); it lists the plugins that loaded. A start runs only under
 the build lock (`tools/build-lock.sh`), taken around the whole check, which stops the server however it ends:
-`flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c
-'trap "./tools/live-server.sh stop" EXIT; ./tools/live-server.sh && ...'` (the main checkout's `.git`, from a worktree
-too). Outside it, the script refuses and prints that command. `build.sh`, `dev-check.sh`,
+`flock -o "$(tools/lock-path.sh)" bash -c 'trap "./tools/live-server.sh stop" EXIT; ./tools/live-server.sh && ...'`
+(`tools/lock-path.sh` prints the lock's path: in the main checkout's `.git`, from a worktree too). Outside it, the script refuses and prints that command. `build.sh`, `dev-check.sh`,
 `ServerControlInterface/tools/live-two-copies.sh` and `live-server.sh stop` take the lock themselves
 (`build_lock_enter`), waiting while another build or check holds it.
 `live-pages.js` signs in, opens the settings page of each of this repository's plugins the server lists, saves
@@ -145,7 +144,7 @@ plugin loading, how `index.html` is served). A plugin built for 12 loads on a ne
 ./build.sh --no-tests                                 # the zips, as users install them
 ./tools/dev-check.sh 13.0-rc1                         # or unstable, unstable-<YYYYMMDDHH>
 export JELLYFIN_VERSION=13.0-rc1 JELLYFIN_LIVE_DIR=/tmp/jellyfin-live-13.0-rc1   # a plugin's own checks on it, alone:
-flock -o "$(CDPATH= cd -- "$(git rev-parse --git-common-dir)" >/dev/null && pwd -P)/build.lock" bash -c \
+flock -o "$(tools/lock-path.sh)" bash -c \
     'trap "./tools/live-server.sh stop" EXIT; export JELLYFIN_LIVE_PLUGINS=DogEar; ./tools/live-server.sh && <checks>'
 unset JELLYFIN_VERSION JELLYFIN_LIVE_DIR              # back to the stable server
 ```
@@ -224,8 +223,9 @@ build prints: `tools/check-organization.js`): each test prints a failing check o
 with "N passed, M failed", and exits non-zero on a failure, which is what `build.sh` shows of it. A JS suite gets that
 from `tools/checks.js` (`const { check, run } = require('../../../tools/checks').checks()`, then `run(async () => {
 ... })`): each FAIL detail on its line, a stray promise rejection or a run that stops early as a FAIL naming where
-(`onPass` and `onRejection` are in its header). A suite of a script that plays media can take the browser's media
-elements and jellyfin-web 12.4's playbackManager from `tools/fake-jellyfin.js` (its header says how), with a list of
+(`onPass`, `onRejection` and `pageErrors`, which counts a rejection as the open page's error, are in its header). A
+suite of a script that plays media can take the browser's media elements and jellyfin-web 12.4's playbackManager from
+`tools/fake-jellyfin.js` (its header says how), with a list of
 players (`options.players`), named gates that hold a server round trip (`options.hold`, `pm.release`), and Jellyfin's
 own audio and video players, written from 12.4, from `tools/fake-jellyfin-players.js` (`makeHtmlAudioPlayer`,
 `makeHtmlVideoPlayer`; its header says what each leaves out). `build.sh` and
