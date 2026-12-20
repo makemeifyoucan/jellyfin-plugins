@@ -4,13 +4,11 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { JSDOM } = require('jsdom');
-const { pageChecks } = require('./rejections');
+const { pageChecks, wait, until } = require('./rejections');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/configPage.html'), 'utf8');
 
-const wait = ms => new Promise(r => setTimeout(r, ms));
-const { check, run, watch, allCounted } = pageChecks();
+const { check, run, allCounted, pageWindow, start } = pageChecks();
 
 const now = Date.now();
 const iso = ms => new Date(ms).toISOString();
@@ -31,8 +29,7 @@ const fullStatus = {
 };
 
 async function open(status, opts = {}) {
-    const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=Server%20Control%20Interface', runScripts: 'outside-only', pretendToBeVisual: true });
-    const w = dom.window;
+    const w = pageWindow(html, 'Server%20Control%20Interface');
     const shown = { loading: 0, alerts: [], saved: 0, ajax: [], updated: null, opened: 0, cornered: 0, gets: 0 };
     // state.hold: each /Status request waits for the test to answer it (state.held[i](status or Error)); state.holdConfig the
     // same for each settings read (state.heldConfig[i](settings or Error)). state.known: the state the page script knows.
@@ -96,12 +93,7 @@ async function open(status, opts = {}) {
         if (opts.knows) { w.ServerControlInterface.state = () => ({ admin: true, status: state.known }); }
     }
     w.confirm = () => { shown.asked = (shown.asked || 0) + 1; return !!opts.confirm; };
-    const errors = watch(w);
-    for (const s of w.document.querySelectorAll('script')) {
-        w.eval(s.textContent);
-    }
-    w.document.querySelector('#ServerControlInterfacePage').dispatchEvent(new w.Event('pageshow'));
-    await wait(50);
+    const errors = await start(w, 'ServerControlInterfacePage');
     return { w, doc: w.document, shown, errors, state };
 }
 

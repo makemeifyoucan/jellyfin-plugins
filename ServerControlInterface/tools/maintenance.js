@@ -7,21 +7,11 @@
 // command ends, exiting with the command's status. It stops before running anything when maintenance mode is already
 // on, so it never ends a maintenance someone else turned on.
 const { spawnSync } = require('child_process');
+const { PASSWORD, apiAs } = require('./live-common.js');
 
-const SERVER = 'http://127.0.0.1:8096';
-const PASSWORD = process.env.JELLYFIN_LIVE_PASSWORD || 'live-test';
-const AUTH = 'MediaBrowser Client="SCI live check", Device="Check", DeviceId="sci-live-maintenance-switch", Version="1.0"';
-
-async function call(method, url, token, body) {
-    const r = await fetch(SERVER + url, {
-        method,
-        headers: { Authorization: AUTH + (token ? `, Token="${token}"` : ''), 'Content-Type': 'application/json' },
-        body: body ? JSON.stringify(body) : undefined
-    });
-    if (!r.ok) throw new Error(`${method} ${url}: ${r.status} ${await r.text()}`);
-    const text = await r.text();
-    return text ? JSON.parse(text) : null;
-}
+// A device of its own: a sign-in on another tool's device would end that tool's token.
+const { api } = apiAs('Maintenance switch');
+const call = (method, url, token, body) => api(method, url, { token, body });
 
 async function main(command) {
     if (!command.length) throw new Error('usage: node ServerControlInterface/tools/maintenance.js <command> [args...]');

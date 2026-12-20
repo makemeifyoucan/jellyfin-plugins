@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
@@ -246,7 +247,7 @@ sent = scriptApi.GetScript() as Microsoft.AspNetCore.Mvc.FileContentResult;
 Check("endpoint: plain without Accept-Encoding, not cached without ?v", sent?.FileContents == served.Plain && string.IsNullOrEmpty(scriptApi.Response.Headers.ContentEncoding)
     && scriptApi.Response.Headers.CacheControl == "no-cache");
 
-string Kb(int bytes) => (bytes / 1024.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " KB";
+string Kb(int bytes) => (bytes / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " KB";
 var scriptSize = $"sci.js {Kb(served.Brotli.Length)} as devices get it (Brotli; gzip {Kb(served.Gzip.Length)}, plain {Kb(served.Plain.Length)} stripped from {Kb(Encoding.UTF8.GetByteCount(source))}), budget {Kb((int)(ScriptBudgetKb * 1024))}";
 Check("budget: " + scriptSize, served.Brotli.Length <= ScriptBudgetKb * 1024);
 
@@ -395,25 +396,28 @@ Check("load: cgroup max = no limit", ServerLoad.ParseCgroupBytes("max\n") is nul
 var reasons = SessionsService.ReasonNames(TranscodeReason.VideoCodecNotSupported | TranscodeReason.ContainerBitrateExceedsLimit);
 Check("sessions: reason flags as names", reasons.Count == 2 && reasons.Contains("VideoCodecNotSupported") && reasons.Contains("ContainerBitrateExceedsLimit"), string.Join(",", reasons));
 Check("sessions: no reasons", SessionsService.ReasonNames(0).Count == 0);
-Check("sessions: direct play", SessionsService.How(PlayMethod.DirectPlay, null) == "DirectPlay" && SessionsService.How(null, null) == "DirectPlay");
-Check("sessions: direct stream", SessionsService.How(PlayMethod.DirectStream, null) == "DirectStream");
+Check("sessions: direct play", SessionsService.How(PlayMethod.DirectPlay, null) == PlayHow.DirectPlay && SessionsService.How(null, null) == PlayHow.DirectPlay);
+Check("sessions: direct stream", SessionsService.How(PlayMethod.DirectStream, null) == PlayHow.DirectStream);
 // A stream Jellyfin transcodes, an h264 video with aac audio unless a codec is given as null (a part the file hasn't got).
-string Transcoded(bool videoCopied, bool audioCopied, string? videoCodec = "h264", string? audioCodec = "aac") =>
+PlayHow Transcoded(bool videoCopied, bool audioCopied, string? videoCodec = "h264", string? audioCodec = "aac") =>
     SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = videoCopied, IsAudioDirect = audioCopied, VideoCodec = videoCodec, AudioCodec = audioCodec });
-Check("sessions: converting video", Transcoded(videoCopied: false, audioCopied: true) == "Transcode");
-Check("sessions: converting both", Transcoded(videoCopied: false, audioCopied: false) == "Transcode");
-Check("sessions: both copied = remux", Transcoded(videoCopied: true, audioCopied: true) == "Remux");
+Check("sessions: converting video", Transcoded(videoCopied: false, audioCopied: true) == PlayHow.Transcode);
+Check("sessions: converting both", Transcoded(videoCopied: false, audioCopied: false) == PlayHow.Transcode);
+Check("sessions: both copied = remux", Transcoded(videoCopied: true, audioCopied: true) == PlayHow.Remux);
 // As Jellyfin 12.4 reports them (TranscodeManager.cs:347-363): IsVideoDirect and IsAudioDirect say whether that part is
 // copied, and are false for a part the file hasn't got, whose codec is then null.
 var audioOnly = Transcoded(videoCopied: true, audioCopied: false);
-Check("sessions: the video copied and only the audio converted is converting the audio, not the video", audioOnly == "AudioTranscode", audioOnly);
+Check("sessions: the video copied and only the audio converted is converting the audio, not the video", audioOnly == PlayHow.AudioTranscode, audioOnly.ToString());
 var song = Transcoded(videoCopied: false, audioCopied: false, videoCodec: null);
-Check("sessions: a song converted is converting the audio (no video to convert)", song == "AudioTranscode", song);
+Check("sessions: a song converted is converting the audio (no video to convert)", song == PlayHow.AudioTranscode, song.ToString());
 var songCopied = Transcoded(videoCopied: false, audioCopied: true, videoCodec: null);
-Check("sessions: a song with its audio copied = remux (no video to convert)", songCopied == "Remux", songCopied);
+Check("sessions: a song with its audio copied = remux (no video to convert)", songCopied == PlayHow.Remux, songCopied.ToString());
 var silent = Transcoded(videoCopied: true, audioCopied: false, audioCodec: null);
-Check("sessions: a video with no audio, copied = remux (no audio to convert)", silent == "Remux", silent);
-Check("sessions: transcode with no info yet", SessionsService.How(PlayMethod.Transcode, null) == "Transcode");
+Check("sessions: a video with no audio, copied = remux (no audio to convert)", silent == PlayHow.Remux, silent.ToString());
+// As the API sends it: Jellyfin's own JSON options write How by name (Jellyfin.Extensions/Json/JsonDefaults.cs:42 in 12.4).
+var howSent = JsonSerializer.Serialize(new PlayingLine { How = Transcoded(videoCopied: true, audioCopied: false) }, Jellyfin.Extensions.Json.JsonDefaults.PascalCaseOptions);
+Check("sessions: How sent by name", howSent.Contains("\"How\":\"AudioTranscode\"", StringComparison.Ordinal), howSent);
+Check("sessions: transcode with no info yet", SessionsService.How(PlayMethod.Transcode, null) == PlayHow.Transcode);
 
 // ---------------- Health: disks
 const long G = HealthRules.GB;
@@ -472,6 +476,31 @@ Check("log: count, short source, latest message", dl.Count == 2 && dl.Source == 
 var mixed = HealthRules.ScanLog(new[] { "[2026-12-07 08:00:00.000 +00:00] [ERR] [1] Main: Database is locked", "[2026-12-07 08:01:00.000 +00:00] [FTL] [1] Main: Database is locked" }, DateTime.MinValue);
 Check("log: a message logged as an error and as fatal: one group, one of its two entries fatal", mixed.Count == 1 && mixed[0].Count == 2 && mixed[0].FatalCount == 1 && mixed[0].Fatal,
     string.Join(" | ", mixed.Select(g => $"{g.Count} {g.FatalCount}")));
+// A log written without the thread's id: Health counts the errors the Server log page shows as errors, line for
+// line, each with no source (in such a format the words before a colon are the message's own).
+string[] noThread = ["[2026-12-07 08:00:00.000 +00:00] [ERR] No thread here", "[2026-12-07 08:01:00.000 +00:00] [WRN] Only a warning"];
+var noThreadGroups = HealthRules.ScanLog(noThread, DateTime.MinValue);
+var noThreadErrors = LogReader.Entries(noThread.Select((l, i) => ((long)i, l))).Count(e => e.Level == "Error");
+Check("log: an error without the thread's id counted, as the log page reads it", noThreadGroups.Count == 1 && noThreadGroups[0].Source == string.Empty && noThreadErrors == 1,
+    $"{noThreadGroups.Count} groups, the page reads {noThreadErrors} errors");
+// Jellyfin's older default file formats, which a logging.json kept from then still writes: "[{Level:u3}] {Message}", with
+// no thread and no source (Jellyfin 12.4 knows them: Jellyfin.Server/Migrations/Routines/
+// 20250420060000_CreateUserLoggingConfigFile.cs:28-32). A message's own words before a colon aren't its source: one
+// error about two items is one group, and the page shows it with its level and no source.
+string[] noSource = ["[2026-12-07 08:00:00.000 +00:00] [ERR] Error processing request for item 1234: Not found", "[2026-12-07 08:01:00.000 +00:00] [ERR] Error processing request for item 5678: Not found"];
+var noSourceGroups = HealthRules.ScanLog(noSource, DateTime.MinValue);
+// ...nor a first word that runs into the colon, a file's name: no source ("mkv"), on Health or on the page.
+string[] fileFirstLines = ["[2026-12-07 08:00:00.000 +00:00] [ERR] Movie.2020.mkv: probe failed", "[2026-12-07 08:01:00.000 +00:00] [ERR] Show.S01E02.mkv: probe failed"];
+var fileFirst = HealthRules.ScanLog(fileFirstLines, DateTime.MinValue);
+var fileFirstEntry = LogReader.Entries(fileFirstLines.Select((l, i) => ((long)i, l))).First();
+Check("log: an older format's error starting with a file's name: no source taken from it", fileFirst.Count > 0 && fileFirst.All(g => g.Source == string.Empty)
+    && fileFirstEntry is { Level: "Error", Source: null, Message: "Movie.2020.mkv: probe failed" },
+    string.Join(" | ", fileFirst.Select(g => $"{g.Source}: {g.Message} x{g.Count}")) + $" / {fileFirstEntry.Source}");
+var noSourceEntry = LogReader.Entries(noSource.Select((l, i) => ((long)i, l))).First();
+Check("log: an older format's error, with no source: one group for alike messages, the page's entry with its level, no source, the whole message",
+    noSourceGroups.Count == 1 && noSourceGroups[0].Count == 2 && noSourceGroups[0].Source == string.Empty
+    && noSourceEntry is { Level: "Error", Source: null, FullSource: null, Message: "Error processing request for item 1234: Not found" },
+    string.Join(" | ", noSourceGroups.Select(g => $"{g.Source}: {g.Message} x{g.Count}")) + $" / {noSourceEntry.Level} {noSourceEntry.Source} {noSourceEntry.Message}");
 var withEx = HealthRules.ScanLog(log.Take(4), DateTime.MinValue);
 Check("log: the exception from the next line", withEx[0].Exception == "System.Net.Http.HttpRequestException: Connection refused (a:443)", withEx[0].Exception);
 var logFolder = new[] { "log_20261206.log", "log_20261206_001.log", "log_20261207.log", "log_20261207_001.log", "log_20261207_002.log", "log_20261208.log", "log_20261205_003.log", "log_20261207_x.log", "FFmpeg.Transcode-1.log" };
@@ -674,6 +703,38 @@ Check("log: the newest of Jellyfin's own logs first", LogReader.Newest(new[] {
     new LogFileLine { Name = "FFmpeg.Transcode-z.log", Kind = "ffmpeg", ModifiedUtc = t0.AddHours(2) },
     new LogFileLine { Name = "log_20261206.log", Kind = "server", ModifiedUtc = t0.AddDays(-1) },
     new LogFileLine { Name = "log_20261207.log", Kind = "server", ModifiedUtc = t0 } }) == "log_20261207.log" && LogReader.KindOf("FFmpeg.Transcode-z.log") == "ffmpeg");
+// The folder's other files, from Jellyfin 12.4: a Live TV recording's ffmpeg log (src/Jellyfin.LiveTv/IO/EncodedRecorder.cs:99)
+// and an app's uploaded log (MediaBrowser.Controller/ClientEvent/ClientEventLogger.cs:27). Every other file is Jellyfin's
+// own; Health picks only days' logs from them, those the page words by their day and part.
+string[] otherLogs = ["record-transcode-0c6d1b9a-2f3e-4d5c-8b7a-1e2f3a4b5c6d.txt", "upload_Jellyfin Android_2.7.3_20261219083000_0123456789abcdef0123456789abcdef.log", "notes.txt"];
+var kinds = string.Join(",", otherLogs.Select(LogReader.KindOf));
+var countedAsServer = string.Join(",", logFolder.Where(n => LogReader.KindOf(n) == "server"));
+// A logging.json of one's own may roll by another interval than the day (Jellyfin 12.4 reads one from the config folder:
+// Jellyfin.Server/Program.cs:403); Serilog then stamps the names yyyyMMddHHmm, yyyyMMddHH, yyyyMM, yyyy, or nothing.
+// Jellyfin's own logs still, the page's newest and followed; only a day's file is worded as its day, and read by Health.
+string[] otherIntervals = ["log_202612201405.log", "log_2026122014.log", "log_2026122014_001.log", "log_202612.log", "log_2026.log", "log_.log"];
+var intervalKinds = string.Join(",", otherIntervals.Select(LogReader.KindOf));
+var hourLine = LogReader.FileLine("log_2026122014.log", 1, t0);
+// ...or writes Jellyfin's log under a name of its own: still Jellyfin's, as every file but the known others.
+var ownName = string.Join(",", new[] { "jellyfin_20261220.log", "log-.txt" }.Select(LogReader.KindOf));
+Check("log: Jellyfin's log under a name of one's own is Jellyfin's", ownName == "server,server", ownName);
+// The newest of them: a day's log whenever there is one, so a file of anyone's written since (a tool's log) isn't taken
+// for today's; a log under a name of one's own when there is none.
+var stray = LogReader.FileLine("mytool.log", 1, t0.AddMinutes(1));
+var newestWithDay = LogReader.Newest(new[] { LogReader.FileLine("log_20261207.log", 1, t0), stray });
+var newestOwnName = LogReader.Newest(new[] { LogReader.FileLine("jellyfin_20261207.log", 1, t0), LogReader.FileLine("jellyfin_20261206.log", 1, t0.AddDays(-1)) });
+Check("log: the newest is a day's log whenever there is one, else the newest of the others", newestWithDay == "log_20261207.log" && newestOwnName == "jellyfin_20261207.log",
+    $"{newestWithDay} / {newestOwnName}");
+Check("log: names rolled by another interval are Jellyfin's own, with no day to word them by; Health reads only days' files",
+    intervalKinds == "server,server,server,server,server,server" && hourLine is { Kind: "server", Day: null } && HealthRules.LogFiles(otherIntervals, t0, TimeZoneInfo.Utc).Count == 0,
+    $"{intervalKinds} / {hourLine.Kind} {hourLine.Day} {hourLine.Part}");
+var partLine = LogReader.FileLine("log_20261207_002.log", 1, t0);
+var otherLine = LogReader.FileLine("log_20261207_x.log", 1, t0);
+Check("log: Jellyfin's own logs: a recording's ffmpeg log is a conversion's, an app's uploaded log is neither, the rest Jellyfin's; Health picks days' logs only; the day and part from the name",
+    kinds == "ffmpeg,other,server" && countedAsServer == "log_20261206.log,log_20261206_001.log,log_20261207.log,log_20261207_001.log,log_20261207_002.log,log_20261208.log,log_20261205_003.log,log_20261207_x.log"
+    && HealthRules.LogFiles(logFolder, t0, TimeZoneInfo.Utc).All(n => LogReader.KindOf(n) == "server")
+    && partLine is { Kind: "server", Day: "20261207", Part: 2 } && otherLine is { Kind: "server", Day: null, Part: null },
+    $"{kinds} / {countedAsServer} / {partLine.Day} {partLine.Part} / {otherLine.Kind} {otherLine.Day} {otherLine.Part}");
 // In an order that is neither the names' nor its reverse, so an order that keeps ties as they came doesn't pass by luck.
 LogFileLine[] logFiles =
 [
