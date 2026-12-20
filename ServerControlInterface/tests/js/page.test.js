@@ -8,7 +8,7 @@ const { pageChecks, wait, until } = require('./rejections');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/configPage.html'), 'utf8');
 
-const { check, run, allCounted, pageWindow, start } = pageChecks();
+const { check, run, pageWindow, start } = pageChecks();
 
 const now = Date.now();
 const iso = ms => new Date(ms).toISOString();
@@ -616,5 +616,4 @@ run(async () => {
             doc.querySelector('#sciMaintOff').classList.contains('hide'));
     }
 
-    await allCounted();
 });

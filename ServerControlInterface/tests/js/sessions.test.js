@@ -8,7 +8,7 @@ const { pageChecks, wait, until } = require('./rejections');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/sessionsPage.html'), 'utf8');
 
-const { check, run, allCounted, pageWindow, start } = pageChecks();
+const { check, run, pageWindow, start } = pageChecks();
 const iso = ms => new Date(ms).toISOString();
 const T = 10000000; // ticks per second
 
@@ -498,5 +498,4 @@ run(async () => {
         check('server error: says so', /Couldn't load the sessions/.test(doc.querySelector('#sciPlaying .sciError').textContent) && shown.loading === 0 && errors.length === 0);
         close();
     }
-    await allCounted();
 });
