@@ -396,28 +396,28 @@ Check("load: cgroup max = no limit", ServerLoad.ParseCgroupBytes("max\n") is nul
 var reasons = SessionsService.ReasonNames(TranscodeReason.VideoCodecNotSupported | TranscodeReason.ContainerBitrateExceedsLimit);
 Check("sessions: reason flags as names", reasons.Count == 2 && reasons.Contains("VideoCodecNotSupported") && reasons.Contains("ContainerBitrateExceedsLimit"), string.Join(",", reasons));
 Check("sessions: no reasons", SessionsService.ReasonNames(0).Count == 0);
-Check("sessions: direct play", SessionsService.How(PlayMethod.DirectPlay, null) == "DirectPlay" && SessionsService.How(null, null) == "DirectPlay");
-Check("sessions: direct stream", SessionsService.How(PlayMethod.DirectStream, null) == "DirectStream");
+Check("sessions: direct play", SessionsService.How(PlayMethod.DirectPlay, null) == PlayHow.DirectPlay && SessionsService.How(null, null) == PlayHow.DirectPlay);
+Check("sessions: direct stream", SessionsService.How(PlayMethod.DirectStream, null) == PlayHow.DirectStream);
 // A stream Jellyfin transcodes, an h264 video with aac audio unless a codec is given as null (a part the file hasn't got).
-string Transcoded(bool videoCopied, bool audioCopied, string? videoCodec = "h264", string? audioCodec = "aac") =>
+PlayHow Transcoded(bool videoCopied, bool audioCopied, string? videoCodec = "h264", string? audioCodec = "aac") =>
     SessionsService.How(PlayMethod.Transcode, new TranscodingInfo { IsVideoDirect = videoCopied, IsAudioDirect = audioCopied, VideoCodec = videoCodec, AudioCodec = audioCodec });
-Check("sessions: converting video", Transcoded(videoCopied: false, audioCopied: true) == "Transcode");
-Check("sessions: converting both", Transcoded(videoCopied: false, audioCopied: false) == "Transcode");
-Check("sessions: both copied = remux", Transcoded(videoCopied: true, audioCopied: true) == "Remux");
+Check("sessions: converting video", Transcoded(videoCopied: false, audioCopied: true) == PlayHow.Transcode);
+Check("sessions: converting both", Transcoded(videoCopied: false, audioCopied: false) == PlayHow.Transcode);
+Check("sessions: both copied = remux", Transcoded(videoCopied: true, audioCopied: true) == PlayHow.Remux);
 // As Jellyfin 12.4 reports them (TranscodeManager.cs:347-363): IsVideoDirect and IsAudioDirect say whether that part is
 // copied, and are false for a part the file hasn't got, whose codec is then null.
 var audioOnly = Transcoded(videoCopied: true, audioCopied: false);
-Check("sessions: the video copied and only the audio converted is converting the audio, not the video", audioOnly == "AudioTranscode", audioOnly);
+Check("sessions: the video copied and only the audio converted is converting the audio, not the video", audioOnly == PlayHow.AudioTranscode, audioOnly.ToString());
 var song = Transcoded(videoCopied: false, audioCopied: false, videoCodec: null);
-Check("sessions: a song converted is converting the audio (no video to convert)", song == "AudioTranscode", song);
+Check("sessions: a song converted is converting the audio (no video to convert)", song == PlayHow.AudioTranscode, song.ToString());
 var songCopied = Transcoded(videoCopied: false, audioCopied: true, videoCodec: null);
-Check("sessions: a song with its audio copied = remux (no video to convert)", songCopied == "Remux", songCopied);
+Check("sessions: a song with its audio copied = remux (no video to convert)", songCopied == PlayHow.Remux, songCopied.ToString());
 var silent = Transcoded(videoCopied: true, audioCopied: false, audioCodec: null);
-Check("sessions: a video with no audio, copied = remux (no audio to convert)", silent == "Remux", silent);
+Check("sessions: a video with no audio, copied = remux (no audio to convert)", silent == PlayHow.Remux, silent.ToString());
 // As the API sends it: Jellyfin's own JSON options write How by name (Jellyfin.Extensions/Json/JsonDefaults.cs:42 in 12.4).
 var howSent = System.Text.Json.JsonSerializer.Serialize(new PlayingLine { How = Transcoded(videoCopied: true, audioCopied: false) }, Jellyfin.Extensions.Json.JsonDefaults.PascalCaseOptions);
 Check("sessions: How sent by name", howSent.Contains("\"How\":\"AudioTranscode\"", StringComparison.Ordinal), howSent);
-Check("sessions: transcode with no info yet", SessionsService.How(PlayMethod.Transcode, null) == "Transcode");
+Check("sessions: transcode with no info yet", SessionsService.How(PlayMethod.Transcode, null) == PlayHow.Transcode);
 
 // ---------------- Health: disks
 const long G = HealthRules.GB;

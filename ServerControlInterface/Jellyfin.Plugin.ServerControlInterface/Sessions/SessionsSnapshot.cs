@@ -84,8 +84,7 @@ public sealed class PlayingLine
 
     public bool Paused { get; set; }
 
-    /// <summary>Gets or sets "DirectPlay", "DirectStream", "Remux" (repackaged, nothing converted), "AudioTranscode" (only the audio converted) or "Transcode" (the video converted).</summary>
-    public string How { get; set; } = "DirectPlay";
+    public PlayHow How { get; set; } = PlayHow.DirectPlay;
 
     public bool? VideoDirect { get; set; }
 

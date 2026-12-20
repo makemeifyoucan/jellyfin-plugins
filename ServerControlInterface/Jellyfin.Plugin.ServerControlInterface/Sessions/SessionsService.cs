@@ -37,7 +37,7 @@ public sealed class SessionsService
         return Enum.GetValues<TranscodeReason>().Where(r => r != 0 && reasons.HasFlag(r)).Select(r => r.ToString()).ToList();
     }
 
-    /// <summary>What Jellyfin converts for a stream: "Transcode" (the video), "AudioTranscode" (only the audio), or null (nothing, or no report yet).</summary>
+    /// <summary>What Jellyfin converts for a stream: the video (Transcode), only the audio (AudioTranscode), or null (nothing, or no report yet).</summary>
     /// <remarks>
     /// Jellyfin 12.4 reports a part it doesn't copy as not direct, a part the file hasn't got too, with no codec then
     /// (<c>MediaBrowser.MediaEncoding/Transcoding/TranscodeManager.cs:347-363</c>, <c>ActualOutputVideoCodec</c> in
@@ -45,19 +45,19 @@ public sealed class SessionsService
     /// jellyfin-web 12.4's dashboard reads a missing video codec as copied too, though only with the audio copied (a
     /// remux, <c>src/components/playback/playmethodhelper.js:6</c>). Only converting the video is heavy work.
     /// </remarks>
-    public static string? Conversion(TranscodingInfo? t) => t switch
+    public static PlayHow? Conversion(TranscodingInfo? t) => t switch
     {
-        { IsVideoDirect: false, VideoCodec.Length: > 0 } => "Transcode",
-        { IsAudioDirect: false, AudioCodec.Length: > 0 } => "AudioTranscode",
+        { IsVideoDirect: false, VideoCodec.Length: > 0 } => PlayHow.Transcode,
+        { IsAudioDirect: false, AudioCodec.Length: > 0 } => PlayHow.AudioTranscode,
         _ => null
     };
 
     /// <summary>Direct play, direct stream, repackaged, converting only the audio, or converting the video: from what the session reports.</summary>
-    public static string How(PlayMethod? method, TranscodingInfo? t) => Conversion(t) ?? method switch
+    public static PlayHow How(PlayMethod? method, TranscodingInfo? t) => Conversion(t) ?? method switch
     {
-        PlayMethod.Transcode => t is null ? "Transcode" : "Remux",
-        PlayMethod.DirectStream => "DirectStream",
-        _ => "DirectPlay"
+        PlayMethod.Transcode => t is null ? PlayHow.Transcode : PlayHow.Remux,
+        PlayMethod.DirectStream => PlayHow.DirectStream,
+        _ => PlayHow.DirectPlay
     };
 
     public async Task<SessionsSnapshot> SnapshotAsync()
@@ -70,9 +70,9 @@ public sealed class SessionsService
             Load = load,
             Sessions = lines,
             Playing = lines.Count(l => l.Playing is not null),
-            Transcoding = lines.Count(l => l.Playing?.How == "Transcode"),
-            AudioTranscoding = lines.Count(l => l.Playing?.How == "AudioTranscode"),
-            TranscodeBitrate = lines.Where(l => l.Playing?.How == "Transcode").Sum(l => (long)(l.Playing!.Bitrate ?? 0))
+            Transcoding = lines.Count(l => l.Playing?.How == PlayHow.Transcode),
+            AudioTranscoding = lines.Count(l => l.Playing?.How == PlayHow.AudioTranscode),
+            TranscodeBitrate = lines.Where(l => l.Playing?.How == PlayHow.Transcode).Sum(l => (long)(l.Playing!.Bitrate ?? 0))
         };
     }
 
