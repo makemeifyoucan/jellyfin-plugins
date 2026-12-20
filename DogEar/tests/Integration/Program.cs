@@ -174,9 +174,10 @@ Task SaveItem(BaseItem item, CancellationToken ct)
 Guid? failRead = null; // an item whose read from Jellyfin fails (GetItemById throws)
 var failVirtualFolders = false; // Jellyfin's library list can't be read (GetVirtualFolders throws)
 var itemReads = 0;     // GetItemById calls, counted where a test resets it
+var failedListReads = 0; // GetVirtualFolders calls that failed, counted where a test resets it
 var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
-    "GetVirtualFolders" when failVirtualFolders => throw new IOException("a library's options file can't be read"),
+    "GetVirtualFolders" when failVirtualFolders && ++failedListReads > 0 => throw new IOException("a library's options file can't be read"),
     "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
     "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => ItemList(q),
     "FindByPath" => FindByPath((string)a![0]!),
@@ -5473,6 +5474,8 @@ Check("visibility: a book whose check fails answers 503, and so does Locate; a l
 // The library list fails with none read before: the provider answers nothing, the path of a book added counts as
 // managed, a book and a book list answer 503 while no build has worked, and Recently Added's pass is tried again.
 SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromMilliseconds(300));
+var listReadAgainAfter = BookIndex.ListReadAgainAfter;
+BookIndex.ListReadAgainAfter = TimeSpan.FromMilliseconds(50); // the reads again below come within the default's window
 var neverIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
 var neverSvc = new BookService(neverIndex, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance);
 var neverBooks = new BooksController(neverSvc, users, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance) { ControllerContext = controller.ControllerContext };
@@ -5559,6 +5562,37 @@ allItems.Remove(unbuiltItem);
 index.Invalidate();
 Check("new books: one added while the library list can't be read is processed once it can, not dropped",
     unbuiltWhileFailing == 0 && unbuiltOnceRead == 1 && chapterReads > unbuiltReads, $"{unbuiltWhileFailing} {unbuiltOnceRead} {chapterReads - unbuiltReads}");
+
+// A playback report for a book within MinRebuildInterval of a first build that failed, the list readable again: the
+// book is found (a forced build), not taken as "not a book" by the empty index (dogear-playback-before-first-index).
+// While the list still can't be read, it is a miss, read once.
+var firstIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+var firstBook = index.GetBooks().First();
+failVirtualFolders = true;
+var firstWhileFailing = firstIndex.FindByAnyId(firstBook.Files[0].Id);
+failVirtualFolders = false;
+var firstOnceRead = firstIndex.FindByAnyId(firstBook.Files[0].Id);
+firstIndex.Dispose();
+Check("index never built: a file's book is found as soon as the library list reads again, within MinRebuildInterval; a miss while it can't",
+    firstWhileFailing is null && firstOnceRead?.Id == firstBook.Id, $"{firstWhileFailing?.Id} {firstOnceRead?.Id} {firstBook.Id}");
+
+// The library list fails with none read before: a library scan's events and repeated requests read it once in the
+// window, not once each (dogear-library-list-failure-cached); a read after the window, and one after an Invalidate,
+// read it again.
+BookIndex.ListReadAgainAfter = listReadAgainAfter;
+var failIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+failVirtualFolders = true;
+failedListReads = 0;
+var failManaged = Enumerable.Range(0, 50).All(i => failIndex.IsManagedPath($"{Root}/Someone/Book {i}/a.m4b"));
+var failLibs = Enumerable.Range(0, 5).Count(i => failIndex.TryGetLibraries(out _));
+var failReadsInWindow = failedListReads;
+failIndex.Invalidate();
+failIndex.TryGetLibraries(out _);
+var failReadsAfterInvalidate = failedListReads;
+failVirtualFolders = false;
+failIndex.Dispose();
+Check("library list: unreadable with none read before: 55 events and requests in the window read it once; an Invalidate reads it again",
+    failManaged && failLibs == 0 && failReadsInWindow == 1 && failReadsAfterInvalidate == 2, $"{failManaged} {failLibs} {failReadsInWindow} {failReadsAfterInvalidate}");
 
 // ---------- favourites that can't be read: none kept, read again later; saves during a read show (R4)
 const string WatchStateType = "Jellyfin.Plugin.DogEar.Playback.WatchState";
