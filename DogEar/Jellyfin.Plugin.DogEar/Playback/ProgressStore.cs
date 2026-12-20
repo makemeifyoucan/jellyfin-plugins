@@ -317,6 +317,38 @@ public sealed class ProgressStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Puts a book's bookmarks on other files of the same book, by bookmark id (one deleted meanwhile stays deleted), and
+    /// says how many moved.
+    /// </summary>
+    public int RepointBookmarks(Guid userId, Guid book, IReadOnlyDictionary<string, int> fileIndexes)
+    {
+        lock (_lock)
+        {
+            if (!_users.TryGetValue(userId, out var u) || !u.Bookmarks.TryGetValue(book, out var list))
+            {
+                return 0;
+            }
+
+            var moved = 0;
+            foreach (var b in list)
+            {
+                if (fileIndexes.TryGetValue(b.Id, out var index) && b.FileIndex != index)
+                {
+                    b.FileIndex = index;
+                    moved++;
+                }
+            }
+
+            if (moved > 0)
+            {
+                MarkDirty();
+            }
+
+            return moved;
+        }
+    }
+
     /// <summary>Copies of everyone's book settings, of the books <paramref name="include"/> picks (for re-keying after renames).</summary>
     public List<(Guid User, Guid Book, BookSettings Settings)> AllSettings(Func<Guid, bool>? include = null)
     {

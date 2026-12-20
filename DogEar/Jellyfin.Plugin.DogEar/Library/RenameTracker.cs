@@ -128,6 +128,7 @@ public sealed class RenameTracker : IHostedService
             var moved = 0;
             moved += MovePositions(files, keyed);
             moved += MoveBookmarks(bookIds, files, keyed);
+            moved += RepointBookmarks(bookIds, files, keyed);
             moved += MoveByFirstFile(bookIds, files, keyed);
             moved += await MoveOverridesAsync(books, keyed, files).ConfigureAwait(false);
 
@@ -228,6 +229,34 @@ public sealed class RenameTracker : IHostedService
             {
                 _store.MoveBookmarks(userId, bookId, t.Book.Id, t.Bookmarks);
                 moved += t.Bookmarks.Count;
+            }
+        }
+
+        return moved;
+    }
+
+    // A book still in the index whose folder's files changed (one added, removed or renamed so the order moved) keeps its
+    // id, so MoveBookmarks leaves its bookmarks alone; but they are placed by their file's number (BookService.Details
+    // ToDetail), so each after the change would open the wrong file. Each is put back on its own file, found by its key,
+    // when that file is still in the same book. One without a key (older data), or whose file is gone or can't be told
+    // apart, stays by number.
+    private int RepointBookmarks(HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    {
+        var moved = 0;
+        foreach (var (userId, bookId, list) in _store.AllBookmarks(bookIds.Contains))
+        {
+            var repointed = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var bm in list)
+            {
+                if (bm.Key is { } key && Find(keyed, key) is Guid fileId && files[fileId] is var (book, index) && book.Id == bookId && index != bm.FileIndex)
+                {
+                    repointed[bm.Id] = index;
+                }
+            }
+
+            if (repointed.Count > 0)
+            {
+                moved += _store.RepointBookmarks(userId, bookId, repointed);
             }
         }
 

@@ -2400,6 +2400,28 @@ Check("a book split across two folders: each bookmark goes with its file, none i
     phlebas.Id != games.Id && store.GetBookmarks(user.Id, phlebas.Id).Any(b => b.Note == "Horza" && b.FileIndex == 0) && store.GetBookmarks(user.Id, games.Id).Any(b => b.Note == "Gurgeh" && b.FileIndex == 0) && store.GetBookmarks(user.Id, duo.Id).Count == 0,
     $"{string.Join(",", store.GetBookmarks(user.Id, phlebas.Id).Select(b => b.Note))} | {string.Join(",", store.GetBookmarks(user.Id, games.Id).Select(b => b.Note))}");
 
+// ---------- a file added to a book's folder: the book keeps its id, and each bookmark stays on its own file
+// (dogear-bookmarks-shift-files-change). One without a file key (older data) stays by number.
+var trioPath = $"{Root}/Ursula K. Le Guin/The Lathe of Heaven";
+var trio = Enumerable.Range(1, 3).Select(n => { var f = Ab($"{trioPath}/0{n} Part {n}.mp3", 30, name: $"Part {n}"); f.Size = 66_000_000 + n; return f; }).ToList();
+var trioFolder = new Folder { Id = Guid.NewGuid(), Path = trioPath, Name = "The Lathe of Heaven" };
+folders.Add(trioFolder); allItems.AddRange(trio);
+index.Invalidate();
+var trioBook = index.FindByAnyId(trio[0].Id)!;
+store.AddBookmark(user.Id, trioBook.Id, 1, TimeSpan.FromMinutes(7).Ticks, "Orr dreams", trioBook.KeyAt(1));
+store.AddBookmark(user.Id, trioBook.Id, 2, TimeSpan.FromMinutes(8).Ticks, "no file key");
+var prologue = Ab($"{trioPath}/00 Prologue.mp3", 5, name: "Prologue"); prologue.Size = 66_000_000;
+allItems.Add(prologue);
+index.Invalidate();
+await renames.MigrateAsync();
+var trioAfter = index.FindByAnyId(trio[0].Id)!;
+var trioMarks = store.GetBookmarks(user.Id, trioAfter.Id);
+Check("a file added to a book's folder: the book keeps its id, a bookmark stays on its file; one with no file key stays by number",
+    trioAfter.Id == trioBook.Id && trioAfter.Files.Count == 4 && trioMarks.Any(b => b.Note == "Orr dreams" && b.FileIndex == 2) && trioMarks.Any(b => b.Note == "no file key" && b.FileIndex == 2),
+    string.Join(",", trioMarks.Select(b => b.Note + ":" + b.FileIndex)));
+folders.Remove(trioFolder); allItems.Remove(prologue); trio.ForEach(f => allItems.Remove(f));
+index.Invalidate();
+
 // ---------- Identify: the picked match replaces the previous one's leftovers; automatic runs keep an admin's cover
 System.Net.Http.IHttpClientFactory Http(System.Net.Http.HttpMessageHandler h) => Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(h, disposeHandler: false)); // as Jellyfin's factory: lookups dispose their client
 BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary)
