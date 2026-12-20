@@ -20,7 +20,7 @@ public sealed class ListeningLog : IDisposable
     private const string HourFormat = "yyyyMMddHH";
     private readonly object _lock = new();
     private readonly Storage.BatchedSave _save;
-    private readonly ListeningData _data;
+    private ListeningData _data;
     private readonly Dictionary<(Guid User, Guid Book), double> _carry = new(); // parts of a second, counted with the next report
     private readonly Dictionary<(Guid User, Guid Book), (DateTime At, double HeardBefore)> _undoable = new(); // see UndoFinish
     private string? _prunedBefore;
@@ -38,7 +38,13 @@ public sealed class ListeningLog : IDisposable
                 Prune(DateTime.UtcNow - Kept);
                 return JsonSerializer.Serialize(_data);
             },
-            TimeSpan.FromMinutes(1));
+            TimeSpan.FromMinutes(1),
+            logger);
+        _save.ReadAgainWith<ListeningData>(read =>
+        {
+            _data = read ?? new();
+            _prunedBefore = null; // the data swapped in is pruned at the next save, as at start
+        });
     }
 
     public static string HourKey(DateTime utc) => utc.ToString(HourFormat, CultureInfo.InvariantCulture);

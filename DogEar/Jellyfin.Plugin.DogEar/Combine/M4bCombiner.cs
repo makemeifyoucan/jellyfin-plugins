@@ -57,6 +57,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     private readonly object _startLock = new();
     private readonly CancellationTokenSource _stopping = new();
     private readonly List<PendingMigration> _pending;
+    private bool _disposed; // under _pendingLock
 
     public M4bCombiner(
         BookIndex index,
@@ -84,6 +85,38 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
         _pendingFile = new Storage.JsonFile(paths, "combine-pending.json", logger);
         _pending = _pendingFile.Read<List<PendingMigration>>() ?? new();
         _runningFile = new Storage.JsonFile(paths, "combine-running.json", logger);
+
+        // Read again while unread (Storage.JsonFile), under _pendingLock as the list's other changes. The pending list is
+        // swapped in; a believed Missing keeps the list in memory and saves it. The running record is only marked read:
+        // the late cleanup reads it again when it runs (M4bCombiner.Recovery.cs).
+        _pendingFile.ReadAgainWith<List<PendingMigration>>((data, read) =>
+        {
+            lock (_pendingLock)
+            {
+                if (!_pendingFile.Unread)
+                {
+                    return;
+                }
+
+                if (read)
+                {
+                    _pending.Clear();
+                    _pending.AddRange(data ?? new());
+                }
+
+                if (_pendingFile.Settle(read, 0) && !read)
+                {
+                    SavePending();
+                }
+            }
+        });
+        _runningFile.ReadAgainWith<RunningJob>((_, read) =>
+        {
+            lock (_pendingLock)
+            {
+                _runningFile.Settle(read, 0);
+            }
+        });
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -93,17 +126,17 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
             return Task.CompletedTask; // another copy of the plugin runs (see the remarks on Plugin): it carries the progress
         }
 
-        CleanUpKilledJob();
-        _index.Rebuilt += OnRebuilt;
+        StartCleanUp();
         return Task.CompletedTask;
     }
 
+    // Under _pendingLock, which the late cleanup checks _stopping under before it subscribes or lets go of _one: a stopped
+    // combiner keeps no subscription, whichever comes first (M4bCombiner.Recovery.cs).
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        _index.Rebuilt -= OnRebuilt;
-        _stopping.Cancel();
         lock (_pendingLock)
         {
+            Stop();
             if (_pendingUnsaved)
             {
                 SavePending(); // a last try (see SavePending)
@@ -115,8 +148,21 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
 
     public void Dispose()
     {
+        lock (_pendingLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            Stop(); // also with no StopAsync before it: no _one is let go once it is disposed
+        }
+
         _stopping.Dispose();
         _one.Dispose();
+        _pendingFile.Dispose();
+        _runningFile.Dispose();
     }
 
     /// <summary>Why nothing can be done with the book's files (null = they can be combined or converted).</summary>
@@ -239,25 +285,48 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
     /// Deletes the book's original files. Returns null once deleted, else why not: <see cref="CannotDeleteOriginals"/>'s
     /// reason, or <see cref="DeleteFailed"/>.
     /// </summary>
+    /// <summary>
+    /// The reason <see cref="DeleteOriginals"/> gives while a change runs, of any book, or the cleanup after a stopped one
+    /// is due: either may still move originals, or put back ones an undo left aside (answered 503).
+    /// </summary>
+    public const string ChangeUnderWay = "A change is running, or the cleanup after a stopped one is due: try again when it ends.";
+
+    /// <summary>
+    /// Deletes the book's original files. Returns null once deleted, else why not: <see cref="ChangeUnderWay"/>,
+    /// <see cref="CannotDeleteOriginals"/>'s reason, or <see cref="DeleteFailed"/>. Takes the job lock without waiting,
+    /// and holds it while it deletes: no change starts meanwhile, and none is running.
+    /// </summary>
     public string? DeleteOriginals(Book book)
     {
-        if (CannotDeleteOriginals(book) is { } why)
+        if (!_one.Wait(0))
         {
-            return why;
+            return ChangeUnderWay;
         }
 
         try
         {
-            Directory.Delete(OriginalsDir(book)!, true); // ! : CannotDeleteOriginals returned null, so it exists
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _logger.LogWarning(ex, "DogEar: could not delete the original files of '{Title}'", book.Title);
-            return DeleteFailed;
-        }
+            if (CannotDeleteOriginals(book) is { } why)
+            {
+                return why;
+            }
 
-        _logger.LogInformation("DogEar: deleted the original files of '{Title}'", book.Title);
-        return null;
+            try
+            {
+                Directory.Delete(OriginalsDir(book)!, true); // ! : CannotDeleteOriginals returned null, so it exists
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "DogEar: could not delete the original files of '{Title}'", book.Title);
+                return DeleteFailed;
+            }
+
+            _logger.LogInformation("DogEar: deleted the original files of '{Title}'", book.Title);
+            return null;
+        }
+        finally
+        {
+            _one.Release();
+        }
     }
 
     /// <summary>

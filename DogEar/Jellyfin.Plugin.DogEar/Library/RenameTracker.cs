@@ -128,6 +128,7 @@ public sealed class RenameTracker : IHostedService
             var moved = 0;
             moved += MovePositions(files, keyed);
             moved += MoveBookmarks(bookIds, files, keyed);
+            moved += RepointBookmarks(bookIds, files, keyed);
             moved += MoveByFirstFile(bookIds, files, keyed);
             moved += await MoveOverridesAsync(books, keyed, files).ConfigureAwait(false);
 
@@ -234,6 +235,15 @@ public sealed class RenameTracker : IHostedService
         return moved;
     }
 
+    // A book still in the index whose folder's files changed (one added, removed or renamed so the order moved) keeps its
+    // id, so MoveBookmarks leaves its bookmarks alone; but they are placed by their file's number (BookService.Details
+    // ToDetail), so each after the change would open the wrong file. Each is put back on its own file, found by its key,
+    // when that file is still in the same book. One without a key (older data), or whose file is gone or can't be told
+    // apart, stays by number.
+    // Walked in place under the store's lock, with no copies: on every rebuild, and almost always nothing moves.
+    private int RepointBookmarks(HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed) =>
+        _store.RepointBookmarks(bookIds.Contains, (bookId, key) => Find(keyed, key) is Guid fileId && files[fileId] is var (book, index) && book.Id == bookId ? index : null);
+
     // A book's speed and voice boost, and its listening history (time listened, finishes), follow its first file, like
     // its bookmarks: once the book's old id is gone, each moves to the book that file is in now.
     private int MoveByFirstFile(HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
@@ -296,8 +306,14 @@ public sealed class RenameTracker : IHostedService
         return moved;
     }
 
+    // Not while DogEar holds its work (Storage.DataHold): the hold's end reads the index, whose rebuild runs it.
     private void OnRebuilt(object? sender, EventArgs e)
     {
+        if (Storage.DataHold.Held)
+        {
+            return;
+        }
+
         _ = Task.Run(async () =>
         {
             try

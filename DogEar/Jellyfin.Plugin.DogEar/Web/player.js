@@ -297,7 +297,11 @@
             });
             el.addEventListener('pause', function () {
                 if (opts && !stopping && !el.ended) {
+                    // the listener's Pause (not the stream's end): a change of this stream comes paused, as jellyfin-web
+                    // asks for a new one at a seek, smart rewind's included, and a retry (changeStream), and its play()
+                    // would undo the Pause (dogear-pause-lost-at-stream-change)
                     pausedAt = Date.now();
+                    startPaused = true;
                 }
                 fire('pause');
             });
@@ -638,7 +642,23 @@
             return Promise.resolve(base).then(deviceProfile);
         };
 
-        function fileAsked() {
+        // jellyfin-web's stream for this player (its getPlayerData is the player: `playbackmanager.js` 12.4 lines
+        // 2163-2179), and the one it held before it last set it: a refused change of stream gives that back. Between
+        // two files that is the ended file's stream, not the null this player holds: jellyfin-web keeps it when a next
+        // file follows (lines 3585-3589), and that file's start reads its item (currentItem(activePlayer).ServerId, line
+        // 3617), which would throw on none, and that file and every later play with it
+        // (dogear-stale-change-between-files).
+        // Every write counts, the player's own give-backs too: none may come between jellyfin-web's set and play().
+        var heldNow = null, heldBefore = null;
+        Object.defineProperty(self, 'streamInfo', {
+            configurable: true,
+            enumerable: true,
+            get: function () { return heldNow; },
+            set: function (v) { heldBefore = heldNow; heldNow = v; }
+        });
+
+        function fileAsked(streamInfo) {
+            replaced(streamInfo);
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
             supersede(seeksMade, true);
             startAskedAt = Date.now();
@@ -648,7 +668,7 @@
 
         self.play = function (streamInfo) {
             if (streamChange(streamInfo) && staleChange(streamInfo)) {
-                self.streamInfo = opts; // jellyfin-web set it before play(): given back, so it reports nothing for it
+                self.streamInfo = heldBefore; // jellyfin-web set it before play(): given back, so it reports nothing for it
                 return Promise.resolve();
             }
             if (overtaken(streamInfo) || yields(streamInfo)) {
@@ -658,7 +678,7 @@
             watchPlaybackManager();
             watchSeeks();
             if (!streamChange(streamInfo)) {
-                fileAsked();
+                fileAsked(streamInfo);
             }
             opts = streamInfo;
             var transcode = streamInfo.playMethod === 'Transcode';
@@ -668,7 +688,7 @@
             pendingStartS = !transcode && startTicks > 0 ? startTicks / TICKS : null;
             startSeek = false;
             finalAt = null;
-            pausedAt = 0;
+            pausedAt = streamChange(streamInfo) && startPaused ? pausedAt : 0; // kept paused: its break goes on
             errorsLive = false;
             streamStarting(streamInfo);
             var asked = playAskedAt = Date.now();
@@ -1385,6 +1405,7 @@
                 pauseNext = false;
                 var settled = m.settle = function () { // m.settle: see gaveWayFor
                     var i = playsUnderWay.indexOf(at);
+                    m.settled = true;
                     if (i >= 0) {
                         playsUnderWay.splice(i, 1);
                     }
@@ -1465,9 +1486,11 @@
         // play is. The other player isn't touched. Limits: a theme song that starts there counts as any other item; and jellyfin-web reports a start,
         // with the player made current and holding the item, for a play() that failed too (lines 2775-2778), so a book
         // may give way to an item that then fails, and nothing plays.
-        var gaveWay = null; // the stream that gave way: its play() isn't answered
+        // the stream that gave way, to another player's start or a newer start here (replaced): its play() isn't answered
+        var gaveWay = null;
         var stoppedStream = null; // the stream on its way when a Stop ended its move (see emptied)
-        var starts = {}; // the move of each play asked of playbackManager under way, by the id of the item it starts with
+        // the moves of the plays asked of playbackManager under way, by the id of the item each starts with
+        var starts = {};
 
         // Another local player, current, holding an item and playing it (as jellyfin-web's isPlaying reads it: with a
         // source, playbackmanager.js 12.4 lines 984-992). A player stopped as its item loaded may hold that item again
@@ -1489,23 +1512,26 @@
         function noteStart(options, m) {
             var now = Date.now(), o = options || {}, first = (o.items || o.ids || [])[o.startIndex || 0];
             Object.keys(starts).forEach(function (id) {
-                if (now - starts[id].at >= PLAY_SETTLES) {
-                    delete starts[id];
-                }
+                starts[id] = starts[id].filter(function (s) { return !s.settled && now - s.at < PLAY_SETTLES; });
             });
             if (first) {
-                starts[bareId(first.Id || first)] = m;
+                var id = bareId(first.Id || first);
+                starts[id] = (starts[id] || []).concat(m);
             }
             return m;
         }
 
         // The stream gave way, and the play that asked for its item is over: it never settles now, so it isn't under way
         // any more (see "changes of item"), and if its move is still the latest, no file is on its way here (see "a
-        // pause as a file comes").
-        function gaveWayFor(stream) {
-            var id = bareId(stream.item && stream.item.Id), m = starts[id];
+        // pause as a file comes"). jellyfin-web passes nothing to play() that names its play: taken to be the newest play
+        // of the item asked before the stream's play() came (asked), not settled. A play asked after is still under way
+        // (the book picked again), and an older one is over (left unanswered at a Stop, or replaced by that newer one).
+        // Limit: with two plays of the book on their way at once, the newer is taken.
+        function gaveWayFor(stream, asked) {
+            var m = (starts[bareId(stream.item && stream.item.Id)] || []).filter(function (s) {
+                return !s.settled && s.at <= asked && asked - s.at < PLAY_SETTLES;
+            }).pop();
             if (m) {
-                delete starts[id];
                 m.settle();
             }
             gaveWay = stream;
@@ -1519,11 +1545,27 @@
                 return;
             }
             log('another player started as the file loaded: not played', { item: opts.item && opts.item.Id });
-            gaveWayFor(opts); // its play(), settling, tells DogEar
+            gaveWayFor(opts, startAskedAt); // its play(), settling, tells DogEar
             opts = null;
             heldOver = false;
             el.pause();
             clearElement();
+        }
+
+        // A start of another item replacing a file's start still on its way (a second book picked from idle as the
+        // first one's file loads, a wrong tap put right): that file's play(), aborted by the new source, is left
+        // unanswered as one that gave way. Answered, jellyfin-web would report the first book's start and progress after
+        // the second one's play() (lines 2770-2773), at the place the player then holds, the second book's, and the
+        // server would save the first book there (dogear-second-start-reports-first). With a player current,
+        // jellyfin-web has stopped that start first (onPlaybackChanging), and this player holds nothing then. Another
+        // start of the same item (a double tap) leaves it be: jellyfin-web holds the first one's stream as it builds a
+        // change of stream (`playbackmanager.js` 12.4 line 1725).
+        function replaced(streamInfo) {
+            var was = opts && opts.item, item = streamInfo.item;
+            if (failStart && !streamChange(opts) && was && item && was.Id !== item.Id) {
+                log('replaced by another start as the file loaded: not played', { item: was.Id });
+                gaveWayFor(opts, startAskedAt);
+            }
         }
 
         function yields(streamInfo) {
@@ -1531,7 +1573,7 @@
                 return false;
             }
             log('another player plays as the file comes: not played', { item: streamInfo.item && streamInfo.item.Id });
-            gaveWayFor(streamInfo);
+            gaveWayFor(streamInfo, Date.now());
             tellStart(streamInfo, 'interrupted', Date.now()); // untold, DogEar would send its own start again
             return true;
         }
@@ -1635,9 +1677,9 @@
         }
 
         // A play a Stop overtook on its way (a change of the stream playing is "a stop during a stream change"'s), or
-        // one whose load ended for another player's start (gaveWay, see "a start elsewhere as a file loads"). Its
-        // play() is left unanswered whether the emptied element rejects it (one still loading) or resolves it (Chromium,
-        // for one that had just become ready: dogear-stop-overtaken-play-resolved).
+        // one whose load ended for another player's start or a newer one here (gaveWay, see "a start elsewhere as a file
+        // loads"). Its play() is left unanswered whether the emptied element rejects it (one still loading) or resolves it
+        // (Chromium, for one that had just become ready: dogear-stop-overtaken-play-resolved).
         function overtaken(streamInfo) {
             var m = moveUnderWay();
             return gaveWay === streamInfo || (!streamChange(streamInfo) && ((m && m.stopped) || endedFor(streamInfo.item)));
@@ -1831,7 +1873,8 @@
         // listener's Play was lost and the file came paused (dogear-play-between-files-after-paused-move). So this
         // player stays paused between the two files (heldOver) while a move is under way with no Stop: a Play there
         // takes it back and is told. No file starts paused for it.
-        var pauseNext = false, startPaused = false; // the kept Pause: true between two files, or the move it's taken in
+        var pauseNext = false, startPaused = false; // the kept Pause: true between two files, or the move it's taken in;
+        // startPaused: the stream playing came paused, or the listener paused it, and its changes come paused
         var heldOver = false; // the file last stopped was paused: this player is, between two files (pausedBetween)
 
         // A pause (paused) or play between two files, kept and told; false when not between two files.

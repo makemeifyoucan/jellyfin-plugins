@@ -25,6 +25,12 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 int pass = 0, fail = 0;
 void Check(string n, bool ok, string? d = null) { if (ok) pass++; else { fail++; Console.WriteLine($"FAIL {n} {d}"); } }
+// Disposes what a test built once it is done with it, so no store's read again outlives its test (a store or a data file
+// left unread would hold DogEar's work in every test after it). Through IDisposable, which not all of them have had.
+void Release(params object?[] made) { foreach (var o in made) { (o as IDisposable)?.Dispose(); } }
+// A data file written, or read, once.
+void WriteOnce(IApplicationPaths at, string name, string json) { var f = new Jellyfin.Plugin.DogEar.Storage.JsonFile(at, name, NullLogger.Instance); f.Write(json); Release(f); }
+T? ReadOnce<T>(IApplicationPaths at, string name) where T : class { var f = new Jellyfin.Plugin.DogEar.Storage.JsonFile(at, name, NullLogger.Instance); var read = f.Read<T>(); Release(f); return read; }
 
 // ---------- fakes for Jellyfin service interfaces (DispatchProxy)
 var events = new Dictionary<string, Delegate>();
@@ -108,6 +114,24 @@ IReadOnlyList<BaseItem> ItemList(InternalItemsQuery q)
 
 var userRoot = new TestRoot(collection);
 var favoriteIds = new List<Guid>();
+Action? duringItemIds = null; // runs once as the favourites are read, which then fail (GetItemIds throws)
+Action? whileItemIds = null; // runs once as the favourites are read, which then answer
+var itemIdsCalls = 0;
+List<Guid> ItemIds()
+{
+    Interlocked.Increment(ref itemIdsCalls);
+    if (duringItemIds is not { } during)
+    {
+        var meanwhile = whileItemIds;
+        whileItemIds = null;
+        meanwhile?.Invoke();
+        return favoriteIds.ToList();
+    }
+
+    duringItemIds = null;
+    during();
+    throw new InvalidOperationException("database is locked");
+}
 // Jellyfin's people and item saves honour their token, as LibraryManager's do (UpdatePeopleAsync, and SaveItems in
 // UpdateItemAsync), the people once they are saved (Emby.Server.Implementations/Library/LibraryManager.cs:3746-3747):
 // peopleSaves notes the item of each. While abortRequest is set, the request is cut off as Jellyfin saves the people or an
@@ -117,10 +141,11 @@ var favoriteIds = new List<Guid>();
 CancellationTokenSource? abortRequest = null;
 var itemSaves = new List<Guid>();
 var peopleSaves = new List<Guid>();
+var peopleOf = new Dictionary<Guid, List<PersonInfo>>(); // the people last saved for each item
 (Guid Item, TaskCompletionSource Reached, TaskCompletionSource Gate)? peopleHeld = null;
-Task SavePeople(BaseItem item, CancellationToken ct)
+Task SavePeople(BaseItem item, CancellationToken ct, IEnumerable<PersonInfo>? people = null)
 {
-    lock (peopleSaves) { peopleSaves.Add(item.Id); }
+    lock (peopleSaves) { peopleSaves.Add(item.Id); peopleOf[item.Id] = (people ?? Array.Empty<PersonInfo>()).ToList(); }
     if (peopleHeld is not { } held || held.Item != item.Id) { return PeopleSaved(ct); }
     peopleHeld = null;
     held.Reached.TrySetResult();
@@ -147,9 +172,11 @@ Task SaveItem(BaseItem item, CancellationToken ct)
     return Task.CompletedTask;
 }
 Guid? failRead = null; // an item whose read from Jellyfin fails (GetItemById throws)
+var failVirtualFolders = false; // Jellyfin's library list can't be read (GetVirtualFolders throws)
 var itemReads = 0;     // GetItemById calls, counted where a test resets it
 var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
+    "GetVirtualFolders" when failVirtualFolders => throw new IOException("a library's options file can't be read"),
     "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
     "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => ItemList(q),
     "FindByPath" => FindByPath((string)a![0]!),
@@ -158,8 +185,8 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
     "RetrieveItem" when a!.Length == 1 && a[0] is Guid g => RowOf(g) is { } row ? Stored.Read(row) : null,
     "GetUserRootFolder" => userRoot,
     "GetPeople" when a!.Length == 1 => new List<PersonInfo>(),
-    "GetItemIds" => favoriteIds.ToList(),
-    "UpdatePeopleAsync" when a!.Length == 3 => SavePeople((BaseItem)a[0]!, (CancellationToken)a[2]!),
+    "GetItemIds" => ItemIds(),
+    "UpdatePeopleAsync" when a!.Length == 3 => SavePeople((BaseItem)a[0]!, (CancellationToken)a[2]!, a[1] as IEnumerable<PersonInfo>),
     "UpdateItemAsync" when a!.Length == 4 => SaveItem((BaseItem)a[0]!, (CancellationToken)a[3]!),
     _ => Common(m, a)
 });
@@ -309,7 +336,22 @@ var mistCh = svc.GetChapters(mist, out var emb2);
 Check("file chapters", !emb2 && mistCh.Count == 3 && mistCh[2].BookStartTicks == TimeSpan.FromMinutes(40).Ticks);
 
 // ---------- progress tracking via playback events
-void Raise(string evt, object e) => events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
+void Raise(string evt, object e)
+{
+    // Jellyfin keeps the session's now-playing item as a start, a report or a stop comes, before raising its event
+    // (SessionManager.cs 12.4 UpdateNowPlayingItem line 430, RemoveNowPlayingItem line 1137): the fake session manager
+    // keeps nothing, so it is kept here. A test of events out of that order sets it after.
+    if (e is PlaybackStopEventArgs { Session: { } stopped })
+    {
+        stopped.NowPlayingItem = null;
+    }
+    else if (e is PlaybackProgressEventArgs { Session: { } playing, Item: { } item })
+    {
+        playing.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = item.Id };
+    }
+
+    events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
+}
 PlaybackProgressEventArgs Prog(BaseItem item, double minutes, bool paused = false) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, IsPaused = paused, Session = session };
 // The home rows the way the controller asks for them, from the user's books.
 HomeDto Home(int limit, bool nextInSeries, bool includeListenAgain = false) =>
@@ -357,6 +399,41 @@ connected = true;
 Check("auto-resume's seek isn't sent to a device that can't be reached", sentState.Count == 0, sentState.Count.ToString());
 sentState.Clear();
 
+// The listener stops the book before the wait ends (seen live on 12.4: jellyfin-web then threw 'player cannot be null'
+// at the Seek, with nothing playing): the seek isn't sent (dogear-autoresume-seek-after-early-stop).
+Raise("PlaybackStart", start);
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
+await Task.Delay(500);
+Check("auto-resume's seek isn't sent once the listener stopped the book during the wait", sentState.Count == 0, sentState.Count.ToString());
+sentState.Clear();
+
+// Jellyfin raises each event on its own task (EventHelper.QueueEventIfNotNull, 12.4), so they can come out of the order
+// the client's start and stop came in: the session's own record decides. The stop's event first: still no seek.
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
+Raise("PlaybackStart", start);
+session.NowPlayingItem = null; // the stop came last
+await Task.Delay(500);
+Check("auto-resume's seek isn't sent once the listener stopped the book, the stop's event before the start's", sentState.Count == 0, sentState.Count.ToString());
+sentState.Clear();
+// Played again from 0:00: the earlier play's stop event after the new start's doesn't hold its seek back.
+Raise("PlaybackStart", start);
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(3).Ticks, Session = session });
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = phm.Id }; // the start came last
+Sent(() => sentState.Count > 0);
+Check("auto-resume seeks when the book is played again, the earlier play's stop event after the new start's",
+    sentState.Count == 1 && sentState[0].Command == PlaystateCommand.Seek, sentState.Count.ToString());
+sentState.Clear();
+svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false); // the stop at 3:00 moved the place
+// Stopped, then played again within the wait from the listener's own place (Jellyfin's Resume: past 10 s, no seek of its
+// own): the first start's seek isn't sent, though the session plays the file again.
+Raise("PlaybackStart", start);
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(2.4).Ticks, Session = session });
+await Task.Delay(500);
+Check("auto-resume's seek isn't sent once the book was stopped and played again from elsewhere during the wait", sentState.Count == 0, sentState.Count.ToString());
+sentState.Clear();
+svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false);
+
 // ---------- multi-file: listen into file 2, then a client plays the folder from file 1
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(10).Ticks, PlayedToCompletion = true, Session = session });
 await Task.Delay(20);
@@ -375,16 +452,34 @@ Raise("PlaybackProgress", Prog(ch[0], 0.05));
 rp = svc.GetResume(mist, user);
 Check("near-zero report keeps a finished file finished", rp.FileIndex == 1 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks && store.Get(user.Id, ch[0].Id)!.F, $"{rp.FileIndex} {rp.PositionTicks}");
 
+// Stopped by the listener during the wait, within file 1's first seconds: the jump isn't sent, as it would start the
+// book again (dogear-autoresume-seek-after-early-stop). The stops a jump outlives come only once it is held or sent.
+sentPlay.Clear();
+svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
+await Task.Delay(500);
+Check("folder play stopped by the listener during the wait: no jump", sentPlay.Count == 0, sentPlay.Count.ToString());
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false); // the stop at 0:01 isn't the place
+// The earlier play of file 1's stop event after the new folder play's start: the jump still goes.
+sentPlay.Clear();
+svc.ConsumeIntent(user.Id, ch[0].Id);
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(2).Ticks, Session = session });
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id }; // the start came last
+Sent(() => sentPlay.Count > 0);
+Check("folder play jumps when the earlier play's stop event comes after its start's", sentPlay.Count == 1 && sentPlay[0].StartIndex == 1, sentPlay.Count.ToString());
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+
 // Paused during the wait (seen live on 12.4): the jump is a new play, which jellyfin-web plays, so it would undo the
 // Pause. It waits while the session's latest report says file 1 is paused, and goes when file 1 plays again; any other
 // stop drops it (dogear-autoresume-replan-drops-pause). Jellyfin keeps the session's state from its reports
-// (SessionManager.UpdateNowPlayingItem): set here by hand, as the fake session manager keeps nothing.
+// (SessionManager.UpdateNowPlayingItem): Raise keeps its now-playing item, the paused state is set here by hand.
 // A new folder play of file 1, paused during the wait and played again: tells whether no jump came while paused.
 async Task<bool> PausedDuringWait()
 {
     sentPlay.Clear(); sentState.Clear();
     svc.ConsumeIntent(user.Id, ch[0].Id); // the last jump's plan marked file 1 as its own for 30 s: this is a new folder play
-    session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id };
     Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
     session.PlayState.IsPaused = true;
     Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
@@ -497,7 +592,6 @@ Check("folder play paused during the wait: Jellyfin's automated report isn't Pla
 // Pause can set back to playing (SessionInfo.OnProgressTimerCallback, 12.4).
 sentPlay.Clear(); sentState.Clear();
 svc.ConsumeIntent(user.Id, ch[0].Id);
-session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id };
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 session.PlayState.IsPaused = false; // as the automated tick left it
 Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
@@ -583,6 +677,7 @@ Check("reset", !svc.GetResume(mist, user).IsStarted);
 store.Flush();
 var store2 = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
 Check("persisted", store2.Get(user.Id, phm.Id)?.P > 0 && store2.GetBookmarks(user.Id, mist.Id).Count == 1);
+store2.Dispose();
 
 
 // ---------- 1.1: set position without playing
@@ -616,6 +711,7 @@ Check("remove series + revert title", edited.Series is null && edited.Title == "
 Check("an emptied year stays empty", edited.Year is null && mistFolder.ProductionYear is null && svc.GetEditInfo(edited).Year is null, $"{edited.Year} {mistFolder.ProductionYear}");
 var overrides2 = new BookOverrides(paths, NullLogger<BookOverrides>.Instance);
 Check("overrides persisted", overrides2.Get(mist.Key)?.Series == "");
+overrides2.Dispose();
 // An edit whose write fails (dogear-edit-save-ignored; here the write's temporary file has a folder at its name, as a full
 // disk or a read-only folder would fail it): it stays in effect, the store says it isn't saved, and the next write that
 // works saves it, the next change's or the last try at shutdown. It used to be answered as saved and lost at a restart.
@@ -907,6 +1003,7 @@ scanState.Flush();
 Check("scan state persisted", File.Exists(Path.Combine(tmp, "Audiobooks", "scan-state.json")));
 var reloaded = new ScanState(paths, NullLogger<ScanState>.Instance);
 Check("scan state survives restart", reloaded.TriedRecently(multiBook.Key + "|" + multiBook.Title + "|" + multiBook.Author));
+reloaded.Dispose();
 
 // ---------- 1.4: Recently Added = books never started; Continue Listening merges series without duplicates
 var anyBook = index.FindByAnyId(fresh.Id)!;
@@ -951,6 +1048,14 @@ Raise("UserDataSaved", new UserDataSaveEventArgs { UserId = favUser.Id, Item = p
 Check("unfavourited in Jellyfin: shows at once", !svc.ToSummary(phmBook, favUser).IsFavorite);
 Raise("UserDataSaved", new UserDataSaveEventArgs { UserId = favUser.Id, Item = phm, UserData = new UserItemData { Key = "k", IsFavorite = true }, SaveReason = UserDataSaveReason.UpdateUserRating, Keys = new List<string>() });
 Check("favourited again: shows at once", svc.ToSummary(phmBook, favUser).IsFavorite);
+// A favourite saved while the first read of a user's favourites runs, and that read failing, then taken off again before
+// the next read: it doesn't show.
+var failedFavUser = new User("fav-failed", "Default", "Default");
+UserDataSaveEventArgs Favourite(User who, bool on) => new() { UserId = who.Id, Item = phm, UserData = new UserItemData { Key = "k", IsFavorite = on }, SaveReason = UserDataSaveReason.UpdateUserRating, Keys = new List<string>() };
+duringItemIds = () => Raise("UserDataSaved", Favourite(failedFavUser, true));
+var duringFailedRead = svc.ToSummary(phmBook, failedFavUser).IsFavorite;
+Raise("UserDataSaved", Favourite(failedFavUser, false));
+Check("favourites: one saved during a read that fails, then taken off, doesn't show", !duringFailedRead && !svc.ToSummary(phmBook, failedFavUser).IsFavorite);
 
 // ---------- 1.3: Locate (what native view is this?)
 var authorFolder = new Folder { Id = Guid.NewGuid(), Path = Root + "/Brandon Sanderson", Name = "Brandon Sanderson" };
@@ -1201,6 +1306,7 @@ orderFile.Write("\"older\"", 1);
 Check("storage: an older snapshot never overwrites a newer one", orderFile.Read<string>() == "newer");
 orderFile.Delete();
 Check("storage: delete", !File.Exists(orderFile.Path) && orderFile.Read<string>() is null);
+Release(orderFile);
 
 var bmBook = Guid.NewGuid();
 store.AddBookmark(user.Id, bmBook, 3, 100, "copy test");
@@ -1266,13 +1372,23 @@ Check("combine: originals counted", oc == 3 && ob > 0);
 // Jellyfin adds the new file: progress and bookmarks follow
 var newItem = new AudioBook { Id = Guid.NewGuid(), Path = outFile, Name = "Combine Me", RunTimeTicks = TimeSpan.FromSeconds(12).Ticks };
 var newBook = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Representative = newItem, Files = new[] { newItem }, Title = "Combine Me", FolderTitle = "Combine Me", FolderPath = bookDir, DateAdded = DateTime.UtcNow, Keys = new FileKey?[] { new FileKey(1, "combine me.m4b") } };
+// Bookmarks added on the book page between the change and Jellyfin's rescan (it still lists the old files): one by the
+// listener whose bookmarks were recorded, one by a listener who had none (dogear-convert-window-bookmarks).
+store.AddBookmark(user.Id, combBook.Id, 1, TimeSpan.FromSeconds(1).Ticks, "in the window");
+var windowListener = Guid.NewGuid();
+store.AddBookmark(windowListener, combBook.Id, 0, TimeSpan.FromSeconds(2).Ticks, "another listener");
 Check("combine: migration applied once", await combiner.ApplyPendingAsync(new[] { newBook }) == 1 && await combiner.ApplyPendingAsync(new[] { newBook }) == 0);
 Check("combine: position moved to the book position", bookPosBefore > 0 && store.Get(user.Id, newItem.Id)?.P == bookPosBefore && store.Get(user.Id, combItems[1].Id) is null, store.Get(user.Id, newItem.Id)?.P.ToString());
 var movedBm = store.GetBookmarks(user.Id, newItem.Id);
 Check("combine: speed and voice boost moved", svc.ToDetail(newBook, user).Settings is { Speed: 1.3, Boost: true } && store.GetSettings(user.Id, combBook.Id).Book.Speed is null);
 Check("combine: listening history moved", listening.TimesFinished(user.Id, newItem.Id) == 1 && listening.TimesFinished(user.Id, combBook.Id) == 0
     && listening.Snapshot(user.Id).Hours.Values.Sum(h => h.GetValueOrDefault(newItem.Id)) == 600);
-Check("combine: bookmark moved", movedBm.Count == 1 && movedBm[0].FileIndex == 0 && movedBm[0].PositionTicks == TimeSpan.FromSeconds(8).Ticks && store.GetBookmarks(user.Id, combBook.Id).Count == 0);
+Check("combine: bookmark moved", movedBm.Any(b => b.Note == "near the end" && b.FileIndex == 0 && b.PositionTicks == TimeSpan.FromSeconds(8).Ticks) && store.GetBookmarks(user.Id, combBook.Id).Count == 0);
+Check("combine: bookmarks added between the change and the rescan are kept, at their place in the book, whoever added them",
+    movedBm.Count == 2 && movedBm.Any(b => b.Note == "in the window" && b.FileIndex == 0 && b.PositionTicks == TimeSpan.FromSeconds(4).Ticks)
+    && store.GetBookmarks(windowListener, newItem.Id) is [{ Note: "another listener", FileIndex: 0 } otherMark] && otherMark.PositionTicks == TimeSpan.FromSeconds(2).Ticks
+    && store.GetBookmarks(windowListener, combBook.Id).Count == 0,
+    string.Join(",", movedBm.Select(b => $"{b.Note}:{b.FileIndex}:{b.PositionTicks}")) + " | " + string.Join(",", store.GetBookmarks(windowListener, newItem.Id).Select(b => b.Note)));
 var singleNew = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Representative = newItem, Files = new[] { newItem }, Title = "Combine Me", FolderTitle = "Combine Me", FolderPath = bookDir, DateAdded = DateTime.UtcNow };
 // Right after the change Jellyfin still lists the old files until it scans the folder again (seen live on 12.4): the
 // originals stay, and the page is told why (dogear-page-server-reasons).
@@ -1339,7 +1455,7 @@ var lateUsers = Fake<IUserManager>.Create((m, a) =>
 var latePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? Path.Combine(work + "-late") : Common(m, a));
 // An earlier convert's migration of one of the same files, not applied yet: the failed change puts it back.
 var lateEarlier = new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(lateDir, "01 One.m4b"), Path.Combine(lateDir, "02 Two.mp3") }, OldBookId = Guid.NewGuid() };
-new Jellyfin.Plugin.DogEar.Storage.JsonFile(latePaths, "combine-pending.json", NullLogger.Instance).Write(JsonSerializer.Serialize(new[] { lateEarlier }));
+WriteOnce(latePaths, "combine-pending.json", JsonSerializer.Serialize(new[] { lateEarlier }));
 using (var lateCombiner = new M4bCombiner(index, svc, store, overrides, lateUsers, userDataMgr, encoder, libMonitor, sessions, latePaths, NullLogger<M4bCombiner>.Instance))
 {
     Check("combine, a listener during the record: starts", await lateCombiner.StartAsync(lateBook, false, AudioFormat.Aac, default) is null);
@@ -1372,7 +1488,7 @@ var unsavedBook = new Book { Key = unsavedBookDir, Id = unsavedRep.Id, LibraryId
 var unsavedCombinePaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? unsavedWork : Common(m, a));
 // An earlier convert's migration of one of the same files, not applied yet: the failed record must not drop it.
 var unsavedEarlier = new M4bCombiner.PendingMigration { NewPaths = new() { Path.Combine(unsavedBookDir, "01 One.m4b"), Path.Combine(unsavedBookDir, "02 Two.mp3") }, OldBookId = Guid.NewGuid() };
-new Jellyfin.Plugin.DogEar.Storage.JsonFile(unsavedCombinePaths, "combine-pending.json", NullLogger.Instance).Write(JsonSerializer.Serialize(new[] { unsavedEarlier }));
+WriteOnce(unsavedCombinePaths, "combine-pending.json", JsonSerializer.Serialize(new[] { unsavedEarlier }));
 var pendingBlock = Path.Combine(unsavedWork, "Audiobooks", "combine-pending.json.tmp");
 Directory.CreateDirectory(pendingBlock);
 using (var unsavedCombiner = new M4bCombiner(index, svc, store, overrides, Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a)), userDataMgr, encoder, libMonitor, sessions, unsavedCombinePaths, NullLogger<M4bCombiner>.Instance))
@@ -1385,7 +1501,7 @@ using (var unsavedCombiner = new M4bCombiner(index, svc, store, overrides, Fake<
         $"{unsavedStatus.State} {unsavedStatus.Message} | {string.Join(",", Directory.EnumerateFiles(unsavedBookDir, "*", SearchOption.AllDirectories).Select(Path.GetFileName))}");
     Directory.Delete(pendingBlock);
     await unsavedCombiner.ApplyPendingAsync(Array.Empty<Book>()); // the next rebuild writes the list again
-    var unsavedKept = new Jellyfin.Plugin.DogEar.Storage.JsonFile(unsavedCombinePaths, "combine-pending.json", NullLogger.Instance).Read<List<M4bCombiner.PendingMigration>>();
+    var unsavedKept = ReadOnce<List<M4bCombiner.PendingMigration>>(unsavedCombinePaths, "combine-pending.json");
     Check("combine, its record not saved: the earlier migration of the same files it would have replaced is kept",
         unsavedKept is [{ } stillThere] && stillThere.OldBookId == unsavedEarlier.OldBookId, JsonSerializer.Serialize(unsavedKept));
 }
@@ -1809,6 +1925,7 @@ var mxRep = new Folder { Id = Guid.NewGuid(), Path = mxDir, Name = "Mixed Parts"
 var mxBook = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxItems, Title = "Mixed Parts", FolderTitle = "Mixed Parts", Author = "Author", FolderPath = mxDir, DateAdded = DateTime.UtcNow, Keys = mxFiles.Select(f => FileKey.From(new FileInfo(f).Length, f)).ToList() };
 store.Set(user.Id, mxItems[1].Id, TimeSpan.FromSeconds(2).Ticks, false);
 store.AddBookmark(user.Id, mxBook.Id, 0, TimeSpan.FromSeconds(1).Ticks, "first file");
+store.AddBookmark(user.Id, mxBook.Id, 1, TimeSpan.FromSeconds(1).Ticks, "deleted after the change");
 store.SaveSettings(user.Id, mxBook.Id, null, null, true, mxBook.KeyAt(0));
 // Jellyfin marks the first file played (heard twice, in an app of its own): its converted file gets the same mark
 var mxPlayedAt = new DateTime(2026, 11, 3, 20, 15, 0, DateTimeKind.Utc);
@@ -1833,7 +1950,15 @@ var mxNewItems = new List<AudioBook> { FileItem(mxNewFiles[0], 6), FileItem(mxNe
 var mxNew = new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxNewItems, Title = "Mixed Parts", FolderTitle = "Mixed Parts", Author = "Author", FolderPath = mxDir, DateAdded = DateTime.UtcNow, Keys = mxNewItems.Select(i => FileKey.From(new FileInfo(i.Path).Length, i.Path)).ToList() };
 Check("convert each: not applied until the book is exactly the new files", await combiner.ApplyPendingAsync(new[] { new Book { Key = mxDir, Id = mxRep.Id, LibraryId = libId, Representative = mxRep, Files = mxNewItems.Take(2).ToList(), Title = "Mixed Parts", FolderTitle = "Mixed Parts", FolderPath = mxDir, DateAdded = DateTime.UtcNow } }) == 0);
 store.Set(user.Id, mxItems[2].Id, TimeSpan.FromSeconds(1).Ticks, false); // heard meanwhile in the file left as it is: the place moved is still the latest
+// The book keeps its id: on the page meanwhile, the recorded bookmark deleted and another added.
+var mxRecorded = store.GetBookmarks(user.Id, mxBook.Id).Single(b => b.Note == "deleted after the change").Id;
+store.DeleteBookmark(user.Id, mxBook.Id, mxRecorded);
+store.AddBookmark(user.Id, mxBook.Id, 2, TimeSpan.FromSeconds(2).Ticks, "added since");
 Check("convert each: migration applied", await combiner.ApplyPendingAsync(new[] { mxNew }) == 1);
+var mxWindowMarks = store.GetBookmarks(user.Id, mxBook.Id);
+Check("convert each: a bookmark added between the change and the rescan is kept, and one deleted then stays deleted",
+    mxWindowMarks.Count == 2 && mxWindowMarks.Single(b => b.Note != "first file") is { Note: "added since", FileIndex: 2 } mxSince && mxSince.PositionTicks == TimeSpan.FromSeconds(2).Ticks,
+    string.Join(",", mxWindowMarks.Select(b => $"{b.Note}:{b.FileIndex}:{b.PositionTicks}")));
 Check("convert each: position moved to the same place in the new file", store.Get(user.Id, mxNewItems[1].Id)?.P == TimeSpan.FromSeconds(2).Ticks && store.Get(user.Id, mxItems[1].Id) is null
     && svc.GetResume(mxNew, user) is { FileIndex: 1, BookPositionTicks: var mxAt } && mxAt == TimeSpan.FromSeconds(8).Ticks);
 Check("convert each: Jellyfin gets the time the place is kept at (past the file heard meanwhile), so its own resume row agrees",
@@ -1870,7 +1995,7 @@ catch (Exception ex) { pmFailed = "threw " + ex.Message; }
 failRead = null;
 Check("convert marks: a read from Jellyfin that fails takes the index's copy, doesn't fail the convert after its encode, and isn't tried again",
     pmFailed == "0:1,1:3" && pmIndexOnly && itemReads == 1, $"{pmFailed} {pmIndexOnly} reads {itemReads}");
-var mxMarks = store.GetBookmarks(user.Id, mxRep.Id);
+var mxMarks = store.GetBookmarks(user.Id, mxRep.Id).Where(b => b.Note == "first file").ToList();
 Check("convert each: bookmark follows its new file, the book keeps its voice boost", mxMarks.Count == 1 && mxMarks[0].FileIndex == 0 && mxMarks[0].PositionTicks == TimeSpan.FromSeconds(1).Ticks
     && mxMarks[0].Key?.Name == "01 one.mp3" && svc.ToDetail(mxNew, user).Settings is { Boost: true });
 var mxEdit = overrides.Get(mxDir);
@@ -1932,7 +2057,7 @@ var yoPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConf
 var yoItem = FileItem("/x/year-one/Year One.m4b", 10, "Year One");
 var yoPending = new M4bCombiner.PendingMigration { NewPath = yoItem.Path, NewPaths = new() { yoItem.Path }, OldBookId = Guid.NewGuid(), OldFileIds = new() { Guid.NewGuid() } };
 yoPending.Positions.Add(new M4bCombiner.PendingPosition { UserId = user.Id, Finished = true, LastActivityUtc = DateTime.MinValue.AddDays(1) });
-new Jellyfin.Plugin.DogEar.Storage.JsonFile(yoPaths, "combine-pending.json", NullLogger.Instance).Write(JsonSerializer.Serialize(new[] { yoPending }));
+WriteOnce(yoPaths, "combine-pending.json", JsonSerializer.Serialize(new[] { yoPending }));
 using (var yoCombiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, yoPaths, NullLogger<M4bCombiner>.Instance))
 {
     var yoBook = new Book { Key = "/x/year-one", Id = yoItem.Id, LibraryId = libId, Representative = yoItem, Files = new[] { yoItem }, Title = "Year One", FolderTitle = "Year One", FolderPath = "/x/year-one", DateAdded = DateTime.UtcNow };
@@ -2362,6 +2487,28 @@ Check("a book split across two folders: each bookmark goes with its file, none i
     phlebas.Id != games.Id && store.GetBookmarks(user.Id, phlebas.Id).Any(b => b.Note == "Horza" && b.FileIndex == 0) && store.GetBookmarks(user.Id, games.Id).Any(b => b.Note == "Gurgeh" && b.FileIndex == 0) && store.GetBookmarks(user.Id, duo.Id).Count == 0,
     $"{string.Join(",", store.GetBookmarks(user.Id, phlebas.Id).Select(b => b.Note))} | {string.Join(",", store.GetBookmarks(user.Id, games.Id).Select(b => b.Note))}");
 
+// ---------- a file added to a book's folder: the book keeps its id, and each bookmark stays on its own file
+// (dogear-bookmarks-shift-files-change). One without a file key (older data) stays by number.
+var trioPath = $"{Root}/Ursula K. Le Guin/The Lathe of Heaven";
+var trio = Enumerable.Range(1, 3).Select(n => { var f = Ab($"{trioPath}/0{n} Part {n}.mp3", 30, name: $"Part {n}"); f.Size = 66_000_000 + n; return f; }).ToList();
+var trioFolder = new Folder { Id = Guid.NewGuid(), Path = trioPath, Name = "The Lathe of Heaven" };
+folders.Add(trioFolder); allItems.AddRange(trio);
+index.Invalidate();
+var trioBook = index.FindByAnyId(trio[0].Id)!;
+store.AddBookmark(user.Id, trioBook.Id, 1, TimeSpan.FromMinutes(7).Ticks, "Orr dreams", trioBook.KeyAt(1));
+store.AddBookmark(user.Id, trioBook.Id, 2, TimeSpan.FromMinutes(8).Ticks, "no file key");
+var prologue = Ab($"{trioPath}/00 Prologue.mp3", 5, name: "Prologue"); prologue.Size = 66_000_000;
+allItems.Add(prologue);
+index.Invalidate();
+await renames.MigrateAsync();
+var trioAfter = index.FindByAnyId(trio[0].Id)!;
+var trioMarks = store.GetBookmarks(user.Id, trioAfter.Id);
+Check("a file added to a book's folder: the book keeps its id, a bookmark stays on its file; one with no file key stays by number",
+    trioAfter.Id == trioBook.Id && trioAfter.Files.Count == 4 && trioMarks.Any(b => b.Note == "Orr dreams" && b.FileIndex == 2) && trioMarks.Any(b => b.Note == "no file key" && b.FileIndex == 2),
+    string.Join(",", trioMarks.Select(b => b.Note + ":" + b.FileIndex)));
+folders.Remove(trioFolder); allItems.Remove(prologue); trio.ForEach(f => allItems.Remove(f));
+index.Invalidate();
+
 // ---------- Identify: the picked match replaces the previous one's leftovers; automatic runs keep an admin's cover
 System.Net.Http.IHttpClientFactory Http(System.Net.Http.HttpMessageHandler h) => Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(h, disposeHandler: false)); // as Jellyfin's factory: lookups dispose their client
 BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary)
@@ -2785,6 +2932,7 @@ Check("unreadable data file: read as empty, kept aside", brokenFile.Read<Diction
     && Directory.GetFiles(Path.Combine(tmp, "Audiobooks"), "broken-test.json.unreadable-*").Length == 1);
 brokenFile.Write("{\"a\":1}");
 Check("unreadable data file: the copy survives the next save", Directory.GetFiles(Path.Combine(tmp, "Audiobooks"), "broken-test.json.unreadable-*").Length == 1 && brokenFile.Read<Dictionary<string, int>>()?["a"] == 1);
+Release(brokenFile);
 
 // ---------- edits: the store hands out copies
 overrides.Set("/copy/test", new BookOverride { Title = "Stored", Genres = new[] { "A" } });
@@ -2838,6 +2986,7 @@ Check("settings: per user", store.GetSettings(other.Id, setBook.Id) is ({ Speed:
 store.Flush();
 var storeAgain = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
 Check("settings: saved with progress", storeAgain.GetSettings(user.Id, setBook.Id) is ({ Speed: 1.25, Boost: true }, 1.25));
+storeAgain.Dispose();
 var renamedAway = Guid.NewGuid();
 store.SaveSettings(user.Id, renamedAway, 2.0, null, null, null);
 store.Flush();
@@ -2846,6 +2995,7 @@ store.Flush();
 var storeMoved = new ProgressStore(paths, NullLogger<ProgressStore>.Instance);
 Check("settings: moved onto a book with its own, the old ones are gone from the file too", movedOnto == 0 && storeMoved.GetSettings(user.Id, renamedAway).Book.Speed is null
     && storeMoved.GetSettings(user.Id, setBook.Id).Book.Speed == 1.25, storeMoved.GetSettings(user.Id, renamedAway).Book.Speed?.ToString());
+storeMoved.Dispose();
 store.SaveSleep(user.Id, "30", 22);
 store.SaveSleep(user.Id, "chapter", null);
 Check("sleep timer: the last choice and the bedtime hour, the user's for every book", svc.ToDetail(index.FindByAnyId(hp[1].Id)!, user).Settings is { SleepTimer: "chapter", BedtimeHour: 22 }
@@ -2960,6 +3110,112 @@ await Task.WhenAll(addingAgain, waiting);
 Check("recently added: a pass that waits for another works on the settings as they are when it starts (switched off meanwhile: taken out again)",
     !midConfig.LatestItemsExcludes.Contains(libId) && dogEarPlugin.Configuration.ExcludedForUsers.Length == 0, string.Join(",", midConfig.LatestItemsExcludes));
 dogEarPlugin.UpdateConfiguration(FromPage(c => { c.SkipBackSeconds = 17; c.HideNativeRecentlyAdded = true; }));
+
+// ---------- stored data: what stays as it is when a read fails (pins, before the read rule changes how files are read)
+// Each in a data folder of its own. A file held open with FileShare.None, as another process holding it or a stalled
+// mount would: on Linux .NET's lock stops every other open of it, and doesn't stop a rename.
+string DataDirWith(params (string Name, string Text)[] files)
+{
+    var dir = Directory.CreateTempSubdirectory("abp-stored").FullName;
+    Directory.CreateDirectory(Path.Combine(dir, "Audiobooks"));
+    foreach (var (name, text) in files)
+    {
+        File.WriteAllText(Path.Combine(dir, "Audiobooks", name), text);
+    }
+
+    return dir;
+}
+
+IApplicationPaths PathsAt(string dir) => Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? dir : Common(m, a));
+FileStream Hold(string dir, string name) => new(Path.Combine(dir, "Audiobooks", name), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+string[] KeptAside(string dir, string name) => Directory.GetFiles(Path.Combine(dir, "Audiobooks"), name + ".unreadable-*");
+
+var noFileDir = DataDirWith();
+using (var noFileStore = new ProgressStore(PathsAt(noFileDir), NullLogger<ProgressStore>.Instance))
+{
+    var startedEmpty = noFileStore.Get(user.Id, phm.Id) is null;
+    noFileStore.Set(user.Id, phm.Id, 1234, false, null);
+    noFileStore.Flush();
+    Check("stored data: a store with no file starts fresh and saves",
+        startedEmpty && File.ReadAllText(Path.Combine(noFileDir, "Audiobooks", "progress.json")).Contains(user.Id.ToString(), StringComparison.Ordinal));
+}
+
+var corruptDir = DataDirWith(("progress.json", "{ not json"));
+using (var corruptStore = new ProgressStore(PathsAt(corruptDir), NullLogger<ProgressStore>.Instance))
+{
+    var startedFresh = corruptStore.Get(user.Id, phm.Id) is null && KeptAside(corruptDir, "progress.json").Length == 1;
+    corruptStore.Set(user.Id, phm.Id, 1234, false, null);
+    corruptStore.Flush();
+    Check("stored data: a store's broken file is kept aside, the store starts fresh and saves",
+        startedFresh && KeptAside(corruptDir, "progress.json").Length == 1
+        && File.ReadAllText(Path.Combine(corruptDir, "Audiobooks", "progress.json")).Contains(user.Id.ToString(), StringComparison.Ordinal));
+}
+
+// The library list read again once its minute is up (here the cached list made older by hand), and that read failing:
+// the list read before stays.
+var librariesBefore = index.GetLibraries().Select(l => l.Id).ToList();
+var cachedLibraries = typeof(BookIndex).GetField("_libraries", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(index)!;
+cachedLibraries.GetType().GetField("<Read>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(cachedLibraries, DateTime.UtcNow.AddHours(-1));
+failVirtualFolders = true;
+var librariesDuring = index.GetLibraries().Select(l => l.Id).ToList();
+failVirtualFolders = false;
+Check("stored data: a failed read of the library list keeps the list read before", librariesBefore.Count == 1 && librariesDuring.SequenceEqual(librariesBefore), string.Join(",", librariesDuring));
+
+// Jellyfin's own Mark played and Play from beginning, through a book's progress whose file is held at start: they write
+// Jellyfin's played flag and place, as playback does.
+var leaver = new User("leaver", "Default", "Default");
+var leaverConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var leaverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { leaver },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = leaverConfig },
+    "UpdateConfigurationAsync" => Record(() => leaverConfig = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var leaverIntegration = new LibraryIntegration(leaverUsers, index, NullLogger<LibraryIntegration>.Instance);
+await leaverIntegration.ApplyAsync();
+var leaverAdded = leaverConfig.LatestItemsExcludes.Contains(libId) && dogEarPlugin.Configuration.ExcludedForUsers.Any(r => r.UserId == leaver.Id);
+var heldDir = DataDirWith(("progress.json", "{}"));
+using (var heldProgress = Hold(heldDir, "progress.json"))
+using (var heldStore = new ProgressStore(PathsAt(heldDir), NullLogger<ProgressStore>.Instance))
+{
+    var heldSvc = new BookService(index, heldStore, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance);
+    heldSvc.JustFinishedLifetime = TimeSpan.Zero;
+    var heldListener = new User("held-listener", "Default", "Default");
+    heldSvc.MarkFinished(phmBook, heldListener, byHand: false);
+    var finishedThen = userData.TryGetValue((heldListener.Id, phm.Id), out var heldFinished) && heldFinished.Played;
+    heldSvc.AwaitStartOver(phmBook, heldListener, "dev1");
+    heldSvc.StartedPlaying(phmBook, heldListener, "dev1");
+    var restarted = userData[(heldListener.Id, phm.Id)] is { Played: false, PlaybackPositionTicks: 0 };
+    Check("stored data: with the progress file held, the player's finish and Play from beginning write Jellyfin's played flag and place",
+        finishedThen && restarted, $"{finishedThen} {restarted}");
+
+    // The uninstall takes out the Recently Added exclusions DogEar added, whatever data file is held.
+    typeof(LibraryIntegration).GetMethod("OnUninstalling", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(leaverIntegration, new object?[] { null, EventArgs.Empty });
+    Check("stored data: with the progress file held, an uninstall takes out the exclusions DogEar added",
+        leaverAdded && !leaverConfig.LatestItemsExcludes.Contains(libId) && !dogEarPlugin.Configuration.ExcludedForUsers.Any(r => r.UserId == leaver.Id),
+        $"{leaverAdded} {string.Join(",", leaverConfig.LatestItemsExcludes)}");
+}
+
+// Settings that are there but broken, with no copy beside them: the plugin runs on the defaults until an admin saves,
+// and an edit goes through meanwhile, saved, as on any settings.
+var brokenSettingsDir = Directory.CreateTempSubdirectory("abp-settings").FullName;
+File.WriteAllText(Path.Combine(brokenSettingsDir, "Jellyfin.Plugin.DogEar.xml"), "<PluginConfiguration><SkipBackSeconds>");
+var brokenSettingsPaths = Fake<IApplicationPaths>.Create((m, a) => m.Name is "get_PluginConfigurationsPath" or "get_PluginsPath" ? brokenSettingsDir : Common(m, a));
+var brokenSettingsPlugin = new Jellyfin.Plugin.DogEar.Plugin(brokenSettingsPaths, xmlFiles, Fake<MediaBrowser.Common.Plugins.IPluginManager>.Create(Common), NullLogger<Jellyfin.Plugin.DogEar.Plugin>.Instance);
+var pinItem = Ab($"{Root}/Pin Author/Pinned Book/Pinned Book.m4b", 60, mixed: false, name: "Pinned Book");
+pinItem.Size = 77_000_001;
+allItems.Add(pinItem);
+index.Invalidate();
+var pinBook = index.FindByAnyId(pinItem.Id)!;
+await svc.EditAsync(pinBook, new EditRequest { Title = "Pinned Book", Overview = "Edited on broken settings." }, default);
+Check("stored data: broken settings with no copy: an edit is saved",
+    brokenSettingsPlugin.SettingsUnread && pinItem.Overview == "Edited on broken settings." && overrides.Get(pinBook.Key) is not null && !overrides.Unsaved, pinItem.Overview);
+typeof(Jellyfin.Plugin.DogEar.Plugin).GetProperty(nameof(Jellyfin.Plugin.DogEar.Plugin.Instance))!.SetValue(null, dogEarPlugin);
+((object)brokenSettingsPlugin as IDisposable)?.Dispose();
+allItems.Remove(pinItem);
+overrides.Set(pinBook.Key, new BookOverride());
+index.Invalidate();
 
 // ---------- listening history: time listened, finishes, stats
 var t0 = new DateTime(2026, 3, 15, 12, 0, 0, DateTimeKind.Utc);
@@ -3277,6 +3533,7 @@ Check("new in series: in the library, it isn't new any more", news.For(user, 10)
 await news.CheckAsync(default);
 var newsAgain = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: kept across restarts", newsAgain.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }) && await newsAgain.CheckAsync(default) == 0);
+Release(newsAgain);
 // A box set ("1-3") listed before box sets had their own key was recorded under its first number: not news after the update.
 var newsFile = Path.Combine(tmp, "Audiobooks", "new-in-series.json");
 File.WriteAllText(newsFile, File.ReadAllText(newsFile).Replace("\"RangesKeyed\":true", "\"RangesKeyed\":false", StringComparison.Ordinal));
@@ -3285,6 +3542,7 @@ Listing(("B0CTIME001", "1", "BK_A", "Children of Time", "2016-06-02"), ("B0CRUIN
     ("B0CTOMOR05", "5", "BK_A", "Children of Tomorrow", tomorrow), ("B0CBOXED13", "1-3", "BK_A", "The Children of Time Trilogy", "2024-01-01"));
 var newsUpdated = new NewInSeries(newsLookup, svc, everyone, paths, NullLogger<NewInSeries>.Instance);
 Check("new in series: a box set recorded before the update isn't news", await newsUpdated.CheckAsync(default) == 0 && newsUpdated.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "4" }));
+Release(newsUpdated);
 Check("new in series: a box set new since the last look is new, beside book 1", await news.CheckAsync(default) == 1 && news.For(user, 10).Select(n => n.Sequence).SequenceEqual(new[] { "1-3", "4" }),
     string.Join(",", news.For(user, 10).Select(n => n.Sequence)));
 Jellyfin.Plugin.DogEar.Plugin.Config.ShowNewInSeriesShelf = false;
@@ -3292,6 +3550,19 @@ Check("new in series: off: no row, no check, nothing marked New on a series page
     && news.NewAsins("Children of Time", ctBook.Author).Count == 0);
 Jellyfin.Plugin.DogEar.Plugin.Config.ShowNewInSeriesShelf = true;
 newsLookup.ListingLifetime = TimeSpan.FromHours(12);
+
+// The libraries of one user can't be read (the first the check looks at): the daily check still looks at the others',
+// and records the series they started.
+TestRoot.Failing.Add(stranger.Id);
+var oneFailingDir = DataDirWith();
+var strangerFirst = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { stranger, user } : Common(m, a));
+var oneFailingNews = new NewInSeries(newsLookup, svc, strangerFirst, PathsAt(oneFailingDir), NullLogger<NewInSeries>.Instance);
+await oneFailingNews.CheckAsync(default);
+Release(oneFailingNews);
+TestRoot.Failing.Remove(stranger.Id);
+var oneFailingFile = Path.Combine(oneFailingDir, "Audiobooks", "new-in-series.json");
+Check("new in series: one user's libraries can't be read: the check still looks at the other users",
+    File.Exists(oneFailingFile) && File.ReadAllText(oneFailingFile).Contains("Children of Time", StringComparison.Ordinal));
 
 // ---------- the chapter editor (admins): into Jellyfin and the book's override, which wins over what is read later
 var edFile = Ab($"{Root}/Octavia E. Butler/Kindred/Kindred.m4b", 200, mixed: false, name: "Kindred"); edFile.Size = 88_000_001;
@@ -3365,6 +3636,116 @@ Check("chapter editor: a metadata edit keeps the chapters", Chs(edBook) == edExp
 var edCopy = overrides.Get(edBook.Key)!;
 edCopy.Chapters!.Marks![0] = new[] { new ChapterMark { Title = "Changed, not saved" } };
 Check("chapter editor: the store hands out copies of the chapters too", overrides.Get(edBook.Key)!.Chapters!.Marks![0][0].Title == "Part One");
+// An edit of the description alone doesn't pin the author, the series or its number (the dialog sends them all): a later
+// rename of the author's or the series' folder shows, once the edit is carried over to the new path (as RenameTracker
+// does). A series cleared or changed by the edit, and a number changed, are still kept (dogear-edit-pins-layout).
+var layoutFile = Ab($"{Root}/Pin Author/Pin Series/2 - Pin Book/Pin Book.m4b", 30, mixed: false, name: "Pin Book");
+allItems.Add(layoutFile);
+index.Invalidate();
+var layoutBook = index.FindByAnyId(layoutFile.Id)!;
+await svc.EditAsync(layoutBook, new EditRequest { Title = layoutBook.Title, Author = layoutBook.Author, Series = layoutBook.Series, SeriesIndex = layoutBook.SeriesIndex, Overview = "Only this changed" }, default);
+var layoutKept = overrides.Get(layoutBook.Key)!;
+layoutFile.Path = $"{Root}/Renamed Author/Renamed Series/2 - Pin Book/Pin Book.m4b";
+index.Invalidate();
+overrides.Set(index.FindByAnyId(layoutFile.Id)!.Key, layoutKept);
+index.Invalidate();
+var layoutRenamed = index.FindByAnyId(layoutFile.Id)!;
+var layoutShows = (layoutRenamed.Author, layoutRenamed.Series, layoutRenamed.SeriesIndex, layoutKept.Overview);
+// Jellyfin's item keeps the author and the series the edit didn't change (written from the folder's when not stored).
+var layoutItem = (layoutFile.SeriesName, string.Join(",", peopleOf.GetValueOrDefault(layoutFile.Id, new()).Where(p => p.Type == Jellyfin.Data.Enums.PersonKind.Author).Select(p => p.Name)));
+await svc.EditAsync(layoutRenamed, new EditRequest { Title = layoutRenamed.Title, Author = layoutRenamed.Author, Series = "", SeriesIndex = layoutRenamed.SeriesIndex }, default);
+index.Invalidate();
+var layoutCleared = index.FindByAnyId(layoutFile.Id)!.Series;
+await svc.EditAsync(layoutRenamed, new EditRequest { Title = layoutRenamed.Title, Author = "Other Author", Series = "Renamed Series", SeriesIndex = 5 }, default);
+index.Invalidate();
+var layoutChanged = index.FindByAnyId(layoutFile.Id)!;
+Check("edit: a description edit doesn't pin author, series or number: renamed folders show; a cleared series, another author and number are kept",
+    layoutShows == ("Renamed Author", "Renamed Series", 2m, "Only this changed") && layoutItem == ("Pin Series", "Pin Author") && layoutCleared is null
+    && (layoutChanged.Author, layoutChanged.Series, layoutChanged.SeriesIndex) == ("Other Author", "Renamed Series", 5m),
+    $"{layoutShows} {layoutItem} {layoutCleared} {layoutChanged.Author} {layoutChanged.Series} {layoutChanged.SeriesIndex}");
+allItems.Remove(layoutFile);
+index.Invalidate();
+
+// A series the edit gave a book whose folders give none stays kept at the next edit, though the item now carries it
+// (the index reads a series from the item when the folders give none), so a refresh that changes the item's series
+// doesn't lose it (final review round).
+var ownSeriesFile = Ab($"{Root}/Own Author/Own Book/Own Book.m4b", 30, mixed: false, name: "Own Book");
+allItems.Add(ownSeriesFile);
+index.Invalidate();
+var ownSeriesBook = index.FindByAnyId(ownSeriesFile.Id)!;
+await svc.EditAsync(ownSeriesBook, new EditRequest { Title = ownSeriesBook.Title, Author = ownSeriesBook.Author, Series = "Saga", SeriesIndex = 2 }, default);
+index.Invalidate();
+ownSeriesBook = index.FindByAnyId(ownSeriesFile.Id)!;
+await svc.EditAsync(ownSeriesBook, new EditRequest { Title = ownSeriesBook.Title, Author = ownSeriesBook.Author, Series = ownSeriesBook.Series, SeriesIndex = ownSeriesBook.SeriesIndex, Overview = "Narrator only" }, default);
+ownSeriesFile.SeriesName = null; // a metadata refresh replaced it
+index.Invalidate();
+var ownSeriesShows = index.FindByAnyId(ownSeriesFile.Id)!;
+Check("edit: a series the edit gave a book outside any series folder is still kept after another edit and a refresh",
+    (ownSeriesShows.Series, ownSeriesShows.SeriesIndex) == ("Saga", 2m), $"{ownSeriesShows.Series} {ownSeriesShows.SeriesIndex}");
+allItems.Remove(ownSeriesFile);
+
+// The same where the series folder's name cleans to nothing ("[MP3]"): its series is the item's own too (review).
+var bracketFile = Ab($"{Root}/Bracket Author/[MP3]/Bracket Book/Bracket Book.m4b", 30, mixed: false, name: "Bracket Book");
+allItems.Add(bracketFile);
+index.Invalidate();
+var bracketBook = index.FindByAnyId(bracketFile.Id)!;
+await svc.EditAsync(bracketBook, new EditRequest { Title = bracketBook.Title, Author = bracketBook.Author, Series = "Saga", SeriesIndex = 2 }, default);
+index.Invalidate();
+bracketBook = index.FindByAnyId(bracketFile.Id)!;
+await svc.EditAsync(bracketBook, new EditRequest { Title = bracketBook.Title, Author = bracketBook.Author, Series = bracketBook.Series, SeriesIndex = bracketBook.SeriesIndex, Overview = "Narrator only" }, default);
+bracketFile.SeriesName = null;
+index.Invalidate();
+var bracketShows = index.FindByAnyId(bracketFile.Id)!.Series;
+Check("edit: a series the edit gave a book whose series folder's name cleans to nothing is still kept after another edit and a refresh",
+    bracketShows == "Saga", $"{bracketShows}");
+allItems.Remove(bracketFile);
+
+// A description edit doesn't pin a metadata series that carries stray spaces (the dialog sends it trimmed) (review).
+var spacedFile = Ab($"{Root}/Spaced Author/Spaced Book/Spaced Book.m4b", 30, mixed: false, name: "Spaced Book");
+spacedFile.SeriesName = "Foundation ";
+allItems.Add(spacedFile);
+index.Invalidate();
+var spacedBook = index.FindByAnyId(spacedFile.Id)!;
+await svc.EditAsync(spacedBook, new EditRequest { Title = spacedBook.Title, Author = spacedBook.Author, Series = spacedBook.Series?.Trim(), SeriesIndex = spacedBook.SeriesIndex, Overview = "Only this" }, default);
+var spacedKept = overrides.Get(spacedBook.Key)!.Series;
+Check("edit: a description edit doesn't pin a metadata series with stray spaces", spacedKept is null, $"'{spacedKept}'");
+allItems.Remove(spacedFile);
+index.Invalidate();
+
+// A number edited in the folder's series follows the folder (the user's choice, 20 Dec): a series folder renamed keeps
+// the book in it, and after a move to another series' folder the edited number shows there.
+var numberFile = Ab($"{Root}/Num Author/Num Series/3 - Num Book/Num Book.m4b", 30, mixed: false, name: "Num Book");
+allItems.Add(numberFile);
+index.Invalidate();
+var numberBook = index.FindByAnyId(numberFile.Id)!;
+await svc.EditAsync(numberBook, new EditRequest { Title = numberBook.Title, Author = numberBook.Author, Series = numberBook.Series, SeriesIndex = 3.5m }, default);
+var numberKept = overrides.Get(numberBook.Key)!;
+numberFile.Path = $"{Root}/Num Author/Renamed Num Series/3 - Num Book/Num Book.m4b";
+index.Invalidate();
+overrides.Set(index.FindByAnyId(numberFile.Id)!.Key, numberKept);
+index.Invalidate();
+var numberRenamed = index.FindByAnyId(numberFile.Id)!;
+Check("edit: a number edited in the folder's series follows a rename of the series folder",
+    (numberRenamed.Series, numberRenamed.SeriesIndex, numberKept.Series) == ("Renamed Num Series", 3.5m, null), $"{numberRenamed.Series} {numberRenamed.SeriesIndex} {numberKept.Series}");
+allItems.Remove(numberFile);
+index.Invalidate();
+
+// A series from the item's metadata (no series folder) that the edit clears stays cleared after a refresh brings it back
+// (final review round, fix-only: pinned).
+var clearFile = Ab($"{Root}/Clear Author/Clear Book/Clear Book.m4b", 30, mixed: false, name: "Clear Book");
+clearFile.SeriesName = "Foundation";
+allItems.Add(clearFile);
+index.Invalidate();
+var clearBook = index.FindByAnyId(clearFile.Id)!;
+var clearBefore = clearBook.Series;
+await svc.EditAsync(clearBook, new EditRequest { Title = clearBook.Title, Author = clearBook.Author, Series = "", SeriesIndex = null }, default);
+clearFile.SeriesName = "Foundation"; // a metadata refresh brought it back
+index.Invalidate();
+var clearShows = index.FindByAnyId(clearFile.Id)!.Series;
+Check("edit: a metadata series the edit cleared stays cleared after a refresh brings it back", clearBefore == "Foundation" && clearShows is null, $"{clearBefore} {clearShows}");
+allItems.Remove(clearFile);
+index.Invalidate();
+
 var edits = new EditController(svc, users, meta) { ControllerContext = controller.ControllerContext };
 Check("chapter editor: the endpoint refuses a bad list", edits.SaveChapters(edBook.Id, new ChaptersEditRequest()) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult);
 Check("sleep timer: the settings endpoint refuses a timer that isn't minutes or \"chapter\", and a bedtime past 23",
@@ -3680,6 +4061,7 @@ List<BaseItem> SlowItems(InternalItemsQuery q) => q.ParentId != libId ? new List
     : q.IncludeItemTypes.Contains(BaseItemKind.Folder) ? slowBooks.Select(b => (BaseItem)b.Folder).ToList() : slowBooks.SelectMany(b => b.Parts).Cast<BaseItem>().ToList();
 var slowLibrary = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
+    "GetVirtualFolders" when failVirtualFolders => throw new IOException("a library's options file can't be read"),
     "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
     "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => SlowItems(q),
     "FindByPath" => slowBooks.Select(b => b.Folder).FirstOrDefault(f => f.Path == (string)a![0]!),
@@ -3833,6 +4215,1428 @@ Check("auto-resume: the device's name can't start log lines", resumeLines.Count 
 sessionList.Remove(diagSession);
 
 // ---------- two copies of the plugin in one server (TwoCopies.cs)
+// ---------- stored data: a file that is there but can't be read is never written over, and is read again (R4)
+// The intervals, hooks and opener are reached by name: on a version without them nothing is set, and the checks fail on
+// what the stores do.
+var dogEarAssembly = typeof(Jellyfin.Plugin.DogEar.Storage.JsonFile).Assembly;
+void SetStatic(string type, string name, object? value) =>
+    dogEarAssembly.GetType(type)?.GetProperty(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.SetValue(null, value);
+object? GetStatic(string type, string name) =>
+    dogEarAssembly.GetType(type)?.GetProperty(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null);
+const string JsonFileType = "Jellyfin.Plugin.DogEar.Storage.JsonFile";
+const string StoredReadType = "Jellyfin.Plugin.DogEar.Storage.StoredRead";
+var (readAgainFirst, readAgainEvery) = (GetStatic(JsonFileType, "ReadAgainFirst"), GetStatic(JsonFileType, "ReadAgainEvery"));
+SetStatic(JsonFileType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
+SetStatic(JsonFileType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
+bool Soon(Func<bool> cond, int ms = 3000) => SpinWait.SpinUntil(cond, ms);
+string DataFile(string dir, string name) => Path.Combine(dir, "Audiobooks", name);
+var alice = Guid.NewGuid();
+var bob = Guid.NewGuid();
+// A data folder whose progress.json holds alice's place in Project Hail Mary.
+string WithAlice()
+{
+    var dir = DataDirWith();
+    using var first = new ProgressStore(PathsAt(dir), NullLogger<ProgressStore>.Instance);
+    first.Set(alice, phm.Id, 4321, false, null);
+    first.Flush();
+    return dir;
+}
+
+// U1: progress.json held at start (a lock, a stalled mount): kept as it is, read once it can be, with alice's place in it;
+// the place recorded meanwhile is dropped (the file wins, R4 decision 1). It was moved aside and everyone's places lost.
+var heldAtStart = WithAlice();
+var aliceFile = File.ReadAllText(DataFile(heldAtStart, "progress.json"));
+var u1Hold = Hold(heldAtStart, "progress.json");
+using (var u1Store = new ProgressStore(PathsAt(heldAtStart), NullLogger<ProgressStore>.Instance))
+{
+    var emptyWhileHeld = u1Store.Get(alice, phm.Id) is null;
+    u1Store.Set(bob, phm.Id, 99, false, null);
+    u1Store.Flush();
+    u1Hold.Position = 0;
+    var untouchedWhileHeld = new StreamReader(u1Hold, leaveOpen: true).ReadToEnd() == aliceFile; // read through the hold
+    u1Hold.Dispose();
+    var readAgain = Soon(() => u1Store.Get(alice, phm.Id) is not null);
+    Check("stored data: a progress file held at start is kept, nothing saved over it, and read again once let go: everyone's places there",
+        emptyWhileHeld && untouchedWhileHeld && readAgain && u1Store.Get(alice, phm.Id)?.P == 4321 && KeptAside(heldAtStart, "progress.json").Length == 0,
+        $"{emptyWhileHeld} {untouchedWhileHeld} {readAgain} {KeptAside(heldAtStart, "progress.json").Length}");
+    Check("stored data: a place recorded while the file couldn't be read is dropped once it reads (the file wins)", u1Store.Get(bob, phm.Id) is null);
+}
+
+// A file where the data folder goes: the stores are built (their constructors threw, and with them Jellyfin's start),
+// save nothing meanwhile, and once it is gone they read (no file, twice: a fresh start, what they hold saved) and a
+// cover can be saved.
+var blockedRoot = Directory.CreateTempSubdirectory("abp-blocked").FullName;
+File.WriteAllText(Path.Combine(blockedRoot, "Audiobooks"), "a file where the data folder goes");
+Exception? blockedThrew = null;
+ProgressStore? blockedStore = null;
+BookOverrides? blockedEdits = null;
+try
+{
+    blockedStore = new ProgressStore(PathsAt(blockedRoot), NullLogger<ProgressStore>.Instance);
+    blockedEdits = new BookOverrides(PathsAt(blockedRoot), NullLogger<BookOverrides>.Instance);
+}
+catch (Exception ex)
+{
+    blockedThrew = ex;
+}
+
+if (blockedStore is not null && blockedEdits is not null)
+{
+    blockedStore.Set(alice, phm.Id, 777, false, null);
+    blockedStore.Flush();
+    blockedEdits.Set("/blocked/book", new BookOverride { Title = "Kept in memory" });
+    var unsavedWhileBlocked = blockedEdits.Unsaved && File.Exists(Path.Combine(blockedRoot, "Audiobooks"));
+    File.Delete(Path.Combine(blockedRoot, "Audiobooks"));
+    var savedOnce = Soon(() => File.Exists(DataFile(blockedRoot, "overrides.json")) && File.Exists(DataFile(blockedRoot, "progress.json")) && !blockedEdits.Unsaved);
+    Check("stored data: a file where the data folder goes: the stores are built, save nothing, and save what they hold once the folder can be made",
+        unsavedWhileBlocked && savedOnce && File.ReadAllText(DataFile(blockedRoot, "overrides.json")).Contains("Kept in memory", StringComparison.Ordinal)
+        && File.ReadAllText(DataFile(blockedRoot, "progress.json")).Contains(alice.ToString(), StringComparison.Ordinal)
+        && Directory.Exists(blockedEdits.CoverDirectory) && !blockedEdits.Unsaved, $"{unsavedWhileBlocked} {savedOnce}");
+}
+else
+{
+    Check("stored data: a file where the data folder goes: the stores are built, save nothing, and save what they hold once the folder can be made", false, blockedThrew?.Message);
+}
+
+Release(blockedStore, blockedEdits);
+
+// A dangling link where the data folder goes: unread at every read again, however long, and nothing saved.
+var danglingRoot = Directory.CreateTempSubdirectory("abp-dangling").FullName;
+File.CreateSymbolicLink(Path.Combine(danglingRoot, "Audiobooks"), Path.Combine(danglingRoot, "gone", "Audiobooks"));
+Exception? danglingThrew = null;
+ProgressStore? danglingStore = null;
+var readAgains = 0;
+try
+{
+    danglingStore = new ProgressStore(PathsAt(danglingRoot), NullLogger<ProgressStore>.Instance);
+    SetStatic(JsonFileType, "BeforeReadAgain", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f => { if (f.Path.StartsWith(danglingRoot, StringComparison.Ordinal)) { Interlocked.Increment(ref readAgains); } }));
+    danglingStore.Set(alice, phm.Id, 1, false, null);
+    Soon(() => Volatile.Read(ref readAgains) >= 4);
+    danglingStore.Flush();
+}
+catch (Exception ex)
+{
+    danglingThrew = ex;
+}
+
+SetStatic(JsonFileType, "BeforeReadAgain", null);
+Release(danglingStore);
+Check("stored data: a dangling link where the data folder goes: read again and again, nothing saved, the link left as it is",
+    danglingThrew is null && readAgains >= 4 && new FileInfo(Path.Combine(danglingRoot, "Audiobooks")).LinkTarget is not null && !Directory.Exists(Path.Combine(danglingRoot, "gone")),
+    $"{danglingThrew?.Message} {readAgains}");
+
+// A save while the file is read again, between its read and the store's callback: nothing written, and the file's data
+// swapped in after.
+var midReadDir = WithAlice();
+var midReadText = File.ReadAllText(DataFile(midReadDir, "progress.json"));
+var midReadHold = Hold(midReadDir, "progress.json");
+using (var midReadStore = new ProgressStore(PathsAt(midReadDir), NullLogger<ProgressStore>.Instance))
+{
+    var midReadDone = false;
+    string? midReadOnDisk = null;
+    SetStatic(JsonFileType, "AfterReadAgainRead", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f =>
+    {
+        if (!f.Path.StartsWith(midReadDir, StringComparison.Ordinal) || midReadDone)
+        {
+            return;
+        }
+
+        midReadDone = true;
+        midReadStore.Set(bob, phm.Id, 55, false, null);
+        midReadStore.Flush();
+        midReadOnDisk = File.ReadAllText(f.Path);
+    }));
+    midReadHold.Dispose();
+    var swapped = Soon(() => midReadStore.Get(alice, phm.Id) is not null);
+    SetStatic(JsonFileType, "AfterReadAgainRead", null);
+    Check("stored data: a save between a read again's read and its callback writes nothing, and the file's data is swapped in after",
+        midReadDone && midReadOnDisk == midReadText && swapped && midReadStore.Get(bob, phm.Id) is null && File.ReadAllText(DataFile(midReadDir, "progress.json")) == midReadText,
+        $"{midReadDone} {swapped}");
+}
+
+// A read again held until its store is disposed: it swaps nothing, writes nothing, and isn't set again.
+var disposedDir = WithAlice();
+var disposedText = File.ReadAllText(DataFile(disposedDir, "progress.json"));
+var disposedHold = Hold(disposedDir, "progress.json");
+var disposedStore = new ProgressStore(PathsAt(disposedDir), NullLogger<ProgressStore>.Instance);
+disposedStore.Set(bob, phm.Id, 66, false, null);
+using (var reachedRead = new ManualResetEventSlim())
+using (var letRead = new ManualResetEventSlim())
+{
+    var disposedReads = 0;
+    SetStatic(JsonFileType, "BeforeReadAgain", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f =>
+    {
+        if (f.Path.StartsWith(disposedDir, StringComparison.Ordinal) && Interlocked.Increment(ref disposedReads) == 1)
+        {
+            reachedRead.Set();
+            letRead.Wait(5000);
+        }
+    }));
+    var reached = reachedRead.Wait(3000);
+    disposedHold.Dispose();
+    disposedStore.Dispose();
+    letRead.Set();
+    await Task.Delay(1200); // three read-again intervals
+    SetStatic(JsonFileType, "BeforeReadAgain", null);
+    Check("stored data: a read again under way as its store is disposed swaps nothing, writes nothing, and isn't set again",
+        reached && disposedStore.Get(alice, phm.Id) is null && File.ReadAllText(DataFile(disposedDir, "progress.json")) == disposedText && disposedReads == 1,
+        $"{reached} {disposedReads}");
+}
+
+// A read again that throws (here between its read and the store's callback) is logged and tried again.
+var throwsDir = WithAlice();
+var throwsHold = Hold(throwsDir, "progress.json");
+var throwsLines = new List<string>();
+using (var throwsStore = new ProgressStore(PathsAt(throwsDir), new Lines<ProgressStore>(throwsLines)))
+{
+    var thrown = 0;
+    SetStatic(JsonFileType, "AfterReadAgainRead", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f =>
+    {
+        if (f.Path.StartsWith(throwsDir, StringComparison.Ordinal) && Interlocked.Increment(ref thrown) == 1)
+        {
+            throw new InvalidOperationException("a test's failure");
+        }
+    }));
+    throwsHold.Dispose();
+    var readAfterThrow = Soon(() => throwsStore.Get(alice, phm.Id) is not null);
+    SetStatic(JsonFileType, "AfterReadAgainRead", null);
+    bool LoggedThrow() { lock (throwsLines) { return throwsLines.Any(l => l.StartsWith("Error:", StringComparison.Ordinal) && l.Contains("tried again", StringComparison.Ordinal)); } }
+    Check("stored data: a read again that throws is logged and tried again", readAfterThrow && thrown >= 2 && LoggedThrow(), $"{readAfterThrow} {thrown}");
+}
+
+// The read rule: an I/O error, or any other error, from opening the file is Unavailable: the file is kept and nothing is
+// saved over it, until it reads.
+var originalOpener = GetStatic(StoredReadType, "Opener") as Func<string, Stream>;
+foreach (var (what, error) in new (string, Exception)[] { ("an I/O error", new IOException("Stale file handle")), ("another error", new InvalidOperationException("something else")) })
+{
+    var openerDir = WithAlice();
+    var openerText = File.ReadAllText(DataFile(openerDir, "progress.json"));
+    var failing = true;
+    SetStatic(StoredReadType, "Opener", new Func<string, Stream>(path => failing && path.StartsWith(openerDir, StringComparison.Ordinal) ? throw error : originalOpener!(path)));
+    using (var openerStore = new ProgressStore(PathsAt(openerDir), NullLogger<ProgressStore>.Instance))
+    {
+        openerStore.Set(bob, phm.Id, 77, false, null);
+        openerStore.Flush();
+        var keptWhileFailing = File.ReadAllText(DataFile(openerDir, "progress.json")) == openerText && KeptAside(openerDir, "progress.json").Length == 0;
+        failing = false;
+        var readOnceItCan = Soon(() => openerStore.Get(alice, phm.Id) is not null);
+        Check($"stored data: {what} opening a data file: unavailable, kept, nothing saved over it, and read once it can be",
+            originalOpener is not null && keptWhileFailing && readOnceItCan, $"{keptWhileFailing} {readOnceItCan}");
+    }
+}
+
+SetStatic(StoredReadType, "Opener", originalOpener);
+
+// After the file couldn't be read, no file once is not believed (a mount coming back can show an empty folder for a
+// moment): nothing saved. No file a second time in a row is: the store keeps what it holds and saves it, new-in-series.json
+// with no check run.
+var goneDir = WithAlice();
+var goneHold = Hold(goneDir, "progress.json");
+var goneNewsFile = DataFile(goneDir, "new-in-series.json");
+File.WriteAllText(goneNewsFile, "{}");
+var goneNewsHold = Hold(goneDir, "new-in-series.json");
+var goneTicks = 0;
+SetStatic(JsonFileType, "BeforeReadAgain", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f => { if (f.Path == DataFile(goneDir, "progress.json")) { Interlocked.Increment(ref goneTicks); } }));
+using (var goneStore = new ProgressStore(PathsAt(goneDir), NullLogger<ProgressStore>.Instance))
+{
+    var goneNews = new NewInSeries(newsLookup, svc, everyone, PathsAt(goneDir), NullLogger<NewInSeries>.Instance);
+    goneStore.Set(bob, phm.Id, 88, false, null);
+    File.Delete(DataFile(goneDir, "progress.json"));
+    File.Delete(goneNewsFile);
+    goneHold.Dispose();
+    goneNewsHold.Dispose();
+    Soon(() => Volatile.Read(ref goneTicks) >= 1);
+    await Task.Delay(150);
+    var nothingAfterOne = !File.Exists(DataFile(goneDir, "progress.json")) && !File.Exists(goneNewsFile);
+    var savedAfterTwo = Soon(() => File.Exists(DataFile(goneDir, "progress.json")) && File.Exists(goneNewsFile));
+    Check("stored data: after a file couldn't be read, no file once saves nothing; twice in a row, what the store holds is saved (new-in-series.json with no check run)",
+        nothingAfterOne && savedAfterTwo && File.ReadAllText(DataFile(goneDir, "progress.json")).Contains(bob.ToString(), StringComparison.Ordinal),
+        $"{nothingAfterOne} {savedAfterTwo} {goneTicks}");
+    Release(goneNews);
+}
+
+SetStatic(JsonFileType, "BeforeReadAgain", null);
+
+// combine-pending.json held at start: left in place, not moved aside (its list started empty and was lost).
+var pendingHeldDir = DataDirWith(("combine-pending.json", "[]"));
+var pendingHold = Hold(pendingHeldDir, "combine-pending.json");
+using (new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, PathsAt(pendingHeldDir), NullLogger<M4bCombiner>.Instance))
+{
+}
+
+pendingHold.Dispose();
+Check("stored data: combine-pending.json held at start is left in place, not moved aside",
+    File.Exists(DataFile(pendingHeldDir, "combine-pending.json")) && KeptAside(pendingHeldDir, "combine-pending.json").Length == 0);
+SetStatic(JsonFileType, "ReadAgainFirst", readAgainFirst);
+SetStatic(JsonFileType, "ReadAgainEvery", readAgainEvery);
+
+// ---------- what DogEar holds while a data file can't be read: what acts outside its own files waits, playback goes on (R4)
+// The held store is one of a data folder of its own: the hold is the plugin's whole.
+SetStatic(JsonFileType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
+SetStatic(JsonFileType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
+var holdCounter = new CountingHandler(); // every lookup the metadata sources make
+var holdHttp = Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(holdCounter, disposeHandler: false));
+var holdMeta = new BookMetadataService(new AudibleSource(holdHttp, NullLogger<AudibleSource>.Instance), new ITunesSource(holdHttp, NullLogger<ITunesSource>.Instance),
+    new OpenLibrarySource(holdHttp, NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(holdHttp, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance);
+var holdEdits = new EditController(svc, users, holdMeta) { ControllerContext = controller.ControllerContext };
+var holdTools = new ToolsController(svc, new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance), newsLookup, news, combiner, users) { ControllerContext = controller.ControllerContext };
+int Code(object? result)
+{
+    var action = result is Microsoft.AspNetCore.Mvc.Infrastructure.IConvertToActionResult convert ? convert.Convert() : result;
+    return action is Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult { StatusCode: { } code } ? code : 200;
+}
+
+string? MessageOf(object? result) =>
+    ((result is Microsoft.AspNetCore.Mvc.Infrastructure.IConvertToActionResult convert ? convert.Convert() : result) as Microsoft.AspNetCore.Mvc.ObjectResult)?.Value is { } body
+        ? body.GetType().GetProperty("Message")?.GetValue(body) as string
+        : null;
+
+// A data file held at start, in a folder of its own, with the store or combiner that reads it.
+(IDisposable Made, FileStream Hold, string Dir) Holding(string name)
+{
+    var dir = DataDirWith((name, name == "combine-running.json" ? "{}" : name.StartsWith("combine", StringComparison.Ordinal) ? "[]" : "{}"));
+    var hold = Hold(dir, name);
+    IDisposable made = name switch
+    {
+        "overrides.json" => new BookOverrides(PathsAt(dir), NullLogger<BookOverrides>.Instance),
+        "progress.json" => new ProgressStore(PathsAt(dir), NullLogger<ProgressStore>.Instance),
+        _ => new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, PathsAt(dir), NullLogger<M4bCombiner>.Instance),
+    };
+    if (made is M4bCombiner started)
+    {
+        started.StartAsync(default).GetAwaiter().GetResult(); // reads combine-running.json
+    }
+
+    return (made, hold, dir);
+}
+
+// Disposed before the hold is let go: a file disposed while unread runs no hold's end.
+void LetGo((IDisposable Made, FileStream Hold, string Dir) held)
+{
+    held.Made.Dispose();
+    held.Hold.Dispose();
+}
+
+// A book the test's user can open now, as the late checks' controllers see it.
+var holdBook = index.GetBooks().First(b => b.Files.Count == 1 && svc.CanAccess(b, user));
+var holdItem = holdBook.Representative;
+var overviewBefore = holdItem.Overview;
+var heldEdits = Holding("overrides.json");
+var heldEdit = await holdEdits.SaveEdit(holdBook.Id, new EditRequest { Title = holdBook.Title, Overview = "Edited while held" }, default);
+LetGo(heldEdits);
+Check("hold: with overrides.json unread, an edit answers 503 with its reason, and Jellyfin's item is untouched",
+    Code(heldEdit) == 503 && MessageOf(heldEdit) == "DogEar can't read its saved data just now; try again in a minute" && holdItem.Overview == overviewBefore,
+    $"{Code(heldEdit)} {MessageOf(heldEdit)} {holdItem.Overview}");
+
+var heldPlaces = Holding("progress.json");
+var heldCombine = await holdTools.StartCombine(holdBook.Id, new CombineRequest { OneFile = true }, default);
+var heldMarked = controller.MarkFinished(holdBook.Id, played: false);
+var heldPosition = controller.SetPosition(holdBook.Id, new PositionRequest { BookPositionTicks = 1 });
+var heldUnmarked = controller.ResetProgress(holdBook.Id);
+LetGo(heldPlaces);
+Check("hold: with progress.json unread, a combine is refused before any file moves, and Mark played, Set position and Mark unplayed by hand answer 503",
+    Code(heldCombine) == 503 && MessageOf(heldCombine) is not null && Code(heldMarked) == 503 && Code(heldPosition) == 503 && Code(heldUnmarked) == 503
+    && combiner.Status(holdBook).State == "none", $"{Code(heldCombine)} {Code(heldMarked)} {Code(heldPosition)} {Code(heldUnmarked)}");
+
+var heldPending = Holding("combine-pending.json");
+var heldPendingCombine = await holdTools.StartCombine(holdBook.Id, new CombineRequest { OneFile = true }, default);
+LetGo(heldPending);
+var heldRunning = Holding("combine-running.json");
+var heldDelete = holdTools.DeleteOriginals(holdBook.Id);
+LetGo(heldRunning);
+Check("hold: with a combine file unread, a combine and a Delete originals answer 503",
+    Code(heldPendingCombine) == 503 && Code(heldDelete) == 503, $"{Code(heldPendingCombine)} {Code(heldDelete)}");
+var afterDisposed = await holdEdits.SearchMetadata(holdBook.Id, null, null, default);
+Check("hold: a held store disposed holds nothing after", Code(afterDisposed) == 200, Code(afterDisposed).ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+// Settings that can't be read: what looks things up on them doesn't run on the defaults (gap 1).
+var lookupsBefore = holdCounter.Count;
+var unreadSettingsDir = Directory.CreateTempSubdirectory("abp-settings").FullName;
+File.WriteAllText(Path.Combine(unreadSettingsDir, "Jellyfin.Plugin.DogEar.xml"), "<PluginConfiguration><SkipBackSeconds>");
+var unreadSettingsPlugin = new Jellyfin.Plugin.DogEar.Plugin(Fake<IApplicationPaths>.Create((m, a) => m.Name is "get_PluginConfigurationsPath" or "get_PluginsPath" ? unreadSettingsDir : Common(m, a)),
+    xmlFiles, Fake<MediaBrowser.Common.Plugins.IPluginManager>.Create(Common), NullLogger<Jellyfin.Plugin.DogEar.Plugin>.Instance);
+var holdState = new ScanState(PathsAt(DataDirWith()), NullLogger<ScanState>.Instance);
+var holdProcessor = new BookProcessor(holdMeta, overrides, chapterMgr, holdState, NullLogger<BookProcessor>.Instance);
+var holdScan = new AudiobookScanTask(index, holdProcessor, holdState, NullLogger<AudiobookScanTask>.Instance);
+await holdScan.ExecuteAsync(new Progress<double>(), default);
+await holdScan.Run(new Progress<double>(), default);
+var holdWatcher = new NewBookWatcher(library, index, holdProcessor, NullLogger<NewBookWatcher>.Instance);
+await holdWatcher.StartAsync(default);
+var heldNewItem = Ab($"{Root}/Held Author/Held New Book/held.m4b", 50, mixed: false, name: "Held New Book");
+heldNewItem.Size = 88_000_001;
+allItems.Add(heldNewItem);
+index.Invalidate();
+Raise("ItemAdded", new ItemChangeEventArgs { Item = heldNewItem });
+var flushedWhileUnread = await holdWatcher.FlushAsync();
+var provider = new AudioBookProvider(holdMeta, index, covers, NullLogger<AudioBookProvider>.Instance);
+var providerMeta = await provider.GetMetadata(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
+var providerFound = await provider.GetSearchResults(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
+var providerImages = await provider.GetImages(phm, default);
+var unreadSearch = await holdEdits.SearchMetadata(holdBook.Id, null, null, default);
+var unreadApply = await holdEdits.ApplyMetadata(holdBook.Id, new MatchRequest { Source = "openlibrary", Id = "OL1W" }, default);
+var lookupsWhileUnread = holdCounter.Count - lookupsBefore;
+typeof(Jellyfin.Plugin.DogEar.Plugin).GetProperty(nameof(Jellyfin.Plugin.DogEar.Plugin.Instance))!.SetValue(null, dogEarPlugin);
+Release(unreadSettingsPlugin);
+Check("hold: settings that can't be read: the scan task, the post-scan run and a book added look nothing up, the provider answers nothing, and the editor's search and apply answer 503",
+    lookupsWhileUnread == 0 && flushedWhileUnread == 0 && !providerMeta.HasMetadata && !providerFound.Any() && !providerImages.Any() && Code(unreadSearch) == 503 && Code(unreadApply) == 503,
+    $"{lookupsWhileUnread} {flushedWhileUnread} {providerMeta.HasMetadata} {Code(unreadSearch)} {Code(unreadApply)}");
+await holdWatcher.FlushAsync(); // the book added, once the settings read
+allItems.Remove(heldNewItem);
+index.Invalidate();
+
+// Held work runs when the hold ends, with no request: a book added is processed a quiet period later (shortened), a
+// pending migration applies (the hold's end reads the index), a user added gets the Recently Added exclusion.
+var endQuiet = NewBookWatcher.QuietPeriod;
+NewBookWatcher.QuietPeriod = TimeSpan.FromMilliseconds(300);
+var endItem = Ab($"{Root}/Held Author/Held End Book/held-end.m4b", 40, mixed: false, name: "Held End Book");
+endItem.Size = 88_000_002;
+var endPendingDir = DataDirWith();
+var endPending = new M4bCombiner.PendingMigration { NewPath = endItem.Path, NewPaths = new() { endItem.Path }, OldBookId = Guid.NewGuid(), OldFileIds = new() { Guid.NewGuid() } };
+var endListener = new User("end-listener", "Default", "Default");
+endPending.Positions.Add(new M4bCombiner.PendingPosition { UserId = endListener.Id, Finished = true, LastActivityUtc = DateTime.UtcNow });
+WriteOnce(PathsAt(endPendingDir), "combine-pending.json", JsonSerializer.Serialize(new[] { endPending }));
+var endCombiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, PathsAt(endPendingDir), NullLogger<M4bCombiner>.Instance);
+await endCombiner.StartAsync(default);
+var endNewcomer = new User("end-newcomer", "Default", "Default");
+var endNewcomerConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var endUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { endNewcomer },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = endNewcomerConfig },
+    "UpdateConfigurationAsync" => Record(() => endNewcomerConfig = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var endIntegration = new LibraryIntegration(endUsers, index, NullLogger<LibraryIntegration>.Instance);
+var endHeld = Holding("progress.json");
+using var endStarting = new CancellationTokenSource();
+endStarting.Cancel(); // its start's pass comes at once, held
+await endIntegration.StartAsync(endStarting.Token);
+var chapterReadsAtHold = chapterReads; // a one-file book added is processed for its chapters
+allItems.Add(endItem);
+index.Invalidate();
+index.GetBooks(); // a rebuild while held: the migration waits
+Raise("ItemAdded", new ItemChangeEventArgs { Item = endItem });
+var endFlushed = await holdWatcher.FlushAsync();
+await new NewUserConsumer(endIntegration, NullLogger<NewUserConsumer>.Instance).OnEvent(new Jellyfin.Data.Events.Users.UserCreatedEventArgs(endNewcomer));
+await Task.Delay(300);
+var whileHeld = (endFlushed, chapterReads - chapterReadsAtHold, store.Get(endListener.Id, endItem.Id) is null, endNewcomerConfig.LatestItemsExcludes.Length);
+endHeld.Hold.Dispose(); // read again: the hold ends
+var endRan = Soon(() => store.Get(endListener.Id, endItem.Id) is { F: true } && endNewcomerConfig.LatestItemsExcludes.Contains(libId) && chapterReads > chapterReadsAtHold, 5000);
+NewBookWatcher.QuietPeriod = endQuiet;
+Check("hold: while held a book added, a pending migration and a new user wait; once the file reads each runs, with no request",
+    whileHeld == (0, 0, true, 0) && endRan,
+    $"{whileHeld} {store.Get(endListener.Id, endItem.Id)?.F} {string.Join(",", endNewcomerConfig.LatestItemsExcludes)} {chapterReads - chapterReadsAtHold}");
+endHeld.Made.Dispose();
+await endIntegration.StopAsync(default);
+await holdWatcher.StopAsync(default);
+Release(endCombiner, holdWatcher, holdState);
+allItems.Remove(endItem);
+index.Invalidate();
+SetStatic(JsonFileType, "ReadAgainFirst", readAgainFirst);
+SetStatic(JsonFileType, "ReadAgainEvery", readAgainEvery);
+
+// ---------- the combine's two files: the cleanup after a stopped change waits until both read (R4)
+// A change stopped in its commit: one original moved aside, its new file placed, the other still a partial file. Its
+// cleanup puts the original back and deletes the new file (PutBack).
+SetStatic(JsonFileType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
+SetStatic(JsonFileType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
+const string CombinerType = "Jellyfin.Plugin.DogEar.Combine.M4bCombiner";
+const string ChangeUnderWay = "A change is running, or the cleanup after a stopped one is due: try again when it ends.";
+var holdEnds = 0; // hold's ends whose handlers have all run (Ended is raised last)
+Action countEnd = () => Interlocked.Increment(ref holdEnds);
+Jellyfin.Plugin.DogEar.Storage.DataHold.Ended += countEnd;
+var failingProbe = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? "/bin/false" : m.Name == "SupportsEncoder" ? true : Common(m, a));
+M4bCombiner LateCombiner(string dir, MediaBrowser.Controller.MediaEncoding.IMediaEncoder? with = null) =>
+    new(index, svc, store, overrides, usersAll, userDataMgr, with ?? encoder, libMonitor, sessions, PathsAt(dir), NullLogger<M4bCombiner>.Instance);
+T Inside<T>(object o, string field) => (T)o.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(o)!;
+int JobLock(M4bCombiner c) => Inside<SemaphoreSlim>(c, "_one").CurrentCount;
+bool RunningUnread(M4bCombiner c) => Inside<Jellyfin.Plugin.DogEar.Storage.JsonFile>(c, "_runningFile").Unread;
+bool Listens(object source, string name, object target) =>
+    (source.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(source) as Delegate)?.GetInvocationList().Any(d => d.Target == target) == true;
+bool AtHoldEnd(M4bCombiner c) =>
+    (typeof(Jellyfin.Plugin.DogEar.Storage.DataHold).GetField("Waiting", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null) as Delegate)?.GetInvocationList().Any(d => d.Target == c) == true;
+(string Dir, string[] Originals, string[] Finals, string[] Partials, string Work) StoppedInCommit(string name)
+{
+    var b = KilledBook(name);
+    Directory.CreateDirectory(Path.Combine(b.Dir, M4bCombiner.OriginalsFolder));
+    File.WriteAllText(Path.Combine(b.Dir, M4bCombiner.OriginalsFolder, ".ignore"), string.Empty);
+    File.Move(b.Originals[0], Path.Combine(b.Dir, M4bCombiner.OriginalsFolder, Path.GetFileName(b.Originals[0])));
+    File.WriteAllText(b.Finals[0], "new one");
+    File.WriteAllText(b.Partials[1], "half of new two");
+    return b;
+}
+
+bool PutBack((string Dir, string[] Originals, string[] Finals, string[] Partials, string Work) b) => b.Originals.All(File.Exists) && !File.Exists(b.Finals[0]);
+Book BookOf(string dir, IEnumerable<string> files)
+{
+    var items = files.Select(f => (BaseItem)new AudioBook { Id = Guid.NewGuid(), Path = f, RunTimeTicks = TimeSpan.FromMinutes(1).Ticks }).ToList();
+    return new Book { Key = dir, Id = items[0].Id, LibraryId = libId, Representative = items[0], Files = items, Title = Path.GetFileName(dir), FolderTitle = Path.GetFileName(dir), FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = items.Select(_ => (FileKey?)null).ToList() };
+}
+
+// combine-running.json held at start: the cleanup waits, and runs once the file reads.
+var runHeld = StoppedInCommit("Late Running Held");
+var runHeldDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(runHeld, true))));
+var runHeldHold = Hold(runHeldDir, "combine-running.json");
+var runHeldCombiner = LateCombiner(runHeldDir);
+await runHeldCombiner.StartAsync(default);
+var runHeldWaited = !PutBack(runHeld) && JobLock(runHeldCombiner) == 0;
+runHeldHold.Dispose();
+var runHeldRan = Soon(() => PutBack(runHeld) && !File.Exists(DataFile(runHeldDir, "combine-running.json")) && JobLock(runHeldCombiner) == 1);
+Check("combine files: combine-running.json held at start: the cleanup waits, holding the job lock, and runs once the file reads",
+    runHeldWaited && runHeldRan && KeptAside(runHeldDir, "combine-running.json").Length == 0, $"{runHeldWaited} {runHeldRan} {PutBack(runHeld)} {JobLock(runHeldCombiner)}");
+await runHeldCombiner.StopAsync(default);
+Release(runHeldCombiner);
+
+// combine-pending.json held, combine-running.json readable with a job stopped in its commit, its migration (which
+// replaced an earlier one) in the pending list: the cleanup waits for the list, Delete originals is refused meanwhile.
+var pendHeld = StoppedInCommit("Late Pending Held");
+var pendHeldJob = KilledJob(pendHeld, true);
+var pendEarlier = new M4bCombiner.PendingMigration { Id = Guid.NewGuid(), NewPaths = new() { pendHeld.Finals[0] }, OldBookId = Guid.NewGuid() };
+var pendNewer = new M4bCombiner.PendingMigration { Id = pendHeldJob.Migration, NewPaths = pendHeld.Finals.ToList(), OldBookId = Guid.NewGuid(), Replaced = { pendEarlier } };
+var pendHeldDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(pendHeldJob)), ("combine-pending.json", JsonSerializer.Serialize(new[] { pendNewer })));
+var pendHeldHold = Hold(pendHeldDir, "combine-pending.json");
+var pendHeldCombiner = LateCombiner(pendHeldDir);
+await pendHeldCombiner.StartAsync(default);
+var pendHeldWhy = pendHeldCombiner.DeleteOriginals(BookOf(pendHeld.Dir, new[] { pendHeld.Finals[0] }));
+var pendHeldWaited = !PutBack(pendHeld) && File.Exists(Path.Combine(pendHeld.Dir, M4bCombiner.OriginalsFolder, Path.GetFileName(pendHeld.Originals[0])));
+pendHeldHold.Dispose();
+var pendHeldRan = Soon(() => PutBack(pendHeld) && !File.Exists(DataFile(pendHeldDir, "combine-running.json")) && JobLock(pendHeldCombiner) == 1);
+var pendHeldLeft = ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(pendHeldDir), "combine-pending.json");
+Check("combine files: combine-pending.json held: the originals stay aside and Delete originals is refused with its own reason; once it reads, the cleanup puts them back, forgets the undone migration and puts back the one it replaced, which then runs at rebuilds",
+    pendHeldWhy == ChangeUnderWay && pendHeldWaited && pendHeldRan && pendHeldLeft is [{ } pendBack] && pendBack.Id == pendEarlier.Id && Listens(index, "Rebuilt", pendHeldCombiner),
+    $"{pendHeldWhy} {pendHeldWaited} {pendHeldRan} {pendHeldLeft?.Count}");
+await pendHeldCombiner.StopAsync(default);
+Release(pendHeldCombiner);
+
+// Delete originals of one book while another book's change runs (its probe held): refused, 503, with its own reason.
+var slowProbeDir = Directory.CreateTempSubdirectory("abp-slow-probe").FullName;
+var slowProbe = Path.Combine(slowProbeDir, "ffprobe");
+File.WriteAllText(slowProbe, $"#!/bin/sh\ntouch '{slowProbeDir}/started'\nwhile [ ! -f '{slowProbeDir}/go' ]; do sleep 0.05; done\nexit 1\n");
+if (!OperatingSystem.IsWindows())
+{
+    File.SetUnixFileMode(slowProbe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+}
+
+var slowProbeEncoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? "ffmpeg" : m.Name == "get_ProbePath" ? slowProbe : m.Name == "SupportsEncoder" ? true : Common(m, a));
+var jobCombiner = LateCombiner(DataDirWith(), slowProbeEncoder);
+await jobCombiner.StartAsync(default);
+var jobBookFiles = KilledBook("Change Running");
+var jobBook = BookOf(jobBookFiles.Dir, jobBookFiles.Originals);
+var jobStarted = await jobCombiner.StartAsync(jobBook, true, AudioFormat.Aac, default) is null && Soon(() => File.Exists(Path.Combine(slowProbeDir, "started")), 5000);
+var jobTools = new ToolsController(svc, new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance), newsLookup, news, jobCombiner, users) { ControllerContext = controller.ControllerContext };
+var duringJob = jobTools.DeleteOriginals(holdBook.Id);
+File.WriteAllText(Path.Combine(slowProbeDir, "go"), string.Empty);
+Soon(() => jobCombiner.Status(jobBook.Id).State == "failed", 5000);
+Check("combine files: Delete originals of one book during another book's change answers 503 with its own reason",
+    jobStarted && Code(duringJob) == 503 && MessageOf(duringJob) == ChangeUnderWay, $"{jobStarted} {Code(duringJob)} {MessageOf(duringJob)}");
+await jobCombiner.StopAsync(default);
+Release(jobCombiner);
+
+// combine-running.json Unavailable at start, read by its timer, then Missing at the cleanup's own read: the cleanup stays
+// due and runs once it reads, and the read after that Missing waits the longer interval.
+SetStatic(JsonFileType, "ReadAgainEvery", TimeSpan.FromMilliseconds(1500));
+var onceGone = StoppedInCommit("Late Missing Once");
+var onceGoneJson = JsonSerializer.Serialize(KilledJob(onceGone, true));
+var onceGoneDir = DataDirWith(("combine-running.json", onceGoneJson));
+var onceGonePath = DataFile(onceGoneDir, "combine-running.json");
+var onceGoneHold = Hold(onceGoneDir, "combine-running.json");
+var onceGoneCombiner = LateCombiner(onceGoneDir);
+await onceGoneCombiner.StartAsync(default);
+var onceGoneDeleted = 0;
+SetStatic(JsonFileType, "AfterReadAgainRead", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f =>
+{
+    if (f.Path == onceGonePath && Interlocked.Exchange(ref onceGoneDeleted, 1) == 0)
+    {
+        File.Delete(onceGonePath); // after the timer's read, before the cleanup's
+    }
+}));
+var onceGoneEnds = holdEnds;
+onceGoneHold.Dispose();
+var onceGoneDue = Soon(() => holdEnds > onceGoneEnds) && RunningUnread(onceGoneCombiner) && JobLock(onceGoneCombiner) == 0 && AtHoldEnd(onceGoneCombiner) && !PutBack(onceGone);
+File.WriteAllText(onceGonePath, onceGoneJson);
+var onceGoneEarly = Soon(() => PutBack(onceGone), 700);
+var onceGoneRan = Soon(() => PutBack(onceGone) && !File.Exists(onceGonePath) && JobLock(onceGoneCombiner) == 1, 4000);
+SetStatic(JsonFileType, "AfterReadAgainRead", null);
+SetStatic(JsonFileType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
+Check("combine files: a Missing at the cleanup's own read keeps it due, read again at the longer interval, and it runs once the record reads",
+    onceGoneDue && !onceGoneEarly && onceGoneRan, $"{onceGoneDue} {onceGoneEarly} {onceGoneRan}");
+await onceGoneCombiner.StopAsync(default);
+Release(onceGoneCombiner);
+
+// The last file reading between StartAsync's check and its subscription (a test hook) still runs the cleanup.
+var between = StoppedInCommit("Late Between");
+var betweenDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(between, true))));
+var betweenHold = Hold(betweenDir, "combine-running.json");
+M4bCombiner? betweenCombiner = null;
+betweenCombiner = LateCombiner(betweenDir);
+SetStatic(CombinerType, "BeforeCleanUpCheck", new Action(() =>
+{
+    betweenHold.Dispose();
+    Soon(() => !RunningUnread(betweenCombiner));
+}));
+await betweenCombiner.StartAsync(default);
+SetStatic(CombinerType, "BeforeCleanUpCheck", null);
+betweenHold.Dispose();
+Check("combine files: a record that reads between the start's check and its subscription is cleaned up at once",
+    PutBack(between) && JobLock(betweenCombiner) == 1 && !AtHoldEnd(betweenCombiner) && Listens(index, "Rebuilt", betweenCombiner), $"{PutBack(between)} {JobLock(betweenCombiner)}");
+await betweenCombiner.StopAsync(default);
+Release(betweenCombiner);
+
+// A stopped and disposed combiner runs nothing at a later hold's end.
+var stopped = StoppedInCommit("Late Stopped");
+var stoppedDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(stopped, true))));
+var stoppedHold = Hold(stoppedDir, "combine-running.json");
+var stoppedCombiner = LateCombiner(stoppedDir);
+await stoppedCombiner.StartAsync(default);
+await stoppedCombiner.StopAsync(default);
+var stoppedLeft = !AtHoldEnd(stoppedCombiner);
+Release(stoppedCombiner);
+stoppedHold.Dispose();
+var stoppedOther = Holding("progress.json");
+var stoppedEnds = holdEnds;
+stoppedOther.Hold.Dispose();
+var stoppedEnded = Soon(() => holdEnds > stoppedEnds);
+stoppedOther.Made.Dispose();
+Check("combine files: a stopped and disposed combiner runs nothing at a later hold's end",
+    stoppedLeft && stoppedEnded && !PutBack(stopped) && File.Exists(DataFile(stoppedDir, "combine-running.json")), $"{stoppedLeft} {stoppedEnded} {PutBack(stopped)}");
+
+// A StopAsync, or a Dispose with no StopAsync, while the late cleanup holds _pendingLock (a test hook inside it): it
+// subscribes nothing and lets go of nothing after.
+foreach (var disposing in new[] { false, true })
+{
+    var inside = StoppedInCommit(disposing ? "Late Disposed Inside" : "Late Stopped Inside");
+    var insideDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(inside, true))));
+    var insideHold = Hold(insideDir, "combine-running.json");
+    var insideCombiner = LateCombiner(insideDir);
+    await insideCombiner.StartAsync(default);
+    SetStatic(CombinerType, "InsideLateCleanUpLock", new Action(() =>
+    {
+        if (disposing)
+        {
+            insideCombiner.Dispose();
+        }
+        else
+        {
+            insideCombiner.StopAsync(default).GetAwaiter().GetResult();
+        }
+    }));
+    var insideEnds = holdEnds;
+    insideHold.Dispose();
+    var insideEnded = Soon(() => holdEnds > insideEnds);
+    SetStatic(CombinerType, "InsideLateCleanUpLock", null);
+    Check($"combine files: a {(disposing ? "Dispose with no StopAsync" : "StopAsync")} while the late cleanup holds its lock leaves it subscribing nothing and letting go of nothing",
+        insideEnded && PutBack(inside) && !Listens(index, "Rebuilt", insideCombiner) && !AtHoldEnd(insideCombiner) && JobLock(insideCombiner) == 0,
+        $"{insideEnded} {PutBack(inside)} {Listens(index, "Rebuilt", insideCombiner)} {JobLock(insideCombiner)}");
+    Release(insideCombiner);
+}
+
+// combine-pending.json held at start with no combine-running.json: once it reads, the cleanup finds nothing, lets go of
+// the job lock, and a combine runs (to its probe, which fails here).
+var nothingDir = DataDirWith(("combine-pending.json", "[]"));
+var nothingHold = Hold(nothingDir, "combine-pending.json");
+var nothingCombiner = LateCombiner(nothingDir, failingProbe);
+await nothingCombiner.StartAsync(default);
+var nothingHeld = JobLock(nothingCombiner) == 0;
+nothingHold.Dispose();
+var nothingLet = Soon(() => JobLock(nothingCombiner) == 1 && Listens(index, "Rebuilt", nothingCombiner));
+var nothingBookFiles = KilledBook("Late Nothing To Clean");
+var nothingBook = BookOf(nothingBookFiles.Dir, nothingBookFiles.Originals);
+await nothingCombiner.StartAsync(nothingBook, true, AudioFormat.Aac, default);
+var nothingRan = Soon(() => nothingCombiner.Status(nothingBook.Id).State == "failed", 5000);
+Check("combine files: combine-pending.json held with no record: once it reads, the cleanup finds nothing, lets go of the job lock, and a combine runs",
+    nothingHeld && nothingLet && nothingRan, $"{nothingHeld} {nothingLet} {nothingCombiner.Status(nothingBook.Id).State}");
+await nothingCombiner.StopAsync(default);
+Release(nothingCombiner);
+
+// A hold that begins and ends again while the late cleanup runs doesn't run it twice.
+var twice = StoppedInCommit("Late Twice");
+var twiceDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(twice, true))));
+var twiceHold = Hold(twiceDir, "combine-running.json");
+var twiceCombiner = LateCombiner(twiceDir);
+await twiceCombiner.StartAsync(default);
+var twiceRuns = 0;
+(IDisposable Made, FileStream Hold, string Dir)? twiceAgain = null;
+SetStatic(CombinerType, "InsideLateCleanUpLock", new Action(() =>
+{
+    if (Interlocked.Increment(ref twiceRuns) == 1)
+    {
+        twiceAgain = Holding("progress.json"); // the hold begins again,
+        twiceAgain.Value.Hold.Dispose();     // and ends once the store reads
+    }
+}));
+var twiceEnds = holdEnds;
+twiceHold.Dispose();
+var twiceEnded = Soon(() => holdEnds >= twiceEnds + 2, 5000);
+SetStatic(CombinerType, "InsideLateCleanUpLock", null);
+twiceAgain?.Made.Dispose();
+Check("combine files: a hold that begins and ends again while the late cleanup runs doesn't run it twice",
+    twiceEnded && twiceRuns == 1 && PutBack(twice) && JobLock(twiceCombiner) == 1, $"{twiceEnded} {twiceRuns} {JobLock(twiceCombiner)}");
+await twiceCombiner.StopAsync(default);
+Release(twiceCombiner);
+
+// The late cleanup's own read of combine-running.json failing (the opener, after the timer's read): the job lock stays
+// held and the hold on, and the cleanup runs at the next hold's end.
+var readFails = StoppedInCommit("Late Read Fails");
+var readFailsDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(readFails, true))));
+var readFailsPath = DataFile(readFailsDir, "combine-running.json");
+var readFailsHold = Hold(readFailsDir, "combine-running.json");
+var readFailsCombiner = LateCombiner(readFailsDir);
+await readFailsCombiner.StartAsync(default);
+var readFailing = 0;
+SetStatic(StoredReadType, "Opener", new Func<string, Stream>(path => readFailing == 2 && path == readFailsPath ? throw new IOException("test: the cleanup's read fails") : originalOpener!(path)));
+SetStatic(JsonFileType, "AfterReadAgainRead", new Action<Jellyfin.Plugin.DogEar.Storage.JsonFile>(f =>
+{
+    if (f.Path == readFailsPath)
+    {
+        Interlocked.CompareExchange(ref readFailing, 2, 0); // the timer's read went through: the next one fails
+    }
+}));
+var readFailsEnds = holdEnds;
+readFailsHold.Dispose();
+var readFailsKept = Soon(() => holdEnds > readFailsEnds) && RunningUnread(readFailsCombiner) && JobLock(readFailsCombiner) == 0
+    && Jellyfin.Plugin.DogEar.Storage.DataHold.Held && AtHoldEnd(readFailsCombiner) && !PutBack(readFails);
+SetStatic(JsonFileType, "AfterReadAgainRead", null);
+readFailing = 1;
+var readFailsRan = Soon(() => PutBack(readFails) && JobLock(readFailsCombiner) == 1 && !Jellyfin.Plugin.DogEar.Storage.DataHold.Held);
+SetStatic(StoredReadType, "Opener", originalOpener);
+Check("combine files: the late cleanup's own read failing keeps the job lock and the hold, and the cleanup runs at the next hold's end",
+    readFailsKept && readFailsRan, $"{readFailsKept} {readFailsRan}");
+await readFailsCombiner.StopAsync(default);
+Release(readFailsCombiner);
+
+// combine-running.json held at start, then gone: Missing twice is believed, the cleanup cleans nothing up, a combine runs
+// and a pending migration applies (at the hold's end's rebuild).
+var twiceGone = StoppedInCommit("Late Missing Twice");
+var twiceGoneItem = Ab($"{Root}/Held Author/Late Missing Book/late-missing.m4b", 40, mixed: false, name: "Late Missing Book");
+twiceGoneItem.Size = 88_000_003;
+var twiceGoneListener = new User("late-listener", "Default", "Default");
+var twiceGoneMigration = new M4bCombiner.PendingMigration { NewPath = twiceGoneItem.Path, NewPaths = new() { twiceGoneItem.Path }, OldBookId = Guid.NewGuid(), OldFileIds = new() { Guid.NewGuid() } };
+twiceGoneMigration.Positions.Add(new M4bCombiner.PendingPosition { UserId = twiceGoneListener.Id, Finished = true, LastActivityUtc = DateTime.UtcNow });
+var twiceGoneDir = DataDirWith(("combine-running.json", JsonSerializer.Serialize(KilledJob(twiceGone, true))), ("combine-pending.json", JsonSerializer.Serialize(new[] { twiceGoneMigration })));
+var twiceGoneHold = Hold(twiceGoneDir, "combine-running.json");
+var twiceGoneCombiner = LateCombiner(twiceGoneDir, failingProbe);
+await twiceGoneCombiner.StartAsync(default);
+allItems.Add(twiceGoneItem);
+index.Invalidate();
+File.Delete(DataFile(twiceGoneDir, "combine-running.json"));
+twiceGoneHold.Dispose();
+var twiceGoneLet = Soon(() => !RunningUnread(twiceGoneCombiner) && JobLock(twiceGoneCombiner) == 1);
+var twiceGoneApplied = Soon(() => store.Get(twiceGoneListener.Id, twiceGoneItem.Id) is { F: true });
+var twiceGoneBookFiles = KilledBook("Late Missing Twice Next");
+var twiceGoneBook = BookOf(twiceGoneBookFiles.Dir, twiceGoneBookFiles.Originals);
+await twiceGoneCombiner.StartAsync(twiceGoneBook, true, AudioFormat.Aac, default);
+var twiceGoneRan = Soon(() => twiceGoneCombiner.Status(twiceGoneBook.Id).State == "failed", 5000);
+Check("combine files: a record believed missing (twice in a row) cleans nothing up, then a combine runs and a pending migration applies",
+    twiceGoneLet && !PutBack(twiceGone) && twiceGoneApplied && twiceGoneRan, $"{twiceGoneLet} {PutBack(twiceGone)} {twiceGoneApplied} {twiceGoneRan}");
+await twiceGoneCombiner.StopAsync(default);
+Release(twiceGoneCombiner);
+allItems.Remove(twiceGoneItem);
+index.Invalidate();
+Jellyfin.Plugin.DogEar.Storage.DataHold.Ended -= countEnd;
+SetStatic(JsonFileType, "ReadAgainFirst", readAgainFirst);
+SetStatic(JsonFileType, "ReadAgainEvery", readAgainEvery);
+
+// ---------- the settings: a file that can't be read for now is never written over, holds DogEar, and is read again (R4)
+const string PluginType = "Jellyfin.Plugin.DogEar.Plugin";
+SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
+SetStatic(PluginType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
+var instanceOfPlugin = typeof(Jellyfin.Plugin.DogEar.Plugin).GetProperty(nameof(Jellyfin.Plugin.DogEar.Plugin.Instance))!;
+Jellyfin.Plugin.DogEar.Plugin SettingsPlugin(string dir) =>
+    new(Fake<IApplicationPaths>.Create((m, a) => m.Name is "get_PluginConfigurationsPath" or "get_PluginsPath" ? dir : Common(m, a)),
+        xmlFiles, Fake<MediaBrowser.Common.Plugins.IPluginManager>.Create(Common), NullLogger<Jellyfin.Plugin.DogEar.Plugin>.Instance);
+string SettingsAt(string dir) => Path.Combine(dir, "Jellyfin.Plugin.DogEar.xml");
+byte[] SettingsBytes(int skipBack)
+{
+    using var bytes = new MemoryStream();
+    new System.Xml.Serialization.XmlSerializer(typeof(Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration)).Serialize(bytes, new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { SkipBackSeconds = skipBack });
+    return bytes.ToArray();
+}
+
+string SettingsDir(int? skipBack)
+{
+    var dir = Directory.CreateTempSubdirectory("abp-settings").FullName;
+    if (skipBack is { } s)
+    {
+        File.WriteAllBytes(SettingsAt(dir), SettingsBytes(s));
+    }
+
+    return dir;
+}
+
+FileStream HoldSettings(string path) => new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+bool SettingsHeldIn(Jellyfin.Plugin.DogEar.Plugin p) => typeof(Jellyfin.Plugin.DogEar.Plugin).GetProperty("SettingsHeld")?.GetValue(p) as bool? == true;
+void BackToSharedPlugin(Jellyfin.Plugin.DogEar.Plugin made)
+{
+    (made as IDisposable)?.Dispose();
+    instanceOfPlugin.SetValue(null, dogEarPlugin);
+}
+
+var defaultSkipBack = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration().SkipBackSeconds;
+
+// Held at start: the defaults, unread and held; an edit, Mark played by hand and a combine answer 503; once let go the
+// file's settings apply, with ConfigurationChanged.
+var heldSettingsDir = SettingsDir(17);
+var heldSettingsHold = HoldSettings(SettingsAt(heldSettingsDir));
+var heldSettings = SettingsPlugin(heldSettingsDir);
+var heldSettingsChanged = new List<MediaBrowser.Model.Plugins.BasePluginConfiguration>();
+heldSettings.ConfigurationChanged += (_, c) => heldSettingsChanged.Add(c);
+var heldAtStartSettings = (SettingsHeldIn(heldSettings), heldSettings.SettingsUnread, Jellyfin.Plugin.DogEar.Storage.DataHold.Held, heldSettings.Configuration.SkipBackSeconds == defaultSkipBack);
+var settingsHeldEdit = await holdEdits.SaveEdit(holdBook.Id, new EditRequest { Title = holdBook.Title, Overview = "Edited while the settings were held" }, default);
+var settingsHeldMark = controller.MarkFinished(holdBook.Id, played: false);
+var settingsHeldCombine = await holdTools.StartCombine(holdBook.Id, new CombineRequest { OneFile = true }, default);
+heldSettingsHold.Dispose();
+var heldSettingsApplied = Soon(() => !heldSettings.SettingsUnread && heldSettings.Configuration.SkipBackSeconds == 17 && heldSettingsChanged.Count == 1);
+Check("settings: held at start: the defaults, held, and an edit, Mark played and a combine answer 503; once they read they apply, with ConfigurationChanged",
+    heldAtStartSettings == (true, true, true, true) && Code(settingsHeldEdit) == 503 && Code(settingsHeldMark) == 503 && Code(settingsHeldCombine) == 503 && heldSettingsApplied
+    && !Jellyfin.Plugin.DogEar.Storage.DataHold.Held,
+    $"{heldAtStartSettings} {Code(settingsHeldEdit)} {Code(settingsHeldMark)} {Code(settingsHeldCombine)} {heldSettingsApplied} {heldSettingsChanged.Count}");
+BackToSharedPlugin(heldSettings);
+
+// Held at start, let go, then a save before the read again: refused, the file as it was.
+SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromSeconds(30));
+var refusedDir = SettingsDir(17);
+var refusedHold = HoldSettings(SettingsAt(refusedDir));
+var refusedPlugin = SettingsPlugin(refusedDir);
+refusedHold.Dispose();
+var refusedBefore = File.ReadAllBytes(SettingsAt(refusedDir));
+string? refusedWhy = null;
+try
+{
+    refusedPlugin.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { SkipBackSeconds = 5 });
+}
+catch (InvalidOperationException ex)
+{
+    refusedWhy = ex.Message;
+}
+
+Check("settings: a save while they can't be read for now is refused, and the file stays as it was",
+    refusedWhy == "DogEar can't read its settings file just now, so it won't write over it: try again in a minute" && File.ReadAllBytes(SettingsAt(refusedDir)).SequenceEqual(refusedBefore),
+    refusedWhy);
+BackToSharedPlugin(refusedPlugin);
+SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
+
+// A .saving copy beside a held file isn't used; a missing file with a held copy is unread.
+var copyHeldDir = SettingsDir(17);
+File.WriteAllBytes(SettingsAt(copyHeldDir) + ".saving", SettingsBytes(9));
+var copyFileHold = HoldSettings(SettingsAt(copyHeldDir));
+var besideHeld = SettingsPlugin(copyHeldDir);
+var besideNotUsed = besideHeld.Configuration.SkipBackSeconds == defaultSkipBack && SettingsHeldIn(besideHeld);
+copyFileHold.Dispose();
+var besideThenFile = Soon(() => besideHeld.Configuration.SkipBackSeconds == 17);
+BackToSharedPlugin(besideHeld);
+var onlyCopyDir = SettingsDir(null);
+File.WriteAllBytes(SettingsAt(onlyCopyDir) + ".saving", SettingsBytes(9));
+var onlyCopyHold = HoldSettings(SettingsAt(onlyCopyDir) + ".saving");
+var onlyCopy = SettingsPlugin(onlyCopyDir);
+var onlyCopyUnread = SettingsHeldIn(onlyCopy) && onlyCopy.SettingsUnread;
+onlyCopyHold.Dispose();
+var onlyCopyThenCopy = Soon(() => onlyCopy.Configuration.SkipBackSeconds == 9 && !onlyCopy.SettingsUnread);
+BackToSharedPlugin(onlyCopy);
+Check("settings: a .saving copy beside a held file isn't used, and no file with a held copy is unread (each then read again)",
+    besideNotUsed && besideThenFile && onlyCopyUnread && onlyCopyThenCopy, $"{besideNotUsed} {besideThenFile} {onlyCopyUnread} {onlyCopyThenCopy}");
+
+// The configurations folder a file, or a dangling link: Unavailable, not Missing.
+var folderIsFile = Path.Combine(Directory.CreateTempSubdirectory("abp-settings").FullName, "configurations");
+File.WriteAllText(folderIsFile, "not a folder");
+var onFile = SettingsPlugin(folderIsFile);
+var onFileHeld = SettingsHeldIn(onFile);
+BackToSharedPlugin(onFile);
+var folderIsLink = Path.Combine(Directory.CreateTempSubdirectory("abp-settings").FullName, "configurations");
+File.CreateSymbolicLink(folderIsLink, folderIsLink + "-gone");
+var onLink = SettingsPlugin(folderIsLink);
+var onLinkHeld = SettingsHeldIn(onLink);
+BackToSharedPlugin(onLink);
+Check("settings: a file or a dangling link where their folder goes: can't be read for now, not missing", onFileHeld && onLinkHeld, $"{onFileHeld} {onLinkHeld}");
+
+// An I/O error unwrapped (as the reader starts) and wrapped (by the serializer, once reading): both Unavailable.
+var ioDir = SettingsDir(17);
+var ioPath = SettingsAt(ioDir);
+var ioHead = 0;
+SetStatic(StoredReadType, "Opener", new Func<string, Stream>(path => path == ioPath ? new FailingStream(File.ReadAllBytes(path).Take(ioHead).ToArray()) : originalOpener!(path)));
+var ioUnwrapped = SettingsPlugin(ioDir);
+var ioUnwrappedHeld = SettingsHeldIn(ioUnwrapped);
+BackToSharedPlugin(ioUnwrapped);
+ioHead = File.ReadAllBytes(ioPath).Length / 2;
+var ioWrapped = SettingsPlugin(ioDir);
+var ioWrappedHeld = SettingsHeldIn(ioWrapped);
+BackToSharedPlugin(ioWrapped);
+SetStatic(StoredReadType, "Opener", originalOpener);
+Check("settings: an I/O error, unwrapped or wrapped by the serializer, means they can't be read for now", ioUnwrappedHeld && ioWrappedHeld, $"{ioUnwrappedHeld} {ioWrappedHeld}");
+
+// A byte-order mark and bytes that aren't UTF-8: broken, not held; an admin's save writes the file.
+var bomDir = SettingsDir(null);
+File.WriteAllBytes(SettingsAt(bomDir), new byte[] { 0xEF, 0xBB, 0xBF, 0xFF, 0xFE, 0xC3, 0x28, 0xA0, 0xA1 });
+var bomPlugin = SettingsPlugin(bomDir);
+var bomBroken = bomPlugin.SettingsUnread && !SettingsHeldIn(bomPlugin);
+bomPlugin.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { SkipBackSeconds = 11 });
+var bomSaved = !bomPlugin.SettingsUnread && File.ReadAllText(SettingsAt(bomDir)).Contains("<SkipBackSeconds>11</SkipBackSeconds>", StringComparison.Ordinal);
+BackToSharedPlugin(bomPlugin);
+Check("settings: a file of a byte-order mark and bytes that aren't UTF-8 is broken, not held, and an admin's save writes it", bomBroken && bomSaved, $"{bomBroken} {bomSaved}");
+
+// A held file that reads again as broken: the defaults stay, nothing is raised, the hold narrows to the lookups.
+var brokenAgainDir = SettingsDir(17);
+var brokenAgainHold = HoldSettings(SettingsAt(brokenAgainDir));
+var brokenAgain = SettingsPlugin(brokenAgainDir);
+var brokenAgainChanged = 0;
+brokenAgain.ConfigurationChanged += (_, _) => brokenAgainChanged++;
+brokenAgainHold.SetLength(0);
+brokenAgainHold.Write("<PluginConfiguration><SkipBackSeconds>"u8);
+brokenAgainHold.Dispose();
+var brokenAgainNarrowed = Soon(() => !SettingsHeldIn(brokenAgain) && !Jellyfin.Plugin.DogEar.Storage.DataHold.Held);
+Check("settings: a held file that reads again as broken keeps the defaults, raises nothing, and holds only the lookups",
+    brokenAgainNarrowed && brokenAgain.SettingsUnread && Jellyfin.Plugin.DogEar.Storage.DataHold.LookupsHeld && brokenAgainChanged == 0 && brokenAgain.Configuration.SkipBackSeconds == defaultSkipBack,
+    $"{brokenAgainNarrowed} {brokenAgain.SettingsUnread} {brokenAgainChanged}");
+BackToSharedPlugin(brokenAgain);
+
+// After Unavailable, one Missing keeps them unread; a second in a row ends it (the try after it waits the longer interval).
+SetStatic(PluginType, "ReadAgainEvery", TimeSpan.FromMilliseconds(1500));
+var goneSettingsDir = SettingsDir(17);
+var goneSettingsHold = HoldSettings(SettingsAt(goneSettingsDir));
+var goneSettings = SettingsPlugin(goneSettingsDir);
+File.Delete(SettingsAt(goneSettingsDir));
+goneSettingsHold.Dispose();
+Thread.Sleep(700); // past the first read again (Missing once), before the second
+var goneOnce = SettingsHeldIn(goneSettings);
+var goneTwice = Soon(() => !goneSettings.SettingsUnread);
+BackToSharedPlugin(goneSettings);
+SetStatic(PluginType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
+Check("settings: after they couldn't be read, one Missing keeps them unread and a second in a row ends it",
+    goneOnce && goneTwice && !File.Exists(SettingsAt(goneSettingsDir)), $"{goneOnce} {goneTwice}");
+
+// An admin's save that ends broken settings processes the books added meanwhile, a quiet period after it (shortened).
+var quietPeriod = NewBookWatcher.QuietPeriod;
+NewBookWatcher.QuietPeriod = TimeSpan.FromMilliseconds(300);
+var savedEndsDir = SettingsDir(null);
+File.WriteAllText(SettingsAt(savedEndsDir), "<PluginConfiguration><SkipBackSeconds>");
+var savedEnds = SettingsPlugin(savedEndsDir);
+var savedEndsState = new ScanState(PathsAt(DataDirWith()), NullLogger<ScanState>.Instance);
+var savedEndsWatcher = new NewBookWatcher(library, index, new BookProcessor(holdMeta, overrides, chapterMgr, savedEndsState, NullLogger<BookProcessor>.Instance), NullLogger<NewBookWatcher>.Instance);
+await savedEndsWatcher.StartAsync(default);
+var savedEndsItem = Ab($"{Root}/Held Author/Saved Ends Book/saved-ends.m4b", 30, mixed: false, name: "Saved Ends Book");
+savedEndsItem.Size = 88_000_004;
+allItems.Add(savedEndsItem);
+index.Invalidate();
+Raise("ItemAdded", new ItemChangeEventArgs { Item = savedEndsItem });
+var savedEndsWhileBroken = await savedEndsWatcher.FlushAsync();
+var savedEndsReads = chapterReads;
+savedEnds.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration());
+var savedEndsProcessed = Soon(() => chapterReads > savedEndsReads);
+NewBookWatcher.QuietPeriod = quietPeriod;
+await savedEndsWatcher.StopAsync(default);
+Release(savedEndsWatcher, savedEndsState);
+allItems.Remove(savedEndsItem);
+index.Invalidate();
+BackToSharedPlugin(savedEnds);
+Check("settings: an admin's save that ends broken settings processes the books added meanwhile", savedEndsWhileBroken == 0 && savedEndsProcessed, $"{savedEndsWhileBroken} {savedEndsProcessed}");
+
+// An ordinary save, nothing held back: a book queued meanwhile waits for its quiet period (its files may still be
+// copying), and is processed once by the flush (review round 1).
+var quietPlugin = SettingsPlugin(SettingsDir(17));
+var quietState = new ScanState(PathsAt(DataDirWith()), NullLogger<ScanState>.Instance);
+var quietWatcher = new NewBookWatcher(library, index, new BookProcessor(holdMeta, overrides, chapterMgr, quietState, NullLogger<BookProcessor>.Instance), NullLogger<NewBookWatcher>.Instance);
+await quietWatcher.StartAsync(default);
+var quietItem = Ab($"{Root}/Held Author/Quiet Book/quiet.m4b", 30, mixed: false, name: "Quiet Book");
+quietItem.Size = 88_000_007;
+allItems.Add(quietItem);
+index.Invalidate();
+Raise("ItemAdded", new ItemChangeEventArgs { Item = quietItem });
+var quietReads = chapterReads;
+quietPlugin.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { SkipBackSeconds = 18 });
+Thread.Sleep(500);
+var quietBySave = chapterReads - quietReads;
+var quietFlushed = await quietWatcher.FlushAsync();
+await quietWatcher.StopAsync(default);
+Release(quietWatcher, quietState);
+allItems.Remove(quietItem);
+index.Invalidate();
+BackToSharedPlugin(quietPlugin);
+Check("settings: an ordinary save doesn't process a book queued meanwhile before its quiet period; the flush does",
+    quietBySave == 0 && quietFlushed == 1, $"{quietBySave} {quietFlushed}");
+
+// Held at start with a pending migration, then read again as broken: the migration runs with no library change and no
+// request (the hold's end), and only the lookups stay held.
+var brokenEndItem = Ab($"{Root}/Held Author/Broken End Book/broken-end.m4b", 30, mixed: false, name: "Broken End Book");
+brokenEndItem.Size = 88_000_005;
+var brokenEndListener = new User("broken-end-listener", "Default", "Default");
+var brokenEndMigration = new M4bCombiner.PendingMigration { NewPath = brokenEndItem.Path, NewPaths = new() { brokenEndItem.Path }, OldBookId = Guid.NewGuid(), OldFileIds = new() { Guid.NewGuid() } };
+brokenEndMigration.Positions.Add(new M4bCombiner.PendingPosition { UserId = brokenEndListener.Id, Finished = true, LastActivityUtc = DateTime.UtcNow });
+var brokenEndData = DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { brokenEndMigration })));
+var brokenEndCombiner = LateCombiner(brokenEndData);
+await brokenEndCombiner.StartAsync(default);
+var brokenEndDir = SettingsDir(17);
+var brokenEndHold = HoldSettings(SettingsAt(brokenEndDir));
+var brokenEnd = SettingsPlugin(brokenEndDir);
+allItems.Add(brokenEndItem);
+index.Invalidate();
+index.GetBooks(); // a rebuild while held: the migration waits
+Thread.Sleep(300); // past the migrations the rebuild would start
+var brokenEndWaited = store.Get(brokenEndListener.Id, brokenEndItem.Id) is null;
+brokenEndHold.SetLength(0);
+brokenEndHold.Write("<PluginConfiguration><SkipBackSeconds>"u8);
+brokenEndHold.Dispose();
+var brokenEndRan = Soon(() => store.Get(brokenEndListener.Id, brokenEndItem.Id) is { F: true }, 5000);
+Check("settings: held at start with a pending migration, then broken: the migration runs at the hold's end, and only the lookups stay held",
+    brokenEndWaited && brokenEndRan && !Jellyfin.Plugin.DogEar.Storage.DataHold.Held && Jellyfin.Plugin.DogEar.Storage.DataHold.LookupsHeld, $"{brokenEndWaited} {brokenEndRan}");
+BackToSharedPlugin(brokenEnd);
+await brokenEndCombiner.StopAsync(default);
+Release(brokenEndCombiner);
+allItems.Remove(brokenEndItem);
+index.Invalidate();
+
+// ---------- a pending migration from an older record, its bookmarks without ids (review round 1): applied whole, the
+// listener's bookmark carried over, not stopped part way by two recorded bookmarks sharing the empty id.
+var noIdDir = Directory.CreateTempSubdirectory("abp-noid").FullName;
+var noIdFile = Path.Combine(noIdDir, "No Id.m4b");
+File.WriteAllBytes(noIdFile, new byte[10]);
+var noIdItem = new AudioBook { Id = Guid.NewGuid(), Path = noIdFile, Name = "No Id", RunTimeTicks = TimeSpan.FromMinutes(10).Ticks };
+var noIdListener = Guid.NewGuid();
+var noIdOld = Guid.NewGuid();
+var noIdMigration = new M4bCombiner.PendingMigration { NewPath = noIdFile, NewPaths = new() { noIdFile }, OldBookId = noIdOld, OldFileIds = new() { Guid.NewGuid() } };
+noIdMigration.Positions.Add(new M4bCombiner.PendingPosition { UserId = noIdListener, BookPositionTicks = TimeSpan.FromMinutes(2).Ticks, LastActivityUtc = DateTime.UtcNow });
+noIdMigration.Bookmarks.Add(new M4bCombiner.PendingBookmark { UserId = noIdListener, BookPositionTicks = TimeSpan.FromMinutes(1).Ticks, Note = "one" });
+noIdMigration.Bookmarks.Add(new M4bCombiner.PendingBookmark { UserId = noIdListener, BookPositionTicks = TimeSpan.FromMinutes(3).Ticks, Note = "two" });
+store.AddBookmark(noIdListener, noIdOld, 0, TimeSpan.FromMinutes(5).Ticks, "one"); // since moved: the record's place is kept
+var noIdOther = Guid.NewGuid(); // not in the record: a bookmark added since, kept (review round 3)
+store.AddBookmark(noIdOther, noIdOld, 0, TimeSpan.FromMinutes(4).Ticks, "other's");
+store.SaveSettings(noIdListener, noIdOld, 1.4, null, null, null);
+var noIdCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { noIdMigration }))));
+await noIdCombiner.StartAsync(default);
+var noIdApplied = 0;
+try
+{
+    noIdApplied = await noIdCombiner.ApplyPendingAsync(new[] { OneFileBook(noIdItem, noIdDir, "No Id") });
+}
+catch (ArgumentException)
+{
+    noIdApplied = -1;
+}
+
+await noIdCombiner.StopAsync(default);
+Release(noIdCombiner);
+var noIdMarks = store.GetBookmarks(noIdListener, noIdItem.Id).OrderBy(b => b.PositionTicks).ToList();
+var noIdOthers = store.GetBookmarks(noIdOther, noIdItem.Id);
+Check("migration: an older record (no ids, no file starts) moves its recorded bookmarks as then, every one at its recorded place with an id of its own; a listener it doesn't name keeps theirs; speed carried over",
+    noIdApplied == 1 && noIdMarks is [{ Note: "one" } noIdOne, { Note: "two" } noIdTwo] && noIdOne.PositionTicks == TimeSpan.FromMinutes(1).Ticks
+    && noIdTwo.PositionTicks == TimeSpan.FromMinutes(3).Ticks && noIdOne.Id.Length > 0 && noIdTwo.Id.Length > 0 && noIdOne.Id != noIdTwo.Id
+    && noIdOthers is [{ Note: "other's" } noIdOthersMark] && noIdOthersMark.PositionTicks == TimeSpan.FromMinutes(4).Ticks
+    && store.GetBookmarks(noIdOther, noIdOld).Count == 0 && store.GetSettings(noIdListener, noIdItem.Id).Book.Speed == 1.4,
+    $"{noIdApplied} {string.Join(",", noIdMarks.Select(b => $"{b.Note}@{b.PositionTicks}#{b.Id}"))} {noIdOthers.Count} {store.GetSettings(noIdListener, noIdItem.Id).Book.Speed}");
+
+// ---------- a pending combine from an older record (ids, no old file starts): a bookmark added since can't be placed in
+// the one new file, so it is dropped as that version did, not put at a guessed place (review round 4).
+var oldCombineDir = Directory.CreateTempSubdirectory("abp-oldcombine").FullName;
+var oldCombineFile = Path.Combine(oldCombineDir, "Old Combine.m4b");
+File.WriteAllBytes(oldCombineFile, new byte[10]);
+var oldCombineItem = new AudioBook { Id = Guid.NewGuid(), Path = oldCombineFile, Name = "Old Combine", RunTimeTicks = TimeSpan.FromMinutes(30).Ticks };
+var oldCombineListener = Guid.NewGuid();
+var oldCombineOld = Guid.NewGuid();
+var oldCombineKept = store.AddBookmark(oldCombineListener, oldCombineOld, 1, TimeSpan.FromMinutes(1).Ticks, "recorded")!;
+store.AddBookmark(oldCombineListener, oldCombineOld, 2, TimeSpan.FromMinutes(2).Ticks, "added since");
+store.AddBookmark(oldCombineListener, oldCombineOld, 0, TimeSpan.FromMinutes(5).Ticks, "added since in the first file"); // its start is 0 (round 5)
+var oldCombineMigration = new M4bCombiner.PendingMigration
+{
+    NewPath = oldCombineFile, NewPaths = new() { oldCombineFile }, OldBookId = oldCombineOld, OldFileIds = new() { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() }
+};
+oldCombineMigration.Bookmarks.Add(new M4bCombiner.PendingBookmark
+{
+    UserId = oldCombineListener, Id = oldCombineKept.Id, BookPositionTicks = TimeSpan.FromMinutes(11).Ticks, Note = "recorded", CreatedUtc = oldCombineKept.CreatedUtc
+});
+var oldCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { oldCombineMigration }))));
+await oldCombiner.StartAsync(default);
+var oldCombineApplied = await oldCombiner.ApplyPendingAsync(new[] { OneFileBook(oldCombineItem, oldCombineDir, "Old Combine") });
+await oldCombiner.StopAsync(default);
+Release(oldCombiner);
+var oldCombineMarks = store.GetBookmarks(oldCombineListener, oldCombineItem.Id);
+Check("migration: an older combine record without the old files' starts keeps the recorded bookmark at its place, one added since in the first file at its own, and drops one added in another, not at a guess",
+    oldCombineApplied == 1 && oldCombineMarks.OrderBy(b => b.PositionTicks).ToList() is [{ Note: "added since in the first file" } oldCombineFirst, { Note: "recorded" } oldCombineMark]
+    && oldCombineFirst.PositionTicks == TimeSpan.FromMinutes(5).Ticks && oldCombineMark.PositionTicks == TimeSpan.FromMinutes(11).Ticks,
+    $"{oldCombineApplied} {string.Join(",", oldCombineMarks.Select(b => $"{b.Note}@{b.FileIndex}:{b.PositionTicks}"))}");
+
+// A disposed instance (a Restart's old one) reads nothing again and applies nothing.
+var disposedSettingsDir = SettingsDir(17);
+var disposedSettingsHold = HoldSettings(SettingsAt(disposedSettingsDir));
+var disposedSettings = SettingsPlugin(disposedSettingsDir);
+(disposedSettings as IDisposable)?.Dispose();
+disposedSettingsHold.Dispose();
+Thread.Sleep(600);
+var disposedApplied = disposedSettings.Configuration.SkipBackSeconds == 17 || !disposedSettings.SettingsUnread;
+BackToSharedPlugin(disposedSettings);
+Check("settings: a disposed instance reads nothing again and applies nothing", disposedSettings is IDisposable && !disposedApplied, disposedApplied.ToString());
+// ---------- the settings' save (gaps 5 and 6)
+// Broken settings, no copy: a save of the wrong type throws and leaves them unread.
+var wrongTypeDir = SettingsDir(null);
+File.WriteAllText(SettingsAt(wrongTypeDir), "<PluginConfiguration><SkipBackSeconds>");
+var wrongType = SettingsPlugin(wrongTypeDir);
+Exception? wrongTypeError = null;
+try
+{
+    wrongType.UpdateConfiguration(new MediaBrowser.Model.Plugins.BasePluginConfiguration());
+}
+catch (Exception ex)
+{
+    wrongTypeError = ex;
+}
+
+var wrongTypeStillUnread = wrongType.SettingsUnread;
+BackToSharedPlugin(wrongType);
+Check("settings: a save of the wrong type throws and leaves broken settings unread",
+    wrongTypeError is InvalidCastException && wrongTypeStillUnread && File.ReadAllText(SettingsAt(wrongTypeDir)) == "<PluginConfiguration><SkipBackSeconds>", wrongTypeError?.GetType().Name);
+
+// A ConfigurationChanged handler that saves from another thread finishes (it waited on the save lock it was raised under).
+var handlerSavesDir = SettingsDir(17);
+var handlerSaves = SettingsPlugin(handlerSavesDir);
+bool? handlerSaved = null;
+handlerSaves.ConfigurationChanged += (_, _) => handlerSaved = Task.Run(() => handlerSaves.SaveConfiguration()).Wait(2000);
+handlerSaves.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { SkipBackSeconds = 21 });
+BackToSharedPlugin(handlerSaves);
+Check("settings: a ConfigurationChanged handler that saves from another thread finishes", handlerSaved == true, handlerSaved?.ToString());
+
+// ---------- nothing added after an uninstall, and its removal reads the settings again (gap 4)
+void Uninstall(LibraryIntegration integration) =>
+    typeof(LibraryIntegration).GetMethod("OnUninstalling", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(integration, new object?[] { null, EventArgs.Empty });
+
+// A pass waiting on the gate while the uninstall's removal runs, and a new user's pass after it, add nothing.
+var goneHome = new User("gone-home", "Default", "Default");
+var goneNew = new User("gone-new", "Default", "Default");
+var goneConfigs = new Dictionary<Guid, UserConfiguration>
+{
+    [goneHome.Id] = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() },
+    [goneNew.Id] = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() },
+};
+var goneList = new List<User> { goneHome };
+using var goneBlock = new ManualResetEventSlim(true);
+using var goneInside = new ManualResetEventSlim(false);
+var goneUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => goneList.ToArray(),
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = goneConfigs[((User)a![0]!).Id] },
+    "UpdateConfigurationAsync" => Task.Run(() =>
+    {
+        goneInside.Set();
+        goneBlock.Wait();
+        lock (goneConfigs)
+        {
+            goneConfigs[(Guid)a![0]!] = (UserConfiguration)a[1]!;
+        }
+    }),
+    _ => Common(m, a)
+});
+var goneIntegration = new LibraryIntegration(goneUsers, index, NullLogger<LibraryIntegration>.Instance);
+await goneIntegration.ApplyAsync();
+var goneAddedBefore = goneConfigs[goneHome.Id].LatestItemsExcludes.Contains(libId);
+goneBlock.Reset();
+goneInside.Reset();
+goneList.Add(goneNew);
+var goneRemoval = Task.Run(() => Uninstall(goneIntegration));
+goneInside.Wait(5000); // the removal holds the gate, writing the first user's settings
+var goneWaiting = goneIntegration.ApplyAsync(); // waits on the gate
+goneBlock.Set();
+await goneRemoval;
+await goneWaiting;
+await goneIntegration.ApplyAsync(); // a new user's pass, after the uninstall
+Check("uninstall: a pass that waited on the gate during the removal, and one after it, add no exclusion",
+    goneAddedBefore && !goneConfigs[goneHome.Id].LatestItemsExcludes.Contains(libId) && !goneConfigs[goneNew.Id].LatestItemsExcludes.Contains(libId),
+    $"{goneAddedBefore} {string.Join(",", goneConfigs[goneHome.Id].LatestItemsExcludes)} {string.Join(",", goneConfigs[goneNew.Id].LatestItemsExcludes)}");
+
+// Settings held at start and let go before the uninstall, not read again yet: the removal reads the file once more and
+// takes out the exclusions it records. Still held: it logs the error, takes out none, and the uninstall goes on.
+byte[] RecordedSettings(Guid userId)
+{
+    using var bytes = new MemoryStream();
+    new System.Xml.Serialization.XmlSerializer(typeof(Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration)).Serialize(bytes, new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration
+    {
+        HideNativeRecentlyAdded = true,
+        ExcludedForUsers = new[] { new Jellyfin.Plugin.DogEar.Configuration.UserExclusions { UserId = userId, LibraryIds = new[] { libId } } }
+    });
+    return bytes.ToArray();
+}
+
+SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromSeconds(30));
+foreach (var stillHeld in new[] { false, true })
+{
+    var recorded = new User(stillHeld ? "recorded-held" : "recorded", "Default", "Default");
+    var recordedConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
+    var recordedUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+    {
+        "GetUsers" => new[] { recorded },
+        "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = recordedConfig },
+        "UpdateConfigurationAsync" => Record(() => recordedConfig = (UserConfiguration)a![1]!),
+        _ => Common(m, a)
+    });
+    var recordedDir = SettingsDir(null);
+    File.WriteAllBytes(SettingsAt(recordedDir), RecordedSettings(recorded.Id));
+    var recordedHold = HoldSettings(SettingsAt(recordedDir));
+    var recordedPlugin = SettingsPlugin(recordedDir);
+    if (!stillHeld)
+    {
+        recordedHold.Dispose();
+    }
+
+    var recordedLines = new List<string>();
+    var recordedIntegration = new LibraryIntegration(recordedUsers, index, new Lines<LibraryIntegration>(recordedLines));
+    Exception? recordedError = null;
+    try
+    {
+        Uninstall(recordedIntegration);
+    }
+    catch (Exception ex)
+    {
+        recordedError = ex;
+    }
+
+    recordedHold.Dispose();
+    var takenOut = !recordedConfig.LatestItemsExcludes.Contains(libId);
+    var fileKept = File.ReadAllBytes(SettingsAt(recordedDir)).SequenceEqual(RecordedSettings(recorded.Id));
+    BackToSharedPlugin(recordedPlugin);
+    Check(stillHeld
+            ? "uninstall: settings still held: the removal logs that the exclusions stay, takes none out, and the uninstall goes on"
+            : "uninstall: settings let go but not read again yet: the removal reads them once more and takes out the exclusions they record",
+        recordedError is null && fileKept && (stillHeld
+            ? !takenOut && recordedLines.Any(l => l.StartsWith("Error: DogEar can't read its settings, which record", StringComparison.Ordinal))
+                && !recordedLines.Any(l => l.Contains("removed its Recently Added exclusions", StringComparison.Ordinal))
+            : takenOut),
+        $"{recordedError?.Message} {takenOut} {fileKept} {string.Join(" | ", recordedLines)}");
+}
+
+SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromMilliseconds(100));
+
+SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromSeconds(2));
+SetStatic(PluginType, "ReadAgainEvery", TimeSpan.FromSeconds(30));
+
+// ---------- reads from Jellyfin: a library list or a user's libraries that can't be read are a failure, not "none" (R4)
+var listLines = new List<string>();
+var listSvc = new BookService(index, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, new Lines<BookService>(listLines));
+var listBooks = new BooksController(listSvc, users, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance) { ControllerContext = controller.ControllerContext };
+var listClient = new ClientController(listSvc, users) { ControllerContext = controller.ControllerContext };
+var listTools = new ToolsController(listSvc, new LibraryHealth(index, chapterMgr, NullLogger<LibraryHealth>.Instance), newsLookup, news, combiner, users) { ControllerContext = controller.ControllerContext };
+int Listed(object? result) => result is Microsoft.AspNetCore.Mvc.ActionResult<IEnumerable<BookSummaryDto>> { Value: { } list } ? list.Count()
+    : (result as Microsoft.AspNetCore.Mvc.ActionResult<IEnumerable<BookSummaryDto>>)?.Result is Microsoft.AspNetCore.Mvc.OkObjectResult { Value: IEnumerable<BookSummaryDto> ok } ? ok.Count() : -1;
+
+// The library list fails after an Invalidate: the books stay listed from the last build, no exclusion is taken out, and
+// the player's settings answer 503.
+var listedBefore = index.GetBooks().Count;
+var listUser = new User("list-user", "Default", "Default");
+var listUserConfig = new UserConfiguration { LatestItemsExcludes = new[] { libId } };
+var listUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { listUser },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = listUserConfig },
+    "UpdateConfigurationAsync" => Record(() => listUserConfig = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var listIntegration = new LibraryIntegration(listUsers, index, NullLogger<LibraryIntegration>.Instance);
+failVirtualFolders = true;
+index.Invalidate();
+var listedDuring = index.GetBooks().Count;
+Jellyfin.Plugin.DogEar.Configuration.UserExclusions[]? listRecordSaved = null;
+await listIntegration.ApplyAsync(() => new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration
+{
+    HideNativeRecentlyAdded = true,
+    ExcludedForUsers = new[] { new Jellyfin.Plugin.DogEar.Configuration.UserExclusions { UserId = listUser.Id, LibraryIds = new[] { libId } } }
+}, r => listRecordSaved = r, removeAll: false);
+var listClientDuring = listClient.GetClientConfig();
+failVirtualFolders = false;
+await listIntegration.StopAsync(default);
+index.Invalidate();
+Check("library list: a failed read after an Invalidate keeps the books listed, takes no exclusion out, and the player's settings answer 503",
+    listedBefore > 0 && listedDuring == listedBefore && listUserConfig.LatestItemsExcludes.Contains(libId) && listRecordSaved is null && Code(listClientDuring) == 503,
+    $"{listedBefore} {listedDuring} {string.Join(",", listUserConfig.LatestItemsExcludes)} {listRecordSaved?.Length} {Code(listClientDuring)}");
+
+// The user's libraries can't be read: a book, a book list and a series' missing books answer 503, not 404 or empty.
+var listBook = index.GetBooks().First(b => svc.CanAccess(b, user) && !string.IsNullOrEmpty(b.Series));
+TestRoot.Failing.Add(user.Id);
+var rootFailBook = listBooks.GetBook(listBook.Id);
+var rootFailList = listBooks.GetBooks(null, null, null, null, null);
+var rootFailMissing = await listTools.GetMissing(listBook.Series!, listBook.Author, default);
+TestRoot.Failing.Remove(user.Id);
+Check("user's libraries: when they can't be read, a book, a book list and a series' missing books answer 503",
+    Code(rootFailBook) == 503 && Code(rootFailList) == 503 && Code(rootFailMissing) == 503 && MessageOf(rootFailBook) == "DogEar couldn't read Jellyfin's libraries just now; try again in a minute",
+    $"{Code(rootFailBook)} {Code(rootFailList)} {Code(rootFailMissing)}");
+
+// One book's visibility check fails: its request and Locate's check of it answer 503; a list leaves it out, with a Warning.
+var checkFails = new FailingVisibility { Id = Guid.NewGuid(), Path = $"{Root}/Check Author/Check Book/check.m4b", RunTimeTicks = TimeSpan.FromMinutes(20).Ticks, Name = "Check Book", Size = 88_000_006 };
+allItems.Add(checkFails);
+index.Invalidate();
+var listedWithIt = Listed(listBooks.GetBooks(null, null, null, null, null));
+FailingVisibility.Failing.Add(checkFails.Id);
+listLines.Clear();
+var checkFailsBook = listBooks.GetBook(checkFails.Id);
+var checkFailsLocate = listBooks.Locate(checkFails.Id);
+var listedWithout = Listed(listBooks.GetBooks(null, null, null, null, null));
+FailingVisibility.Failing.Remove(checkFails.Id);
+allItems.Remove(checkFails);
+index.Invalidate();
+Check("visibility: a book whose check fails answers 503, and so does Locate; a list leaves it out with a Warning",
+    Code(checkFailsBook) == 503 && Code(checkFailsLocate) == 503 && listedWithout == listedWithIt - 1 && listLines.Any(l => l.StartsWith("Warning: DogEar couldn't check whether", StringComparison.Ordinal)),
+    $"{Code(checkFailsBook)} {Code(checkFailsLocate)} {listedWithIt} {listedWithout} {string.Join(" | ", listLines)}");
+
+// The library list fails with none read before: the provider answers nothing, the path of a book added counts as
+// managed, a book and a book list answer 503 while no build has worked, and Recently Added's pass is tried again.
+SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromMilliseconds(300));
+var neverIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+var neverSvc = new BookService(neverIndex, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance);
+var neverBooks = new BooksController(neverSvc, users, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance) { ControllerContext = controller.ControllerContext };
+var neverUser = new User("never-user", "Default", "Default");
+var neverUserConfig = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var neverUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { neverUser },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = neverUserConfig },
+    "UpdateConfigurationAsync" => Record(() => neverUserConfig = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var neverIntegration = new LibraryIntegration(neverUsers, neverIndex, NullLogger<LibraryIntegration>.Instance);
+failVirtualFolders = true;
+var neverLookups = holdCounter.Count;
+var neverProvider = new AudioBookProvider(holdMeta, neverIndex, covers, NullLogger<AudioBookProvider>.Instance);
+var neverMeta = await neverProvider.GetMetadata(new SongInfo { Path = phm.Path, Name = phm.Name }, default);
+var neverManaged = neverIndex.IsManagedPath($"{Root}/Someone/New Book/new.m4b");
+var neverBook = neverBooks.GetBook(phm.Id);
+var neverList = neverBooks.GetBooks(null, null, null, null, null);
+await neverIntegration.ApplyAsync();
+var neverWhileFailing = neverUserConfig.LatestItemsExcludes.Length;
+failVirtualFolders = false;
+var neverRetried = Soon(() => neverUserConfig.LatestItemsExcludes.Contains(libId));
+await neverIntegration.StopAsync(default);
+neverIndex.Dispose();
+SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromSeconds(60));
+Check("library list: unreadable with none read before: no lookup, paths count as managed, a book and a list answer 503, and Recently Added's pass runs again once it reads",
+    !neverMeta.HasMetadata && holdCounter.Count == neverLookups && neverManaged && Code(neverBook) == 503 && Code(neverList) == 503 && neverWhileFailing == 0 && neverRetried,
+    $"{neverMeta.HasMetadata} {holdCounter.Count - neverLookups} {neverManaged} {Code(neverBook)} {Code(neverList)} {neverWhileFailing} {neverRetried}");
+
+// The list reads again within MinRebuildInterval of a first build that failed: until a build works a book and a list
+// answer 503, not "not a book" or empty from the empty index; once the interval has passed, the next read builds it
+// (review rounds 1 and 2).
+var lateIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+var lateBooks = new BooksController(new BookService(lateIndex, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance),
+    users, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance) { ControllerContext = controller.ControllerContext };
+var lateId = index.GetBooks().First(b => svc.CanAccess(b, user)).Id;
+failVirtualFolders = true;
+var lateWhileFailing = Code(lateBooks.GetBook(lateId));
+failVirtualFolders = false;
+var lateWithin = (Code(lateBooks.GetBook(lateId)), Code(lateBooks.GetBooks(null, null, null, null, null)));
+var lateLocate = Code(lateBooks.Locate(lateId));
+bool lateHealthRefused;
+try
+{
+    new LibraryHealth(lateIndex, chapterMgr, NullLogger<LibraryHealth>.Instance).Check();
+    lateHealthRefused = false;
+}
+catch (LibrariesUnreadableException)
+{
+    lateHealthRefused = true;
+}
+
+var lateInterval = BookIndex.MinRebuildInterval;
+BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
+Thread.Sleep(100);
+var lateOnceRead = Code(lateBooks.GetBook(lateId));
+var lateListed = Listed(lateBooks.GetBooks(null, null, null, null, null));
+BookIndex.MinRebuildInterval = lateInterval;
+lateIndex.Dispose();
+Check("library list: read again right after a first build failed: 503 until a build works (a book, the list, Locate; Library health refuses), not 404, empty or 'fine'; then the books",
+    lateWhileFailing == 503 && lateWithin == (503, 503) && lateLocate == 503 && lateHealthRefused && lateOnceRead == 200 && lateListed > 0,
+    $"{lateWhileFailing} {lateWithin} {lateLocate} {lateHealthRefused} {lateOnceRead} {lateListed}");
+
+// A book added while the index can't be built (the library list never read) waits for a flush that can find it, rather
+// than being dropped by the first (final review round).
+var unbuiltIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+var unbuiltState = new ScanState(PathsAt(DataDirWith()), NullLogger<ScanState>.Instance);
+var unbuiltWatcher = new NewBookWatcher(library, unbuiltIndex, new BookProcessor(holdMeta, overrides, chapterMgr, unbuiltState, NullLogger<BookProcessor>.Instance), NullLogger<NewBookWatcher>.Instance);
+await unbuiltWatcher.StartAsync(default);
+failVirtualFolders = true;
+var unbuiltItem = Ab($"{Root}/Held Author/Unbuilt Book/unbuilt.m4b", 30, mixed: false, name: "Unbuilt Book");
+unbuiltItem.Size = 88_000_006;
+allItems.Add(unbuiltItem);
+Raise("ItemAdded", new ItemChangeEventArgs { Item = unbuiltItem });
+var unbuiltWhileFailing = await unbuiltWatcher.FlushAsync();
+failVirtualFolders = false;
+var unbuiltReads = chapterReads;
+var unbuiltOnceRead = await unbuiltWatcher.FlushAsync();
+await unbuiltWatcher.StopAsync(default);
+Release(unbuiltWatcher, unbuiltState, unbuiltIndex);
+allItems.Remove(unbuiltItem);
+index.Invalidate();
+Check("new books: one added while the library list can't be read is processed once it can, not dropped",
+    unbuiltWhileFailing == 0 && unbuiltOnceRead == 1 && chapterReads > unbuiltReads, $"{unbuiltWhileFailing} {unbuiltOnceRead} {chapterReads - unbuiltReads}");
+
+// ---------- favourites that can't be read: none kept, read again later; saves during a read show (R4)
+const string WatchStateType = "Jellyfin.Plugin.DogEar.Playback.WatchState";
+SetStatic(WatchStateType, "FavoritesRetry", TimeSpan.FromMilliseconds(500));
+var favLines = new List<string>();
+var favWatch = new WatchState(userDataMgr, library, store, index, new Lines<WatchState>(favLines));
+var favFailUser = new User("fav-fail", "Default", "Default");
+var favOtherUser = new User("fav-other", "Default", "Default");
+favoriteIds.Clear();
+favoriteIds.Add(phm.Id);
+var favCallsBefore = itemIdsCalls;
+duringItemIds = () => { }; // the first read fails
+var favDuringSpell = new[] { favWatch.IsFavorite(favFailUser, phm.Id), favWatch.IsFavorite(favFailUser, ch[0].Id), favWatch.IsFavorite(favFailUser, phm.Id), favWatch.IsFavorite(favOtherUser, phm.Id) };
+var favSpellCalls = itemIdsCalls - favCallsBefore;
+var favSpellWarnings = favLines.Count(l => l.StartsWith("Warning: DogEar couldn't read the favourites", StringComparison.Ordinal));
+Thread.Sleep(600);
+var favAfterSpell = favWatch.IsFavorite(favFailUser, phm.Id);
+Check("favourites: a failed read keeps no set; within the retry interval a list makes one query and one warning, another user none; after it they read",
+    favDuringSpell.All(f => !f) && favSpellCalls == 1 && favSpellWarnings == 1 && favAfterSpell, $"{string.Join(",", favDuringSpell)} {favSpellCalls} {favSpellWarnings} {favAfterSpell}");
+
+// A favourite saved while the first read runs, before its query returns or after, shows.
+var favDuring = new User("fav-during", "Default", "Default");
+favoriteIds.Clear();
+whileItemIds = () => Raise("UserDataSaved", Favourite(favDuring, true));
+var favSavedDuringQuery = favWatch.IsFavorite(favDuring, phm.Id);
+var favAfter = new User("fav-after", "Default", "Default");
+SetStatic(WatchStateType, "AfterFavoritesQuery", new Action<Guid>(id =>
+{
+    if (id == favAfter.Id)
+    {
+        Raise("UserDataSaved", Favourite(favAfter, true));
+    }
+}));
+var favSavedAfterQuery = favWatch.IsFavorite(favAfter, phm.Id);
+SetStatic(WatchStateType, "AfterFavoritesQuery", null);
+SetStatic(WatchStateType, "FavoritesRetry", TimeSpan.FromSeconds(30));
+favWatch.Dispose();
+Check("favourites: one saved while the first read runs shows, before its query returns or after", favSavedDuringQuery && favSavedAfterQuery, $"{favSavedDuringQuery} {favSavedAfterQuery}");
+
+// ---------- the settings page's status, for admins: what DogEar can't read just now (R4)
+// The endpoint is new: reached by reflection, so this file builds without it.
+var statusMethod = typeof(ToolsController).GetMethod("GetDataStatus");
+var statusAdminsOnly = statusMethod?.GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute), false)
+    .OfType<Microsoft.AspNetCore.Authorization.AuthorizeAttribute>().Any(a => a.Policy == MediaBrowser.Common.Api.Policies.RequiresElevation) == true;
+JsonElement? Status()
+{
+    var answer = statusMethod?.Invoke(holdTools, null);
+    return answer?.GetType().GetProperty("Value")?.GetValue(answer) is { } body ? JsonSerializer.SerializeToElement(body) : null;
+}
+
+string[] Unread(JsonElement? status) =>
+    status is { } s ? s.GetProperty("UnreadFiles").EnumerateArray().Select(f => f.GetString()!).ToArray() : Array.Empty<string>(); // ! as the list holds paths
+
+var statusSettingsDir = SettingsDir(17);
+var statusSettingsHold = HoldSettings(SettingsAt(statusSettingsDir));
+var statusPlugin = SettingsPlugin(statusSettingsDir);
+var statusData = Holding("progress.json");
+var statusHeld = Status();
+var statusHeldRight = statusHeld is { } heldNow && heldNow.GetProperty("Settings").GetString() == "unavailable" && heldNow.GetProperty("SettingsPath").GetString() == SettingsAt(statusSettingsDir)
+    && Unread(heldNow).Contains(Path.Combine(statusData.Dir, "Audiobooks", "progress.json"));
+statusSettingsHold.Dispose();
+var statusSettingsRead = Soon(() => !statusPlugin.SettingsUnread);
+var statusAfterSettings = Status();
+LetGo(statusData);
+var statusAllRead = Status();
+BackToSharedPlugin(statusPlugin);
+var statusBrokenDir = SettingsDir(null);
+File.WriteAllText(SettingsAt(statusBrokenDir), "<PluginConfiguration><SkipBack");
+var statusBrokenPlugin = SettingsPlugin(statusBrokenDir);
+var statusBroken = Status();
+BackToSharedPlugin(statusBrokenPlugin);
+Check("settings page's status: admins only; names the settings file that can't be read for now and a data file that can't, then read; broken settings",
+    statusAdminsOnly && statusHeldRight && statusSettingsRead && statusAfterSettings?.GetProperty("Settings").GetString() == "read" && Unread(statusAfterSettings).Length == 1
+    && statusAllRead?.GetProperty("Settings").GetString() == "read" && Unread(statusAllRead).Length == 0 && statusBroken?.GetProperty("Settings").GetString() == "broken",
+    $"{statusAdminsOnly} {statusHeld} {statusSettingsRead} {statusAfterSettings} {statusAllRead} {statusBroken}");
+
+// What lived for the rest of the run, after its last use (the shared fixtures, read at the start, live on).
+Release(scanState, news, combiner, killedData, killedPending, slowState);
 await TwoCopies.Run(Check);
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
@@ -4009,6 +5813,8 @@ public class TestRoot : Folder
     public TestRoot(BaseItem lib) { _lib = lib; }
     // Users that can open no library.
     public static HashSet<Guid> NoAccess { get; } = new();
+    // Users whose libraries can't be read (GetChildren throws).
+    public static HashSet<Guid> Failing { get; } = new();
     // Counts the listings of a user's libraries that the test's own code makes from CountListings to StopCounting (the
     // count flows with that code, into the tasks it starts), so a save or timer from an earlier step that lists them
     // meanwhile doesn't count.
@@ -4026,6 +5832,11 @@ public class TestRoot : Folder
         if (_listings.Value is { } listings)
         {
             Interlocked.Increment(ref listings.Value);
+        }
+
+        if (Failing.Contains(user.Id))
+        {
+            throw new InvalidOperationException("database is locked");
         }
 
         return NoAccess.Contains(user.Id) ? Array.Empty<BaseItem>() : new[] { _lib };
@@ -4051,4 +5862,30 @@ public sealed class Watch : ILogger
             _onWarning();
         }
     }
+}
+
+// A stream that gives its bytes, then throws an I/O error (a read that fails part-way). Not seekable, as a file on a
+// failing mount may be: an XmlReader then reads as it is made, and an empty head fails there, unwrapped.
+public class FailingStream : MemoryStream
+{
+    public FailingStream(byte[] head)
+        : base(head)
+    {
+    }
+
+    public override bool CanSeek => false;
+
+    public override int Read(byte[] buffer, int offset, int count) => Position < Length ? base.Read(buffer, offset, count) : throw new IOException("test: the read fails part-way");
+
+    public override int Read(Span<byte> buffer) => Position < Length ? base.Read(buffer) : throw new IOException("test: the read fails part-way");
+}
+
+// An audiobook whose visibility check can be made to fail (Jellyfin's IsVisible throwing: a broken parental rating, say).
+// By id: the index holds copies of the items (Stored.Read).
+public class FailingVisibility : AudioBook
+{
+    public static readonly HashSet<Guid> Failing = new();
+
+    public override bool IsVisible(User user, bool skipAllowedTagsCheck = false) =>
+        Failing.Contains(Id) ? throw new InvalidOperationException("test: the visibility check fails") : base.IsVisible(user, skipAllowedTagsCheck);
 }

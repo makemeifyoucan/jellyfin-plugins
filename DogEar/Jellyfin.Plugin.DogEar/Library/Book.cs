@@ -46,6 +46,18 @@ public sealed class Book
     /// <summary>Gets the title as derived from the folder, before any edit.</summary>
     public string FolderTitle { get; init; } = string.Empty;
 
+    /// <summary>Gets the author as the folders (or the files' tags) give it, before any edit.</summary>
+    public string? FolderAuthor { get; init; }
+
+    /// <summary>Gets the series as the folders (or the files' tags) give it, before any edit (null: none).</summary>
+    public string? FolderSeries { get; init; }
+
+    /// <summary>Gets a value indicating whether <see cref="FolderSeries"/> comes from the folders, not the item's own series.</summary>
+    public bool SeriesFromFolders { get; init; }
+
+    /// <summary>Gets the number in the series as the folder gives it, before any edit.</summary>
+    public decimal? FolderSeriesIndex { get; init; }
+
     public long DurationTicks => _duration >= 0 ? _duration : _duration = Files.Sum(f => f.RunTimeTicks ?? 0);
 
     /// <summary>Gets the item whose cover the book shows: the representative item, else the first file with one.</summary>

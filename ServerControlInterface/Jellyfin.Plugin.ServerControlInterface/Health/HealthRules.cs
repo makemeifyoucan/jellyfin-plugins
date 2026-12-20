@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Jellyfin.Plugin.ServerControlInterface.Logs;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Health;
 
@@ -64,9 +65,6 @@ public static partial class HealthRules
             .OrderByDescending(d => d.Level).ThenBy(d => d.TotalBytes > 0 ? (double)d.FreeBytes / d.TotalBytes : 1).ToList();
     }
 
-    [GeneratedRegex(@"^\[(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d\d:\d\d)?)\] \[(?<level>ERR|FTL)\] \[[^\]]*\] (?<source>[^:]+): (?<message>.*)$")]
-    private static partial Regex ErrorLine();
-
     [GeneratedRegex(@"^\s*(?<type>[\w.]+(?:Exception|Error))(?:: (?<text>.*))?$")]
     private static partial Regex ExceptionLine();
 
@@ -74,8 +72,9 @@ public static partial class HealthRules
     private static partial Regex Variable();
 
     /// <summary>
-    /// The errors in Jellyfin's log lines since a time, grouped by source and message (with names, paths and numbers
-    /// taken out), the latest group first. Lines in another format are skipped.
+    /// The errors in Jellyfin's log lines since a time, read as the Server log page reads them (<see
+    /// cref="LogReader.EntryLine"/>), grouped by source and message (with names, paths and numbers taken out), the latest
+    /// group first. Lines in another format are skipped.
     /// </summary>
     public static List<LogGroup> ScanLog(IEnumerable<string> lines, DateTime sinceUtc)
     {
@@ -83,8 +82,9 @@ public static partial class HealthRules
         LogGroup? last = null;
         foreach (var line in lines)
         {
-            var m = ErrorLine().Match(line);
-            if (!m.Success)
+            // Most lines are another level's: told apart before the whole line is matched.
+            var m = line.Contains("] [ERR] ", StringComparison.Ordinal) || line.Contains("] [FTL] ", StringComparison.Ordinal) ? LogReader.EntryLine().Match(line) : null;
+            if (m is null || !m.Success || m.Groups["level"].Value is not ("ERR" or "FTL"))
             {
                 // The line after an error often names its exception.
                 if (last is { Exception: null } && ExceptionLine().Match(line) is { Success: true } ex)
@@ -106,13 +106,13 @@ public static partial class HealthRules
                 continue;
             }
 
-            var source = m.Groups["source"].Value.Trim();
-            var shortSource = source[(source.LastIndexOf('.') + 1)..];
+            var (fullSource, shortSource) = LogReader.SourceOf(m);
+            var source = fullSource ?? string.Empty;
             var message = m.Groups["message"].Value.Trim();
             var key = source + "|" + Variable().Replace(message, "…");
             if (!groups.TryGetValue(key, out var group))
             {
-                group = new LogGroup { Source = shortSource };
+                group = new LogGroup { Source = shortSource ?? string.Empty };
                 groups[key] = group;
             }
 
@@ -135,25 +135,22 @@ public static partial class HealthRules
     }
 
     /// <summary>
-    /// Of the log folder's files, the ones that cover the last 24 hours, newest first: for each day, the newest part of
-    /// its log and the one before it. A day's log is log_yyyyMMdd.log, and once that is full Jellyfin's logging goes on in
-    /// log_yyyyMMdd_001.log, _002 and so on (rollOnFileSizeLimit at 100 MB, Jellyfin.Server/Resources/Configuration/
-    /// logging.json:30), so the newest part holds the day's latest entries; right after a roll it holds almost none,
-    /// and the part before holds the errors written just before.
+    /// Of the log folder's files, Jellyfin's own days' logs (<see cref="LogReader.DayLog"/>) that cover the last 24 hours,
+    /// newest first: for each day, the newest part of its log and the one before it. Once a day's log is full (at 100 MB,
+    /// Jellyfin.Server/Resources/Configuration/logging.json:30 in 12.4) the newest part holds the day's latest entries;
+    /// right after a roll it holds almost none, and the part before holds the errors written just before.
     /// </summary>
     public static List<string> LogFiles(IEnumerable<string> names, DateTime nowUtc, TimeZoneInfo zone)
     {
         var parts = new Dictionary<string, List<(int Part, string Name)>>(StringComparer.Ordinal);
         foreach (var name in names)
         {
-            var m = LogFileName().Match(name);
-            if (!m.Success)
+            if (LogReader.DayLog(name) is not { } log)
             {
                 continue;
             }
 
-            var day = m.Groups["day"].Value;
-            var part = m.Groups["part"].Success ? int.Parse(m.Groups["part"].Value, CultureInfo.InvariantCulture) : 0;
+            var (day, part) = log;
             if (!parts.TryGetValue(day, out var list))
             {
                 parts[day] = list = new List<(int Part, string Name)>();
@@ -173,9 +170,6 @@ public static partial class HealthRules
 
         return days.Where(parts.ContainsKey).SelectMany(day => parts[day].OrderByDescending(p => p.Part).Take(2).Select(p => p.Name)).ToList();
     }
-
-    [GeneratedRegex(@"^log_(?<day>\d{8})(?:_(?<part>\d{3,9}))?\.log$")]
-    private static partial Regex LogFileName();
 
     private static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";
 }

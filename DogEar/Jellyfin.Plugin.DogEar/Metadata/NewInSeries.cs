@@ -23,7 +23,7 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// once. A user sees the new books of the series they have started, until the book is in the library or after
 /// <see cref="Shown"/>.
 /// </summary>
-public sealed class NewInSeries
+public sealed class NewInSeries : IDisposable
 {
     /// <summary>How long a new book stays on the home row.</summary>
     public static readonly TimeSpan Shown = TimeSpan.FromDays(30);
@@ -37,7 +37,7 @@ public sealed class NewInSeries
     private readonly Storage.BatchedSave _save;
     private readonly ILogger<NewInSeries> _logger;
     private readonly object _lock = new();
-    private readonly NewInSeriesData _data;
+    private NewInSeriesData _data;
 
     public NewInSeries(SeriesLookup series, BookService books, IUserManager users, IApplicationPaths paths, ILogger<NewInSeries> logger)
     {
@@ -47,8 +47,12 @@ public sealed class NewInSeries
         _logger = logger;
         var file = new Storage.JsonFile(paths, "new-in-series.json", logger);
         _data = file.Read<NewInSeriesData>() ?? new();
-        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_data), every: null); // saved after each check
+        _save = new Storage.BatchedSave(file, _lock, () => JsonSerializer.Serialize(_data), every: null, logger); // saved after each check
+        _save.ReadAgainWith<NewInSeriesData>(read => _data = read ?? new());
     }
+
+    /// <summary>Tries a last save, and stops reading the file again.</summary>
+    public void Dispose() => _save.Dispose();
 
     public static string KeyOf(string series, string? author) => series.Trim().ToLowerInvariant() + "\n" + (author ?? string.Empty).Trim().ToLowerInvariant();
 
@@ -65,10 +69,19 @@ public sealed class NewInSeries
         var started = new Dictionary<string, (string Series, string? Author)>(StringComparer.Ordinal);
         foreach (var user in _users.GetUsers())
         {
-            var libraries = _books.GetUserLibraryIds(user);
+            HashSet<Guid> libraries;
+            try
+            {
+                libraries = _books.GetUserLibraryIds(user);
+            }
+            catch (LibrariesUnreadableException)
+            {
+                continue; // logged; the user's series are looked at next time
+            }
+
             foreach (var series in bySeries.Where(g => !started.ContainsKey(g.Key)))
             {
-                if (series.FirstOrDefault(b => HasListened(b, user) && _books.CanAccess(b, user, libraries)) is { } book)
+                if (series.FirstOrDefault(b => HasListened(b, user) && _books.CanList(b, user, libraries)) is { } book)
                 {
                     started[series.Key] = (book.Series!, book.Author);
                 }
@@ -167,10 +180,10 @@ public sealed class NewInSeries
 
         // The user's books by series, as the check grouped them (a book without an author is in the author-less series).
         // Without the caller's list: the books of the watched series that the user can open.
-        var libraries = mine is null ? _books.GetUserLibraryIds(user) : null;
+        var libraries = mine is null ? _books.GetUserLibraryIds(user) : null; // throws when Jellyfin can't say: a 503
         var watchedKeys = watched.Select(w => w.Key).ToHashSet(StringComparer.Ordinal);
         var bySeries = (mine ?? _books.Index.GetBooks()
-                .Where(b => !string.IsNullOrWhiteSpace(b.Series) && watchedKeys.Contains(KeyOf(b.Series, b.Author)) && _books.CanAccess(b, user, libraries))
+                .Where(b => !string.IsNullOrWhiteSpace(b.Series) && watchedKeys.Contains(KeyOf(b.Series, b.Author)) && _books.CanList(b, user, libraries!)) // ! : read above whenever mine is null
                 .Select(b => (Book: b, Resume: _books.GetResume(b, user)))
                 .ToList())
             .Where(x => !string.IsNullOrWhiteSpace(x.Book.Series))

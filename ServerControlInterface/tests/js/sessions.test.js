@@ -4,14 +4,11 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { JSDOM } = require('jsdom');
-const { pageChecks } = require('./rejections');
+const { pageChecks, wait, until } = require('./rejections');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/sessionsPage.html'), 'utf8');
 
-const wait = ms => new Promise(r => setTimeout(r, ms));
-const until = async (ok, ms = 2000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) { await wait(5); } };
-const { check, run, watch, allCounted } = pageChecks();
+const { check, run, allCounted, pageWindow, start } = pageChecks();
 const iso = ms => new Date(ms).toISOString();
 const T = 10000000; // ticks per second
 
@@ -32,8 +29,7 @@ const full = {
 };
 
 async function open(answers, opts = {}) {
-    const dom = new JSDOM(html, { url: 'http://srv/web/index.html#/configurationpage?name=ServerControlSessions', runScripts: 'outside-only', pretendToBeVisual: true });
-    const w = dom.window;
+    const w = pageWindow(html, 'ServerControlSessions');
     // shown.hold: each /Sessions request waits for the test to answer it (shown.held[i](answer or Error)).
     const shown = { loading: 0, alerts: [], ajax: [], gets: 0, hold: false, held: [] };
     w.SCI_TEST_SESSIONS_EVERY = opts.every || 60000;
@@ -56,10 +52,7 @@ async function open(answers, opts = {}) {
             return opts.ajaxDelay ? wait(opts.ajaxDelay).then(answer) : answer();
         }
     };
-    const errors = watch(w);
-    for (const s of w.document.querySelectorAll('script')) { w.eval(s.textContent); }
-    w.document.querySelector('#SciSessionsPage').dispatchEvent(new w.Event('pageshow'));
-    await wait(50);
+    const errors = await start(w, 'SciSessionsPage');
     // The next /Sessions request, once made, answered with x (shown.hold set), and its answer drawn.
     const answer = async x => {
         const n = shown.held.length;

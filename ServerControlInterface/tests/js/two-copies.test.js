@@ -98,4 +98,18 @@ run(async () => {
     delete env.CDPATH;
     check('with a CDPATH that has its own ServerControlInterface/tools: works in its own checkout', r.status === 1 &&
         started(r), r);
+    // The newer copy still building when the run ends (the server's start failed): the trap stops the build and goes on
+    // to stop the server and clean up, the run ending with the start's status. A stand-in dotnet that builds for 10 s,
+    // and a stand-in rm that notes what the trap removes.
+    const slow = path.join(scratch, 'slow-bin');
+    const removed = path.join(scratch, 'removed');
+    write(path.join(slow, 'dotnet'), '#!/bin/bash\nsleep 10\n', 0o755);
+    write(path.join(slow, 'rm'), `#!/bin/bash\necho "$*" >> '${removed}'\nexec /bin/rm "$@"\n`, 0o755);
+    const path0 = env.PATH;
+    env.PATH = slow + ':' + path0;
+    r = runIn(['flock', '-o', LOCK, 'bash', SCRIPT]);
+    env.PATH = path0;
+    const cleaned = fs.existsSync(removed) ? fs.readFileSync(removed, 'utf8') : '';
+    check('the run ending while the newer copy builds: the build stopped, then the server and the files cleaned up, the start\'s status kept',
+        r.status === 1 && started(r) && r.ms < 8000 && /-rf .*servercontrolinterface_/.test(cleaned), { status: r.status, ms: r.ms, cleaned });
 });

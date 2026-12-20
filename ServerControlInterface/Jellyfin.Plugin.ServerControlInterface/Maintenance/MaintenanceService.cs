@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data;
@@ -26,8 +25,6 @@ namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 /// </summary>
 public sealed class MaintenanceService : IHostedService, IDisposable
 {
-    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-
     private readonly ISessionManager _sessions;
     private readonly IUserManager _users;
     private readonly IActivityManager _activity;
@@ -46,7 +43,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         _activity = activity;
         _logger = logger;
         _path = Path.Combine(Plugin.StateFolder(paths), "maintenance.json");
-        _state = Read() ?? new MaintenanceState();
+        _state = JsonStateFile.Read<MaintenanceState>(_path, logger, "maintenance mode starts off") ?? new MaintenanceState();
 
         // A file edited by hand can hold null where the rest of the code expects a value (and Jellyfin wouldn't start
         // with this service throwing: both startup filters need it).
@@ -77,23 +74,11 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        _timer?.Change(Timeout.Infinite, Timeout.Infinite);
+        Timers.Stop(_timer);
         return Task.CompletedTask;
     }
 
     public void Dispose() => _timer?.Dispose();
-
-    // A tick queued as the server shuts down can find the timer disposed: it is stopped then anyway.
-    private void StopTimer()
-    {
-        try
-        {
-            _timer?.Change(Timeout.Infinite, Timeout.Infinite);
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-    }
 
     public void CountRefused() => Interlocked.Increment(ref _refused);
 
@@ -239,7 +224,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
             if (Plugin.StandsAside)
             {
                 // Started before the copies could be told apart (see the remarks on Plugin): stop for good.
-                StopTimer();
+                Timers.Stop(_timer);
                 return;
             }
 
@@ -297,28 +282,5 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         }
     }
 
-    private MaintenanceState? Read()
-    {
-        try
-        {
-            return File.Exists(_path) ? JsonSerializer.Deserialize<MaintenanceState>(File.ReadAllText(_path), Json) : null;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Server Control Interface: couldn't read {Path}; maintenance mode starts off", _path);
-            return null;
-        }
-    }
-
-    private void Save()
-    {
-        try
-        {
-            AtomicFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(_state, Json));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Server Control Interface: couldn't save {Path}", _path);
-        }
-    }
+    private void Save() => JsonStateFile.Write(_path, _state, _logger);
 }

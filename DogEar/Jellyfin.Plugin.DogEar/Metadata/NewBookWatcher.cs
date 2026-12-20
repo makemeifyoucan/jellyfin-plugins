@@ -46,26 +46,42 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
         }
 
         _library.ItemAdded += OnItemAdded;
+        Storage.DataHold.Ended += QuietAgain;
+        if (Plugin.Instance is { } plugin)
+        {
+            plugin.ConfigurationChanged += OnConfigurationChanged; // an admin's save that ends broken settings
+        }
+
         return Task.CompletedTask;
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _library.ItemAdded -= OnItemAdded;
+        Storage.DataHold.Ended -= QuietAgain;
+        if (Plugin.Instance is { } plugin)
+        {
+            plugin.ConfigurationChanged -= OnConfigurationChanged;
+        }
+
         _timer.Change(Timeout.Infinite, Timeout.Infinite);
         return Task.CompletedTask;
     }
 
     public void Dispose() => _timer.Dispose();
 
-    /// <summary>Processes whatever is pending now (also used by tests).</summary>
+    /// <summary>
+    /// Processes whatever is pending now (also used by tests). Not while the settings or a data file can't be read
+    /// (Storage.DataHold): the queue is kept, and the hold's end processes it.
+    /// </summary>
     public async Task<int> FlushAsync()
     {
-        var ids = _pending.Keys.ToList();
-        foreach (var id in ids)
+        if (Storage.DataHold.LookupsHeld)
         {
-            _pending.TryRemove(id, out _);
+            return 0;
         }
+
+        var ids = _pending.Keys.Where(id => _pending.TryRemove(id, out _)).ToList(); // each claimed by one flush only
 
         if (ids.Count == 0)
         {
@@ -73,7 +89,20 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
         }
 
         _index.Invalidate();
-        var books = ids.Select(_index.FindByAnyId).OfType<Book>().DistinctBy(b => b.Id).ToList();
+        var found = ids.Select(id => (Id: id, Book: _index.FindByAnyId(id))).ToList();
+        if (!_index.IsCurrent)
+        {
+            // The rebuild failed (Jellyfin's library list can't be read, say): an id not found may be a book the index
+            // doesn't hold yet, so it waits for the next flush rather than being dropped.
+            foreach (var (id, _) in found.Where(f => f.Book is null))
+            {
+                _pending[id] = 0;
+            }
+
+            QuietAgain();
+        }
+
+        var books = found.Select(f => f.Book).OfType<Book>().DistinctBy(b => b.Id).ToList();
         var processed = 0;
         foreach (var book in books)
         {
@@ -95,6 +124,19 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
         }
 
         return processed;
+    }
+
+    // The hold's end, or settings saved or read again: books queued meanwhile (a flush held back keeps them) are
+    // processed a quiet period from now, so none is missed whenever the hold ends, and none is processed before its files
+    // have settled.
+    private void OnConfigurationChanged(object? sender, MediaBrowser.Model.Plugins.BasePluginConfiguration e) => QuietAgain();
+
+    private void QuietAgain()
+    {
+        if (!_pending.IsEmpty)
+        {
+            _timer.Change(QuietPeriod, Timeout.InfiniteTimeSpan);
+        }
     }
 
     private void OnItemAdded(object? sender, ItemChangeEventArgs e)

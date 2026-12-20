@@ -17,6 +17,7 @@ using Jellyfin.Plugin.DogEar.Api;
 using Jellyfin.Plugin.DogEar.Configuration;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Metadata;
+using Jellyfin.Plugin.DogEar.Playback;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
@@ -198,8 +199,31 @@ static class TwoCopies
         var progressFile = Path.Combine(asideDir, "plugins", "configurations", "Audiobooks", "progress.json");
         Directory.CreateDirectory(Path.GetDirectoryName(progressFile)!);
         File.WriteAllText(progressFile, "{}");
+        // A change stopped in its commit, on record, its pending list held at start: a copy that stands aside never cleans
+        // up after it, before or after the list reads (the running copy does).
+        var asideBook = Path.Combine(asideDir, "media", "Late Aside");
+        Directory.CreateDirectory(Path.Combine(asideBook, ".audiobooks-originals"));
+        File.WriteAllText(Path.Combine(asideBook, ".audiobooks-originals", "01 One.mp3"), "audio one");
+        File.WriteAllText(Path.Combine(asideBook, "02 Two.mp3"), "audio two");
+        File.WriteAllText(Path.Combine(asideBook, "01 One.m4b"), "new one");
+        File.WriteAllText(Path.Combine(asideBook, "02 Two.m4b.abp-partial"), "half of new two");
+        var asideRecord = new
+        {
+            Folder = asideBook,
+            Work = Path.Combine(asideDir, "work"),
+            Partials = new[] { Path.Combine(asideBook, "01 One.m4b.abp-partial"), Path.Combine(asideBook, "02 Two.m4b.abp-partial") },
+            Finals = new[] { Path.Combine(asideBook, "01 One.m4b"), Path.Combine(asideBook, "02 Two.m4b") },
+            Committing = true,
+            Originals = new[] { "01 One.mp3", "02 Two.mp3" }.Select(f => new { From = Path.Combine(asideBook, f), To = Path.Combine(asideBook, ".audiobooks-originals", f) }).ToArray()
+        };
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(progressFile)!, "combine-running.json"), System.Text.Json.JsonSerializer.Serialize(asideRecord));
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(progressFile)!, "combine-pending.json"), "[]");
         var before = Files(asideDir);
+        var asidePendingHold = new FileStream(Path.Combine(Path.GetDirectoryName(progressFile)!, "combine-pending.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         var copyC = new PluginCopy("DogEar C").LoadPlugin(pluginDll);
+        var asideFileType = copyC.GetType("Jellyfin.Plugin.DogEar.Storage.JsonFile");
+        asideFileType?.GetProperty("ReadAgainFirst")?.SetValue(null, TimeSpan.FromMilliseconds(50));
+        asideFileType?.GetProperty("ReadAgainEvery")?.SetValue(null, TimeSpan.FromMilliseconds(100));
         var linesC = new List<string>();
         var pluginC = NewPlugin(copyC, PathsIn(asideDir), jellyfinSerializer, manager, linesC); // Jellyfin runs A
         In(copyC, typeof(NewUserConsumer)).GetProperty(nameof(NewUserConsumer.Delay))!.SetValue(null, TimeSpan.FromMilliseconds(10));
@@ -246,7 +270,13 @@ static class TwoCopies
         check("copies: standing aside, its metadata provider looks nothing up and offers no images, nor an Audible id or link",
             !metadata.HasMetadata && !found.Any() && !((IRemoteImageProvider)provider).Supports(book) && !audibleId.Supports(book) && !audibleLink.GetExternalUrls(book).Any()
             && aside.Lookups.Count == 0, aside.Lookups.Count.ToString());
-        await Task.Delay(300); // past the new user's delay
+        asidePendingHold.Dispose(); // read again: the hold ends
+        await Task.Delay(300); // past the new user's delay, and the pending list's read again
+        check("copies: standing aside with a combine file held, it never cleans up after a stopped change",
+            File.Exists(Path.Combine(asideBook, ".audiobooks-originals", "01 One.mp3")) && File.Exists(Path.Combine(asideBook, "01 One.m4b"))
+            && File.Exists(Path.Combine(Path.GetDirectoryName(progressFile)!, "combine-running.json")), null);
+        asideFileType?.GetProperty("ReadAgainFirst")?.SetValue(null, TimeSpan.FromSeconds(2));
+        asideFileType?.GetProperty("ReadAgainEvery")?.SetValue(null, TimeSpan.FromSeconds(30));
         await asideApp.StopAsync();
         await asideApp.DisposeAsync(); // its stores save what changed as they go
         check("copies: standing aside, it writes nothing (settings, progress, scan state) and changes no user's home settings",
@@ -395,6 +425,41 @@ static class TwoCopies
             SkipBackIn(copyD) == 30 && !(bool)cutter.GetType().GetProperty(nameof(Plugin.SettingsUnread))!.GetValue(cutter)! // a bool property of the plugin
             && linesD.Count == 1 && linesD[0].StartsWith("Warning:", StringComparison.Ordinal), string.Join(" | ", linesD));
 
+        // A whole copy beside no file (a first save that failed in place): the copy's settings. A copy left beside a file that
+        // reads (its delete failed): the file's.
+        var copyOnlyDir = NewDir();
+        var copyOnlyFile = SettingsIn(copyOnlyDir);
+        File.Move(copyOnlyFile, copyOnlyFile + ".saving");
+        IPlugin? copyOnly = null;
+        copyOnly = NewPlugin(copyD, PathsIn(copyOnlyDir), new JellyfinXmlSerializer(), Manager(() => copyOnly), linesD);
+        check("copies: no settings file and a whole copy beside it: the copy's settings, read",
+            SkipBackIn(copyD) == 17 && !(bool)copyOnly.GetType().GetProperty(nameof(Plugin.SettingsUnread))!.GetValue(copyOnly)!, null);
+        var leftDir = NewDir();
+        var leftFile = SettingsIn(leftDir);
+        File.WriteAllText(leftFile + ".saving", File.ReadAllText(leftFile).Replace("<SkipBackSeconds>17<", "<SkipBackSeconds>23<", StringComparison.Ordinal));
+        IPlugin? leftBeside = null;
+        leftBeside = NewPlugin(copyD, PathsIn(leftDir), new JellyfinXmlSerializer(), Manager(() => leftBeside), linesD);
+        check("copies: a settings file that reads, with a copy left beside it: the file's settings", SkipBackIn(copyD) == 17, SkipBackIn(copyD).ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        // A save raises ConfigurationChanged once, with the settings saved; a save of nothing throws.
+        var changedTo = new List<BasePluginConfiguration>();
+        leftBeside.GetType().GetProperty(nameof(Plugin.ConfigurationChanged))!.SetValue(leftBeside, new EventHandler<BasePluginConfiguration>((_, c) => changedTo.Add(c)));
+        var savedSettings = NewSettings(copyD, 24);
+        ((IHasPluginConfiguration)leftBeside).UpdateConfiguration(savedSettings);
+        check("copies: a settings save raises ConfigurationChanged once, with the settings saved",
+            changedTo.Count == 1 && ReferenceEquals(changedTo[0], savedSettings) && SkipBackIn(copyD) == 24, changedTo.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var nullThrew = false;
+        try
+        {
+            ((IHasPluginConfiguration)leftBeside).UpdateConfiguration(null!);
+        }
+        catch (ArgumentNullException)
+        {
+            nullThrew = true;
+        }
+
+        check("copies: a settings save of nothing throws, and changes nothing", nullThrew && changedTo.Count == 1 && SkipBackIn(copyD) == 24, null);
+
         // Settings changed at the same moment (the settings page open in two browsers, say), and the settings saved as they
         // are (Recently Added's pass saves through Jellyfin's SaveConfiguration()) at the same moment as changes: each time,
         // the file is whole and has the settings the plugin has.
@@ -464,6 +529,47 @@ static class TwoCopies
             check($"copies: a copy of {version} that stands aside for 0.9.5.0 says to delete the running copy's folder to keep it, not its own",
                 StandsAsideIn(copyD) && lines.Count == 1 && lines[0].StartsWith(says, StringComparison.Ordinal), string.Join(" | ", lines));
         }
+
+        // A copy that stands aside never moves a data file aside or saves over one: the running copy decides (R4). A broken
+        // file stays in place; a file held at start and moved aside meanwhile (by the running copy) is left alone, with
+        // nothing written in its place.
+        var asideRoot = NewDir();
+        var asideData = Path.Combine(asideRoot, "plugins", "configurations", "Audiobooks");
+        Directory.CreateDirectory(asideData);
+        File.WriteAllText(Path.Combine(asideData, "progress.json"), "{ broken");
+        object NewStore(Assembly copy) => Activator.CreateInstance(In(copy, typeof(ProgressStore)), PathsIn(asideRoot),
+            Activator.CreateInstance(typeof(Microsoft.Extensions.Logging.Abstractions.NullLogger<>).MakeGenericType(In(copy, typeof(ProgressStore)))))!;
+        var storeType = In(copyD, typeof(ProgressStore));
+        void Saved(object store, Guid user)
+        {
+            storeType.GetMethod(nameof(ProgressStore.Set))!.Invoke(store, new object?[] { user, Guid.NewGuid(), 10L, false, null, null });
+            storeType.GetMethod(nameof(ProgressStore.Flush))!.Invoke(store, null);
+        }
+
+        var asideStore = NewStore(copyD);
+        Saved(asideStore, Guid.NewGuid());
+        check("copies: a copy that stands aside leaves a broken data file in place, and saves nothing over it",
+            StandsAsideIn(copyD) && File.ReadAllText(Path.Combine(asideData, "progress.json")) == "{ broken" && Directory.GetFiles(asideData).Length == 1,
+            Files(asideRoot));
+        ((IDisposable)asideStore).Dispose();
+
+        var fileType = copyD.GetType("Jellyfin.Plugin.DogEar.Storage.JsonFile");
+        void Interval(string name, TimeSpan value) => fileType?.GetProperty(name)?.SetValue(null, value);
+        Interval("ReadAgainFirst", TimeSpan.FromMilliseconds(50));
+        Interval("ReadAgainEvery", TimeSpan.FromMilliseconds(100));
+        File.WriteAllText(Path.Combine(asideData, "progress.json"), "{}");
+        var asideHold = new FileStream(Path.Combine(asideData, "progress.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var heldAside = NewStore(copyD);
+        File.Move(Path.Combine(asideData, "progress.json"), Path.Combine(asideData, "progress.json.unreadable-test"));
+        asideHold.Dispose();
+        Saved(heldAside, Guid.NewGuid());
+        await Task.Delay(600); // several reads again
+        Saved(heldAside, Guid.NewGuid());
+        check("copies: a copy that stands aside writes nothing at a read again that finds its file moved aside",
+            !File.Exists(Path.Combine(asideData, "progress.json")) && Directory.GetFiles(asideData).Length == 1, Files(asideRoot));
+        ((IDisposable)heldAside).Dispose();
+        Interval("ReadAgainFirst", TimeSpan.FromSeconds(2));
+        Interval("ReadAgainEvery", TimeSpan.FromSeconds(30));
     }
 
     private static string NewDir()

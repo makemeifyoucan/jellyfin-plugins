@@ -78,14 +78,101 @@ public sealed partial class M4bCombiner
         }
     }
 
-    // At start, before any job can run. Never fails the start: a hosted service's StartAsync that throws stops
-    // Jellyfin's (jellyfin-server v12.4 `Jellyfin.Server/Program.cs:235`), at every start while the record stays.
-    private void CleanUpKilledJob()
+    /// <summary>Test hook: runs in StartAsync between the read of the running record and the check of the hold.</summary>
+    internal static Action? BeforeCleanUpCheck { get; set; }
+
+    /// <summary>Test hook: runs inside the late cleanup's locked part, before it checks _stopping.</summary>
+    internal static Action? InsideLateCleanUpLock { get; set; }
+
+    // At start, before any job can run. When either combine file is unread, the cleanup waits for both: an undo forgets
+    // its migration from the pending list and puts back the ones it replaced (UndoCommit, then ForgetMigration), a change
+    // an unread list would lose once it reads. Meanwhile the start holds the job lock (_one), taken without waiting since
+    // no job can have started yet: a combine waits for it, and Delete originals is refused (ChangeUnderWay). The check
+    // and the subscription to the hold's end are made under the registry's lock, so the hold can't end between them.
+    private void StartCleanUp()
     {
-        RunningJob? job = null;
+        var job = _runningFile.Read<RunningJob>();
+        var readAtStart = !_runningFile.Unread;
+        BeforeCleanUpCheck?.Invoke();
+        _one.Wait(0);
+        if (Storage.DataHold.IfHeld(() => _pendingFile.Unread || _runningFile.Unread, () => Storage.DataHold.Waiting += LateCleanUp))
+        {
+            _logger.LogWarning("DogEar can't read its record of a change stopped with the server yet: its cleanup runs once it can");
+            return;
+        }
+
+        if (!readAtStart)
+        {
+            LateCleanUp(); // it read between the two: its record is read again
+            return;
+        }
+
+        CleanUpKilledJob(job);
+        _index.Rebuilt += OnRebuilt;
+        _one.Release();
+    }
+
+    // At the hold's end (Storage.DataHold.Waiting), before its rebuild, which then starts the migrations. It unsubscribes
+    // as it starts, so a hold that begins and ends again meanwhile doesn't run it twice. The record is read again: a
+    // fresh answer (believed Missing, or Corrupt and moved aside) is no record, and isn't read; any answer that leaves
+    // the file unread again (Unavailable, or a Missing after a Read: Missing once) keeps _one and the hold, and waits
+    // for the next hold's end. A believed second Missing makes the answer fresh, so it can't loop.
+    private void LateCleanUp()
+    {
+        Storage.DataHold.Waiting -= LateCleanUp;
+        if (_stopping.IsCancellationRequested)
+        {
+            return; // raised just as it was stopped
+        }
+
+        while (true)
+        {
+            var job = _runningFile.Reread<RunningJob>();
+            if (!_runningFile.Unread)
+            {
+                CleanUpKilledJob(job);
+                break;
+            }
+
+            lock (_pendingLock)
+            {
+                if (_stopping.IsCancellationRequested
+                    || Storage.DataHold.IfHeld(() => _runningFile.Unread, () => Storage.DataHold.Waiting += LateCleanUp))
+                {
+                    return;
+                }
+            }
+
+            // read again by its timer between the two: read once more
+        }
+
+        lock (_pendingLock)
+        {
+            InsideLateCleanUpLock?.Invoke();
+            if (_stopping.IsCancellationRequested)
+            {
+                return; // stopped or disposed meanwhile: no subscription, and _one isn't let go after its disposal
+            }
+
+            _index.Rebuilt += OnRebuilt;
+            _one.Release();
+        }
+    }
+
+    // Under _pendingLock (StopAsync and Dispose).
+    private void Stop()
+    {
+        _stopping.Cancel();
+        _index.Rebuilt -= OnRebuilt;
+        Storage.DataHold.Waiting -= LateCleanUp;
+    }
+
+    // Before any job can run. Never fails the start: a hosted service's StartAsync that throws stops Jellyfin's
+    // (jellyfin-server v12.4 `Jellyfin.Server/Program.cs:235`), at every start while the record stays.
+    private void CleanUpKilledJob(RunningJob? job)
+    {
         try
         {
-            job = _runningFile.Read<RunningJob>();
             if (job is not null && CleanUp(job))
             {
                 _runningFile.Delete();

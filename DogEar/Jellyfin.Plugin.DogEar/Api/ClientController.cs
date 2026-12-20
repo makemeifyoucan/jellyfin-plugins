@@ -45,7 +45,9 @@ public sealed class ClientController : DogEarControllerBase
 
     /// <summary>Settings the player needs.</summary>
     [HttpGet("Client/Config")]
-    public ActionResult<ClientConfigDto> GetClientConfig()
+    public ActionResult<ClientConfigDto> GetClientConfig() => Listed(ClientConfig);
+
+    private ActionResult<ClientConfigDto> ClientConfig()
     {
         var c = Plugin.Config;
         var user = CurrentUser();

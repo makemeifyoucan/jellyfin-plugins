@@ -101,25 +101,13 @@ public sealed class RestartService : IHostedService, IDisposable
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        _timer?.Change(Timeout.Infinite, Timeout.Infinite);
+        Timers.Stop(_timer);
         return Task.CompletedTask;
     }
 
     public void Dispose()
     {
         _timer?.Dispose();
-    }
-
-    // A tick queued as the server shuts down can find the timer disposed: it is stopped then anyway.
-    private void StopTimer()
-    {
-        try
-        {
-            _timer?.Change(Timeout.Infinite, Timeout.Infinite);
-        }
-        catch (ObjectDisposedException)
-        {
-        }
     }
 
     /// <summary>
@@ -255,7 +243,7 @@ public sealed class RestartService : IHostedService, IDisposable
             if (Plugin.StandsAside)
             {
                 // Started before the copies could be told apart (see the remarks on Plugin): stop for good.
-                StopTimer();
+                Timers.Stop(_timer);
                 return;
             }
 
