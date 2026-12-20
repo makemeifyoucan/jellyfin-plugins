@@ -1893,7 +1893,7 @@
             });
         }
 
-        // Whether Jellyfin's Pause or Play naming `player` (or none) is meant for this player's file on its way; with
+        // Whether a call of Jellyfin's naming `player` (or none) is meant for this player's file on its way; with
         // afterPlay (a seek, a skip), only once the file's play() has come.
         function pauseIsMine(pm, player, afterPlay) {
             var cur = pm._currentPlayer, m = moveUnderWay();

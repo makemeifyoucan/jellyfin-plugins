@@ -11916,6 +11916,7 @@ run(async () => {
             'player.js: playbackManager.nextTrack', 'player.js: playbackManager.previousTrack',
             'player.js: playbackManager.setCurrentPlaylistItem', 'player.js: playbackManager.pause',
             'player.js: playbackManager.unpause', 'player.js: playbackManager.playPause',
+            // (and fastForward and rewind, which this fake hasn't: a skip as a book's file comes)
             // one wrapper for its 'playbackstop' listeners called one by one and, until jellyfin-web asks for the
             // player, the plugin list watched; and whether one of a stop's listeners went back
             'player.js: Events.trigger', 'player.js: appRouter.back',

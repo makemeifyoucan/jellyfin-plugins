@@ -5596,25 +5596,24 @@ run(async () => {
         }
     }
 
-    // ---------------------------------------------------------------- Jellyfin's bugs: a seek or a speed as a book's file comes
+    // ---------------------------------------------------------------- Jellyfin's bugs: a seek or a skip as a book's file comes
     // As a Pause (above): a seek or a skip naming no player, or Jellyfin's left with nothing loaded, while a book's file
     // loads goes to that player or none, and is lost (dogear-seek-rate-while-loading-lost). Once the file's play() has
     // come it is passed on naming this player. A speed isn't (audiobooks.js would put the saved one back): it goes on
-    // as it came. setPlaybackRate, seekMs, fastForward and rewind are given 12.4's bodies here (playbackmanager.js
-    // 4120-4127, 4019-4022, 3974-3995: skips of 30 s and 10 s): the fake's take the current player whatever is named,
-    // or are missing.
+    // as it came. seekMs, fastForward and rewind are given 12.4's bodies here (playbackmanager.js 4019-4022, 3974-3995:
+    // skips of 30 s and 10 s): the fake's take the current player whatever is named, or are missing.
     // A seek before the element can seek is a new stream from there, which interrupts the first one's play() (as for
     // DogEar's own seek of a loading book): the book's start is reported once, for the stream that plays.
-    // [what, the call, where the book plays from (s), its speed]
-    const seekRateCalls = [['a seek to 1:00', pm => pm.seek(60 * TICKS), 60, 1], ['a seek in ms to 1:00 (seekMs)', pm => pm.seekMs(60000), 60, 1],
-        ['a skip forward', pm => pm.fastForward(), 30, 1], ['a skip back', pm => pm.rewind(), 0, 1]];
-    const seekRateCases = [];
+    // [what, the call, where the book plays from (s)]
+    const seekCalls = [['a seek to 1:00', pm => pm.seek(60 * TICKS), 60], ['a seek in ms to 1:00 (seekMs)', pm => pm.seekMs(60000), 60],
+        ['a skip forward', pm => pm.fastForward(), 30], ['a skip back', pm => pm.rewind(), 0]];
+    const seekCases = [];
     for (const after of ['idle', 'a song']) {
-        seekRateCalls.forEach(([how, call, at, rate]) => seekRateCases.push({ after, how, call, at, rate }));
+        seekCalls.forEach(([how, call, at]) => seekCases.push({ after, how, call, at }));
     }
-    // 12.4's bodies of setPlaybackRate, seekMs, fastForward and rewind (see above), and its seek's throw for Jellyfin's
-    // empty player (canPlayerSeek with no stream, 1686-1694): the fake's seek changes this player's stream whoever is named.
-    const jellyfinSpeedAndSkips = t => {
+    // 12.4's bodies of seekMs, fastForward and rewind (see above), and its seek's throw for Jellyfin's empty player
+    // (canPlayerSeek with no stream, 1686-1694): the fake's seek changes this player's stream whoever is named.
+    const jellyfinSeeksAndSkips = t => {
         const seek = t.pm.seek;
         t.pm.seek = function (ticks, p) {
             if ((p || this._currentPlayer) === this.jellyfinPlayer && !this.currentItem(this.jellyfinPlayer)) {
@@ -5625,11 +5624,6 @@ run(async () => {
         t.pm.seekMs = function (ms, player = this._currentPlayer) {
             this.seek(ms * 10000, player);
         };
-        t.pm.setPlaybackRate = function (value, player = this._currentPlayer) {
-            if (player && player.setPlaybackRate) {
-                player.setPlaybackRate(value);
-            }
-        };
         const skip = (name, ms) => function (player = this._currentPlayer) {
             if (player[name] != null) {
                 return player[name](ms);
@@ -5639,10 +5633,10 @@ run(async () => {
         t.pm.fastForward = skip('fastForward', 30000);
         t.pm.rewind = skip('rewind', 10000);
     };
-    for (const { after, how, call, at, rate } of seekRateCases) {
+    for (const { after, how, call, at } of seekCases) {
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
-        jellyfinSpeedAndSkips(t);
+        jellyfinSeeksAndSkips(t);
         const starts = [];
         t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
         await t.pm.play({ items: [A] });
@@ -5670,9 +5664,9 @@ run(async () => {
         await turns();
         check(`after ${after}, ${how} naming no player while a book's file loads: passed on here, the book plays from ${at} s`,
             loading && threw === null && t.hub.item() === B && t.el().paused === false && who(t) === 'dogear' && near(t.el().currentTime, at, 2)
-            && t.el().playbackRate === rate && last(starts) === 'b2 started' && reportsOf(t, 'start', 'b2').length === 1,
+            && t.el().playbackRate === 1 && last(starts) === 'b2 started' && reportsOf(t, 'start', 'b2').length === 1,
             { loading, threw, cur: who(t), time: t.el().currentTime, rate: t.el().playbackRate, starts, item: t.hub.item() && t.hub.item().Id });
-        done(t, `seek or speed as a file comes: ${after}, ${how}`);
+        done(t, `seek or skip as a file comes: ${after}, ${how}`);
     }
     {
         // A seek naming Jellyfin's left-behind player (the bar's slider: seekPercent works out its ticks from that empty
@@ -5680,7 +5674,7 @@ run(async () => {
         // from where it was started.
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
-        jellyfinSpeedAndSkips(t);
+        jellyfinSeeksAndSkips(t);
         await t.pm.play({ items: [A] });
         await turns();
         await t.pm.stop();
@@ -5697,25 +5691,30 @@ run(async () => {
         await turns();
         check('after a song, a seek naming Jellyfin\'s left-behind player while a book\'s file loads: not taken here, the book plays from its start place',
             loading && t.hub.item() === B && who(t) === 'dogear' && near(t.el().currentTime, 300, 2), { loading, cur: who(t), time: t.el().currentTime });
-        done(t, 'seek or speed as a file comes: a seek naming the left-behind player');
+        done(t, 'seek or skip as a file comes: a seek naming the left-behind player');
     }
     {
-        // A song playing: a speed naming none goes to Jellyfin's player, as it came.
-        const A = book('a1', 30);
-        const t = await setup({ items: { a1: A }, pm: { jellyfinPlayer: true } });
-        jellyfinSpeedAndSkips(t);
+        // A speed naming none while a book's file loads after a song goes on as it came (a limit: audiobooks.js would put
+        // the book's saved speed back): to Jellyfin's player, not the book.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
         await t.pm.play({ items: [A] });
         await turns();
         await t.pm.stop();
         await t.pm.play({ items: [song('s1')] });
         await turns();
+        t.pm.play({ items: [B] });
+        await turns();
+        const loading = t.hub.item() === B && t.el().readyState === 0 && who(t) === 'jellyfin';
         let rated = null;
         t.pm.jellyfinPlayer.setPlaybackRate = r => { rated = r; };
         t.pm.setPlaybackRate(1.5);
+        t.media.metadata(t.el(), 1200);
         await turns();
-        check('a song playing: a speed naming none goes on as it came', rated === 1.5 && t.player.getPlaybackRate() === 1 && who(t) === 'jellyfin',
-            { rated, rate: t.player.getPlaybackRate(), cur: who(t) });
-        done(t, 'seek or speed as a file comes: a song playing');
+        check('after a song, a speed naming none while a book\'s file loads: goes on as it came, the book plays at 1x',
+            loading && rated === 1.5 && who(t) === 'dogear' && t.el().playbackRate === 1 && t.player.getPlaybackRate() === 1,
+            { loading, rated, rate: t.el().playbackRate, cur: who(t) });
+        done(t, 'seek or skip as a file comes: a speed, not passed on');
     }
     // ---------------------------------------------------------------- Jellyfin's bugs: a failing playbackstop listener
     const nowPlayingThrows = () => { throw new TypeError('Cannot read properties of undefined (reading \'Type\')'); };
