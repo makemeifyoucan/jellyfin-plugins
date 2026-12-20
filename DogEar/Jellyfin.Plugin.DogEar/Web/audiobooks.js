@@ -3081,30 +3081,38 @@
     }
 
     // A file of the paused book picked in Now Playing's queue (`playbackmanager.js` setCurrentPlaylistItem, 12.4 line
-    // 3091: jellyfin-web plays the entry from its start) is DogEar's move to that file's first chapter (startMove), which
-    // keeps the Pause, as Jellyfin's Next does while the book is paused (pausedChapterNav); while the book plays, or for
-    // an entry of no file of the book (a song queued after it), jellyfin-web's own (dogear-paused-queue-pick-plays).
+    // 3091: jellyfin-web plays the entry from its start) is DogEar's move to that file's start, by its place in the book
+    // (seekBook), which keeps the Pause, as Jellyfin's Next does while the book is paused (pausedChapterNav): its opening
+    // credits skipped at Play, as they come, and its skipped end credits ending the book there at Play. Only a pick for
+    // DogEar's player here (Now Playing passes the player it controls: another device's goes there), outside SyncPlay
+    // (its NoActivePlayer keeps this function as its local one, `syncPlay/ui/players/NoActivePlayer.js` 47), with a
+    // file of the book the queue's entry playing: removeFromPlaylist, the entry playing removed, picks the queue's first
+    // (line 3133), jellyfin-web's own as with no plugin. While the book plays, or for an entry of no file of the book (a
+    // song queued after it), jellyfin-web's own too (dogear-paused-queue-pick-plays).
     function hookQueuePick(pm) {
         var orig = pm.setCurrentPlaylistItem;
         if (typeof orig !== 'function') {
             return;
         }
-        var paused = function () {
-            return !planPending() && pausedShown() && audioEl();
+        var ours = function (player) {
+            return !pm.syncPlayEnabled && !!hub.player && (player || currentPlayer(pm)) === hub.player && !planPending()
+                && pausedShown() && !!audioEl();
         };
-        pm.setCurrentPlaylistItem = function (playlistItemId) {
+        var fileOf = function (entry) {
+            return entry ? fileIndexOf(normId(entry.Id)) : -1;
+        };
+        pm.setCurrentPlaylistItem = function (playlistItemId, player) {
             var args = arguments;
-            if (!paused()) {
+            if (!ours(player)) {
                 return orig.apply(pm, args);
             }
             return queueOf(pm).then(function (q) {
                 var entry = q && q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0];
-                var file = entry && paused() ? fileIndexOf(normId(entry.Id)) : -1;
-                var c = chapters().filter(function (x) { return x.FileIndex === file; })[0]; // the file's first
-                if (!c) {
+                var file = q && fileOf(q.list[q.at]) >= 0 && ours(player) ? fileOf(entry) : -1;
+                if (file < 0) {
                     return orig.apply(pm, args);
                 }
-                goChapter(c.Index, true); // as the file's own start would play it: its opening credits skipped as they come
+                seekBook(fileStart(file));
             });
         };
     }
