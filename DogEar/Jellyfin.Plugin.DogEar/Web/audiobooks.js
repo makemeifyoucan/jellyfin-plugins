@@ -1512,6 +1512,8 @@
 
     // Jellyfin's queue as Up next read it (upNextFree): {book, entry}, entry undefined until the read is in.
     var upNextQueue = null;
+    // The last repeat mode set on DogEar's player ({mode}, a new one each time: putBackRepeat).
+    var repeatSet = { mode: null };
 
     // Whether Up next may count down to the next book of the series: nothing but the book's files is queued after the
     // book in Jellyfin's queue (an item queued there plays instead at the book's end: creditsEnd, hookPlaybackEvents;
@@ -1532,10 +1534,14 @@
     // jellyfin-web keeps the queue of DogEar's player, and tells the player each change to it: an item added (Add to
     // queue, Play next), removed or moved, the repeat or the shuffle mode changed. Up next reads it again then
     // (upNextFree), at once while it counts down; otherwise when it would start. Hooked as the player is ready (it is
-    // made once a page).
+    // made once a page). A repeat mode set is noted for a start's put-back too (putBackRepeat).
     function watchQueue(player) {
         onPlayerEvents(player, ['playlistitemadd', 'playlistitemremove', 'playlistitemmove', 'repeatmodechange',
-            'shufflequeuemodechange'], function () {
+            'shufflequeuemodechange'], function (e) {
+            if (e && e.type === 'repeatmodechange') {
+                var pm = playbackManager(); // the listener's or a put-back; a new queue's reset is silent
+                repeatSet = { mode: pm && pm.getRepeatMode() };
+            }
             upNextQueue = null;
             tickSoon();
         });
@@ -1940,7 +1946,7 @@
         var files = (plan.ItemIds || []).map(normId);
         var queued = queuedWithBook(pm, files); // read before the play replaces Jellyfin's queue
         // Its new queue resets the repeat mode too (`playqueuemanager.js:42` at 12.4, setPlaylist): read now, put back below.
-        var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode();
+        var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode(), setBefore = repeatSet;
         try {
             hub.watch(); // from the page's first start on
             planned.sent = hub.plays(); // the plays asked before this one, for stopDropped
@@ -1950,8 +1956,8 @@
                 return false;
             });
             planned.queueBack = Promise.resolve(queued).then(function (kept) {
-                if (kept && repeat && repeat !== 'RepeatNone') {
-                    played.then(function () { return putBackRepeat(pm, files, repeat); }).then(null, function () {});
+                if (kept && repeat) {
+                    played.then(function () { return putBackRepeat(pm, files, repeat, setBefore); }).then(null, function () {});
                 }
                 return kept && kept.length && played.then(function (ok) {
                     return ok && putBackQueued(pm, files, kept); // not after a failed play: told above
@@ -2016,11 +2022,14 @@
     // (jellyfin-web resets it in the play's own callback, which runs before, whether the player's play went or failed:
     // `playbackmanager.js` 2369-2373 and 2770-2777 at 12.4): only while the queue still holds the book and the mode is still the
     // reset's RepeatNone, whatever happened since, so a newer start's own put-back leaves the mode already back. A mode
-    // set during the stream's load is lost (dogear-repeat-set-during-start-lost).
-    function putBackRepeat(pm, files, mode) {
+    // set since the start read it (the stream's load: before the reset, which tells nobody, `playqueuemanager.js:42`
+    // at 12.4, while setRepeatMode tells the player, `playbackmanager.js:4258`) is the one put back, Repeat off
+    // included (dogear-repeat-set-during-start-lost). setBefore: the last mode set (repeatSet) as the start read it.
+    function putBackRepeat(pm, files, mode, setBefore) {
         return queueOf(pm).then(function (q) {
-            if (holdsBook(q, files) && pm.getRepeatMode() === 'RepeatNone') {
-                pm.setRepeatMode(mode);
+            var latest = repeatSet !== setBefore ? repeatSet.mode : mode; // once the queue is in: one set during its read too
+            if (holdsBook(q, files) && pm.getRepeatMode() === 'RepeatNone' && latest !== 'RepeatNone') {
+                pm.setRepeatMode(latest);
             }
         });
     }
@@ -2957,6 +2966,12 @@
         return !!(state.playing && state.detail && state.detail.HasEmbeddedChapters);
     }
 
+    // The book shown plays here, paused (its own Pause or one kept for a start of it on its way: pauseKept), and no
+    // other book's start is on its way (pausedChapterNav, hookQueuePick).
+    function pausedShown() {
+        return !!(state.playing && state.detail && pauseKept() && !otherStart());
+    }
+
     // A paused book's Next and Previous are DogEar's chapter moves in any book, so they keep the Pause across files
     // (startMove). They go where the same press goes while the book plays (jellyfin-web's, to the queue's entry beside
     // the file): Previous to the start of the chapter before (past skipped opening credits, as checkCreditsAndUpNext
@@ -2971,8 +2986,8 @@
     // of it would replace that start.
     // Returns true for DogEar's move, false for Jellyfin's own, null for none.
     function pausedChapterNav(next) {
-        var c = state.playing && state.detail && pauseKept() && currentChapter();
-        if (!c || otherStart()) {
+        var c = pausedShown() && currentChapter();
+        if (!c) {
             return false; // none, or another book's start on its way, its details not yet shown: not the shown book's
         }
         if (next && atSkippedCredits(skippedCreditsStart(state.detail))) {
@@ -3062,6 +3077,44 @@
                 return orig.apply(pm, args);
             };
         });
+        hookQueuePick(pm);
+    }
+
+    // A file of the paused book picked in Now Playing's queue (`playbackmanager.js` setCurrentPlaylistItem, 12.4 line
+    // 3091: jellyfin-web plays the entry from its start) is DogEar's move to that file's start, by its place in the book
+    // (seekBook), which keeps the Pause, as Jellyfin's Next does while the book is paused (pausedChapterNav): its opening
+    // credits skipped at Play, as they come, and its skipped end credits ending the book there at Play. Only a pick for
+    // DogEar's player here (Now Playing passes the player it controls: another device's goes there), outside SyncPlay
+    // (its NoActivePlayer keeps this function as its local one, `syncPlay/ui/players/NoActivePlayer.js` 47), with the
+    // queue's entry playing still in it: removeFromPlaylist, the entry playing removed, picks the queue's first
+    // (line 3133), jellyfin-web's own as with no plugin. While the book plays, or for an entry of no file of the book (a
+    // song queued after it), jellyfin-web's own too (dogear-paused-queue-pick-plays). A pick while DogEar's paused start
+    // of the book is on its way goes on from it, still paused (pausedShown counts the Pause kept for it), as Next does,
+    // also once jellyfin-web has stopped the old file for it and the player holds none.
+    function hookQueuePick(pm) {
+        var orig = pm.setCurrentPlaylistItem;
+        if (typeof orig !== 'function') {
+            return;
+        }
+        var ours = function (player) {
+            return !pm.syncPlayEnabled && !!hub.player && (player || currentPlayer(pm)) === hub.player && pausedShown()
+                && (!!audioEl() || planPending()); // its file, or DogEar's start of another on its way (none held between)
+        };
+        pm.setCurrentPlaylistItem = function (playlistItemId, player) {
+            var args = arguments;
+            if (!ours(player)) {
+                return orig.apply(pm, args);
+            }
+            return queueOf(pm).then(function (q) {
+                var entry = q && q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0];
+                // ours read again once the queue is in: another plugin's getPlaylist may take its time
+                var file = q && q.at >= 0 && entry && ours(player) ? fileIndexOf(normId(entry.Id)) : -1;
+                if (file < 0) {
+                    return orig.apply(pm, args);
+                }
+                seekBook(fileStart(file));
+            });
+        };
     }
 
     // ------------------------------------------------------------------ lock screen and notification
