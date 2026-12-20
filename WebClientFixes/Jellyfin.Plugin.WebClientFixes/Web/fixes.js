@@ -5229,7 +5229,8 @@
     // too (not in another plugin's: DogEar's, for an audiobook's file in a playlist), it sets the mode the queue had
     // again, on the queue itself. The play's player is the one whose stream hasn't started: playbackManager keeps the
     // stream it hands a player on the player (playerData is the player, lines 2163-2178; streamInfo set at 2768) and
-    // marks it started only in onPlaybackStarted (3398), after the setPlaylist. playbackstart follows at once (lines 2772-2773, 3390-3395), so the server and the playing bar hear the
+    // marks it started only in onPlaybackStarted (3398), after the setPlaylist (a reload, setSrcIntoPlayer at 1806,
+    // as it plays: 1810). playbackstart follows at once (lines 2772-2773, 3390-3395), so the server and the playing bar hear the
     // mode kept, and a change of Repeat while the play loaded is the mode kept. A play of other items starts with
     // Repeat off, as Jellyfin has it (#6908 and #8595 ask for the mode to stay there too: left to Jellyfin).
     // Checking: such a reset is the bug; such a setPlaylist that kept the mode, a clean pass. Watching (off): the bug
@@ -5256,22 +5257,22 @@
         return mode;
     }
 
-    // Whether the play now replacing the queue starts in one of Jellyfin's queued players: the players with a stream not
-    // yet started (a reload's aside: setSrcIntoPlayer marks it started only as it plays, line 1810) are all such players,
-    // and one of them plays one of items (not a stream left over from a play that never started).
+    // Whether the play now replacing the queue starts in one of Jellyfin's queued players: the play's player holds a
+    // stream of one of items that hasn't started (a reload made while it opens, too), and no other plugin's player
+    // does (the play may be its). A stream of other items (a start that hung) says nothing of this play.
     function startsInJellyfins(pm, items) {
-        var ids = items.map(function (i) { return idOf(i && i.Id); }), found = false;
+        var ids = items.map(function (i) { return idOf(i && i.Id); }), ours = false;
         var players = typeof pm.getPlayers === 'function' ? pm.getPlayers() : [];
         for (var i = 0; i < players.length; i++) {
             var s = players[i] && players[i].streamInfo;
-            if (s && !s.started && !isReload(s)) {
+            if (s && !s.started && ids.indexOf(idOf(streamItem(s))) >= 0) {
                 if (!queuedPlayer(players[i])) {
                     return false;
                 }
-                found = found || ids.indexOf(idOf(streamItem(s))) >= 0;
+                ours = true;
             }
         }
-        return found;
+        return ours;
     }
 
     // After that setPlaylist: the mode it reset put back (the bug), or its keeping the mode noted (a clean pass).

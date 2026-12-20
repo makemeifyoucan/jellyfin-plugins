@@ -7003,7 +7003,8 @@ async function speedChanges(fixes, opts = {}) {
                 this.starts.push(go);
                 const to = o.to || this._currentPlayer, streamInfo = { item: o.items[o.startIndex || 0], resetSubtitleOffset: true };
                 if (to && this.players.indexOf(to) < 0) { this.players.push(to); }
-                return started.then(() => { if (to) { to.streamInfo = streamInfo; } }).then(() => {
+                if (to) { to.streamInfo = streamInfo; }
+                return started.then(() => {
                     queue.setPlaylist(o.items);
                     this.startedWith = queue.getRepeatMode();
                     if (to) {
@@ -7112,6 +7113,20 @@ async function speedChanges(fixes, opts = {}) {
         pm.setRepeatMode('RepeatAll');
         await replay(pm, tracks('a', 'b', 'c', 'd'));
         check('repeat-mode: ...then in Jellyfin\'s player again: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 1, pm.getRepeatMode());
+    });
+    test('repeat-mode', async check => {
+        // Fix round 1: a stream another plugin's player never started (a start that hung) is for other items: it says
+        // nothing of this play. And a reload made while the item opens (a seek, an audio change: setSrcIntoPlayer puts
+        // it on the player, playbackmanager.js 1806) is this play's stream in Jellyfin's player.
+        const { w, pm } = await repeatPage(['repeat-mode'], 'RepeatAll');
+        const other = otherPlayer();
+        other.streamInfo = { item: { Id: 'book1' }, resetSubtitleOffset: true };
+        pm.players.push(other);
+        await replay(pm, tracks('a', 'b', 'c', 'd'));
+        check('repeat-mode: another plugin\'s player holding a stream of other items that never started: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 1, pm.getRepeatMode());
+        const audio = pm._currentPlayer;
+        await replay(pm, tracks('a', 'b', 'c', 'd'), () => { audio.streamInfo = { item: song('c'), resetSubtitleOffset: false }; });
+        check('repeat-mode: a reload made while the item opens: kept', pm.getRepeatMode() === 'RepeatAll' && appliedCount(w, 'repeat-mode') === 2, pm.getRepeatMode());
     });
     test('repeat-mode', async check => {
         // Review round 1: items with no Id (playTrailers' remote trailers: Name and Url) are not the same items.
