@@ -541,9 +541,11 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
     }
 
     // The settings read again, outside every lock (a stalled mount), then applied under the save lock while they still
-    // can't be read and the plugin isn't disposed. Read: they apply, and ConfigurationChanged is raised after the lock.
-    // Corrupt: the defaults stay, nothing is raised, and the hold narrows to what broken settings hold. Never throws: an
-    // exception left in a timer's callback ends the process.
+    // can't be read and the plugin isn't disposed. Read: they apply, and ConfigurationChanged is raised after that lock
+    // but before their answer changes, while the hold still holds its handlers' work (the index read again, Recently
+    // Added's pass, new books' flush): the hold's end that the answer starts then runs it once, not once more after
+    // ConfigurationChanged (dogear-settings-read-double-rebuild). Corrupt: the defaults stay, nothing is raised, and the
+    // hold narrows to what broken settings hold. Never throws: an exception left in a timer's callback ends the process.
     private void ReadAgain()
     {
         try
@@ -554,19 +556,27 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
             }
 
             var (settings, answer) = LoadSettings(_answer);
-            lock (_saveLock)
+            if (answer == SettingsAnswer.Read)
             {
-                if (_disposed || !SettingsHeld)
+                if (!WhileHeld(() => Configuration = settings))
                 {
                     return;
                 }
 
-                if (answer == SettingsAnswer.Read)
+                try
                 {
-                    Configuration = settings;
+                    ConfigurationChanged?.Invoke(this, settings);
                 }
+                catch (Exception ex)
+                {
+                    // Their answer still changes: a handler that throws mustn't keep the settings held.
+                    _logger.LogError(ex, "A handler of DogEar's new settings failed");
+                }
+            }
 
-                Storage.DataHold.Change(() => _answer = answer);
+            if (!WhileHeld(() => Storage.DataHold.Change(() => _answer = answer)))
+            {
+                return;
             }
 
             if (SettingsHeld)
@@ -583,13 +593,27 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages, IDisposable
             if (answer == SettingsAnswer.Read)
             {
                 _logger.LogInformation("DogEar can read its settings again: they apply now");
-                ConfigurationChanged?.Invoke(this, settings);
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "DogEar couldn't read its settings again; it tries again later");
             ReadAgainIn(ReadAgainEvery);
+        }
+    }
+
+    // Runs change under the save lock while the settings still can't be read and the plugin isn't disposed; says whether it did.
+    private bool WhileHeld(Action change)
+    {
+        lock (_saveLock)
+        {
+            if (_disposed || !SettingsHeld)
+            {
+                return false;
+            }
+
+            change();
+            return true;
         }
     }
 

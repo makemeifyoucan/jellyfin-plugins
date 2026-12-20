@@ -174,12 +174,26 @@ Task SaveItem(BaseItem item, CancellationToken ct)
 Guid? failRead = null; // an item whose read from Jellyfin fails (GetItemById throws)
 var failVirtualFolders = false; // Jellyfin's library list can't be read (GetVirtualFolders throws)
 var itemReads = 0;     // GetItemById calls, counted where a test resets it
+Action<Guid>? onItemRead = null; // runs at each GetItemById while set
+bool ItemReadHook(Guid id)
+{
+    onItemRead?.Invoke(id);
+    return false;
+}
+var failedListReads = 0; // GetVirtualFolders calls that failed, counted where a test resets it
+var listFailAfterMs = 0; // how long a failing GetVirtualFolders blocks before it throws (a stalled mount)
+bool BlockThen(int ms)
+{
+    Thread.Sleep(ms);
+    return true;
+}
 var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
-    "GetVirtualFolders" when failVirtualFolders => throw new IOException("a library's options file can't be read"),
+    "GetVirtualFolders" when failVirtualFolders && ++failedListReads > 0 && BlockThen(listFailAfterMs) => throw new IOException("a library's options file can't be read"),
     "GetVirtualFolders" => new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } },
     "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => ItemList(q),
     "FindByPath" => FindByPath((string)a![0]!),
+    "GetItemById" when a!.Length == 1 && a[0] is Guid g && ItemReadHook(g) => null,
     "GetItemById" when a!.Length == 1 && a[0] is Guid g && ++itemReads > 0 && g == failRead => throw new InvalidOperationException("database is locked"),
     "GetItemById" when a!.Length == 1 && a[0] is Guid g => allItems.Concat(folders).Concat(new BaseItem[] { collection }).FirstOrDefault(i => i.Id == g),
     "RetrieveItem" when a!.Length == 1 && a[0] is Guid g => RowOf(g) is { } row ? Stored.Read(row) : null,
@@ -4992,6 +5006,38 @@ Check("settings: held at start: the defaults, held, and an edit, Mark played and
     $"{heldAtStartSettings} {Code(settingsHeldEdit)} {Code(settingsHeldMark)} {Code(settingsHeldCombine)} {heldSettingsApplied} {heldSettingsChanged.Count}");
 BackToSharedPlugin(heldSettings);
 
+// Held at start, then read: the hold's end and the settings' change run Recently Added's pass once between them, not
+// once each (dogear-settings-read-double-rebuild): ConfigurationChanged is raised while the hold still holds that work.
+var onceDir = SettingsDir(17);
+var onceHold = HoldSettings(SettingsAt(onceDir));
+var oncePlugin = SettingsPlugin(onceDir);
+var oncePasses = 0;
+User[] CountPass()
+{
+    Interlocked.Increment(ref oncePasses);
+    return Array.Empty<User>();
+}
+
+var onceUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => CountPass(),
+    _ => Common(m, a)
+});
+var onceIntegration = new LibraryIntegration(onceUsers, index, NullLogger<LibraryIntegration>.Instance);
+using var onceStart = new CancellationTokenSource();
+await onceIntegration.StartAsync(onceStart.Token);
+var onceHeldWhenRaised = new List<bool>();
+oncePlugin.ConfigurationChanged += (_, _) => onceHeldWhenRaised.Add(Jellyfin.Plugin.DogEar.Storage.DataHold.Held);
+oncePlugin.ConfigurationChanged += (_, _) => throw new InvalidOperationException("a handler that fails"); // the settings still apply
+onceHold.Dispose();
+var onceRead = Soon(() => !oncePlugin.SettingsUnread && Volatile.Read(ref oncePasses) >= 1);
+Thread.Sleep(500);
+typeof(LibraryIntegration).GetField("_uninstalled", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(onceIntegration, true); // its start's delayed pass adds nothing
+await onceIntegration.StopAsync(default);
+BackToSharedPlugin(oncePlugin);
+Check("settings: read again after a hold at start: one Recently Added pass, ConfigurationChanged raised once while the hold still holds it; a handler that throws doesn't keep them held",
+    onceRead && oncePasses == 1 && onceHeldWhenRaised.SequenceEqual(new[] { true }), $"{onceRead} {oncePasses} {string.Join(",", onceHeldWhenRaised)}");
+
 // Held at start, let go, then a save before the read again: refused, the file as it was.
 SetStatic(PluginType, "ReadAgainFirst", TimeSpan.FromSeconds(30));
 var refusedDir = SettingsDir(17);
@@ -5473,6 +5519,8 @@ Check("visibility: a book whose check fails answers 503, and so does Locate; a l
 // The library list fails with none read before: the provider answers nothing, the path of a book added counts as
 // managed, a book and a book list answer 503 while no build has worked, and Recently Added's pass is tried again.
 SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromMilliseconds(300));
+var listReadAgainAfter = BookIndex.ListReadAgainAfter;
+BookIndex.ListReadAgainAfter = TimeSpan.FromSeconds(1); // the checks within the window below have a second (final round)
 var neverIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
 var neverSvc = new BookService(neverIndex, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance);
 var neverBooks = new BooksController(neverSvc, users, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance) { ControllerContext = controller.ControllerContext };
@@ -5529,6 +5577,7 @@ catch (LibrariesUnreadableException)
 
 var lateInterval = BookIndex.MinRebuildInterval;
 BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
+BookIndex.ListReadAgainAfter = TimeSpan.FromMilliseconds(50); // from here on: the reads again come after a short window
 Thread.Sleep(100);
 var lateOnceRead = Code(lateBooks.GetBook(lateId));
 var lateListed = Listed(lateBooks.GetBooks(null, null, null, null, null));
@@ -5559,6 +5608,130 @@ allItems.Remove(unbuiltItem);
 index.Invalidate();
 Check("new books: one added while the library list can't be read is processed once it can, not dropped",
     unbuiltWhileFailing == 0 && unbuiltOnceRead == 1 && chapterReads > unbuiltReads, $"{unbuiltWhileFailing} {unbuiltOnceRead} {chapterReads - unbuiltReads}");
+
+// A playback report for a book within MinRebuildInterval of a first build that failed, the list readable again: once
+// ListReadAgainAfter has passed the book is found, not taken as "not a book" by the empty index
+// (dogear-playback-before-first-index). While the list still can't be read, it is a miss.
+var firstIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+var firstBook = index.GetBooks().First();
+failVirtualFolders = true;
+var firstWhileFailing = firstIndex.FindByAnyId(firstBook.Files[0].Id);
+failVirtualFolders = false;
+Thread.Sleep(100); // ListReadAgainAfter is 50 ms here, MinRebuildInterval 5 s
+var firstManaged = firstIndex.IsManagedPath(firstBook.Files[0].Path); // a library event reads the list first (review round 1)
+var firstOnceRead = firstIndex.FindByAnyId(firstBook.Files[0].Id);
+firstIndex.Dispose();
+Check("index never built: a file's book is found once the library list reads again and ListReadAgainAfter has passed, within MinRebuildInterval, a library event having read the list first; a miss while it can't",
+    firstWhileFailing is null && firstManaged && firstOnceRead?.Id == firstBook.Id, $"{firstWhileFailing?.Id} {firstManaged} {firstOnceRead?.Id} {firstBook.Id}");
+
+// The list reads but the first build fails for another reason: misses within MinRebuildInterval don't force a build
+// each (a walk of the library per playback report).
+var brokenIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+failItemList = true;
+var brokenListsBefore = audioItemLists;
+var brokenFound = Enumerable.Range(0, 5).Count(i =>
+{
+    Thread.Sleep(60); // past ListReadAgainAfter (50 ms here) each time: the list reads, so it isn't what fails (fix round 1)
+    return brokenIndex.FindByAnyId(firstBook.Files[0].Id) is not null;
+});
+var brokenBuilds = audioItemLists - brokenListsBefore;
+failItemList = false;
+brokenIndex.Dispose();
+Check("index never built: a build that fails with the list read is tried again after MinRebuildInterval, not on every miss",
+    brokenFound == 0 && brokenBuilds == 1, $"{brokenFound} {brokenBuilds}");
+
+// A first build whose list read blocks, then fails: the retry waits for the list's own window, counted from the
+// failure, rather than failing at once on the standing failure and putting the next try off again (fix round 1).
+BookIndex.ListReadAgainAfter = TimeSpan.FromSeconds(1);
+var stallIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+failVirtualFolders = true;
+listFailAfterMs = 300;
+var stallStart = DateTime.UtcNow;
+var stallWhileFailing = stallIndex.FindByAnyId(firstBook.Files[0].Id); // attempt at 0, failure at 300 ms or later
+listFailAfterMs = 0;
+failVirtualFolders = false;
+Thread.Sleep(Math.Max(0, 500 - (int)(DateTime.UtcNow - stallStart).TotalMilliseconds));
+var stallInWindow = stallIndex.FindByAnyId(firstBook.Files[0].Id); // 500 ms: the failure (window 1 s) still stands
+Thread.Sleep(Math.Max(0, 1800 - (int)(DateTime.UtcNow - stallStart).TotalMilliseconds));
+var stallAfter = stallIndex.FindByAnyId(firstBook.Files[0].Id); // 1.8 s: past the failure's window
+stallIndex.Dispose();
+BookIndex.ListReadAgainAfter = TimeSpan.FromMilliseconds(50);
+Check("index never built: a stalled list read that fails is tried again once its window from the failure has passed",
+    stallWhileFailing is null && stallInWindow is null && stallAfter?.Id == firstBook.Id, $"{stallWhileFailing?.Id} {stallInWindow?.Id} {stallAfter?.Id}");
+
+// A stalled list read that fails after an Invalidate doesn't undo it: the read right after the Invalidate still reads
+// the list (final round).
+var raceIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+failVirtualFolders = true;
+listFailAfterMs = 400;
+var raceStalled = Task.Run(() => raceIndex.IsManagedPath($"{Root}/Someone/Book/a.m4b")); // fails at about 400 ms
+Thread.Sleep(150);
+listFailAfterMs = 0;
+failVirtualFolders = false;
+raceIndex.Invalidate();
+await raceStalled;
+var raceRead = raceIndex.TryGetLibraries(out var raceLibs);
+raceIndex.Dispose();
+Check("library list: a stalled read that fails after an Invalidate doesn't keep the next read from reading",
+    raceRead && raceLibs.Count == 1, $"{raceRead} {raceLibs.Count}");
+
+// A flush whose first lookup misses in the index never built, the list reading again during the second: the books
+// missed in the index never built wait for the next flush rather than being dropped (review round 1: a first build that
+// works partway through the loop made the index current, and the first miss was dropped).
+var partIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+var partState = new ScanState(PathsAt(DataDirWith()), NullLogger<ScanState>.Instance);
+var partWatcher = new NewBookWatcher(library, partIndex, new BookProcessor(holdMeta, overrides, chapterMgr, partState, NullLogger<BookProcessor>.Instance), NullLogger<NewBookWatcher>.Instance);
+await partWatcher.StartAsync(default);
+var partItems = new[] { "Part One", "Part Two" }.Select((name, i) =>
+{
+    var item = Ab($"{Root}/Part Author/{name}/part{i}.m4b", 30, mixed: false, name: name);
+    item.Size = 88_000_010 + i;
+    return item;
+}).ToList();
+allItems.AddRange(partItems);
+failVirtualFolders = true;
+foreach (var item in partItems)
+{
+    Raise("ItemAdded", new ItemChangeEventArgs { Item = item });
+}
+
+var partLookups = 0;
+onItemRead = _ =>
+{
+    if (++partLookups == 2)
+    {
+        failVirtualFolders = false; // the second id's lookup: the list reads again
+        Thread.Sleep(100);
+    }
+};
+var partFirst = await partWatcher.FlushAsync();
+onItemRead = null;
+var partSecond = await partWatcher.FlushAsync();
+await partWatcher.StopAsync(default);
+Release(partWatcher, partState, partIndex);
+allItems.RemoveAll(i => partItems.Contains(i));
+index.Invalidate();
+Check("new books: a flush during which the list reads again processes, then or at the next flush, every book it missed",
+    partFirst + partSecond == 2, $"{partFirst} {partSecond}");
+
+// The library list fails with none read before: a library scan's events and repeated requests read it once in the
+// window, not once each (dogear-library-list-failure-cached); a read after the window, and one after an Invalidate,
+// read it again.
+BookIndex.ListReadAgainAfter = listReadAgainAfter;
+var failIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+failVirtualFolders = true;
+failedListReads = 0;
+var failManaged = Enumerable.Range(0, 50).All(i => failIndex.IsManagedPath($"{Root}/Someone/Book {i}/a.m4b"));
+var failLibs = Enumerable.Range(0, 5).Count(i => failIndex.TryGetLibraries(out _));
+var failFound = Enumerable.Range(0, 20).Count(i => failIndex.FindByAnyId(Guid.NewGuid()) is not null); // playback reports (review round 1)
+var failReadsInWindow = failedListReads;
+failIndex.Invalidate();
+failIndex.TryGetLibraries(out _);
+var failReadsAfterInvalidate = failedListReads;
+failVirtualFolders = false;
+failIndex.Dispose();
+Check("library list: unreadable with none read before: 75 events, requests and playback lookups in the window read it once; an Invalidate reads it again",
+    failManaged && failLibs == 0 && failFound == 0 && failReadsInWindow == 1 && failReadsAfterInvalidate == 2, $"{failManaged} {failLibs} {failFound} {failReadsInWindow} {failReadsAfterInvalidate}");
 
 // ---------- favourites that can't be read: none kept, read again later; saves during a read show (R4)
 const string WatchStateType = "Jellyfin.Plugin.DogEar.Playback.WatchState";
