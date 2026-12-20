@@ -43,10 +43,10 @@ public sealed class PlaybackMonitor : IHostedService
     private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
 
     // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
-    // whose queue moved on; another device's play of the same book is its own): a complete stop of the file before one is handled after
-    // it when the stop waited for its transcode to end (PlaystateController.cs v12.4 lines 251-258, TranscodeManager.cs
-    // 240-275: 1.5 s or more; dogear-finish-previous-late-stop), and that file is finished then, as FinishPrevious
-    // would have.
+    // whose queue moved on; another device's play of the same book is its own): a complete stop of the file before one
+    // is handled after it when the stop waited for its transcode to end (PlaystateController.cs v12.4 lines 251-258,
+    // TranscodeManager.cs 240-275: 1.5 s or more; dogear-finish-previous-late-stop), and that file is finished then, as
+    // FinishPrevious would have.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _starts = new(LateStopWindow, 1000);
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept

@@ -687,28 +687,26 @@ async Task<int> LostAtOnce(Action reset, Func<PlaybackStartEventArgs> start, Fun
 var sentJump = typeof(PlaybackMonitor).GetNestedType("PendingJump", BindingFlags.NonPublic)!;
 var jumpCache = Inside<object>(monitor, "_jumps");
 var setJump = jumpCache.GetType().GetMethod("Set")!;
+// File 1 finished and the place in file 2, with file 1's jump to it just sent.
+void JumpJustSent()
+{
+    svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+    svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+    ResetLateStop();
+    var j = Activator.CreateInstance(sentJump, user.Id, ch[0].Id)!;
+    sentJump.GetProperty("SentAt")!.SetValue(j, DateTime.UtcNow.Ticks);
+    setJump.Invoke(jumpCache, new[] { session.Id, j });
+}
+
 var lostJump = await LostAtOnce(
-    () =>
-    {
-        svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
-        svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
-        ResetLateStop();
-        var j = Activator.CreateInstance(sentJump, user.Id, ch[0].Id)!;
-        sentJump.GetProperty("SentAt")!.SetValue(j, DateTime.UtcNow.Ticks);
-        setJump.Invoke(jumpCache, new[] { session.Id, j });
-    },
+    JumpJustSent,
     () => new PlaybackStartEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(12).Ticks, Session = session },
     () => Stop(ch[0], 10.8 / 60),
     () => store.Get(user.Id, ch[0].Id) is { F: true });
 Check("a jump that landed: file 1's late Stop handled at the same moment as file 2's start keeps file 1 finished", lostJump == 0, $"{lostJump} of 300");
 
 // The jump lands in file 2, the listener goes on to file 3 at once, then file 1's late Stop comes: still not the place.
-svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
-svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
-ResetLateStop();
-var nextJump = Activator.CreateInstance(sentJump, user.Id, ch[0].Id)!;
-sentJump.GetProperty("SentAt")!.SetValue(nextJump, DateTime.UtcNow.Ticks);
-setJump.Invoke(jumpCache, new[] { session.Id, nextJump });
+JumpJustSent();
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(12).Ticks, Session = session });
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
 Raise("PlaybackStopped", Stop(ch[0], 10.8 / 60));
