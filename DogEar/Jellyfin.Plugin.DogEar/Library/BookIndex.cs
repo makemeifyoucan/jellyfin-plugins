@@ -119,6 +119,9 @@ public sealed partial class BookIndex : IDisposable
     /// </summary>
     public IReadOnlyList<Book> GetBooks(Guid? libraryId = null) => BooksIn(GetSnapshot(), libraryId);
 
+    /// <summary>Gets a value indicating whether the index holds every library change counted (its last build worked).</summary>
+    public bool IsCurrent => Interlocked.Read(ref _changes) == Interlocked.Read(ref _builtFrom);
+
     /// <summary>
     /// <see cref="GetBooks"/> for an answer that says which books there are: throws <see cref="LibrariesUnreadableException"/>
     /// while no index build has worked yet.

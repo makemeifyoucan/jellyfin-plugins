@@ -89,7 +89,20 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
         }
 
         _index.Invalidate();
-        var books = ids.Select(_index.FindByAnyId).OfType<Book>().DistinctBy(b => b.Id).ToList();
+        var found = ids.Select(id => (Id: id, Book: _index.FindByAnyId(id))).ToList();
+        if (!_index.IsCurrent)
+        {
+            // The rebuild failed (Jellyfin's library list can't be read, say): an id not found may be a book the index
+            // doesn't hold yet, so it waits for the next flush rather than being dropped.
+            foreach (var (id, _) in found.Where(f => f.Book is null))
+            {
+                _pending[id] = 0;
+            }
+
+            QuietAgain();
+        }
+
+        var books = found.Select(f => f.Book).OfType<Book>().DistinctBy(b => b.Id).ToList();
         var processed = 0;
         foreach (var book in books)
         {

@@ -3599,6 +3599,42 @@ Check("edit: a description edit doesn't pin author, series or number: renamed fo
 allItems.Remove(layoutFile);
 index.Invalidate();
 
+// A series the edit gave a book whose folders give none stays kept at the next edit, though the item now carries it
+// (the index reads a series from the item when the folders give none), so a refresh that changes the item's series
+// doesn't lose it (final review round).
+var ownSeriesFile = Ab($"{Root}/Own Author/Own Book/Own Book.m4b", 30, mixed: false, name: "Own Book");
+allItems.Add(ownSeriesFile);
+index.Invalidate();
+var ownSeriesBook = index.FindByAnyId(ownSeriesFile.Id)!;
+await svc.EditAsync(ownSeriesBook, new EditRequest { Title = ownSeriesBook.Title, Author = ownSeriesBook.Author, Series = "Saga", SeriesIndex = 2 }, default);
+index.Invalidate();
+ownSeriesBook = index.FindByAnyId(ownSeriesFile.Id)!;
+await svc.EditAsync(ownSeriesBook, new EditRequest { Title = ownSeriesBook.Title, Author = ownSeriesBook.Author, Series = ownSeriesBook.Series, SeriesIndex = ownSeriesBook.SeriesIndex, Overview = "Narrator only" }, default);
+ownSeriesFile.SeriesName = null; // a metadata refresh replaced it
+index.Invalidate();
+var ownSeriesShows = index.FindByAnyId(ownSeriesFile.Id)!;
+Check("edit: a series the edit gave a book outside any series folder is still kept after another edit and a refresh",
+    (ownSeriesShows.Series, ownSeriesShows.SeriesIndex) == ("Saga", 2m), $"{ownSeriesShows.Series} {ownSeriesShows.SeriesIndex}");
+allItems.Remove(ownSeriesFile);
+
+// A number edited in the folder's series stays with that series when the book moves to another series' folder, not
+// given to the new series (final review round).
+var numberFile = Ab($"{Root}/Num Author/Num Series/3 - Num Book/Num Book.m4b", 30, mixed: false, name: "Num Book");
+allItems.Add(numberFile);
+index.Invalidate();
+var numberBook = index.FindByAnyId(numberFile.Id)!;
+await svc.EditAsync(numberBook, new EditRequest { Title = numberBook.Title, Author = numberBook.Author, Series = numberBook.Series, SeriesIndex = 3.5m }, default);
+var numberKept = overrides.Get(numberBook.Key)!;
+numberFile.Path = $"{Root}/Num Author/Other Series/1 - Num Book/Num Book.m4b";
+index.Invalidate();
+overrides.Set(index.FindByAnyId(numberFile.Id)!.Key, numberKept);
+index.Invalidate();
+var numberMoved = index.FindByAnyId(numberFile.Id)!;
+Check("edit: a number edited in the folder's series stays with that series after the book moves to another series' folder",
+    (numberMoved.Series, numberMoved.SeriesIndex) == ("Num Series", 3.5m), $"{numberMoved.Series} {numberMoved.SeriesIndex}");
+allItems.Remove(numberFile);
+index.Invalidate();
+
 var edits = new EditController(svc, users, meta) { ControllerContext = controller.ControllerContext };
 Check("chapter editor: the endpoint refuses a bad list", edits.SaveChapters(edBook.Id, new ChaptersEditRequest()) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult);
 Check("sleep timer: the settings endpoint refuses a timer that isn't minutes or \"chapter\", and a bedtime past 23",
@@ -5390,6 +5426,28 @@ lateIndex.Dispose();
 Check("library list: read again right after a first build failed: 503 until a build works (a book, the list, Locate; Library health refuses), not 404, empty or 'fine'; then the books",
     lateWhileFailing == 503 && lateWithin == (503, 503) && lateLocate == 503 && lateHealthRefused && lateOnceRead == 200 && lateListed > 0,
     $"{lateWhileFailing} {lateWithin} {lateLocate} {lateHealthRefused} {lateOnceRead} {lateListed}");
+
+// A book added while the index can't be built (the library list never read) waits for a flush that can find it, rather
+// than being dropped by the first (final review round).
+var unbuiltIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
+var unbuiltState = new ScanState(PathsAt(DataDirWith()), NullLogger<ScanState>.Instance);
+var unbuiltWatcher = new NewBookWatcher(library, unbuiltIndex, new BookProcessor(holdMeta, overrides, chapterMgr, unbuiltState, NullLogger<BookProcessor>.Instance), NullLogger<NewBookWatcher>.Instance);
+await unbuiltWatcher.StartAsync(default);
+failVirtualFolders = true;
+var unbuiltItem = Ab($"{Root}/Held Author/Unbuilt Book/unbuilt.m4b", 30, mixed: false, name: "Unbuilt Book");
+unbuiltItem.Size = 88_000_006;
+allItems.Add(unbuiltItem);
+Raise("ItemAdded", new ItemChangeEventArgs { Item = unbuiltItem });
+var unbuiltWhileFailing = await unbuiltWatcher.FlushAsync();
+failVirtualFolders = false;
+var unbuiltReads = chapterReads;
+var unbuiltOnceRead = await unbuiltWatcher.FlushAsync();
+await unbuiltWatcher.StopAsync(default);
+Release(unbuiltWatcher, unbuiltState, unbuiltIndex);
+allItems.Remove(unbuiltItem);
+index.Invalidate();
+Check("new books: one added while the library list can't be read is processed once it can, not dropped",
+    unbuiltWhileFailing == 0 && unbuiltOnceRead == 1 && chapterReads > unbuiltReads, $"{unbuiltWhileFailing} {unbuiltOnceRead} {chapterReads - unbuiltReads}");
 
 // ---------- favourites that can't be read: none kept, read again later; saves during a read show (R4)
 const string WatchStateType = "Jellyfin.Plugin.DogEar.Playback.WatchState";

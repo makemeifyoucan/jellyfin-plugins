@@ -132,7 +132,9 @@ public sealed partial class BookIndex
 
                 decimal? seriesIndex = series is null ? null : loc.SeriesIndex;
                 int? year = loc.Year ?? rep.ProductionYear;
-                var (folderAuthor, folderSeries, folderSeriesIndex) = (author, series, seriesIndex);
+                // What the folders alone give: an edit writes the author and the series to the item, so the fallbacks
+                // above can read an edit back.
+                var (folderAuthor, folderSeries, folderSeriesIndex) = (loc.Author, loc.Series, loc.Series is null ? null : loc.SeriesIndex);
 
                 // Edits made in the plugin win over the folder layout.
                 if (_overrides.Get(loc.Key) is { } o)
