@@ -42,11 +42,12 @@ public sealed class PlaybackMonitor : IHostedService
     // OnPlaybackStopped and FinishPrevious).
     private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
 
-    // Book files whose start came in the last LateStopWindow: a complete stop of the file before one is handled after
+    // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
+    // whose queue moved on; another device's play of the same book is its own): a complete stop of the file before one is handled after
     // it when the stop waited for its transcode to end (PlaystateController.cs v12.4 lines 251-258, TranscodeManager.cs
     // 240-275: 1.5 s or more; dogear-finish-previous-late-stop), and that file is finished then, as FinishPrevious
     // would have.
-    private readonly ExpiringCache<(Guid User, Guid Item), bool> _starts = new(LateStopWindow, 1000);
+    private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _starts = new(LateStopWindow, 1000);
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
     // a little longer than the longest gap that still counts; a session that ends without a stop simply lapses.
@@ -131,8 +132,8 @@ public sealed class PlaybackMonitor : IHostedService
         {
             lock (_lateStop)
             {
-                // Only file 1's late Stop that follows this start may still use the jump this start takes out.
-                _landed.TryTake(playing.Id);
+                // File 1 started again: its Stop is a place again, not the late one of a jump that landed.
+                _landed.TryTake(playing.Id, j => j.ItemId == e.Item?.Id);
                 if (_jumps.TryTake(playing.Id, out var taken) && e.Item?.Id != taken.ItemId)
                 {
                     _landed.Set(playing.Id, taken);
@@ -159,7 +160,7 @@ public sealed class PlaybackMonitor : IHostedService
             _books.StartedPlaying(book, u, e.Session.DeviceId);
             lock (_lateStop)
             {
-                FinishPrevious(book, u, item.Id);
+                FinishPrevious(book, u, e.Session.Id, item.Id);
             }
 
             _reports.Set((u.Id, SessionOf(e), item.Id), new Report(ListeningClock(), e.PlaybackPositionTicks ?? 0, false));
@@ -221,10 +222,10 @@ public sealed class PlaybackMonitor : IHostedService
     // (short of the length Jellyfin measured for it). With no such stop yet, the start is kept for one that comes late
     // (_starts, NextStarted). A start of a file itself drops a start of its next file kept that way: back in it, its
     // complete stop is a place again.
-    private void FinishPrevious(Book book, User user, Guid startedId)
+    private void FinishPrevious(Book book, User user, string sessionId, Guid startedId)
     {
         var at = book.IndexOf(startedId);
-        TakeNextStart(book, user, at);
+        TakeNextStart(book, user, sessionId, at);
         if (at <= 0)
         {
             return;
@@ -233,19 +234,20 @@ public sealed class PlaybackMonitor : IHostedService
         var previous = book.Files[at - 1];
         if (!_completeStops.TryTake((user.Id, previous.Id)))
         {
-            _starts.Set((user.Id, startedId), true);
+            _starts.Set((user.Id, sessionId, startedId), true);
             return;
         }
 
         _books.SetFileProgress(book, user, previous.Id, previous.RunTimeTicks ?? 0, true);
     }
 
-    // Whether the book's file after itemId started for the user in the last LateStopWindow (_starts).
-    private bool NextStarted(Book book, User user, Guid itemId) => TakeNextStart(book, user, book.IndexOf(itemId));
+    // Whether the book's file after itemId started for the user in this session in the last LateStopWindow (_starts).
+    private bool NextStarted(Book book, User user, string? sessionId, Guid itemId) =>
+        sessionId is not null && TakeNextStart(book, user, sessionId, book.IndexOf(itemId));
 
-    // Takes the start of the book's file after the one at index `at` kept in _starts.
-    private bool TakeNextStart(Book book, User user, int at) =>
-        at >= 0 && at + 1 < book.Files.Count && _starts.TryTake((user.Id, book.Files[at + 1].Id));
+    // Takes the start of the book's file after the one at index `at` kept in _starts for this session.
+    private bool TakeNextStart(Book book, User user, string sessionId, int at) =>
+        at >= 0 && at + 1 < book.Files.Count && _starts.TryTake((user.Id, sessionId, book.Files[at + 1].Id));
 
     private async Task SeekLaterAsync(SessionInfo session, AudioBook item, object seek, long ticks)
     {
@@ -573,7 +575,7 @@ public sealed class PlaybackMonitor : IHostedService
             if (!finished && e.PlayedToCompletion)
             {
                 book ??= _books.Index.FindByAnyId(e.Item.Id);
-                finished = book is not null && NextStarted(book, user, e.Item.Id);
+                finished = book is not null && NextStarted(book, user, e.Session?.Id, e.Item.Id);
                 if (!finished)
                 {
                     _completeStops.Set((user.Id, e.Item.Id), true);

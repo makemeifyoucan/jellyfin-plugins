@@ -656,7 +656,7 @@ Check("a jump that landed: a Stop of file 1 started again after it is the place"
 // Clears what the monitor keeps for a late Stop (_landed holds a private type: cleared by reflection).
 void ResetLateStop()
 {
-    Inside<ExpiringCache<(Guid, Guid), bool>>(monitor, "_starts").Clear();
+    Inside<ExpiringCache<(Guid, string, Guid), bool>>(monitor, "_starts").Clear();
     Inside<ExpiringCache<(Guid, Guid), bool>>(monitor, "_completeStops").Clear();
     var landedCache = Inside<object>(monitor, "_landed");
     landedCache.GetType().GetMethod("Clear")!.Invoke(landedCache, null);
@@ -701,6 +701,19 @@ var lostJump = await LostAtOnce(
     () => Stop(ch[0], 10.8 / 60),
     () => store.Get(user.Id, ch[0].Id) is { F: true });
 Check("a jump that landed: file 1's late Stop handled at the same moment as file 2's start keeps file 1 finished", lostJump == 0, $"{lostJump} of 300");
+
+// The jump lands in file 2, the listener goes on to file 3 at once, then file 1's late Stop comes: still not the place.
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+ResetLateStop();
+var nextJump = Activator.CreateInstance(sentJump, user.Id, ch[0].Id)!;
+sentJump.GetProperty("SentAt")!.SetValue(nextJump, DateTime.UtcNow.Ticks);
+setJump.Invoke(jumpCache, new[] { session.Id, nextJump });
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(12).Ticks, Session = session });
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+Raise("PlaybackStopped", Stop(ch[0], 10.8 / 60));
+Check("a jump that landed: file 1's late Stop after another start that followed keeps file 1 finished",
+    store.Get(user.Id, ch[0].Id) is { F: true }, $"{store.Get(user.Id, ch[0].Id)?.F} {store.Get(user.Id, ch[0].Id)?.P}");
 ResetLateStop();
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
@@ -2501,7 +2514,7 @@ Check("next file started before the complete stop of the file before it: that fi
 // Jellyfin's kill of a transcode before the Stop can wait 5 s for ffmpeg to quit (TranscodingJob.cs 12.4 line 315), then
 // 1.5 s and up to 9 retries of 0.5 s to delete its files (TranscodeManager.cs lines 240, 249-275): 11 s and more. A start
 // is kept for a late Stop longer than that.
-var startsKept = Inside<ExpiringCache<(Guid, Guid), bool>>(monitor, "_starts").Lifetime;
+var startsKept = Inside<ExpiringCache<(Guid, string, Guid), bool>>(monitor, "_starts").Lifetime;
 Check("a start is kept for a late Stop longer than Jellyfin's longest wait to kill a transcode (11 s)",
     startsKept > TimeSpan.FromSeconds(11), startsKept.ToString());
 
@@ -2532,6 +2545,17 @@ rp = svc.GetResume(spaceborn, user);
 Check("back in a finished file right after the next file started: a complete stop there is the place",
     finishedInOrder && store.Get(user.Id, parts[0].Id) is { F: false } backIn && backIn.P == TimeSpan.FromMinutes(28.6).Ticks && rp.FileIndex == 0,
     $"{finishedInOrder} {store.Get(user.Id, parts[0].Id)?.F} {store.Get(user.Id, parts[0].Id)?.P} {rp.FileIndex}");
+
+// The queue moves on to the next file on one device while the same user starts the file before it on another: the
+// first device's late complete stop still finishes that file, and the other device's start doesn't undo it.
+svc.ResetProgress(spaceborn, user);
+ResetLateStop();
+svc.RecordIntent(user.Id, svc.BuildPlan(spaceborn, user, 1, null, false));
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = parts[1], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = parts[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(28.55).Ticks, Session = phone });
+Raise("PlaybackStopped", Stop(parts[0], 28.5, completed: true));
+Check("the next file started on one device, the file before it on another: the first device's late complete stop finishes it",
+    store.Get(user.Id, parts[0].Id) is { F: true }, $"{store.Get(user.Id, parts[0].Id)?.F} {store.Get(user.Id, parts[0].Id)?.P}");
 ResetLateStop();
 
 // ---------- end credits skipped: the player ends the book where they start; Jellyfin's reports after that don't reopen it
