@@ -39,7 +39,7 @@ env.PATH = bin + ':' + env.PATH;
 
 // The made-up repository: the scripts as they are now, one plugin, one commit (so a worktree can be made).
 const repo = path.join(scratch, 'repo');
-for (const f of ['build.sh', 'tools/build-lock.sh', 'tools/live-server.sh', 'tools/dev-check.sh']) {
+for (const f of ['build.sh', 'tools/build-lock.sh', 'tools/lock-path.sh', 'tools/live-server.sh', 'tools/dev-check.sh']) {
     write(path.join(repo, f), fs.readFileSync(path.join(ROOT, f), 'utf8'), 0o755);
 }
 write(path.join(repo, 'Alpha', 'build.yaml'), 'name: "Alpha"\nversion: "1.0.0.0"\n');
@@ -107,11 +107,29 @@ r = bash('build_lock_path .', { env: { CDPATH: decoy } });
 check('path: a CDPATH with another .git changes nothing', r.status === 0 && r.out === LOCK && r.err === '', r);
 r = bash('build_lock_path .', { env: { CDPATH: '/tmp:.' } });
 check('path: a CDPATH that cd prints from changes nothing', r.status === 0 && r.out === LOCK && r.err === '', r);
-// The form the docs give for flock -o (CLAUDE.md, README), run at the repository's root: the same lock under a CDPATH.
+// tools/lock-path.sh: the path as a command, for the docs' `flock -o "$(tools/lock-path.sh)"`. The lock of the
+// repository the script is in, wherever it is run from and under a CDPATH; nothing, and exit 1, where there is none.
+const lockPath = (opts) => run(['bash', '-c', 'tools/lock-path.sh'], opts);
+r = lockPath();
+check('lock-path.sh: prints the lock', r.status === 0 && r.out === LOCK + '\n' && r.err === '', r);
+r = lockPath({ env: { CDPATH: decoy } });
+check('lock-path.sh: under a CDPATH with another .git and tools/, the same lock', r.status === 0 && r.out === LOCK + '\n', r);
+r = run([path.join(repo, 'tools', 'lock-path.sh')], { cwd: path.join(scratch, 'nogit') });
+check('lock-path.sh: run from outside the repository, its repository\'s lock', r.status === 0 && r.out === LOCK + '\n', r);
+r = lockPath({ cwd: path.join(scratch, 'wt') });
+check('lock-path.sh: a worktree\'s copy names the main checkout\'s lock', r.status === 0 && r.out === LOCK + '\n', r);
+fs.mkdirSync(path.join(scratch, 'loose', 'tools'), { recursive: true });
+for (const f of ['build-lock.sh', 'lock-path.sh']) {
+    fs.copyFileSync(path.join(repo, 'tools', f), path.join(scratch, 'loose', 'tools', f));
+}
+r = run(['bash', 'tools/lock-path.sh'], { cwd: path.join(scratch, 'loose') });
+check('lock-path.sh: outside a git repository, nothing and exit 1', r.status === 1 && r.out === '', r);
+// The form the docs give for flock -o (CLAUDE.md, README), run at the repository's root: this lock, under a CDPATH.
 for (const doc of ['CLAUDE.md', 'README.md']) {
-    const form = fs.readFileSync(path.join(ROOT, doc), 'utf8').match(/flock -o "(\$\(.*?\)\/build\.lock)"/);
-    r = form ? run(['bash', '-c', `printf %s "${form[1]}"`], { env: { CDPATH: decoy } }) : { out: 'no form found' };
-    check(`path: ${doc}'s flock -o form names this lock under a CDPATH`, r.out === LOCK, { form: form && form[1], r });
+    const text = fs.readFileSync(path.join(ROOT, doc), 'utf8');
+    const forms = text.match(/flock -o "[^"]*"/g) || [];
+    check(`path: ${doc} gives flock -o one form, tools/lock-path.sh`, forms.length > 0
+        && forms.every(f => f === 'flock -o "$(tools/lock-path.sh)"'), forms);
 }
 
 // ---- who holds it ----
