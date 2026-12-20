@@ -816,10 +816,10 @@ async function aBookPlaysByItsAddress() {
     const past = await t.pm.play({ items: [song('s9')], startIndex: 3 }).then(() => 'resolved', e => e.name);
     check(name + 'any play with a start index past the items rejects with a TypeError, before anything plays', past === 'TypeError'
         && t.pm.playbackInfos.length === 0, past);
-    // ...once the items are fetched (2141-2155): after the items' wait
+    // ...once the items are fetched (2141-2155): a play by ids, after the items' wait (the fetch, 2134-2141)
     t.pm.hold('items');
     let settledAs = null;
-    t.pm.play({ items: [song('s9')], startIndex: 3 }).then(() => { settledAs = 'resolved'; }, e => { settledAs = e.name; });
+    t.pm.play({ ids: ['r4'], serverId: 'srv1', startIndex: 3 }).then(() => { settledAs = 'resolved'; }, e => { settledAs = e.name; });
     await turns();
     const whileHeld = settledAs;
     t.pm.unhold('items');
