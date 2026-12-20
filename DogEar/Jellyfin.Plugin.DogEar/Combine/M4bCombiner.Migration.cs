@@ -175,7 +175,7 @@ public sealed partial class M4bCombiner
         // Played marks first (files converted each on their own: the old file i is m.Paths[i] now), so a place that the
         // new lengths put a moment before the end of a played file doesn't keep the mark off it, and a finished book's
         // last file keeps its play count. A file kept as it was is the same item, with its marks.
-        if (m.Paths.Count == m.OldFileIds.Count)
+        if (m.EachOnItsOwn)
         {
             var paths = book.Files.Select(f => f.Path).ToList();
             foreach (var p in m.Played.Where(p => p.FileIndex >= 0 && p.FileIndex < m.Paths.Count))
@@ -305,9 +305,17 @@ public sealed partial class M4bCombiner
                 continue;
             }
 
-            _store.MoveBookmarks(user, m.OldBookId, book.Id, live => live.Select(b => mine.Find(r => r.Id == b.Id) is { } r
-                ? Placed(book, r.Id, r.BookPositionTicks, r.Note, r.CreatedUtc)
-                : OldPlace(m, book, b) is { } at ? Placed(book, b.Id, at, b.Note, b.CreatedUtc) : null).OfType<Bookmark>());
+            Bookmark? Moved(Bookmark b)
+            {
+                if (mine.Find(r => r.Id == b.Id) is { } r)
+                {
+                    return Placed(book, r.Id, r.BookPositionTicks, r.Note, r.CreatedUtc);
+                }
+
+                return OldPlace(m, book, b) is { } at ? Placed(book, b.Id, at, b.Note, b.CreatedUtc) : null;
+            }
+
+            _store.MoveBookmarks(user, m.OldBookId, book.Id, live => live.Select(Moved).OfType<Bookmark>());
         }
     }
 
@@ -332,7 +340,7 @@ public sealed partial class M4bCombiner
             return m.OldStarts[Math.Clamp(b.FileIndex, 0, m.OldStarts.Count - 1)] + b.PositionTicks;
         }
 
-        return m.Paths.Count == m.OldFileIds.Count && b.FileIndex >= 0 && b.FileIndex < book.Files.Count
+        return m.EachOnItsOwn && b.FileIndex >= 0 && b.FileIndex < book.Files.Count
             ? book.StartOf(b.FileIndex) + b.PositionTicks
             : null;
     }
@@ -347,6 +355,10 @@ public sealed partial class M4bCombiner
 
         [JsonIgnore]
         public IReadOnlyList<string> Paths => NewPaths.Count > 0 ? NewPaths : new[] { NewPath };
+
+        /// <summary>Gets a value indicating whether the files were converted each on their own (not combined into one).</summary>
+        [JsonIgnore]
+        public bool EachOnItsOwn => Paths.Count == OldFileIds.Count;
 
         public Guid OldBookId { get; set; }
 
