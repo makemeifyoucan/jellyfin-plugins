@@ -115,13 +115,13 @@ public sealed partial class BookIndex
                 var author = loc.Author;
                 if (string.IsNullOrEmpty(author) && first is MediaBrowser.Controller.Entities.Audio.Audio audio)
                 {
-                    author = audio.AlbumArtists.FirstOrDefault() ?? audio.Artists.FirstOrDefault();
+                    author = (audio.AlbumArtists.FirstOrDefault() ?? audio.Artists.FirstOrDefault())?.Trim(); // as an edit sends it
                 }
 
                 var series = loc.Series;
                 if (string.IsNullOrEmpty(series) && rep is AudioBook ab && !string.IsNullOrEmpty(ab.SeriesName))
                 {
-                    series = ab.SeriesName;
+                    series = ab.SeriesName.Trim(); // as an edit sends it
                 }
 
                 var title = loc.Title;
@@ -163,7 +163,7 @@ public sealed partial class BookIndex
                     FolderTitle = loc.Title,
                     FolderAuthor = folderAuthor,
                     FolderSeries = folderSeries,
-                    SeriesFromFolders = loc.Series is not null,
+                    SeriesFromFolders = !string.IsNullOrEmpty(loc.Series), // as the fallback above reads it
                     FolderSeriesIndex = folderSeriesIndex,
                     Author = author,
                     Series = series,

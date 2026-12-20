@@ -3617,6 +3617,52 @@ Check("edit: a series the edit gave a book outside any series folder is still ke
     (ownSeriesShows.Series, ownSeriesShows.SeriesIndex) == ("Saga", 2m), $"{ownSeriesShows.Series} {ownSeriesShows.SeriesIndex}");
 allItems.Remove(ownSeriesFile);
 
+// The same where the series folder's name cleans to nothing ("[MP3]"): its series is the item's own too (review).
+var bracketFile = Ab($"{Root}/Bracket Author/[MP3]/Bracket Book/Bracket Book.m4b", 30, mixed: false, name: "Bracket Book");
+allItems.Add(bracketFile);
+index.Invalidate();
+var bracketBook = index.FindByAnyId(bracketFile.Id)!;
+await svc.EditAsync(bracketBook, new EditRequest { Title = bracketBook.Title, Author = bracketBook.Author, Series = "Saga", SeriesIndex = 2 }, default);
+index.Invalidate();
+bracketBook = index.FindByAnyId(bracketFile.Id)!;
+await svc.EditAsync(bracketBook, new EditRequest { Title = bracketBook.Title, Author = bracketBook.Author, Series = bracketBook.Series, SeriesIndex = bracketBook.SeriesIndex, Overview = "Narrator only" }, default);
+bracketFile.SeriesName = null;
+index.Invalidate();
+var bracketShows = index.FindByAnyId(bracketFile.Id)!.Series;
+Check("edit: a series the edit gave a book whose series folder's name cleans to nothing is still kept after another edit and a refresh",
+    bracketShows == "Saga", $"{bracketShows}");
+allItems.Remove(bracketFile);
+
+// A description edit doesn't pin a metadata series that carries stray spaces (the dialog sends it trimmed) (review).
+var spacedFile = Ab($"{Root}/Spaced Author/Spaced Book/Spaced Book.m4b", 30, mixed: false, name: "Spaced Book");
+spacedFile.SeriesName = "Foundation ";
+allItems.Add(spacedFile);
+index.Invalidate();
+var spacedBook = index.FindByAnyId(spacedFile.Id)!;
+await svc.EditAsync(spacedBook, new EditRequest { Title = spacedBook.Title, Author = spacedBook.Author, Series = spacedBook.Series?.Trim(), SeriesIndex = spacedBook.SeriesIndex, Overview = "Only this" }, default);
+var spacedKept = overrides.Get(spacedBook.Key)!.Series;
+Check("edit: a description edit doesn't pin a metadata series with stray spaces", spacedKept is null, $"'{spacedKept}'");
+allItems.Remove(spacedFile);
+index.Invalidate();
+
+// A number edited in the folder's series follows the folder (the user's choice, 20 Dec): a series folder renamed keeps
+// the book in it, and after a move to another series' folder the edited number shows there.
+var numberFile = Ab($"{Root}/Num Author/Num Series/3 - Num Book/Num Book.m4b", 30, mixed: false, name: "Num Book");
+allItems.Add(numberFile);
+index.Invalidate();
+var numberBook = index.FindByAnyId(numberFile.Id)!;
+await svc.EditAsync(numberBook, new EditRequest { Title = numberBook.Title, Author = numberBook.Author, Series = numberBook.Series, SeriesIndex = 3.5m }, default);
+var numberKept = overrides.Get(numberBook.Key)!;
+numberFile.Path = $"{Root}/Num Author/Renamed Num Series/3 - Num Book/Num Book.m4b";
+index.Invalidate();
+overrides.Set(index.FindByAnyId(numberFile.Id)!.Key, numberKept);
+index.Invalidate();
+var numberRenamed = index.FindByAnyId(numberFile.Id)!;
+Check("edit: a number edited in the folder's series follows a rename of the series folder",
+    (numberRenamed.Series, numberRenamed.SeriesIndex, numberKept.Series) == ("Renamed Num Series", 3.5m, null), $"{numberRenamed.Series} {numberRenamed.SeriesIndex} {numberKept.Series}");
+allItems.Remove(numberFile);
+index.Invalidate();
+
 // A series from the item's metadata (no series folder) that the edit clears stays cleared after a refresh brings it back
 // (final review round, fix-only: pinned).
 var clearFile = Ab($"{Root}/Clear Author/Clear Book/Clear Book.m4b", 30, mixed: false, name: "Clear Book");
