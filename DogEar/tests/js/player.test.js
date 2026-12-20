@@ -5708,6 +5708,50 @@ run(async () => {
             { loading, threw, cur: who(t), time: t.el().currentTime, rate: t.el().playbackRate, starts, item: t.hub.item() && t.hub.item().Id });
         done(t, `seek or skip as a file comes: ${after}, ${how}`);
     }
+    for (const after of ['idle', 'a song']) {
+        // A skip passed on as the book's file loads has the book change its stream: the new stream's load interrupts the
+        // first one's play() (AbortError, at once in Chromium: a task queued at the load), and jellyfin-web makes this
+        // player current (onPlaybackStarted, playbackmanager.js 12.4 line 3366). A Stop once the new stream's play() has
+        // come goes to this player, and the book doesn't play when its file comes.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
+        jellyfinSeeksAndSkips(t);
+        const starts = [];
+        t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
+        await t.pm.play({ items: [A] });
+        await turns();
+        await t.pm.stop();
+        if (after === 'a song') {
+            await t.pm.play({ items: [song('s1')] });
+            await turns();
+        }
+        t.pm.play({ items: [B] });
+        await turns();
+        const loading = t.hub.item() === B && t.el().readyState === 0 && who(t) === (after === 'a song' ? 'jellyfin' : null);
+        const play = t.player.play;
+        let plays = 0;
+        t.player.play = function () {
+            plays++;
+            return play.apply(this, arguments);
+        };
+        t.pm.fastForward();
+        await turns(10);
+        t.player.play = play;
+        const current = who(t); // the first stream's play(), interrupted by the new one's load, made this player current
+        await t.pm.stop();
+        await turns(10);
+        if (t.el().getAttribute('src') !== null && t.el().readyState === 0) {
+            t.media.metadata(t.el(), 1200);
+        }
+        await turns();
+        t.clock(2000);
+        await turns();
+        const playing = t.el().getAttribute('src') !== null && t.el().paused === false;
+        check(`after ${after}, a skip passed on while a book's file loads, then Stop once its new stream's play() came: the book doesn't play`,
+            loading && plays === 1 && current === 'dogear' && !playing && !starts.includes('b2 started') && (t.hub.item() === null || who(t) !== 'dogear'),
+            { loading, plays, current, playing, starts, cur: who(t), item: t.hub.item() && t.hub.item().Id, jellyfinPlays: t.pm.jellyfinPlays.join() });
+        done(t, `seek or skip as a file comes: ${after}, then Stop`);
+    }
     {
         // A seek naming Jellyfin's left-behind player (the bar's slider: seekPercent works out its ticks from that empty
         // player, 0, playbackmanager.js 12.4 lines 4011-4017) isn't the book's: it goes on as it came, and the book plays
