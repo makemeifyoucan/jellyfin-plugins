@@ -4437,8 +4437,10 @@ await holdWatcher.FlushAsync(); // the book added, once the settings read
 allItems.Remove(heldNewItem);
 index.Invalidate();
 
-// Held work runs when the hold ends, with no request: a book added is processed, a pending migration applies (the
-// hold's end reads the index), a user added gets the Recently Added exclusion.
+// Held work runs when the hold ends, with no request: a book added is processed a quiet period later (shortened), a
+// pending migration applies (the hold's end reads the index), a user added gets the Recently Added exclusion.
+var endQuiet = NewBookWatcher.QuietPeriod;
+NewBookWatcher.QuietPeriod = TimeSpan.FromMilliseconds(300);
 var endItem = Ab($"{Root}/Held Author/Held End Book/held-end.m4b", 40, mixed: false, name: "Held End Book");
 endItem.Size = 88_000_002;
 var endPendingDir = DataDirWith();
@@ -4473,6 +4475,7 @@ await Task.Delay(300);
 var whileHeld = (endFlushed, chapterReads - chapterReadsAtHold, store.Get(endListener.Id, endItem.Id) is null, endNewcomerConfig.LatestItemsExcludes.Length);
 endHeld.Hold.Dispose(); // read again: the hold ends
 var endRan = Soon(() => store.Get(endListener.Id, endItem.Id) is { F: true } && endNewcomerConfig.LatestItemsExcludes.Contains(libId) && chapterReads > chapterReadsAtHold, 5000);
+NewBookWatcher.QuietPeriod = endQuiet;
 Check("hold: while held a book added, a pending migration and a new user wait; once the file reads each runs, with no request",
     whileHeld == (0, 0, true, 0) && endRan,
     $"{whileHeld} {store.Get(endListener.Id, endItem.Id)?.F} {string.Join(",", endNewcomerConfig.LatestItemsExcludes)} {chapterReads - chapterReadsAtHold}");
@@ -4953,7 +4956,9 @@ SetStatic(PluginType, "ReadAgainEvery", TimeSpan.FromMilliseconds(400));
 Check("settings: after they couldn't be read, one Missing keeps them unread and a second in a row ends it",
     goneOnce && goneTwice && !File.Exists(SettingsAt(goneSettingsDir)), $"{goneOnce} {goneTwice}");
 
-// An admin's save that ends broken settings processes the books added meanwhile.
+// An admin's save that ends broken settings processes the books added meanwhile, a quiet period after it (shortened).
+var quietPeriod = NewBookWatcher.QuietPeriod;
+NewBookWatcher.QuietPeriod = TimeSpan.FromMilliseconds(300);
 var savedEndsDir = SettingsDir(null);
 File.WriteAllText(SettingsAt(savedEndsDir), "<PluginConfiguration><SkipBackSeconds>");
 var savedEnds = SettingsPlugin(savedEndsDir);
@@ -4969,6 +4974,7 @@ var savedEndsWhileBroken = await savedEndsWatcher.FlushAsync();
 var savedEndsReads = chapterReads;
 savedEnds.UpdateConfiguration(new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration());
 var savedEndsProcessed = Soon(() => chapterReads > savedEndsReads);
+NewBookWatcher.QuietPeriod = quietPeriod;
 await savedEndsWatcher.StopAsync(default);
 Release(savedEndsWatcher, savedEndsState);
 allItems.Remove(savedEndsItem);
@@ -5042,7 +5048,7 @@ var noIdMigration = new M4bCombiner.PendingMigration { NewPath = noIdFile, NewPa
 noIdMigration.Positions.Add(new M4bCombiner.PendingPosition { UserId = noIdListener, BookPositionTicks = TimeSpan.FromMinutes(2).Ticks, LastActivityUtc = DateTime.UtcNow });
 noIdMigration.Bookmarks.Add(new M4bCombiner.PendingBookmark { UserId = noIdListener, BookPositionTicks = TimeSpan.FromMinutes(1).Ticks, Note = "one" });
 noIdMigration.Bookmarks.Add(new M4bCombiner.PendingBookmark { UserId = noIdListener, BookPositionTicks = TimeSpan.FromMinutes(3).Ticks, Note = "two" });
-store.AddBookmark(noIdListener, noIdOld, 0, TimeSpan.FromMinutes(1).Ticks, "one");
+store.AddBookmark(noIdListener, noIdOld, 0, TimeSpan.FromMinutes(5).Ticks, "one"); // since moved: the record's place is kept
 store.SaveSettings(noIdListener, noIdOld, 1.4, null, null, null);
 var noIdCombiner = LateCombiner(DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { noIdMigration }))));
 await noIdCombiner.StartAsync(default);
@@ -5058,8 +5064,9 @@ catch (ArgumentException)
 
 await noIdCombiner.StopAsync(default);
 Release(noIdCombiner);
-Check("migration: an older record's bookmarks without ids don't stop it: bookmark and speed carried over",
-    noIdApplied == 1 && store.GetBookmarks(noIdListener, noIdItem.Id).Count == 1 && store.GetSettings(noIdListener, noIdItem.Id).Book.Speed == 1.4,
+Check("migration: an older record (no ids, no file starts) moves its recorded bookmarks as before, whole: bookmark at its recorded place, and speed",
+    noIdApplied == 1 && store.GetBookmarks(noIdListener, noIdItem.Id) is [{ Note: "one" } noIdMark] && noIdMark.PositionTicks == TimeSpan.FromMinutes(1).Ticks
+    && store.GetSettings(noIdListener, noIdItem.Id).Book.Speed == 1.4,
     $"{noIdApplied} {store.GetBookmarks(noIdListener, noIdItem.Id).Count} {store.GetSettings(noIdListener, noIdItem.Id).Book.Speed}");
 
 // A disposed instance (a Restart's old one) reads nothing again and applies nothing.
@@ -5314,8 +5321,9 @@ Check("library list: unreadable with none read before: no lookup, paths count as
     !neverMeta.HasMetadata && holdCounter.Count == neverLookups && neverManaged && Code(neverBook) == 503 && Code(neverList) == 503 && neverWhileFailing == 0 && neverRetried,
     $"{neverMeta.HasMetadata} {holdCounter.Count - neverLookups} {neverManaged} {Code(neverBook)} {Code(neverList)} {neverWhileFailing} {neverRetried}");
 
-// The list reads again within MinRebuildInterval of a first build that failed: the index is built at once, so a book
-// is found, not answered "not a book" from the empty index (review round 1).
+// The list reads again within MinRebuildInterval of a first build that failed: until a build works a book and a list
+// answer 503, not "not a book" or empty from the empty index; once the interval has passed, the next read builds it
+// (review rounds 1 and 2).
 var lateIndex = new BookIndex(library, overrides, NullLogger<BookIndex>.Instance);
 var lateBooks = new BooksController(new BookService(lateIndex, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance),
     users, library, displayPrefsMgr, news, NullLogger<BooksController>.Instance) { ControllerContext = controller.ControllerContext };
@@ -5323,11 +5331,16 @@ var lateId = index.GetBooks().First(b => svc.CanAccess(b, user)).Id;
 failVirtualFolders = true;
 var lateWhileFailing = Code(lateBooks.GetBook(lateId));
 failVirtualFolders = false;
+var lateWithin = (Code(lateBooks.GetBook(lateId)), Code(lateBooks.GetBooks(null, null, null, null, null)));
+var lateInterval = BookIndex.MinRebuildInterval;
+BookIndex.MinRebuildInterval = TimeSpan.FromMilliseconds(50);
+Thread.Sleep(100);
 var lateOnceRead = Code(lateBooks.GetBook(lateId));
 var lateListed = Listed(lateBooks.GetBooks(null, null, null, null, null));
+BookIndex.MinRebuildInterval = lateInterval;
 lateIndex.Dispose();
-Check("library list: read again right after a first build failed: a book is found and a list holds the books, not 404 and empty",
-    lateWhileFailing == 503 && lateOnceRead == 200 && lateListed > 0, $"{lateWhileFailing} {lateOnceRead} {lateListed}");
+Check("library list: read again right after a first build failed: 503 until a build works, not 404 and empty; then the books",
+    lateWhileFailing == 503 && lateWithin == (503, 503) && lateOnceRead == 200 && lateListed > 0, $"{lateWhileFailing} {lateWithin} {lateOnceRead} {lateListed}");
 
 // ---------- favourites that can't be read: none kept, read again later; saves during a read show (R4)
 const string WatchStateType = "Jellyfin.Plugin.DogEar.Playback.WatchState";

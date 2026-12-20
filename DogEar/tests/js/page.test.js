@@ -231,7 +231,7 @@ run(async () => {
         s.q('SkipForwardSeconds').value = '60';
         await s.save();
         check('R4 save: settings unread at load and read now aren\'t saved over: loaded, and said so',
-            s.saved.length === 0 && /read again since this page loaded, so nothing was saved/.test(s.alerts.join()) && s.q('SkipBackSeconds').value === '25' &&
+            s.saved.length === 0 && /changed since this page loaded \(they were read again, or saved elsewhere\), so nothing was saved/.test(s.alerts.join()) && s.q('SkipBackSeconds').value === '25' &&
             !s.notice() && s.loading === 0, `${s.saved.length} ${s.alerts.join(' | ')} ${s.q('SkipBackSeconds').value} ${s.loading}`);
         await s.save();
         check('R4 save: then saves as shown', s.saved.length === 1 && s.saved[0].SkipBackSeconds === 25, JSON.stringify(s.saved));
@@ -274,17 +274,38 @@ run(async () => {
         s.w.close();
     }
     {
-        // Review round 1: the status can't be asked at load (the form may hold the defaults), and says "read" at Save:
-        // nothing is saved, the settings are loaded, and the next Save goes through.
+        // Review rounds 1 and 2: the status can't be asked at load (the form may hold the defaults). At Save, settings
+        // that changed since are loaded and not saved over; settings as they were are saved at once.
         const s = await open({ status: 'fail' });
         s.status = READ;
         s.config = Object.assign({}, CONFIG, { SkipBackSeconds: 25 });
         await s.save();
         const first = s.saved.length;
         await s.save();
-        check('R4 save: status unknown at load and read at Save: loaded, not saved over, and said so; then saved',
-            first === 0 && /couldn't say whether its settings were read/.test(s.alerts.join()) && s.q('SkipBackSeconds').value === '25' && s.saved.length === 1 && s.loading === 0,
+        check('R4 save: status unknown at load, settings changed by Save: loaded, not saved over, and said so; then saved',
+            first === 0 && /changed since this page loaded/.test(s.alerts.join()) && s.q('SkipBackSeconds').value === '25' && s.saved.length === 1 && s.loading === 0,
             `${first} ${s.alerts.join(' | ')} ${s.q('SkipBackSeconds').value} ${s.saved.length}`);
+        s.w.close();
+        const t = await open({ status: 'fail' });
+        t.status = READ;
+        t.q('SkipForwardSeconds').value = '50';
+        await t.save();
+        check('R4 save: status unknown at load, settings as they were: saved at once, what was typed kept',
+            t.saved.length === 1 && t.saved[0].SkipForwardSeconds === 50 && t.alerts.length === 0, `${t.saved.length} ${t.alerts.join(' | ')}`);
+        t.w.close();
+    }
+    {
+        // Another admin saved meanwhile: not written over; a change the page doesn't write (Recently Added's record)
+        // doesn't stop a Save.
+        const s = await open();
+        s.config = Object.assign({}, CONFIG, { HomeShelfLimit: 20 });
+        await s.save();
+        const first = s.saved.length;
+        s.config = Object.assign({}, CONFIG, { HomeShelfLimit: 20, ExcludedForUsers: [{ UserId: 'u1', LibraryIds: ['aaaa1111'] }] });
+        await s.save();
+        check('R4 save: settings another admin saved since load are loaded, not saved over; a change the page doesn\'t write doesn\'t stop a Save',
+            first === 0 && /changed since this page loaded/.test(s.alerts.join()) && s.q('HomeShelfLimit').value === '20' && s.saved.length === 1 && s.loading === 0,
+            `${first} ${s.alerts.join(' | ')} ${s.q('HomeShelfLimit').value} ${s.saved.length}`);
         s.w.close();
     }
     {

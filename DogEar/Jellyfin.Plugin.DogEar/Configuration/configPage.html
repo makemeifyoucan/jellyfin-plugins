@@ -259,10 +259,10 @@
             // couldn't be asked. Read before the settings at each load, again every 30 seconds while the page says what
             // can't be read, and before each Save.
             var status = null;
-            // Whether the settings were read when the form was filled: 'read', 'unread' or 'unknown' (the status couldn't be
-            // asked). Unread, the form holds the defaults, and a Save after they read again (or Jellyfin restarted and read
-            // them) would write the defaults over them, since Save lays every field over the settings it fetches.
-            var loadedAs = 'read';
+            // The fields the form writes, as the settings held them when the form was filled. Save lays every field over the
+            // settings it fetches, so settings that changed since (read again after they couldn't be, when the form holds
+            // the defaults; or saved by another admin) would be written over: they are loaded instead.
+            var loadedForm = null;
             var statusTimer = null;
             var STATUS_EVERY = 30000; // DogEar reads an unread file again every 30 seconds
 
@@ -270,7 +270,16 @@
                 return ApiClient.getJSON(ApiClient.getUrl('Audiobooks/DataStatus')).then(null, function () { return null; });
             }
 
+            // Library ids as the page writes them (Library/VirtualFolders' ItemId) and as the server gives them back differ in
+            // form only: compared without dashes, in lower case.
+            function formOf(config) {
+                var libraries = (config.LibraryIds || []).map(function (x) { return String(x).replace(/-/g, '').toLowerCase(); }).sort();
+                return JSON.stringify([bools, ints, ['MatchThreshold', 'MetadataSources', 'AudibleRegion', 'CardSize', 'TextSize', 'CreditsPattern']]
+                    .map(function (keys) { return keys.map(function (k) { return config[k]; }); }).concat([libraries]));
+            }
+
             function fill(config, folders) {
+                loadedForm = formOf(config);
                 bools.forEach(function (k) { q(k).checked = !!config[k]; });
                 ints.forEach(function (k) { q(k).value = config[k]; });
                 q('MatchThreshold').value = config.MatchThreshold;
@@ -292,23 +301,20 @@
                 q('abLibraries').innerHTML = html || '<div class="fieldDescription">No Books libraries yet. Create one in Dashboard › Libraries with content type "Books".</div>';
             }
 
-            // The status first, then the settings: settings read once stay read, so a status that says they read is never
-            // older than the settings fetched after it. Answers whether the form was filled (false for a stale showing).
+            // Answers whether the form was filled (false for a stale showing).
             function load(visit) {
-                return getStatus().then(function (s) {
-                    return Promise.all([
-                        ApiClient.getPluginConfiguration(pluginId),
-                        ApiClient.getJSON(ApiClient.getUrl('Library/VirtualFolders'))
-                    ]).then(function (r) {
-                        if (visit !== visits) {
-                            return false;
-                        }
-                        fill(r[0], r[1]);
-                        loadedAs = !s ? 'unknown' : s.Settings === 'read' ? 'read' : 'unread';
-                        loaded = true;
-                        showStatus(s, visit);
-                        return true;
-                    });
+                return Promise.all([
+                    ApiClient.getPluginConfiguration(pluginId),
+                    ApiClient.getJSON(ApiClient.getUrl('Library/VirtualFolders')),
+                    getStatus()
+                ]).then(function (r) {
+                    if (visit !== visits) {
+                        return false;
+                    }
+                    fill(r[0], r[1]);
+                    loaded = true;
+                    showStatus(r[2], visit);
+                    return true;
                 });
             }
 
@@ -394,6 +400,13 @@
 
             function save(visit) {
                 return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    if (formOf(config) !== loadedForm) {
+                        return load(visit).then(function () {
+                            failed('DogEar\'s settings changed since this page loaded (they were read again, or saved elsewhere), so nothing was saved: the page now shows them. Make your changes again and save.');
+                        }, function () {
+                            failed('Could not load the DogEar settings.');
+                        });
+                    }
                     bools.forEach(function (k) { config[k] = q(k).checked; });
                     // an emptied field keeps the stored value rather than saving 0
                     ints.forEach(function (k) { var n = parseInt(q(k).value, 10); if (!isNaN(n)) { config[k] = n; } });
@@ -404,18 +417,18 @@
                     config.TextSize = q('TextSize').value;
                     config.CreditsPattern = q('CreditsPattern').value.trim();
                     config.LibraryIds = Array.prototype.map.call(page.querySelectorAll('.abLib:checked'), function (c) { return c.getAttribute('data-id'); });
-                    return ApiClient.updatePluginConfiguration(pluginId, config);
-                }).then(function (result) {
-                    loadedAs = 'read'; // saved: the file holds what the form shows
-                    Dashboard.processPluginConfigurationUpdateResult(result);
-                    if (status && status.Settings !== 'read') {
-                        getStatus().then(function (s) {
-                            if (s && visit === visits) {
-                                showStatus(s, visit); // the broken file's line goes
-                            }
-                        });
-                    }
-                }, function () {
+                    return ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
+                        loadedForm = formOf(config); // saved: the settings hold what the form shows
+                        Dashboard.processPluginConfigurationUpdateResult(result);
+                        if (status && status.Settings !== 'read') {
+                            getStatus().then(function (s) {
+                                if (s && visit === visits) {
+                                    showStatus(s, visit); // the broken file's line goes
+                                }
+                            });
+                        }
+                    });
+                }).then(null, function () {
                     // reading the settings or saving them failed: say so, rather than leave the spinner up
                     failed('Could not save the DogEar settings.');
                 });
@@ -429,8 +442,9 @@
                 }
                 var visit = visits;
                 Dashboard.showLoadingMsg();
-                // The status again first: the settings may have been read, or have become unreadable, since the page loaded.
-                // A read landing between this check and the save still lets the form through; that moment is accepted.
+                // The status again first: the settings may have become unreadable since the page loaded (a restart).
+                // Settings read again since are caught by the save (formOf). One landing between its fetch and its write
+                // still lets the form through; that moment is accepted.
                 getStatus().then(function (s) {
                     if (visit !== visits) {
                         Dashboard.hideLoadingMsg();
@@ -441,17 +455,6 @@
                     }
                     if (s && s.Settings === 'unavailable') {
                         failed('DogEar can\'t read its settings file just now, so nothing was saved. Try again once the page shows the settings.');
-                    } else if (loadedAs === 'unread' && !s) {
-                        failed('Could not check DogEar\'s settings file, so nothing was saved. Try again.');
-                    } else if (loadedAs !== 'read' && s && s.Settings === 'read') {
-                        // Unknown at load: the form may hold the defaults. Loaded again once; a status that can't be asked
-                        // at either time doesn't stop a Save (DogEar refuses one itself while it can't read the file).
-                        var why = loadedAs === 'unread' ? 'DogEar\'s settings were read again since this page loaded' : 'DogEar couldn\'t say whether its settings were read when this page loaded';
-                        load(visit).then(function () {
-                            failed(why + ', so nothing was saved: the page now shows them. Make your changes again and save.');
-                        }, function () {
-                            failed('Could not load the DogEar settings.');
-                        });
                     } else {
                         save(visit);
                     }

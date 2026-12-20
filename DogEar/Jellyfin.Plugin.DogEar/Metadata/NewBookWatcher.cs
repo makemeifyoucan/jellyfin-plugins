@@ -28,7 +28,6 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
     private readonly ILogger<NewBookWatcher> _logger;
     private readonly ConcurrentDictionary<Guid, byte> _pending = new();
     private readonly Timer _timer;
-    private volatile bool _heldBack; // a flush found books queued while held: the hold's end or a settings change runs them
 
     public NewBookWatcher(ILibraryManager library, BookIndex index, BookProcessor processor, ILogger<NewBookWatcher> logger)
     {
@@ -47,7 +46,7 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
         }
 
         _library.ItemAdded += OnItemAdded;
-        Storage.DataHold.Ended += FlushHeldBack;
+        Storage.DataHold.Ended += QuietAgain;
         if (Plugin.Instance is { } plugin)
         {
             plugin.ConfigurationChanged += OnConfigurationChanged; // an admin's save that ends broken settings
@@ -59,7 +58,7 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _library.ItemAdded -= OnItemAdded;
-        Storage.DataHold.Ended -= FlushHeldBack;
+        Storage.DataHold.Ended -= QuietAgain;
         if (Plugin.Instance is { } plugin)
         {
             plugin.ConfigurationChanged -= OnConfigurationChanged;
@@ -79,11 +78,9 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
     {
         if (Storage.DataHold.LookupsHeld)
         {
-            _heldBack = !_pending.IsEmpty;
             return 0;
         }
 
-        _heldBack = false;
         var ids = _pending.Keys.Where(id => _pending.TryRemove(id, out _)).ToList(); // each claimed by one flush only
 
         if (ids.Count == 0)
@@ -116,15 +113,16 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
         return processed;
     }
 
-    // The hold's end, or settings saved or read again: books a flush held back while DogEar couldn't read its settings or
-    // data are processed now. Others wait for their quiet period (their files may still be copying).
-    private void OnConfigurationChanged(object? sender, MediaBrowser.Model.Plugins.BasePluginConfiguration e) => FlushHeldBack();
+    // The hold's end, or settings saved or read again: books queued meanwhile (a flush held back keeps them) are
+    // processed a quiet period from now, so none is missed whenever the hold ends, and none is processed before its files
+    // have settled.
+    private void OnConfigurationChanged(object? sender, MediaBrowser.Model.Plugins.BasePluginConfiguration e) => QuietAgain();
 
-    private void FlushHeldBack()
+    private void QuietAgain()
     {
-        if (_heldBack)
+        if (!_pending.IsEmpty)
         {
-            _ = FlushAsync();
+            _timer.Change(QuietPeriod, Timeout.InfiniteTimeSpan);
         }
     }
 

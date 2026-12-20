@@ -291,10 +291,20 @@ public sealed partial class M4bCombiner
     // live list wins, by bookmark id: a recorded one goes to its recorded place in the book, one added since to its place
     // in the old files (OldStarts), and one deleted since stays deleted. A file kept as it was keeps its id, so the list is
     // read and replaced in one hold of the store's lock. A listener with none left under the old id deleted them all.
+    // A record written before OldStarts was kept (an older version's) can't place one added since, so it keeps that
+    // version's rule: the recorded bookmarks replace the list.
     private void MoveBookmarks(PendingMigration m, Book book)
     {
-        // Records written before bookmarks had ids hold them with an empty one: those match no bookmark kept now, which
-        // then goes to its place in the old files.
+        if (m.OldStarts.Count == 0)
+        {
+            foreach (var g in m.Bookmarks.GroupBy(b => b.UserId))
+            {
+                _store.MoveBookmarks(g.Key, m.OldBookId, book.Id, g.Select(r => Placed(book, r.Id, r.BookPositionTicks, r.Note, r.CreatedUtc)));
+            }
+
+            return;
+        }
+
         var recorded = m.Bookmarks.Where(b => b.Id.Length > 0).GroupBy(b => b.UserId)
             .ToDictionary(g => g.Key, g => g.DistinctBy(b => b.Id, StringComparer.Ordinal).ToDictionary(b => b.Id, StringComparer.Ordinal));
         foreach (var user in _store.UsersWithBookmarks(m.OldBookId))
@@ -302,7 +312,7 @@ public sealed partial class M4bCombiner
             var mine = recorded.GetValueOrDefault(user);
             _store.MoveBookmarks(user, m.OldBookId, book.Id, live => live.Select(b => mine?.GetValueOrDefault(b.Id) is { } r
                 ? Placed(book, r.Id, r.BookPositionTicks, r.Note, r.CreatedUtc)
-                : Placed(book, b.Id, OldPlace(m, book, b), b.Note, b.CreatedUtc)));
+                : Placed(book, b.Id, OldPlace(m, b), b.Note, b.CreatedUtc)));
         }
     }
 
@@ -314,13 +324,9 @@ public sealed partial class M4bCombiner
         return moved;
     }
 
-    // A bookmark's place in the book as it was. A record written before the old starts were kept: the same place in the
-    // new file of the same number (files converted each on their own are as long in any format; one combined file is
-    // file 0).
-    private static long OldPlace(PendingMigration m, Book book, Bookmark b) =>
-        b.FileIndex >= 0 && b.FileIndex < m.OldStarts.Count
-            ? m.OldStarts[b.FileIndex] + b.PositionTicks
-            : book.StartOf(Math.Clamp(b.FileIndex, 0, book.Files.Count - 1)) + b.PositionTicks;
+    // A bookmark's place in the book as it was (a file number past the old list's end is held at its last file).
+    private static long OldPlace(PendingMigration m, Bookmark b) =>
+        m.OldStarts[Math.Clamp(b.FileIndex, 0, m.OldStarts.Count - 1)] + b.PositionTicks;
 
     public sealed class PendingMigration
     {
