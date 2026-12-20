@@ -130,11 +130,13 @@ const last = list => list[list.length - 1];
 
 // pageErrors: each rejection nothing catches is an error of the window watched last (watch(w)'s list, with that window's
 // 'error' events), and run() ends with the check that counts them all, after a settling wait.
+// (No settling wait where a case doesn't test it: its rejections come within main.)
+const FAST = 'pageErrors: { settleMs: 0 }';
 const ERR = "const errorOf = m => Object.assign(new Event('error'), { message: m });\n";
 {
     const r = suite(ERR + "const w = new EventTarget(); const errors = watch(w); check('a', true);\n" +
         "Promise.reject(new Error('in the page')); w.dispatchEvent(errorOf('a script error'));\n" +
-        "await new Promise(r => setTimeout(r, 10)); check('errors', errors.join() === 'a script error,unhandled: Error: in the page', errors);", 'pageErrors: true');
+        "await new Promise(r => setTimeout(r, 10)); check('errors', errors.join() === 'a script error,unhandled: Error: in the page', errors);", FAST);
     check('pageErrors: a rejection and a script error go to the watched window\'s list, no FAIL of their own',
         !r.lines.some(l => l.startsWith('FAIL a promise rejected') || l.startsWith('FAIL errors')), r.lines);
     check('pageErrors: the closing check counts the rejection, with its stack and the check before it',
@@ -142,11 +144,11 @@ const ERR = "const errorOf = m => Object.assign(new Event('error'), { message: m
         r.status === 1 && last(r.lines) === '2 passed, 1 failed', r.lines);
 }
 {
-    const r = suite("const errors = watch(new EventTarget()); check('a', errors.length === 0);", 'pageErrors: true');
+    const r = suite("const errors = watch(new EventTarget()); check('a', errors.length === 0);", FAST);
     check('pageErrors: with no rejection the closing check passes, counted', r.status === 0 && last(r.lines) === '2 passed, 0 failed', r);
 }
 {
-    const r = suite("check('a', true); setTimeout(() => Promise.reject(new Error('just after main')), 50);", 'pageErrors: true');
+    const r = suite("check('a', true); setTimeout(() => Promise.reject(new Error('just after main')), 50);", 'pageErrors: { settleMs: 100 }');
     check('pageErrors: a rejection in the settling wait after main is counted by the closing check, not a FAIL of its own',
         r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: just after main')) &&
         !r.lines.some(l => l.startsWith('FAIL a promise rejected')) && r.status === 1 && last(r.lines) === '1 passed, 1 failed', r.lines);
@@ -154,7 +156,7 @@ const ERR = "const errorOf = m => Object.assign(new Event('error'), { message: m
 {
     const r = suite("const w1 = new EventTarget(), w2 = new EventTarget(); const e1 = watch(w1); const e2 = watch(w2);\n" +
         "Promise.reject(new Error('first')); Promise.reject(new Error('second')); Promise.reject(Symbol('s')); Promise.reject(Object.create(null));\n" +
-        "await new Promise(r => setTimeout(r, 10)); check('the last window watched', e1.length === 0 && e2.length === 4, [e1, e2]);", 'pageErrors: true');
+        "await new Promise(r => setTimeout(r, 10)); check('the last window watched', e1.length === 0 && e2.length === 4, [e1, e2]);", FAST);
     const tally = r.lines.find(l => l.startsWith('FAIL no promise rejected unhandled ')) || '';
     check('pageErrors: rejections go to the window watched last', !r.lines.some(l => l.startsWith('FAIL the last window')), r.lines);
     check('pageErrors: only the first stack is kept, and a Symbol or a null-prototype object is shown',
@@ -162,7 +164,7 @@ const ERR = "const errorOf = m => Object.assign(new Event('error'), { message: m
         && tally.includes('Symbol(s)') && tally.includes('[Object: null prototype]'), tally.slice(0, 400));
 }
 {
-    const r = suite("check('a', true); Promise.reject(new Error('nobody watches'));\nawait new Promise(r => setTimeout(r, 10));", 'pageErrors: true');
+    const r = suite("check('a', true); Promise.reject(new Error('nobody watches'));\nawait new Promise(r => setTimeout(r, 10));", FAST);
     check('pageErrors: a rejection with no window watched is counted by the closing check',
         r.lines.some(l => l.startsWith('FAIL no promise rejected unhandled "Error: nobody watches')) && r.status === 1, r.lines);
 }

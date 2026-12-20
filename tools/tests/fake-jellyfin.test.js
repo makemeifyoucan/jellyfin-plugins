@@ -24,11 +24,11 @@
 //   The stand-ins (options.jellyfinPlayer, options.videoPlayer):
 //     Jellyfin's own player; the Android app's video player
 //   A list of players (options.players):
-//     the order by priority; the player for an item; from one player to another and back; a queue across two players;
-//     a next item nobody takes; a next item the list does not model; a first item nobody takes; a play rejected on
-//     its way; a player's errors; a stop from a player that is not current; the progress timer's tick; a change to
-//     the queue or the repeat mode; the manager's own reads of a player's state; its reads of the queue and of a
-//     player's data; its other calls of its own methods; nextTrack and previousTrack with no current player; a listed
+//     the order by priority; the player for an item; from one player to another and back; a queue across two players; a
+//     next item nobody takes; a next item the list does not model, and a Book next; a first item nobody takes; a play
+//     rejected on its way; a player's errors; a stop from a player that is not current; the progress timer's tick; a
+//     change to the queue or the repeat mode; the manager's own reads of a player's state; its reads of the queue and of
+//     a player's data; its other calls of its own methods; nextTrack and previousTrack with no current player; a listed
 //     player made current by its name; the public methods (no current player, the current one, another given, a null
 //     given); seekPercent's arithmetic; physical volume control; what is refused; a player that is not in the list,
 //     given to a method; a player that comes another way; a player listed twice; a video item in the fake server
@@ -1114,7 +1114,7 @@ async function aNextItemNobodyTakes() {
     ]);
 }
 
-// ---- a list: a next item the list does not model
+// ---- a list: a next item the list does not model, and a Book next
 
 // An item without an Id or a Photo, put in the queue (pm.play refuses one), that comes up at an item's end is refused
 // before any player is asked for it: it is in failedPlays, and the ended player is destroyed and no longer current, as

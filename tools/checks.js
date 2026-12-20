@@ -75,8 +75,10 @@ function checks({ onPass = () => {}, onRejection, pageErrors } = {}) {
             const shown = text(e);
             if (errorsNow) { errorsNow.push('unhandled: ' + shown); }
             let stack = null;
-            try { stack = !stackKept && e && typeof e.stack === 'string' ? e.stack : null; } catch (ignored) { /* a throwing getter */ }
-            stackKept = stackKept || stack !== null;
+            if (!stackKept) {
+                try { stack = e && typeof e.stack === 'string' ? e.stack : null; } catch (ignored) { /* a throwing getter */ }
+                stackKept = stack !== null;
+            }
             counted.push(`${stack || shown} (after "${after}")`);
         };
     }
@@ -86,9 +88,13 @@ function checks({ onPass = () => {}, onRejection, pageErrors } = {}) {
         w.addEventListener('error', e => errors.push(e.message));
         return errors;
     }
-    const settled = () => (pageErrors ? new Promise(r => setTimeout(r, pageErrors.settleMs == null ? 150 : pageErrors.settleMs)).then(() => {
-        check('no promise rejected unhandled', counted.length === 0, counted.join(' | '));
-    }) : Promise.resolve());
+    const settleMs = pageErrors && pageErrors.settleMs != null ? pageErrors.settleMs : 150;
+    const settled = async () => {
+        if (pageErrors) {
+            await new Promise(r => setTimeout(r, settleMs));
+            check('no promise rejected unhandled', counted.length === 0, counted.join(' | '));
+        }
+    };
     // A run that stops before its end (a test awaiting a promise nothing settles, with no timer left) would exit 0 with no
     // summary. build.sh fails that too, but this FAIL line says where it stopped, and a run started by hand exits 1.
     process.on('beforeExit', () => {

@@ -692,15 +692,11 @@ async function skipsAndSpeeds() {
     });
     for (const list of [false, true]) {
         const mode = list ? 'a list: ' : 'one player: ';
-        const t = list ? (() => {
-            const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
-            const Events = eventsOf(dom.window);
-            const player = seeker(standIn(dom.window, Events));
-            return { window: dom.window, player, pm: makePlaybackManager(dom.window, null, { errorDelay: 0, skips: true, players: [player] }) };
-        })() : setup({ skips: true });
-        if (!list) {
-            seeker(t.player);
+        const t = list ? listPage({ skips: true }, false) : setup({ skips: true });
+        if (list) {
+            t.player = t.audio;
         }
+        seeker(t.player);
         await t.pm.play({ items: [book('b1')] });
         await turns();
         t.player.ms = 60000;
@@ -744,7 +740,7 @@ async function skipsAndSpeeds() {
 // active player has stopped, with no device profile and no PlaybackInfo; a rejection is answered by stop(player) and the
 // error's message (or ErrorDefault), with no start and nothing cancelled. A play() that starts with a Book is the
 // player's own (playWithIntros 2343-2345, playOther 2289-2297): its play() given the options, items and all.
-function listPage(options) {
+function listPage(options, withReader = true) {
     const dom = new JSDOM('<!DOCTYPE html><html><body></body></html>', { url: 'http://srv/web/index.html' });
     const window = dom.window;
     const Events = eventsOf(window);
@@ -758,7 +754,7 @@ function listPage(options) {
             return reader.refuse ? window.Promise.reject(reader.refuse.with) : window.Promise.resolve();
         }
     });
-    const pm = makePlaybackManager(window, null, Object.assign({ errorDelay: 0, players: [audio, reader] }, options));
+    const pm = makePlaybackManager(window, null, Object.assign({ errorDelay: 0, players: withReader ? [audio, reader] : [audio] }, options));
     const heard = [];
     ['playbackstart', 'playbackcancelled'].forEach(name => Events.on(pm, name, (e, p) => heard.push(name + (p && p.name ? ' ' + p.name : ''))));
     return { window, Events, audio, reader, pm, heard };

@@ -1171,6 +1171,17 @@ function makePlaybackManager(window, player, options) {
             });
         });
     }
+    // playOther (2289-2297), with a list: the player's own play(), given the options with the items; the manager does
+    // nothing else (no player for it: a TypeError, the play's rejection).
+    function playOther(items, o, first) {
+        const p = getPlayer(first, o);
+        const refused = notListed(p);
+        if (refused) {
+            throw refused;
+        }
+        o.items = items;
+        return p.play(o);
+    }
     function playAfterBitrateDetect(item, playOptions, onStarted) {
         if (listed) {
             return playWithList(item, playOptions, onStarted);
@@ -1688,18 +1699,8 @@ function makePlaybackManager(window, player, options) {
         if (refused) {
             return window.Promise.reject(refused);
         }
-        if (listed && first.MediaType === 'Book') {
-            // playWithIntros (2343-2345), playOther (2289-2297): the player's own play(), given the options with the
-            // items; the manager does nothing else (no player for it: a TypeError, the play's rejection)
-            return later(undefined, 'items').then(() => {
-                const p = getPlayer(first, o);
-                const refusedPlayer = notListed(p);
-                if (refusedPlayer) {
-                    throw refusedPlayer;
-                }
-                o.items = items;
-                return p.play(o);
-            });
+        if (listed && first.MediaType === 'Book') { // playWithIntros (2343-2345)
+            return later(undefined, 'items').then(() => playOther(items, o, first));
         }
         first.playOptions = { fullscreen: o.fullscreen, startPositionTicks: o.startPositionTicks, method: o.method, mediaSourceId: o.mediaSourceId };
         return later(undefined, 'items').then(() => playInternal(first, first.playOptions, () => setPlaylist(items, index)));
@@ -1930,16 +1931,16 @@ function makePlaybackManager(window, player, options) {
     // player given, or the current one when the argument is left out (none: it throws, reading player.fastForward);
     // its own fastForward or rewind with the skip's length when it has one, else seekRelative through the manager. The
     // lengths are userSettings' defaults (userSettings.js 400-419): 30 s forward, 10 s back.
-    const skip = (name, ms) => function (p = cur()) {
+    const skip = (name, ms, sign) => function (p = cur()) {
         if (p[name] != null) {
             p[name](ms);
             return;
         }
-        pm.seekRelative((name === 'rewind' ? -ms : ms) * 10000, p);
+        pm.seekRelative(sign * ms * 10000, p);
     };
     if (options.skips) {
-        pm.fastForward = skip('fastForward', 30000);
-        pm.rewind = skip('rewind', 10000);
+        pm.fastForward = skip('fastForward', 30000, 1);
+        pm.rewind = skip('rewind', 10000, -1);
     }
 
     // ---- with a list of players: the public methods from their 12.4 bodies
@@ -1973,15 +1974,7 @@ function makePlaybackManager(window, player, options) {
         };
         pm.isPlayingVideo = p => pm.isPlayingMediaType('Video', p); // 1022-1024
         pm.isPlayingAudio = p => pm.isPlayingMediaType('Audio', p); // 1026-1028
-        pm.setPlaybackRate = function (value, p = cur()) { // 4120-4127
-            if (p && p.setPlaybackRate) {
-                p.setPlaybackRate(value);
-                window.sessionStorage.setItem('playbackRateSpeed', value);
-            }
-        };
-        pm.getPlaybackRate = function (p = cur()) { // 4129-4135
-            return p && p.getPlaybackRate ? p.getPlaybackRate() : null;
-        };
+        // setPlaybackRate and getPlaybackRate (4120-4135): the shared ones, above
         pm.getSupportedPlaybackRates = function (p) { // 1153-1159
             p = p || cur();
             return p && p.getSupportedPlaybackRates ? p.getSupportedPlaybackRates() : [];
@@ -2045,14 +2038,11 @@ function makePlaybackManager(window, player, options) {
             'isPlayingAudio', 'increasePlaybackRate', 'decreasePlaybackRate', 'getSupportedPlaybackRates',
             'getPlaybackRate', 'getVolume', 'isMuted', 'getBufferedRanges', 'getPlayerState', 'getCurrentTicks',
             'currentTime', 'duration', 'getCurrentPlaylistIndex', 'getRepeatMode', 'nextTrack', 'previousTrack', 'stop',
-            'paused', 'pause', 'unpause', 'playPause', 'fastForward', 'rewind'],
+            'paused', 'pause', 'unpause', 'playPause'].concat(options.skips ? ['fastForward', 'rewind'] : []),
         ['isPlayingMediaType', 'setPlaybackRate', 'setVolume', 'setMute', 'seek', 'seekRelative', 'seekPercent',
             'seekMs', 'setCurrentPlaylistItem', 'removeFromPlaylist', 'queue', 'queueNext', 'setRepeatMode'],
         ['movePlaylistItem']].forEach((names, at) => names.forEach(name => {
             const method = pm[name];
-            if (!method) { // fastForward and rewind without options.skips
-                return;
-            }
             pm[name] = function (...args) {
                 if (args[at]) {
                     inList(args[at]);
