@@ -647,6 +647,7 @@
         });
 
         function fileAsked(streamInfo) {
+            replaced(streamInfo);
             userPaused = false;
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
             supersede(seeksMade, true);
@@ -1540,6 +1541,22 @@
             heldOver = false;
             el.pause();
             clearElement();
+        }
+
+        // A start of another item replacing a file's start still on its way (a second book picked from idle as the
+        // first one's file loads, a wrong tap put right): that file's play(), aborted by the new source, is left
+        // unanswered as one that gave way. Answered, jellyfin-web would report the first book's start and progress after
+        // the second one's play() (lines 2770-2773), at the place the player then holds, the second book's, and the
+        // server would save the first book there (dogear-second-start-reports-first). With a player current,
+        // jellyfin-web has stopped that start first (onPlaybackChanging), and this player holds nothing then. Another
+        // start of the same item (a double tap) leaves it be: jellyfin-web holds the first one's stream as it builds a
+        // change of stream (`playbackmanager.js` 12.4 line 1725).
+        function replaced(streamInfo) {
+            var was = opts && opts.item, item = streamInfo.item;
+            if (failStart && !errorsLive && !streamChange(opts) && was && item && was.Id !== item.Id) {
+                log('replaced by another start as the file loaded: not played', { item: was.Id });
+                gaveWayFor(opts);
+            }
         }
 
         function yields(streamInfo) {

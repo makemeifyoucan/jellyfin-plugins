@@ -5125,6 +5125,46 @@ run(async () => {
         done(t, 'a start elsewhere: a second book on its way');
     }
     {
+        // From idle, a second book picked while the first one's file still loads (a wrong tap put right): the second's
+        // play() replaces the first one's source, and the first one's play(), aborted, isn't answered: jellyfin-web would
+        // report its start, at the place the player then holds (the second book's), and the server would save the first
+        // book there (dogear-second-start-reports-first). The second book plays and is reported, and no play is left
+        // under way.
+        const A = book('a1', 300), B = book('b2', 300);
+        const t = await setup({ items: { a1: A, b2: B }, durationOf: (url, id) => (id === 'a1' ? null : undefined) });
+        t.pm.play({ items: [A], startPositionTicks: 2 * MIN });
+        await turns();
+        const loading = t.hub.item() === A && t.pm.getCurrentPlayer() == null;
+        await t.pm.play({ items: [B], startPositionTicks: 100 * MIN });
+        await turns(80);
+        t.media.advance(t.el(), 5);
+        await turns();
+        check('a second book picked from idle as the first one\'s file loads: nothing is reported for the first; the second plays', loading
+            && t.pm.reports.filter(r => r.ItemId === 'a1').length === 0 && reportsOf(t, 'start', 'b2').length === 1 && reportsOf(t, 'start', 'b2')[0].PositionTicks === 100 * MIN
+            && t.hub.item() === B && t.el().paused === false && t.pm.getCurrentPlayer() === t.player && t.player.streamInfo === last(t.pm.streamInfos)
+            && !t.hub.changing() && notPlayed(t) === 0,
+        { loading, reports: t.pm.reports.map(r => r.kind + ' ' + r.ItemId + ' ' + r.PositionTicks / MIN), item: t.hub.item() && t.hub.item().Id, changing: t.hub.changing() });
+        done(t, 'a second book from idle as the first loads');
+    }
+    {
+        // ... and with this player current (another book playing), jellyfin-web stops the first one's start before the
+        // second's (onPlaybackChanging): the first one's start is reported at its own place, as before.
+        const Z = book('z0', 300), A = book('a1', 300), B = book('b2', 300);
+        const t = await setup({ items: { z0: Z, a1: A, b2: B }, durationOf: (url, id) => (id === 'a1' ? null : undefined) });
+        await t.pm.play({ items: [Z] });
+        await turns();
+        t.media.advance(t.el(), 5);
+        t.pm.play({ items: [A], startPositionTicks: 2 * MIN });
+        await turns();
+        await t.pm.play({ items: [B], startPositionTicks: 100 * MIN });
+        await turns(80);
+        const startA = reportsOf(t, 'start', 'a1');
+        check('a second book picked as the first one\'s file loads, with a book playing before: the first one\'s start is reported at its own place, then the second\'s',
+            startA.length === 1 && startA[0].PositionTicks === 2 * MIN && reportsOf(t, 'start', 'b2').length === 1 && t.hub.item() === B,
+        { reports: t.pm.reports.filter(r => r.ItemId !== 'z0').map(r => r.kind + ' ' + r.ItemId + ' ' + r.PositionTicks / MIN) });
+        done(t, 'a second book after a book as the first loads');
+    }
+    {
         // An element that had just become ready resolves its play() as it is emptied (Chromium, seen in round 1's probe),
         // where one still loading rejects it: the play() that gave way is left unanswered either way.
         const B = book('b2', 20);
