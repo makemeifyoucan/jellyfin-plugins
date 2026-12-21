@@ -633,6 +633,22 @@
                                     <td class="detailTableBodyCell wcfCount"></td>
                                     <td class="detailTableBodyCell wcfLast"></td>
                                 </tr>
+                                <tr class="wcfFix" data-fix="library-options">
+                                    <td class="detailTableBodyCell wcfSwitch">
+                                        <div class="checkboxContainer checkboxContainer-withDescription">
+                                            <label><input is="emby-checkbox" type="checkbox" id="FixLibraryOptions"><span>Library settings wiped by an early OK (dashboard)</span></label>
+                                            <div class="fieldDescription checkboxFieldDescription">In a library's Manage library, OK pressed before its settings have loaded saves the empty form over them: the metadata language and country, the refresh interval and more are lost.</div>
+                                            <details class="fieldDescription checkboxFieldDescription wcfMore">
+                                                <summary class="button-link focusable">Details</summary>
+                                                <div>Jellyfin fills the form with the library's settings only once a few lists have come from the server, and lets OK save before that. The fix holds OK until the settings are in, then saves. Jellyfin issue:
+                                                    <a is="emby-linkbutton" class="button-link" href="https://github.com/jellyfin/jellyfin-web/issues/8955" target="_blank" rel="noopener">jellyfin-web #8955</a>.</div>
+                                            </details>
+                                        </div>
+                                    </td>
+                                    <td class="detailTableBodyCell wcfState"></td>
+                                    <td class="detailTableBodyCell wcfCount"></td>
+                                    <td class="detailTableBodyCell wcfLast"></td>
+                                </tr>
                                 <tr class="wcfFix" data-fix="home-rows">
                                     <td class="detailTableBodyCell wcfSwitch">
                                         <div class="checkboxContainer checkboxContainer-withDescription">

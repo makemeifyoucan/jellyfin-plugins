@@ -6429,6 +6429,83 @@ async function speedChanges(fixes, opts = {}) {
         check('dashboard-live: jellyfin-web\'s handler failing as the fix runs it again: nothing thrown, nothing counted, the failure listed', !threw && d.count() === 0 && failed.includes('could not hook a Sessions message: not twice'), threw + ' ' + d.cards() + ' ' + reads + ' ' + failed.join(' | '));
     });
 
+    // ================================================================ library-options (jellyfin-web #8955)
+    // Manage library (mediaLibraryEditor.js, libraryoptionseditor.js v12.4) as a fake: the dialog, its options element,
+    // which gets availableOptions once the editor has put the saved options in (ready()), and OK, whose own listener
+    // (onEditLibrary) counts a save. opts.add: the Add library dialog instead, which has no saved options.
+    const libraryEditor = async (fixes, opts = {}) => {
+        const s = await setup(fixes);
+        const { w, doc } = s;
+        const dlg = doc.createElement('div');
+        dlg.className = opts.add ? 'dialog dlg-librarycreator' : 'dialog dlg-libraryeditor formDialog';
+        dlg.innerHTML = '<div class="formDialogContent"><div class="libraryOptions"></div></div><div class="formDialogFooter"><button is="emby-button" type="button" class="raised btnSubmit button-submit block formDialogFooterItem"><span>Ok</span></button></div>';
+        doc.body.appendChild(dlg);
+        const ok = dlg.querySelector('.btnSubmit'), label = ok.querySelector('span');
+        let saves = 0;
+        ok.addEventListener('click', () => { saves++; });
+        const click = (target = label) => target.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+        const ready = () => { dlg.querySelector('.libraryOptions').availableOptions = { TypeOptions: [] }; };
+        return Object.assign(s, { dlg, ok, click, ready, saves: () => saves, count: () => appliedCount(w, 'library-options') });
+    };
+    test('library-options', async check => {
+        const e = await libraryEditor(['library-options']);
+        e.click();
+        await wait(300);
+        check('library-options: OK before the saved settings are in: held, nothing saved', e.saves() === 0 && e.count() === 0);
+        e.click();
+        e.click();
+        e.ready();
+        await wait(150);
+        check('library-options: once they are in, OK goes through once (presses while held dropped), counted', e.saves() === 1 && e.count() === 1 && logDetail(e.w, 0) === 'held OK in Manage library until the library\'s saved settings were in the form, so they weren\'t wiped', e.saves() + ' ' + JSON.stringify(e.w.__webClientFixes.log));
+        e.click();
+        check('library-options: OK with the settings in goes through at once, nothing counted', e.saves() === 2 && e.count() === 1);
+        check('library-options: nothing reported while simply on', checksOf(e) === '');
+    });
+    test('library-options', async check => {
+        const e = await libraryEditor(['library-options']);
+        e.click();
+        await wait(150);
+        e.dlg.remove(); // Cancel, or the dialog closed: nothing to save
+        e.ready();
+        await wait(300);
+        check('library-options: the dialog closed while OK is held: nothing saved, nothing counted', e.saves() === 0 && e.count() === 0);
+        const never = await libraryEditor(['library-options']);
+        never.click();
+        await wait(14000);
+        const before = never.saves();
+        await wait(1200);
+        check('library-options: the settings never in (a Jellyfin that no longer marks them): OK goes through after 15 s, nothing counted', before === 0 && never.saves() === 1 && never.count() === 0, before + ' ' + never.saves());
+        const add = await libraryEditor(['library-options'], { add: true });
+        add.click();
+        check('library-options: the Add library dialog is left alone', add.saves() === 1 && add.count() === 0);
+        const off = await libraryEditor([]);
+        off.click();
+        check('library-options: off: OK goes through as Jellyfin has it', off.saves() === 1);
+    });
+    test('library-options', async check => {
+        const c = await libraryEditor('f=&c=library-options');
+        c.click();
+        await wait(50);
+        c.ready();
+        await wait(150);
+        check('library-options: checking: OK before the settings are in is the bug, and held', checksOf(c) === 'library-options:bug' && c.saves() === 1 && c.count() === 1, checksOf(c) + ' ' + c.saves());
+        c.click();
+        await wait(50);
+        check('library-options: checking: OK with the settings in tells nothing', checksOf(c) === 'library-options:bug' && c.saves() === 2);
+        const wt = await libraryEditor('f=&c=&w=library-options');
+        wt.ready();
+        wt.click();
+        await wait(50);
+        check('library-options: watching: OK with the settings in tells nothing, goes through', checksOf(wt) === '' && wt.saves() === 1 && modeOf(wt.w, 'library-options') === 'watch');
+        const wb = await libraryEditor('f=&c=&w=library-options');
+        wb.click();
+        await wait(50);
+        check('library-options: watching: OK before the settings are in is reported, held, and the fix is on from then', checksOf(wb) === 'library-options:bug' && wb.saves() === 0 && modeOf(wb.w, 'library-options') === 'fix', checksOf(wb) + ' ' + wb.saves() + ' ' + modeOf(wb.w, 'library-options'));
+        wb.ready();
+        await wait(150);
+        check('library-options: watching: the held OK goes through once they are in', wb.saves() === 1 && wb.count() === 1);
+    });
+
     // ================================================================ home-rows (#8498, #8543)
     // jellyfin-web's query cache (jellyfinQueries), where master's query doesn't go through fetchQuery, and the
     // persister's restore gives a query already cached the saved state only if it is newer (setState).
