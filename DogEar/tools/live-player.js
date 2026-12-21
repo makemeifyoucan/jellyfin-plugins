@@ -23,7 +23,9 @@
 // audiobooks.js's starts, fixed: Next into skipped end credits and opening credits picked, each while a start of
 // DogEar's is on its way; a book ended into a song, then DogEar's skips and Play; look's failed request for the playing
 // book's details while a newer one is on its way; Jellyfin's Pause between two files; and a start of another book whose
-// play fails. Last, Jellyfin's Play between two files after a paused book's move into the next file (player.js).
+// play fails. Then Jellyfin's Play between two files after a paused book's move into the next file (player.js). Last,
+// auto-resume's wait: Long Book started from Jellyfin's side with a saved place, left to play, stopped at once (direct
+// and transcoded), stopped and played again, after a song, from file 1 with its place in file 2, and paused there.
 // Puts the books and DogEar's settings back as found; the songs it played stay marked played.
 const fs = require('fs');
 const { chromium } = require('playwright');
@@ -1256,6 +1258,133 @@ const near = (a, b, slack) => typeof a === 'number' && typeof b === 'number' && 
                 await stopAndSettle().catch(() => {});
             }
         }
+        // 27. Auto-resume's wait (dogear-autoresume-wait-rewrite): Long Book started from Jellyfin's side (not DogEar's own
+        // play: auto-resume applies) with a saved place, its seek or its folder's jump waiting for the player to load.
+        // Judged from the client: the websocket's Seek and Play, page errors, and where the book plays. A transcoded play's
+        // Stop is recorded only once its transcode ends (PlaystateController.cs 12.4 lines 251-258, 1.5 s or more), so a
+        // wait that read the session's now-playing item sent the seek after it (jellyfin-web threw) or started the book
+        // again with the jump. Each case on a fresh page.
+        {
+            const sent = [];
+            let transcode = false;
+            const onSocket = ws => ws.on('framereceived', f => {
+                let d;
+                try { d = JSON.parse(f.payload); } catch (e) { return; }
+                if (d.MessageType === 'Playstate' && d.Data && d.Data.Command === 'Seek') { sent.push('seek'); }
+                if (d.MessageType === 'Play') { sent.push('play'); }
+            });
+            page.on('websocket', onSocket);
+            // Every file transcoded while `transcode` is set: the device asks to play none directly.
+            const toTranscode = async route => {
+                if (!transcode || route.request().method() !== 'POST') { return route.continue(); }
+                const b = JSON.parse(route.request().postData() || '{}');
+                b.EnableDirectPlay = false;
+                b.EnableDirectStream = false;
+                if (b.DeviceProfile) { b.DeviceProfile.DirectPlayProfiles = []; }
+                return route.continue({ postData: JSON.stringify(b) });
+            };
+            await page.route(/\/Items\/[0-9a-f-]+\/PlaybackInfo/i, toTranscode);
+            const song = await page.evaluate(async () => {
+                const c = window.ApiClient;
+                const r = await c.getItems(c.getCurrentUserId(), { IncludeItemTypes: 'Audio', Recursive: true, SortBy: 'IndexNumber', Fields: 'Album' });
+                return (r.Items.filter(i => i.Album === 'Test Album')[0] || {}).Id;
+            });
+            const start = ids => page.evaluate(async ids => {
+                const c = window.ApiClient, items = await Promise.all(ids.map(id => c.getItem(c.getCurrentUserId(), id)));
+                window.__dogearPlayer.deps.playbackManager.play({ items }).catch(() => {});
+            }, ids);
+            const bookPlays = id => until(id => {
+                const h = window.__dogearPlayer, a = document.querySelector('audio.dogearPlayerAudio');
+                return h.item() && h.item().Id === id && a && !a.paused && a.currentTime > 0.05;
+            }, id, 30000);
+            const songPlays = () => until(() => { const o = document.querySelector('audio.mediaPlayerAudio'); return o && !o.paused && o.currentTime > 0.2; }, null, 15000);
+            const stopNow = () => page.evaluate(() => { const r = window.__dogearPlayer.deps.playbackManager.stop(); if (r && r.catch) { r.catch(() => {}); } });
+            const idle = () => until(() => !window.__dogearPlayer.deps.playbackManager.getCurrentPlayer(), null, 20000).catch(() => {});
+            // Where the book plays: its file and place, or null when nothing plays.
+            const where = () => page.evaluate(() => {
+                const h = window.__dogearPlayer, a = document.querySelector('audio.dogearPlayerAudio');
+                return a && a.getAttribute('src') && !a.paused && h.item() ? { item: h.item().Id, at: +a.currentTime.toFixed(1) } : null;
+            });
+            // A saved place: file f at s seconds, played and stopped there with no place before (so no auto-resume). A place
+            // in file 2 follows a play of file 1, as a listener's does: without its record, Jellyfin's own last-played date
+            // of file 1, set as it starts, counts as the newest and no jump is made.
+            const savePlace = async (f, s) => {
+                await page.evaluate(id => window.ApiClient.ajax({ type: 'DELETE', url: window.ApiClient.getUrl('Audiobooks/Books/' + id + '/Progress') }), BOOK).catch(() => {});
+                for (const [g, at] of f === f2 ? [[f1, 100], [f2, s]] : [[f, s]]) {
+                    await start([g]);
+                    await bookPlays(g);
+                    await page.evaluate(s => { document.querySelector('audio.dogearPlayerAudio').currentTime = s; }, at);
+                    await wait(1500);
+                    await stopNow();
+                    await idle();
+                    await wait(16000); // clear of that Stop's 15 s (player.js)
+                }
+            };
+            // One case on a fresh page: the place saved, then `run`; what the client got and where the book plays after.
+            const autoResume = async (place, run) => {
+                await page.goto(BASE + '#/home', { waitUntil: 'networkidle' });
+                await page.reload({ waitUntil: 'networkidle' });
+                await hookPage();
+                await savePlace(place[0], place[1]);
+                sent.length = 0;
+                const e0 = errors.length;
+                try {
+                    await run();
+                } finally {
+                    transcode = false;
+                }
+
+                const got = { sent: sent.slice(), errors: errors.slice(e0), plays: await where() };
+                await stopNow();
+                await idle();
+                await wait(1500);
+                return got;
+            };
+            const stillAt = (got, item, from) => got.plays && got.plays.item === item && got.plays.at >= from;
+            const stopsAfter = async ms => { await wait(ms); await stopNow(); await wait(5000); };
+
+            let got = await autoResume([f1, 120], async () => { await start([f1]); await bookPlays(f1); await wait(5000); });
+            check('auto-resume: a book with a saved place, started from Jellyfin\'s side and left to play: one seek, to its place',
+                got.sent.join() === 'seek' && stillAt(got, f1, 110) && got.errors.length === 0, got);
+            for (const how of ['direct', 'transcoded']) {
+                got = await autoResume([f1, 120], async () => { transcode = how === 'transcoded'; await start([f1]); await bookPlays(f1); await stopsAfter(500); });
+                check(`auto-resume: ${how}, stopped 0.5 s after it plays: no seek comes, nothing plays, no error`,
+                    got.sent.length === 0 && !got.plays && got.errors.length === 0, got);
+            }
+
+            got = await autoResume([f1, 120], async () => { await start([f1]); await bookPlays(f1); await wait(400); await stopNow(); await start([f1]); await bookPlays(f1); await wait(5000); });
+            check('auto-resume: stopped at 0.4 s and played again at once: one seek, the replay at its place',
+                got.sent.join() === 'seek' && stillAt(got, f1, 110) && got.errors.length === 0, got);
+            got = await autoResume([f1, 120], async () => { await start([song]); await songPlays(); await wait(2500); await start([f1]); await bookPlays(f1); await wait(5000); });
+            check('auto-resume: a song, then the book: one seek, the book at its place',
+                got.sent.join() === 'seek' && stillAt(got, f1, 110) && got.errors.length === 0, got);
+
+            got = await autoResume([f2, 60], async () => { await start([f1, f2]); await bookPlays(f1); await wait(5000); });
+            check('auto-resume: the book played from file 1, its place in file 2: one jump, file 2 at its place',
+                got.sent.join() === 'play' && stillAt(got, f2, 50) && got.errors.length === 0, got);
+            for (const how of ['direct', 'file 1 transcoded']) {
+                got = await autoResume([f2, 60], async () => { transcode = how !== 'direct'; await start([f1, f2]); await bookPlays(f1); await stopsAfter(300); });
+                check(`auto-resume: the book played from file 1 (${how}), stopped 0.3 s after it plays: no jump, nothing starts again`,
+                    got.sent.length === 0 && !got.plays && got.errors.length === 0, got);
+            }
+
+            let whilePaused = null;
+            got = await autoResume([f2, 60], async () => {
+                await start([f1, f2]);
+                await bookPlays(f1);
+                await wait(300);
+                await pm('pause');
+                await wait(3000);
+                whilePaused = sent.slice();
+                await pm('unpause');
+                await wait(5000);
+            });
+            check('auto-resume: the book played from file 1, paused at 0.3 s: no jump while paused, then at Play one jump to file 2',
+                whilePaused && whilePaused.length === 0 && got.sent.join() === 'play' && stillAt(got, f2, 50) && got.errors.length === 0, { whilePaused, got });
+            page.off('websocket', onSocket);
+            await page.unroute(/\/Items\/[0-9a-f-]+\/PlaybackInfo/i, toTranscode);
+        }
+
         check('no script errors', errors.length === 0, errors);
         check('no diagnostics sent (player loaded)', diagnostics.length === 0, diagnostics);
         const logged = fs.existsSync(SERVER_LOG) ? fs.readFileSync(SERVER_LOG, 'utf8').slice(logFrom).split('\n').filter(l => /\[(WRN|ERR|FTL)\]/.test(l) && /DogEar|Audiobooks/i.test(l)) : [];

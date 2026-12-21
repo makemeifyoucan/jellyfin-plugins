@@ -6,6 +6,7 @@ using Jellyfin.Plugin.DogEar.Playback;
 using Jellyfin.Plugin.DogEar.Web;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Events;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -40,6 +41,9 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<M4bCombiner>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<M4bCombiner>());
 
+        serviceCollection.AddSingleton<DeviceTurns>();
+        serviceCollection.AddTransient<IStartupFilter, DeviceTurnsFilter>();
+        serviceCollection.AddScoped<IEventConsumer<PlaybackStartEventArgs>, StartTurnConsumer>();
         serviceCollection.AddHostedService<PlaybackMonitor>();
         serviceCollection.AddSingleton<LibraryIntegration>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<LibraryIntegration>());

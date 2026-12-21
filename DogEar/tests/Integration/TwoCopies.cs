@@ -27,6 +27,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller.Session;
@@ -38,6 +39,7 @@ using MediaBrowser.Model.Serialization;
 using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
@@ -56,6 +58,10 @@ static class TwoCopies
 
     // The plugins Jellyfin's fake plugin manager lists, each as its folder's manifest has it.
     private static readonly List<LocalPlugin> Listed = new();
+
+    // The one user the hosts' start requests come from, and the args of the last start request a host's consumers had.
+    private static readonly User StartsBy = new("two-copies", "Default", "Default");
+    private static PlaybackStartEventArgs? LastStart;
 
     public static async Task Run(Action<string, bool, string?> check)
     {
@@ -187,6 +193,13 @@ static class TwoCopies
             var clientSetUps = bothApp.Services.GetService<IOptionsMonitor<HttpClientFactoryOptions>>()?.Get("Audiobooks");
             check($"copies ({order}): no named client of the plugin's own for both copies to set up (the metadata lookups use Jellyfin's, with their headers on each request)",
                 clientSetUps is null || clientSetUps.HttpClientActions.Count == 0, clientSetUps is null ? "no client factory" : clientSetUps.HttpClientActions.Count.ToString());
+            LastStart = null;
+            var startSent = await http.PostAsync(bothBase + "/Sessions/Playing", new StringContent("{}"));
+            var (numberA, sequenceA) = TurnOfStart(bothApp, copyA);
+            var (numberB, sequenceB) = TurnOfStart(bothApp, copyB);
+            check($"copies ({order}): only the acting copy numbers a start request, and its consumer gives the start that number (the other numbers nothing)",
+                startSent.StatusCode == HttpStatusCode.NoContent && LastStart is not null && numberA == 1 && sequenceA == 1 && numberB is null && sequenceB == 0,
+                $"{startSent.StatusCode} {numberA} {sequenceA} {numberB} {sequenceB}");
             await bothApp.StopAsync();
             await bothApp.DisposeAsync();
             check($"copies ({order}): the settings file as it was after the server ran with both", File.ReadAllText(settingsFile) == settingsSaved && SkipBackIn(copyA) == 17 && jellyfinSerializer.Uses == 0, null);
@@ -617,6 +630,17 @@ static class TwoCopies
         return settings;
     }
 
+    // A copy's number for the last start request (null: none), and how many numbers it has given, read from its own
+    // DeviceTurns (each copy loads its own type).
+    private static (long? Number, long Given) TurnOfStart(WebApplication app, Assembly copy)
+    {
+        var type = In(copy, typeof(DeviceTurns));
+        var turns = app.Services.GetRequiredService(type);
+        var turn = type.GetMethod(nameof(DeviceTurns.Of))!.Invoke(turns, new object?[] { LastStart });
+        var given = (long)type.GetField("_sequence", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(turns)!;
+        return ((long?)turn?.GetType().GetProperty(nameof(Turn.Number))!.GetValue(turn), given);
+    }
+
     private static bool StandsAsideIn(Assembly copy) => (bool)In(copy, typeof(Plugin)).GetProperty(nameof(Plugin.StandsAside))!.GetValue(null)!;
 
     private static int SkipBackIn(Assembly copy)
@@ -667,6 +691,11 @@ static class TwoCopies
         services.AddSingleton(Fake<IProviderManager>.Create(server.Answer));
         services.AddSingleton(Fake<IMediaEncoder>.Create(server.Answer));
         services.AddSingleton(Fake<ILibraryMonitor>.Create(server.Answer));
+        // Who sent a request, for the copies' numbering of starts and stops (DeviceTurnsFilter): one signed-in device.
+        services.AddHttpContextAccessor();
+        services.AddSingleton(Fake<IAuthorizationContext>.Create((m, _) => m.Name == "GetAuthorizationInfo"
+            ? Task.FromResult(new AuthorizationInfo { User = StartsBy, Client = "Tests", DeviceId = "two-copies" })
+            : throw new NotSupportedException(m.Name)));
         services.Configure<RouteOptions>(o => o.SuppressCheckForUnhandledSecurityMetadata = true); // nobody signs in: only anonymous routes are asked
         foreach (var copy in copies)
         {
@@ -684,6 +713,26 @@ static class TwoCopies
             }
         });
         var app = builder.Build();
+
+        // A start request, after the startup filters, as Jellyfin's would: its consumers awaited inside it with the args
+        // its event is then raised with (SessionManager.cs 12.4 lines 802-834), kept in LastStart.
+        app.Use(async (context, next) =>
+        {
+            if (!HttpMethods.IsPost(context.Request.Method) || context.Request.Path != "/Sessions/Playing")
+            {
+                await next(context);
+                return;
+            }
+
+            var start = new PlaybackStartEventArgs { Session = new SessionInfo(Fake<ISessionManager>.Create((_, _) => null), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance) { Client = "Tests", DeviceId = "two-copies", UserId = StartsBy.Id } };
+            foreach (var consumer in context.RequestServices.GetServices<IEventConsumer<PlaybackStartEventArgs>>())
+            {
+                await consumer.OnEvent(start);
+            }
+
+            LastStart = start;
+            context.Response.StatusCode = 204;
+        });
         app.UseResponseCompression();
         app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(web), RequestPath = "/web" });
         app.MapControllers();

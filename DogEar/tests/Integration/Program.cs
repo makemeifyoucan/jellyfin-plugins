@@ -319,7 +319,7 @@ Jellyfin.Plugin.DogEar.Plugin.Config.SmartRewind = false; // the fixed-rewind ch
 var watch = new WatchState(userDataMgr, library, store, index, NullLogger<WatchState>.Instance);
 var listening = new ListeningLog(paths, NullLogger<ListeningLog>.Instance);
 var svc = new BookService(index, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance);
-var monitor = new PlaybackMonitor(sessions, svc, store, NullLogger<PlaybackMonitor>.Instance);
+var monitor = Arrivals.Monitor(sessions, svc, store, NullLogger<PlaybackMonitor>.Instance);
 svc.JustFinishedLifetime = TimeSpan.Zero; // reports right after a Mark played count at once here; the window has its own checks
 var users = Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? userRef : Common(m, a));
 var renames = new RenameTracker(index, svc, store, overrides, library, users, userDataMgr, NullLogger<RenameTracker>.Instance);
@@ -351,8 +351,23 @@ var mistCh = svc.GetChapters(mist, out var emb2);
 Check("file chapters", !emb2 && mistCh.Count == 3 && mistCh[2].BookStartTicks == TimeSpan.FromMinutes(40).Ticks);
 
 // ---------- progress tracking via playback events
-void Raise(string evt, object e)
+// A start's or a stop's event stands for its request too, which reached Jellyfin just before (Arrivals): `arrived`
+// false where a test makes the request arrive apart from its event (out of order), or where there was none (Jellyfin's
+// idle Stop).
+void Raise(string evt, object e, bool arrived = true)
 {
+    if (arrived && e is PlaybackProgressEventArgs { Session: { } from, Users: [var by, ..] } request)
+    {
+        if (request is PlaybackStartEventArgs startRequest)
+        {
+            Arrivals.Arrive(from, by, startRequest);
+        }
+        else if (request is PlaybackStopEventArgs)
+        {
+            Arrivals.ArriveStop(from, by, request.Item?.Id);
+        }
+    }
+
     // Jellyfin keeps the session's now-playing item as a start, a report or a stop comes, before raising its event
     // (SessionManager.cs 12.4 UpdateNowPlayingItem line 430, RemoveNowPlayingItem line 1137): the fake session manager
     // keeps nothing, so it is kept here. A test of events out of that order sets it after.
@@ -424,15 +439,18 @@ sentState.Clear();
 
 // Jellyfin raises each event on its own task (EventHelper.QueueEventIfNotNull, 12.4), so they can come out of the order
 // the client's start and stop came in: the session's own record decides. The stop's event first: still no seek.
-Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session });
-Raise("PlaybackStart", start);
+Arrivals.Arrive(session, user, start); // the requests came in order: the start, then the stop
+Arrivals.ArriveStop(session, user, phm.Id);
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(1).Ticks, Session = session }, arrived: false);
+Raise("PlaybackStart", start, arrived: false);
 session.NowPlayingItem = null; // the stop came last
 await Task.Delay(500);
 Check("auto-resume's seek isn't sent once the listener stopped the book, the stop's event before the start's", sentState.Count == 0, sentState.Count.ToString());
 sentState.Clear();
 // Played again from 0:00: the earlier play's stop event after the new start's doesn't hold its seek back.
+Arrivals.ArriveStop(session, user, phm.Id); // the earlier play's stop came first
 Raise("PlaybackStart", start);
-Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(3).Ticks, Session = session });
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(3).Ticks, Session = session }, arrived: false);
 session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = phm.Id }; // the start came last
 Sent(() => sentState.Count > 0);
 Check("auto-resume seeks when the book is played again, the earlier play's stop event after the new start's",
@@ -448,6 +466,80 @@ await Task.Delay(500);
 Check("auto-resume's seek isn't sent once the book was stopped and played again from elsewhere during the wait", sentState.Count == 0, sentState.Count.ToString());
 sentState.Clear();
 svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false);
+
+// What any design of the wait keeps (dogear-autoresume-wait-rewrite): each start or stop below arrives as it is raised
+// unless it says otherwise (Raise, Arrivals).
+PlaybackStartEventArgs StartOf(BaseItem item, double minutes = 0) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, Session = session };
+PlaybackStopEventArgs StopOf(BaseItem item, double seconds, string? playSessionId) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(seconds).Ticks, Session = session, PlaySessionId = playSessionId };
+var song = new MediaBrowser.Controller.Entities.Audio.Audio { Id = Guid.NewGuid(), Name = "A song", Path = "/media/Music/A song.mp3", RunTimeTicks = TimeSpan.FromMinutes(3).Ticks };
+// The seeks sent within the wait and well past it.
+async Task<int> SeeksSent() { await Task.Delay(500); lock (sentLock) { return sentState.Count(st => st.Command == PlaystateCommand.Seek); } }
+// Stopped, then played again from 0:00 (each request answered before the next): the replay's seek goes, once.
+sentState.Clear();
+Raise("PlaybackStart", StartOf(phm));
+Raise("PlaybackStopped", StopOf(phm, 1, ""));
+Raise("PlaybackStart", StartOf(phm));
+var replaySeeks = await SeeksSent();
+Check("auto-resume: a replay from 0:00 after a stop gets its seek, once", replaySeeks == 1, replaySeeks.ToString());
+sentState.Clear();
+// A second start of the same file with no stop between (a double tap, or a client that sends two): one seek, the
+// second start's; the same with the two start events raised the other way round.
+Raise("PlaybackStart", StartOf(phm));
+Raise("PlaybackStart", StartOf(phm));
+var doubleSeeks = await SeeksSent();
+sentState.Clear();
+var (firstStart, secondStart) = (StartOf(phm), StartOf(phm));
+Arrivals.Arrive(session, user, firstStart);
+Arrivals.Arrive(session, user, secondStart);
+Raise("PlaybackStart", secondStart, arrived: false);
+Raise("PlaybackStart", firstStart, arrived: false);
+var swappedSeeks = await SeeksSent();
+Check("auto-resume: two starts of the same file with no stop between get one seek, in order and with their events swapped",
+    doubleSeeks == 1 && swappedSeeks == 1, $"{doubleSeeks} {swappedSeeks}");
+sentState.Clear();
+// A song stopped before the book starts doesn't hold the book's seek back.
+Raise("PlaybackStart", StartOf(song));
+Raise("PlaybackStopped", StopOf(song, 30, ""));
+Raise("PlaybackStart", StartOf(phm));
+var afterSongSeeks = await SeeksSent();
+Check("auto-resume: a song stopped before the book starts doesn't hold back its seek", afterSongSeeks == 1, afterSongSeeks.ToString());
+sentState.Clear();
+// A stop with an empty PlaySessionId (jellyfin-web's direct play: playbackmanager.js 12.4 lines 217-229) and one with
+// none (Jellyfin's own) both stop the wait.
+Raise("PlaybackStart", StartOf(phm));
+Raise("PlaybackStopped", StopOf(phm, 1, ""));
+var emptyIdSeeks = await SeeksSent();
+Raise("PlaybackStart", StartOf(phm));
+Raise("PlaybackStopped", StopOf(phm, 1, null));
+var noIdSeeks = await SeeksSent();
+Check("auto-resume: a stop with an empty PlaySessionId, and one with none, both stop the wait", emptyIdSeeks == 0 && noIdSeeks == 0, $"{emptyIdSeeks} {noIdSeeks}");
+svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false);
+sentState.Clear();
+// A report with a new PlaySessionId (a transcode's seek gets a new one) doesn't stop it.
+Raise("PlaybackStart", StartOf(phm));
+var newId = Prog(phm, 0.01);
+newId.PlaySessionId = "transcode-2";
+Raise("PlaybackProgress", newId);
+var newIdSeeks = await SeeksSent();
+Check("auto-resume: a report with a new PlaySessionId doesn't stop the wait", newIdSeeks == 1, newIdSeeks.ToString());
+sentState.Clear();
+// A start with no request (a plugin's own call) during an older wait: the older one dies, the new start gets its seek.
+Raise("PlaybackStart", StartOf(phm));
+var alone = StartOf(phm);
+Arrivals.RaisedAlone(alone);
+Raise("PlaybackStart", alone, arrived: false);
+var aloneSeeks = await SeeksSent();
+Check("auto-resume: a start with no request during an older wait gets one seek, its own", aloneSeeks == 1, aloneSeeks.ToString());
+sentState.Clear();
+// A stop whose item can't be read, arriving after the book's start: no seek.
+var unread = StartOf(phm);
+Raise("PlaybackStart", unread);
+Arrivals.ArriveStop(session, user, null);
+Raise("PlaybackStopped", StopOf(phm, 1, ""), arrived: false);
+var unreadSeeks = await SeeksSent();
+Check("auto-resume: a stop whose item can't be read, after the book's start, stops the wait", unreadSeeks == 0, unreadSeeks.ToString());
+svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false);
+sentState.Clear();
 
 // ---------- multi-file: listen into file 2, then a client plays the folder from file 1
 Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(10).Ticks, PlayedToCompletion = true, Session = session });
@@ -479,12 +571,49 @@ svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false)
 // The earlier play of file 1's stop event after the new folder play's start: the jump still goes.
 sentPlay.Clear();
 svc.ConsumeIntent(user.Id, ch[0].Id);
+Arrivals.ArriveStop(session, user, ch[0].Id); // the earlier play's stop came first
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
-Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(2).Ticks, Session = session });
+Raise("PlaybackStopped", new PlaybackStopEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromSeconds(2).Ticks, Session = session }, arrived: false);
 session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id }; // the start came last
 Sent(() => sentPlay.Count > 0);
 Check("folder play jumps when the earlier play's stop event comes after its start's", sentPlay.Count == 1 && sentPlay[0].StartIndex == 1, sentPlay.Count.ToString());
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+
+// Folder plays (dogear-autoresume-wait-rewrite's pins): the jumps sent within the wait and well past it, each folder play
+// a new one (the last jump's plan marked file 1 as its own for 30 s).
+async Task<int> JumpsSent() { await Task.Delay(500); lock (sentLock) { return sentPlay.Count; } }
+void NewFolderPlay() { sentPlay.Clear(); svc.ConsumeIntent(user.Id, ch[0].Id); }
+// A song stopped before the folder starts doesn't hold back its jump.
+NewFolderPlay();
+Raise("PlaybackStart", StartOf(song));
+Raise("PlaybackStopped", StopOf(song, 30, ""));
+Raise("PlaybackStart", StartOf(ch[0]));
+var afterSongJumps = await JumpsSent();
+Check("folder play: a song stopped before the book starts doesn't hold back its jump", afterSongJumps == 1, afterSongJumps.ToString());
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+// Stopped and played again from 0:00, the two start events raised the other way round: one jump.
+NewFolderPlay();
+var (firstPlay, replay) = (StartOf(ch[0]), StartOf(ch[0]));
+Arrivals.Arrive(session, user, firstPlay);
+Arrivals.ArriveStop(session, user, ch[0].Id);
+Arrivals.Arrive(session, user, replay);
+Raise("PlaybackStopped", StopOf(ch[0], 1, ""), arrived: false);
+Raise("PlaybackStart", replay, arrived: false);
+Raise("PlaybackStart", firstPlay, arrived: false);
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id }; // the replay plays
+var swappedJumps = await JumpsSent();
+Check("folder play: stopped and played again from 0:00, the start events swapped: one jump", swappedJumps == 1, swappedJumps.ToString());
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+// A stop whose item can't be read, arriving after the folder's start: no jump.
+NewFolderPlay();
+Raise("PlaybackStart", StartOf(ch[0]));
+Arrivals.ArriveStop(session, user, null);
+Raise("PlaybackStopped", StopOf(ch[0], 1, ""), arrived: false);
+var unreadJumps = await JumpsSent();
+Check("folder play: a stop whose item can't be read, after the start, stops the wait", unreadJumps == 0, unreadJumps.ToString());
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+sentPlay.Clear();
 
 // Paused during the wait (seen live on 12.4): the jump is a new play, which jellyfin-web plays, so it would undo the
 // Pause. It waits while the session's latest report says file 1 is paused, and goes when file 1 plays again; any other
@@ -551,12 +680,12 @@ svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true); // fil
 // after 5 minutes, at its last position (SessionManager.CheckForIdlePlayback, 12.4 lines 639-662), with no start to
 // follow: Play then sends a report again. The jump still goes; a start of anything drops it.
 var heldTillIdle = await PausedDuringWait();
-Raise("PlaybackStopped", Stop(ch[0], 0.01));
+Raise("PlaybackStopped", Stop(ch[0], 0.01), arrived: false); // Jellyfin's idle Stop: no request
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play paused during the wait: the jump at Play after Jellyfin's idle Stop", heldTillIdle && JumpedTo(1),
     $"{heldTillIdle} {sentPlay.Count}");
 var heldTillStart = await PausedDuringWait();
-Raise("PlaybackStopped", Stop(ch[0], 0.01));
+Raise("PlaybackStopped", Stop(ch[0], 0.01), arrived: false);
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = phm, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(1).Ticks, Session = session });
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 await Task.Delay(500);
@@ -583,7 +712,7 @@ svc.SetFileProgress(mist, user, ch[0].Id, 0, false);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 var heldTillElsewhere = await PausedDuringWait();
 svc.SetFileProgress(mist, user, ch[2].Id, TimeSpan.FromMinutes(3).Ticks, false);
-Raise("PlaybackStopped", Stop(ch[0], 0.015)); // at the last report's place, past the paused ones
+Raise("PlaybackStopped", Stop(ch[0], 0.015), arrived: false); // Jellyfin's idle Stop, at the last report's place, past the paused ones
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play paused during the wait: Jellyfin's idle Stop at 0:00 doesn't hide a place reached elsewhere",
     heldTillElsewhere && JumpedTo(2), sentPlay.Count == 0 ? "none" : sentPlay[0].StartIndex.ToString());
@@ -639,9 +768,10 @@ var heldLate = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60, paused: true));
 Raise("PlaybackProgress", Prog(ch[0], 8.0 / 60));
 var jumpedLate = JumpedTo(1);
+Arrivals.ArriveStop(session, user, ch[0].Id); // file 1's Stop came first, its event late
 Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = sentPlay[0].StartPositionTicks, Session = session });
 await Task.Delay(100);
-Raise("PlaybackStopped", Stop(ch[0], 10.8 / 60));
+Raise("PlaybackStopped", Stop(ch[0], 10.8 / 60), arrived: false);
 Check("folder play paused during the wait: file 1's Stop past 10 s that comes after file 2's start keeps it finished",
     heldLate && jumpedLate && store.Get(user.Id, ch[0].Id)!.F && svc.GetResume(mist, user).FileIndex == 1, $"{heldLate} {jumpedLate} {store.Get(user.Id, ch[0].Id)?.P} {svc.GetResume(mist, user).FileIndex}");
 
@@ -652,6 +782,225 @@ Raise("PlaybackStopped", Stop(ch[0], 5.1));
 Check("a jump that landed: a Stop of file 1 started again after it is the place",
     store.Get(user.Id, ch[0].Id) is { F: false } placeBack && placeBack.P == TimeSpan.FromMinutes(5.1).Ticks && svc.GetResume(mist, user).FileIndex == 0,
     $"{store.Get(user.Id, ch[0].Id)?.F} {store.Get(user.Id, ch[0].Id)?.P} {svc.GetResume(mist, user).FileIndex}");
+
+// What the wait's rewrite changes (dogear-autoresume-wait-rewrite): a waiting seek or jump goes only if no start, and no
+// stop of its own file, from that device reached Jellyfin after its own start, counted as the requests arrived
+// (Arrivals), whatever order their events come in and whatever the session's now-playing item says. Each fails on the
+// wait that read the latest start event and the now-playing item.
+ResetLateStop();
+svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false);
+void ResetPlaces()
+{
+    svc.SetFileProgress(phmBook, user, phm.Id, TimeSpan.FromMinutes(2.5).Ticks, false);
+    svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
+    svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
+    sentState.Clear();
+}
+
+// 1. Stopped, then played again from the listener's own place (past 10 s: no seek or jump of its own), the two start
+// events raised the other way round: the first start's seek or jump isn't sent.
+ResetPlaces();
+var (swapFirst, swapReplay) = (StartOf(phm), StartOf(phm, 2.4));
+Arrivals.Arrive(session, user, swapFirst);
+Arrivals.ArriveStop(session, user, phm.Id);
+Arrivals.Arrive(session, user, swapReplay);
+Raise("PlaybackStopped", StopOf(phm, 1, ""), arrived: false);
+Raise("PlaybackStart", swapReplay, arrived: false);
+Raise("PlaybackStart", swapFirst, arrived: false);
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = phm.Id }; // the replay plays
+var swapSeeks = await SeeksSent();
+NewFolderPlay();
+var (swapFolder, swapFolderReplay) = (StartOf(ch[0]), StartOf(ch[0], 0.5));
+Arrivals.Arrive(session, user, swapFolder);
+Arrivals.ArriveStop(session, user, ch[0].Id);
+Arrivals.Arrive(session, user, swapFolderReplay);
+Raise("PlaybackStopped", StopOf(ch[0], 1, ""), arrived: false);
+Raise("PlaybackStart", swapFolderReplay, arrived: false);
+Raise("PlaybackStart", swapFolder, arrived: false);
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id };
+var swapJumps = await JumpsSent();
+Check("auto-resume: stopped and played again past 10 s, the start events swapped: no seek and no jump from the first start",
+    swapSeeks == 0 && swapJumps == 0, $"{swapSeeks} {swapJumps}");
+
+// 2. A late report of the book, handled after its stop (it sets the now-playing item again): no seek; and for a folder
+// stopped at 0:05 in file 1 (which Covers kept the jump for): no jump.
+ResetPlaces();
+Raise("PlaybackStart", StartOf(phm));
+Raise("PlaybackStopped", StopOf(phm, 1, ""));
+Raise("PlaybackProgress", Prog(phm, 0.01));
+var lateReportSeeks = await SeeksSent();
+NewFolderPlay();
+Raise("PlaybackStart", StartOf(ch[0]));
+Raise("PlaybackStopped", StopOf(ch[0], 5, ""));
+Raise("PlaybackProgress", Prog(ch[0], 0.01));
+var lateReportJumps = await JumpsSent();
+Check("auto-resume: a late report of the book after its stop: no seek and no jump", lateReportSeeks == 0 && lateReportJumps == 0, $"{lateReportSeeks} {lateReportJumps}");
+
+// 3. A late report of the song played before, handled after the book's start: the seek goes, the jump goes, and a held
+// jump still goes at Play.
+ResetPlaces();
+Raise("PlaybackStart", StartOf(song));
+Raise("PlaybackStart", StartOf(phm));
+Raise("PlaybackProgress", Prog(song, 1));
+var songReportSeeks = await SeeksSent();
+NewFolderPlay();
+Raise("PlaybackStart", StartOf(song));
+Raise("PlaybackStart", StartOf(ch[0]));
+Raise("PlaybackProgress", Prog(song, 1));
+var songReportJumps = await JumpsSent();
+var heldThenSong = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(song, 1));
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("auto-resume: a late report of the song after the book's start: the seek, the jump and a held jump at Play still go",
+    songReportSeeks == 1 && songReportJumps == 1 && heldThenSong && JumpedTo(1), $"{songReportSeeks} {songReportJumps} {heldThenSong} {sentPlay.Count}");
+
+// 4. A stop that arrives during the wait, its event after the wait's end (a transcoded play's, recorded once its
+// transcode ends): no seek, no jump.
+ResetPlaces();
+Raise("PlaybackStart", StartOf(phm));
+await Task.Delay(30);
+Arrivals.ArriveStop(session, user, phm.Id);
+var lateEventSeeks = await SeeksSent();
+Raise("PlaybackStopped", StopOf(phm, 1, ""), arrived: false);
+NewFolderPlay();
+Raise("PlaybackStart", StartOf(ch[0]));
+await Task.Delay(30);
+Arrivals.ArriveStop(session, user, ch[0].Id);
+var lateEventJumps = await JumpsSent();
+Raise("PlaybackStopped", StopOf(ch[0], 1, ""), arrived: false);
+Check("auto-resume: a stop arriving during the wait, its event late: no seek and no jump", lateEventSeeks == 0 && lateEventJumps == 0, $"{lateEventSeeks} {lateEventJumps}");
+
+// 5. The book's own setting turned off during the wait: nothing sent.
+ResetPlaces();
+Raise("PlaybackStart", StartOf(phm));
+Jellyfin.Plugin.DogEar.Plugin.Config.AutoResumeSingleFile = false;
+var offSeeks = await SeeksSent();
+Jellyfin.Plugin.DogEar.Plugin.Config.AutoResumeSingleFile = true;
+NewFolderPlay();
+Raise("PlaybackStart", StartOf(ch[0]));
+Jellyfin.Plugin.DogEar.Plugin.Config.AutoResumeMultiFile = false;
+var offJumps = await JumpsSent();
+Jellyfin.Plugin.DogEar.Plugin.Config.AutoResumeMultiFile = true;
+Check("auto-resume: turned off during the wait: no seek and no jump", offSeeks == 0 && offJumps == 0, $"{offSeeks} {offJumps}");
+
+// 6. The song's start event raised after the book's, the song's start having arrived first: the seek and the jump go.
+ResetPlaces();
+var (songFirst, bookAfter) = (StartOf(song), StartOf(phm));
+Arrivals.Arrive(session, user, songFirst);
+Arrivals.Arrive(session, user, bookAfter);
+Raise("PlaybackStart", bookAfter, arrived: false);
+Raise("PlaybackStart", songFirst, arrived: false);
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = phm.Id }; // the book's start came last
+var songLateSeeks = await SeeksSent();
+NewFolderPlay();
+var (songFirst2, folderAfter) = (StartOf(song), StartOf(ch[0]));
+Arrivals.Arrive(session, user, songFirst2);
+Arrivals.Arrive(session, user, folderAfter);
+Raise("PlaybackStart", folderAfter, arrived: false);
+Raise("PlaybackStart", songFirst2, arrived: false);
+session.NowPlayingItem = new MediaBrowser.Model.Dto.BaseItemDto { Id = ch[0].Id };
+var songLateJumps = await JumpsSent();
+Check("auto-resume: the song's start event after the book's, the song's start first: the seek and the jump go",
+    songLateSeeks == 1 && songLateJumps == 1, $"{songLateSeeks} {songLateJumps}");
+
+// 7. A folder from file 1, its paused report, then the song's late report (not paused), then the wait's end: the jump
+// is held, and goes at Play.
+ResetPlaces();
+NewFolderPlay();
+Raise("PlaybackStart", StartOf(song));
+Raise("PlaybackStart", StartOf(ch[0]));
+session.PlayState.IsPaused = true;
+Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
+Raise("PlaybackProgress", Prog(song, 1));
+await Task.Delay(200); // past ReplanDelay
+var heldPastSong = sentPlay.Count == 0;
+session.PlayState.IsPaused = false;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("auto-resume: a folder paused, then the song's late report: the jump is held, and goes at Play",
+    heldPastSong && JumpedTo(1), $"{heldPastSong} {sentPlay.Count}");
+
+// 8. A stop whose sender is still being looked up at the wait's end: no seek and no jump once the lookup ends within
+// LookupLimit; none either when it is still running past it (the lookup then names another item, which alone wouldn't
+// stop the wait).
+ResetPlaces();
+Raise("PlaybackStart", StartOf(phm));
+var seekLookup = Arrivals.Begin(session, user);
+await Task.Delay(200); // past SeekDelay: the check waits
+seekLookup.End(phm.Id);
+var lookupSeeks = await SeeksSent();
+NewFolderPlay();
+Raise("PlaybackStart", StartOf(ch[0]));
+var jumpLookup = Arrivals.Begin(session, user);
+await Task.Delay(200);
+jumpLookup.End(ch[0].Id);
+var lookupJumps = await JumpsSent();
+ResetPlaces();
+Arrivals.SetLookupLimit(TimeSpan.FromMilliseconds(150));
+Raise("PlaybackStart", StartOf(phm));
+var slowSeekLookup = Arrivals.Begin(session, user);
+var slowLookupSeeks = await SeeksSent();
+slowSeekLookup.End(song.Id);
+NewFolderPlay();
+Raise("PlaybackStart", StartOf(ch[0]));
+var slowJumpLookup = Arrivals.Begin(session, user);
+var slowLookupJumps = await JumpsSent();
+slowJumpLookup.End(song.Id);
+Arrivals.SetLookupLimit(TimeSpan.FromSeconds(1));
+Check("auto-resume: a stop still being looked up at the wait's end: none once it ends, none past the lookup's limit",
+    lookupSeeks == 0 && lookupJumps == 0 && slowLookupSeeks == 0 && slowLookupJumps == 0, $"{lookupSeeks} {lookupJumps} {slowLookupSeeks} {slowLookupJumps}");
+
+// 9. The song's stop arriving after the book's start: the seek and the jump go.
+ResetPlaces();
+Raise("PlaybackStart", StartOf(phm));
+Raise("PlaybackStopped", StopOf(song, 30, ""));
+var songStopSeeks = await SeeksSent();
+NewFolderPlay();
+Raise("PlaybackStart", StartOf(ch[0]));
+Raise("PlaybackStopped", StopOf(song, 30, ""));
+var songStopJumps = await JumpsSent();
+Check("auto-resume: the song's stop after the book's start: the seek and the jump go", songStopSeeks == 1 && songStopJumps == 1, $"{songStopSeeks} {songStopJumps}");
+
+// 10. A folder's jump lands (file 2's start), then a start of file 1 that reached Jellyfin before the jump's own start,
+// raised late, then file 1's late Stop (transcoded): file 1 isn't written as the place.
+ResetPlaces();
+NewFolderPlay();
+var (olderStart, jumpStart) = (StartOf(ch[0]), StartOf(ch[0]));
+Arrivals.Arrive(session, user, olderStart);
+Raise("PlaybackStart", jumpStart);
+var olderJumped = JumpedTo(1);
+Arrivals.ArriveStop(session, user, ch[0].Id); // file 1's Stop the PlayNow brought, its event late
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[1], Users = new List<User> { user }, PlaybackPositionTicks = sentPlay.FirstOrDefault()?.StartPositionTicks ?? 0, Session = session });
+Raise("PlaybackStart", olderStart, arrived: false);
+Raise("PlaybackStopped", Stop(ch[0], 10.8 / 60), arrived: false);
+Check("auto-resume: a late, older start of file 1 after the jump landed: file 1's late Stop isn't the place",
+    olderJumped && store.Get(user.Id, ch[0].Id)!.F && svc.GetResume(mist, user).FileIndex == 1,
+    $"{olderJumped} {store.Get(user.Id, ch[0].Id)?.F} {store.Get(user.Id, ch[0].Id)?.P} {svc.GetResume(mist, user).FileIndex}");
+await Task.Delay(300);
+ResetLateStop();
+
+// 11. A folder from file 1, a stop of another item whose sender is still being looked up past ReplanDelay, then a
+// paused report of file 1, then the lookup ends: the jump is held (the check's wait comes before the hold), and goes
+// at Play.
+ResetPlaces();
+NewFolderPlay();
+Raise("PlaybackStart", StartOf(ch[0]));
+var pauseLookup = Arrivals.Begin(session, user);
+await Task.Delay(200); // past ReplanDelay: the check waits
+session.PlayState.IsPaused = true;
+Raise("PlaybackProgress", Prog(ch[0], 0.01, paused: true));
+pauseLookup.End(song.Id);
+await Task.Delay(300);
+var heldDuringLookup = sentPlay.Count == 0;
+session.PlayState.IsPaused = false;
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("auto-resume: a Pause during the check's wait for a lookup still holds the jump, which goes at Play",
+    heldDuringLookup && JumpedTo(1), $"{heldDuringLookup} {sentPlay.Count}");
+await Task.Delay(300);
+ResetPlaces();
+sentPlay.Clear();
+ResetLateStop();
 
 // Clears what the monitor keeps for a late Stop (_landed holds a private type: cleared by reflection).
 void ResetLateStop()
@@ -734,7 +1083,7 @@ svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false)
 store.Remove(user.Id, new[] { ch[0].Id });
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(2).Ticks, false);
 var heldNoPosition = await PausedDuringWait();
-Raise("PlaybackStopped", Stop(ch[0], null));
+Raise("PlaybackStopped", Stop(ch[0], null), arrived: false); // Jellyfin's idle Stop
 var placeAfterStop = svc.GetResume(mist, user).FileIndex;
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 var jumpedNoPosition = JumpedTo(1);
@@ -4370,7 +4719,7 @@ Check("log text: Unicode's line and paragraph separators blanked too, and NEL", 
 await diagPlayback.Play(cutBook.Id, null, null, sessionId: "s-diag");
 Check("a play the device fails: its name can't start log lines", logLines.Count == 2 && logLines[1].Contains("could not start 'Dawn'") && !logLines[1].Contains('\n'), string.Join(" | ", logLines));
 var resumeLines = new List<string>();
-var loggingMonitor = new PlaybackMonitor(sessions, svc, store, new Lines<PlaybackMonitor>(resumeLines));
+var loggingMonitor = Arrivals.Monitor(sessions, svc, store, new Lines<PlaybackMonitor>(resumeLines));
 await loggingMonitor.StartAsync(default); // takes the fake session manager's events over from the monitor above
 var resumeFile = Ab($"{Root}/Nnedi Okorafor/Binti/Binti.m4b", 90, mixed: false, name: "Binti"); resumeFile.Size = 78_000_001;
 allItems.Add(resumeFile);
@@ -5966,6 +6315,7 @@ Check("settings page's status: admins only; names the settings file that can't b
 
 // What lived for the rest of the run, after its last use (the shared fixtures, read at the start, live on).
 Release(scanState, news, combiner, killedData, killedPending, slowState);
+Arrivals.UnitTests(Check);
 await TwoCopies.Run(Check);
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");

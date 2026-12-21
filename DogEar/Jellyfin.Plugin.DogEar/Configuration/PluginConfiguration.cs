@@ -48,6 +48,12 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool AutoResumeMultiFile { get; set; } = true;
 
+    /// <summary>Whether auto-resume is on for any book (methods, not properties: not part of the stored settings).</summary>
+    public bool AutoResumeOn() => AutoResumeSingleFile || AutoResumeMultiFile;
+
+    /// <summary>Whether auto-resume is on for a one-file book (singleFile) or a book of several files.</summary>
+    public bool AutoResumes(bool singleFile) => singleFile ? AutoResumeSingleFile : AutoResumeMultiFile;
+
     // ---- Web client ----
     public bool InjectWebClient { get; set; } = true;
 
