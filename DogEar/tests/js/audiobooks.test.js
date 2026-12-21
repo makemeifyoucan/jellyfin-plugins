@@ -9598,6 +9598,45 @@ run(async () => {
         w.close();
     }
     {
+        // Round 7: as above, but the old file ends meanwhile and jellyfin-web's queue goes on to the book's next file:
+        // that isn't the start's either, so it is still sent again.
+        const { w, doc, hub, pm } = await setup('#/home', { __play: placedPlay });
+        const a = await addAudio(w, multiFiles[1].ItemId, 290);
+        await wait(1300);
+        await openQueue(w);
+        pm.hold('items');
+        doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await waitFor(() => pm.held('items') === 1, 2000);
+        await playToEnd(w, a);
+        await wait(1000);
+        const moved = !!hub.item() && hub.item().Id === multiFiles[2].ItemId;
+        pm.unhold('items'); // the start sent again goes on
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[0].ItemId, 30000);
+        check('review 0.10 (round 7): a chapter whose play never comes, the old file played on into the book\'s next: the start is sent again, and plays',
+            moved && !!hub.item() && hub.item().Id === multiFiles[0].ItemId, { moved, item: hub.item() && hub.item().Id });
+        w.close();
+    }
+    {
+        // A start back into the end of the file before, played out into the file it came from within the 8 s: the
+        // player told how it went as it began to play, so it isn't sent again.
+        const { w, doc, hub, pm } = await setup('#/home');
+        await addAudio(w, multiFiles[1].ItemId, 3);
+        await wait(1300);
+        await openQueue(w);
+        const plays = recordPlays(pm);
+        doc.querySelector('.abp-player [data-act="back"]').click();
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[0].ItemId, 4000);
+        const back = hub.item().Id === multiFiles[0].ItemId;
+        await wait(1000);
+        await playToEnd(w, hub.element());
+        await wait(1000);
+        const on = !!hub.item() && hub.item().Id === multiFiles[1].ItemId;
+        await wait(20000);
+        check('review 0.10 (round 7): a start played on into the next file before the 8 s are up isn\'t sent again, nor reported',
+            back && on && plays.length === 1 && hub.item().Id === multiFiles[1].ItemId && !/didn.t start/.test(doc.body.textContent), { back, on, plays: plays.length });
+        w.close();
+    }
+    {
         // 6: Jellyfin's Search from an audiobook library (its button carries the library as parentId: SearchButton.tsx
         // 14-27 at 12.4) shows Jellyfin's search, not DogEar's library page again (Open libraries in DogEar on).
         const { w, doc } = await setup('#/home');

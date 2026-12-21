@@ -13,8 +13,9 @@ using Jellyfin.Plugin.DogEar.Metadata;
 namespace Jellyfin.Plugin.DogEar.Combine;
 
 /// <summary>What ffprobe says about one audio file.</summary>
-// Profile: the codec's profile (AAC's LC, HE-AAC, Main), empty where ffprobe names none.
-public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, string Profile = "");
+// Profile: the codec's profile (AAC's LC, HE-AAC, Main), empty where ffprobe names none. BitRate: the stream's (a Vorbis
+// file's nominal one, from its header), else the whole file's. Bits: a lossless codec's bits per sample, else 0.
+public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, string Profile = "", int Bits = 0);
 
 /// <summary>One chapter of a new file, in milliseconds from its start.</summary>
 public sealed record OutChapter(string Title, long StartMs, long EndMs);
@@ -28,7 +29,7 @@ public static class FfTools
     {
         var (code, stdout, _) = await RunAsync(
             ffprobe,
-            new[] { "-v", "error", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,bit_rate:format=duration,bit_rate", "-show_chapters", "-of", "json", file },
+            new[] { "-v", "error", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,bit_rate,bits_per_raw_sample:format=duration,bit_rate", "-show_chapters", "-of", "json", file },
             null,
             ct).ConfigureAwait(false);
         if (code != 0 || string.IsNullOrWhiteSpace(stdout))
@@ -58,7 +59,8 @@ public static class FfTools
             (long)(audio.Num("bit_rate") is > 0 and var br ? br : format.Num("bit_rate")),
             format.Num("duration"),
             chapters,
-            audio.Str("profile") ?? string.Empty);
+            audio.Str("profile") ?? string.Empty,
+            (int)audio.Num("bits_per_raw_sample"));
     }
 
     /// <summary>The concat demuxer's list file.</summary>

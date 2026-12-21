@@ -1988,18 +1988,22 @@ Check("combine: refuses single files", M4bCombiner.CannotCombine(index.GetBooks(
 // Files the concat demuxer can't join (release review before 0.10.0.0, final round): an AAC file then an mp3 (it decodes
 // every file with the first one's decoder: the mp3's audio is lost), or AAC files of two profiles (one header for both):
 // refused, nothing changed, not joined with part of the audio lost or garbled.
-// Also AAC files of one profile and two sample rates and channel counts: in an m4a they are in that header too.
-foreach (var (kind, dirName, second) in new[]
+// Also AAC files of one profile and two sample rates and channel counts: in an m4a they are in that header too. And FLAC
+// files of two bit depths (the decoder refuses the second's frames) or Vorbis files of two qualities (their codebooks are
+// in the header: the second plays as near silence, at its full length).
+foreach (var (kind, dirName, ext, first, second) in new[]
 {
-    ("an AAC file then an mp3", "Mixed Codecs", new[] { "-c:a", "libmp3lame", "-b:a", "64k" }),
-    ("AAC files of two profiles", "Mixed Profiles", new[] { "-c:a", "aac", "-profile:a", "aac_main" }),
-    ("AAC files of two sample rates and channel counts", "Mixed Rates", new[] { "-c:a", "aac", "-ar", "22050", "-ac", "2" }),
+    ("an AAC file then an mp3", "Mixed Codecs", ".m4a", new[] { "-c:a", "aac" }, new[] { "-c:a", "libmp3lame", "-b:a", "64k" }),
+    ("AAC files of two profiles", "Mixed Profiles", ".m4a", new[] { "-c:a", "aac" }, new[] { "-c:a", "aac", "-profile:a", "aac_main" }),
+    ("AAC files of two sample rates and channel counts", "Mixed Rates", ".m4a", new[] { "-c:a", "aac" }, new[] { "-c:a", "aac", "-ar", "22050", "-ac", "2" }),
+    ("FLAC files of two bit depths", "Mixed Depths", ".flac", new[] { "-c:a", "flac", "-sample_fmt", "s16" }, new[] { "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24" }),
+    ("Vorbis files of two qualities", "Mixed Qualities", ".ogg", new[] { "-c:a", "libvorbis", "-q:a", "0" }, new[] { "-c:a", "libvorbis", "-q:a", "9" }),
 })
 {
     var mixDir = Path.Combine(work, "Author", dirName);
     Directory.CreateDirectory(mixDir);
-    var mixFiles = new[] { Path.Combine(mixDir, "01 One.m4a"), Path.Combine(mixDir, "02 Two" + (second[1] == "libmp3lame" ? ".mp3" : ".m4a")) };
-    var mixArgs = new[] { new[] { "-c:a", "aac" }, second };
+    var mixFiles = new[] { Path.Combine(mixDir, "01 One" + ext), Path.Combine(mixDir, "02 Two" + (second[1] == "libmp3lame" ? ".mp3" : ext)) };
+    var mixArgs = new[] { first, second };
     for (var i = 0; i < 2; i++)
     {
         var (code, _, err) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-ac", "1" }.Concat(mixArgs[i]).Append(mixFiles[i]).ToArray(), null, default);
@@ -3304,6 +3308,9 @@ Raise("PlaybackStopped", StopOf(shortParts[0], 2, null));
 await Task.Delay(20);
 var shortAt = store.Get(user.Id, shortParts[0].Id);
 Check("a Stop 2 s into a 20 s file: not finished, its place kept there", shortAt is { F: false } && shortAt.P == TimeSpan.FromSeconds(2).Ticks, $"{shortAt?.F} {shortAt?.P}");
+Raise("PlaybackStopped", StopOf(shortParts[0], 12, null));
+await Task.Delay(20);
+Check("...a Stop 12 s into it, in its second half: not finished, its place kept there", store.Get(user.Id, shortParts[0].Id) is { F: false } later && later.P == TimeSpan.FromSeconds(12).Ticks, store.Get(user.Id, shortParts[0].Id)?.F.ToString());
 Raise("PlaybackStopped", StopOf(shortParts[0], 19, null));
 await Task.Delay(20);
 Check("...a Stop 1 s short of its end: finished", store.Get(user.Id, shortParts[0].Id) is { F: true }, store.Get(user.Id, shortParts[0].Id)?.F.ToString());

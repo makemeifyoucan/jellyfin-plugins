@@ -2125,7 +2125,7 @@
     // ---- watching the start until it plays: sent again once, or reported
 
     // A start playBook asked for is watched (its record's watch, state.planned.watch) from its plan until the player
-    // has told how it went (onStarted), a minute at most: {plan, retry, ids (the book's files), file (the one it starts
+    // has told how it went (onStarted), a minute at most: {plan, retry, file (the one it starts
     // in), at, until, loaded, told, started}. One the listener stopped or paused meanwhile isn't watched, nor one a newer
     // start replaced (the newer start has a record of its own).
     var START_MS = 8000, START_WATCH_MS = 60000;
@@ -2156,7 +2156,7 @@
             diag('DogEar added its player', hub.added);
             sendDiagnostics('DogEar added its player: ' + hub.added);
         }
-        var w = state.planned.watch = { plan: plan, retry: retry, ids: plan.ItemIds.map(normId), file: normId(plan.ItemIds[plan.StartIndex || 0]), from: playingId(), at: Date.now(), until: Date.now() + START_WATCH_MS, loaded: false, told: false, started: false };
+        var w = state.planned.watch = { plan: plan, retry: retry, file: normId(plan.ItemIds[plan.StartIndex || 0]), at: Date.now(), until: Date.now() + START_WATCH_MS, loaded: false, told: false, started: false };
         setTimeout(function () { startTimedOut(w); }, START_MS);
     }
 
@@ -2175,10 +2175,9 @@
             state.planned.watch = null;
             return;
         }
-        // Any of the start's files has come (it may have played on past its first), except the one it moves from,
-        // still playing until the start's own file replaces it.
-        var id = playingId();
-        if (id && w.ids.indexOf(id) >= 0 && (id !== w.from || id === w.file)) {
+        // Only the start's own file is it arriving: another of the book's is the old play (the file it moves from, or the
+        // next, played on into). A start that played on past its own file has been told as it began to play (w.told).
+        if (playingId() === w.file) {
             if (!w.loaded) {
                 w.loaded = true; // there, its start not settled yet: the player tells how it goes
                 setTimeout(function () { startTimedOut(w); }, START_MS);

@@ -92,13 +92,10 @@ public sealed partial class M4bCombiner
             throw new InvalidOperationException(unreadable);
         }
 
-        // ffmpeg's concat demuxer, which joins them, decodes every file with the first one's decoder and header
-        // (libavformat concatdec.c, copy_stream_props): files of another codec, profile,
-        // sample rate or channel count would lose audio or play garbled (an mp3's frames each carry their own header).
-        var kinds = found.Select(p => p!.Codec + " " + p.Profile + (p.Codec == "mp3" ? string.Empty : " " + p.SampleRate + " Hz " + p.Channels + " ch")).Distinct(StringComparer.Ordinal).ToList();
+        var kinds = found.Select(p => JoinKind(p!)).Distinct(StringComparer.Ordinal).ToList(); // CannotRead refused any null
         if (oneFile && kinds.Count > 1)
         {
-            throw new InvalidOperationException("The book's files aren't all in one format (" + string.Join(", ", kinds.Select(k => k.Trim())) + "): DogEar can't join them into one file yet.");
+            throw new InvalidOperationException("The book's files aren't all in one format (" + string.Join(", ", kinds) + "): DogEar can't join them into one file yet.");
         }
 
         var outputs = Plan(book, oneFile, format, found.Select(p => p!).ToList()); // CannotRead refused any null
@@ -113,6 +110,22 @@ public sealed partial class M4bCombiner
         }
 
         return outputs;
+    }
+
+    // What a file must share with the others to be joined with them, in words. ffmpeg's concat demuxer, which joins them,
+    // decodes every file with the first one's decoder and header (libavformat concatdec.c, copy_stream_props): files that
+    // differ in what that header holds would lose audio or play garbled, at their full length.
+    private static string JoinKind(ProbeInfo p)
+    {
+        if (p.Codec == "mp3")
+        {
+            return p.Codec; // each frame carries its own header
+        }
+
+        var kind = $"{p.Codec} {p.Profile}".TrimEnd() + $" {p.SampleRate} Hz {p.Channels} ch";
+        return p.Codec == "vorbis" ? kind + $" {p.BitRate / 1000} kb/s" // its codebooks are in the header, one set per quality
+            : p.Bits > 0 ? kind + $" {p.Bits} bit"
+            : kind;
     }
 
     // Each new file in turn, the job's percent following the whole book's length.
