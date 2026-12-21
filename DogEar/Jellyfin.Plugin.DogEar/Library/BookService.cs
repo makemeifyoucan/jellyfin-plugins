@@ -177,14 +177,14 @@ public sealed partial class BookService
     public ResumePoint GetResume(Book book, User user) => ResumeCalculator.Calculate(FileInputs(book, user));
 
     /// <summary>
-    /// The user's place in the book as one of its files starts: Jellyfin's "last played" date of that file from
-    /// <paramref name="since"/> on is the start's own (Jellyfin writes it as the file starts), not the listener's place.
+    /// The user's place in the book as one of its files starts. Jellyfin dates a file that isn't played "last played" as
+    /// it starts (SessionManager.cs v12.4 lines 852-855), before the start's event: that date is the start's own, so the
+    /// file's place in Jellyfin counts as the oldest activity instead (it still counts where it is the only one).
     /// </summary>
-    public ResumePoint GetResume(Book book, User user, Guid startedId, DateTime since) =>
-        ResumeCalculator.Calculate(FileInputs(book, user, startedId, since));
+    public ResumePoint GetResume(Book book, User user, Guid startedId) => ResumeCalculator.Calculate(FileInputs(book, user, startedId));
 
     // What is known of the user's progress in each of the book's files, in order: what ResumeCalculator works from.
-    private List<FileProgressInput> FileInputs(Book book, User user, Guid? startedId = null, DateTime since = default)
+    private List<FileProgressInput> FileInputs(Book book, User user, Guid? startedId = null)
     {
         var inputs = new List<FileProgressInput>(book.Files.Count);
         var positions = _store.Get(user.Id, book.Files.Select(f => f.Id).ToList());
@@ -195,9 +195,9 @@ public sealed partial class BookService
             // Jellyfin's copy counts only where the plugin has no record of its own (ResumeCalculator), so it isn't asked
             // for otherwise.
             var jf = tracked is null ? _watch.Get(user, f) : default;
-            if (f.Id == startedId && jf.LastPlayedUtc >= since)
+            if (f.Id == startedId && !jf.Played)
             {
-                jf = jf with { LastPlayedUtc = null };
+                jf = jf with { LastPlayedUtc = ResumeCalculator.PlayedWithoutDate };
             }
             inputs.Add(new FileProgressInput
             {

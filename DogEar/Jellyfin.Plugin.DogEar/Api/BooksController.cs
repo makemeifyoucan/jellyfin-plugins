@@ -21,7 +21,7 @@ public sealed class BooksController : DogEarControllerBase
 {
     // Browsers play from about 0.25x to 4x (Chrome's limits are wider, Firefox's similar); the player offers 0.75x to 3x.
     private const double MinSpeed = 0.25;
-    internal const double MaxSpeed = 4;
+    private const double MaxSpeed = 4;
 
     private readonly ILibraryManager _library;
     private readonly IDisplayPreferencesManager _displayPreferences;

@@ -1085,6 +1085,22 @@ ResetLateStop();
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
+// A single-file book heard before DogEar: only Jellyfin keeps its place (2:00:00), and the start dates it again. That
+// place still counts: auto-resume seeks there.
+var jfOnly = Ab($"{Root}/Becky Chambers/A Closed and Common Orbit/A Closed and Common Orbit.m4b", 600, mixed: false, name: "A Closed and Common Orbit");
+jfOnly.Size = 66_000_321;
+allItems.Add(jfOnly);
+index.Invalidate();
+userData[(user.Id, jfOnly.Id)] = new UserItemData { Key = jfOnly.Id.ToString("N"), PlaybackPositionTicks = TimeSpan.FromHours(2).Ticks, PlayCount = 2, LastPlayedDate = DateTime.UtcNow };
+sentState.Clear();
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = jfOnly, Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+var seekedJfOnly = Sent(() => sentState.Count > 0);
+Check("a single file heard before DogEar: its start's own date doesn't hide Jellyfin's place, auto-resume seeks there",
+    seekedJfOnly && sentState[0].Command == PlaystateCommand.Seek && sentState[0].SeekPositionTicks > TimeSpan.FromMinutes(119).Ticks,
+    $"{seekedJfOnly} {sentState.FirstOrDefault()?.SeekPositionTicks}");
+Raise("PlaybackStopped", Stop(jfOnly, null));
+sentState.Clear();
+
 // File 1 with no record at all, and Jellyfin's idle Stop with no position: still no place for file 1.
 store.Remove(user.Id, new[] { ch[0].Id });
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(2).Ticks, false);
@@ -1109,6 +1125,19 @@ var heldNoRecord = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 never heard with DogEar: Jellyfin's date of this very start doesn't stop the jump",
     heldNoRecord && JumpedTo(1), $"{heldNoRecord} {sentPlay.Count} {svc.GetResume(mist, user).FileIndex}");
+
+// The same with the start event raised 15 s after Jellyfin dated file 1 (its event consumers run first, one after
+// another: SessionManager.cs 12.4 line 826): still the start's own date.
+store.Remove(user.Id, new[] { ch[0].Id });
+store.Set(user.Id, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(4).Ticks, false, heardUtc: DateTime.UtcNow.AddSeconds(-20));
+var file3Kept = store.Get(user.Id, ch[2].Id);
+store.Set(user.Id, ch[2].Id, 0, false, heardUtc: DateTime.UtcNow.AddSeconds(-30)); // file 3's record older than both
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), PlaybackPositionTicks = 0, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddSeconds(-15) };
+var heldLateEvent = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play from file 1 never heard with DogEar: the start's event 15 s after Jellyfin's date still jumps",
+    heldLateEvent && JumpedTo(1), $"{heldLateEvent} {sentPlay.Count} {svc.GetResume(mist, user).FileIndex}");
+if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc.SetFileProgress(mist, user, ch[2].Id, file3Kept.P, file3Kept.F); }
 if (file1Data is null) { userData.Remove((user.Id, ch[0].Id)); } else { userData[(user.Id, ch[0].Id)] = file1Data; }
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
@@ -2777,17 +2806,26 @@ Check("start over: cleared once the book starts", !svc.GetResume(relisten, user)
 svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0]);
-Raise("PlaybackStopped", Stop(againFiles[1], 10));
+PlaybackStopEventArgs OldPlayStop(BaseItem file, double minutes) { var late = Stop(file, minutes); late.PlaySessionId = "old-transcode"; return late; }
+Raise("PlaybackStopped", OldPlayStop(againFiles[1], 10));
 var lateOtherFile = svc.GetResume(relisten, user).IsStarted;
 svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0]);
-Raise("PlaybackStopped", Stop(againFiles[0], 9));
+Raise("PlaybackStopped", OldPlayStop(againFiles[0], 9));
 var lateSameFile = svc.GetResume(relisten, user).IsStarted;
 Raise("PlaybackStopped", Stop(againFiles[0], 4.0 / 60));
 Check("start over: the play before it, stopped late, doesn't bring its place back; the new play's own Stop is the place",
     !lateOtherFile && !lateSameFile && store.Get(user.Id, againFiles[0].Id)?.P == TimeSpan.FromSeconds(4).Ticks,
     $"{lateOtherFile} {lateSameFile} {store.Get(user.Id, againFiles[0].Id)?.P}");
+
+// The new play moved ahead at once (a chapter picked in DogEar's player seeks within the file, with no new start), then
+// stopped: that Stop is its place, however far it is.
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0]);
+Raise("PlaybackStopped", Stop(againFiles[0], 20));
+Check("start over: the new play's own Stop after moving ahead at once is the place",
+    store.Get(user.Id, againFiles[0].Id)?.P == TimeSpan.FromMinutes(20).Ticks, $"{store.Get(user.Id, againFiles[0].Id)?.P}");
 ResetLateStop(); // the stops below come minutes later
 Raise("PlaybackStopped", Stop(againFiles[0], 7));
 svc.StartOverLifetime = TimeSpan.FromMilliseconds(50);
