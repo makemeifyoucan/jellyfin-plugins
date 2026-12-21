@@ -1002,13 +1002,19 @@ ResetPlaces();
 sentPlay.Clear();
 ResetLateStop();
 
-// Clears what the monitor keeps for a late Stop (_landed holds a private type: cleared by reflection).
+// Clears what the monitor keeps for a late Stop, by reflection (some hold private types; a field this version lacks is skipped).
 void ResetLateStop()
 {
-    Inside<ExpiringCache<(Guid, string, Guid), bool>>(monitor, "_starts").Clear();
-    Inside<ExpiringCache<(Guid, Guid), bool>>(monitor, "_completeStops").Clear();
-    var landedCache = Inside<object>(monitor, "_landed");
-    landedCache.GetType().GetMethod("Clear")!.Invoke(landedCache, null);
+    foreach (var name in new[] { "_starts", "_completeStops", "_landed", "_startedOver" })
+    {
+        if (typeof(PlaybackMonitor).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic) is null)
+        {
+            continue; // not kept in this version
+        }
+
+        var cache = Inside<object>(monitor, name);
+        cache.GetType().GetMethod("Clear")!.Invoke(cache, null);
+    }
 }
 
 // A start and a Stop handled at once, 300 times, each after `reset`: how many tries lost what `kept` checks. Jellyfin
@@ -1091,6 +1097,7 @@ Check("folder play paused during the wait: an idle Stop with no position doesn't
     heldNoPosition && placeAfterStop == 1 && jumpedNoPosition, $"{heldNoPosition} {placeAfterStop} {sentPlay.Count}");
 // Play's own report isn't written as the place either: if the jump never lands, the place is still file 2.
 Check("folder play paused during the wait: Play's report isn't written as the place", svc.GetResume(mist, user).FileIndex == 1, svc.GetResume(mist, user).FileIndex.ToString());
+
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 
@@ -2751,6 +2758,7 @@ svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: cleared once the book starts", !svc.GetResume(relisten, user).IsStarted && store.Get(user.Id, againFiles[1].Id) is null);
+
 Raise("PlaybackStopped", Stop(againFiles[0], 7));
 svc.StartOverLifetime = TimeSpan.FromMilliseconds(50);
 svc.AwaitStartOver(relisten, user, "dev1");
@@ -2917,6 +2925,17 @@ Raise("PlaybackStart", new PlaybackStartEventArgs { Item = parts[0], Users = new
 Raise("PlaybackStopped", Stop(parts[0], 28.5, completed: true));
 Check("the next file started on one device, the file before it on another: the first device's late complete stop finishes it",
     store.Get(user.Id, parts[0].Id) is { F: true }, $"{store.Get(user.Id, parts[0].Id)?.F} {store.Get(user.Id, parts[0].Id)?.P}");
+
+// The other way round: a complete stop on one device, then the same user starts the next file on another. The first
+// device's queue never moved on, so that file isn't finished (dogear-complete-stop-other-device-finishes).
+svc.ResetProgress(spaceborn, user);
+ResetLateStop();
+Raise("PlaybackStopped", Stop(parts[0], 28.5, completed: true));
+svc.RecordIntent(user.Id, svc.BuildPlan(spaceborn, user, 1, null, false));
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = parts[1], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = phone });
+Check("a complete stop on one device, the next file started on another: that file isn't finished",
+    store.Get(user.Id, parts[0].Id) is { F: false } otherDevice && otherDevice.P == TimeSpan.FromMinutes(28.5).Ticks,
+    $"{store.Get(user.Id, parts[0].Id)?.F} {store.Get(user.Id, parts[0].Id)?.P}");
 ResetLateStop();
 
 // ---------- end credits skipped: the player ends the book where they start; Jellyfin's reports after that don't reopen it

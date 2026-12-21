@@ -38,9 +38,10 @@ public sealed class PlaybackMonitor : IHostedService
     // end is the end too (VBR lengths can be off by a minute; Jellyfin's own rule is the last 5 minutes).
     private static readonly long LastFileEndTicks = TimeSpan.FromMinutes(2).Ticks;
 
-    // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow (see
-    // OnPlaybackStopped and FinishPrevious).
-    private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
+    // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow, by user
+    // and session: only the next file's start on that device shows its queue moved on (see OnPlaybackStopped and
+    // FinishPrevious; dogear-complete-stop-other-device-finishes).
+    private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
 
     // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
     // whose queue moved on; another device's play of the same book is its own): a complete stop of the file before one
@@ -243,7 +244,7 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         var previous = book.Files[at - 1];
-        if (!_completeStops.TryTake((user.Id, previous.Id)))
+        if (!_completeStops.TryTake((user.Id, sessionId, previous.Id)))
         {
             _starts.Set((user.Id, sessionId, startedId), true);
             return;
@@ -571,9 +572,9 @@ public sealed class PlaybackMonitor : IHostedService
             {
                 book ??= _books.Index.FindByAnyId(e.Item.Id);
                 finished = book is not null && NextStarted(book, user, e.Session?.Id, e.Item.Id);
-                if (!finished)
+                if (!finished && e.Session is { } completed)
                 {
-                    _completeStops.Set((user.Id, e.Item.Id), true);
+                    _completeStops.Set((user.Id, completed.Id, e.Item.Id), true);
                 }
             }
 
