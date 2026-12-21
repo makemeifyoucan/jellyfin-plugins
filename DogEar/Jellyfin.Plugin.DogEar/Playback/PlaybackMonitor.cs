@@ -508,14 +508,15 @@ public sealed class PlaybackMonitor : IHostedService
             // EventHelper.cs v12.4 line 24) comes wholly before this report's check or wholly after its write.
             lock (_lateStop)
             {
-                Reported(e, e.Item.Id, user, ref book, pos, runtime, jumpPending);
+                Reported(e, user, ref book, pos, runtime, jumpPending);
             }
         }
     }
 
     // A book file's report for one of its listeners, under _lateStop.
-    private void Reported(PlaybackProgressEventArgs e, Guid itemId, User user, ref Book? book, long pos, long runtime, bool jumpPending)
+    private void Reported(PlaybackProgressEventArgs e, User user, ref Book? book, long pos, long runtime, bool jumpPending)
     {
+        var itemId = e.Item.Id;
         if (e.Session is { } reporting && LateReport((user.Id, reporting.Id, itemId), pos, e.PlaySessionId))
         {
             return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)

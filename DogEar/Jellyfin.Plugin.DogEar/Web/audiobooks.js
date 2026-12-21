@@ -4291,11 +4291,7 @@
     // Show more) read no layout, and is measured now.
     function remeasure(el) {
         el.querySelectorAll('.abp-scrollbuttons').forEach(function (box) {
-            var section = box.parentNode;
-            if (section.__abpUnmeasured) {
-                section.__abpUnmeasured = false;
-                updateScrollButtons(section);
-            }
+            measureIfUnmeasured(box.parentNode);
         });
         checkOverview(el);
     }
@@ -4731,8 +4727,7 @@
 
     // Escape in a field typed in leaves the field: closing would lose the typing (a second Escape closes).
     function typedIn(t) {
-        return !!t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && /^(text|search|url|email|number|tel|)$/.test(t.type || '')))
-            && t.value !== t.defaultValue && !!t.closest('.abp-ui');
+        return !!t && t.tagName !== 'SELECT' && !t.isContentEditable && spaceTypes(t) && t.value !== t.defaultValue && !!t.closest('.abp-ui');
     }
 
     document.addEventListener('keydown', function (e) {
@@ -5387,13 +5382,20 @@
         }
         Object.keys(shelves).forEach(function (key) {
             var shelf = shelves[key];
-            if (shelf && shelf.__abpUnmeasured && shelf.isConnected && isShown(shelf)) {
-                updateScrollButtons(shelf);
-                // After it: a row that shows by its classes and still has no width (hidden some other way, by a
-                // theme's CSS say) would mark itself again there, and be read at each DOM change and each second.
-                shelf.__abpUnmeasured = false;
+            if (shelf && shelf.isConnected && isShown(shelf)) {
+                measureIfUnmeasured(shelf);
             }
         });
+    }
+
+    // A row drawn or resized while it didn't show (updateScrollButtons marked it), measured now. The mark is cleared
+    // after: a row that shows by its classes and still has no width (hidden some other way, by a theme's CSS say)
+    // would mark itself again there, and be read at each DOM change and each second.
+    function measureIfUnmeasured(section) {
+        if (section.__abpUnmeasured) {
+            updateScrollButtons(section);
+            section.__abpUnmeasured = false;
+        }
     }
 
     // A new book of a series the user is listening to, not in the library (Audible's cover and title, its place in the
@@ -7675,9 +7677,9 @@
     // Jellyfin's page fills the space under the header; the phone layout's percentages depend on that height. vh first:
     // an engine with no dvh (old TVs; jellyfin-web 12.4 supports Chrome 27 on) ignores the second.
     function fillBelowHeader(el) {
-        var under = Math.max(0, Math.round(el.getBoundingClientRect().top + window.scrollY)) + 'px)';
-        el.style.height = 'calc(100vh - ' + under;
-        el.style.height = 'calc(100dvh - ' + under;
+        var top = Math.max(0, Math.round(el.getBoundingClientRect().top + window.scrollY)) + 'px';
+        el.style.height = 'calc(100vh - ' + top + ')';
+        el.style.height = 'calc(100dvh - ' + top + ')';
     }
 
     function addStyle(id, css) {

@@ -118,14 +118,12 @@ public sealed class ScanState : IDisposable
                 removed += _data.Tried.Remove(key) ? 1 : 0;
             }
 
-            foreach (var id in _data.Chapters.Keys.Where(id => !fileIds.Contains(id)).ToList())
+            foreach (var byFile in new[] { _data.Chapters, _data.Imported })
             {
-                removed += _data.Chapters.Remove(id) ? 1 : 0;
-            }
-
-            foreach (var id in _data.Imported.Keys.Where(id => !fileIds.Contains(id)).ToList())
-            {
-                removed += _data.Imported.Remove(id) ? 1 : 0;
+                foreach (var id in byFile.Keys.Where(id => !fileIds.Contains(id)).ToList())
+                {
+                    removed += byFile.Remove(id) ? 1 : 0;
+                }
             }
 
             if (removed > 0)

@@ -117,7 +117,7 @@ public sealed class BookProcessor
         // in-memory "already looked" check comes before the database query for embedded chapters.
         var folderTimes = new Dictionary<string, long>(StringComparer.Ordinal);
         book.Representative.TryGetProviderId(ProviderKeys.Audible, out var bookAsin);
-        var edits = _overrides.Get(book.Key)?.ChaptersFor(book)?.Marks;
+        var edits = EditedMarks(book);
         if (edits is not { Count: > 0 } && !Plugin.Config.ReadSidecarChapters && !Plugin.Config.UseAudibleChapters)
         {
             return;
@@ -168,6 +168,9 @@ public sealed class BookProcessor
         }
     }
 
+    // The book's chapter edits, by file, as saved now (read again under BookOverrides.ChapterSaves where it saves).
+    private Dictionary<int, IReadOnlyList<ChapterMark>>? EditedMarks(Book book) => _overrides.Get(book.Key)?.ChaptersFor(book)?.Marks;
+
     // An admin edited the file's chapters: no side-car or Audible read replaces them, and when Jellyfin has read the
     // file's own again (the file changed, or the book was renamed into new items) the edit goes back in. The edit is read
     // again and put back under BookOverrides.ChapterSaves: an editor's save landing meanwhile isn't overwritten.
@@ -175,7 +178,7 @@ public sealed class BookProcessor
     {
         lock (_overrides.ChapterSaves)
         {
-            if (_overrides.Get(book.Key)?.ChaptersFor(book)?.Marks is not { } edits || !edits.TryGetValue(fi, out var marks))
+            if (EditedMarks(book) is not { } edits || !edits.TryGetValue(fi, out var marks))
             {
                 return;
             }
@@ -227,7 +230,7 @@ public sealed class BookProcessor
         // since the read: an editor's save landing during the side-car's or Audible's read isn't overwritten.
         lock (_overrides.ChapterSaves)
         {
-            if (_overrides.Get(book.Key)?.ChaptersFor(book)?.Marks?.ContainsKey(fi) == true || !Replaceable(file))
+            if (EditedMarks(book)?.ContainsKey(fi) == true || !Replaceable(file))
             {
                 return;
             }

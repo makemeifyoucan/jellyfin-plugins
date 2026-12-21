@@ -63,10 +63,10 @@ public sealed partial class BookIndex
         return list.OrderBy(pathOf, NaturalStringComparer.Instance).ToList();
     }
 
-    // The deepest root the path is under; roots come without a trailing separator.
     // An edited series number: none for an edit that emptied the folders' number (BookOverride.NoNumber).
     private static decimal? Edited(decimal? number) => number == BookOverride.NoNumber ? null : number;
 
+    // The deepest root the path is under; roots come without a trailing separator.
     private static string? FindRoot(IReadOnlyList<string> roots, string path)
     {
         string? best = null;
