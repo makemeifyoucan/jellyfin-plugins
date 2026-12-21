@@ -63,14 +63,12 @@ public sealed class PlaybackMonitor : IHostedService
     // FinishPrevious would have.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _starts = new(LateStopWindow, 1000);
 
-    // Each device's play of a book file, by user and session: when it started, and where it stopped since (null: not
-    // stopped). A report of a stopped play, handled after its Stop (sent before it), sets Jellyfin's now-playing item
-    // again and restarts its automated reports (SessionManager.cs v12.4 lines 430, 965), so its idle check raises a
-    // second Stop 5-10 min later at that report's place (CheckForIdlePlayback, lines 639-662): neither is the place, until
-    // the device starts the file again (dogear-idle-stop-after-late-report-moves-place). Both are short of where the play
-    // stopped, sent before its Stop; a report or Stop at or past it there still counts. A Stop within LateStopWindow of
-    // a start of the file there doesn't count as the play stopped: it may be the late Stop of the play before that start
-    // (a transcoded one waits for its transcode to end: TranscodeManager.cs v12.4 lines 240-275). Times by ListeningClock.
+    // Each device's play of a book file, by user and session: when it started, and where it stopped (null: not yet); kept
+    // 12 h, as long as a play can last. Once it stopped, a report or Stop short of there isn't the place until the file
+    // starts again: a report handled after its Stop restarts Jellyfin's automated reports, so its idle check raises a
+    // second Stop at that report's place 5-10 min later (SessionManager.cs v12.4 lines 965, 639-662;
+    // dogear-idle-stop-after-late-report-moves-place). A Stop within LateStopWindow of a start may be the late Stop of
+    // the play before it (transcoded): it doesn't count as this play stopping.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
@@ -507,7 +505,7 @@ public sealed class PlaybackMonitor : IHostedService
                 }
             }
 
-            if (e.Session is { } reporting && Behind((user.Id, reporting.Id, e.Item.Id), pos))
+            if (e.Session is { } reporting && ShortOfStop((user.Id, reporting.Id, e.Item.Id), pos))
             {
                 continue; // a report of a play that stopped, handled after its Stop (_plays)
             }
@@ -609,13 +607,13 @@ public sealed class PlaybackMonitor : IHostedService
             || (JumpOf(e.Session) is { } jump && Covers(jump, e.Item.Id, ticks));
         foreach (var user in e.Users)
         {
-            if (e.Session is { } ending && e.PlaybackPositionTicks is long at && !PlayStopped((user.Id, ending.Id, e.Item.Id), at))
-            {
-                continue; // a second Stop short of the first, with no start since: Jellyfin's idle Stop after a late report (_plays)
-            }
-
             if (e.PlaybackPositionTicks is long stoppedAt)
             {
+                if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt))
+                {
+                    continue; // a second Stop short of the first, with no start since: Jellyfin's idle Stop after a late report (_plays)
+                }
+
                 CountListening(e, user, ref book, stoppedAt, paused: true, stopped: true);
             }
 
@@ -668,19 +666,24 @@ public sealed class PlaybackMonitor : IHostedService
     }
 
     // Whether the device's play stopped past that position, with no start since (_plays).
-    private bool Behind((Guid User, string Session, Guid Item) key, long ticks) =>
+    private bool ShortOfStop((Guid User, string Session, Guid Item) key, long ticks) =>
         _plays.TryGet(key, out var play) && play.StoppedAt is long stoppedAt && ticks < stoppedAt;
 
     // Notes where the device's play stopped (_plays), for a play whose start came; false for a Stop short of where it had
-    // already stopped, with no start since.
-    private bool PlayStopped((Guid User, string Session, Guid Item) key, long ticks)
+    // already stopped, with no start since: not a Stop to count.
+    private bool NoteStop((Guid User, string Session, Guid Item) key, long ticks)
     {
-        if (Behind(key, ticks))
+        if (!_plays.TryGet(key, out var play))
+        {
+            return true;
+        }
+
+        if (play.StoppedAt is long stoppedAt && ticks < stoppedAt)
         {
             return false;
         }
 
-        if (_plays.TryGet(key, out var play) && ListeningClock() - play.StartedAt >= LateStopWindow)
+        if (ListeningClock() - play.StartedAt >= LateStopWindow)
         {
             _plays.Set(key, play with { StoppedAt = ticks });
         }

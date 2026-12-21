@@ -382,7 +382,7 @@ void Raise(string evt, object e, bool arrived = true)
 
     events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
 }
-PlaybackProgressEventArgs Prog(BaseItem item, double minutes, bool paused = false, string? playSessionId = null) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, IsPaused = paused, Session = session, PlaySessionId = playSessionId };
+PlaybackProgressEventArgs Prog(BaseItem item, double minutes, bool paused = false, string? playSessionId = null, SessionInfo? on = null) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, IsPaused = paused, Session = on ?? session, PlaySessionId = playSessionId };
 // The home rows the way the controller asks for them, from the user's books.
 HomeDto Home(int limit, bool nextInSeries, bool includeListenAgain = false) =>
     svc.GetHome(user, svc.BooksWithProgress(user), limit, new HomeRows(true, nextInSeries, true, includeListenAgain));
@@ -2820,7 +2820,7 @@ index.Invalidate();
 var relisten = index.FindByAnyId(againFiles[0].Id)!;
 svc.MarkFinished(relisten, user);
 await Task.Delay(20);
-PlaybackStopEventArgs Stop(BaseItem item, double? minutes, bool completed = false) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = minutes is double m ? TimeSpan.FromMinutes(m).Ticks : null, PlayedToCompletion = completed, Session = session };
+PlaybackStopEventArgs Stop(BaseItem item, double? minutes, bool completed = false, SessionInfo? on = null) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = minutes is double m ? TimeSpan.FromMinutes(m).Ticks : null, PlayedToCompletion = completed, Session = on ?? session };
 Raise("PlaybackProgress", Prog(againFiles[0], 12)); // part 1 again, past its first seconds
 rp = svc.GetResume(relisten, user);
 Check("listening again: in progress in part 1", rp.IsStarted && !rp.IsFinished && rp.FileIndex == 0 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks, $"{rp.IsFinished} {rp.FileIndex} {rp.PositionTicks}");
@@ -3023,8 +3023,6 @@ Raise("PlaybackStopped", Stop(againFiles[0], 7));
 // (SessionManager.cs 12.4 line 965), so 5-10 min later its idle check raises a second Stop at that report's place
 // (CheckForIdlePlayback, lines 639-662). Neither is the place: found, the place went back to the late report's, and the
 // idle Stop wrote it over the place reached on another device meanwhile.
-PlaybackProgressEventArgs ReportOn(SessionInfo on, double minutes) => new() { Item = againFiles[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, Session = on };
-PlaybackStopEventArgs StopOn(SessionInfo on, double minutes) => new() { Item = againFiles[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, Session = on };
 long? PlaceOfFirst() => store.Get(user.Id, againFiles[0].Id)?.P;
 var stoppedClock = PlaybackMonitor.ListeningClock;
 var stoppedNow = DateTime.UtcNow;
@@ -3032,17 +3030,17 @@ PlaybackMonitor.ListeningClock = () => stoppedNow;
 Started(againFiles[0]);
 await Task.Delay(100);
 stoppedNow += TimeSpan.FromMinutes(2);
-Raise("PlaybackProgress", ReportOn(session, 1));
-Raise("PlaybackStopped", StopOn(session, 2));
-Raise("PlaybackProgress", ReportOn(session, 1.5)); // sent before the Stop, handled after it
+Raise("PlaybackProgress", Prog(againFiles[0], 1));
+Raise("PlaybackStopped", Stop(againFiles[0], 2));
+Raise("PlaybackProgress", Prog(againFiles[0], 1.5)); // sent before the Stop, handled after it
 Check("stopped play: its report handled after its Stop isn't the place", PlaceOfFirst() == TimeSpan.FromMinutes(2).Ticks, PlaceOfFirst()?.ToString());
 Started(againFiles[0], phone);
 await Task.Delay(100);
 stoppedNow += TimeSpan.FromMinutes(2);
-Raise("PlaybackProgress", ReportOn(phone, 3));
-Raise("PlaybackStopped", StopOn(phone, 3.5));
+Raise("PlaybackProgress", Prog(againFiles[0], 3, on: phone));
+Raise("PlaybackStopped", Stop(againFiles[0], 3.5, on: phone));
 stoppedNow += TimeSpan.FromMinutes(8);
-Raise("PlaybackStopped", StopOn(session, 1.5), arrived: false); // Jellyfin's idle Stop: no request
+Raise("PlaybackStopped", Stop(againFiles[0], 1.5), arrived: false); // Jellyfin's idle Stop: no request
 Check("stopped play: Jellyfin's idle Stop after it doesn't write over the place reached on another device",
     PlaceOfFirst() == TimeSpan.FromMinutes(3.5).Ticks, PlaceOfFirst()?.ToString());
 
@@ -3050,20 +3048,20 @@ Check("stopped play: Jellyfin's idle Stop after it doesn't write over the place 
 Started(againFiles[0]);
 await Task.Delay(100);
 stoppedNow += TimeSpan.FromMinutes(2);
-Raise("PlaybackProgress", ReportOn(session, 1));
+Raise("PlaybackProgress", Prog(againFiles[0], 1));
 Check("stopped play: started again, its reports are the place", PlaceOfFirst() == TimeSpan.FromMinutes(1).Ticks, PlaceOfFirst()?.ToString());
 
 // A Stop that comes right after a new start of the file there may be the late Stop of the play before it (a transcoded
 // play's Stop waits for its transcode to end: 1.5 s or more): the new play's reports still count.
-Raise("PlaybackProgress", ReportOn(session, 4));
+Raise("PlaybackProgress", Prog(againFiles[0], 4));
 Started(againFiles[0]);
 await Task.Delay(100);
 stoppedNow += TimeSpan.FromSeconds(2);
-Raise("PlaybackStopped", StopOn(session, 4.1), arrived: false);
+Raise("PlaybackStopped", Stop(againFiles[0], 4.1), arrived: false);
 stoppedNow += TimeSpan.FromSeconds(30);
-Raise("PlaybackProgress", ReportOn(session, 0.5));
+Raise("PlaybackProgress", Prog(againFiles[0], 0.5));
 Check("stopped play: a Stop right after a new start doesn't stop that play's reports counting", PlaceOfFirst() == TimeSpan.FromMinutes(0.5).Ticks, PlaceOfFirst()?.ToString());
-Raise("PlaybackStopped", StopOn(session, 0.6));
+Raise("PlaybackStopped", Stop(againFiles[0], 0.6));
 PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
