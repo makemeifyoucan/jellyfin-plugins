@@ -92,6 +92,14 @@ public sealed partial class M4bCombiner
             throw new InvalidOperationException(unreadable);
         }
 
+        // ffmpeg's concat demuxer, which joins them, decodes every file with the first one's decoder and header
+        // (libavformat concatdec.c, copy_stream_props): files of another codec or profile would lose audio or play garbled.
+        var kinds = found.Select(p => p!.Codec + " " + p.Profile).Distinct(StringComparer.Ordinal).ToList();
+        if (oneFile && kinds.Count > 1)
+        {
+            throw new InvalidOperationException("The book's files aren't all in one format (" + string.Join(", ", kinds.Select(k => k.Trim())) + "): DogEar can't join them into one file. Convert them file by file first.");
+        }
+
         var outputs = Plan(book, oneFile, format, found.Select(p => p!).ToList()); // CannotRead refused any null
         if (outputs.Count == 0)
         {
@@ -240,7 +248,7 @@ public sealed partial class M4bCombiner
         Output NewOutput(IReadOnlyList<int> inputs, string final, string partial, Dictionary<string, string?> tags)
         {
             var first = probes[inputs[0]];
-            var copy = inputs.All(i => probes[i].Codec == format.Codec && probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
+            var copy = inputs.All(i => probes[i].Codec == format.Codec && probes[i].Profile == first.Profile && probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
             var channels = Math.Clamp(inputs.Max(i => probes[i].Channels), 1, 2);
             return new Output(
                 inputs,

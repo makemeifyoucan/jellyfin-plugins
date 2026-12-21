@@ -9579,6 +9579,35 @@ run(async () => {
         check('review 0.10 (UI 7): a book page drawn while covered, shown again: its overview\'s Show more is measured', covered && !!more && !more.classList.contains('hide'), { covered, more: more && more.className });
         w.close();
     }
+    // ---------------- the release review before 0.10.0.0 (final round, audiobooks.js)
+    {
+        // 5: a chapter picked in another file of the book playing, whose play never comes (pm.play's items held for
+        // good): the file still playing is the book's, but not the start's, so the start is sent again once (as for a
+        // start that never came), not taken as loaded and reported as "loaded, not started".
+        const { w, doc, hub, pm } = await setup('#/home', { __play: placedPlay });
+        await addAudio(w, multiFiles[0].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        pm.hold('items');
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await waitFor(() => pm.held('items') === 1, 2000);
+        pm.unhold('items'); // the start sent again goes on
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[2].ItemId, 30000);
+        check('review 0.10 (final 5): a chapter in another file whose play never comes, the book\'s old file still playing: the start is sent again, and plays',
+            !!hub.item() && hub.item().Id === multiFiles[2].ItemId, hub.item() && hub.item().Id);
+        w.close();
+    }
+    {
+        // 6: Jellyfin's Search from an audiobook library (its button carries the library as parentId: SearchButton.tsx
+        // 14-27 at 12.4) shows Jellyfin's search, not DogEar's library page again (Open libraries in DogEar on).
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        w.location.hash = '#/search?parentId=abc00000000000000000000000000001&collectionType=books';
+        await wait(800);
+        check('review 0.10 (final 6): Jellyfin\'s Search from an audiobook library isn\'t taken over by DogEar\'s library page',
+            !doc.querySelector('.abp-browser') && !doc.documentElement.classList.contains('abp-cover'), doc.documentElement.className);
+        w.close();
+    }
     // ---------------- the edit dialog's cover preview releases a picked file (dogear-cover-preview-blob-leak): its blob
     // address held the file in memory until the page unloaded
     {

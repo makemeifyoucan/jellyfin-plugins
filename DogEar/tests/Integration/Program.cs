@@ -1897,6 +1897,16 @@ ResponseCache.Clear();
 var boxed = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(boxHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
 Check("series: a box set keeps its own place beside book 1", boxed.Select(e => e.NumberKey).SequenceEqual(new[] { "1", "1-3" }) && boxed[0].Asin == "B0BOXBOOK1",
     string.Join(",", boxed.Select(e => e.NumberKey + "=" + e.Asin)));
+// The books' own lookup (?asins=) failing (a timeout, a 5xx): no listing, not every book as released and titled "Book N"
+// (the news check would take a book not out yet for back catalogue, and the listing would be kept 12 hours).
+var noBatchHttp = new RouteHandler(new Dictionary<string, string>
+{
+    ["/1.0/catalog/products/B0BOXBOOK1"] = """{"product":{"asin":"B0BOXBOOK1","series":[{"asin":"B0BOXSERIE","sequence":"1","title":"Boxed"}]}}""",
+    ["/1.0/catalog/products/B0BOXSERIE"] = """{"product":{"relationships":[{"asin":"B0BOXBOOK1","relationship_to_product":"child","relationship_type":"series","sequence":"1","sku":"BK_A","sort":"2"}]}}""",
+});
+ResponseCache.Clear();
+var unlisted = await new AudibleSource(Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(noBatchHttp, disposeHandler: false)), NullLogger<AudibleSource>.Instance).GetSeriesAsync("B0BOXBOOK1", "Boxed", default);
+Check("series: the books' lookup failing gives no listing, not books taken for released", unlisted.Count == 0, string.Join(",", unlisted.Select(e => e.Title)));
 index.GetBooks().First(b => b.Title == "The Final Empire").Representative.SetProviderId("Audible", "B002V0QCYU");
 var missingLookup = new SeriesLookup(seriesSrc, svc, NullLogger<SeriesLookup>.Instance);
 var seriesBook = index.GetBooks().FirstOrDefault(b => b.Representative.GetProviderId("Audible") == "B002V0QCYU");
@@ -1975,6 +1985,31 @@ var libMonitor = Fake<ILibraryMonitor>.Create((m, a) => { if (m.Name == "ReportF
 var usersAll = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a));
 var combiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, paths, NullLogger<M4bCombiner>.Instance);
 Check("combine: refuses single files", M4bCombiner.CannotCombine(index.GetBooks().First(b => b.Files.Count == 1)) is not null && M4bCombiner.CannotCombine(combBook) is null);
+// Files the concat demuxer can't join (release review before 0.10.0.0, final round): an AAC file then an mp3 (it decodes
+// every file with the first one's decoder: the mp3's audio is lost), or AAC files of two profiles (one header for both):
+// refused, nothing changed, not joined with part of the audio lost or garbled.
+foreach (var (kind, mp3Second) in new[] { ("an AAC file then an mp3", true), ("AAC files of two profiles", false) })
+{
+    var mixDir = Path.Combine(work, "Author", mp3Second ? "Mixed Codecs" : "Mixed Profiles");
+    Directory.CreateDirectory(mixDir);
+    var mixFiles = new[] { Path.Combine(mixDir, "01 One.m4a"), Path.Combine(mixDir, "02 Two" + (mp3Second ? ".mp3" : ".m4a")) };
+    var mixArgs = new[] { new[] { "-c:a", "aac" }, mp3Second ? new[] { "-c:a", "libmp3lame", "-b:a", "64k" } : new[] { "-c:a", "aac", "-profile:a", "aac_main" } };
+    for (var i = 0; i < 2; i++)
+    {
+        var (code, _, err) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-ac", "1" }.Concat(mixArgs[i]).Append(mixFiles[i]).ToArray(), null, default);
+        if (code != 0) { Console.WriteLine(err); }
+    }
+
+    var mixItems = mixFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(3).Ticks, IsInMixedFolder = true }).ToList();
+    var mixRep = new Folder { Id = Guid.NewGuid(), Path = mixDir, Name = "Mixed" };
+    var mixBook = new Book { Key = mixDir, Id = mixRep.Id, LibraryId = libId, Representative = mixRep, Files = mixItems, Title = "Mixed", FolderTitle = "Mixed", Author = "Author", FolderPath = mixDir, DateAdded = DateTime.UtcNow, Keys = mixItems.Select(_ => (FileKey?)null).ToList() };
+    var mixRefused = await combiner.StartAsync(mixBook, true, AudioFormat.Aac, default);
+    for (var w = 0; mixRefused is null && w < 120 && combiner.Status(mixBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
+    var mixStatus = combiner.Status(mixBook.Id);
+    Check($"combine: {kind}: refused, nothing changed", (mixRefused is not null || mixStatus.State == "failed") && mixFiles.All(File.Exists) && !File.Exists(Path.Combine(mixDir, "Mixed.m4b")),
+        mixRefused ?? mixStatus.State + " " + mixStatus.Message);
+}
+
 Check("combine: starts", await combiner.StartAsync(combBook, true, AudioFormat.Aac, default) is null);
 for (var w = 0; w < 120 && combiner.Status(combBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
 var cs = combiner.Status(combBook.Id);
@@ -3246,6 +3281,23 @@ PlaybackMonitor.ListeningClock = () => stoppedNow;
 Check("stopped play: a report handled at the same moment as its Stop doesn't write over the Stop's place",
     PlaceOfFirst() == TimeSpan.FromMinutes(2).Ticks, PlaceOfFirst()?.ToString());
 PlaybackMonitor.ListeningClock = stoppedClock;
+
+// ---------- a Stop in a file shorter than the 30 s a Stop near a file's end counts as its end (release review before
+// 0.10.0.0, final round): only near its own end, not anywhere in it
+var shortPath = $"{Root}/Ted Chiang/Exhalation";
+var shortParts = new[] { Ab($"{shortPath}/01 Dedication.mp3", 0, name: "Dedication"), Ab($"{shortPath}/02 The Merchant.mp3", 30, name: "The Merchant") };
+shortParts[0].RunTimeTicks = TimeSpan.FromSeconds(20).Ticks;
+shortParts[0].Size = 330_001; shortParts[1].Size = 30_000_002;
+folders.Add(new Folder { Id = Guid.NewGuid(), Path = shortPath, Name = "Exhalation" });
+allItems.AddRange(shortParts);
+index.Invalidate();
+Raise("PlaybackStopped", StopOf(shortParts[0], 2, null));
+await Task.Delay(20);
+var shortAt = store.Get(user.Id, shortParts[0].Id);
+Check("a Stop 2 s into a 20 s file: not finished, its place kept there", shortAt is { F: false } && shortAt.P == TimeSpan.FromSeconds(2).Ticks, $"{shortAt?.F} {shortAt?.P}");
+Raise("PlaybackStopped", StopOf(shortParts[0], 19, null));
+await Task.Delay(20);
+Check("...a Stop 1 s short of its end: finished", store.Get(user.Id, shortParts[0].Id) is { F: true }, store.Get(user.Id, shortParts[0].Id)?.F.ToString());
 
 // ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
 var soloPath = $"{Root}/Ursula K. Le Guin/The Dispossessed";

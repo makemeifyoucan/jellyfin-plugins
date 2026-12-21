@@ -2160,11 +2160,6 @@
         setTimeout(function () { startTimedOut(w); }, START_MS);
     }
 
-    function playingOneOf(ids) {
-        var id = playingId();
-        return !!id && (ids || []).some(function (x) { return normId(x) === id; });
-    }
-
     function startTimedOut(w) {
         if (state.planned.watch !== w || w.told) {
             return;
@@ -2180,7 +2175,8 @@
             state.planned.watch = null;
             return;
         }
-        if (playingOneOf(w.ids)) {
+        // The start's own file: another of the book's (the one it moves from, still playing) isn't it arriving.
+        if (playingId() === w.file) {
             if (!w.loaded) {
                 w.loaded = true; // there, its start not settled yet: the player tells how it goes
                 setTimeout(function () { startTimedOut(w); }, START_MS);
@@ -7534,6 +7530,10 @@
     }
 
     function routeItemId(hash) {
+        // Jellyfin's Search names the library it was opened from (parentId: SearchButton.tsx 14-27 at 12.4): its own page.
+        if (/^#\/search\b/.test(hash)) {
+            return null;
+        }
         var details = /^#\/details\?(?:.*&)?id=([0-9a-fA-F-]{32,36})/i.exec(hash);
         if (details) {
             return normId(details[1]);

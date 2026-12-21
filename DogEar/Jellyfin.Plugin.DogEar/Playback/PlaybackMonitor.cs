@@ -33,7 +33,7 @@ public sealed class PlaybackMonitor : IHostedService
     internal static readonly long MinimumWorthResumingTicks = TimeSpan.FromSeconds(20).Ticks;
 
     // A stop this close to the end is the end: a VBR file's real length can fall a little short of the one measured.
-    private static readonly long StopAtEndTicks = TimeSpan.FromSeconds(30).Ticks;
+    private static readonly long StopAtEndTicks = TimeSpan.FromSeconds(30).Ticks; // a tenth of a shorter file (under 5 min)
 
     // The book's last file has no next file to show it ended: a stop Jellyfin calls complete this close to its measured
     // end is the end too (VBR lengths can be off by a minute; Jellyfin's own rule is the last 5 minutes).
@@ -643,7 +643,7 @@ public sealed class PlaybackMonitor : IHostedService
             // book's next file starts right after, it counts as finished then (OnPlaybackStart).
             var finished = e.PlaybackPositionTicks is null
                 ? e.PlayedToCompletion
-                : runtime > 0 && (pos >= runtime - StopAtEndTicks || (e.PlayedToCompletion && pos >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id)));
+                : runtime > 0 && (pos >= runtime - Math.Min(StopAtEndTicks, runtime / 10) || (e.PlayedToCompletion && pos >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id)));
             if (!finished && _books.JustFinished(user.Id, e.Item.Id))
             {
                 continue; // the stop that follows the player's finish (at skipped end credits, or Start now in Up next)
