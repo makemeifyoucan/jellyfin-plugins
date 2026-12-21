@@ -1149,6 +1149,24 @@ Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 played in Jellyfin alone: its Jellyfin date doesn't count, the jump goes to the latest place",
     heldPlayedFile1 && JumpedTo(2), $"{heldPlayedFile1} {sentPlay.Count} {sentPlay.FirstOrDefault()?.StartIndex}");
 
+// Heard before DogEar: file 1 played (dated), file 2 never heard, file 3 played with no date. File 1's date doesn't count,
+// but it still comes after a file played with no date: the place is file 2, not "finished".
+var tieData = ch.Select(f => userData.TryGetValue((user.Id, f.Id), out var d) ? d : null).ToArray();
+var tieRecords = ch.Select(f => store.Get(user.Id, f.Id)).ToArray();
+store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-1) };
+userData.Remove((user.Id, ch[1].Id));
+userData[(user.Id, ch[2].Id)] = new UserItemData { Key = ch[2].Id.ToString("N"), Played = true, PlayCount = 1 };
+var heldTie = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play from file 1 played in Jellyfin alone, a later file played with no date: the jump goes to the file between",
+    heldTie && JumpedTo(1), $"{heldTie} {sentPlay.Count} {sentPlay.FirstOrDefault()?.StartIndex}");
+for (var t = 0; t < ch.Length; t++)
+{
+    if (tieData[t] is null) { userData.Remove((user.Id, ch[t].Id)); } else { userData[(user.Id, ch[t].Id)] = tieData[t]!; }
+    if (tieRecords[t] is { } r) { store.Set(user.Id, ch[t].Id, r.P, r.F, heardUtc: r.T); }
+}
+
 // A book of several files heard before DogEar: only Jellyfin keeps its places, files 1 and 2 finished (dated), file 3 at
 // 20:00. Starting file 3 dates it again (SessionManager.cs 12.4 lines 852-855); its place still comes after the files
 // before it: auto-resume seeks there.
