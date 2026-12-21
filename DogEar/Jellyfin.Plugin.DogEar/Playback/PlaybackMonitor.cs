@@ -63,15 +63,11 @@ public sealed class PlaybackMonitor : IHostedService
     // FinishPrevious would have.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _starts = new(LateStopWindow, 1000);
 
-    // Each device's play of a book file, by user and session: when it started and its play session id, and where and
-    // when it last stopped (null: not since a report or start); kept 12 h, as long as a play can last. A report sent
-    // before the Stop and handled after it (within LateStopWindow, at or short of where it stopped) isn't the place, and
-    // restarts Jellyfin's automated reports, so its idle check raises a second Stop at that report's place 5-10 min later
-    // (SessionManager.cs v12.4 lines 965, 639-662): a Stop at or short of the last one, with no report of the play
-    // since, isn't the place either (dogear-idle-stop-after-late-report-moves-place). A report after that window is the
-    // play going on (after Jellyfin's own idle Stop, a client sends no start). A Stop within LateStopWindow of a start, or
-    // with another play session id than the start's, may be the late Stop of the play before (transcoded): it isn't this
-    // play stopping.
+    // Each device's play of a book file, by user and session: when it started, its play session id, and where and when
+    // it last stopped (null: not since a report or start); kept 12 h, as long as a play can last. A report handled after
+    // its Stop restarts Jellyfin's automated reports, so its idle check raises a second Stop at that report's place
+    // 5-10 min later (SessionManager.cs v12.4 lines 965, 639-662; dogear-idle-stop-after-late-report-moves-place):
+    // LateReport and NoteStop keep both from being the place.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
@@ -183,7 +179,7 @@ public sealed class PlaybackMonitor : IHostedService
             lock (_lateStop)
             {
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
-                _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), e.PlaySessionId, null, default));
+                _plays.Set((u.Id, e.Session.Id, item.Id), new Play(ListeningClock(), e.PlaySessionId, null));
                 var before = _playIds.TryGet((u.Id, e.Session.Id), out var id) ? id : null;
                 if (_books.StartedPlaying(book, u, e.Session.DeviceId))
                 {
@@ -614,7 +610,7 @@ public sealed class PlaybackMonitor : IHostedService
             {
                 if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, e.PlaySessionId))
                 {
-                    continue; // a second Stop with no report of the play since: Jellyfin's idle Stop after a late report (_plays)
+                    continue; // a second Stop at or short of the first, with no report of the play since: Jellyfin's idle Stop after a late report (_plays)
                 }
 
                 CountListening(e, user, ref book, stoppedAt, paused: true, stopped: true);
@@ -668,26 +664,28 @@ public sealed class PlaybackMonitor : IHostedService
         return true;
     }
 
-    // Whether a report is its stopped play's, sent before its Stop and handled after it (_plays); any other report of
-    // the play is it going on, so a later Stop is the place again.
+    // Whether a report is its stopped play's, sent before its Stop and handled after it: within LateStopWindow of the
+    // Stop, at or short of where it stopped (_plays). Any other report is the play going on (after Jellyfin's own idle
+    // Stop, a client sends no start): it clears the play's Stop, so a later Stop is the place again.
     private bool LateReport((Guid User, string Session, Guid Item) key, long ticks)
     {
-        if (!_plays.TryGet(key, out var play) || play.StoppedAt is not long stoppedAt)
+        if (!_plays.TryGet(key, out var play) || play.Stopped is not { } stop)
         {
             return false;
         }
 
-        if (ticks <= stoppedAt && ListeningClock() - play.StoppedWhen < LateStopWindow)
+        if (ticks <= stop.Ticks && ListeningClock() - stop.At < LateStopWindow)
         {
             return true;
         }
 
-        _plays.Set(key, play with { StoppedAt = null });
+        _plays.Set(key, play with { Stopped = null });
         return false;
     }
 
     // Notes where the device's play stopped (_plays), for a play whose start came; false for a Stop at or short of the
-    // last one with no report of the play since: not a Stop to count.
+    // last one with no report of the play since: not a Stop to count. A Stop within LateStopWindow of the start, or with
+    // another play session id than the start's, may be the late Stop of the play before (transcoded): it isn't noted.
     private bool NoteStop((Guid User, string Session, Guid Item) key, long ticks, string? playId)
     {
         if (!_plays.TryGet(key, out var play))
@@ -695,16 +693,16 @@ public sealed class PlaybackMonitor : IHostedService
             return true;
         }
 
-        if (play.StoppedAt is long stoppedAt && ticks <= stoppedAt)
+        if (play.Stopped is { } stop && ticks <= stop.Ticks)
         {
             return false;
         }
 
         var now = ListeningClock();
-        var otherPlay = !string.IsNullOrEmpty(playId) && !string.IsNullOrEmpty(play.PlayId) && !string.Equals(playId, play.PlayId, StringComparison.Ordinal);
+        var otherPlay = playId is { Length: > 0 } && play.PlayId is { Length: > 0 } && playId != play.PlayId;
         if (now - play.StartedAt >= LateStopWindow && !otherPlay)
         {
-            _plays.Set(key, play with { StoppedAt = ticks, StoppedWhen = now });
+            _plays.Set(key, play with { Stopped = new Stop(ticks, now) });
         }
 
         return true;
@@ -714,7 +712,9 @@ public sealed class PlaybackMonitor : IHostedService
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);
 
-    private readonly record struct Play(DateTime StartedAt, string? PlayId, long? StoppedAt, DateTime StoppedWhen);
+    private readonly record struct Play(DateTime StartedAt, string? PlayId, Stop? Stopped);
+
+    private readonly record struct Stop(long Ticks, DateTime At);
 
     // A "Play from beginning" carried out: the play session id the device's play before it last carried (Before: null
     // when not seen, or when it is the new play's own, a client keeping one id), and the ids the new play has carried
