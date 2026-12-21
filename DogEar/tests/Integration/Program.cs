@@ -3062,6 +3062,59 @@ stoppedNow += TimeSpan.FromSeconds(30);
 Raise("PlaybackProgress", Prog(againFiles[0], 0.5));
 Check("stopped play: a Stop right after a new start doesn't stop that play's reports counting", PlaceOfFirst() == TimeSpan.FromMinutes(0.5).Ticks, PlaceOfFirst()?.ToString());
 Raise("PlaybackStopped", Stop(againFiles[0], 0.6));
+
+// Review round 1: a play that goes on after Jellyfin's idle Stop (a paused app suspended, then Play, with no start)
+// and goes back from there: its reports and its Stop are the place.
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 4, paused: true));
+stoppedNow += TimeSpan.FromMinutes(8);
+Raise("PlaybackStopped", Stop(againFiles[0], 4), arrived: false); // Jellyfin's idle Stop
+stoppedNow += TimeSpan.FromMinutes(1);
+Raise("PlaybackProgress", Prog(againFiles[0], 3.8)); // Play, smart rewind
+stoppedNow += TimeSpan.FromMinutes(1);
+Raise("PlaybackProgress", Prog(againFiles[0], 2)); // a chapter back
+var wentBack = PlaceOfFirst();
+stoppedNow += TimeSpan.FromMinutes(1);
+Raise("PlaybackStopped", Stop(againFiles[0], 3));
+Check("stopped play: a play that goes on after Jellyfin's idle Stop, back from there: its reports and Stop are the place",
+    wentBack == TimeSpan.FromMinutes(2).Ticks && PlaceOfFirst() == TimeSpan.FromMinutes(3).Ticks, $"{wentBack} {PlaceOfFirst()}");
+
+// ...a paused play: its late report and the idle Stop are at the Stop's own place, and still aren't the place over
+// another device's.
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 1, paused: true));
+Raise("PlaybackStopped", Stop(againFiles[0], 1));
+Raise("PlaybackProgress", Prog(againFiles[0], 1, paused: true)); // sent before the Stop, handled after it
+Started(againFiles[0], phone);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 3, on: phone));
+Raise("PlaybackStopped", Stop(againFiles[0], 3.5, on: phone));
+stoppedNow += TimeSpan.FromMinutes(8);
+Raise("PlaybackStopped", Stop(againFiles[0], 1), arrived: false); // Jellyfin's idle Stop
+Check("stopped play: paused, its late report and the idle Stop at its own place don't write over another device's",
+    PlaceOfFirst() == TimeSpan.FromMinutes(3.5).Ticks, PlaceOfFirst()?.ToString());
+
+// ...and the play before a new start there, its Stop late past LateStopWindow (a slow transcode kill): with its own
+// play session id, it isn't the new play stopping, whose next report counts.
+Started(againFiles[0], playId: "old");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(5);
+Raise("PlaybackProgress", Prog(againFiles[0], 5, playSessionId: "old"));
+Started(againFiles[0], playId: "new");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromSeconds(35);
+var lateOld = Stop(againFiles[0], 5.1);
+lateOld.PlaySessionId = "old";
+Raise("PlaybackStopped", lateOld, arrived: false);
+stoppedNow += TimeSpan.FromSeconds(5);
+Raise("PlaybackProgress", Prog(againFiles[0], 0.6, playSessionId: "new"));
+Check("stopped play: the play before's Stop, later than LateStopWindow, doesn't stop the new play's reports counting",
+    PlaceOfFirst() == TimeSpan.FromMinutes(0.6).Ticks, PlaceOfFirst()?.ToString());
 PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
