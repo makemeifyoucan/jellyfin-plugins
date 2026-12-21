@@ -51,8 +51,9 @@ public sealed class PlaybackMonitor : IHostedService
     // book there drops it. Changed under _lateStop.
     private readonly ExpiringCache<(Guid User, string Session, Guid Book), StartOver> _startedOver = new(LateStopWindow, 1000);
 
-    // The latest play session id each device's book plays carried, by user and session, from starts and reports that
-    // have one: the play before a "Play from beginning" (StartOver.Before).
+    // The latest play session id each device's book plays carried, by user and session (whatever book it was), from
+    // starts and reports that have one: the play before a "Play from beginning" (StartOver.Before), so kept whether or not
+    // one is under way. Written only when it changes; one older than 12 h counts as not known.
     private readonly ExpiringCache<(Guid User, string Session), string> _playIds = new(TimeSpan.FromHours(12), 1000);
 
     // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
@@ -477,7 +478,11 @@ public sealed class PlaybackMonitor : IHostedService
         {
             if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing)
             {
-                _playIds.Set((user.Id, playing.Id), e.PlaySessionId);
+                if (!_playIds.TryGet((user.Id, playing.Id), out var last) || !string.Equals(last, e.PlaySessionId, StringComparison.Ordinal))
+                {
+                    _playIds.Set((user.Id, playing.Id), e.PlaySessionId);
+                }
+
                 if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook)
                 {
                     lock (_lateStop)
@@ -649,7 +654,7 @@ public sealed class PlaybackMonitor : IHostedService
     // (its start's, its reports'): a stream change, as at a seek in a transcode, takes a new one (playbackmanager.js v12.4
     // line 1672, MediaInfoHelper.cs v12.4 line 132). A late Stop always carries one (PlaystateController.cs v12.4 lines
     // 252-255). A Stop is the play before's when it carries Before, or, with Before not known, an id the new play never
-    // carried. A report with Before is that play's, handled late. Used under _lateStop.
+    // carried (kept only then). Used under _lateStop.
     private sealed class StartOver
     {
         private readonly HashSet<string> _new = new(StringComparer.Ordinal);
@@ -664,14 +669,13 @@ public sealed class PlaybackMonitor : IHostedService
 
         public void Carried(string? id)
         {
-            if (!string.IsNullOrEmpty(id) && id != Before)
+            if (Before is null && !string.IsNullOrEmpty(id))
             {
                 _new.Add(id);
             }
         }
 
-        public bool OfPlayBefore(string? id) =>
-            !string.IsNullOrEmpty(id) && !_new.Contains(id) && (Before is null || id == Before);
+        public bool OfPlayBefore(string? id) => Before is not null ? id == Before : !string.IsNullOrEmpty(id) && !_new.Contains(id);
     }
 
     // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
