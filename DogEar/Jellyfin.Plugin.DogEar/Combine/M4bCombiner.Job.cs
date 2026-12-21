@@ -123,7 +123,7 @@ public sealed partial class M4bCombiner
             return p.Codec; // each frame carries its own header
         }
 
-        var extra = p.Codebooks.Length > 0 ? $" codebooks {p.Codebooks}"
+        var extra = p.Codebooks.Length > 0 ? $" encoder settings {p.Codebooks}"
             : p.Bits > 0 ? $" {p.Bits} bit"
             : string.Empty;
         return $"{p.Codec} {p.Profile}".TrimEnd() + $" {p.SampleRate} Hz {p.Channels} ch{extra}";

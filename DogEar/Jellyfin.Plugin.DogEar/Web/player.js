@@ -1460,9 +1460,6 @@
             ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
                 events.on(pm, type, function (e, player) {
                     (firstOn[type] || noop)(pm, player);
-                    if (type === 'playbackstart') {
-                        moveTaken();
-                    }
                     // An older start's report, or error (which names no player, 12.4 line 3529, but follows the play()
                     // of the start it fails): Next pressed as the file loads. The move, its Pause and its change stay.
                     if ((player === self || type === 'playbackerror') && move && startAskedAt < move.at) {
@@ -1597,7 +1594,13 @@
         }
 
         // What a report of playbackManager's does first (see watchPlaybackManager).
-        var firstOn = { playbackcancelled: cancelledAfterLetGo, playbackstart: giveWay };
+        var firstOn = {
+            playbackcancelled: cancelledAfterLetGo,
+            playbackstart: function (pm, player) {
+                giveWay(pm, player);
+                moveTaken();
+            }
+        };
 
         // ---- a stop between two items
 

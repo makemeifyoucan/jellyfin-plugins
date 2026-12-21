@@ -2193,13 +2193,10 @@
             state.planned.watch = null; // there, then gone before it started: stopped, not sent again
             return;
         }
-        var underWay = hub.changing() - Date.now();
+        // Until jellyfin-web gives up at the latest, or a move asked since has gone somewhere (hub.lastMove) or nowhere.
+        var underWay = Math.max(hub.changing() - Date.now(), hub.moving() > w.at ? START_MS : 0);
         if (underWay > 0) {
-            setTimeout(function () { startTimedOut(w); }, underWay); // until jellyfin-web gives up at the latest
-            return;
-        }
-        if (hub.moving() > w.at) {
-            setTimeout(function () { startTimedOut(w); }, START_MS); // a move asked since: whether it goes anywhere
+            setTimeout(function () { startTimedOut(w); }, underWay);
             return;
         }
         diag('not started', { ms: Date.now() - w.plan.pressedAt, retry: w.retry.tried });
