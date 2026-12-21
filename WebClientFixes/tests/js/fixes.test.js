@@ -6450,31 +6450,31 @@ async function speedChanges(fixes, opts = {}) {
     test('library-options', async check => {
         const e = await libraryEditor(['library-options']);
         e.click();
+        e.click();
         await wait(300);
-        check('library-options: OK before the saved settings are in: held, nothing saved', e.saves() === 0 && e.count() === 0);
-        e.click();
-        e.click();
+        check('library-options: OK before the saved settings are in: dropped, nothing saved, counted once', e.saves() === 0 && e.count() === 1 && logDetail(e.w, 0) === 'dropped an OK in Manage library pressed before the library\'s saved settings were in the form, which would have wiped them', JSON.stringify(e.w.__webClientFixes.log));
         e.ready();
-        await wait(150);
-        check('library-options: once they are in, OK goes through once (presses while held dropped), counted', e.saves() === 1 && e.count() === 1 && logDetail(e.w, 0) === 'held OK in Manage library until the library\'s saved settings were in the form, so they weren\'t wiped', e.saves() + ' ' + JSON.stringify(e.w.__webClientFixes.log));
+        await wait(500);
+        check('library-options: the settings coming in doesn\'t press OK for the user (any change they made is reset by then)', e.saves() === 0);
         e.click();
-        check('library-options: OK with the settings in goes through at once, nothing counted', e.saves() === 2 && e.count() === 1);
+        check('library-options: OK with the settings in goes through at once, nothing more counted', e.saves() === 1 && e.count() === 1);
         check('library-options: nothing reported while simply on', checksOf(e) === '');
     });
     test('library-options', async check => {
         const e = await libraryEditor(['library-options']);
         e.click();
-        await wait(150);
-        e.dlg.remove(); // Cancel, or the dialog closed: nothing to save
+        e.dlg.dispatchEvent(new e.w.CustomEvent('closing')); // Cancel: dialogHelper's exit animation, then removed
         e.ready();
         await wait(300);
-        check('library-options: the dialog closed while OK is held: nothing saved, nothing counted', e.saves() === 0 && e.count() === 0);
+        check('library-options: the dialog cancelled after an early OK: nothing saved', e.saves() === 0);
         const never = await libraryEditor(['library-options']);
         never.click();
-        await wait(14000);
-        const before = never.saves();
-        await wait(1200);
-        check('library-options: the settings never in (a Jellyfin that no longer marks them): OK goes through after 15 s, nothing counted', before === 0 && never.saves() === 1 && never.count() === 0, before + ' ' + never.saves());
+        await wait(20000);
+        never.click();
+        check('library-options: the settings never in: OK is still dropped 20 s on, nothing saved', never.saves() === 0);
+        await wait(10000);
+        never.click();
+        check('library-options: pressed again 30 s after the first dropped OK, it goes through (a Jellyfin that no longer marks the settings in)', never.saves() === 1, never.saves());
         const add = await libraryEditor(['library-options'], { add: true });
         add.click();
         check('library-options: the Add library dialog is left alone', add.saves() === 1 && add.count() === 0);
@@ -6486,12 +6486,11 @@ async function speedChanges(fixes, opts = {}) {
         const c = await libraryEditor('f=&c=library-options');
         c.click();
         await wait(50);
+        check('library-options: checking: OK before the settings are in is the bug, and dropped', checksOf(c) === 'library-options:bug' && c.saves() === 0 && c.count() === 1, checksOf(c) + ' ' + c.saves());
         c.ready();
-        await wait(150);
-        check('library-options: checking: OK before the settings are in is the bug, and held', checksOf(c) === 'library-options:bug' && c.saves() === 1 && c.count() === 1, checksOf(c) + ' ' + c.saves());
         c.click();
         await wait(50);
-        check('library-options: checking: OK with the settings in tells nothing', checksOf(c) === 'library-options:bug' && c.saves() === 2);
+        check('library-options: checking: OK with the settings in tells nothing, goes through', checksOf(c) === 'library-options:bug' && c.saves() === 1);
         const wt = await libraryEditor('f=&c=&w=library-options');
         wt.ready();
         wt.click();
@@ -6500,10 +6499,7 @@ async function speedChanges(fixes, opts = {}) {
         const wb = await libraryEditor('f=&c=&w=library-options');
         wb.click();
         await wait(50);
-        check('library-options: watching: OK before the settings are in is reported, held, and the fix is on from then', checksOf(wb) === 'library-options:bug' && wb.saves() === 0 && modeOf(wb.w, 'library-options') === 'fix', checksOf(wb) + ' ' + wb.saves() + ' ' + modeOf(wb.w, 'library-options'));
-        wb.ready();
-        await wait(150);
-        check('library-options: watching: the held OK goes through once they are in', wb.saves() === 1 && wb.count() === 1);
+        check('library-options: watching: OK before the settings are in is reported, dropped, and the fix is on from then', checksOf(wb) === 'library-options:bug' && wb.saves() === 0 && wb.count() === 1 && modeOf(wb.w, 'library-options') === 'fix', checksOf(wb) + ' ' + wb.saves() + ' ' + modeOf(wb.w, 'library-options'));
     });
 
     // ================================================================ home-rows (#8498, #8543)

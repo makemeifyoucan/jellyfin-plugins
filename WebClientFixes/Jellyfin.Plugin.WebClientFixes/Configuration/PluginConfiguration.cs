@@ -144,7 +144,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether a library added while a library scan runs, which Jellyfin leaves unscanned once that scan has listed the libraries, gets its scan once that scan ends, which Jellyfin had dropped.</summary>
     public bool FixLibraryAddScan { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether OK in Manage library waits until the library's saved settings are in the form, which jellyfin-web lets it save over half-loaded, wiping them (jellyfin-web #8955).</summary>
+    /// <summary>Gets or sets a value indicating whether OK in Manage library does nothing until the library's saved settings are in the form, which jellyfin-web lets it save over half-loaded, wiping them (jellyfin-web #8955).</summary>
     public bool FixLibraryOptions { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether, while the display language isn't the browser's, the server socket and the API client's requests ask the server for the display language, so its text (scheduled tasks, track names) isn't in the browser's (jellyfin #18516, jellyfin-web #8708).</summary>
