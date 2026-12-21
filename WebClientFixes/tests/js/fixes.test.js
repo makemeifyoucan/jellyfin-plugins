@@ -6430,15 +6430,16 @@ async function speedChanges(fixes, opts = {}) {
     });
 
     // ================================================================ library-options (jellyfin-web #8955)
-    // Manage library (mediaLibraryEditor.js, libraryoptionseditor.js v12.4) as a fake: the dialog, its options element,
-    // which gets availableOptions once the editor has put the saved options in (ready()), and OK, whose own listener
-    // (onEditLibrary) counts a save. opts.add: the Add library dialog instead, which has no saved options.
+    // Manage library (mediaLibraryEditor.js, libraryoptionseditor.js v12.4) as a fake: the dialog, its options element
+    // with the editor's form as embed leaves it until its requests come back (empty language and country lists, no
+    // metadata fetchers), which gets availableOptions once the editor has put the saved options in (ready()), and OK,
+    // whose own listener (onEditLibrary) counts a save. opts.add: the Add library dialog instead (no saved options).
     const libraryEditor = async (fixes, opts = {}) => {
         const s = await setup(fixes);
         const { w, doc } = s;
         const dlg = doc.createElement('div');
         dlg.className = opts.add ? 'dialog dlg-librarycreator' : 'dialog dlg-libraryeditor formDialog';
-        dlg.innerHTML = '<div class="formDialogContent"><div class="libraryOptions"></div></div><div class="formDialogFooter"><button is="emby-button" type="button" class="raised btnSubmit button-submit block formDialogFooterItem"><span>Ok</span></button></div>';
+        dlg.innerHTML = '<div class="formDialogContent"><div class="libraryOptions"><select id="selectLanguage"></select><select id="selectCountry"></select><div class="metadataFetchers"></div></div></div><div class="formDialogFooter"><button is="emby-button" type="button" class="raised btnSubmit button-submit block formDialogFooterItem"><span>Ok</span></button></div>';
         doc.body.appendChild(dlg);
         const ok = dlg.querySelector('.btnSubmit'), label = ok.querySelector('span');
         let saves = 0;
@@ -6493,23 +6494,15 @@ async function speedChanges(fixes, opts = {}) {
         check('library-options: off: OK goes through as Jellyfin has it', off.saves() === 1);
     });
     test('library-options', async check => {
-        const c = await libraryEditor('f=&c=library-options');
-        c.click();
-        await wait(50);
-        check('library-options: checking: OK before the settings are in is the bug, and dropped', checksOf(c) === 'library-options:bug' && c.saves() === 0 && c.count() === 1, checksOf(c) + ' ' + c.saves());
-        c.ready();
-        c.click();
-        await wait(50);
-        check('library-options: checking: OK with the settings in tells nothing, goes through', checksOf(c) === 'library-options:bug' && c.saves() === 1);
-        const wt = await libraryEditor('f=&c=&w=library-options');
-        wt.ready();
-        wt.click();
-        await wait(50);
-        check('library-options: watching: OK with the settings in tells nothing, goes through', checksOf(wt) === '' && wt.saves() === 1 && modeOf(wt.w, 'library-options') === 'watch');
-        const wb = await libraryEditor('f=&c=&w=library-options');
-        wb.click();
-        await wait(50);
-        check('library-options: watching: OK before the settings are in is reported, dropped, and the fix is on from then', checksOf(wb) === 'library-options:bug' && wb.saves() === 0 && wb.count() === 1 && modeOf(wb.w, 'library-options') === 'fix', checksOf(wb) + ' ' + wb.saves() + ' ' + modeOf(wb.w, 'library-options'));
+        // A Jellyfin whose Manage library no longer has the editor's form this knows: OK is left alone, never dead.
+        const odd = await libraryEditor(['library-options']);
+        odd.dlg.querySelector('.libraryOptions').innerHTML = '<div class="metadataSettings"></div>';
+        odd.click();
+        check('library-options: a Manage library without the editor form it knows: OK goes through', odd.saves() === 1 && odd.count() === 0, odd.saves());
+        const none = await libraryEditor(['library-options']);
+        none.dlg.querySelector('.libraryOptions').remove();
+        none.click();
+        check('library-options: no options element at all: OK goes through', none.saves() === 1, none.saves());
     });
 
     // ================================================================ home-rows (#8498, #8543)
