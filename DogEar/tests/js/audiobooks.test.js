@@ -9638,6 +9638,52 @@ run(async () => {
         w.close();
     }
     {
+        // Round 9: a Next that goes nowhere (the queue's last file) after such a chapter: the chapter is still sent again.
+        const { w, doc, hub, pm } = await setup('#/home', { __play: placedPlay });
+        await addAudio(w, multiFiles[2].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        pm.hold('items');
+        doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await waitFor(() => pm.held('items') === 1, 2000);
+        pm.unhold('items');
+        await wait(500);
+        pm.nextTrack();
+        await wait(1000);
+        const stayed = !!hub.item() && hub.item().Id === multiFiles[2].ItemId;
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[0].ItemId, 40000);
+        check('review 0.10 (round 9): a chapter whose play never comes, then a Next with nothing to go to: the start is sent again, and plays',
+            stayed && !!hub.item() && hub.item().Id === multiFiles[0].ItemId, { stayed, item: hub.item() && hub.item().Id });
+        w.close();
+    }
+    {
+        // Round 9: songs play in Jellyfin's player, a book's play never comes, and the listener presses Next: the next song
+        // plays on, the book isn't sent again over it.
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [t.itemFor(multiFiles[0].ItemId)] }); // playbackManager is watched from the first play
+        await wait(300);
+        await t.pm.stop();
+        await wait(300);
+        const songs = [SONG, SONG.replace(/.$/, 'e')];
+        await t.pm.play({ items: songs.map(t.itemFor) });
+        await wait(1000);
+        t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(150);
+        const plays = recordPlays(t.pm);
+        t.pm.hold('items');
+        t.doc.querySelector('.abp-browser [data-book="book1"] [data-card-act="play"]').click();
+        await waitFor(() => t.pm.held('items') === 1, 2000);
+        t.pm.unhold('items');
+        await wait(500);
+        t.pm.nextTrack();
+        await wait(1000);
+        const jf = t.pm.jellyfinPlayer, song = () => (t.pm.currentItem(jf) || {}).Id, second = song() === songs[1];
+        await wait(40000);
+        check('review 0.10 (round 9): a book whose play never comes, then Next in the songs playing: the next song plays on, the book isn\'t sent again',
+            second && plays.length === 1 && song() === songs[1] && playingItem(t) === null, { second, plays: plays.length, song: song(), item: playingItem(t) });
+        t.w.close();
+    }
+    {
         // A start back into the end of the file before, played out into the file it came from within the 8 s: the
         // player told how it went as it began to play, so it isn't sent again.
         const { w, doc, hub, pm } = await setup('#/home');

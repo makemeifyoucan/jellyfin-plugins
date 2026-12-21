@@ -1451,6 +1451,7 @@
             };
             events.on(pm, 'playbackstop', function (e, info) {
                 if (info && info.nextItem) {
+                    moveTaken();
                     changeAt = Date.now();
                     named = info.nextItem.item || info.nextItem;
                     letGoChange = stoppedForAnother(pm, info);
@@ -1459,6 +1460,9 @@
             ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
                 events.on(pm, type, function (e, player) {
                     (firstOn[type] || noop)(pm, player);
+                    if (type === 'playbackstart') {
+                        moveTaken();
+                    }
                     // An older start's report, or error (which names no player, 12.4 line 3529, but follows the play()
                     // of the start it fails): Next pressed as the file loads. The move, its Pause and its change stay.
                     if ((player === self || type === 'playbackerror') && move && startAskedAt < move.at) {
@@ -1639,7 +1643,7 @@
         // item: 12.4 lines 3600-3606). A stop naming nothing leaves the change and its item as noted.
         var named = null;
         var stopEnded = []; // the changes Stops ended ({ item, at, old }): a play of such an item on its way isn't played
-        var lastMove = 0; // when the latest move in Jellyfin's queue was asked (Date.now's ms): hub.lastMove
+        var lastMove = 0, moveAsked = 0; // hub.lastMove, and one asked whose change of item hasn't come yet (moveTaken)
         var move = null; // the latest move under way ({ at, stopped }): once a Stop came, its play isn't played
 
         // A move begins (playbackManager.play is watched in "changes of item"): a Stop before it no longer holds a play
@@ -1822,16 +1826,21 @@
                 var fn = pm[name];
                 if (typeof fn === 'function') {
                     pm[name] = function () {
-                        var m = beginMove();
-                        // With this player holding nothing, a Next is jellyfin-web's own, going on at a file's end
-                        // (onPlaybackStopped, 12.4 line 3599).
-                        if (opts || name !== 'nextTrack') {
-                            lastMove = m.at;
-                        }
+                        var at = beginMove().at;
+                        // A Next with a change past its stop is jellyfin-web's own, going on at an item's end
+                        // (onPlaybackStopped, 12.4 lines 3578 and 3599).
+                        moveAsked = name === 'nextTrack' && changePastStop() ? 0 : at;
                         return fn.apply(this, arguments);
                     };
                 }
             });
+        }
+
+        // The listener's move takes: another item stops for its own, or it starts. One with nothing to go to (Next at the
+        // queue's end) never does.
+        function moveTaken() {
+            lastMove = moveAsked || lastMove;
+            moveAsked = 0;
         }
 
         // ---- a stop during a stream change
@@ -2227,8 +2236,8 @@
             return lastStop;
         };
 
-        // When the listener last moved in Jellyfin's queue (Next, Previous, a queue entry picked; Date.now's ms), the
-        // move over or not, 0 if never: on from any start of DogEar's asked before it.
+        // When the listener's last move in Jellyfin's queue (Next, Previous, a queue entry picked) that went to an item
+        // was asked (Date.now's ms), 0 if none was: they went on from any start of DogEar's asked before it.
         hub.lastMove = function () {
             return lastMove;
         };

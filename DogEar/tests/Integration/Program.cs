@@ -1998,6 +1998,7 @@ foreach (var (kind, dirName, ext, first, second) in new[]
     ("AAC files of two sample rates and channel counts", "Mixed Rates", ".m4a", new[] { "-c:a", "aac" }, new[] { "-c:a", "aac", "-ar", "22050", "-ac", "2" }),
     ("FLAC files of two bit depths", "Mixed Depths", ".flac", new[] { "-c:a", "flac", "-sample_fmt", "s16" }, new[] { "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24" }),
     ("Vorbis files of two qualities", "Mixed Qualities", ".ogg", new[] { "-c:a", "libvorbis", "-q:a", "0" }, new[] { "-c:a", "libvorbis", "-q:a", "9" }),
+    ("Vorbis files of two qualities in Matroska (no bit rate told)", "Mixed Matroska", ".mka", new[] { "-c:a", "libvorbis", "-q:a", "0" }, new[] { "-c:a", "libvorbis", "-q:a", "9" }),
 })
 {
     var mixDir = Path.Combine(work, "Author", dirName);

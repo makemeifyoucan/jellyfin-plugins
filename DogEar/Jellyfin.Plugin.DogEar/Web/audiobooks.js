@@ -2198,6 +2198,10 @@
             setTimeout(function () { startTimedOut(w); }, underWay); // until jellyfin-web gives up at the latest
             return;
         }
+        if (hub.moving() > w.at) {
+            setTimeout(function () { startTimedOut(w); }, START_MS); // a move asked since: whether it goes anywhere
+            return;
+        }
         diag('not started', { ms: Date.now() - w.plan.pressedAt, retry: w.retry.tried });
         if (!w.retry.tried) {
             w.retry.tried = true;
