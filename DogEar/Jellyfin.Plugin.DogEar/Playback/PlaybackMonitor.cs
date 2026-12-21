@@ -171,7 +171,13 @@ public sealed class PlaybackMonitor : IHostedService
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
                 if (_books.StartedPlaying(book, u, e.Session.DeviceId))
                 {
-                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new HashSet<string>(StringComparer.Ordinal) { e.PlaySessionId ?? string.Empty });
+                    var newPlay = new HashSet<string>(StringComparer.Ordinal);
+                    if (!string.IsNullOrEmpty(e.PlaySessionId))
+                    {
+                        newPlay.Add(e.PlaySessionId);
+                    }
+
+                    _startedOver.Set((u.Id, e.Session.Id, book.Id), newPlay);
                 }
 
                 FinishPrevious(book, u, e.Session.Id, item.Id);
@@ -467,7 +473,7 @@ public sealed class PlaybackMonitor : IHostedService
         var jumpPending = released || (jump is not null && Covers(jump, e.Item.Id, pos)); // the jump as it was before this report
         foreach (var user in e.Users)
         {
-            if (_startedOver.Count > 0 && !string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing
+            if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing && _startedOver.Count > 0
                 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook)
             {
                 lock (_lateStop)

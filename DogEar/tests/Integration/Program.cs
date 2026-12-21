@@ -1005,7 +1005,7 @@ ResetLateStop();
 // Clears what the monitor keeps for a late Stop, by reflection (some hold private types; a field this version lacks is skipped).
 void ResetLateStop()
 {
-    foreach (var name in new[] { "_starts", "_completeStops", "_landed", "_startedOver", "_playIds" })
+    foreach (var name in new[] { "_starts", "_completeStops", "_landed", "_startedOver" })
     {
         if (typeof(PlaybackMonitor).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic) is null)
         {
