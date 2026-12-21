@@ -1005,7 +1005,7 @@ ResetLateStop();
 // Clears what the monitor keeps for a late Stop, by reflection (some hold private types; a field this version lacks is skipped).
 void ResetLateStop()
 {
-    foreach (var name in new[] { "_starts", "_completeStops", "_landed", "_startedOver", "_playIds" })
+    foreach (var name in new[] { "_starts", "_completeStops", "_landed", "_startedOver", "_playIds", "_plays" })
     {
         if (typeof(PlaybackMonitor).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic) is null)
         {
@@ -3017,6 +3017,54 @@ Started(againFiles[0], phone);
 await Task.Delay(100);
 Check("start over: asked of a device not known: any device's start clears it", !svc.GetResume(relisten, user).IsStarted);
 Raise("PlaybackStopped", Stop(againFiles[0], 7));
+
+// ---------- a report, or Jellyfin's idle Stop, after the play stopped (dogear-idle-stop-after-late-report-moves-place,
+// seen live 21 Dec): a report sent before the Stop and handled after it restarts Jellyfin's automated reports
+// (SessionManager.cs 12.4 line 965), so 5-10 min later its idle check raises a second Stop at that report's place
+// (CheckForIdlePlayback, lines 639-662). Neither is the place: found, the place went back to the late report's, and the
+// idle Stop wrote it over the place reached on another device meanwhile.
+PlaybackProgressEventArgs ReportOn(SessionInfo on, double minutes) => new() { Item = againFiles[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, Session = on };
+PlaybackStopEventArgs StopOn(SessionInfo on, double minutes) => new() { Item = againFiles[0], Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, Session = on };
+long? PlaceOfFirst() => store.Get(user.Id, againFiles[0].Id)?.P;
+var stoppedClock = PlaybackMonitor.ListeningClock;
+var stoppedNow = DateTime.UtcNow;
+PlaybackMonitor.ListeningClock = () => stoppedNow;
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", ReportOn(session, 1));
+Raise("PlaybackStopped", StopOn(session, 2));
+Raise("PlaybackProgress", ReportOn(session, 1.5)); // sent before the Stop, handled after it
+Check("stopped play: its report handled after its Stop isn't the place", PlaceOfFirst() == TimeSpan.FromMinutes(2).Ticks, PlaceOfFirst()?.ToString());
+Started(againFiles[0], phone);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", ReportOn(phone, 3));
+Raise("PlaybackStopped", StopOn(phone, 3.5));
+stoppedNow += TimeSpan.FromMinutes(8);
+Raise("PlaybackStopped", StopOn(session, 1.5), arrived: false); // Jellyfin's idle Stop: no request
+Check("stopped play: Jellyfin's idle Stop after it doesn't write over the place reached on another device",
+    PlaceOfFirst() == TimeSpan.FromMinutes(3.5).Ticks, PlaceOfFirst()?.ToString());
+
+// Started again there, the device's reports are the place again.
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", ReportOn(session, 1));
+Check("stopped play: started again, its reports are the place", PlaceOfFirst() == TimeSpan.FromMinutes(1).Ticks, PlaceOfFirst()?.ToString());
+
+// A Stop that comes right after a new start of the file there may be the late Stop of the play before it (a transcoded
+// play's Stop waits for its transcode to end: 1.5 s or more): the new play's reports still count.
+Raise("PlaybackProgress", ReportOn(session, 4));
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromSeconds(2);
+Raise("PlaybackStopped", StopOn(session, 4.1), arrived: false);
+stoppedNow += TimeSpan.FromSeconds(30);
+Raise("PlaybackProgress", ReportOn(session, 0.5));
+Check("stopped play: a Stop right after a new start doesn't stop that play's reports counting", PlaceOfFirst() == TimeSpan.FromMinutes(0.5).Ticks, PlaceOfFirst()?.ToString());
+Raise("PlaybackStopped", StopOn(session, 0.6));
+PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
 var soloPath = $"{Root}/Ursula K. Le Guin/The Dispossessed";
