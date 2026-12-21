@@ -1098,6 +1098,18 @@ Check("folder play paused during the wait: an idle Stop with no position doesn't
 // Play's own report isn't written as the place either: if the jump never lands, the place is still file 2.
 Check("folder play paused during the wait: Play's report isn't written as the place", svc.GetResume(mist, user).FileIndex == 1, svc.GetResume(mist, user).FileIndex.ToString());
 
+// File 1 never heard with DogEar, the place set in file 2 alone: Jellyfin dates file 1 "last played" as it starts
+// (SessionManager.cs 12.4 lines 844-855), before the event DogEar resumes from. That date is the start itself, not a
+// place: the folder play still jumps to file 2 (dogear-folder-jump-no-file1-record).
+store.Remove(user.Id, new[] { ch[0].Id });
+svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks + TimeSpan.FromSeconds(3).Ticks, false);
+var file1Data = userData.TryGetValue((user.Id, ch[0].Id), out var keptFile1Data) ? keptFile1Data : null;
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), PlaybackPositionTicks = 0, PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+var heldNoRecord = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play from file 1 never heard with DogEar: Jellyfin's date of this very start doesn't stop the jump",
+    heldNoRecord && JumpedTo(1), $"{heldNoRecord} {sentPlay.Count} {svc.GetResume(mist, user).FileIndex}");
+if (file1Data is null) { userData.Remove((user.Id, ch[0].Id)); } else { userData[(user.Id, ch[0].Id)] = file1Data; }
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
 svc.SetFileProgress(mist, user, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false);
 

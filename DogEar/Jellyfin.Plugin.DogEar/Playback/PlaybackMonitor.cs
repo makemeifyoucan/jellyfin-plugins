@@ -23,6 +23,10 @@ public sealed class PlaybackMonitor : IHostedService
 {
     private static readonly long StartedAtBeginningTicks = TimeSpan.FromSeconds(10).Ticks;
 
+    // How long before a start's event Jellyfin may have dated the file for it (the start's request, then DeviceTurns'
+    // lookup: DeviceTurns.LookupLimit).
+    private static readonly TimeSpan StartDateSlack = TimeSpan.FromSeconds(10);
+
     // The fastest a book plays (BooksController.MaxSpeed): how far a play can have got since its start (StartedOver).
     private const double FastestSpeed = 4;
 
@@ -196,7 +200,7 @@ public sealed class PlaybackMonitor : IHostedService
             return; // the client already resumed (e.g. native Resume button)
         }
 
-        Resume(e.Session, book, user, item, turn, false);
+        Resume(e.Session, book, user, item, turn, DateTime.UtcNow, false);
     }
 
     // Whether that start reached Jellyfin before the jump's (a jump with no number, or a start with none, is not).
@@ -205,7 +209,7 @@ public sealed class PlaybackMonitor : IHostedService
     // Resumes the book where the listener is, as it starts, or as file 1 plays again after the jump held (released, with
     // the held jump's start). Only while that start is still its device's latest (checked and armed in one step, so a
     // late, older start can't replace a newer start's jump); a start with no number arms nothing.
-    private void Resume(SessionInfo session, Book book, User user, AudioBook item, Turn? turn, bool released)
+    private void Resume(SessionInfo session, Book book, User user, AudioBook item, Turn? turn, DateTime startedAt, bool released)
     {
         if (turn is null)
         {
@@ -214,7 +218,9 @@ public sealed class PlaybackMonitor : IHostedService
 
         var config = Plugin.Config;
         var startedIndex = book.IndexOf(item.Id);
-        var rp = _books.GetResume(book, user);
+        // Jellyfin dates the file "last played" as it starts (SessionManager.cs v12.4 lines 844-855), before this event:
+        // that date is this start, not a place (dogear-folder-jump-no-file1-record).
+        var rp = _books.GetResume(book, user, item.Id, startedAt - StartDateSlack);
         if (!rp.IsStarted || rp.IsFinished || startedIndex < 0)
         {
             return;
@@ -233,8 +239,8 @@ public sealed class PlaybackMonitor : IHostedService
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
         {
             // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
-            var plan = _books.BuildPlan(book, user, null, null, false);
-            var jump = new PendingJump(user.Id, item.Id) { Turn = turn };
+            var plan = _books.PlanAt(book, rp);
+            var jump = new PendingJump(user.Id, item.Id) { Turn = turn, StartedAt = startedAt };
             if (!_turns.IfLive(turn, item.Id, () => _jumps.Set(session.Id, jump)))
             {
                 return;
@@ -421,7 +427,7 @@ public sealed class PlaybackMonitor : IHostedService
             return false;
         }
 
-        Resume(session, book, user, item, jump.Turn, true);
+        Resume(session, book, user, item, jump.Turn, jump.StartedAt, true);
         return true;
     }
 
@@ -642,6 +648,9 @@ public sealed class PlaybackMonitor : IHostedService
         public Guid ItemId { get; } = itemId;
 
         public Turn? Turn { get; init; }
+
+        // When the start that armed it came: its release resumes as of then.
+        public DateTime StartedAt { get; init; }
 
         public long PausedAt
         {

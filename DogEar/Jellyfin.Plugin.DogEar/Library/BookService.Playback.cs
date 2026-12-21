@@ -59,7 +59,16 @@ public sealed partial class BookService
             return plan;
         }
 
-        var rp = GetResume(book, user);
+        return PlanAt(book, GetResume(book, user));
+    }
+
+    /// <summary>
+    /// Builds the queue that resumes the book at this place: from the start of the story when it is finished or not
+    /// started.
+    /// </summary>
+    public PlayPlanDto PlanAt(Book book, ResumePoint rp)
+    {
+        var plan = new PlayPlanDto { BookId = book.Id, ItemIds = book.Files.Select(f => f.Id).ToArray() };
         if (rp.IsFinished || !rp.IsStarted)
         {
             return StartOfStory(book, plan); // finished: start again

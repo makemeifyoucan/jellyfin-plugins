@@ -176,8 +176,15 @@ public sealed partial class BookService
 
     public ResumePoint GetResume(Book book, User user) => ResumeCalculator.Calculate(FileInputs(book, user));
 
+    /// <summary>
+    /// The user's place in the book as one of its files starts: Jellyfin's "last played" date of that file from
+    /// <paramref name="since"/> on is the start's own (Jellyfin writes it as the file starts), not the listener's place.
+    /// </summary>
+    public ResumePoint GetResume(Book book, User user, Guid startedId, DateTime since) =>
+        ResumeCalculator.Calculate(FileInputs(book, user, startedId, since));
+
     // What is known of the user's progress in each of the book's files, in order: what ResumeCalculator works from.
-    private List<FileProgressInput> FileInputs(Book book, User user)
+    private List<FileProgressInput> FileInputs(Book book, User user, Guid? startedId = null, DateTime since = default)
     {
         var inputs = new List<FileProgressInput>(book.Files.Count);
         var positions = _store.Get(user.Id, book.Files.Select(f => f.Id).ToList());
@@ -188,6 +195,10 @@ public sealed partial class BookService
             // Jellyfin's copy counts only where the plugin has no record of its own (ResumeCalculator), so it isn't asked
             // for otherwise.
             var jf = tracked is null ? _watch.Get(user, f) : default;
+            if (f.Id == startedId && jf.LastPlayedUtc >= since)
+            {
+                jf = jf with { LastPlayedUtc = null };
+            }
             inputs.Add(new FileProgressInput
             {
                 RuntimeTicks = f.RunTimeTicks ?? 0,
