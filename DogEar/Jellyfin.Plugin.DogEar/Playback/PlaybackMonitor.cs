@@ -63,11 +63,11 @@ public sealed class PlaybackMonitor : IHostedService
     // FinishPrevious would have.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _starts = new(LateStopWindow, 1000);
 
-    // Each device's play of a book file, by user and session: when it started, whether it has carried a play session id,
-    // and its last Stop from the client (null: none since a report or the start); kept 12 h, as long as a play can last. A report handled after its Stop restarts
-    // Jellyfin's automated reports, so its idle check raises a second Stop at that report's place 5-10 min later
-    // (SessionManager.cs v12.4 lines 965, 639-662; dogear-idle-stop-after-late-report-moves-place): LateReport and
-    // NoteStop keep both from being the place.
+    // Each device's play of a book file, by user and session: when it started, whether it has carried a play session
+    // id, and its last Stop from the client (null: none since a report or the start); kept 12 h, as long as a play can
+    // last. A report handled after its Stop restarts Jellyfin's automated reports, so its idle check raises a second Stop
+    // at that report's place 5-10 min later (SessionManager.cs v12.4 lines 965, 639-662;
+    // dogear-idle-stop-after-late-report-moves-place): LateReport and NoteStop keep both from being the place.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
 
     // Each play session's last report, to count the time listened between it and the next (see ListeningCounter). Kept
@@ -684,20 +684,21 @@ public sealed class PlaybackMonitor : IHostedService
                 return true;
             }
 
-            if (play.Stopped is not null || (id.Length > 0 && !play.CarriedId))
+            var next = play with { CarriedId = play.CarriedId || id.Length > 0, Stopped = null };
+            if (next != play)
             {
-                _plays.Set(key, new Play(play.StartedAt, play.CarriedId || id.Length > 0, null));
+                _plays.Set(key, next);
             }
 
             return false;
         }
     }
 
-    // Notes a client's Stop of a play whose start came (_plays); false for Jellyfin's idle Stop after a late report. That
-    // Stop carries no play session id (SessionManager.cs v12.4 lines 655-662) and comes at the late report's place
-    // (SessionInfo.cs line 392), while the client's Stop stands (no report of the play since but late ones), at or short
-    // of it. A Stop with no id, of a play that carried one, is Jellyfin's idle Stop: never noted, as no report sent before
-    // it comes after it, 5 minutes on. Nor is a Stop within LateStopWindow of the start: it may be the late Stop of the
+    // Notes a client's Stop of a play whose start came (_plays). Jellyfin's idle Stop carries no play session id
+    // (SessionManager.cs v12.4 lines 655-662) and comes at the last report's place (SessionInfo.cs line 392): a Stop with
+    // no id at or short of a standing client Stop (no report of the play since but late ones) is its idle Stop after a
+    // late report (false: not to count); one of a play that carried an id is never noted, as no report sent before it
+    // comes after it, 5 minutes on. Nor is a Stop within LateStopWindow of the start: it may be the late Stop of the
     // play before (transcoded). Known limit: a late Stop of the play before past that window, from a client keeping one
     // play session id for both plays, is noted.
     private bool NoteStop((Guid User, string Session, Guid Item) key, long ticks, string? playId)
@@ -708,14 +709,17 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         var id = playId ?? string.Empty;
-        if (id.Length == 0 && play.Stopped is { } stop && ticks <= stop.Ticks)
+        if (id.Length == 0)
         {
-            return false;
-        }
+            if (play.Stopped is { } stop && ticks <= stop.Ticks)
+            {
+                return false;
+            }
 
-        if (id.Length == 0 && play.CarriedId)
-        {
-            return true;
+            if (play.CarriedId)
+            {
+                return true;
+            }
         }
 
         var now = ListeningClock();
