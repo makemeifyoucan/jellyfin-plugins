@@ -1005,7 +1005,7 @@ ResetLateStop();
 // Clears what the monitor keeps for a late Stop, by reflection (some hold private types; a field this version lacks is skipped).
 void ResetLateStop()
 {
-    foreach (var name in new[] { "_starts", "_completeStops", "_landed", "_startedOver" })
+    foreach (var name in new[] { "_starts", "_completeStops", "_landed", "_startedOver", "_playIds" })
     {
         if (typeof(PlaybackMonitor).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic) is null)
         {
@@ -2901,6 +2901,26 @@ foreach (var (label, report) in new[] { ("never seen", (string?)null), ("reporte
     Check($"start over: the play before {label}: its late Stop isn't the place", !svc.GetResume(relisten, user).IsStarted,
         $"{svc.GetResume(relisten, user).FileIndex}");
 }
+
+// The new play's Stop with a stream id no report carried yet (a seek in a transcode, stopped before the new stream's
+// first report: playbackmanager.js 12.4 lines 1803-1813) while the play before's id is known: it is the new play's place.
+Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-known"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-start");
+Raise("PlaybackStopped", StopOf(againFiles[0], 40, "new-unreported"));
+Check("start over: the new play's Stop with an id not yet reported, the play before's id known, is the place",
+    store.Get(user.Id, againFiles[0].Id)?.P == TimeSpan.FromSeconds(40).Ticks, $"{store.Get(user.Id, againFiles[0].Id)?.P}");
+
+// A report of the play before handled after the new start's event (a start is raised on the thread pool, a report at
+// once: SessionManager.cs 12.4 lines 830, 961) doesn't make its late Stop the new play's.
+svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-straggler"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-after-straggler");
+Raise("PlaybackProgress", Prog(againFiles[1], 9.5, playSessionId: "old-straggler")); // written itself: dogear-start-over-late-report-of-play-before
+Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-straggler"));
+Check("start over: the play before's report after the new start: its late Stop still isn't the place",
+    store.Get(user.Id, againFiles[1].Id)?.P != TimeSpan.FromMinutes(10).Ticks, $"{store.Get(user.Id, againFiles[1].Id)?.P}");
 
 // A client that keeps one play session id for consecutive plays: the new play's Stop is its own place.
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "same-id"));

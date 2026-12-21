@@ -45,13 +45,15 @@ public sealed class PlaybackMonitor : IHostedService
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
 
     // A "Play from beginning" carried out at a start (BookService.StartedPlaying), by user, session and book, for
-    // LateStopWindow, with the play session ids the new play has carried: its start's and its reports' (a stream change,
-    // as at a seek in a transcode, takes a new one: playbackmanager.js v12.4 line 1672, MediaInfoHelper.cs v12.4 line
-    // 132). The Stop of the play before it on that device can come after the start when it was transcoded
+    // LateStopWindow. The Stop of the play before it on that device can come after the start when it was transcoded
     // (PlaystateController.cs v12.4 lines 251-258), with a play session id of its own then (lines 252-255), and isn't the
-    // place (dogear-play-from-beginning-late-stop): a Stop with an id the new play never carried is that play's. Any
-    // later start of the book there drops it. Changed under _lateStop.
-    private readonly ExpiringCache<(Guid User, string Session, Guid Book), HashSet<string>> _startedOver = new(LateStopWindow, 1000);
+    // place (dogear-play-from-beginning-late-stop). See StartOver for which Stop is that play's. Any later start of the
+    // book there drops it. Changed under _lateStop.
+    private readonly ExpiringCache<(Guid User, string Session, Guid Book), StartOver> _startedOver = new(LateStopWindow, 1000);
+
+    // The latest play session id each device's book plays carried, by user and session, from starts and reports that
+    // have one: the play before a "Play from beginning" (StartOver.Before).
+    private readonly ExpiringCache<(Guid User, string Session), string> _playIds = new(TimeSpan.FromHours(12), 1000);
 
     // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
     // whose queue moved on; another device's play of the same book is its own): a complete stop of the file before one
@@ -169,15 +171,15 @@ public sealed class PlaybackMonitor : IHostedService
             lock (_lateStop)
             {
                 _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
+                var before = _playIds.TryGet((u.Id, e.Session.Id), out var id) ? id : null;
                 if (_books.StartedPlaying(book, u, e.Session.DeviceId))
                 {
-                    var newPlay = new HashSet<string>(StringComparer.Ordinal);
-                    if (!string.IsNullOrEmpty(e.PlaySessionId))
-                    {
-                        newPlay.Add(e.PlaySessionId);
-                    }
+                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(before, e.PlaySessionId));
+                }
 
-                    _startedOver.Set((u.Id, e.Session.Id, book.Id), newPlay);
+                if (!string.IsNullOrEmpty(e.PlaySessionId))
+                {
+                    _playIds.Set((u.Id, e.Session.Id), e.PlaySessionId);
                 }
 
                 FinishPrevious(book, u, e.Session.Id, item.Id);
@@ -473,14 +475,17 @@ public sealed class PlaybackMonitor : IHostedService
         var jumpPending = released || (jump is not null && Covers(jump, e.Item.Id, pos)); // the jump as it was before this report
         foreach (var user in e.Users)
         {
-            if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing && _startedOver.Count > 0
-                && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook)
+            if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing)
             {
-                lock (_lateStop)
+                _playIds.Set((user.Id, playing.Id), e.PlaySessionId);
+                if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook)
                 {
-                    if (_startedOver.TryGet((user.Id, playing.Id, playingBook.Id), out var newPlay))
+                    lock (_lateStop)
                     {
-                        newPlay.Add(e.PlaySessionId);
+                        if (_startedOver.TryGet((user.Id, playing.Id, playingBook.Id), out var startOver))
+                        {
+                            startOver.Carried(e.PlaySessionId);
+                        }
                     }
                 }
             }
@@ -588,8 +593,7 @@ public sealed class PlaybackMonitor : IHostedService
             }
 
             if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
-                && !string.IsNullOrEmpty(e.PlaySessionId) && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var newPlay)
-                && !newPlay.Contains(e.PlaySessionId))
+                && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(e.PlaySessionId))
             {
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
             }
@@ -639,6 +643,36 @@ public sealed class PlaybackMonitor : IHostedService
     private static bool IsLastFile(Book? book, Guid itemId) => book is not null && book.IndexOf(itemId) == book.Files.Count - 1;
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);
+
+    // A "Play from beginning" carried out: the play session id the device's play before it last carried (Before: null
+    // when not seen, or when it is the new play's own, a client keeping one id), and the ids the new play has carried
+    // (its start's, its reports'): a stream change, as at a seek in a transcode, takes a new one (playbackmanager.js v12.4
+    // line 1672, MediaInfoHelper.cs v12.4 line 132). A late Stop always carries one (PlaystateController.cs v12.4 lines
+    // 252-255). A Stop is the play before's when it carries Before, or, with Before not known, an id the new play never
+    // carried. A report with Before is that play's, handled late. Used under _lateStop.
+    private sealed class StartOver
+    {
+        private readonly HashSet<string> _new = new(StringComparer.Ordinal);
+
+        public StartOver(string? before, string? start)
+        {
+            Before = before == start ? null : before;
+            Carried(start);
+        }
+
+        public string? Before { get; }
+
+        public void Carried(string? id)
+        {
+            if (!string.IsNullOrEmpty(id) && id != Before)
+            {
+                _new.Add(id);
+            }
+        }
+
+        public bool OfPlayBefore(string? id) =>
+            !string.IsNullOrEmpty(id) && !_new.Contains(id) && (Before is null || id == Before);
+    }
 
     // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
     // paused (-1: not paused), whether it is held, when it was sent (ticks, 0: not yet), and its start's number (null: put
