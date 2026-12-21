@@ -29,7 +29,7 @@ public sealed partial class BookService
     /// </summary>
     public PlayPlanDto BuildPlan(Book book, User user, int? chapterIndex, long? bookPositionTicks, bool fromStart)
     {
-        var plan = new PlayPlanDto { BookId = book.Id, ItemIds = book.Files.Select(f => f.Id).ToArray() };
+        var plan = NewPlan(book);
         if (fromStart)
         {
             return StartOfStory(book, plan);
@@ -59,7 +59,16 @@ public sealed partial class BookService
             return plan;
         }
 
-        var rp = GetResume(book, user);
+        return PlanAt(book, GetResume(book, user));
+    }
+
+    /// <summary>
+    /// Builds the queue that resumes the book at this place: from the start of the story when it is finished or not
+    /// started.
+    /// </summary>
+    public PlayPlanDto PlanAt(Book book, ResumePoint rp)
+    {
+        var plan = NewPlan(book);
         if (rp.IsFinished || !rp.IsStarted)
         {
             return StartOfStory(book, plan); // finished: start again
@@ -69,6 +78,9 @@ public sealed partial class BookService
         plan.StartPositionTicks = SmartRewind.ResumeAt(rp, DateTime.UtcNow);
         return plan;
     }
+
+    // A plan of the whole book's files, from its first.
+    private static PlayPlanDto NewPlan(Book book) => new() { BookId = book.Id, ItemIds = book.Files.Select(f => f.Id).ToArray() };
 
     // A book played from the beginning starts after its opening credits when credits are skipped.
     private PlayPlanDto StartOfStory(Book book, PlayPlanDto plan)
@@ -173,11 +185,15 @@ public sealed partial class BookService
     /// A file of the book started playing for the user on this device: carries out their "Play from beginning", if one
     /// waits for it there. A start on another device (Jellyfin's own Resume elsewhere) leaves their place and the wait.
     /// </summary>
-    public void StartedPlaying(Book book, User user, string? deviceId)
+    /// <returns>Whether the place was cleared.</returns>
+    public bool StartedPlaying(Book book, User user, string? deviceId)
     {
-        if (_startOvers.TryTake((user.Id, book.Id), asked => asked.Length == 0 || string.Equals(asked, deviceId, StringComparison.Ordinal)))
+        if (!_startOvers.TryTake((user.Id, book.Id), asked => asked.Length == 0 || string.Equals(asked, deviceId, StringComparison.Ordinal)))
         {
-            ResetProgress(book, user);
+            return false;
         }
+
+        ResetProgress(book, user);
+        return true;
     }
 }
