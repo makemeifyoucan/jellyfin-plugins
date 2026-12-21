@@ -1005,7 +1005,7 @@ ResetLateStop();
 // Clears what the monitor keeps for a late Stop, by reflection (some hold private types; a field this version lacks is skipped).
 void ResetLateStop()
 {
-    foreach (var name in new[] { "_starts", "_completeStops", "_landed", "_startedOver" })
+    foreach (var name in new[] { "_starts", "_completeStops", "_landed", "_startedOver", "_playIds" })
     {
         if (typeof(PlaybackMonitor).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic) is null)
         {
@@ -1137,6 +1137,41 @@ var heldLateEvent = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 never heard with DogEar: the start's event 15 s after Jellyfin's date still jumps",
     heldLateEvent && JumpedTo(1), $"{heldLateEvent} {sentPlay.Count} {svc.GetResume(mist, user).FileIndex}");
+// File 1 marked played in Jellyfin, with no record of DogEar's: Jellyfin doesn't date it at the start, but every report
+// of the held play dates it again, played or not (SessionManager.cs 12.4 lines 981-985; it stays played: UserDataManager.cs
+// 12.4 lines 455-529). Those dates are this play's own too: the jump goes to the place in file 3, not to file 2 after a
+// "finished" file 1.
+store.Remove(user.Id, new[] { ch[0].Id });
+store.Set(user.Id, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false, heardUtc: DateTime.UtcNow.AddMinutes(-2));
+store.Set(user.Id, ch[2].Id, TimeSpan.FromMinutes(5).Ticks, false, heardUtc: DateTime.UtcNow.AddMinutes(-1));
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+var heldPlayedFile1 = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play from file 1 played in Jellyfin alone: the held play's own dates don't move the jump to file 2",
+    heldPlayedFile1 && JumpedTo(2), $"{heldPlayedFile1} {sentPlay.Count} {sentPlay.FirstOrDefault()?.StartIndex}");
+
+// A book of several files heard before DogEar: only Jellyfin keeps its places, files 1 and 2 finished (dated), file 3 at
+// 20:00. Starting file 3 dates it again (SessionManager.cs 12.4 lines 852-855); its place still comes after the files
+// before it: auto-resume seeks there.
+var file2Data = userData.TryGetValue((user.Id, ch[1].Id), out var keptFile2Data) ? keptFile2Data : null;
+var file3Data = userData.TryGetValue((user.Id, ch[2].Id), out var keptFile3Data) ? keptFile3Data : null;
+store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-2) };
+userData[(user.Id, ch[1].Id)] = new UserItemData { Key = ch[1].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-1) };
+userData[(user.Id, ch[2].Id)] = new UserItemData { Key = ch[2].Id.ToString("N"), PlaybackPositionTicks = TimeSpan.FromMinutes(20).Ticks, PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+ResetLateStop();
+sentPlay.Clear(); sentState.Clear();
+svc.ConsumeIntent(user.Id, ch[2].Id); // the last jump's plan marked file 3 as its own for 30 s
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[2], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+var seekedMulti = Sent(() => sentState.Count > 0);
+Check("a book of several files heard before DogEar: the started file's own date doesn't hide its place, auto-resume seeks there",
+    seekedMulti && sentState[0].Command == PlaystateCommand.Seek && sentState[0].SeekPositionTicks > TimeSpan.FromMinutes(19).Ticks,
+    $"{seekedMulti} {sentState.FirstOrDefault()?.SeekPositionTicks}");
+Raise("PlaybackStopped", Stop(ch[2], null));
+sentState.Clear();
+ResetLateStop();
+if (file2Data is null) { userData.Remove((user.Id, ch[1].Id)); } else { userData[(user.Id, ch[1].Id)] = file2Data; }
+if (file3Data is null) { userData.Remove((user.Id, ch[2].Id)); } else { userData[(user.Id, ch[2].Id)] = file3Data; }
 if (file3Kept is null) { store.Remove(user.Id, new[] { ch[2].Id }); } else { svc.SetFileProgress(mist, user, ch[2].Id, file3Kept.P, file3Kept.F); }
 if (file1Data is null) { userData.Remove((user.Id, ch[0].Id)); } else { userData[(user.Id, ch[0].Id)] = file1Data; }
 svc.SetFileProgress(mist, user, ch[0].Id, ch[0].RunTimeTicks ?? 0, true);
@@ -2803,13 +2838,16 @@ Check("start over: cleared once the book starts", !svc.GetResume(relisten, user)
 // The play before it on the same device was transcoded: its Stop is recorded 1.5 s or more late (PlaystateController.cs
 // 12.4 lines 251-258), after the new start. That Stop doesn't bring the old place back, in another file or in the one
 // that starts over; the new play's own Stop is its place (dogear-play-from-beginning-late-stop).
+PlaybackProgressEventArgs OfOldPlay(PlaybackProgressEventArgs report) { report.PlaySessionId = "old-transcode"; return report; }
 svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
+Raise("PlaybackProgress", OfOldPlay(Prog(againFiles[1], 10)));
 Started(againFiles[0]);
 Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-transcode"));
 var lateOtherFile = svc.GetResume(relisten, user).IsStarted;
 svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
+Raise("PlaybackProgress", OfOldPlay(Prog(againFiles[0], 9)));
 Started(againFiles[0]);
 Raise("PlaybackStopped", StopOf(againFiles[0], 9 * 60, "old-transcode"));
 var lateSameFile = svc.GetResume(relisten, user).IsStarted;
@@ -2825,6 +2863,15 @@ Started(againFiles[0]);
 Raise("PlaybackStopped", Stop(againFiles[0], 20));
 Check("start over: the new play's own Stop after moving ahead at once is the place",
     store.Get(user.Id, againFiles[0].Id)?.P == TimeSpan.FromMinutes(20).Ticks, $"{store.Get(user.Id, againFiles[0].Id)?.P}");
+
+// The same in a transcode: the seek changes the stream (playbackmanager.js 12.4 line 1672), with a play session id of its
+// own (MediaInfoHelper.cs 12.4 line 132), neither the start's nor the play's before: its Stop is still the place.
+Raise("PlaybackProgress", OfOldPlay(Prog(againFiles[0], 20)));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0]);
+Raise("PlaybackStopped", StopOf(againFiles[0], 25 * 60, "new-after-seek"));
+Check("start over: the new play's own Stop after a seek changed its transcode's stream is the place",
+    store.Get(user.Id, againFiles[0].Id)?.P == TimeSpan.FromMinutes(25).Ticks, $"{store.Get(user.Id, againFiles[0].Id)?.P}");
 ResetLateStop(); // the stops below come minutes later
 Raise("PlaybackStopped", Stop(againFiles[0], 7));
 svc.StartOverLifetime = TimeSpan.FromMilliseconds(50);
