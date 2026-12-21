@@ -75,6 +75,7 @@ var allItems = new List<BaseItem> { phm }.Concat(ch).ToList();
 
 var findByPathCalls = new HashSet<string>();
 var userData = new Dictionary<(Guid, Guid), UserItemData>();
+Action? onReadUserData = null; // run once at the next GetUserData: something landing between a check and a save
 var sentPlay = new List<PlayRequest>();
 var sentState = new List<PlaystateRequest>();
 var sentLock = new object(); // what the monitor sends from its own thread is added under it (Record)
@@ -207,7 +208,7 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 });
 var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
 {
-    if (m.Name == "GetUserData") { var u = (User)a![0]!; var i = (BaseItem)a[1]!; return userData.TryGetValue((u.Id, i.Id), out var d) ? d : userData[(u.Id, i.Id)] = new UserItemData { Key = i.Id.ToString() }; }
+    if (m.Name == "GetUserData") { var hook = onReadUserData; onReadUserData = null; hook?.Invoke(); var u = (User)a![0]!; var i = (BaseItem)a[1]!; return userData.TryGetValue((u.Id, i.Id), out var d) ? d : userData[(u.Id, i.Id)] = new UserItemData { Key = i.Id.ToString() }; }
     if (m.Name == "SaveUserData" && a!.Length == 5)
     {
         var (u, i, d) = ((User)a[0]!, (BaseItem)a[1]!, (UserItemData)a[2]!);
@@ -2950,11 +2951,11 @@ Check("start over: the new play's own Stop after a seek changed its transcode's 
 // The new play's first report handled before its start's event (Jellyfin raises a start on the thread pool after its
 // consumers, a report at once: SessionManager.cs 12.4 lines 826-834, 961): the play before's late Stop is still its own.
 svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
-Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-transcode"));
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-before-early-start"));
 svc.AwaitStartOver(relisten, user, "dev1");
 Raise("PlaybackProgress", Prog(againFiles[0], 0.01, playSessionId: "new-early"));
 Started(againFiles[0], playId: "new-early");
-Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-transcode"));
+Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-before-early-start"));
 var lateAfterEarlyReport = svc.GetResume(relisten, user).IsStarted;
 Raise("PlaybackStopped", StopOf(againFiles[0], 30, "new-early"));
 Check("start over: the new play's report before its start: the play before's late Stop still isn't the place, the new one's is",
@@ -3010,6 +3011,50 @@ Raise("PlaybackProgress", Prog(againFiles[0], 0.5, playSessionId: "new-same-file
 Raise("PlaybackStopped", StopOf(againFiles[0], 45, "new-same-file"));
 Check("start over: ...and the new play's own Stop after it is the place",
     store.Get(user.Id, againFiles[0].Id)?.P == TimeSpan.FromSeconds(45).Ticks, $"{store.Get(user.Id, againFiles[0].Id)?.P}");
+
+// The play before's late Stop in the file that starts over, after the new play's report made a record there: Jellyfin
+// saved the Stop's position (SessionManager.cs 12.4 lines 1187-1199) over the new play's; DogEar's record is put back in
+// Jellyfin's copy, so its pages and other apps don't show the old place.
+svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-near-end"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-near-end");
+Raise("PlaybackProgress", Prog(againFiles[0], 0.5, playSessionId: "new-near-end"));
+JellyfinSaves(againFiles[0], 9.2);
+Raise("PlaybackStopped", StopOf(againFiles[0], 9.2 * 60, "old-near-end"));
+var keptCopy = userData[(user.Id, againFiles[0].Id)];
+Check("start over: the play before's late Stop in the same file after the new play's report: Jellyfin's copy is DogEar's record",
+    store.Get(user.Id, againFiles[0].Id) is { } nearEnd && keptCopy.PlaybackPositionTicks == nearEnd.P && !keptCopy.Played
+    && nearEnd.P == TimeSpan.FromSeconds(30).Ticks, $"{keptCopy.PlaybackPositionTicks} {keptCopy.Played} {store.Get(user.Id, againFiles[0].Id)?.P}");
+
+// The new play's first report handled before its start's event (SessionManager.cs 12.4 lines 826-834, 961), then the play
+// before's report and late Stop: neither is the place.
+svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-before-early"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Raise("PlaybackProgress", Prog(againFiles[0], 0.01, playSessionId: "new-early-2"));
+Started(againFiles[0], playId: "new-early-2");
+JellyfinSaves(againFiles[1], 10.1);
+Raise("PlaybackProgress", Prog(againFiles[1], 10.1, playSessionId: "old-before-early"));
+var stragglerAfterEarly = svc.GetResume(relisten, user).IsStarted;
+JellyfinSaves(againFiles[1], 10.2);
+Raise("PlaybackStopped", StopOf(againFiles[1], 10.2 * 60, "old-before-early"));
+Check("start over: the new play's report before its start, then the play before's report and late Stop: neither is the place",
+    !stragglerAfterEarly && !svc.GetResume(relisten, user).IsStarted, $"{stragglerAfterEarly} {svc.GetResume(relisten, user).FileIndex}");
+
+// A place set (BooksController's SetPosition, outside the playback lock) between the check for a record and the save
+// that puts Jellyfin's copy back: the save isn't the listener's "Mark unplayed", so the new record stays.
+svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-before-set"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-before-set");
+JellyfinSaves(againFiles[1], 10.1);
+onReadUserData = () => svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(3).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[1], 10.1, playSessionId: "old-before-set"));
+onReadUserData = null;
+Check("start over: a place set while the play before's report puts Jellyfin's copy back stays",
+    store.Get(user.Id, againFiles[1].Id)?.P == TimeSpan.FromMinutes(3).Ticks, $"{store.Get(user.Id, againFiles[1].Id)?.P}");
+Raise("PlaybackStopped", Stop(againFiles[0], 0.1));
 
 // A client that keeps one play session id for consecutive plays: the new play's Stop is its own place.
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "same-id"));
