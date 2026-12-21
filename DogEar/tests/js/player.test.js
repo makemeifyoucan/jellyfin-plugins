@@ -159,7 +159,7 @@ async function setup(o = {}) {
     const Player = await w.DogEarPlayer();
     const deps = makeDeps(w, null, { profile: 'profile' in o ? o.profile : browserProfile(), settings: o.settings, features: o.features });
     const player = new Player(deps);
-    // skips: jellyfin-web's fastForward and rewind, which player.js wraps (a skip as a book's file comes).
+    // skips: the fake's fastForward and rewind, which player.js wraps.
     const pm = makePlaybackManager(w, player, Object.assign({ errorDelay: 0, skips: true }, o.pm));
     deps.playbackManager = pm;
     return {
@@ -5885,8 +5885,8 @@ run(async () => {
     // As a Pause (above): a seek or a skip naming no player, or Jellyfin's left with nothing loaded, while a book's file
     // loads goes to that player or none, and is lost (dogear-seek-rate-while-loading-lost). Once the file's play() has
     // come it is passed on naming this player. A speed isn't (audiobooks.js would put the saved one back): it goes on
-    // as it came. seekMs is given 12.4's body here (playbackmanager.js 4019-4022):
-    // the fake's takes the current player whatever is named. fastForward and rewind are the fake's (options.skips,
+    // as it came. seekMs is given 12.4's body here (playbackmanager.js 4019-4022): the
+    // fake's takes the current player whatever is named. fastForward and rewind are the fake's (options.skips,
     // 3974-3995: skips of 30 s and 10 s).
     // A seek before the element can seek is a new stream from there, which interrupts the first one's play() (as for
     // DogEar's own seek of a loading book): the book's start is reported once, for the stream that plays.
@@ -5897,7 +5897,7 @@ run(async () => {
     for (const after of ['idle', 'a song']) {
         seekCalls.forEach(([how, call, at]) => seekCases.push({ after, how, call, at }));
     }
-    // 12.4's body of seekMs (see above), and its seek's throw for Jellyfin's empty player (canPlayerSeek with no stream,
+    // seekMs's body (above), and 12.4's seek's throw for Jellyfin's empty player (canPlayerSeek with no stream,
     // 1686-1694): the fake's seek changes this player's stream whoever is named.
     const jellyfinSeeks = t => {
         const seek = t.pm.seek;

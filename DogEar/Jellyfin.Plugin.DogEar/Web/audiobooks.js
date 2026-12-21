@@ -4035,16 +4035,16 @@
     // Why the server refused, in its own words, or '': Jellyfin's ApiClient and api.upload fail with the response, and
     // DogEar's server answers a refusal with a sentence for the listener ("The chapters changed while these were edited
     // ...: reload the book and edit them again", "Send a JPEG, PNG, GIF or WebP image"): as a JSON string, as text, or
-    // as the Message of a JSON object (a refused Combine). Not shown: an answer with another status than DogEar's, any
-    // other answer that isn't a sentence (a validation error's JSON, a proxy's HTML page), and Jellyfin's own text for
-    // any failed request (jellyfin-server 12.4 ExceptionMiddleware.cs 96-98).
+    // as the Message of a JSON object (a refused Combine). DogEar's refusals are 4xx, 500 for edits it couldn't write
+    // to disk, and 503 while it holds its work or can't read the libraries (R4: DogEarControllerBase, a change under
+    // way), that one always as its { Message }. Not shown: an answer with another status (a proxy's "error code:
+    // 502"), a 503 in any other form (a proxy's), any other answer that isn't a sentence (a validation error's JSON, a
+    // proxy's HTML page), and Jellyfin's own text for any failed request (jellyfin-server 12.4 ExceptionMiddleware.cs
+    // 96-98).
     function reasonOf(err) {
-        var read = '', own = err.status >= 400 && err.status <= 500;
+        var read = '', own = err.status >= 400 && err.status <= 500, held = err.status === 503;
         try {
-            // DogEar's refusals are 4xx, 500 for edits it couldn't write to disk, and 503 while it holds its work or can't
-            // read the libraries (R4: DogEarControllerBase, a change under way), that one always as its { Message }.
-            // Another status isn't its answer (a proxy's "error code: 502"), nor a 503 in any other form (a proxy's).
-            read = own || err.status === 503 ? err.text() : '';
+            read = own || held ? err.text() : '';
         } catch (e) { /* no response, or read already */ }
         return Promise.resolve(read).then(function (text) {
             text = String(text || '').trim();
@@ -4055,6 +4055,7 @@
                 }
                 text = typeof sent === 'string' ? sent : ''; // any other JSON (true, a number, a list) says nothing
             } catch (e) { /* plain text */ }
+            // A held answer (503) counts only as its Message, above.
             return !own || text.length > 300 || /^[{[<]|^Error processing request/.test(text) ? '' : text;
         }, function () { return ''; });
     }
