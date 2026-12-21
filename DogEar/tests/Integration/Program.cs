@@ -1137,18 +1137,17 @@ var heldLateEvent = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 never heard with DogEar: the start's event 15 s after Jellyfin's date still jumps",
     heldLateEvent && JumpedTo(1), $"{heldLateEvent} {sentPlay.Count} {svc.GetResume(mist, user).FileIndex}");
-// File 1 marked played in Jellyfin, with no record of DogEar's, heard to its end yesterday, after the places in files 2
-// and 3: Jellyfin doesn't date a played file again at its start (SessionManager.cs 12.4 lines 850-855), nor at the held
-// play's reports near 0 (UserDataManager.cs 12.4 lines 496-500 count them as 0:00, so SessionManager.cs 981-985 date
-// nothing). That date is the listener's own: the place is the file after it, file 2.
+// File 1 marked played in Jellyfin, with no record of DogEar's, dated after the places in files 2 and 3: here by Jellyfin's
+// idle Stop with no position, which marks it played and dates it (SessionManager.cs 12.4 lines 1193-1201) though no one
+// listened. The started file's Jellyfin date never counts, played or not (Will, 21 Dec): the jump goes to file 3's place.
 store.Remove(user.Id, new[] { ch[0].Id });
 store.Set(user.Id, ch[1].Id, TimeSpan.FromMinutes(12).Ticks, false, heardUtc: DateTime.UtcNow.AddDays(-8));
 store.Set(user.Id, ch[2].Id, TimeSpan.FromMinutes(5).Ticks, false, heardUtc: DateTime.UtcNow.AddDays(-7));
 userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), Played = true, PlayCount = 1, LastPlayedDate = DateTime.UtcNow.AddDays(-1) };
 var heldPlayedFile1 = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
-Check("folder play from file 1 played in Jellyfin alone: its own date still counts, the jump goes to the file after it",
-    heldPlayedFile1 && JumpedTo(1), $"{heldPlayedFile1} {sentPlay.Count} {sentPlay.FirstOrDefault()?.StartIndex}");
+Check("folder play from file 1 played in Jellyfin alone: its Jellyfin date doesn't count, the jump goes to the latest place",
+    heldPlayedFile1 && JumpedTo(2), $"{heldPlayedFile1} {sentPlay.Count} {sentPlay.FirstOrDefault()?.StartIndex}");
 
 // A book of several files heard before DogEar: only Jellyfin keeps its places, files 1 and 2 finished (dated), file 3 at
 // 20:00. Starting file 3 dates it again (SessionManager.cs 12.4 lines 852-855); its place still comes after the files

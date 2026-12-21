@@ -179,10 +179,10 @@ public sealed partial class BookService
     /// <summary>
     /// The user's place in the book as one of its files starts. Jellyfin dates a file that isn't played "last played" as
     /// it starts (SessionManager.cs v12.4 lines 852-855), before the start's event: that date is the start's own, and the
-    /// one before is lost. So such a file's place in Jellyfin counts as heard just after the latest activity in the files
-    /// before it (as long ago as can be when there is none): a book is heard in order. A played file's date stands: the
-    /// start leaves it, and so do the play's reports in its first 5 minutes (UserDataManager.cs v12.4 lines 496-500 count
-    /// them as 0:00, so SessionManager.cs lines 981-985 date nothing).
+    /// one before is lost. A played file's date may be Jellyfin's own too, as at an idle Stop with no position (lines
+    /// 1193-1201). So the started file's Jellyfin date never counts (Will, 21 Dec): with no record of DogEar's, its place in
+    /// Jellyfin counts as heard just after the latest activity in the files before it (as long ago as can be when there is
+    /// none): a book is heard in order.
     /// </summary>
     public ResumePoint GetResume(Book book, User user, Guid startedId) => ResumeCalculator.Calculate(FileInputs(book, user, startedId));
 
@@ -199,7 +199,7 @@ public sealed partial class BookService
             // Jellyfin's copy counts only where the plugin has no record of its own (ResumeCalculator), so it isn't asked
             // for otherwise.
             var jf = tracked is null ? _watch.Get(user, f) : default;
-            if (tracked is null && f.Id == startedId && !jf.Played)
+            if (tracked is null && f.Id == startedId)
             {
                 jf = jf with { LastPlayedUtc = latest?.AddTicks(1) ?? ResumeCalculator.PlayedWithoutDate };
             }
