@@ -92,13 +92,14 @@ public sealed partial class M4bCombiner
             throw new InvalidOperationException(unreadable);
         }
 
-        var kinds = found.Select(p => JoinKind(p!)).Distinct(StringComparer.Ordinal).ToList(); // CannotRead refused any null
+        var probes = found.Select(p => p!).ToList(); // CannotRead refused any null
+        var kinds = probes.Select(JoinKind).Distinct(StringComparer.Ordinal).ToList();
         if (oneFile && kinds.Count > 1)
         {
             throw new InvalidOperationException("The book's files aren't all in one format (" + string.Join(", ", kinds) + "): DogEar can't join them into one file yet.");
         }
 
-        var outputs = Plan(book, oneFile, format, found.Select(p => p!).ToList()); // CannotRead refused any null
+        var outputs = Plan(book, oneFile, format, probes);
         if (outputs.Count == 0)
         {
             throw new InvalidOperationException(AlreadyIn(book, format));
@@ -122,10 +123,10 @@ public sealed partial class M4bCombiner
             return p.Codec; // each frame carries its own header
         }
 
-        var kind = $"{p.Codec} {p.Profile}".TrimEnd() + $" {p.SampleRate} Hz {p.Channels} ch";
-        return p.Codec == "vorbis" ? kind + $" {p.BitRate / 1000} kb/s" // its codebooks are in the header, one set per quality
-            : p.Bits > 0 ? kind + $" {p.Bits} bit"
-            : kind;
+        var extra = p.Codec == "vorbis" ? $" {p.BitRate / 1000} kb/s" // its codebooks are in the header, one set per quality
+            : p.Bits > 0 ? $" {p.Bits} bit"
+            : string.Empty;
+        return $"{p.Codec} {p.Profile}".TrimEnd() + $" {p.SampleRate} Hz {p.Channels} ch{extra}";
     }
 
     // Each new file in turn, the job's percent following the whole book's length.

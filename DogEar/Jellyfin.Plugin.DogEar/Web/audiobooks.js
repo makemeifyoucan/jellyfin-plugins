@@ -2125,9 +2125,9 @@
     // ---- watching the start until it plays: sent again once, or reported
 
     // A start playBook asked for is watched (its record's watch, state.planned.watch) from its plan until the player
-    // has told how it went (onStarted), a minute at most: {plan, retry, file (the one it starts
-    // in), at, until, loaded, told, started}. One the listener stopped or paused meanwhile isn't watched, nor one a newer
-    // start replaced (the newer start has a record of its own).
+    // has told how it went (onStarted), a minute at most: {plan, retry, file (the one it starts in), at,
+    // until, loaded, told, started}. One the listener stopped or paused meanwhile isn't watched, nor one a newer start
+    // replaced (the newer start has a record of its own).
     var START_MS = 8000, START_WATCH_MS = 60000;
     var addedTold = false; // the player's reason for adding itself (hub.added) has been reported
 

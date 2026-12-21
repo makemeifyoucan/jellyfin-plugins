@@ -15,7 +15,7 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 /// <summary>What ffprobe says about one audio file.</summary>
 // Profile: the codec's profile (AAC's LC, HE-AAC, Main), empty where ffprobe names none. BitRate: the stream's (a Vorbis
 // file's nominal one, from its header), else the whole file's. Bits: a lossless codec's bits per sample, else 0.
-public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, string Profile = "", int Bits = 0);
+public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, string Profile, int Bits);
 
 /// <summary>One chapter of a new file, in milliseconds from its start.</summary>
 public sealed record OutChapter(string Title, long StartMs, long EndMs);
