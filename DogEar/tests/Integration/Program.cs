@@ -2969,10 +2969,24 @@ svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).T
 Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-straggler"));
 svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0], playId: "new-after-straggler");
-Raise("PlaybackProgress", Prog(againFiles[1], 9.5, playSessionId: "old-straggler")); // written itself: dogear-start-over-late-report-of-play-before
+Raise("PlaybackProgress", Prog(againFiles[1], 9.5, playSessionId: "old-straggler"));
+var afterStraggler = svc.GetResume(relisten, user).IsStarted;
 Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-straggler"));
-Check("start over: the play before's report after the new start: its late Stop still isn't the place",
-    store.Get(user.Id, againFiles[1].Id)?.P != TimeSpan.FromMinutes(10).Ticks, $"{store.Get(user.Id, againFiles[1].Id)?.P}");
+Check("start over: the play before's report after the new start: neither it nor its late Stop is the place",
+    !afterStraggler && !svc.GetResume(relisten, user).IsStarted, $"{afterStraggler} {store.Get(user.Id, againFiles[1].Id)?.P}");
+
+// The same report of the play before in the file that starts over (dogear-start-over-late-report-of-play-before).
+svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-same-file"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-same-file");
+Raise("PlaybackProgress", Prog(againFiles[0], 9.1, playSessionId: "old-same-file"));
+Check("start over: the play before's report in the same file after the new start isn't the place",
+    !svc.GetResume(relisten, user).IsStarted, $"{store.Get(user.Id, againFiles[0].Id)?.P}");
+Raise("PlaybackProgress", Prog(againFiles[0], 0.5, playSessionId: "new-same-file"));
+Raise("PlaybackStopped", StopOf(againFiles[0], 45, "new-same-file"));
+Check("start over: ...and the new play's own Stop after it is the place",
+    store.Get(user.Id, againFiles[0].Id)?.P == TimeSpan.FromSeconds(45).Ticks, $"{store.Get(user.Id, againFiles[0].Id)?.P}");
 
 // A client that keeps one play session id for consecutive plays: the new play's Stop is its own place.
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "same-id"));

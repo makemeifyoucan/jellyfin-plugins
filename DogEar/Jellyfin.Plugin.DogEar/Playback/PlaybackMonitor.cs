@@ -487,20 +487,29 @@ public sealed class PlaybackMonitor : IHostedService
         {
             if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing)
             {
-                if (!_playIds.TryGet((user.Id, playing.Id), out var last) || !string.Equals(last, e.PlaySessionId, StringComparison.Ordinal))
-                {
-                    _playIds.Set((user.Id, playing.Id), e.PlaySessionId);
-                }
-
+                var ofPlayBefore = false;
                 if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook)
                 {
                     lock (_lateStop)
                     {
                         if (_startedOver.TryGet((user.Id, playing.Id, playingBook.Id), out var startOver))
                         {
-                            startOver.Carried(e.PlaySessionId);
+                            ofPlayBefore = startOver.ReportOfPlayBefore(e.PlaySessionId);
                         }
                     }
+                }
+
+                if (ofPlayBefore)
+                {
+                    // The play before a "Play from beginning" here, reported before its Stop and handled after the start
+                    // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
+                    // 830, 961): its place was cleared (dogear-start-over-late-report-of-play-before).
+                    continue;
+                }
+
+                if (!_playIds.TryGet((user.Id, playing.Id), out var last) || !string.Equals(last, e.PlaySessionId, StringComparison.Ordinal))
+                {
+                    _playIds.Set((user.Id, playing.Id), e.PlaySessionId);
                 }
             }
 
@@ -760,6 +769,19 @@ public sealed class PlaybackMonitor : IHostedService
             {
                 _new.Add(id);
             }
+        }
+
+        // Whether a report is the play before's: only by its id when known (a report with an id not known yet may be the
+        // new play's after a stream change), else the report is the new play's and noted as carried.
+        public bool ReportOfPlayBefore(string id)
+        {
+            if (Before is not null)
+            {
+                return id == Before;
+            }
+
+            Carried(id);
+            return false;
         }
 
         public bool OfPlayBefore(string? id) => Before is not null ? id == Before : !string.IsNullOrEmpty(id) && !_new.Contains(id);
