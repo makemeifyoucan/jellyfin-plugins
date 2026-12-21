@@ -159,7 +159,8 @@ async function setup(o = {}) {
     const Player = await w.DogEarPlayer();
     const deps = makeDeps(w, null, { profile: 'profile' in o ? o.profile : browserProfile(), settings: o.settings, features: o.features });
     const player = new Player(deps);
-    const pm = makePlaybackManager(w, player, Object.assign({ errorDelay: 0 }, o.pm));
+    // skips: jellyfin-web's fastForward and rewind, which player.js wraps (a skip as a book's file comes).
+    const pm = makePlaybackManager(w, player, Object.assign({ errorDelay: 0, skips: true }, o.pm));
     deps.playbackManager = pm;
     return {
         w, media, hub, rec, player, pm, deps, errors, Player,
@@ -5884,8 +5885,9 @@ run(async () => {
     // As a Pause (above): a seek or a skip naming no player, or Jellyfin's left with nothing loaded, while a book's file
     // loads goes to that player or none, and is lost (dogear-seek-rate-while-loading-lost). Once the file's play() has
     // come it is passed on naming this player. A speed isn't (audiobooks.js would put the saved one back): it goes on
-    // as it came. seekMs, fastForward and rewind are given 12.4's bodies here (playbackmanager.js 4019-4022, 3974-3995:
-    // skips of 30 s and 10 s): the fake's take the current player whatever is named, or are missing.
+    // as it came. seekMs is given 12.4's body here (playbackmanager.js 4019-4022):
+    // the fake's takes the current player whatever is named. fastForward and rewind are the fake's (options.skips,
+    // 3974-3995: skips of 30 s and 10 s).
     // A seek before the element can seek is a new stream from there, which interrupts the first one's play() (as for
     // DogEar's own seek of a loading book): the book's start is reported once, for the stream that plays.
     // [what, the call, where the book plays from (s)]
@@ -5895,9 +5897,9 @@ run(async () => {
     for (const after of ['idle', 'a song']) {
         seekCalls.forEach(([how, call, at]) => seekCases.push({ after, how, call, at }));
     }
-    // 12.4's bodies of seekMs, fastForward and rewind (see above), and its seek's throw for Jellyfin's empty player
-    // (canPlayerSeek with no stream, 1686-1694): the fake's seek changes this player's stream whoever is named.
-    const jellyfinSeeksAndSkips = t => {
+    // 12.4's body of seekMs (see above), and its seek's throw for Jellyfin's empty player (canPlayerSeek with no stream,
+    // 1686-1694): the fake's seek changes this player's stream whoever is named.
+    const jellyfinSeeks = t => {
         const seek = t.pm.seek;
         t.pm.seek = function (ticks, p) {
             if ((p || this._currentPlayer) === this.jellyfinPlayer && !this.currentItem(this.jellyfinPlayer)) {
@@ -5908,19 +5910,11 @@ run(async () => {
         t.pm.seekMs = function (ms, player = this._currentPlayer) {
             this.seek(ms * 10000, player);
         };
-        const skip = (name, ms) => function (player = this._currentPlayer) {
-            if (player[name] != null) {
-                return player[name](ms);
-            }
-            return this.seek(Math.floor(10000 * player.currentTime()) + (name === 'rewind' ? -ms : ms) * 10000, player); // seekRelative
-        };
-        t.pm.fastForward = skip('fastForward', 30000);
-        t.pm.rewind = skip('rewind', 10000);
     };
     for (const { after, how, call, at } of seekCases) {
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
-        jellyfinSeeksAndSkips(t);
+        jellyfinSeeks(t);
         const starts = [];
         t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
         await t.pm.play({ items: [A] });
@@ -5959,7 +5953,7 @@ run(async () => {
         // come goes to this player, and the book doesn't play when its file comes.
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
-        jellyfinSeeksAndSkips(t);
+        jellyfinSeeks(t);
         const starts = [];
         t.hub.started = info => starts.push(info.itemId + ' ' + info.outcome);
         await t.pm.play({ items: [A] });
@@ -6002,7 +5996,7 @@ run(async () => {
         // from where it was started.
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B }, pm: { jellyfinPlayer: true }, durationOf: heldFile('b2') });
-        jellyfinSeeksAndSkips(t);
+        jellyfinSeeks(t);
         await t.pm.play({ items: [A] });
         await turns();
         await t.pm.stop();

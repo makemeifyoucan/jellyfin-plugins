@@ -380,7 +380,7 @@ async function setup(hash, overrides) {
     }
     w.eval(script);
     // Then jellyfin-web loads its plugins: DogEar's player made with its parts, one of playbackManager's players.
-    const pmOptions = Object.assign({ errorDelay: 0, library: new Proxy({}, { get: (o, id) => (typeof id === 'string' ? itemFor(id) : undefined) }) }, morePm);
+    const pmOptions = Object.assign({ errorDelay: 0, skips: true, library: new Proxy({}, { get: (o, id) => (typeof id === 'string' ? itemFor(id) : undefined) }) }, morePm);
     let pm = null, player = null, deps = null;
     if (!noPlayer) {
         const Player = await w.DogEarPlayer();
@@ -12235,7 +12235,8 @@ run(async () => {
             'player.js: playbackManager.nextTrack', 'player.js: playbackManager.previousTrack',
             'player.js: playbackManager.setCurrentPlaylistItem', 'player.js: playbackManager.pause',
             'player.js: playbackManager.unpause', 'player.js: playbackManager.playPause',
-            // (and fastForward and rewind, which this fake hasn't: a skip as a book's file comes)
+            // and a skip as a book's file comes
+            'player.js: playbackManager.fastForward', 'player.js: playbackManager.rewind',
             // one wrapper for its 'playbackstop' listeners called one by one and, until jellyfin-web asks for the
             // player, the plugin list watched; and whether one of a stop's listeners went back
             'player.js: Events.trigger', 'player.js: appRouter.back',
