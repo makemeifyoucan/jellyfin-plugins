@@ -3889,6 +3889,37 @@ run(async () => {
         check('combine status: one poll every 2 s after a failed one', asks() - before === 2, String(asks() - before));
         w.close();
     }
+    for (const [what, answer, shown] of [
+        // R4's refusals of Delete originals are 503s with DogEar's own words (ToolsController, DogEarControllerBase
+        // Unavailable): shown (dogear-delete-originals-message; found: the page's fixed words). A proxy's 502 or 503 page
+        // says nothing of DogEar's: the page's own words.
+        ['a change running (503, DogEar\'s message)', { status: 503, body: JSON.stringify({ Message: 'A change is running, or the cleanup after a stopped one is due: try again when it ends.' }) }, /A change is running/],
+        ['its data held (503, DogEar\'s message)', { status: 503, body: JSON.stringify({ Message: 'DogEar can\'t read its saved data just now; try again in a minute.' }) }, /can't read its saved data/],
+        ['a proxy\'s 503 page', { status: 503, body: '<html><body>Service Unavailable</body></html>' }, /Could not delete the original files/],
+        ['a proxy\'s 502 text', { status: 502, body: 'error code: 502' }, /Could not delete the original files/]
+    ]) {
+        const done = { State: 'done', Message: 'Done', Percent: 100, FileCount: 1, CannotCombine: null, CannotConvert: null, Codecs: ['aac'], OriginalFiles: 3, OriginalBytes: 1 << 30 };
+        const { w, doc } = await setup('#/home', {
+            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book2/Combine': done,
+            'Audiobooks/Books': [multi.Book]
+        });
+        const ajax = w.ApiClient.ajax;
+        w.ApiClient.ajax = req => (req.type === 'DELETE' && /\/Originals$/.test(req.url)
+            ? Promise.reject({ status: answer.status, text: () => Promise.resolve(answer.body) }) : ajax(req));
+        await wait(900);
+        const { box } = await openCombineScreen(doc, 'book2');
+        const button = box && box.querySelector('[data-act="delete-originals"]');
+        if (button) {
+            button.click();
+            await wait(50);
+            doc.querySelector('.abp-confirm [data-id="ok"]').click();
+            await wait(300);
+        }
+        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
+        check('Delete originals refused, ' + what + ': the toast says ' + shown, !!button && shown.test(toasts), toasts);
+        w.close();
+    }
     {
         // Back, then Combine before its Back has come (a slow TV): nothing asked, and the dialog closes (its confirm took
         // Back's history step, so the job was asked for and the Combine dialog stayed open for good)
