@@ -3070,6 +3070,17 @@ Check("start over: Jellyfin's copy put back from a finished or undated record is
     $"{finishedOk} {undatedCopy.PlaybackPositionTicks} {undatedCopy.LastPlayedDate}");
 store.Remove(user.Id, new[] { againFiles[1].Id });
 
+// The listener's "Mark unplayed" (WatchState drops the record) landing as the copy is put back: the record read before
+// it isn't written over the mark, so neither Jellyfin nor DogEar comes back to its place.
+store.Set(user.Id, againFiles[1].Id, TimeSpan.FromSeconds(40).Ticks, false, heardUtc: DateTime.UtcNow.AddMinutes(-1));
+onReadUserData = () => store.Remove(user.Id, new[] { againFiles[1].Id });
+svc.PutBackJellyfinCopy(user, againFiles[1]);
+onReadUserData = null;
+var afterMark = userData[(user.Id, againFiles[1].Id)];
+Check("start over: a Mark unplayed while Jellyfin's copy is put back isn't undone",
+    afterMark is { Played: false, PlaybackPositionTicks: 0, LastPlayedDate: null } && store.Get(user.Id, againFiles[1].Id) is null,
+    $"{afterMark.PlaybackPositionTicks} {afterMark.LastPlayedDate}");
+
 // A client that keeps one play session id for consecutive plays: the new play's Stop is its own place.
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "same-id"));
 svc.AwaitStartOver(relisten, user, "dev1");

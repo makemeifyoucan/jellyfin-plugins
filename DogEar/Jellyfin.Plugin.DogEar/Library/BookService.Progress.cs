@@ -214,7 +214,7 @@ public sealed partial class BookService
     }
 
     // Jellyfin's own played flag and position for a file, so its pages and other apps agree with the book.
-    private void SaveWatched(User user, BaseItem file, bool played, long position, DateTime? lastPlayed, UserDataSaveReason reason)
+    private void SaveWatched(User user, BaseItem file, bool played, long position, DateTime lastPlayed, UserDataSaveReason reason)
     {
         var ud = LiveUserData(user, file, out var live);
         if (ud is null)
@@ -231,16 +231,25 @@ public sealed partial class BookService
     /// <summary>
     /// A report or Stop of the play before a "Play from beginning", handled after the start that cleared the place:
     /// Jellyfin saved its position first (SessionManager.cs v12.4 lines 934, 981-984, 1187-1199), so its copy is put back
-    /// to the plugin's record (cleared with none). Saved as a progress: a toggle to unplayed would make WatchState drop a
-    /// record set since the check. Known limit: Jellyfin's copy of such a record lags until the next save.
+    /// to the plugin's record (cleared with none), as WatchSync.Push writes one: a finished file at 0, a time not known
+    /// (a sentinel of ResumeCalculator's) dating nothing. Saved as a progress: a toggle to unplayed would make WatchState
+    /// drop a record set since. The record is read last, after Jellyfin's copy, so a Mark played or unplayed, or a place
+    /// set, while that copy is read isn't written over. Known limit: one landing between the record's read and the save
+    /// (no I/O there) is, until the next save.
     /// </summary>
     public void PutBackJellyfinCopy(User user, BaseItem file)
     {
-        // As WatchSync.Push writes a record: a finished file at 0 (its P is the length), and a time not known (a sentinel
-        // of ResumeCalculator's) dates nothing, not year 1.
+        var ud = LiveUserData(user, file, out var live);
+        if (ud is null)
+        {
+            return;
+        }
+
         var record = _store.Get(user.Id, file.Id);
-        var finished = record?.F ?? false;
-        SaveWatched(user, file, finished, finished ? 0 : record?.P ?? 0, ResumeCalculator.Known(record?.T), UserDataSaveReason.PlaybackProgress);
+        ud.Played = record?.F ?? false;
+        ud.PlaybackPositionTicks = ud.Played ? 0 : record?.P ?? 0;
+        ud.LastPlayedDate = ResumeCalculator.Known(record?.T);
+        _userData.SaveUserData(user, live, ud, UserDataSaveReason.PlaybackProgress, CancellationToken.None);
     }
 
     // Clears Jellyfin's played flag, position and last played date, when there is something to clear.
