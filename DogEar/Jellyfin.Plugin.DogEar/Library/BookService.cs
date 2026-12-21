@@ -202,8 +202,9 @@ public sealed partial class BookService
             var jf = tracked is null ? _watch.Get(user, f) : default;
             if (tracked is null && f.Id == startedId)
             {
-                // With no place in it (not played, at 0:00) the start alone isn't heard.
-                var heard = jf.Played || jf.PositionTicks > 0;
+                // With no place worth resuming in it, not played, the file isn't heard: the start alone, or the few
+                // seconds of this play Jellyfin may keep (with MinAudiobookResume set to 0), aren't a place.
+                var heard = jf.Played || jf.PositionTicks > PlaybackMonitor.MinimumWorthResumingTicks;
                 jf = jf with { LastPlayedUtc = !heard ? null : latest?.AddTicks(1) ?? ResumeCalculator.StartedWithoutDate };
             }
 

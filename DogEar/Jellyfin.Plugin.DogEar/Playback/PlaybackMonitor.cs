@@ -30,7 +30,7 @@ public sealed class PlaybackMonitor : IHostedService
     private static readonly TimeSpan LateStopWindow = TimeSpan.FromSeconds(30);
     private static readonly long SentCoverTicks = TimeSpan.FromSeconds(30).Ticks;
     private static readonly long StepBackTicks = TimeSpan.FromSeconds(5).Ticks;
-    private static readonly long MinimumWorthResumingTicks = TimeSpan.FromSeconds(20).Ticks;
+    internal static readonly long MinimumWorthResumingTicks = TimeSpan.FromSeconds(20).Ticks;
 
     // A stop this close to the end is the end: a VBR file's real length can fall a little short of the one measured.
     private static readonly long StopAtEndTicks = TimeSpan.FromSeconds(30).Ticks;

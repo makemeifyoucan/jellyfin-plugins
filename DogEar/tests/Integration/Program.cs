@@ -1172,6 +1172,14 @@ var heldUnheard = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 never heard, file 2 played with no date: the jump goes to file 3",
     heldUnheard && JumpedTo(2), $"{heldUnheard} {sentPlay.Count} {sentPlay.FirstOrDefault()?.StartIndex}");
+// The same with this play's own few seconds saved by Jellyfin during the hold (MinAudiobookResume set to 0: UserDataManager.cs
+// 12.4 lines 491-500 keep them): too little to be a place, still not heard.
+store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, PlaybackPositionTicks = TimeSpan.FromSeconds(5).Ticks, LastPlayedDate = DateTime.UtcNow };
+var heldFewSeconds = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play from file 1 with only this play's few seconds in Jellyfin: the jump still goes to file 3",
+    heldFewSeconds && JumpedTo(2), $"{heldFewSeconds} {sentPlay.Count} {sentPlay.FirstOrDefault()?.StartIndex}");
 for (var t = 0; t < ch.Length; t++)
 {
     if (tieData[t] is null) { userData.Remove((user.Id, ch[t].Id)); } else { userData[(user.Id, ch[t].Id)] = tieData[t]!; }
