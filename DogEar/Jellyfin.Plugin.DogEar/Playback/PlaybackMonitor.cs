@@ -752,13 +752,9 @@ public sealed class PlaybackMonitor : IHostedService
             return;
         }
 
-        if (!_playIds.TryGet(key, out var ids))
+        if (!_playIds.TryGet(key, out var ids) || !string.Equals(ids.Latest, id, StringComparison.Ordinal))
         {
-            _playIds.Set(key, new PlayIds(id, null));
-        }
-        else if (!string.Equals(ids.Latest, id, StringComparison.Ordinal))
-        {
-            _playIds.Set(key, new PlayIds(id, ids.Latest));
+            _playIds.Set(key, new PlayIds(id, ids?.Latest));
         }
     }
 
@@ -769,8 +765,8 @@ public sealed class PlaybackMonitor : IHostedService
         public string? Before(string? start) => string.Equals(Latest, start, StringComparison.Ordinal) ? Previous : Latest;
     }
 
-    // A "Play from beginning" carried out: the play session id the device's play before it last carried (Before: null
-    // when not seen, or when it is the new play's own, a client keeping one id), and the ids the new play has carried
+    // A "Play from beginning" carried out: the play session id the device's play before it last carried (Before, from
+    // PlayIds.Before, never the start's own: null when not seen), and the ids the new play has carried
     // (its start's, its reports'): a stream change, as at a seek in a transcode, takes a new one (playbackmanager.js v12.4
     // line 1672, MediaInfoHelper.cs v12.4 line 132). A late Stop always carries one (PlaystateController.cs v12.4 lines
     // 252-255). A Stop is the play before's when it carries Before, or, with Before not known, an id the new play never
@@ -781,7 +777,7 @@ public sealed class PlaybackMonitor : IHostedService
 
         public StartOver(string? before, string? start)
         {
-            Before = before == start ? null : before;
+            Before = before;
             Carried(start);
         }
 
