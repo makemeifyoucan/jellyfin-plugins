@@ -6453,6 +6453,8 @@ async function speedChanges(fixes, opts = {}) {
         e.click();
         await wait(300);
         check('library-options: OK before the saved settings are in: dropped, nothing saved, counted once', e.saves() === 0 && e.count() === 1 && logDetail(e.w, 0) === 'dropped an OK in Manage library pressed before the library\'s saved settings were in the form, which would have wiped them', JSON.stringify(e.w.__webClientFixes.log));
+        const notes = e.dlg.querySelectorAll('.wcfLibraryOptionsWait');
+        check('library-options: a dropped OK says so in the dialog, once, beside OK', notes.length === 1 && notes[0].nextElementSibling === e.ok && /still loading/.test(notes[0].textContent), e.dlg.innerHTML);
         e.ready();
         await wait(500);
         check('library-options: the settings coming in doesn\'t press OK for the user (any change they made is reset by then)', e.saves() === 0);
@@ -6469,12 +6471,20 @@ async function speedChanges(fixes, opts = {}) {
         check('library-options: the dialog cancelled after an early OK: nothing saved', e.saves() === 0);
         const never = await libraryEditor(['library-options']);
         never.click();
-        await wait(20000);
+        await wait(35000);
         never.click();
-        check('library-options: the settings never in: OK is still dropped 20 s on, nothing saved', never.saves() === 0);
-        await wait(10000);
-        never.click();
-        check('library-options: pressed again 30 s after the first dropped OK, it goes through (a Jellyfin that no longer marks the settings in)', never.saves() === 1, never.saves());
+        check('library-options: the settings never in (a request failed): OK is still dropped 35 s on, nothing saved', never.saves() === 0, never.saves());
+        // A Jellyfin that no longer sets availableOptions: the form visibly loaded (languages, countries, the metadata
+        // fetchers rendered) lets OK through.
+        const later = await libraryEditor(['library-options']);
+        later.click();
+        later.dlg.querySelector('.libraryOptions').innerHTML = '<select id="selectLanguage"><option value=""></option><option value="de">German</option></select><select id="selectCountry"><option value=""></option><option value="DE">Germany</option></select><div class="metadataFetchers"><div class="metadataFetcher" data-type="Movie"></div></div>';
+        later.click();
+        check('library-options: no availableOptions, but the form visibly loaded: OK goes through', later.saves() === 1, later.saves());
+        const half = await libraryEditor(['library-options']);
+        half.dlg.querySelector('.libraryOptions').innerHTML = '<select id="selectLanguage"><option value=""></option><option value="de">German</option></select><select id="selectCountry"><option value=""></option></select><div class="metadataFetchers"></div>';
+        half.click();
+        check('library-options: languages in but the fetchers not rendered: still dropped', half.saves() === 0);
         const add = await libraryEditor(['library-options'], { add: true });
         add.click();
         check('library-options: the Add library dialog is left alone', add.saves() === 1 && add.count() === 0);

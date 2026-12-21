@@ -4814,36 +4814,46 @@
     // come back (never, if one of the first two fails), while OK (mediaLibraryEditor.js v12.4 43-45, onEditLibrary,
     // bound at 203) works the whole time and sends what the form holds, merged over the saved options. Seen with no
     // plugin on 12.4 with those requests held 4 s. Reported as jellyfin-web #8955.
-    // Here OK in that dialog is dropped until the saved options are in. The editor's options element gets
-    // availableOptions as AvailableOptions comes back (populateMetadataSettings, 400), and the saved options go in further
-    // down the same chain of promises (509), before any click can come; it is the only sign of that outside the editor's
-    // module. The fix never presses OK itself: the saved options coming in reset the fields the user may have changed
-    // meanwhile (setLibraryOptions, 773-818), so they see the loaded form and press again. A failed AvailableOptions
-    // (swallowed at 410) never sets it; a press LIBRARY_OPTIONS_GIVE_UP after the dialog's first dropped one goes
-    // through as Jellyfin has it, so a Jellyfin that no longer sets it can't leave OK dead. The Add library dialog (no
-    // saved options) is left alone.
+    // Here OK in that dialog does nothing until the saved options are in, and a note beside it says why. The editor's
+    // options element gets availableOptions as AvailableOptions comes back (populateMetadataSettings, 400), and the saved
+    // options go in further down the same chain of promises (509), before any click can come; it is the only sign of
+    // that outside the editor's module. For a Jellyfin that no longer sets it, the form visibly loaded (the languages and
+    // countries listed, the metadata fetchers rendered) counts too. A form that never loads (a request failed) keeps OK
+    // doing nothing: Cancel is the way out, which loses nothing. The fix never presses OK itself: the saved options
+    // coming in reset the fields the user may have changed meanwhile (setLibraryOptions, 773-818), so they see the
+    // loaded form and press again. The Add library dialog (no saved options) is left alone.
     // Checking: OK pressed before the saved options are in is the bug (and dropped, as the fix always does). Jellyfin
     // handling it can't be told apart from the options simply being in, so there is no clean pass. Watching (off): the
     // bug is reported and the press dropped, and the fix is on from then on.
-    var LIBRARY_OPTIONS_GIVE_UP = 30000;
 
     // Whether Manage library's editor has put the library's saved options into the form.
     function libraryOptionsIn(dlg) {
         var el = dlg.querySelector('.libraryOptions');
-        return !!(el && el.availableOptions);
+        if (!el || el.availableOptions) {
+            return !!el;
+        }
+        var listed = function (sel) {
+            var select = el.querySelector(sel);
+            return !!select && select.options.length > 1;
+        };
+        var fetchers = el.querySelector('.metadataFetchers');
+        return listed('#selectLanguage') && listed('#selectCountry') && !!fetchers && fetchers.children.length > 0;
     }
 
     function libraryOkClicked(e) {
         var button = e.target && e.target.closest ? e.target.closest('.dlg-libraryeditor .btnSubmit') : null;
         var dlg = button && button.closest('.dlg-libraryeditor');
-        if (!dlg || libraryOptionsIn(dlg) || (dlg.__wcfDropped && Date.now() - dlg.__wcfDropped >= LIBRARY_OPTIONS_GIVE_UP)) {
+        if (!dlg || libraryOptionsIn(dlg)) {
             return;
         }
-        if (!dlg.__wcfDropped) {
+        if (!dlg.querySelector('.wcfLibraryOptionsWait')) {
             if (!bug('library-options', 'OK pressed in Manage library before the library\'s saved settings were in the form')) {
                 return;
             }
-            dlg.__wcfDropped = Date.now();
+            var note = document.createElement('div');
+            note.className = 'fieldDescription wcfLibraryOptionsWait';
+            note.textContent = 'This library\'s settings are still loading: OK would wipe them. Press OK again once they show.';
+            button.parentNode.insertBefore(note, button);
             applied('library-options', 'dropped an OK in Manage library pressed before the library\'s saved settings were in the form, which would have wiped them');
         }
         e.preventDefault();
