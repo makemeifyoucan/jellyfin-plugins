@@ -566,7 +566,7 @@ public sealed class PlaybackMonitor : IHostedService
             }
 
             if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
-                && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startPlay) && OfPlayBefore(e, startPlay))
+                && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startPlay) && OfPlayBefore(e.PlaySessionId, startPlay))
             {
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
             }
@@ -620,8 +620,8 @@ public sealed class PlaybackMonitor : IHostedService
     // Whether a Stop belongs to the play before the start that carried out a "Play from beginning" (with that start's
     // play session id): a late Stop is always a transcode's, with a play session of its own (Jellyfin waits for the
     // transcode to end only then: PlaystateController.cs v12.4 lines 252-255), and each play has its own.
-    private static bool OfPlayBefore(PlaybackStopEventArgs e, string startPlay) =>
-        !string.IsNullOrEmpty(e.PlaySessionId) && !string.Equals(e.PlaySessionId, startPlay, StringComparison.Ordinal);
+    private static bool OfPlayBefore(string? stopPlay, string startPlay) =>
+        !string.IsNullOrEmpty(stopPlay) && !string.Equals(stopPlay, startPlay, StringComparison.Ordinal);
 
     // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
     // paused (-1: not paused), whether it is held, when it was sent (ticks, 0: not yet), and its start's number (null: put

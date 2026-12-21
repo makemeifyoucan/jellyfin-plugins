@@ -2806,13 +2806,12 @@ Check("start over: cleared once the book starts", !svc.GetResume(relisten, user)
 svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0]);
-PlaybackStopEventArgs OldPlayStop(BaseItem file, double minutes) { var late = Stop(file, minutes); late.PlaySessionId = "old-transcode"; return late; }
-Raise("PlaybackStopped", OldPlayStop(againFiles[1], 10));
+Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-transcode"));
 var lateOtherFile = svc.GetResume(relisten, user).IsStarted;
 svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0]);
-Raise("PlaybackStopped", OldPlayStop(againFiles[0], 9));
+Raise("PlaybackStopped", StopOf(againFiles[0], 9 * 60, "old-transcode"));
 var lateSameFile = svc.GetResume(relisten, user).IsStarted;
 Raise("PlaybackStopped", Stop(againFiles[0], 4.0 / 60));
 Check("start over: the play before it, stopped late, doesn't bring its place back; the new play's own Stop is the place",
