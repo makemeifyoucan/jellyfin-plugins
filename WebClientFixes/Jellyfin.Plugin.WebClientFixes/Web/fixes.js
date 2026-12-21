@@ -4814,17 +4814,19 @@
     // come back (never, if one of the first two fails), while OK (mediaLibraryEditor.js v12.4 43-45, onEditLibrary,
     // bound at 203) works the whole time and sends what the form holds, merged over the saved options. Seen with no
     // plugin on 12.4 with those requests held 4 s. Reported as jellyfin-web #8955.
-    // Here OK in that dialog is held until the saved options are in. The editor's options element gets availableOptions
-    // as AvailableOptions comes back (populateMetadataSettings, 400), and the saved options go in further down the same
-    // chain of promises (509), before any click can come. A held OK is pressed again for the user once that is set,
-    // looked at every 100 ms while the dialog is open; presses meanwhile are dropped; the dialog closed drops it. After
-    // 15 s without it (a Jellyfin that no longer sets it) the press goes through as Jellyfin has it. The Add library
-    // dialog (no saved options) is left alone.
+    // Here OK in that dialog is held until the saved options are in, then pressed again for the user. The editor's options
+    // element gets availableOptions as AvailableOptions comes back (populateMetadataSettings, 400), and the saved options
+    // go in further down the same chain of promises (509), before any click can come; it is the only sign of that
+    // outside the editor's module. A failed AvailableOptions (swallowed at 410) never sets it, so OK then waits out
+    // LIBRARY_OPTIONS_GIVE_UP and goes through as Jellyfin has it, as it does for a Jellyfin that no longer sets it.
+    // The Add library dialog (no saved options) is left alone.
     // Checking: OK pressed before the saved options are in is the bug (and held, as the fix always does). Jellyfin
     // handling it can't be told apart from the options simply being in, so there is no clean pass. Watching (off): the
     // bug is reported and held, and the fix is on from then on.
     var LIBRARY_OPTIONS_LOOK = 100;
     var LIBRARY_OPTIONS_GIVE_UP = 15000;
+    // The dialog whose OK is held (the dialog is modal: one at a time), and the press the fix makes itself.
+    var heldLibraryOk = null, passingLibraryOk = false;
 
     // Whether Manage library's editor has put the library's saved options into the form.
     function libraryOptionsIn(dlg) {
@@ -4832,46 +4834,50 @@
         return !!(el && el.availableOptions);
     }
 
-    // A held OK, pressed again once the saved options are in (or after LIBRARY_OPTIONS_GIVE_UP), unless the dialog closed.
-    function releaseLibraryOk(dlg, button, since) {
-        if (!dlg.isConnected) {
-            dlg.__wcfHeld = false;
-            return;
-        }
-        var ready = libraryOptionsIn(dlg);
-        if (!ready && Date.now() - since < LIBRARY_OPTIONS_GIVE_UP) {
-            setTimeout(function () { releaseLibraryOk(dlg, button, since); }, LIBRARY_OPTIONS_LOOK);
-            return;
-        }
-        dlg.__wcfHeld = false;
-        if (ready) {
-            applied('library-options', 'held OK in Manage library until the library\'s saved settings were in the form, so they weren\'t wiped');
-        } else {
-            say('library-options: Manage library\'s saved settings never showed as in: OK let through');
-        }
-        button.__wcfPass = true;
-        try {
-            button.click();
-        } finally {
-            button.__wcfPass = false;
-        }
+    // Holds OK in dlg, looked at again every LIBRARY_OPTIONS_LOOK while the page shows, until the saved options are in
+    // or LIBRARY_OPTIONS_GIVE_UP has passed; the dialog closed drops it.
+    function holdLibraryOk(dlg, button) {
+        var giveUpAt = Date.now() + LIBRARY_OPTIONS_GIVE_UP;
+        heldLibraryOk = dlg;
+        var look = function () {
+            if (!dlg.isConnected) {
+                heldLibraryOk = null;
+                return;
+            }
+            var ready = !document.hidden && libraryOptionsIn(dlg);
+            if (!ready && Date.now() < giveUpAt) {
+                setTimeout(look, LIBRARY_OPTIONS_LOOK);
+                return;
+            }
+            heldLibraryOk = null;
+            if (ready) {
+                applied('library-options', 'held OK in Manage library until the library\'s saved settings were in the form, so they weren\'t wiped');
+            } else {
+                say('library-options: Manage library\'s saved settings never showed as in: OK let through');
+            }
+            passingLibraryOk = true;
+            try {
+                button.click();
+            } finally {
+                passingLibraryOk = false;
+            }
+        };
+        setTimeout(look, LIBRARY_OPTIONS_LOOK);
     }
 
     function libraryOkClicked(e) {
-        var button = e.target && e.target.closest ? e.target.closest('.btnSubmit') : null;
-        var dlg = button && !button.__wcfPass ? button.closest('.dlg-libraryeditor') : null;
-        if (!dlg) {
+        var button = !passingLibraryOk && e.target && e.target.closest ? e.target.closest('.dlg-libraryeditor .btnSubmit') : null;
+        if (!button) {
             return;
         }
-        if (!dlg.__wcfHeld) {
+        var dlg = button.closest('.dlg-libraryeditor');
+        if (heldLibraryOk !== dlg) {
             if (libraryOptionsIn(dlg) || !bug('library-options', 'OK pressed in Manage library before the library\'s saved settings were in the form')) {
                 return;
             }
-            dlg.__wcfHeld = true;
-            var since = Date.now();
-            setTimeout(function () { releaseLibraryOk(dlg, button, since); }, LIBRARY_OPTIONS_LOOK);
+            holdLibraryOk(dlg, button);
         }
-        e.preventDefault();
+        e.preventDefault(); // presses while it is held are dropped
         e.stopImmediatePropagation();
     }
 
