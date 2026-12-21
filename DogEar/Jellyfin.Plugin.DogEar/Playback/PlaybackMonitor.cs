@@ -483,18 +483,8 @@ public sealed class PlaybackMonitor : IHostedService
         var runtime = e.Item.RunTimeTicks ?? 0;
         Book? book = null; // looked up only when needed: listening to count, or a file finished
         var jumpPending = released || (jump is not null && Covers(jump, e.Item.Id, pos)); // the jump as it was before this report
-        if (string.IsNullOrEmpty(e.PlaySessionId))
-        {
-            foreach (var user in e.Users)
-            {
-                Reported(e, user, ref book, pos, runtime, jumpPending);
-            }
-
-            return;
-        }
-
-        // A report with a play session id may be the play before a "Play from beginning": checked and written under the
-        // lock a start holds as it clears the place, so that start can't come between them.
+        // Checked and written under the lock a start holds as it clears the place for a "Play from beginning", so that
+        // start can't come between a report's checks and its write.
         lock (_lateStop)
         {
             foreach (var user in e.Users)
@@ -505,7 +495,7 @@ public sealed class PlaybackMonitor : IHostedService
     }
 
     // One user's share of a report of a book file: the play before a start-over's, a late report, listening, the place.
-    // Under _lateStop when the report has a play session id.
+    // Under _lateStop.
     private void Reported(PlaybackProgressEventArgs e, User user, ref Book? book, long pos, long runtime, bool jumpPending)
     {
         if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing)
@@ -786,7 +776,8 @@ public sealed class PlaybackMonitor : IHostedService
 
         // Whether a report is the play before's: only by its id when known (a report with an id not known yet may be the
         // new play's after a stream change), else the report is the new play's and noted as carried. Known limit, as for
-        // its Stop: a client that sends no id at the start but keeps the play before's id in its reports has them skipped.
+        // its Stop: a client that sends no id at the start but keeps the play before's id in its reports has them skipped,
+        // and Jellyfin's copy of them cleared (ForgetJellyfinCopy), for 30 s.
         public bool ReportOfPlayBefore(string id)
         {
             if (Before is not null)
