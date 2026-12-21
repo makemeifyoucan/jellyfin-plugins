@@ -215,9 +215,9 @@ public sealed partial class BookService
             };
             inputs.Add(input);
             ResumeCalculator.Effective(input, out _, out _, out var time);
-            if (time > latest || latest is null)
+            if (time is { } t && (latest is null || t > latest))
             {
-                latest = time;
+                latest = t;
             }
         }
 

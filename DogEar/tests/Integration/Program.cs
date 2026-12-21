@@ -382,7 +382,7 @@ void Raise(string evt, object e, bool arrived = true)
 
     events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
 }
-PlaybackProgressEventArgs Prog(BaseItem item, double minutes, bool paused = false) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, IsPaused = paused, Session = session };
+PlaybackProgressEventArgs Prog(BaseItem item, double minutes, bool paused = false, string? playSessionId = null) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, IsPaused = paused, Session = session, PlaySessionId = playSessionId };
 // The home rows the way the controller asks for them, from the user's books.
 HomeDto Home(int limit, bool nextInSeries, bool includeListenAgain = false) =>
     svc.GetHome(user, svc.BooksWithProgress(user), limit, new HomeRows(true, nextInSeries, true, includeListenAgain));
@@ -2838,16 +2838,15 @@ Check("start over: cleared once the book starts", !svc.GetResume(relisten, user)
 // The play before it on the same device was transcoded: its Stop is recorded 1.5 s or more late (PlaystateController.cs
 // 12.4 lines 251-258), after the new start. That Stop doesn't bring the old place back, in another file or in the one
 // that starts over; the new play's own Stop is its place (dogear-play-from-beginning-late-stop).
-PlaybackProgressEventArgs OfOldPlay(PlaybackProgressEventArgs report) { report.PlaySessionId = "old-transcode"; return report; }
 svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
-Raise("PlaybackProgress", OfOldPlay(Prog(againFiles[1], 10)));
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-transcode"));
 Started(againFiles[0]);
 Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-transcode"));
 var lateOtherFile = svc.GetResume(relisten, user).IsStarted;
 svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
-Raise("PlaybackProgress", OfOldPlay(Prog(againFiles[0], 9)));
+Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-transcode"));
 Started(againFiles[0]);
 Raise("PlaybackStopped", StopOf(againFiles[0], 9 * 60, "old-transcode"));
 var lateSameFile = svc.GetResume(relisten, user).IsStarted;
@@ -2866,7 +2865,7 @@ Check("start over: the new play's own Stop after moving ahead at once is the pla
 
 // The same in a transcode: the seek changes the stream (playbackmanager.js 12.4 line 1672), with a play session id of its
 // own (MediaInfoHelper.cs 12.4 line 132), neither the start's nor the play's before: its Stop is still the place.
-Raise("PlaybackProgress", OfOldPlay(Prog(againFiles[0], 20)));
+Raise("PlaybackProgress", Prog(againFiles[0], 20, playSessionId: "old-transcode"));
 svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0]);
 Raise("PlaybackStopped", StopOf(againFiles[0], 25 * 60, "new-after-seek"));

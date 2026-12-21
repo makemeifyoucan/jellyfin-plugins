@@ -472,9 +472,9 @@ public sealed class PlaybackMonitor : IHostedService
         var jumpPending = released || (jump is not null && Covers(jump, e.Item.Id, pos)); // the jump as it was before this report
         foreach (var user in e.Users)
         {
-            if (e.Session is { } playing)
+            if (e.Session is not null)
             {
-                _playIds.Set((user.Id, playing.Id), e.PlaySessionId ?? string.Empty);
+                _playIds.Set((user.Id, e.Session.Id), e.PlaySessionId ?? string.Empty);
             }
 
             CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
