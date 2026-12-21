@@ -382,7 +382,7 @@ void Raise(string evt, object e, bool arrived = true)
 
     events[evt].DynamicInvoke(evt == "ItemAdded" ? library : evt == "UserDataSaved" ? userDataMgr : sessions, e);
 }
-PlaybackProgressEventArgs Prog(BaseItem item, double minutes, bool paused = false, string? playSessionId = null) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, IsPaused = paused, Session = session, PlaySessionId = playSessionId };
+PlaybackProgressEventArgs Prog(BaseItem item, double minutes, bool paused = false, string? playSessionId = null, SessionInfo? on = null) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, IsPaused = paused, Session = on ?? session, PlaySessionId = playSessionId };
 // The home rows the way the controller asks for them, from the user's books.
 HomeDto Home(int limit, bool nextInSeries, bool includeListenAgain = false) =>
     svc.GetHome(user, svc.BooksWithProgress(user), limit, new HomeRows(true, nextInSeries, true, includeListenAgain));
@@ -1005,7 +1005,7 @@ ResetLateStop();
 // Clears what the monitor keeps for a late Stop, by reflection (some hold private types; a field this version lacks is skipped).
 void ResetLateStop()
 {
-    foreach (var name in new[] { "_starts", "_completeStops", "_landed", "_startedOver", "_playIds" })
+    foreach (var name in new[] { "_starts", "_completeStops", "_landed", "_startedOver", "_playIds", "_plays" })
     {
         if (typeof(PlaybackMonitor).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic) is null)
         {
@@ -2820,7 +2820,7 @@ index.Invalidate();
 var relisten = index.FindByAnyId(againFiles[0].Id)!;
 svc.MarkFinished(relisten, user);
 await Task.Delay(20);
-PlaybackStopEventArgs Stop(BaseItem item, double? minutes, bool completed = false) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = minutes is double m ? TimeSpan.FromMinutes(m).Ticks : null, PlayedToCompletion = completed, Session = session };
+PlaybackStopEventArgs Stop(BaseItem item, double? minutes, bool completed = false, SessionInfo? on = null, string? playSessionId = null) => new() { Item = item, Users = new List<User> { user }, PlaybackPositionTicks = minutes is double m ? TimeSpan.FromMinutes(m).Ticks : null, PlayedToCompletion = completed, Session = on ?? session, PlaySessionId = playSessionId };
 Raise("PlaybackProgress", Prog(againFiles[0], 12)); // part 1 again, past its first seconds
 rp = svc.GetResume(relisten, user);
 Check("listening again: in progress in part 1", rp.IsStarted && !rp.IsFinished && rp.FileIndex == 0 && rp.PositionTicks == TimeSpan.FromMinutes(12).Ticks, $"{rp.IsFinished} {rp.FileIndex} {rp.PositionTicks}");
@@ -3017,6 +3017,177 @@ Started(againFiles[0], phone);
 await Task.Delay(100);
 Check("start over: asked of a device not known: any device's start clears it", !svc.GetResume(relisten, user).IsStarted);
 Raise("PlaybackStopped", Stop(againFiles[0], 7));
+
+// ---------- a report, or Jellyfin's idle Stop, after the play stopped (dogear-idle-stop-after-late-report-moves-place,
+// seen live 21 Dec): a report sent before the Stop and handled after it restarts Jellyfin's automated reports
+// (SessionManager.cs 12.4 line 965), so 5-10 min later its idle check raises a second Stop at that report's place
+// (CheckForIdlePlayback, lines 639-662). Neither is the place: found, the place went back to the late report's, and the
+// idle Stop wrote it over the place reached on another device meanwhile.
+long? PlaceOfFirst() => store.Get(user.Id, againFiles[0].Id)?.P;
+var stoppedClock = PlaybackMonitor.ListeningClock;
+var stoppedNow = DateTime.UtcNow;
+PlaybackMonitor.ListeningClock = () => stoppedNow;
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 1, playSessionId: "p"));
+Raise("PlaybackStopped", Stop(againFiles[0], 2, playSessionId: "p"));
+Raise("PlaybackProgress", Prog(againFiles[0], 1.5, playSessionId: "p")); // sent before the Stop, handled after it
+Check("stopped play: its report handled after its Stop isn't the place", PlaceOfFirst() == TimeSpan.FromMinutes(2).Ticks, PlaceOfFirst()?.ToString());
+Started(againFiles[0], phone);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 3, on: phone, playSessionId: "q"));
+Raise("PlaybackStopped", Stop(againFiles[0], 3.5, on: phone, playSessionId: "q"));
+stoppedNow += TimeSpan.FromMinutes(8);
+Raise("PlaybackStopped", Stop(againFiles[0], 1.5), arrived: false); // Jellyfin's idle Stop: no request
+Check("stopped play: Jellyfin's idle Stop after it doesn't write over the place reached on another device",
+    PlaceOfFirst() == TimeSpan.FromMinutes(3.5).Ticks, PlaceOfFirst()?.ToString());
+
+// Started again there, the device's reports are the place again.
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 1));
+Check("stopped play: started again, its reports are the place", PlaceOfFirst() == TimeSpan.FromMinutes(1).Ticks, PlaceOfFirst()?.ToString());
+
+// A Stop that comes right after a new start of the file there may be the late Stop of the play before it (a transcoded
+// play's Stop waits for its transcode to end: 1.5 s or more): the new play's reports still count.
+Raise("PlaybackProgress", Prog(againFiles[0], 4));
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromSeconds(2);
+Raise("PlaybackStopped", Stop(againFiles[0], 4.1), arrived: false);
+stoppedNow += TimeSpan.FromSeconds(30);
+Raise("PlaybackProgress", Prog(againFiles[0], 0.5));
+Check("stopped play: a Stop right after a new start doesn't stop that play's reports counting", PlaceOfFirst() == TimeSpan.FromMinutes(0.5).Ticks, PlaceOfFirst()?.ToString());
+Raise("PlaybackStopped", Stop(againFiles[0], 0.6));
+
+// Review round 1: a play that goes on after Jellyfin's idle Stop (a paused app suspended, then Play, with no start)
+// and goes back from there: its reports and its Stop are the place.
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 4, paused: true));
+stoppedNow += TimeSpan.FromMinutes(8);
+Raise("PlaybackStopped", Stop(againFiles[0], 4), arrived: false); // Jellyfin's idle Stop
+stoppedNow += TimeSpan.FromMinutes(1);
+Raise("PlaybackProgress", Prog(againFiles[0], 3.8)); // Play, smart rewind
+stoppedNow += TimeSpan.FromMinutes(1);
+Raise("PlaybackProgress", Prog(againFiles[0], 2)); // a chapter back
+var wentBack = PlaceOfFirst();
+stoppedNow += TimeSpan.FromMinutes(1);
+Raise("PlaybackStopped", Stop(againFiles[0], 3));
+Check("stopped play: a play that goes on after Jellyfin's idle Stop, back from there: its reports and Stop are the place",
+    wentBack == TimeSpan.FromMinutes(2).Ticks && PlaceOfFirst() == TimeSpan.FromMinutes(3).Ticks, $"{wentBack} {PlaceOfFirst()}");
+
+// ...a paused play: its late report and the idle Stop are at the Stop's own place, and still aren't the place over
+// another device's.
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 1, paused: true, playSessionId: "p"));
+Raise("PlaybackStopped", Stop(againFiles[0], 1, playSessionId: "p"));
+Raise("PlaybackProgress", Prog(againFiles[0], 1, paused: true, playSessionId: "p")); // sent before the Stop, handled after it
+Started(againFiles[0], phone);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 3, on: phone, playSessionId: "q"));
+Raise("PlaybackStopped", Stop(againFiles[0], 3.5, on: phone, playSessionId: "q"));
+stoppedNow += TimeSpan.FromMinutes(8);
+Raise("PlaybackStopped", Stop(againFiles[0], 1), arrived: false); // Jellyfin's idle Stop
+Check("stopped play: paused, its late report and the idle Stop at its own place don't write over another device's",
+    PlaceOfFirst() == TimeSpan.FromMinutes(3.5).Ticks, PlaceOfFirst()?.ToString());
+
+// ...and the play before a new start there, its Stop late past LateStopWindow (a slow transcode kill): with its own
+// play session id, it isn't the new play stopping, whose next report counts.
+Started(againFiles[0], playId: "old");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(5);
+Raise("PlaybackProgress", Prog(againFiles[0], 5, playSessionId: "old"));
+Started(againFiles[0], playId: "new");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromSeconds(35);
+var lateOld = Stop(againFiles[0], 5.1);
+lateOld.PlaySessionId = "old";
+Raise("PlaybackStopped", lateOld, arrived: false);
+stoppedNow += TimeSpan.FromSeconds(5);
+Raise("PlaybackProgress", Prog(againFiles[0], 0.6, playSessionId: "new"));
+Check("stopped play: the play before's Stop, later than LateStopWindow, doesn't stop the new play's reports counting",
+    PlaceOfFirst() == TimeSpan.FromMinutes(0.6).Ticks, PlaceOfFirst()?.ToString());
+// Review round 2: a play's play session id changes as it goes (a transcode's seek or stream change,
+// playbackmanager.js v12.4 line 1672): its late report carries its Stop's id, and still isn't the place.
+Started(againFiles[0], playId: "a");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 1, playSessionId: "a"));
+Raise("PlaybackProgress", Prog(againFiles[0], 2, playSessionId: "b")); // after a seek
+Raise("PlaybackStopped", Stop(againFiles[0], 3, playSessionId: "b"));
+Raise("PlaybackProgress", Prog(againFiles[0], 2.5, playSessionId: "b")); // sent before the Stop, handled after it
+Check("stopped play: its id changed as it played, its late report still isn't the place", PlaceOfFirst() == TimeSpan.FromMinutes(3).Ticks, PlaceOfFirst()?.ToString());
+
+// ...a play that goes on right after Jellyfin's idle Stop (within LateStopWindow) and goes back: its reports and Stop
+// are the place (the idle Stop guards nothing: no report sent before it comes after it, 5 minutes on).
+Started(againFiles[0], playId: "p");
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 4, paused: true, playSessionId: "p"));
+stoppedNow += TimeSpan.FromMinutes(8);
+Raise("PlaybackStopped", Stop(againFiles[0], 4), arrived: false); // Jellyfin's idle Stop
+stoppedNow += TimeSpan.FromSeconds(10);
+Raise("PlaybackProgress", Prog(againFiles[0], 3.8, playSessionId: "p")); // Play, smart rewind
+stoppedNow += TimeSpan.FromSeconds(5);
+Raise("PlaybackProgress", Prog(againFiles[0], 2, playSessionId: "p")); // a chapter back
+stoppedNow += TimeSpan.FromSeconds(5);
+Raise("PlaybackStopped", Stop(againFiles[0], 2.1, playSessionId: "p"));
+Check("stopped play: going on within LateStopWindow of Jellyfin's idle Stop, back from there: the place",
+    PlaceOfFirst() == TimeSpan.FromMinutes(2.1).Ticks, PlaceOfFirst()?.ToString());
+
+// ...and the play before's late Stop, when the starts carried no play session id: the new play's reports, with
+// their own, count.
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(5);
+Raise("PlaybackProgress", Prog(againFiles[0], 5, playSessionId: "old2"));
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromSeconds(35);
+Raise("PlaybackStopped", Stop(againFiles[0], 5.1, playSessionId: "old2"), arrived: false);
+stoppedNow += TimeSpan.FromSeconds(5);
+Raise("PlaybackProgress", Prog(againFiles[0], 0.6, playSessionId: "new2"));
+Check("stopped play: starts with no id, the play before's late Stop doesn't stop the new play's reports counting",
+    PlaceOfFirst() == TimeSpan.FromMinutes(0.6).Ticks, PlaceOfFirst()?.ToString());
+// Review round 3: a client that sends no play session id at all: its late report and Jellyfin's idle Stop after it
+// aren't the place either.
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 1));
+Raise("PlaybackStopped", Stop(againFiles[0], 2));
+Raise("PlaybackProgress", Prog(againFiles[0], 1.5)); // sent before the Stop, handled after it
+Started(againFiles[0], phone);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 3, on: phone, playSessionId: "q"));
+Raise("PlaybackStopped", Stop(againFiles[0], 3.5, on: phone, playSessionId: "q"));
+stoppedNow += TimeSpan.FromMinutes(8);
+Raise("PlaybackStopped", Stop(againFiles[0], 1.5), arrived: false); // Jellyfin's idle Stop
+Check("stopped play: a client with no play session id, its late report and the idle Stop after it aren't the place",
+    PlaceOfFirst() == TimeSpan.FromMinutes(3.5).Ticks, PlaceOfFirst()?.ToString());
+
+// Review round 4: a play's reports keep it (_plays, 12 h from its last report), so a play over 12 h keeps the guard.
+DateTime PlayKeptAt()
+{
+    var entries = (System.Collections.IDictionary)Inside<object>(Inside<object>(monitor, "_plays"), "_entries");
+    var entry = entries[(user.Id, session.Id, againFiles[0].Id)]!;
+    return (DateTime)entry.GetType().GetField("Item1")!.GetValue(entry)!;
+}
+Started(againFiles[0], playId: "k");
+var keptAt = PlayKeptAt();
+await Task.Delay(50);
+Raise("PlaybackProgress", Prog(againFiles[0], 1, playSessionId: "k"));
+Check("stopped play: a report keeps its play (12 h from the last report)", PlayKeptAt() > keptAt, $"{keptAt:O} {PlayKeptAt():O}");
+PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
 var soloPath = $"{Root}/Ursula K. Le Guin/The Dispossessed";
