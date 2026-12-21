@@ -485,62 +485,69 @@ public sealed class PlaybackMonitor : IHostedService
         var jumpPending = released || (jump is not null && Covers(jump, e.Item.Id, pos)); // the jump as it was before this report
         foreach (var user in e.Users)
         {
-            if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing)
+            if (string.IsNullOrEmpty(e.PlaySessionId))
             {
-                var ofPlayBefore = false;
-                if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook)
-                {
-                    lock (_lateStop)
-                    {
-                        if (_startedOver.TryGet((user.Id, playing.Id, playingBook.Id), out var startOver))
-                        {
-                            ofPlayBefore = startOver.ReportOfPlayBefore(e.PlaySessionId);
-                        }
-                    }
-                }
-
-                if (ofPlayBefore)
-                {
-                    // The play before a "Play from beginning" here, reported before its Stop and handled after the start
-                    // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
-                    // 830, 961): its place was cleared (dogear-start-over-late-report-of-play-before).
-                    continue;
-                }
-
-                if (!_playIds.TryGet((user.Id, playing.Id), out var last) || !string.Equals(last, e.PlaySessionId, StringComparison.Ordinal))
-                {
-                    _playIds.Set((user.Id, playing.Id), e.PlaySessionId);
-                }
-            }
-
-            if (e.Session is { } reporting && LateReport((user.Id, reporting.Id, e.Item.Id), pos, e.PlaySessionId))
-            {
-                continue; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
-            }
-
-            CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
-            if (jumpPending)
-            {
+                Reported(e, user, ref book, pos, runtime, jumpPending);
                 continue;
             }
 
-            // Don't let the near-zero reports at the start of a file wipe a real position (or a finished file, which a
-            // client playing a book folder starts from its first file) before the auto-resume seek or jump lands. If the
-            // listener really restarted, the position passes 10 s soon and is recorded from then on.
-            var existing = _store.Get(user.Id, e.Item.Id);
-            if (pos < StartedAtBeginningTicks && existing is not null && existing.P > MinimumWorthResumingTicks)
+            // A report with a play session id may be the play before a "Play from beginning": checked and written under
+            // the lock a start holds as it clears the place, so that start can't come between them.
+            lock (_lateStop)
             {
-                continue;
+                Reported(e, user, ref book, pos, runtime, jumpPending);
             }
-
-            var finished = ResumeCalculator.AtEnd(pos, runtime);
-            if (!finished && _books.JustFinished(user.Id, e.Item.Id))
-            {
-                continue; // a report from before the book was marked finished
-            }
-
-            SetProgress(user, e.Item.Id, ref book, pos, finished);
         }
+    }
+
+    // One user's share of a report of a book file: the play before a start-over's, a late report, listening, the place.
+    private void Reported(PlaybackProgressEventArgs e, User user, ref Book? book, long pos, long runtime, bool jumpPending)
+    {
+        if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing)
+        {
+            if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook
+                && _startedOver.TryGet((user.Id, playing.Id, playingBook.Id), out var startOver) && startOver.ReportOfPlayBefore(e.PlaySessionId))
+            {
+                // The play before a "Play from beginning" here, reported before its Stop and handled after the start
+                // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
+                // 830, 961): its place was cleared (dogear-start-over-late-report-of-play-before). Under _lateStop.
+                _books.ForgetJellyfinCopy(user, e.Item);
+                return;
+            }
+
+            if (!_playIds.TryGet((user.Id, playing.Id), out var last) || !string.Equals(last, e.PlaySessionId, StringComparison.Ordinal))
+            {
+                _playIds.Set((user.Id, playing.Id), e.PlaySessionId);
+            }
+        }
+
+        if (e.Session is { } reporting && LateReport((user.Id, reporting.Id, e.Item.Id), pos, e.PlaySessionId))
+        {
+            return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
+        }
+
+        CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
+        if (jumpPending)
+        {
+            return;
+        }
+
+        // Don't let the near-zero reports at the start of a file wipe a real position (or a finished file, which a
+        // client playing a book folder starts from its first file) before the auto-resume seek or jump lands. If the
+        // listener really restarted, the position passes 10 s soon and is recorded from then on.
+        var existing = _store.Get(user.Id, e.Item.Id);
+        if (pos < StartedAtBeginningTicks && existing is not null && existing.P > MinimumWorthResumingTicks)
+        {
+            return;
+        }
+
+        var finished = ResumeCalculator.AtEnd(pos, runtime);
+        if (!finished && _books.JustFinished(user.Id, e.Item.Id))
+        {
+            return; // a report from before the book was marked finished
+        }
+
+        SetProgress(user, e.Item.Id, ref book, pos, finished);
     }
 
     // The time since the session's last report counts as listened when the position moved on with the clock; a stop
@@ -628,6 +635,7 @@ public sealed class PlaybackMonitor : IHostedService
             if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
                 && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(e.PlaySessionId))
             {
+                _books.ForgetJellyfinCopy(user, e.Item);
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
             }
 
@@ -772,7 +780,8 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         // Whether a report is the play before's: only by its id when known (a report with an id not known yet may be the
-        // new play's after a stream change), else the report is the new play's and noted as carried.
+        // new play's after a stream change), else the report is the new play's and noted as carried. Known limit, as for
+        // its Stop: a client that sends no id at the start but keeps the play before's id in its reports has them skipped.
         public bool ReportOfPlayBefore(string id)
         {
             if (Before is not null)

@@ -208,7 +208,17 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
 {
     if (m.Name == "GetUserData") { var u = (User)a![0]!; var i = (BaseItem)a[1]!; return userData.TryGetValue((u.Id, i.Id), out var d) ? d : userData[(u.Id, i.Id)] = new UserItemData { Key = i.Id.ToString() }; }
-    if (m.Name == "SaveUserData" && a!.Length == 5) { userData[(((User)a[0]!).Id, ((BaseItem)a[1]!).Id)] = (UserItemData)a[2]!; return null; }
+    if (m.Name == "SaveUserData" && a!.Length == 5)
+    {
+        userData[(((User)a[0]!).Id, ((BaseItem)a[1]!).Id)] = (UserItemData)a[2]!;
+        // Jellyfin raises UserDataSaved for every save (UserDataManager.cs 12.4 lines 50-108), once a handler is on.
+        if (events.TryGetValue("UserDataSaved", out var saved))
+        {
+            saved.DynamicInvoke(null, new UserDataSaveEventArgs { UserId = ((User)a[0]!).Id, Item = (BaseItem)a[1]!, UserData = (UserItemData)a[2]!, SaveReason = (UserDataSaveReason)a[3]!, Keys = new List<string>() });
+        }
+
+        return null;
+    }
     return Common(m, a);
 });
 var chapterReads = 0;
@@ -2889,17 +2899,27 @@ Check("start over: cleared once the book starts", !svc.GetResume(relisten, user)
 
 // The play before it on the same device was transcoded: its Stop is recorded 1.5 s or more late (PlaystateController.cs
 // 12.4 lines 251-258), after the new start. That Stop doesn't bring the old place back, in another file or in the one
-// that starts over; the new play's own Stop is its place (dogear-play-from-beginning-late-stop).
+// that starts over; the new play's own Stop is its place (dogear-play-from-beginning-late-stop). Jellyfin saves a Stop's
+// or a report's position (past MinAudiobookResume, dated now) before it raises the event (SessionManager.cs 12.4 lines
+// 934, 981-984, 1187-1199): JellyfinSaves.
+void JellyfinSaves(BaseItem file, double minutes)
+{
+    userData[(user.Id, file.Id)] = new UserItemData { Key = file.Id.ToString("N"), PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+    Saved(file, UserDataSaveReason.PlaybackProgress);
+}
+
 svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
 Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-transcode"));
 Started(againFiles[0]);
+JellyfinSaves(againFiles[1], 10);
 Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-transcode"));
 var lateOtherFile = svc.GetResume(relisten, user).IsStarted;
 svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-transcode"));
 Started(againFiles[0]);
+JellyfinSaves(againFiles[0], 9);
 Raise("PlaybackStopped", StopOf(againFiles[0], 9 * 60, "old-transcode"));
 var lateSameFile = svc.GetResume(relisten, user).IsStarted;
 Raise("PlaybackStopped", Stop(againFiles[0], 4.0 / 60));
@@ -2969,6 +2989,7 @@ svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).T
 Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-straggler"));
 svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0], playId: "new-after-straggler");
+JellyfinSaves(againFiles[1], 9.5);
 Raise("PlaybackProgress", Prog(againFiles[1], 9.5, playSessionId: "old-straggler"));
 var afterStraggler = svc.GetResume(relisten, user).IsStarted;
 Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-straggler"));
@@ -2980,6 +3001,7 @@ svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ti
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-same-file"));
 svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0], playId: "new-same-file");
+JellyfinSaves(againFiles[0], 9.1);
 Raise("PlaybackProgress", Prog(againFiles[0], 9.1, playSessionId: "old-same-file"));
 Check("start over: the play before's report in the same file after the new start isn't the place",
     !svc.GetResume(relisten, user).IsStarted, $"{store.Get(user.Id, againFiles[0].Id)?.P}");

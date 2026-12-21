@@ -229,6 +229,19 @@ public sealed partial class BookService
     }
 
     // Clears Jellyfin's played flag, position and last played date, when there is something to clear.
+    /// <summary>
+    /// A report or Stop of the play before a "Play from beginning", handled after the start that cleared the place:
+    /// Jellyfin saved its position (dated now) before raising it (SessionManager.cs v12.4 lines 934, 981-984, 1187-1199),
+    /// and where the plugin has no record of the file that copy would count as the place. Cleared there again.
+    /// </summary>
+    public void ForgetJellyfinCopy(User user, BaseItem file)
+    {
+        if (_store.Get(user.Id, file.Id) is null)
+        {
+            ClearWatched(user, file);
+        }
+    }
+
     private void ClearWatched(User user, BaseItem file)
     {
         var ud = LiveUserData(user, file, out var live);
