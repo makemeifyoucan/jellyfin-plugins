@@ -2022,6 +2022,20 @@ foreach (var (kind, dirName, ext, first, second) in new[]
         mixRefused ?? mixStatus.State + " " + mixStatus.Message);
 }
 
+// Vorbis files of one format whose headers name no bit rate (ffmpeg's own encoder), only the whole files' averages
+// differing (a tone, then noise): joined, not refused for those (release review before 0.10.0.0, round 8).
+var plainDir = Path.Combine(work, "Author", "Plain Vorbis");
+Directory.CreateDirectory(plainDir);
+var plainFiles = new[] { Path.Combine(plainDir, "01 One.ogg"), Path.Combine(plainDir, "02 Two.ogg") };
+await Make(plainFiles[0], "sine=frequency=440:duration=3", "-ac", "2", "-strict", "-2", "-c:a", "vorbis");
+await Make(plainFiles[1], "anoisesrc=duration=3:sample_rate=44100", "-ac", "2", "-strict", "-2", "-c:a", "vorbis");
+var plainItems = plainFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(3).Ticks, IsInMixedFolder = true }).ToList();
+var plainRep = new Folder { Id = Guid.NewGuid(), Path = plainDir, Name = "Plain" };
+var plainBook = new Book { Key = plainDir, Id = plainRep.Id, LibraryId = libId, Representative = plainRep, Files = plainItems, Title = "Plain", FolderTitle = "Plain", Author = "Author", FolderPath = plainDir, DateAdded = DateTime.UtcNow, Keys = plainItems.Select(_ => (FileKey?)null).ToList() };
+var plainRefused = await combiner.StartAsync(plainBook, true, AudioFormat.Aac, default);
+var plainStatus = await Done(plainBook.Id);
+Check("combine: Vorbis files whose headers name no bit rate: joined", plainRefused is null && plainStatus.State == "done", plainRefused ?? plainStatus.State + " " + plainStatus.Message);
+
 Check("combine: starts", await combiner.StartAsync(combBook, true, AudioFormat.Aac, default) is null);
 for (var w = 0; w < 120 && combiner.Status(combBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
 var cs = combiner.Status(combBook.Id);

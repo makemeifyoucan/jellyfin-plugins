@@ -47,7 +47,7 @@
         hub.seek = hub.setRate = hub.setGain = hub.watch = function () {};
         hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = function () { return false; };
         hub.contextState = function () { return 'none'; };
-        hub.lastStop = hub.plays = function () { return 0; };
+        hub.lastStop = hub.lastMove = hub.plays = function () { return 0; };
         hub.playIds = function () { return []; };
     }
 
@@ -2126,8 +2126,8 @@
 
     // A start playBook asked for is watched (its record's watch, state.planned.watch) from its plan until the player
     // has told how it went (onStarted), a minute at most: {plan, retry, file (the one it starts in), at,
-    // until, loaded, told, started}. One the listener stopped or paused meanwhile isn't watched, nor one a newer start
-    // replaced (the newer start has a record of its own).
+    // until, loaded, told, started}. One the listener stopped, paused or left in Jellyfin's queue meanwhile isn't
+    // watched, nor one a newer start replaced (the newer start has a record of its own).
     var START_MS = 8000, START_WATCH_MS = 60000;
     var addedTold = false; // the player's reason for adding itself (hub.added) has been reported
 
@@ -2166,6 +2166,10 @@
         }
         if (hub.lastStop() > w.at) {
             state.planned.watch = null; // stopped since (Jellyfin's Stop too: the player keeps the start from playing after it)
+            return;
+        }
+        if (hub.lastMove() > w.at) {
+            state.planned.watch = null; // the listener picked another file since, in Jellyfin's queue: not sent over it
             return;
         }
         if (!playingHere()) {

@@ -123,7 +123,7 @@ public sealed partial class M4bCombiner
             return p.Codec; // each frame carries its own header
         }
 
-        var extra = p.Codec == "vorbis" ? $" {p.BitRate / 1000} kb/s" // its codebooks are in the header, one set per quality
+        var extra = p.Codec == "vorbis" && p.NamedBitRate > 0 ? $" {p.NamedBitRate / 1000} kb/s" // its header has its quality's codebooks
             : p.Bits > 0 ? $" {p.Bits} bit"
             : string.Empty;
         return $"{p.Codec} {p.Profile}".TrimEnd() + $" {p.SampleRate} Hz {p.Channels} ch{extra}";

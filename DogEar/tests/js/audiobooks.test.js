@@ -9617,6 +9617,27 @@ run(async () => {
         w.close();
     }
     {
+        // Round 8: a chapter's play never comes, and the listener picks another of the book's files in Jellyfin's queue:
+        // that file plays on, the chapter isn't sent again over it.
+        const { w, doc, hub, pm } = await setup('#/home', { __play: placedPlay });
+        await addAudio(w, multiFiles[1].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const plays = recordPlays(pm);
+        pm.hold('items');
+        doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await waitFor(() => pm.held('items') === 1, 2000);
+        pm.unhold('items');
+        await wait(500);
+        await pickInQueue(w.__t, 2);
+        await wait(1000);
+        const picked = !!hub.item() && hub.item().Id === multiFiles[2].ItemId;
+        await wait(20000);
+        check('review 0.10 (round 8): a file picked in Jellyfin\'s queue over a start whose play never came: it plays on, the start isn\'t sent again',
+            picked && plays.length === 1 && !!hub.item() && hub.item().Id === multiFiles[2].ItemId, { picked, plays: plays.length, item: hub.item() && hub.item().Id });
+        w.close();
+    }
+    {
         // A start back into the end of the file before, played out into the file it came from within the 8 s: the
         // player told how it went as it began to play, so it isn't sent again.
         const { w, doc, hub, pm } = await setup('#/home');

@@ -111,7 +111,7 @@
     hub.contextState = function () {
         return 'none';
     };
-    hub.lastStop = hub.plays = function () {
+    hub.lastStop = hub.lastMove = hub.plays = function () {
         return 0;
     };
     hub.playIds = function () {
@@ -1639,6 +1639,7 @@
         // item: 12.4 lines 3600-3606). A stop naming nothing leaves the change and its item as noted.
         var named = null;
         var stopEnded = []; // the changes Stops ended ({ item, at, old }): a play of such an item on its way isn't played
+        var lastMove = 0; // when the latest move in Jellyfin's queue was asked (Date.now's ms): hub.lastMove
         var move = null; // the latest move under way ({ at, stopped }): once a Stop came, its play isn't played
 
         // A move begins (playbackManager.play is watched in "changes of item"): a Stop before it no longer holds a play
@@ -1821,7 +1822,12 @@
                 var fn = pm[name];
                 if (typeof fn === 'function') {
                     pm[name] = function () {
-                        beginMove();
+                        var m = beginMove();
+                        // With this player holding nothing, a Next is jellyfin-web's own, going on at a file's end
+                        // (onPlaybackStopped, 12.4 line 3599).
+                        if (opts || name !== 'nextTrack') {
+                            lastMove = m.at;
+                        }
                         return fn.apply(this, arguments);
                     };
                 }
@@ -2219,6 +2225,12 @@
         // play: a start of DogEar's own that the server answers after it is overtaken too.
         hub.lastStop = function () {
             return lastStop;
+        };
+
+        // When the listener last moved in Jellyfin's queue (Next, Previous, a queue entry picked; Date.now's ms), the
+        // move over or not, 0 if never: on from any start of DogEar's asked before it.
+        hub.lastMove = function () {
+            return lastMove;
         };
 
         // How many plays playbackManager was asked for since this player's first play: a play asked after a start of
