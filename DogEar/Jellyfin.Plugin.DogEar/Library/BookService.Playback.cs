@@ -29,7 +29,7 @@ public sealed partial class BookService
     /// </summary>
     public PlayPlanDto BuildPlan(Book book, User user, int? chapterIndex, long? bookPositionTicks, bool fromStart)
     {
-        var plan = new PlayPlanDto { BookId = book.Id, ItemIds = book.Files.Select(f => f.Id).ToArray() };
+        var plan = NewPlan(book);
         if (fromStart)
         {
             return StartOfStory(book, plan);
@@ -68,7 +68,7 @@ public sealed partial class BookService
     /// </summary>
     public PlayPlanDto PlanAt(Book book, ResumePoint rp)
     {
-        var plan = new PlayPlanDto { BookId = book.Id, ItemIds = book.Files.Select(f => f.Id).ToArray() };
+        var plan = NewPlan(book);
         if (rp.IsFinished || !rp.IsStarted)
         {
             return StartOfStory(book, plan); // finished: start again
@@ -78,6 +78,9 @@ public sealed partial class BookService
         plan.StartPositionTicks = SmartRewind.ResumeAt(rp, DateTime.UtcNow);
         return plan;
     }
+
+    // A plan of the whole book's files, from its first.
+    private static PlayPlanDto NewPlan(Book book) => new() { BookId = book.Id, ItemIds = book.Files.Select(f => f.Id).ToArray() };
 
     // A book played from the beginning starts after its opening credits when credits are skipped.
     private PlayPlanDto StartOfStory(Book book, PlayPlanDto plan)

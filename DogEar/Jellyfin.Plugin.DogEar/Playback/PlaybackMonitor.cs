@@ -27,9 +27,6 @@ public sealed class PlaybackMonitor : IHostedService
     // lookup: DeviceTurns.LookupLimit).
     private static readonly TimeSpan StartDateSlack = TimeSpan.FromSeconds(10);
 
-    // The fastest a book plays (BooksController.MaxSpeed): how far a play can have got since its start (StartedOver).
-    private const double FastestSpeed = 4;
-
     // How long a start is kept for a Stop that comes after it (_starts, _landed): longer than Jellyfin's longest wait to
     // kill a transcode before that Stop (TranscodingJob.cs v12.4 line 315: 5 s for ffmpeg to quit; TranscodeManager.cs
     // lines 240, 249-275: 1.5 s, then up to 9 retries of 0.5 s to delete its files).
@@ -573,7 +570,7 @@ public sealed class PlaybackMonitor : IHostedService
                 CountListening(e, user, ref book, stoppedAt, paused: true, stopped: true);
             }
 
-            if (e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
+            if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
                 && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var over) && over.Before(e.Item.Id, ticks))
             {
                 continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
@@ -629,9 +626,10 @@ public sealed class PlaybackMonitor : IHostedService
     private sealed record StartedOver(Guid Item, long Ticks, DateTime At)
     {
         // Whether a Stop of this file at this place belongs to the play before it: another file of the book, or past where
-        // this play can have got at the fastest speed since it started (with a report's 10 s of slack).
+        // this play can have got at the fastest speed (BooksController.MaxSpeed) since it started, with a report's 10 s of
+        // slack.
         public bool Before(Guid itemId, long ticks) =>
-            itemId != Item || ticks > Ticks + (long)((DateTime.UtcNow - At).Ticks * FastestSpeed) + StartedAtBeginningTicks;
+            itemId != Item || ticks > Ticks + (long)((DateTime.UtcNow - At).Ticks * Api.BooksController.MaxSpeed) + StartedAtBeginningTicks;
     }
 
     // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
