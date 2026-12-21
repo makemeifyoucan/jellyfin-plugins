@@ -1996,7 +1996,14 @@ var newBook = new Book { Key = bookDir, Id = newItem.Id, LibraryId = libId, Repr
 store.AddBookmark(user.Id, combBook.Id, 1, TimeSpan.FromSeconds(1).Ticks, "in the window");
 var windowListener = Guid.NewGuid();
 store.AddBookmark(windowListener, combBook.Id, 0, TimeSpan.FromSeconds(2).Ticks, "another listener");
-Check("combine: migration applied once", await combiner.ApplyPendingAsync(new[] { newBook }) == 1 && await combiner.ApplyPendingAsync(new[] { newBook }) == 0);
+// Jellyfin's database busy as the migration reads the new file's live item to copy the place to Jellyfin: only that
+// copy fails (WatchSync's own try); every other part of the migration still moves (the checks below).
+failRead = newItem.Id;
+int applied;
+try { applied = await combiner.ApplyPendingAsync(new[] { newBook }); }
+catch (InvalidOperationException) { applied = -1; }
+failRead = null;
+Check("combine: migration applied once, the new file's live item failing to read meanwhile", applied == 1 && await combiner.ApplyPendingAsync(new[] { newBook }) == 0, applied.ToString());
 Check("combine: position moved to the book position", bookPosBefore > 0 && store.Get(user.Id, newItem.Id)?.P == bookPosBefore && store.Get(user.Id, combItems[1].Id) is null, store.Get(user.Id, newItem.Id)?.P.ToString());
 var movedBm = store.GetBookmarks(user.Id, newItem.Id);
 Check("combine: speed and voice boost moved", svc.ToDetail(newBook, user).Settings is { Speed: 1.3, Boost: true } && store.GetSettings(user.Id, combBook.Id).Book.Speed is null);
@@ -5280,6 +5287,7 @@ Check("diagnostics: the device's name, client and version can't start log lines"
 // Whole-plugin review before 0.10.0.0: the user agent's and each event's own lines start with a mark, so none can read
 // as an entry of the server's own. Found, each began with the device's text.
 Check("diagnostics: the user agent and the events can't start log lines", logLines.Count == 1 && logLines[0].Split('\n').Skip(1).All(l => l.StartsWith("  | ", StringComparison.Ordinal)), string.Join(" | ", logLines));
+Check("log text: format characters past U+FFFF (tag characters, a surrogate pair) blanked too, both halves", LogText.Clean("a\U000E0041b", 100) == "a  b", LogText.Clean("a\U000E0041b", 100));
 Check("log text: Unicode's format characters blanked too (a right-to-left override can't turn a line's text round)", LogText.Clean("ok \u202Erorre\u2066x\u200B", 100) == "ok  rorre x ", LogText.Clean("ok \u202Erorre\u2066x\u200B", 100));
 Check("log text: Unicode's line and paragraph separators blanked too, and NEL", LogText.Clean("Pixel\u2028[ERR] a\u2029b\u0085c", 100) == "Pixel [ERR] a b c",
     LogText.Clean("Pixel\u2028[ERR] a\u2029b\u0085c", 100)!.Replace("\u2028", "<LS>").Replace("\u2029", "<PS>"));

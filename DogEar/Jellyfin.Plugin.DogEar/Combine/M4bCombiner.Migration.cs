@@ -183,7 +183,7 @@ public sealed partial class M4bCombiner
                 var at = paths.IndexOf(m.Paths[p.FileIndex]);
                 if (at >= 0 && !m.OldFileIds.Contains(book.Files[at].Id))
                 {
-                    WatchSync.PushPlayed(_users, _userData, _logger, p.UserId, _books.LiveItem(book.Files[at]), p.PlayCount, p.LastPlayedUtc);
+                    WatchSync.PushPlayed(_users, _userData, _books.LiveItem, _logger, p.UserId, book.Files[at], p.PlayCount, p.LastPlayedUtc);
                 }
             }
         }
@@ -203,7 +203,7 @@ public sealed partial class M4bCombiner
             var at = others is { } later && (heard is null || later >= heard) ? later.AddTicks(1) : heard ?? ResumeCalculator.PlayedWithoutDate;
             _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index), at);
             _store.Remove(p.UserId, gone);
-            WatchSync.Push(_users, _userData, _logger, p.UserId, _books.LiveItem(file), new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = at });
+            WatchSync.Push(_users, _userData, _books.LiveItem, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = at });
         }
 
         MoveBookmarks(m, book);

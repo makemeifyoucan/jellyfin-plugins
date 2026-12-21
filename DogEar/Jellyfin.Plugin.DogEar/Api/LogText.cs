@@ -22,7 +22,16 @@ public static class LogText
         {
             for (var i = 0; i < source.Length; i++)
             {
-                span[i] = char.IsControl(source[i]) || source[i] is '\u2028' or '\u2029' || char.GetUnicodeCategory(source[i]) == UnicodeCategory.Format ? ' ' : source[i];
+                // By code point: a format character past U+FFFF (the tag characters U+E0000-U+E007F) is a surrogate pair,
+                // both halves blanked.
+                var c = source[i];
+                var blank = char.IsControl(c) || c is '\u2028' or '\u2029' || CharUnicodeInfo.GetUnicodeCategory(source, i) == UnicodeCategory.Format;
+                span[i] = blank ? ' ' : c;
+                if (char.IsHighSurrogate(c) && i + 1 < source.Length && char.IsLowSurrogate(source[i + 1]))
+                {
+                    i++;
+                    span[i] = blank ? ' ' : source[i];
+                }
             }
         });
     }

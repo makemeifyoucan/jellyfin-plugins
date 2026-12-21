@@ -208,9 +208,11 @@ public sealed partial class BookIndex : IDisposable
     /// </summary>
     public void Invalidate()
     {
-        _libraries = null;
+        // Counted before the list is let go: a read that checks the count in between (TryCurrentLibraries) then keeps
+        // nothing, and one that checked it before has its list let go here.
         Interlocked.Increment(ref _invalidations);
         Interlocked.Exchange(ref _listFailedTicks, 0);
+        _libraries = null;
         _forceRebuild = true;
         Interlocked.Increment(ref _changes);
     }
