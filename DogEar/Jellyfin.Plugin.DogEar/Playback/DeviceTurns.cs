@@ -20,7 +20,8 @@ namespace Jellyfin.Plugin.DogEar.Playback;
 /// A device is Jellyfin's session key: client, device id and user (SessionManager.cs 12.4 GetSessionKey, lines 478-482),
 /// compared ignoring case as Jellyfin does (lines 64-65). DeviceTurnsFilter numbers the requests as they arrive, before
 /// it knows whose they are; a waiting check waits (up to LookupLimit) for those numbered before it whose sender is still
-/// being looked up.
+/// being looked up, or, from its own device, whose stop's item is still being read (another device's slow upload can't
+/// hold it back).
 /// </remarks>
 public sealed class DeviceTurns
 {
@@ -32,15 +33,16 @@ public sealed class DeviceTurns
     // Each device's latest stop of an item, by "key|item".
     private readonly ExpiringCache<string, long> _stops = new(TimeSpan.FromHours(12), 1000, StringComparer.OrdinalIgnoreCase);
 
-    // The numbers whose sender is still being looked up.
+    // The numbers whose lookup hasn't ended, and the sender of those whose sender is known (a stop whose body is read).
     private readonly SortedSet<long> _unknown = new();
+    private readonly Dictionary<long, string> _senders = new();
 
     // Each start event's number, tied to its args (StartTurnConsumer), where PlaybackMonitor reads it.
     private readonly ConditionalWeakTable<object, Turn> _ofStart = new();
 
     private long _sequence;
 
-    // Completed (after the lock is left) whenever a lookup ends; a new one is made for the next.
+    // Completed (after the lock is left) as a lookup ends or names its sender; a new one is made for the next.
     private TaskCompletionSource _lookupEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Gets or sets how long a waiting check waits for lookups still running before it gives up.</summary>
@@ -97,18 +99,31 @@ public sealed class DeviceTurns
         }
     }
 
+    /// <summary>The sender of that number is known, its stop's item still being read: only its own device's checks wait for it.</summary>
+    public void Known(long number, string key)
+    {
+        TaskCompletionSource told;
+        lock (_lock)
+        {
+            _senders[number] = key;
+            told = Renew();
+        }
+
+        told.TrySetResult();
+    }
+
     /// <summary>The lookup of that number ended, whatever it found.</summary>
     public void Ended(long number)
     {
-        TaskCompletionSource ended;
+        TaskCompletionSource told;
         lock (_lock)
         {
             _unknown.Remove(number);
-            ended = _lookupEnded;
-            _lookupEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _senders.Remove(number);
+            told = Renew();
         }
 
-        ended.TrySetResult();
+        told.TrySetResult();
     }
 
     /// <summary>Ties a start event's args to its number.</summary>
@@ -151,7 +166,7 @@ public sealed class DeviceTurns
             Task ended;
             lock (_lock)
             {
-                if (upTo <= turn.Number || _unknown.Count == 0 || _unknown.GetViewBetween(turn.Number + 1, upTo).Count == 0)
+                if (upTo <= turn.Number || !WaitsFor(turn, upTo))
                 {
                     return IsLive(turn, itemId);
                 }
@@ -165,6 +180,34 @@ public sealed class DeviceTurns
                 return false;
             }
         }
+    }
+
+    // Under _lock. Whether a lookup numbered after that start, up to upTo, could still be its device's: its sender not
+    // known yet, or known to be that device.
+    private bool WaitsFor(Turn turn, long upTo)
+    {
+        if (_unknown.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var number in _unknown.GetViewBetween(turn.Number + 1, upTo))
+        {
+            if (!_senders.TryGetValue(number, out var sender) || string.Equals(sender, turn.Key, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Under _lock: the signal for the checks waiting now, to complete once the lock is left, and a new one for the next.
+    private TaskCompletionSource Renew()
+    {
+        var told = _lookupEnded;
+        _lookupEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return told;
     }
 
     private static string StopKey(string key, Guid item) => key + "|" + item.ToString("N", CultureInfo.InvariantCulture);

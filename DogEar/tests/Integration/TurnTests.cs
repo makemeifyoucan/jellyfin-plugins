@@ -142,6 +142,20 @@ static class TurnTests
         public HttpContext? HttpContext { get; set; }
     }
 
+    // A body whose upload is slow: its first read waits until Arrive.
+    private sealed class Slow(byte[] bytes) : OneWay(bytes)
+    {
+        private readonly TaskCompletionSource _arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Arrive() => _arrived.TrySetResult();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await _arrived.Task;
+            return await base.ReadAsync(buffer, cancellationToken);
+        }
+    }
+
     // A body whose upload is cut off: every read throws.
     private sealed class CutOff(byte[] bytes) : OneWay(bytes)
     {
@@ -277,6 +291,33 @@ static class TurnTests
         answer = _ => Task.FromResult(Signed());
         check("turns: with both auto-resume settings off the filter does nothing (one on is enough to number)",
             TurnIn(off) is null && asked == 1 && TurnIn(oneOn)?.Number == 1 && pipe.Reached == 3 && pipe.Bodies[1].Length == stopBody.Length, $"{asked} {TurnIn(oneOn)}");
+
+        // A stop's body still on its way, its sender known: another device's wait doesn't wait for it (a slow upload
+        // there can't hold back every device's seek); the same device's waits for it, its item not yet read.
+        var limit = DeviceTurns.LookupLimit;
+        DeviceTurns.LookupLimit = TimeSpan.FromSeconds(5);
+        async Task<bool?> WhileUploading(string client, Guid stopOf)
+        {
+            var turns = new DeviceTurns();
+            var start = turns.Alone(Key);
+            var slow = new Slow(Encoding.UTF8.GetBytes($"{{\"ItemId\":\"{stopOf}\"}}"));
+            answer = _ => Task.FromResult(Signed(client: client));
+            var sending = new Pipe(turns, Auth).Send("POST", "/Sessions/Playing/Stopped", stream: slow);
+            await Task.Delay(50); // the lookup ended, the body still coming
+            var waiting = turns.IsLiveAsync(start, Book);
+            var done = await Task.WhenAny(waiting, Task.Delay(1000)) == waiting;
+            slow.Arrive();
+            await sending;
+            answer = _ => Task.FromResult(Signed());
+            await waiting.WaitAsync(TimeSpan.FromSeconds(6));
+            return done ? waiting.Result : null;
+        }
+
+        var otherDevice = await WhileUploading("Jellyfin Android", Book);
+        var sameDevice = await WhileUploading(Client, Book);
+        DeviceTurns.LookupLimit = limit;
+        check("turns: a stop's slow upload from another device doesn't hold back a wait; one from the same device does (then kills it)",
+            otherDevice == true && sameDevice == null, $"{otherDevice} {sameDevice}");
     }
 
     // ---------------- the consumer

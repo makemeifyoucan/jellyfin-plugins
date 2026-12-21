@@ -163,7 +163,12 @@ public sealed class DeviceTurnsFilter : IStartupFilter
                 else
                 {
                     // Read only once the sender is known: Jellyfin answers a request with no token or a bad one before
-                    // reading its body.
+                    // reading its body. Meanwhile only that device's checks wait for it.
+                    if (route == Route.StopWithBody)
+                    {
+                        _turns.Known(number, key);
+                    }
+
                     var item = route == Route.StopWithBody ? await BodyItemAsync(context.Request).ConfigureAwait(false) : pathItem;
                     _turns.RecordStop(key, number, item);
                 }
@@ -171,7 +176,7 @@ public sealed class DeviceTurnsFilter : IStartupFilter
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "DogEar: could not tell whose start or stop {Path} was", context.Request.Path.Value);
+            _logger.LogDebug(ex, "DogEar: could not tell whose start or stop {Path} was", Api.LogText.Clean(context.Request.Path.Value, 200));
         }
         finally
         {
@@ -202,7 +207,7 @@ public sealed class DeviceTurnsFilter : IStartupFilter
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "DogEar: could not read the stop {Path}", request.Path.Value);
+            _logger.LogDebug(ex, "DogEar: could not read the stop {Path}", Api.LogText.Clean(request.Path.Value, 200));
             return null;
         }
         finally
