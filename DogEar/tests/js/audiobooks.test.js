@@ -7819,6 +7819,68 @@ run(async () => {
             && !nextStarted(t.calls) && !stopSent(t.calls, t.pm), atEnd(t));
         t.w.close();
     }
+    // ---------------- the release review before 0.10.0.0 (round 1, audiobooks.js playback part)
+    {
+        // 1: the book's end at its skipped end credits starts the series' next book once its Finished is answered: not
+        // after a Stop meanwhile (Jellyfin's bar), which the next book's start would undo.
+        const t = await credBook(20 * 60);
+        let release;
+        const held = new Promise(r => { release = r; });
+        const ajax = t.w.ApiClient.ajax;
+        t.w.ApiClient.ajax = function (req) {
+            const r = ajax.apply(this, arguments);
+            return /\/Finished(\?|$)/.test(req.url) ? held.then(() => r) : r;
+        };
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="next"]').click();
+        await waitFor(() => finished(t.calls) === 1, 2000);
+        await wait(200);
+        t.pm.stop();
+        await wait(300);
+        release();
+        await wait(1500);
+        check('review 0.10 (1): Next into skipped end credits, then a Stop while the book\'s Finished is on its way: finished (once), the next book doesn\'t start after the Stop',
+            finished(t.calls) === 1 && !nextStarted(t.calls) && !t.hub.item(), { finished: finished(t.calls), next: nextStarted(t.calls), item: t.hub.item() && t.hub.item().Id });
+        t.w.close();
+    }
+    {
+        // 2: a start within the book whose play never comes (its items held for good), then the book's end,
+        // where Jellyfin's queue goes on to the song queued after it: the start the end dropped isn't sent again over
+        // the song once the wait for it is over (startTimedOut's retry).
+        const ids = SPLIT_IDS;
+        const t = await queuedDuring({ routes: Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES), file: ids[2], at: 5 * 60 - 3, cfg: PLAY_CREDITS });
+        t.pm.hold('items'); // the start's play (pm.play's items): held for good, nothing stops meanwhile
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
+        await waitFor(() => t.pm.held('items') === 1, 2000);
+        t.pm.unhold('items'); // a later play goes on
+        await playToEnd(t.w, t.a);
+        await waitFor(() => songPlays(t), 3000);
+        const song = songPlays(t), stops = t.pm.stopCalls, plays = recordPlays(t.pm);
+        await wait(26000);
+        check('review 0.10 (2): a start within the book that never comes, then the book\'s end goes on to the song queued after it: the start isn\'t sent again over the song (no play, no Stop)',
+            song && songPlays(t) && finished(t.calls) === 1 && !plays.length && t.pm.stopCalls === stops, Object.assign({ song, plays: plays.length, stops: t.pm.stopCalls - stops }, queueNow(t)));
+        t.w.close();
+    }
+    {
+        // 3: the end credits picked on the player as the book's details fail to load (asked for alongside the start): the
+        // start went, so the pick of the credits counts (they play, not skipped to the book's end).
+        const ids = SPLIT_IDS;
+        const t = await setup('#/home', Object.assign({ __play: atChapter(SPLIT) }, SPLIT_ROUTES));
+        t.a = await addAudio(t.w, ids[0], 60);
+        await wait(300);
+        await openQueue(t.w);
+        const real = t.w.ApiClient.getJSON, asked = Date.now();
+        t.w.ApiClient.getJSON = function (url) {
+            return /Audiobooks\/Books\/book5(\?|$)/.test(url) && Date.now() - asked < 3000 ? Promise.reject(new Error('offline')) : real.apply(this, arguments);
+        };
+        t.doc.querySelector('.abp-player .abp-chapter-list [data-chapter="2"]').click();
+        await waitFor(() => playingItem(t) === ids[2], 4000);
+        await wait(2000);
+        check('review 0.10 (3): the end credits picked as the book\'s details fail to load: they play, the book not finished',
+            playingItem(t) === ids[2] && !!t.hub.element() && !t.hub.element().paused && !finished(t.calls), queueNow(t));
+        t.w.close();
+    }
     {
         // Jellyfin's queue on repeat all goes round after the book's last file, to a song before the book.
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __pm: { jellyfinPlayer: true } }));
@@ -9377,6 +9439,146 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- the release review before 0.10.0.0 (round 1, audiobooks.js UI part and audiobooks.css)
+    {
+        // UI 1: the phone layout's full-height player is Jellyfin's mobile layout's alone: in the desktop or TV layout, a
+        // narrow portrait window kept the inline chapter list out of reach (100dvh, overflow hidden).
+        const css = fs.readFileSync(path.join(WEB, 'audiobooks.css'), 'utf8');
+        const portrait = /@media all and \(orientation: portrait\) and \(max-width: 43em\) \{([\s\S]*?)\n\}/.exec(css);
+        const sels = portrait ? [...portrait[1].matchAll(/([^{}]+)\{/g)].map(m => m[1].trim()) : [];
+        check('review 0.10 (UI 1): the portrait rules for the player are the mobile layout\'s alone', sels.length >= 2
+            && sels.every(s => s.split(',').every(x => x.trim().startsWith('.layout-mobile '))), sels);
+        // UI 2: a value old TV engines can't read (color-mix, dvh; jellyfin-web 12.4 supports Chrome 27 on) follows a
+        // fallback of the same property, or, for a custom property (which takes any value), is set only in @supports.
+        const lines = css.split('\n'), bare = [];
+        lines.forEach((l, i) => {
+            if (!/color-mix\(|\ddvh/.test(l) || l.trim().startsWith('@supports')) {
+                return;
+            }
+            const prop = l.trim().split(':')[0], before = lines.slice(0, i).join('\n'), sup = before.lastIndexOf('@supports');
+            const open = sup >= 0 && (before.slice(sup).match(/\{/g) || []).length > (before.slice(sup).match(/\}/g) || []).length;
+            if (!open && (prop.startsWith('--') || !lines[i - 1].trim().startsWith(prop + ':'))) {
+                bare.push(l.trim());
+            }
+        });
+        check('review 0.10 (UI 2): each color-mix and dvh in audiobooks.css has a fallback for old engines', bare.length === 0, bare);
+    }
+    {
+        // UI 2: the phone player's height, set by the script, in an engine with no dvh: the vh one stays.
+        const { w, doc } = await setup('#/home', { __htmlClass: 'layout-mobile' });
+        const height = Object.getOwnPropertyDescriptor(w.CSSStyleDeclaration.prototype, 'height');
+        Object.defineProperty(w.CSSStyleDeclaration.prototype, 'height', { configurable: true, get: height.get,
+            set(v) { if (!/dvh/.test(v)) { height.set.call(this, v); } } });
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await openQueue(w);
+        const shown = (doc.querySelector('.abp-player') || {}).style;
+        check('review 0.10 (UI 2): the phone player in an engine with no dvh: its height is set in vh', !!shown && /^calc\(100vh - \d+px\)$/.test(shown.height), shown && shown.height);
+        w.close();
+    }
+    {
+        // UI 2: Jellyfin's own Continue Listening row hidden in an engine with no :has() (here: no CSS.supports).
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        const sec = doc.createElement('div');
+        sec.className = 'verticalSection section9';
+        sec.innerHTML = '<div class="itemsContainer" data-monitor="audioplayback,markplayed"></div>';
+        doc.querySelector('.homeSectionsContainer').appendChild(sec);
+        await wait(300);
+        check('review 0.10 (UI 2): with no :has(), Jellyfin\'s own Continue Listening section is hidden by the script', sec.style.display === 'none', sec.outerHTML.slice(0, 120));
+        w.close();
+    }
+    {
+        // UI 3: Identify's results and Upload cover take focus (a TV remote reaches only those: focusManager.js:47-54 at 12.4).
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Books/book1/Metadata/Search': [{ Source: 'Audible', Id: 'a', Title: 'Artemis', Authors: ['A'], Narrators: [], Score: 0.9 }] });
+        await wait(900);
+        await bookMenu(doc, 'match');
+        const row = doc.querySelector('.abp-match [data-result="0"]');
+        check('review 0.10 (UI 3): an Identify result is a button', !!row && row.tagName === 'BUTTON' && row.type === 'button', row && row.outerHTML.slice(0, 80));
+        doc.querySelector('.abp-match [data-act="close"], .abp-match .btnCancel').click();
+        await wait(600);
+        await bookMenu(doc, 'edit');
+        const upload = doc.querySelector('.abp-edit .abp-upload'), input = upload && upload.querySelector('input[type=file]');
+        let opened = 0;
+        if (input) {
+            input.addEventListener('click', e => { opened++; e.preventDefault(); });
+        }
+        upload.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await wait(50);
+        check('review 0.10 (UI 3): Upload cover takes focus, and a remote\'s OK on it opens the file picker', upload.tabIndex === 0 && upload.classList.contains('focusable') && opened === 1, { tab: upload.tabIndex, opened });
+        w.close();
+    }
+    for (const [typed, expect] of [['2,5', 2.5], ['Book 3', 'refused'], ['', null]]) {
+        // UI 4: the book number as typed: "2,5" is 2.5; a word in it is refused (it saved 2, or cleared it, saying Saved).
+        const { w, calls, doc } = await setup('#/home');
+        await wait(900);
+        await bookMenu(doc, 'edit');
+        const form = doc.querySelector('.abp-edit.formDialog form');
+        form.querySelector('[name="SeriesIndex"]').value = typed;
+        form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(300);
+        const edit = calls.find(c => c.path === 'Audiobooks/Books/book1/Edit' && c.type === 'POST');
+        check(`review 0.10 (UI 4): book number "${typed}": ` + (expect === 'refused' ? 'refused, nothing saved, the field focused' : 'saved as ' + expect),
+            expect === 'refused' ? !edit && doc.activeElement === form.querySelector('[name="SeriesIndex"]') : !!edit && edit.body.SeriesIndex === expect,
+            edit ? edit.body.SeriesIndex : doc.activeElement && doc.activeElement.name);
+        w.close();
+    }
+    {
+        // UI 5: the chapter row clicked (so focused) is focused again at each redraw without scrolling the list to it.
+        const { w, doc } = await setup('#/home');
+        const a = await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 60);
+        await wait(1300);
+        await openQueue(w);
+        const opts = [];
+        const focus = w.HTMLElement.prototype.focus;
+        w.HTMLElement.prototype.focus = function (o) { opts.push(o); return focus.apply(this, arguments); };
+        doc.querySelector('.abp-player .abp-row[data-chapter="2"]').focus();
+        opts.length = 0;
+        playTo(w, a, 10 * 60 + 5); // into the next chapter: the list redraws
+        await wait(1300);
+        check('review 0.10 (UI 5): the focused chapter row, focused again at a redraw, doesn\'t scroll the list', opts.length > 0 && opts.every(o => o && o.preventScroll === true), opts);
+        w.close();
+    }
+    {
+        // UI 6: Escape in a field typed in leaves the field: the dialog and what was typed stay; a second Escape closes.
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        await bookMenu(doc, 'edit');
+        const title = doc.querySelector('.abp-edit.formDialog [name="Title"]');
+        title.focus();
+        title.value = 'Typed';
+        title.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await wait(600);
+        const kept = !!doc.querySelector('.abp-edit.formDialog') && title.value === 'Typed' && doc.activeElement !== title;
+        doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await wait(600);
+        check('review 0.10 (UI 6): Escape in a field typed in keeps the dialog and the typing; a second Escape closes it', kept && !doc.querySelector('.abp-edit.formDialog'), { kept });
+        w.close();
+    }
+    {
+        // UI 7: a book page drawn while another page covers it (its details came late): its overview's Show more is
+        // measured once it shows again.
+        const { w, doc } = await setup('#/home');
+        await wait(900);
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = function (url) {
+            const r = getJSON.apply(this, arguments);
+            return /Audiobooks\/Books\/book1(\?|$)/.test(url) ? new Promise(res => setTimeout(() => res(r), 500)) : r;
+        };
+        const hidden = el => !!el.closest('.hide');
+        Object.defineProperty(w.HTMLElement.prototype, 'scrollHeight', { configurable: true, get() { return hidden(this) ? 0 : this.classList.contains('overview') ? 200 : 0; } });
+        Object.defineProperty(w.HTMLElement.prototype, 'offsetHeight', { configurable: true, get() { return hidden(this) ? 0 : 100; } });
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(50);
+        doc.querySelector('.abp-shelf [data-act="browse"]').click();
+        await wait(1200);
+        const covered = !!doc.querySelector('.abp-browser') && !!doc.querySelector('.abp-book.hide .overview');
+        doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await wait(600);
+        const more = doc.querySelector('.abp-book .overview-expand');
+        check('review 0.10 (UI 7): a book page drawn while covered, shown again: its overview\'s Show more is measured', covered && !!more && !more.classList.contains('hide'), { covered, more: more && more.className });
+        w.close();
+    }
     // ---------------- the edit dialog's cover preview releases a picked file (dogear-cover-preview-blob-leak): its blob
     // address held the file in memory until the page unloaded
     {

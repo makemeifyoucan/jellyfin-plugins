@@ -368,6 +368,7 @@
             }
             if (self.isChangingStream) {
                 log('end during a stream change'); // the new stream follows (see "a stop during a stream change")
+                endAfterChange();
                 return;
             }
             if (waitsForSeek('end', function () {
@@ -394,6 +395,19 @@
             var endMs = full && rt > 0 ? rt : at;
             tellDogEar('ended', { itemId: item.Id, full: full, ticks: endMs * TICKS_PER_MS });
             stopped(endMs);
+        }
+
+        // An end skipped for a stream change is heard once a seek would be late, should no new stream have come: one
+        // refused here as stale, or none (jellyfin-web's stopActiveEncodings failing leaves isChangingStream set:
+        // playbackmanager.js 12.4 lines 1788-1791). A new stream replaces opts.
+        function endAfterChange() {
+            var held = opts;
+            setTimeout(function () {
+                if (opts === held && el.ended) {
+                    self.isChangingStream = false;
+                    ended();
+                }
+            }, SEEK_LANDS_MS);
         }
 
         // jellyfin-web reads currentTime() for the stop report in its 'stopped' handler, and again when it starts the

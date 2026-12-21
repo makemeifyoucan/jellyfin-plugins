@@ -26,8 +26,6 @@ public sealed partial class BookService
     private readonly IUserDataManager _userData;
     private readonly IChapterManager _chapters;
 
-    // Chapter edits, from the record's save to Jellyfin's (EditChapters).
-    private readonly object _chapterSaves = new();
     private readonly ISessionManager _sessions;
     private readonly ILibraryManager _library;
     private readonly IImageProcessor _images;

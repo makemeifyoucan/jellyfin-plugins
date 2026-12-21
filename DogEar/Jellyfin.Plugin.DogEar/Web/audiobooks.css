@@ -171,6 +171,7 @@ button.abp-card {
 
 .abp-view-button:hover,
 .abp-tool:hover {
+    background: rgba(128, 128, 128, 0.16); /* old TV engines: no color-mix (jellyfin-web 12.4 supports Chrome 27 on) */
     background: color-mix(in srgb, currentColor 8%, transparent);
 }
 
@@ -187,6 +188,7 @@ button.abp-card {
     padding: 0 12px;
     border-radius: 16px;
     font-size: 0.8125rem;
+    background: rgba(128, 128, 128, 0.3);
     background: color-mix(in srgb, currentColor 16%, transparent);
 }
 
@@ -208,6 +210,7 @@ button.abp-card {
     padding: 6px 8px;
     background: none;
     border: 0;
+    border-right: 1px solid rgba(128, 128, 128, 0.4);
     border-right: 1px solid color-mix(in srgb, currentColor 23%, transparent);
     color: inherit;
     cursor: pointer;
@@ -365,7 +368,14 @@ button.abp-card {
     margin: 0;
     background: transparent;
     cursor: pointer;
-    --abp-track: color-mix(in srgb, currentColor 30%, transparent);
+    --abp-track: rgba(128, 128, 128, 0.5);
+}
+
+/* A custom property takes any value, and a var() of one the engine can't read is no colour at all: set only where read. */
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+    .abp-range {
+        --abp-track: color-mix(in srgb, currentColor 30%, transparent);
+    }
 }
 
 .abp-range::-webkit-slider-runnable-track {
@@ -493,14 +503,15 @@ button.abp-card {
 /* Jellyfin's Now Playing fills the screen on phones (cover centred, controls at the bottom); its page is a full-height
    box, so ours is given the same height for that layout's percentages to work. */
 @media all and (orientation: portrait) and (max-width: 43em) {
-    .abp-player {
+    .layout-mobile .abp-player {
         box-sizing: border-box;
+        height: 100vh; /* old engines: no dvh */
         height: 100dvh; /* the script takes off the header above the page */
         padding-bottom: 0;
         overflow: hidden;
     }
 
-    .abp-player .nowPlayingPageImage {
+    .layout-mobile .abp-player .nowPlayingPageImage {
         max-height: 100%;
         width: auto;
         max-width: 100%;
@@ -524,6 +535,7 @@ button.abp-card {
     display: flex;
     align-items: center;
     justify-content: center;
+    background: rgba(128, 128, 128, 0.16);
     background: color-mix(in srgb, currentColor 8%, transparent);
 }
 

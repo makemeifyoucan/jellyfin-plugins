@@ -294,7 +294,13 @@ public sealed partial class BookService
     /// </summary>
     private UserItemData? LiveUserData(User user, BaseItem file, out BaseItem live)
     {
-        live = _library.GetItemById(file.Id) ?? file;
+        live = LiveItem(file);
         return _userData.GetUserData(user, live);
     }
+
+    /// <summary>
+    /// The library's live item for a file the index holds: Jellyfin reads a user's data from the object given
+    /// (UserDataManager.cs v12.4 line 372), so the index's copy gives the data as it was when the index was built.
+    /// </summary>
+    public BaseItem LiveItem(BaseItem file) => _library.GetItemById(file.Id) ?? file;
 }

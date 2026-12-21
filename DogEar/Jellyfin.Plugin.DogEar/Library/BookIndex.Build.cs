@@ -64,6 +64,9 @@ public sealed partial class BookIndex
     }
 
     // The deepest root the path is under; roots come without a trailing separator.
+    // An edited series number: none for an edit that emptied the folders' number (BookOverride.NoNumber).
+    private static decimal? Edited(decimal? number) => number == BookOverride.NoNumber ? null : number;
+
     private static string? FindRoot(IReadOnlyList<string> roots, string path)
     {
         string? best = null;
@@ -142,11 +145,11 @@ public sealed partial class BookIndex
                     if (o.Series is not null)
                     {
                         series = o.Series.Length == 0 ? null : o.Series;
-                        seriesIndex = series is null ? null : o.SeriesIndex ?? seriesIndex;
+                        seriesIndex = series is null ? null : o.SeriesIndex is null ? seriesIndex : Edited(o.SeriesIndex);
                     }
                     else if (o.SeriesIndex is not null && series is not null)
                     {
-                        seriesIndex = o.SeriesIndex;
+                        seriesIndex = Edited(o.SeriesIndex);
                     }
 
                     year = o.Year == 0 ? null : o.Year ?? year;

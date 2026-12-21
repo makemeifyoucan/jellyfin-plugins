@@ -297,8 +297,14 @@ public sealed partial class BookIndex : IDisposable
         }
 
         libs = new Libraries(list);
-        _libraries = libs;
-        Interlocked.Exchange(ref _listFailedTicks, 0);
+        // A list read across an Invalidate (new settings saved meanwhile) may be from the settings before it: answers
+        // this read, and isn't kept.
+        if (Interlocked.Read(ref _invalidations) == invalidations)
+        {
+            _libraries = libs;
+            Interlocked.Exchange(ref _listFailedTicks, 0);
+        }
+
         return libs;
     }
 

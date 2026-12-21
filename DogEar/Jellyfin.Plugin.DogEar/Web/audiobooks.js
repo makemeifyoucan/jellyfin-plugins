@@ -870,6 +870,7 @@
             p.over = true;
             p.dropped = performance.now();
             p.droppedAt = Date.now();
+            p.watch = null; // nor sent again (startTimedOut): over what follows the book, with no Stop at its end
         }
     }
 
@@ -1457,6 +1458,7 @@
             return;
         }
         state.endHandledFor = d.Book.Id;
+        var asked = Date.now(), planned = state.planned;
         dropPlan(d.Book.Id); // a start into the book on its way (a Next just before this one) mustn't play it again
         // Nor the next book while another book's start is on its way: it would replace that start.
         var next = queued || otherStart() ? null : autoNext(d);
@@ -1471,7 +1473,9 @@
                 endAgain(d);
             }
         }).then(function () {
-            if (next) {
+            // Not after a Stop (Jellyfin's bar, the notification) or another start asked for meanwhile: the next book
+            // would undo it.
+            if (next && hub.lastStop() <= asked && state.planned === planned) {
                 // otherStart. Told only when its start was sent (playBook): a failed one has told why.
                 return playBook(next.Id, { auto: true }).then(function (sent) { return sent && toast('Now playing: ' + next.Title); });
             }
@@ -1904,10 +1908,16 @@
                 return viaServer(start.send).catch(function () {});
             }
         });
-        return start.detail.then(function (d) {
+        // Details that failed to load: the book's own already loaded stand in (a start within it), else none.
+        return start.detail.then(null, function () {
+            return state.detail && normId(state.detail.Book.Id) === planned.book ? state.detail : null;
+        }).then(function (d) {
             if (overtaken() || planned.failed) {
                 return false; // a newer start was asked for meanwhile (the place and the sleep timer are its own), a Stop,
                 // or the start's play failed (what plays is still the last book's: look shows it again)
+            }
+            if (!d) {
+                return true; // sent all the same: the book is shown once it plays (look)
             }
             // A speed picked since this start was asked (setRate, with no file yet), or whose save the server hadn't
             // answered by then, may not be in these details: it stays.
@@ -4267,6 +4277,7 @@
                     top.onShow();
                 }
                 window.scrollTo(0, top.scroll || 0);
+                remeasure(top.el);
             }
         } else {
             document.documentElement.classList.remove('abp-cover');
@@ -4274,6 +4285,19 @@
                 window.scrollTo(0, nativeScroll);
             }
         }
+    }
+
+    // A page shown again: what was measured while it was hidden (a row's arrows, drawn or resized then; the overview's
+    // Show more) read no layout, and is measured now.
+    function remeasure(el) {
+        el.querySelectorAll('.abp-scrollbuttons').forEach(function (box) {
+            var section = box.parentNode;
+            if (section.__abpUnmeasured) {
+                section.__abpUnmeasured = false;
+                updateScrollButtons(section);
+            }
+        });
+        checkOverview(el);
     }
 
     // Opens a page, or brings up the open one of the same kind and argument.
@@ -4705,7 +4729,19 @@
         return !!document.querySelector('.dialogContainer:not(.abp-ui)');
     }
 
+    // Escape in a field typed in leaves the field: closing would lose the typing (a second Escape closes).
+    function typedIn(t) {
+        return !!t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && /^(text|search|url|email|number|tel|)$/.test(t.type || '')))
+            && t.value !== t.defaultValue && !!t.closest('.abp-ui');
+    }
+
     document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && typedIn(e.target)) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.target.blur();
+            return;
+        }
         if (e.key === 'Escape' && closeTop()) {
             e.preventDefault(); // Jellyfin's TV layout would go back as well
             e.stopPropagation();
@@ -6516,8 +6552,7 @@
                 '</div>' +
             '</div>';
         if (mobile) {
-            // Jellyfin's page fills the space under the header; the layout's percentages depend on that height.
-            s.el.style.height = 'calc(100dvh - ' + Math.max(0, Math.round(s.el.getBoundingClientRect().top + window.scrollY)) + 'px)';
+            fillBelowHeader(s.el);
         }
         wireSlider(s);
         s.bookId = b.Id;
@@ -6721,7 +6756,7 @@
         list.innerHTML = chapterRowsHtml(d);
         var again = at != null && list.querySelector('[data-chapter="' + at + '"]');
         if (again) {
-            again.focus();
+            again.focus({ preventScroll: true }); // the list stays where the listener scrolled it
         }
     }
 
@@ -7084,7 +7119,7 @@
             '<div class="abp-edit-cover">' +
                 '<div class="abp-edit-image">' + coverInner(imageUrl(book, 300)) + '</div>' +
                 '<div class="abp-edit-cover-fields">' +
-                    '<label class="raised emby-button abp-upload">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/jpeg,image/png,image/gif,image/webp" hidden></label>' +
+                    '<label class="raised emby-button abp-upload focusable" tabindex="0">' + icon('upload') + '<span>Upload cover</span><input type="file" name="cover" accept="image/jpeg,image/png,image/gif,image/webp" hidden></label>' +
                     inputField('coverUrl', 'Cover image URL', '', ' type="url" placeholder="https://"', 'Or upload one. Leave empty to keep the current cover.') +
                     '<div class="fieldDescription abp-cover-note"></div>' +
                 '</div>' +
@@ -7114,13 +7149,23 @@
             form.addEventListener('submit', function (ev) {
                 ev.preventDefault();
                 var list = function (v) { return v.split(',').map(function (x) { return x.trim(); }).filter(Boolean); };
-                var num = function (v) { var n = parseFloat(v); return isNaN(n) ? null : n; };
+                // A number as typed ("2,5" too), empty for none; anything else is refused, not saved as part of it or none.
+                var number = function (name, whole) {
+                    var v = f(name).value.trim().replace(',', '.');
+                    return !v ? null : (whole ? /^\d+$/ : /^\d+(\.\d+)?$/).test(v) ? Number(v) : NaN;
+                };
+                var seriesIndex = number('SeriesIndex'), year = number('Year', true);
+                if (isNaN(seriesIndex) || isNaN(year)) {
+                    toast(isNaN(seriesIndex) ? 'The book number must be a number, like 2 or 2.5' : 'The year must be a number, like 2019');
+                    f(isNaN(seriesIndex) ? 'SeriesIndex' : 'Year').focus();
+                    return;
+                }
                 var body = {
                     Title: f('Title').value.trim() || null,
                     Author: f('Author').value.trim() || null,
                     Series: f('Series').value.trim(),
-                    SeriesIndex: num(f('SeriesIndex').value),
-                    Year: f('Year').value.trim() ? parseInt(f('Year').value, 10) || null : null,
+                    SeriesIndex: seriesIndex,
+                    Year: year || null,
                     Publisher: f('Publisher').value.trim() || null,
                     Narrators: list(f('Narrators').value),
                     Genres: list(f('Genres').value),
@@ -7204,7 +7249,8 @@
                     return;
                 }
                 results.innerHTML = '<h2 class="sectionTitle">Results</h2><div class="itemsContainer vertical-list">' + list.map(function (r, i) {
-                    return '<div class="listItem listItem-border abp-result" data-result="' + i + '">' +
+                    // Buttons, as Jellyfin's own list rows: a TV remote reaches only what can take focus (focusManager.js:47-54 at 12.4).
+                    return '<button type="button" class="listItem listItem-button listItem-border abp-result" data-result="' + i + '">' +
                         '<div class="listItemImage listItemImage-large">' + (r.CoverUrl ? '<img class="abp-img" alt="" loading="lazy" src="' + esc(r.CoverUrl) + '">' : '') + '</div>' +
                         '<div class="listItemBody three-line">' +
                             '<div class="listItemBodyText">' + esc(r.Title) + (r.Subtitle ? ': ' + esc(r.Subtitle) : '') + '</div>' +
@@ -7212,7 +7258,7 @@
                                 (r.Narrators.length ? ' · narrated by ' + esc(r.Narrators.join(', ')) : '') + '</div>' +
                             '<div class="listItemBodyText secondary">' + esc(r.Source) + (r.Series ? ' · ' + esc(r.Series) + (r.SeriesIndex != null ? ' #' + esc(r.SeriesIndex) : '') : '') +
                                 (r.DurationMinutes ? ' · ' + human(r.DurationMinutes * 60 * TICKS) : '') + ' · match ' + Math.round(r.Score * 100) + '%</div>' +
-                        '</div></div>';
+                        '</div></button>';
                 }).join('') + '</div>';
             }, function () {
                 if (mine === searches) {
@@ -7626,6 +7672,14 @@
         root.classList.toggle('abp-text-scaled', Math.abs(text - 1) > 0.01);
     }
 
+    // Jellyfin's page fills the space under the header; the phone layout's percentages depend on that height. vh first:
+    // an engine with no dvh (old TVs; jellyfin-web 12.4 supports Chrome 27 on) ignores the second.
+    function fillBelowHeader(el) {
+        var under = Math.max(0, Math.round(el.getBoundingClientRect().top + window.scrollY)) + 'px)';
+        el.style.height = 'calc(100vh - ' + under;
+        el.style.height = 'calc(100dvh - ' + under;
+    }
+
     function addStyle(id, css) {
         if (document.getElementById(id)) {
             return;
@@ -7636,10 +7690,27 @@
         document.head.appendChild(s);
     }
 
-    // Jellyfin's own Continue Listening row lists individual chapter files; ours replaces it.
+    // Jellyfin's own Continue Listening row lists individual chapter files; ours replaces it. Its section has no class
+    // of its own (homesections.js at 12.4 names sections by their place), only its row's data-monitor
+    // (sections/resume.ts:18): an engine with no :has() (old TVs, Chrome before 105) hides it by script (hideNativeRows).
+    var NATIVE_ROWS = '.itemsContainer[data-monitor="audioplayback,markplayed"]', rowsByScript = false;
     function nativeRowsCss() {
         if (cfg.HideNativeContinueListening) {
-            addStyle('abp-native-rows-css', '.homeSectionsContainer > .verticalSection:has(.itemsContainer[data-monitor="audioplayback,markplayed"]){display:none !important}');
+            addStyle('abp-native-rows-css', '.homeSectionsContainer > .verticalSection:has(' + NATIVE_ROWS + '){display:none !important}');
+            rowsByScript = !(window.CSS && CSS.supports && CSS.supports('selector(:has(a))'));
+        }
+    }
+
+    function hideNativeRows() {
+        if (!rowsByScript || !isHome()) {
+            return;
+        }
+        var rows = document.querySelectorAll('.homeSectionsContainer > .verticalSection ' + NATIVE_ROWS);
+        for (var i = 0; i < rows.length; i++) {
+            var section = rows[i].closest('.verticalSection');
+            if (section && section.style.display !== 'none') {
+                section.style.setProperty('display', 'none', 'important');
+            }
         }
     }
 
@@ -7960,7 +8031,9 @@
         // A remote's OK (Enter) on a focused chapter or bookmark row presses it, as it does a button.
         document.addEventListener('keydown', function (e) {
             var t = e.target;
-            if ((e.key === 'Enter' || e.keyCode === 13) && t && t.classList && t.classList.contains('abp-row') && t.classList.contains('focusable')) {
+            // And on Upload cover (a label: its file input can't take focus, focusManager.js:51 at 12.4).
+            if ((e.key === 'Enter' || e.keyCode === 13) && t && t.classList && t.classList.contains('focusable')
+                && (t.classList.contains('abp-row') || t.classList.contains('abp-upload'))) {
                 e.preventDefault();
                 t.click();
             }
@@ -8007,6 +8080,7 @@
         if (safely('home rows', shelfMisplaced)) {
             safely('home rows', placeShelf);
         }
+        safely('home rows', hideNativeRows);
         if (cfg) {
             safely('favorites', watchFavorites);
             safely('book buttons', detailButtons);

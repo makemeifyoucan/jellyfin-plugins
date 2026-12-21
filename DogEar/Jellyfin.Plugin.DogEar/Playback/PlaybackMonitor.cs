@@ -84,7 +84,7 @@ public sealed class PlaybackMonitor : IHostedService
     // (dogear-finish-previous-late-stop).
     private readonly ExpiringCache<string, PendingJump> _landed = new(LateStopWindow, 1000);
 
-    // Held while a Stop is handled, and while a start hands its jump to _landed and pairs with a complete stop
+    // Held while a Stop or a report is handled, and while a start hands its jump to _landed and pairs with a complete stop
     // (FinishPrevious): Jellyfin raises each event on a task of its own (EventHelper.cs v12.4 line 24), so a late Stop
     // can be handled at the same moment as the next start, and without it neither would see the other.
     private readonly object _lateStop = new();
@@ -504,34 +504,45 @@ public sealed class PlaybackMonitor : IHostedService
                 }
             }
 
-            if (e.Session is { } reporting && LateReport((user.Id, reporting.Id, e.Item.Id), pos, e.PlaySessionId))
+            // Under the lock a Stop is handled under: one handled at the same moment (each event on a task of its own,
+            // EventHelper.cs v12.4 line 24) comes wholly before this report's check or wholly after its write.
+            lock (_lateStop)
             {
-                continue; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
+                Reported(e, e.Item.Id, user, ref book, pos, runtime, jumpPending);
             }
-
-            CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
-            if (jumpPending)
-            {
-                continue;
-            }
-
-            // Don't let the near-zero reports at the start of a file wipe a real position (or a finished file, which a
-            // client playing a book folder starts from its first file) before the auto-resume seek or jump lands. If the
-            // listener really restarted, the position passes 10 s soon and is recorded from then on.
-            var existing = _store.Get(user.Id, e.Item.Id);
-            if (pos < StartedAtBeginningTicks && existing is not null && existing.P > MinimumWorthResumingTicks)
-            {
-                continue;
-            }
-
-            var finished = ResumeCalculator.AtEnd(pos, runtime);
-            if (!finished && _books.JustFinished(user.Id, e.Item.Id))
-            {
-                continue; // a report from before the book was marked finished
-            }
-
-            SetProgress(user, e.Item.Id, ref book, pos, finished);
         }
+    }
+
+    // A book file's report for one of its listeners, under _lateStop.
+    private void Reported(PlaybackProgressEventArgs e, Guid itemId, User user, ref Book? book, long pos, long runtime, bool jumpPending)
+    {
+        if (e.Session is { } reporting && LateReport((user.Id, reporting.Id, itemId), pos, e.PlaySessionId))
+        {
+            return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
+        }
+
+        CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
+        if (jumpPending)
+        {
+            return;
+        }
+
+        // Don't let the near-zero reports at the start of a file wipe a real position (or a finished file, which a
+        // client playing a book folder starts from its first file) before the auto-resume seek or jump lands. If the
+        // listener really restarted, the position passes 10 s soon and is recorded from then on.
+        var existing = _store.Get(user.Id, itemId);
+        if (pos < StartedAtBeginningTicks && existing is not null && existing.P > MinimumWorthResumingTicks)
+        {
+            return;
+        }
+
+        var finished = ResumeCalculator.AtEnd(pos, runtime);
+        if (!finished && _books.JustFinished(user.Id, itemId))
+        {
+            return; // a report from before the book was marked finished
+        }
+
+        SetProgress(user, itemId, ref book, pos, finished);
     }
 
     // The time since the session's last report counts as listened when the position moved on with the clock; a stop

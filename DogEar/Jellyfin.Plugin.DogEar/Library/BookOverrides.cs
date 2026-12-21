@@ -20,6 +20,13 @@ public sealed class BookOverrides : IDisposable
     public static readonly TimeSpan RetryEvery = TimeSpan.FromSeconds(30);
 
     private readonly object _lock = new();
+
+    /// <summary>
+    /// Held from reading a book's chapter edit to saving chapters into Jellyfin, by the chapter editor
+    /// (BookService.EditChapters) and the scan (BookProcessor), so neither writes chapters read before the other's save.
+    /// </summary>
+    public object ChapterSaves { get; } = new();
+
     private readonly Storage.JsonFile _file;
     private readonly Storage.BatchedSave _save;
     private readonly Dictionary<string, BookOverride> _items;
