@@ -31,7 +31,7 @@
  * outside it.
  *   the player          (its state first) where it is in the file · the element · smart rewind ·
  *                       a file's end, a stop, an error · how a start went · speed and volume · where a seek lands ·
- *                       what jellyfin-web asks of a player · the voice boost's sound path
+ *                       what jellyfin-web asks of a player, and its controls · the voice boost's sound path
  *   Jellyfin's bugs     the sound path's sleep (Android) · the Android app's audio output ·
  *                       a book started without a tap · a leftover player after a video · changes of item ·
  *                       a start elsewhere as a file loads · a stop between two items ·
