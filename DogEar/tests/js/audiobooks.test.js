@@ -70,6 +70,8 @@ const failFavorites = (doc, thrown = () => new Error('a wrapper failed')) => {
 
 // What Jellyfin's ApiClient gives for a request the server refuses (a restart, say).
 const REFUSED = () => Promise.reject(Object.assign(new Error('503'), { status: 503 }));
+// A response as Jellyfin's ApiClient and fetch fail with: its status, and its body read once.
+const refusal = (status, body) => { let read = false; return { ok: false, status, text: () => (read ? Promise.reject(new TypeError('body used')) : (read = true, Promise.resolve(body))) }; };
 // A page hidden from its start (the Android app opened in the background) whose first `refusals` asks for DogEar's
 // settings are refused: setup's __before is .before, and .asks counts the asks.
 const refusingConfig = (refusals = 1) => {
@@ -380,7 +382,7 @@ async function setup(hash, overrides) {
     }
     w.eval(script);
     // Then jellyfin-web loads its plugins: DogEar's player made with its parts, one of playbackManager's players.
-    const pmOptions = Object.assign({ errorDelay: 0, library: new Proxy({}, { get: (o, id) => (typeof id === 'string' ? itemFor(id) : undefined) }) }, morePm);
+    const pmOptions = Object.assign({ errorDelay: 0, skips: true, library: new Proxy({}, { get: (o, id) => (typeof id === 'string' ? itemFor(id) : undefined) }) }, morePm);
     let pm = null, player = null, deps = null;
     if (!noPlayer) {
         const Player = await w.DogEarPlayer();
@@ -3887,6 +3889,33 @@ run(async () => {
         const before = asks();
         await wait(4500);
         check('combine status: one poll every 2 s after a failed one', asks() - before === 2, String(asks() - before));
+        w.close();
+    }
+    {
+        // R4's refusal of Delete originals while a change runs is a 503 with DogEar's own words (ToolsController): the
+        // toast says them (dogear-delete-originals-message; found: the page's fixed words). The other answers are the
+        // refusal reasons' tests (reasonOf).
+        const done = { State: 'done', Message: 'Done', Percent: 100, FileCount: 1, CannotCombine: null, CannotConvert: null, Codecs: ['aac'], OriginalFiles: 3, OriginalBytes: 1 << 30 };
+        const { w, doc } = await setup('#/home', {
+            'Audiobooks/Books/book2/Edit': { ItemId: 'book2', Title: 'The Final Empire', FolderTitle: 'The Final Empire', Genres: [], Narrators: [] },
+            'Audiobooks/Books/book2/Combine': done,
+            'Audiobooks/Books': [multi.Book]
+        });
+        const ajax = w.ApiClient.ajax;
+        const running = 'A change is running, or the cleanup after a stopped one is due: try again when it ends.';
+        w.ApiClient.ajax = req => (req.type === 'DELETE' && /\/Originals$/.test(req.url)
+            ? Promise.reject(refusal(503, JSON.stringify({ State: 'failed', Message: running }))) : ajax(req));
+        await wait(900);
+        const { box } = await openCombineScreen(doc, 'book2');
+        const button = box && box.querySelector('[data-act="delete-originals"]');
+        if (button) {
+            button.click();
+            await wait(50);
+            doc.querySelector('.abp-confirm [data-id="ok"]').click();
+            await wait(300);
+        }
+        const toasts = (doc.querySelector('.abp-toasts') || {}).textContent || '';
+        check('Delete originals refused while a change runs (503): the toast says DogEar\'s reason', !!button && toasts.includes(running), toasts);
         w.close();
     }
     {
@@ -9180,8 +9209,6 @@ run(async () => {
     // own words; and a refused chapter save loads the book again (the list edited may be an old one)
     {
         const { w, calls, doc } = await setup('#/home');
-        // A response as Jellyfin's ApiClient and fetch fail with: its status, and its body read once.
-        const refusal = (status, body) => { let read = false; return { ok: false, status, text: () => (read ? Promise.reject(new TypeError('body used')) : (read = true, Promise.resolve(body))) }; };
         const answers = {}; // a path's end -> the refusal for its next request
         const ajax = w.ApiClient.ajax;
         w.ApiClient.ajax = req => {
@@ -9222,6 +9249,12 @@ run(async () => {
         answers['/Chapters'] = refusal(400, JSON.stringify({ State: 'failed', Message: long }));
         await rename('Long');
         check('reasons: the Message of a JSON answer is shown whole, also past 300 characters', long.length > 300 && lastToast() === long, lastToast());
+        // R4's 503 while DogEar holds its work or a change runs (DogEarControllerBase Unavailable, ToolsController):
+        // always its { Message }, shown (dogear-delete-originals-message; found: the page's own words).
+        const held = 'DogEar can\'t read its saved data just now; try again in a minute.';
+        answers['/Chapters'] = refusal(503, JSON.stringify({ Message: held }));
+        await rename('Held');
+        check('reasons: a 503 with DogEar\'s Message is shown', lastToast() === held, lastToast());
         const own = [];
         for (const [status, body] of [[400, '{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred."}'], [502, '<html><body>Bad gateway</body></html>'],
             [500, 'Error processing request.'], [400, ''], [500, 'x'.repeat(400)]]) {
@@ -9233,13 +9266,18 @@ run(async () => {
             own.join('|') === 'These chapters can\'t be saved|Could not save the chapters|Could not save the chapters|These chapters can\'t be saved|Could not save the chapters', own.join('|'));
         // Not DogEar's answer: a proxy's status with a short text, and JSON that is no sentence.
         const notOurs = [];
-        for (const [status, body] of [[502, 'error code: 502'], [400, 'true'], [400, '123'], [400, '["a"]']]) {
+        for (const [status, body] of [[502, 'error code: 502'], [503, 'Service Unavailable'], [503, '<html><body>Service Unavailable</body></html>'], [400, 'true'], [400, '123'], [400, '["a"]']]) {
             answers['/Chapters'] = refusal(status, body);
             await rename('N' + notOurs.length);
             notOurs.push(lastToast());
         }
-        check('reasons: a proxy\'s short text and bare JSON leave the page\'s own words',
-            notOurs.join('|') === 'Could not save the chapters|These chapters can\'t be saved|These chapters can\'t be saved|These chapters can\'t be saved', notOurs.join('|'));
+        check('reasons: a proxy\'s short text, a 503 that isn\'t DogEar\'s Message, and bare JSON leave the page\'s own words',
+            notOurs.join('|') === 'Could not save the chapters|Could not save the chapters|Could not save the chapters|These chapters can\'t be saved|These chapters can\'t be saved|These chapters can\'t be saved', notOurs.join('|'));
+        // A failure with no response at all (another script's wrapper, or the ApiClient rejecting with nothing): the
+        // page's own words.
+        answers['/Chapters'] = undefined;
+        await rename('None');
+        check('reasons: a failure with nothing in it leaves the page\'s own words', lastToast() === 'Could not save the chapters', lastToast());
         before = loads();
         answers['/Chapters'] = { status: 500 };
         await rename('Three');
@@ -12204,7 +12242,8 @@ run(async () => {
             'player.js: playbackManager.nextTrack', 'player.js: playbackManager.previousTrack',
             'player.js: playbackManager.setCurrentPlaylistItem', 'player.js: playbackManager.pause',
             'player.js: playbackManager.unpause', 'player.js: playbackManager.playPause',
-            // (and fastForward and rewind, which this fake hasn't: a skip as a book's file comes)
+            // and a skip as a book's file comes
+            'player.js: playbackManager.fastForward', 'player.js: playbackManager.rewind',
             // one wrapper for its 'playbackstop' listeners called one by one and, until jellyfin-web asks for the
             // player, the plugin list watched; and whether one of a stop's listeners went back
             'player.js: Events.trigger', 'player.js: appRouter.back',
