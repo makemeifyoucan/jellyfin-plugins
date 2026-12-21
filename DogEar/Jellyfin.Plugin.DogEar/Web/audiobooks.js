@@ -4042,7 +4042,7 @@
     // proxy's HTML page), and Jellyfin's own text for any failed request (jellyfin-server 12.4 ExceptionMiddleware.cs
     // 96-98).
     function reasonOf(err) {
-        var read = '', own = err.status >= 400 && err.status <= 500, held = err.status === 503;
+        var status = err && err.status, read = '', own = status >= 400 && status <= 500, held = status === 503;
         try {
             read = own || held ? err.text() : '';
         } catch (e) { /* no response, or read already */ }

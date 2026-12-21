@@ -9273,6 +9273,11 @@ run(async () => {
         }
         check('reasons: a proxy\'s short text, a 503 that isn\'t DogEar\'s Message, and bare JSON leave the page\'s own words',
             notOurs.join('|') === 'Could not save the chapters|Could not save the chapters|Could not save the chapters|These chapters can\'t be saved|These chapters can\'t be saved|These chapters can\'t be saved', notOurs.join('|'));
+        // A failure with no response at all (another script's wrapper, or the ApiClient rejecting with nothing): the
+        // page's own words.
+        answers['/Chapters'] = undefined;
+        await rename('None');
+        check('reasons: a failure with nothing in it leaves the page\'s own words', lastToast() === 'Could not save the chapters', lastToast());
         before = loads();
         answers['/Chapters'] = { status: 500 };
         await rename('Three');
