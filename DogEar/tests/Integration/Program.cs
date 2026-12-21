@@ -1180,6 +1180,22 @@ var heldFewSeconds = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 with only this play's few seconds in Jellyfin: the jump still goes to file 3",
     heldFewSeconds && JumpedTo(2), $"{heldFewSeconds} {sentPlay.Count} {sentPlay.FirstOrDefault()?.StartIndex}");
+// Released by a Play report at 0:22 (paused at 0:09; within the release's window), which Jellyfin saved first: still this
+// play's own, not a place.
+store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+sentPlay.Clear(); sentState.Clear();
+svc.ConsumeIntent(user.Id, ch[0].Id);
+Raise("PlaybackStart", new PlaybackStartEventArgs { Item = ch[0], Users = new List<User> { user }, PlaybackPositionTicks = 0, Session = session });
+session.PlayState.IsPaused = true;
+Raise("PlaybackProgress", Prog(ch[0], 9.0 / 60, paused: true));
+await Task.Delay(200);
+var heldTill22 = sentPlay.Count == 0 && sentState.Count == 0;
+session.PlayState.IsPaused = false;
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, PlaybackPositionTicks = Prog(ch[0], 22.0 / 60).PlaybackPositionTicks ?? 0, LastPlayedDate = DateTime.UtcNow };
+Raise("PlaybackProgress", Prog(ch[0], 22.0 / 60));
+Check("folder play released by a Play report at 0:22 that Jellyfin saved: the jump still goes to file 3",
+    heldTill22 && JumpedTo(2), $"{heldTill22} {sentPlay.Count} {sentPlay.FirstOrDefault()?.StartIndex} {sentState.Count}");
 for (var t = 0; t < ch.Length; t++)
 {
     if (tieData[t] is null) { userData.Remove((user.Id, ch[t].Id)); } else { userData[(user.Id, ch[t].Id)] = tieData[t]!; }

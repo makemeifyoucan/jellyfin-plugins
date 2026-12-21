@@ -206,16 +206,16 @@ public sealed class PlaybackMonitor : IHostedService
             return; // the client already resumed (e.g. native Resume button)
         }
 
-        Resume(e.Session, book, user, item, turn, false);
+        Resume(e.Session, book, user, item, turn, false, e.PlaybackPositionTicks ?? 0);
     }
 
     // Whether that start reached Jellyfin before the jump's (a jump with no number, or a start with none, is not).
     private static bool Older(Turn? turn, PendingJump jump) => turn is not null && jump.Turn is not null && turn.Number < jump.Turn.Number;
 
     // Resumes the book where the listener is, as it starts, or as file 1 plays again after the jump held (released, with
-    // the held jump's start). Only while that start is still its device's latest (checked and armed in one step, so a
+    // the held jump's start; playedTo: how far this play has reported). Only while that start is still its device's latest (checked and armed in one step, so a
     // late, older start can't replace a newer start's jump); a start with no number arms nothing.
-    private void Resume(SessionInfo session, Book book, User user, AudioBook item, Turn? turn, bool released)
+    private void Resume(SessionInfo session, Book book, User user, AudioBook item, Turn? turn, bool released, long playedTo)
     {
         if (turn is null)
         {
@@ -224,8 +224,9 @@ public sealed class PlaybackMonitor : IHostedService
 
         var config = Plugin.Config;
         var startedIndex = book.IndexOf(item.Id);
-        // Jellyfin's date of the started file is this start's own, not a place (dogear-folder-jump-no-file1-record).
-        var rp = _books.GetResume(book, user, item.Id);
+        // Jellyfin's date of the started file is this start's own, and its position up to playedTo this play's own: not a
+        // place (dogear-folder-jump-no-file1-record).
+        var rp = _books.GetResume(book, user, item.Id, playedTo);
         if (!rp.IsStarted || rp.IsFinished || startedIndex < 0)
         {
             return;
@@ -432,7 +433,7 @@ public sealed class PlaybackMonitor : IHostedService
             return false;
         }
 
-        Resume(session, book, user, item, jump.Turn, true);
+        Resume(session, book, user, item, jump.Turn, true, pos);
         return true;
     }
 

@@ -185,10 +185,11 @@ public sealed partial class BookService
     /// when there is none: ResumeCalculator.StartedWithoutDate): a book is heard in order. The book's other paths (its
     /// page, DogEar's Play, the home rows) have no started file and keep Jellyfin's date: a limit.
     /// </summary>
-    public ResumePoint GetResume(Book book, User user, Guid startedId) => ResumeCalculator.Calculate(FileInputs(book, user, startedId));
+    public ResumePoint GetResume(Book book, User user, Guid startedId, long playedTo) =>
+        ResumeCalculator.Calculate(FileInputs(book, user, (startedId, playedTo)));
 
     // What is known of the user's progress in each of the book's files, in order: what ResumeCalculator works from.
-    private List<FileProgressInput> FileInputs(Book book, User user, Guid? startedId = null)
+    private List<FileProgressInput> FileInputs(Book book, User user, (Guid Id, long PlayedTo)? started = null)
     {
         var inputs = new List<FileProgressInput>(book.Files.Count);
         var positions = _store.Get(user.Id, book.Files.Select(f => f.Id).ToList());
@@ -200,11 +201,12 @@ public sealed partial class BookService
             // Jellyfin's copy counts only where the plugin has no record of its own (ResumeCalculator), so it isn't asked
             // for otherwise.
             var jf = tracked is null ? _watch.Get(user, f) : default;
-            if (tracked is null && f.Id == startedId)
+            if (tracked is null && f.Id == started?.Id)
             {
-                // With no place worth resuming in it, not played, the file isn't heard: the start alone, or the few
-                // seconds of this play Jellyfin may keep (with MinAudiobookResume set to 0), aren't a place.
-                var heard = jf.Played || jf.PositionTicks > PlaybackMonitor.MinimumWorthResumingTicks;
+                // Not played and with no place worth resuming past this play's own reach (Jellyfin may keep that, with
+                // MinAudiobookResume set to 0), the file isn't heard: the start alone isn't a place.
+                var ownReach = started!.Value.PlayedTo; // started is set: f.Id matched it
+                var heard = jf.Played || jf.PositionTicks > Math.Max(PlaybackMonitor.MinimumWorthResumingTicks, ownReach);
                 jf = jf with { LastPlayedUtc = !heard ? null : latest?.AddTicks(1) ?? ResumeCalculator.StartedWithoutDate };
             }
 
