@@ -64,8 +64,8 @@ public sealed class PlaybackMonitor : IHostedService
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _starts = new(LateStopWindow, 1000);
 
     // Each device's play of a book file, by user and session: when it started, whether it has carried a play session
-    // id, and its last Stop from the client (null: none since a report or the start); kept 12 h, as long as a play can
-    // last. A report handled after its Stop restarts Jellyfin's automated reports, so its idle check raises a second Stop
+    // id, and its last Stop from the client (null: none since a report or the start); kept 12 h from its last report or
+    // Stop. A report handled after its Stop restarts Jellyfin's automated reports, so its idle check raises a second Stop
     // at that report's place 5-10 min later (SessionManager.cs v12.4 lines 965, 639-662;
     // dogear-idle-stop-after-late-report-moves-place): LateReport and NoteStop keep both from being the place.
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), Play> _plays = new(TimeSpan.FromHours(12), 1000);
@@ -684,11 +684,7 @@ public sealed class PlaybackMonitor : IHostedService
                 return true;
             }
 
-            var next = play with { CarriedId = play.CarriedId || id.Length > 0, Stopped = null };
-            if (next != play)
-            {
-                _plays.Set(key, next);
-            }
+            _plays.Set(key, play with { CarriedId = play.CarriedId || id.Length > 0, Stopped = null }); // and keeps it 12 h on
 
             return false;
         }
@@ -700,7 +696,8 @@ public sealed class PlaybackMonitor : IHostedService
     // late report (false: not to count); one of a play that carried an id is never noted, as no report sent before it
     // comes after it, 5 minutes on. Nor is a Stop within LateStopWindow of the start: it may be the late Stop of the
     // play before (transcoded). Known limit: a late Stop of the play before past that window, from a client keeping one
-    // play session id for both plays, is noted.
+    // play session id for both plays, is noted; for a client that sends no play session id, Jellyfin's idle Stop can't be
+    // told from its own, so it is noted, and the play going on within LateStopWindow at or short of it isn't the place.
     private bool NoteStop((Guid User, string Session, Guid Item) key, long ticks, string? playId)
     {
         if (!_plays.TryGet(key, out var play))

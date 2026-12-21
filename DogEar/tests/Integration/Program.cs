@@ -3175,6 +3175,18 @@ Raise("PlaybackStopped", Stop(againFiles[0], 1.5), arrived: false); // Jellyfin'
 Check("stopped play: a client with no play session id, its late report and the idle Stop after it aren't the place",
     PlaceOfFirst() == TimeSpan.FromMinutes(3.5).Ticks, PlaceOfFirst()?.ToString());
 
+// Review round 4: a play's reports keep it (_plays, 12 h from its last report), so a play over 12 h keeps the guard.
+DateTime PlayKeptAt()
+{
+    var entries = (System.Collections.IDictionary)Inside<object>(Inside<object>(monitor, "_plays"), "_entries");
+    var entry = entries[(user.Id, session.Id, againFiles[0].Id)]!;
+    return (DateTime)entry.GetType().GetField("Item1")!.GetValue(entry)!;
+}
+Started(againFiles[0], playId: "k");
+var keptAt = PlayKeptAt();
+await Task.Delay(50);
+Raise("PlaybackProgress", Prog(againFiles[0], 1, playSessionId: "k"));
+Check("stopped play: a report keeps its play (12 h from the last report)", PlayKeptAt() > keptAt, $"{keptAt:O} {PlayKeptAt():O}");
 PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
