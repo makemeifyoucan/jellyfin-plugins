@@ -3157,6 +3157,24 @@ stoppedNow += TimeSpan.FromSeconds(5);
 Raise("PlaybackProgress", Prog(againFiles[0], 0.6, playSessionId: "new2"));
 Check("stopped play: starts with no id, the play before's late Stop doesn't stop the new play's reports counting",
     PlaceOfFirst() == TimeSpan.FromMinutes(0.6).Ticks, PlaceOfFirst()?.ToString());
+// Review round 3: a client that sends no play session id at all: its late report and Jellyfin's idle Stop after it
+// aren't the place either.
+Started(againFiles[0]);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 1));
+Raise("PlaybackStopped", Stop(againFiles[0], 2));
+Raise("PlaybackProgress", Prog(againFiles[0], 1.5)); // sent before the Stop, handled after it
+Started(againFiles[0], phone);
+await Task.Delay(100);
+stoppedNow += TimeSpan.FromMinutes(2);
+Raise("PlaybackProgress", Prog(againFiles[0], 3, on: phone, playSessionId: "q"));
+Raise("PlaybackStopped", Stop(againFiles[0], 3.5, on: phone, playSessionId: "q"));
+stoppedNow += TimeSpan.FromMinutes(8);
+Raise("PlaybackStopped", Stop(againFiles[0], 1.5), arrived: false); // Jellyfin's idle Stop
+Check("stopped play: a client with no play session id, its late report and the idle Stop after it aren't the place",
+    PlaceOfFirst() == TimeSpan.FromMinutes(3.5).Ticks, PlaceOfFirst()?.ToString());
+
 PlaybackMonitor.ListeningClock = stoppedClock;
 
 // ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
