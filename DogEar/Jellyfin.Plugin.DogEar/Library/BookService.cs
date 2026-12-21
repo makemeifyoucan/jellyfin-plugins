@@ -202,7 +202,9 @@ public sealed partial class BookService
             var jf = tracked is null ? _watch.Get(user, f) : default;
             if (tracked is null && f.Id == startedId)
             {
-                jf = jf with { LastPlayedUtc = latest?.AddTicks(1) ?? ResumeCalculator.StartedWithoutDate };
+                // With no place in it (not played, at 0:00) the start alone isn't heard.
+                var heard = jf.Played || jf.PositionTicks > 0;
+                jf = jf with { LastPlayedUtc = !heard ? null : latest?.AddTicks(1) ?? ResumeCalculator.StartedWithoutDate };
             }
 
             var input = new FileProgressInput

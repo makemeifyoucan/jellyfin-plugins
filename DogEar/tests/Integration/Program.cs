@@ -1161,6 +1161,17 @@ var heldTie = await PausedDuringWait();
 Raise("PlaybackProgress", Prog(ch[0], 0.02));
 Check("folder play from file 1 played in Jellyfin alone, a later file played with no date: the jump goes to the file between",
     heldTie && JumpedTo(1), $"{heldTie} {sentPlay.Count} {sentPlay.FirstOrDefault()?.StartIndex}");
+
+// File 1 never heard (only this start's date), file 2 played with no date, file 3 never heard: the start isn't a place,
+// so the jump goes to file 3.
+store.Remove(user.Id, ch.Select(f => f.Id).ToArray());
+userData[(user.Id, ch[0].Id)] = new UserItemData { Key = ch[0].Id.ToString("N"), PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+userData[(user.Id, ch[1].Id)] = new UserItemData { Key = ch[1].Id.ToString("N"), Played = true, PlayCount = 1 };
+userData.Remove((user.Id, ch[2].Id));
+var heldUnheard = await PausedDuringWait();
+Raise("PlaybackProgress", Prog(ch[0], 0.02));
+Check("folder play from file 1 never heard, file 2 played with no date: the jump goes to file 3",
+    heldUnheard && JumpedTo(2), $"{heldUnheard} {sentPlay.Count} {sentPlay.FirstOrDefault()?.StartIndex}");
 for (var t = 0; t < ch.Length; t++)
 {
     if (tieData[t] is null) { userData.Remove((user.Id, ch[t].Id)); } else { userData[(user.Id, ch[t].Id)] = tieData[t]!; }
