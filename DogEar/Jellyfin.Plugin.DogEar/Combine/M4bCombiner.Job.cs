@@ -93,11 +93,12 @@ public sealed partial class M4bCombiner
         }
 
         // ffmpeg's concat demuxer, which joins them, decodes every file with the first one's decoder and header
-        // (libavformat concatdec.c, copy_stream_props): files of another codec or profile would lose audio or play garbled.
-        var kinds = found.Select(p => p!.Codec + " " + p.Profile).Distinct(StringComparer.Ordinal).ToList();
+        // (libavformat concatdec.c, copy_stream_props): files of another codec, profile,
+        // sample rate or channel count would lose audio or play garbled (an mp3's frames each carry their own header).
+        var kinds = found.Select(p => p!.Codec + " " + p.Profile + (p.Codec == "mp3" ? string.Empty : " " + p.SampleRate + " Hz " + p.Channels + " ch")).Distinct(StringComparer.Ordinal).ToList();
         if (oneFile && kinds.Count > 1)
         {
-            throw new InvalidOperationException("The book's files aren't all in one format (" + string.Join(", ", kinds.Select(k => k.Trim())) + "): DogEar can't join them into one file. Convert them file by file first.");
+            throw new InvalidOperationException("The book's files aren't all in one format (" + string.Join(", ", kinds.Select(k => k.Trim())) + "): DogEar can't join them into one file yet.");
         }
 
         var outputs = Plan(book, oneFile, format, found.Select(p => p!).ToList()); // CannotRead refused any null

@@ -1988,12 +1988,18 @@ Check("combine: refuses single files", M4bCombiner.CannotCombine(index.GetBooks(
 // Files the concat demuxer can't join (release review before 0.10.0.0, final round): an AAC file then an mp3 (it decodes
 // every file with the first one's decoder: the mp3's audio is lost), or AAC files of two profiles (one header for both):
 // refused, nothing changed, not joined with part of the audio lost or garbled.
-foreach (var (kind, mp3Second) in new[] { ("an AAC file then an mp3", true), ("AAC files of two profiles", false) })
+// Also AAC files of one profile and two sample rates and channel counts: in an m4a they are in that header too.
+foreach (var (kind, dirName, second) in new[]
 {
-    var mixDir = Path.Combine(work, "Author", mp3Second ? "Mixed Codecs" : "Mixed Profiles");
+    ("an AAC file then an mp3", "Mixed Codecs", new[] { "-c:a", "libmp3lame", "-b:a", "64k" }),
+    ("AAC files of two profiles", "Mixed Profiles", new[] { "-c:a", "aac", "-profile:a", "aac_main" }),
+    ("AAC files of two sample rates and channel counts", "Mixed Rates", new[] { "-c:a", "aac", "-ar", "22050", "-ac", "2" }),
+})
+{
+    var mixDir = Path.Combine(work, "Author", dirName);
     Directory.CreateDirectory(mixDir);
-    var mixFiles = new[] { Path.Combine(mixDir, "01 One.m4a"), Path.Combine(mixDir, "02 Two" + (mp3Second ? ".mp3" : ".m4a")) };
-    var mixArgs = new[] { new[] { "-c:a", "aac" }, mp3Second ? new[] { "-c:a", "libmp3lame", "-b:a", "64k" } : new[] { "-c:a", "aac", "-profile:a", "aac_main" } };
+    var mixFiles = new[] { Path.Combine(mixDir, "01 One.m4a"), Path.Combine(mixDir, "02 Two" + (second[1] == "libmp3lame" ? ".mp3" : ".m4a")) };
+    var mixArgs = new[] { new[] { "-c:a", "aac" }, second };
     for (var i = 0; i < 2; i++)
     {
         var (code, _, err) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-ac", "1" }.Concat(mixArgs[i]).Append(mixFiles[i]).ToArray(), null, default);
@@ -2006,7 +2012,9 @@ foreach (var (kind, mp3Second) in new[] { ("an AAC file then an mp3", true), ("A
     var mixRefused = await combiner.StartAsync(mixBook, true, AudioFormat.Aac, default);
     for (var w = 0; mixRefused is null && w < 120 && combiner.Status(mixBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
     var mixStatus = combiner.Status(mixBook.Id);
-    Check($"combine: {kind}: refused, nothing changed", (mixRefused is not null || mixStatus.State == "failed") && mixFiles.All(File.Exists) && !File.Exists(Path.Combine(mixDir, "Mixed.m4b")),
+    // Its message gives no advice that can't work (converting file by file leaves AAC files as they are).
+    Check($"combine: {kind}: refused, nothing changed", (mixRefused is not null || mixStatus.State == "failed") && mixFiles.All(File.Exists) && !File.Exists(Path.Combine(mixDir, "Mixed.m4b"))
+        && !(mixRefused ?? mixStatus.Message ?? string.Empty).Contains("file by file", StringComparison.Ordinal),
         mixRefused ?? mixStatus.State + " " + mixStatus.Message);
 }
 
@@ -3285,9 +3293,10 @@ PlaybackMonitor.ListeningClock = stoppedClock;
 // ---------- a Stop in a file shorter than the 30 s a Stop near a file's end counts as its end (release review before
 // 0.10.0.0, final round): only near its own end, not anywhere in it
 var shortPath = $"{Root}/Ted Chiang/Exhalation";
-var shortParts = new[] { Ab($"{shortPath}/01 Dedication.mp3", 0, name: "Dedication"), Ab($"{shortPath}/02 The Merchant.mp3", 30, name: "The Merchant") };
+var shortParts = new[] { Ab($"{shortPath}/01 Dedication.mp3", 0, name: "Dedication"), Ab($"{shortPath}/02 The Merchant.mp3", 30, name: "The Merchant"), Ab($"{shortPath}/03 Afterword.mp3", 0, name: "Afterword") };
 shortParts[0].RunTimeTicks = TimeSpan.FromSeconds(20).Ticks;
-shortParts[0].Size = 330_001; shortParts[1].Size = 30_000_002;
+shortParts[2].RunTimeTicks = TimeSpan.FromSeconds(200).Ticks; // a 3:00 VBR file Jellyfin measured 20 s too long
+shortParts[0].Size = 330_001; shortParts[1].Size = 30_000_002; shortParts[2].Size = 3_000_003;
 folders.Add(new Folder { Id = Guid.NewGuid(), Path = shortPath, Name = "Exhalation" });
 allItems.AddRange(shortParts);
 index.Invalidate();
@@ -3298,6 +3307,9 @@ Check("a Stop 2 s into a 20 s file: not finished, its place kept there", shortAt
 Raise("PlaybackStopped", StopOf(shortParts[0], 19, null));
 await Task.Delay(20);
 Check("...a Stop 1 s short of its end: finished", store.Get(user.Id, shortParts[0].Id) is { F: true }, store.Get(user.Id, shortParts[0].Id)?.F.ToString());
+Raise("PlaybackStopped", StopOf(shortParts[2], 175, null));
+await Task.Delay(20);
+Check("...a 3:20 file (VBR, measured long) stopped 25 s short of its length: still its end, finished (the 30 s a Stop allows)", store.Get(user.Id, shortParts[2].Id) is { F: true }, store.Get(user.Id, shortParts[2].Id)?.F.ToString());
 
 // ---------- a second audio file in a one-file book's folder: the folder becomes the book, its bookmarks and settings follow
 var soloPath = $"{Root}/Ursula K. Le Guin/The Dispossessed";

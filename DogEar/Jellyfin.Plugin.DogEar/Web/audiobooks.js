@@ -2156,7 +2156,7 @@
             diag('DogEar added its player', hub.added);
             sendDiagnostics('DogEar added its player: ' + hub.added);
         }
-        var w = state.planned.watch = { plan: plan, retry: retry, ids: plan.ItemIds.map(normId), file: normId(plan.ItemIds[plan.StartIndex || 0]), at: Date.now(), until: Date.now() + START_WATCH_MS, loaded: false, told: false, started: false };
+        var w = state.planned.watch = { plan: plan, retry: retry, ids: plan.ItemIds.map(normId), file: normId(plan.ItemIds[plan.StartIndex || 0]), from: playingId(), at: Date.now(), until: Date.now() + START_WATCH_MS, loaded: false, told: false, started: false };
         setTimeout(function () { startTimedOut(w); }, START_MS);
     }
 
@@ -2175,8 +2175,10 @@
             state.planned.watch = null;
             return;
         }
-        // The start's own file: another of the book's (the one it moves from, still playing) isn't it arriving.
-        if (playingId() === w.file) {
+        // Any of the start's files has come (it may have played on past its first), except the one it moves from,
+        // still playing until the start's own file replaces it.
+        var id = playingId();
+        if (id && w.ids.indexOf(id) >= 0 && (id !== w.from || id === w.file)) {
             if (!w.loaded) {
                 w.loaded = true; // there, its start not settled yet: the player tells how it goes
                 setTimeout(function () { startTimedOut(w); }, START_MS);
