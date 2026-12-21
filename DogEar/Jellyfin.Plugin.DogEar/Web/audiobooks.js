@@ -2164,12 +2164,10 @@
         if (state.planned.watch !== w || w.told) {
             return;
         }
-        if (hub.lastStop() > w.at) {
-            state.planned.watch = null; // stopped since (Jellyfin's Stop too: the player keeps the start from playing after it)
-            return;
-        }
-        if (hub.lastMove() > w.at) {
-            state.planned.watch = null; // the listener picked another file since, in Jellyfin's queue: not sent over it
+        if (Math.max(hub.lastStop(), hub.lastMove()) > w.at) {
+            // Stopped since (Jellyfin's Stop too: the player keeps the start from playing after it), or another item
+            // picked in Jellyfin's queue: not sent over it.
+            state.planned.watch = null;
             return;
         }
         if (!playingHere()) {

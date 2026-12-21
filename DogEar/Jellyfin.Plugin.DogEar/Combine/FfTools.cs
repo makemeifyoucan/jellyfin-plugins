@@ -53,15 +53,16 @@ public static class FfTools
 
         root.TryGetProperty("format", out var format);
         var chapters = root.TryGetProperty("chapters", out var ch) ? ch.GetArrayLength() : 0;
+        var named = (long)audio.Num("bit_rate");
         return new ProbeInfo(
             audio.Str("codec_name") ?? string.Empty,
             (int)audio.Num("sample_rate"),
             (int)audio.Num("channels"),
-            (long)(audio.Num("bit_rate") is > 0 and var br ? br : format.Num("bit_rate")),
+            named > 0 ? named : (long)format.Num("bit_rate"),
             format.Num("duration"),
             chapters,
             audio.Str("profile") ?? string.Empty,
-            (long)audio.Num("bit_rate"),
+            named,
             (int)audio.Num("bits_per_raw_sample"));
     }
 

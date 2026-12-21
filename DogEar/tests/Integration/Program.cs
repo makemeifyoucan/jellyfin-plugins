@@ -2029,7 +2029,7 @@ Directory.CreateDirectory(plainDir);
 var plainFiles = new[] { Path.Combine(plainDir, "01 One.ogg"), Path.Combine(plainDir, "02 Two.ogg") };
 await Make(plainFiles[0], "sine=frequency=440:duration=3", "-ac", "2", "-strict", "-2", "-c:a", "vorbis");
 await Make(plainFiles[1], "anoisesrc=duration=3:sample_rate=44100", "-ac", "2", "-strict", "-2", "-c:a", "vorbis");
-var plainItems = plainFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(3).Ticks, IsInMixedFolder = true }).ToList();
+var plainItems = plainFiles.Select(f => FileItem(f, 3)).ToList();
 var plainRep = new Folder { Id = Guid.NewGuid(), Path = plainDir, Name = "Plain" };
 var plainBook = new Book { Key = plainDir, Id = plainRep.Id, LibraryId = libId, Representative = plainRep, Files = plainItems, Title = "Plain", FolderTitle = "Plain", Author = "Author", FolderPath = plainDir, DateAdded = DateTime.UtcNow, Keys = plainItems.Select(_ => (FileKey?)null).ToList() };
 var plainRefused = await combiner.StartAsync(plainBook, true, AudioFormat.Aac, default);
