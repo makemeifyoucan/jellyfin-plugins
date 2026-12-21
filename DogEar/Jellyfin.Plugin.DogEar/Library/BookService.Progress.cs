@@ -236,8 +236,11 @@ public sealed partial class BookService
     /// </summary>
     public void PutBackJellyfinCopy(User user, BaseItem file)
     {
+        // As WatchSync.Push writes a record: a finished file at 0 (its P is the length), and a time not known (a sentinel
+        // of ResumeCalculator's) dates nothing, not year 1.
         var record = _store.Get(user.Id, file.Id);
-        SaveWatched(user, file, record?.F ?? false, record?.P ?? 0, record?.T, UserDataSaveReason.PlaybackProgress);
+        var finished = record?.F ?? false;
+        SaveWatched(user, file, finished, finished ? 0 : record?.P ?? 0, ResumeCalculator.Known(record?.T), UserDataSaveReason.PlaybackProgress);
     }
 
     // Clears Jellyfin's played flag, position and last played date, when there is something to clear.

@@ -3056,6 +3056,20 @@ Check("start over: a place set while the play before's report puts Jellyfin's co
     store.Get(user.Id, againFiles[1].Id)?.P == TimeSpan.FromMinutes(3).Ticks, $"{store.Get(user.Id, againFiles[1].Id)?.P}");
 Raise("PlaybackStopped", Stop(againFiles[0], 0.1));
 
+// Jellyfin's copy put back from a finished record (its P is the file's length) or an undated one (ResumeCalculator's
+// sentinel dates): as WatchSync.Push writes a record, played at 0, and a time not known dates nothing, not year 1.
+store.Set(user.Id, againFiles[1].Id, againFiles[1].RunTimeTicks ?? 0, true, heardUtc: ResumeCalculator.PlayedWithoutDate);
+svc.PutBackJellyfinCopy(user, againFiles[1]);
+var finishedCopy = userData[(user.Id, againFiles[1].Id)];
+var finishedOk = finishedCopy is { Played: true, PlaybackPositionTicks: 0, LastPlayedDate: null };
+store.Set(user.Id, againFiles[1].Id, TimeSpan.FromMinutes(2).Ticks, false, heardUtc: ResumeCalculator.StartedWithoutDate);
+svc.PutBackJellyfinCopy(user, againFiles[1]);
+var undatedCopy = userData[(user.Id, againFiles[1].Id)];
+Check("start over: Jellyfin's copy put back from a finished or undated record is played at 0, and undated",
+    finishedOk && undatedCopy is { Played: false, LastPlayedDate: null } && undatedCopy.PlaybackPositionTicks == TimeSpan.FromMinutes(2).Ticks,
+    $"{finishedOk} {undatedCopy.PlaybackPositionTicks} {undatedCopy.LastPlayedDate}");
+store.Remove(user.Id, new[] { againFiles[1].Id });
+
 // A client that keeps one play session id for consecutive plays: the new play's Stop is its own place.
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "same-id"));
 svc.AwaitStartOver(relisten, user, "dev1");
