@@ -23,6 +23,9 @@ public sealed class PlaybackMonitor : IHostedService
 {
     private static readonly long StartedAtBeginningTicks = TimeSpan.FromSeconds(10).Ticks;
 
+    // The fastest a book plays (BooksController.MaxSpeed): how far a play can have got since its start (StartedOver).
+    private const double FastestSpeed = 4;
+
     // How long a start is kept for a Stop that comes after it (_starts, _landed): longer than Jellyfin's longest wait to
     // kill a transcode before that Stop (TranscodingJob.cs v12.4 line 315: 5 s for ffmpeg to quit; TranscodeManager.cs
     // lines 240, 249-275: 1.5 s, then up to 9 retries of 0.5 s to delete its files).
@@ -42,6 +45,12 @@ public sealed class PlaybackMonitor : IHostedService
     // and session: only the next file's start on that device shows its queue moved on (see OnPlaybackStopped and
     // FinishPrevious; dogear-complete-stop-other-device-finishes).
     private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
+
+    // A "Play from beginning" carried out at a start (BookService.StartedPlaying), by user, session and book, for
+    // LateStopWindow: the Stop of the play before it on that device can come after that start when it was transcoded
+    // (PlaystateController.cs v12.4 lines 251-258), and isn't the place (StartedOver.Before;
+    // dogear-play-from-beginning-late-stop). Any later start of the book there drops it.
+    private readonly ExpiringCache<(Guid User, string Session, Guid Book), StartedOver> _startedOver = new(LateStopWindow, 1000);
 
     // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
     // whose queue moved on; another device's play of the same book is its own): a complete stop of the file before one
@@ -156,9 +165,14 @@ public sealed class PlaybackMonitor : IHostedService
         // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
         foreach (var u in e.Users)
         {
-            _books.StartedPlaying(book, u, e.Session.DeviceId);
             lock (_lateStop)
             {
+                _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
+                if (_books.StartedPlaying(book, u, e.Session.DeviceId))
+                {
+                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartedOver(item.Id, e.PlaybackPositionTicks ?? 0, DateTime.UtcNow));
+                }
+
                 FinishPrevious(book, u, e.Session.Id, item.Id);
             }
 
@@ -553,6 +567,12 @@ public sealed class PlaybackMonitor : IHostedService
                 CountListening(e, user, ref book, stoppedAt, paused: true, stopped: true);
             }
 
+            if (e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
+                && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var over) && over.Before(e.Item.Id, ticks))
+            {
+                continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
+            }
+
             var prior = _store.Get(user.Id, e.Item.Id);
             var pos = e.PlaybackPositionTicks ?? prior?.P ?? 0;
 
@@ -598,6 +618,15 @@ public sealed class PlaybackMonitor : IHostedService
     private static bool IsLastFile(Book? book, Guid itemId) => book is not null && book.IndexOf(itemId) == book.Files.Count - 1;
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);
+
+    // The start that carried out a "Play from beginning": its file, place and time.
+    private sealed record StartedOver(Guid Item, long Ticks, DateTime At)
+    {
+        // Whether a Stop of this file at this place belongs to the play before it: another file of the book, or past where
+        // this play can have got at the fastest speed since it started (with a report's 10 s of slack).
+        public bool Before(Guid itemId, long ticks) =>
+            itemId != Item || ticks > Ticks + (long)((DateTime.UtcNow - At).Ticks * FastestSpeed) + StartedAtBeginningTicks;
+    }
 
     // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
     // paused (-1: not paused), whether it is held, when it was sent (ticks, 0: not yet), and its start's number (null: put

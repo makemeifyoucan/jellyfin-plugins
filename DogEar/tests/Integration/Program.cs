@@ -2759,6 +2759,24 @@ Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: cleared once the book starts", !svc.GetResume(relisten, user).IsStarted && store.Get(user.Id, againFiles[1].Id) is null);
 
+// The play before it on the same device was transcoded: its Stop is recorded 1.5 s or more late (PlaystateController.cs
+// 12.4 lines 251-258), after the new start. That Stop doesn't bring the old place back, in another file or in the one
+// that starts over; the new play's own Stop is its place (dogear-play-from-beginning-late-stop).
+svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0]);
+Raise("PlaybackStopped", Stop(againFiles[1], 10));
+var lateOtherFile = svc.GetResume(relisten, user).IsStarted;
+svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0]);
+Raise("PlaybackStopped", Stop(againFiles[0], 9));
+var lateSameFile = svc.GetResume(relisten, user).IsStarted;
+Raise("PlaybackStopped", Stop(againFiles[0], 4.0 / 60));
+Check("start over: the play before it, stopped late, doesn't bring its place back; the new play's own Stop is the place",
+    !lateOtherFile && !lateSameFile && store.Get(user.Id, againFiles[0].Id)?.P == TimeSpan.FromSeconds(4).Ticks,
+    $"{lateOtherFile} {lateSameFile} {store.Get(user.Id, againFiles[0].Id)?.P}");
+ResetLateStop(); // the stops below come minutes later
 Raise("PlaybackStopped", Stop(againFiles[0], 7));
 svc.StartOverLifetime = TimeSpan.FromMilliseconds(50);
 svc.AwaitStartOver(relisten, user, "dev1");
