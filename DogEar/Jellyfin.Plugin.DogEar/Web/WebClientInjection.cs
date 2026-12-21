@@ -229,7 +229,7 @@ public sealed class WebClientInjectionStartupFilter : IStartupFilter
             catch (Exception ex)
             {
                 // Only our own edit failed: the page goes out as Jellyfin made it.
-                _logger.LogError(ex, "DogEar: failed to add the web player to {Path}", context.Request.Path);
+                _logger.LogError(ex, "DogEar: failed to add the web player to {Path}", Api.LogText.Clean(context.Request.Path.Value, 200));
                 edited = null;
             }
 
