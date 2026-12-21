@@ -4818,8 +4818,10 @@
     // form is loaded once the options element has availableOptions (set as AvailableOptions comes back,
     // populateMetadataSettings 400, with the saved options going in further down the same chain of promises, 509, before
     // any click can come: the only sign of that outside the editor's module) or, for a Jellyfin that no longer sets it,
-    // visibly so (the languages and countries listed, the metadata fetchers rendered). A Manage library without that
-    // form (language and country lists, metadata fetchers) is a Jellyfin this doesn't know: OK is left alone, never dead.
+    // visibly so (the languages and countries listed, the metadata fetchers rendered). That fallback can't see a library
+    // whose types have no metadata fetchers (Photos, Home videos: renderMetadataFetchers, 165-185, leaves the list empty
+    // and hidden), so on such a Jellyfin OK would stay dead there until a release with FixedIn. A Manage library without
+    // that form (language and country lists, metadata fetchers) is a Jellyfin this doesn't know: OK is left alone.
     // A form that never loads (a request failed) keeps OK doing nothing: Cancel is the way out, which loses nothing. The
     // fix never presses OK itself: the saved options coming in reset the fields the user may have changed meanwhile
     // (setLibraryOptions, 773-818), so they see the loaded form and press again. The Add library dialog (no saved
