@@ -18,6 +18,12 @@ public static class ResumeCalculator
     public static readonly DateTime PlayedWithoutDate = DateTime.MinValue.AddDays(1);
 
     /// <summary>
+    /// When a started file with nothing heard before it was heard, for ordering only (BookService's start resume): just
+    /// after <see cref="PlayedWithoutDate"/>, as a book is heard in order. It never leaves as a time either.
+    /// </summary>
+    public static readonly DateTime StartedWithoutDate = PlayedWithoutDate.AddTicks(1);
+
+    /// <summary>
     /// Whether a position is at the end of a file of this length, within <see cref="EndToleranceTicks"/>. A file whose
     /// length isn't known (0) never is.
     /// </summary>
@@ -127,10 +133,11 @@ public static class ResumeCalculator
     }
 
     /// <summary>
-    /// A time as one that can be shown or stored: null when it isn't known (<see cref="PlayedWithoutDate"/>, or a date
-    /// from before it), so a caller's own fallback applies rather than a finish dated year 1.
+    /// A time as one that can be shown or stored: null when it isn't known (<see cref="PlayedWithoutDate"/>,
+    /// <see cref="StartedWithoutDate"/>, or a date from before them), so a caller's own fallback applies rather than a
+    /// finish dated year 1.
     /// </summary>
-    public static DateTime? Known(DateTime? time) => time > PlayedWithoutDate ? time : null;
+    public static DateTime? Known(DateTime? time) => time > StartedWithoutDate ? time : null;
 
     internal static void Effective(FileProgressInput f, out long pos, out bool finished, out DateTime? time)
     {

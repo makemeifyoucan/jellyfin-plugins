@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
@@ -29,7 +30,7 @@ public sealed class PlaybackMonitor : IHostedService
     private static readonly TimeSpan LateStopWindow = TimeSpan.FromSeconds(30);
     private static readonly long SentCoverTicks = TimeSpan.FromSeconds(30).Ticks;
     private static readonly long StepBackTicks = TimeSpan.FromSeconds(5).Ticks;
-    private static readonly long MinimumWorthResumingTicks = TimeSpan.FromSeconds(20).Ticks;
+    internal static readonly long MinimumWorthResumingTicks = TimeSpan.FromSeconds(20).Ticks;
 
     // A stop this close to the end is the end: a VBR file's real length can fall a little short of the one measured.
     private static readonly long StopAtEndTicks = TimeSpan.FromSeconds(30).Ticks;
@@ -38,9 +39,22 @@ public sealed class PlaybackMonitor : IHostedService
     // end is the end too (VBR lengths can be off by a minute; Jellyfin's own rule is the last 5 minutes).
     private static readonly long LastFileEndTicks = TimeSpan.FromMinutes(2).Ticks;
 
-    // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow (see
-    // OnPlaybackStopped and FinishPrevious).
-    private readonly ExpiringCache<(Guid User, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
+    // Files whose stop Jellyfin called complete though their position was short of the end, for LateStopWindow, by user
+    // and session: only the next file's start on that device shows its queue moved on (see OnPlaybackStopped and
+    // FinishPrevious; dogear-complete-stop-other-device-finishes).
+    private readonly ExpiringCache<(Guid User, string Session, Guid Item), bool> _completeStops = new(LateStopWindow, 1000);
+
+    // A "Play from beginning" carried out at a start (BookService.StartedPlaying), by user, session and book, for
+    // LateStopWindow. The Stop of the play before it on that device can come after the start when it was transcoded
+    // (PlaystateController.cs v12.4 lines 251-258), with a play session id of its own then (lines 252-255), and isn't the
+    // place (dogear-play-from-beginning-late-stop). See StartOver for which Stop is that play's. Any later start of the
+    // book there drops it. Changed under _lateStop.
+    private readonly ExpiringCache<(Guid User, string Session, Guid Book), StartOver> _startedOver = new(LateStopWindow, 1000);
+
+    // The latest play session id each device's book plays carried, by user and session (whatever book it was), from
+    // starts and reports that have one: the play before a "Play from beginning" (StartOver.Before), so kept whether or not
+    // one is under way. Written only when it changes; one older than 12 h counts as not known.
+    private readonly ExpiringCache<(Guid User, string Session), string> _playIds = new(TimeSpan.FromHours(12), 1000);
 
     // Book files whose start came in the last LateStopWindow, by user and session (the late stop comes from the device
     // whose queue moved on; another device's play of the same book is its own): a complete stop of the file before one
@@ -155,9 +169,20 @@ public sealed class PlaybackMonitor : IHostedService
         // A "Play from beginning" waiting for the book to really start on this device: now its listeners' place is cleared.
         foreach (var u in e.Users)
         {
-            _books.StartedPlaying(book, u, e.Session.DeviceId);
             lock (_lateStop)
             {
+                _startedOver.TryTake((u.Id, e.Session.Id, book.Id));
+                var before = _playIds.TryGet((u.Id, e.Session.Id), out var id) ? id : null;
+                if (_books.StartedPlaying(book, u, e.Session.DeviceId))
+                {
+                    _startedOver.Set((u.Id, e.Session.Id, book.Id), new StartOver(before, e.PlaySessionId));
+                }
+
+                if (!string.IsNullOrEmpty(e.PlaySessionId))
+                {
+                    _playIds.Set((u.Id, e.Session.Id), e.PlaySessionId);
+                }
+
                 FinishPrevious(book, u, e.Session.Id, item.Id);
             }
 
@@ -181,16 +206,16 @@ public sealed class PlaybackMonitor : IHostedService
             return; // the client already resumed (e.g. native Resume button)
         }
 
-        Resume(e.Session, book, user, item, turn, false);
+        Resume(e.Session, book, user, item, turn, false, e.PlaybackPositionTicks ?? 0);
     }
 
     // Whether that start reached Jellyfin before the jump's (a jump with no number, or a start with none, is not).
     private static bool Older(Turn? turn, PendingJump jump) => turn is not null && jump.Turn is not null && turn.Number < jump.Turn.Number;
 
     // Resumes the book where the listener is, as it starts, or as file 1 plays again after the jump held (released, with
-    // the held jump's start). Only while that start is still its device's latest (checked and armed in one step, so a
+    // the held jump's start; playedTo: how far this play has reported). Only while that start is still its device's latest (checked and armed in one step, so a
     // late, older start can't replace a newer start's jump); a start with no number arms nothing.
-    private void Resume(SessionInfo session, Book book, User user, AudioBook item, Turn? turn, bool released)
+    private void Resume(SessionInfo session, Book book, User user, AudioBook item, Turn? turn, bool released, long playedTo)
     {
         if (turn is null)
         {
@@ -199,7 +224,9 @@ public sealed class PlaybackMonitor : IHostedService
 
         var config = Plugin.Config;
         var startedIndex = book.IndexOf(item.Id);
-        var rp = _books.GetResume(book, user);
+        // Jellyfin's date of the started file is this start's own, and its position up to playedTo this play's own: not a
+        // place (dogear-folder-jump-no-file1-record).
+        var rp = _books.GetResume(book, user, item.Id, playedTo);
         if (!rp.IsStarted || rp.IsFinished || startedIndex < 0)
         {
             return;
@@ -218,7 +245,7 @@ public sealed class PlaybackMonitor : IHostedService
         else if (config.AutoResumeMultiFile && book.Files.Count > 1 && startedIndex == 0 && rp.FileIndex > 0)
         {
             // "Play" on a book folder starts at file 1; jump the queue to where the listener actually is.
-            var plan = _books.BuildPlan(book, user, null, null, false);
+            var plan = _books.PlanAt(book, rp);
             var jump = new PendingJump(user.Id, item.Id) { Turn = turn };
             if (!_turns.IfLive(turn, item.Id, () => _jumps.Set(session.Id, jump)))
             {
@@ -243,7 +270,7 @@ public sealed class PlaybackMonitor : IHostedService
         }
 
         var previous = book.Files[at - 1];
-        if (!_completeStops.TryTake((user.Id, previous.Id)))
+        if (!_completeStops.TryTake((user.Id, sessionId, previous.Id)))
         {
             _starts.Set((user.Id, sessionId, startedId), true);
             return;
@@ -406,7 +433,7 @@ public sealed class PlaybackMonitor : IHostedService
             return false;
         }
 
-        Resume(session, book, user, item, jump.Turn, true);
+        Resume(session, book, user, item, jump.Turn, true, pos);
         return true;
     }
 
@@ -450,6 +477,25 @@ public sealed class PlaybackMonitor : IHostedService
         var jumpPending = released || (jump is not null && Covers(jump, e.Item.Id, pos)); // the jump as it was before this report
         foreach (var user in e.Users)
         {
+            if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing)
+            {
+                if (!_playIds.TryGet((user.Id, playing.Id), out var last) || !string.Equals(last, e.PlaySessionId, StringComparison.Ordinal))
+                {
+                    _playIds.Set((user.Id, playing.Id), e.PlaySessionId);
+                }
+
+                if (_startedOver.Count > 0 && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } playingBook)
+                {
+                    lock (_lateStop)
+                    {
+                        if (_startedOver.TryGet((user.Id, playing.Id, playingBook.Id), out var startOver))
+                        {
+                            startOver.Carried(e.PlaySessionId);
+                        }
+                    }
+                }
+            }
+
             CountListening(e, user, ref book, pos, e.IsPaused, stopped: false);
             if (jumpPending)
             {
@@ -552,6 +598,12 @@ public sealed class PlaybackMonitor : IHostedService
                 CountListening(e, user, ref book, stoppedAt, paused: true, stopped: true);
             }
 
+            if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
+                && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(e.PlaySessionId))
+            {
+                continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
+            }
+
             var prior = _store.Get(user.Id, e.Item.Id);
             var pos = e.PlaybackPositionTicks ?? prior?.P ?? 0;
 
@@ -571,9 +623,9 @@ public sealed class PlaybackMonitor : IHostedService
             {
                 book ??= _books.Index.FindByAnyId(e.Item.Id);
                 finished = book is not null && NextStarted(book, user, e.Session?.Id, e.Item.Id);
-                if (!finished)
+                if (!finished && e.Session is { } completed)
                 {
-                    _completeStops.Set((user.Id, e.Item.Id), true);
+                    _completeStops.Set((user.Id, completed.Id, e.Item.Id), true);
                 }
             }
 
@@ -597,6 +649,35 @@ public sealed class PlaybackMonitor : IHostedService
     private static bool IsLastFile(Book? book, Guid itemId) => book is not null && book.IndexOf(itemId) == book.Files.Count - 1;
 
     private readonly record struct Report(DateTime At, long Ticks, bool Paused);
+
+    // A "Play from beginning" carried out: the play session id the device's play before it last carried (Before: null
+    // when not seen, or when it is the new play's own, a client keeping one id), and the ids the new play has carried
+    // (its start's, its reports'): a stream change, as at a seek in a transcode, takes a new one (playbackmanager.js v12.4
+    // line 1672, MediaInfoHelper.cs v12.4 line 132). A late Stop always carries one (PlaystateController.cs v12.4 lines
+    // 252-255). A Stop is the play before's when it carries Before, or, with Before not known, an id the new play never
+    // carried (kept only then). Used under _lateStop.
+    private sealed class StartOver
+    {
+        private readonly HashSet<string> _new = new(StringComparer.Ordinal);
+
+        public StartOver(string? before, string? start)
+        {
+            Before = before == start ? null : before;
+            Carried(start);
+        }
+
+        public string? Before { get; }
+
+        public void Carried(string? id)
+        {
+            if (Before is null && !string.IsNullOrEmpty(id))
+            {
+                _new.Add(id);
+            }
+        }
+
+        public bool OfPlayBefore(string? id) => Before is not null ? id == Before : !string.IsNullOrEmpty(id) && !_new.Contains(id);
+    }
 
     // A folder's jump: whose, the started file (file 1) it is for; where the client's latest own report of that file was
     // paused (-1: not paused), whether it is held, when it was sent (ticks, 0: not yet), and its start's number (null: put
