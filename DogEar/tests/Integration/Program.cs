@@ -210,11 +210,12 @@ var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
     if (m.Name == "GetUserData") { var u = (User)a![0]!; var i = (BaseItem)a[1]!; return userData.TryGetValue((u.Id, i.Id), out var d) ? d : userData[(u.Id, i.Id)] = new UserItemData { Key = i.Id.ToString() }; }
     if (m.Name == "SaveUserData" && a!.Length == 5)
     {
-        userData[(((User)a[0]!).Id, ((BaseItem)a[1]!).Id)] = (UserItemData)a[2]!;
+        var (u, i, d) = ((User)a[0]!, (BaseItem)a[1]!, (UserItemData)a[2]!);
+        userData[(u.Id, i.Id)] = d;
         // Jellyfin raises UserDataSaved for every save (UserDataManager.cs 12.4 lines 50-108), once a handler is on.
         if (events.TryGetValue("UserDataSaved", out var saved))
         {
-            saved.DynamicInvoke(null, new UserDataSaveEventArgs { UserId = ((User)a[0]!).Id, Item = (BaseItem)a[1]!, UserData = (UserItemData)a[2]!, SaveReason = (UserDataSaveReason)a[3]!, Keys = new List<string>() });
+            saved.DynamicInvoke(null, new UserDataSaveEventArgs { UserId = u.Id, Item = i, UserData = d, SaveReason = (UserDataSaveReason)a[3]!, Keys = new List<string>() });
         }
 
         return null;

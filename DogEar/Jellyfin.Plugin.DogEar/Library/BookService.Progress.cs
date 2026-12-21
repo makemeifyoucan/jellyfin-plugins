@@ -228,7 +228,6 @@ public sealed partial class BookService
         _userData.SaveUserData(user, live, ud, reason, CancellationToken.None);
     }
 
-    // Clears Jellyfin's played flag, position and last played date, when there is something to clear.
     /// <summary>
     /// A report or Stop of the play before a "Play from beginning", handled after the start that cleared the place:
     /// Jellyfin saved its position (dated now) before raising it (SessionManager.cs v12.4 lines 934, 981-984, 1187-1199),
@@ -242,6 +241,7 @@ public sealed partial class BookService
         }
     }
 
+    // Clears Jellyfin's played flag, position and last played date, when there is something to clear.
     private void ClearWatched(User user, BaseItem file)
     {
         var ud = LiveUserData(user, file, out var live);

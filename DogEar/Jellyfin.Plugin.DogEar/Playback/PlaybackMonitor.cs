@@ -483,17 +483,21 @@ public sealed class PlaybackMonitor : IHostedService
         var runtime = e.Item.RunTimeTicks ?? 0;
         Book? book = null; // looked up only when needed: listening to count, or a file finished
         var jumpPending = released || (jump is not null && Covers(jump, e.Item.Id, pos)); // the jump as it was before this report
-        foreach (var user in e.Users)
+        if (string.IsNullOrEmpty(e.PlaySessionId))
         {
-            if (string.IsNullOrEmpty(e.PlaySessionId))
+            foreach (var user in e.Users)
             {
                 Reported(e, user, ref book, pos, runtime, jumpPending);
-                continue;
             }
 
-            // A report with a play session id may be the play before a "Play from beginning": checked and written under
-            // the lock a start holds as it clears the place, so that start can't come between them.
-            lock (_lateStop)
+            return;
+        }
+
+        // A report with a play session id may be the play before a "Play from beginning": checked and written under the
+        // lock a start holds as it clears the place, so that start can't come between them.
+        lock (_lateStop)
+        {
+            foreach (var user in e.Users)
             {
                 Reported(e, user, ref book, pos, runtime, jumpPending);
             }
@@ -501,6 +505,7 @@ public sealed class PlaybackMonitor : IHostedService
     }
 
     // One user's share of a report of a book file: the play before a start-over's, a late report, listening, the place.
+    // Under _lateStop when the report has a play session id.
     private void Reported(PlaybackProgressEventArgs e, User user, ref Book? book, long pos, long runtime, bool jumpPending)
     {
         if (!string.IsNullOrEmpty(e.PlaySessionId) && e.Session is { } playing)
@@ -510,7 +515,7 @@ public sealed class PlaybackMonitor : IHostedService
             {
                 // The play before a "Play from beginning" here, reported before its Stop and handled after the start
                 // (a start's event is raised on the thread pool, a report at once: SessionManager.cs v12.4 lines
-                // 830, 961): its place was cleared (dogear-start-over-late-report-of-play-before). Under _lateStop.
+                // 830, 961): its place was cleared (dogear-start-over-late-report-of-play-before).
                 _books.ForgetJellyfinCopy(user, e.Item);
                 return;
             }
