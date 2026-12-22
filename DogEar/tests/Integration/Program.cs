@@ -349,7 +349,7 @@ var listening = new ListeningLog(paths, NullLogger<ListeningLog>.Instance);
 var svc = new BookService(index, store, userDataMgr, chapterMgr, sessions, library, images, providers, covers, overrides, watch, listening, NullLogger<BookService>.Instance);
 var monitor = Arrivals.Monitor(sessions, svc, store, NullLogger<PlaybackMonitor>.Instance);
 svc.JustFinishedLifetime = TimeSpan.Zero; // reports right after a Mark played count at once here; the window has its own checks
-var users = Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? userRef : Common(m, a));
+var users = Fake<IUserManager>.Create((m, a) => m.Name == "GetUserById" ? userRef : m.Name == "GetUsers" ? new[] { userRef } : Common(m, a));
 var renames = new RenameTracker(index, svc, store, overrides, library, users, userDataMgr, NullLogger<RenameTracker>.Instance);
 await monitor.StartAsync(default);
 
@@ -2556,6 +2556,15 @@ store.Set(user.Id, sbItem.Id, TimeSpan.FromSeconds(3).Ticks, false);
 var sbHeard = store.Get(user.Id, sbItem.Id)!.T;
 store.AddBookmark(user.Id, sbBook.Id, 0, TimeSpan.FromSeconds(4).Ticks, "single");
 store.SaveSettings(user.Id, sbBook.Id, 1.5, null, null, null);
+// A favourite is Jellyfin's flag on the book's item, which is a new one once converted or combined.
+void SetFavorite(User who, BaseItem item, bool on)
+{
+    watch.IsFavorite(who, item.Id); // read once, then kept by the event
+    var data = userData.GetValueOrDefault((who.Id, item.Id)) ?? new UserItemData { Key = item.Id.ToString() };
+    data.IsFavorite = on;
+    userDataMgr.SaveUserData(who, item, data, UserDataSaveReason.UpdateUserRating, default);
+}
+
 Check("convert: a one-file book can be converted, not combined", M4bCombiner.CannotCombine(sbBook) is not null && M4bCombiner.CannotConvert(sbBook) is null);
 Check("convert: the files' codecs", string.Join(",", await combiner.CodecsAsync(sbBook, default)) == "aac");
 Check("convert: a one-file book isn't combined", await combiner.StartAsync(sbBook, true, AudioFormat.Opus, default) == "The book is already one file.");
@@ -2576,6 +2585,7 @@ var sbNewItem = FileItem(sbOut, 10, "Single Book");
 sbNewItem.ImageInfos = sbItem.ImageInfos; // as Jellyfin reads them from the new file
 chapters[sbNewItem.Id] = twoChapters;
 var sbNew = OneFileBook(sbNewItem, sbDir, "Single Book");
+SetFavorite(user, sbItem, true); // on the book's page, which lists the old file until the rescan
 Check("convert: migration applied", await combiner.ApplyPendingAsync(new[] { sbNew }) == 1);
 Check("convert: position moved to the new file", store.Get(user.Id, sbNewItem.Id)?.P == TimeSpan.FromSeconds(3).Ticks && store.Get(user.Id, sbItem.Id) is null);
 Check("convert: the place keeps when it was last heard, here and in Jellyfin (the book doesn't jump to the front of the home rows)",
@@ -2585,6 +2595,8 @@ Check("convert: bookmark, speed moved", sbMarks.Count == 1 && sbMarks[0].Positio
     && svc.ToDetail(sbNew, user).Settings is { Speed: 1.5 });
 Check("convert: a second change waits until the originals are deleted", await combiner.StartAsync(sbNew, false, AudioFormat.Mp3, default) == "The original files of an earlier change are still kept. Delete them first.");
 Check("convert: originals deleted", combiner.DeleteOriginals(sbNew) is null && !Directory.Exists(sbOriginals));
+
+Check("convert: a book made a favourite before the rescan is one on its new file, in Jellyfin and in DogEar, with its place", userData[(user.Id, sbNewItem.Id)] is { IsFavorite: true, PlaybackPositionTicks: > 0 } && svc.IsFavorite(user, sbNew));
 
 // ---------- and on to MP3: chapters as ID3 chapters, the format's name dropped from the file name
 Check("convert: Opus to MP3 starts", await combiner.StartAsync(sbNew, false, AudioFormat.Mp3, default) is null);
@@ -2597,7 +2609,10 @@ Check("convert: MP3 with chapters, tags and cover", Audio(mp3Probe).StartsWith("
 Check("convert: no m4b-only tags in an MP3", Tag(mp3Probe, "media_type") == "" && Tag(mp3Probe, "show") == "");
 Keep(sbMp3);
 var sbMp3Item = FileItem(sbMp3, 10, "Single Book");
+SetFavorite(user, sbNewItem, false);
 Check("convert: progress follows again", await combiner.ApplyPendingAsync(new[] { OneFileBook(sbMp3Item, sbDir, "Single Book") }) == 1 && store.Get(user.Id, sbMp3Item.Id)?.P == TimeSpan.FromSeconds(3).Ticks);
+
+Check("convert: a favourite taken off before the rescan stays off", userData.GetValueOrDefault((user.Id, sbMp3Item.Id)) is not { IsFavorite: true } && !watch.IsFavorite(user, sbMp3Item.Id));
 
 // ---------- several MP3 files combined into one Opus m4b
 var mcDir = Path.Combine(cvWork, "Author", "Many Parts");
@@ -2609,8 +2624,26 @@ var mcItems = mcFiles.Select((f, i) => FileItem(f, 6 + 2 * i)).ToList();
 var mcRep = new Folder { Id = Guid.NewGuid(), Path = mcDir, Name = "Many Parts" };
 var mcBook = new Book { Key = mcDir, Id = mcRep.Id, LibraryId = libId, Representative = mcRep, Files = mcItems, Title = "Many Parts", FolderTitle = "Many Parts", Author = "Author", FolderPath = mcDir, DateAdded = DateTime.UtcNow, Keys = mcItems.Select(_ => (FileKey?)null).ToList() };
 store.Set(user.Id, mcItems[1].Id, TimeSpan.FromSeconds(1).Ticks, false);
+// Jellyfin answers a blank for a folder once a file in it changed (LibraryManager.cs v12.4 line 2729).
+SetFavorite(user, mcRep, true);
+userData[(user.Id, mcRep.Id)] = new UserItemData { Key = mcRep.Id.ToString() };
+var mcIndexOnly = false;
+Check("convert record: a favourite DogEar knows of counts though Jellyfin answers a blank for its folder", svc.IsFavoriteToRecord(user, mcBook, ref mcIndexOnly));
+SetFavorite(user, mcRep, false);
+// The other way for a file: one that came back to an earlier path has that path's id again, and Jellyfin its newer data.
+SetFavorite(user, mcItems[0], true);
+userData[(user.Id, mcItems[0].Id)] = new UserItemData { Key = mcItems[0].Id.ToString() };
+Check("convert record: a favourite counts when the file's item has left the library, which leaves only the index's old copy", svc.IsFavoriteToRecord(user, OneFileBook(mcItems[0], mcDir, "Many Parts"), ref mcIndexOnly));
+allItems.Add(mcItems[0]);
+Check("convert record: a favourite Jellyfin says was taken off a file doesn't count, though DogEar has it", !svc.IsFavoriteToRecord(user, OneFileBook(mcItems[0], mcDir, "Many Parts"), ref mcIndexOnly));
+allItems.Remove(mcItems[0]);
+SetFavorite(user, mcItems[0], false);
+// Jellyfin's flag alone, given back to a file or folder that returned: no UserDataSaved, so DogEar's set doesn't have it.
+userData[(user.Id, mcRep.Id)] = new UserItemData { Key = mcRep.Id.ToString(), IsFavorite = true };
+folders.Add(mcRep);
 Check("combine to Opus: starts", await combiner.StartAsync(mcBook, true, AudioFormat.Opus, default) is null);
 var mcStatus = await Done(mcBook.Id);
+folders.Remove(mcRep);
 var mcOut = Path.Combine(mcDir, "Many Parts.m4b");
 var mcProbe = await ProbeAll(mcOut);
 Check("combine to Opus: one Opus m4b with a chapter per file", mcStatus.State == "done" && Audio(mcProbe) == "opus 48000 1" && Chapters(mcProbe) == "01 Start|02 End" && Math.Abs(Seconds(mcProbe) - 14) < 0.5,
@@ -2620,6 +2653,7 @@ Keep(mcOut);
 var mcNewItem = FileItem(mcOut, 14, "Many Parts");
 Check("combine to Opus: position moved to the book position", await combiner.ApplyPendingAsync(new[] { OneFileBook(mcNewItem, mcDir, "Many Parts") }) == 1
     && store.Get(user.Id, mcNewItem.Id)?.P == TimeSpan.FromSeconds(7).Ticks && store.Get(user.Id, mcItems[1].Id) is null);
+Check("combine to Opus: a book Jellyfin has as a favourite (its folder) stays one as a file", userData.GetValueOrDefault((user.Id, mcNewItem.Id)) is { IsFavorite: true } && watch.IsFavorite(user, mcNewItem.Id));
 
 // ---------- each file converted on its own (to MP3), keeping the book's files; one already MP3 stays as it is
 var mxDir = Path.Combine(cvWork, "Author", "Mixed Parts");
@@ -2643,6 +2677,7 @@ userData[(user.Id, mxItems[0].Id)] = new UserItemData { Key = mxItems[0].Id.ToSt
 Check("convert each: chapters renamed", svc.EditChapters(mxBook, new[] { Ce(0, 0, "Opening"), Ce(1, 0, "02 Two"), Ce(2, 0, "Epilogue") }) is null
     && overrides.Get(mxDir)?.Chapters?.Titles is { Count: 2 });
 Check("convert each: the files' codecs", string.Join(",", await combiner.CodecsAsync(mxBook, default)) == "aac,mp3");
+SetFavorite(user, mxRep, true);
 Check("convert each: starts", await combiner.StartAsync(mxBook, false, AudioFormat.Mp3, default) is null);
 var mxStatus = await Done(mxBook.Id);
 var mxNewFiles = new[] { Path.Combine(mxDir, "01 One.mp3"), Path.Combine(mxDir, "Disc 2", "02 Two.mp3") };
@@ -2663,7 +2698,9 @@ store.Set(user.Id, mxItems[2].Id, TimeSpan.FromSeconds(1).Ticks, false); // hear
 var mxRecorded = store.GetBookmarks(user.Id, mxBook.Id).Single(b => b.Note == "deleted after the change").Id;
 store.DeleteBookmark(user.Id, mxBook.Id, mxRecorded);
 store.AddBookmark(user.Id, mxBook.Id, 2, TimeSpan.FromSeconds(2).Ticks, "added since");
+SetFavorite(user, mxRep, false);
 Check("convert each: migration applied", await combiner.ApplyPendingAsync(new[] { mxNew }) == 1);
+Check("convert each: a book that kept its id isn't made a favourite again when it was taken off meanwhile", userData[(user.Id, mxRep.Id)] is { IsFavorite: false } && !svc.IsFavorite(user, mxNew));
 var mxWindowMarks = store.GetBookmarks(user.Id, mxBook.Id);
 Check("convert each: a bookmark added between the change and the rescan is kept, and one deleted then stays deleted",
     mxWindowMarks.Count == 2 && mxWindowMarks.Single(b => b.Note != "first file") is { Note: "added since", FileIndex: 2 } mxSince && mxSince.PositionTicks == TimeSpan.FromSeconds(2).Ticks,
@@ -2755,6 +2792,7 @@ var ndNewItem = FileItem(Path.Combine(ndDir, "No Date.mp3"), 3, "No Date");
 var ndApplied = ndStatus.State == "done" ? await combiner.ApplyPendingAsync(new[] { OneFileBook(ndNewItem, ndDir, "No Date") }) : 0;
 var ndResume = ndApplied == 1 ? svc.GetResume(OneFileBook(ndNewItem, ndDir, "No Date"), user) : null;
 var ndJf = userData.GetValueOrDefault((user.Id, ndNewItem.Id));
+Check("convert: a book that is no favourite doesn't become one", ndJf is { IsFavorite: false } && !watch.IsFavorite(user, ndNewItem.Id));
 Check("convert: a book played in Jellyfin without a date stays finished with when not known (not the latest finish), and Jellyfin gets no date",
     ndResume is { IsFinished: true, LastActivityUtc: null } && ndJf is { Played: true, LastPlayedDate: null },
     $"{ndStatus.State} {ndApplied} {ndResume?.LastActivityUtc:o} {ndJf?.Played} {ndJf?.LastPlayedDate:o}");
@@ -5699,6 +5737,64 @@ await renames.MigrateAsync();
 Check("rename of a book finished when isn't known: moved, and Jellyfin's new item gets the played mark with no date (not year 1)",
     store.Get(user.Id, undatedMoved.Id) is { F: true } && userData.GetValueOrDefault((user.Id, undatedMoved.Id)) is { Played: true, LastPlayedDate: null },
     $"{store.Get(user.Id, undatedMoved.Id)?.F} {userData.GetValueOrDefault((user.Id, undatedMoved.Id))?.LastPlayedDate:o}");
+
+// A favourite book with nothing else kept for it (no place, no bookmark), renamed: a favourite of the same listener still,
+// also when the library is read once between the old folder's end and the new one's start. Nobody asked for the
+// favourites before: the passes read them.
+var favRenamer = new User("fav-renamer", "Default", "Default");
+var favBystander = new User("fav-bystander", "Default", "Default");
+var favUsersFail = false;
+var favRenames = new RenameTracker(index, svc, store, overrides, library, Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => favUsersFail ? throw new InvalidOperationException("database is locked") : new[] { favRenamer, favBystander },
+    "GetUserById" => a![0] is Guid id && id == favRenamer.Id ? favRenamer : favBystander,
+    _ => Common(m, a)
+}), userDataMgr, NullLogger<RenameTracker>.Instance);
+(Folder Folder, List<AudioBook> Files) FavFolder(string name)
+{
+    var files = new[] { "01", "02" }.Select(n => Ab($"{Root}/Ann Leckie/{name}/{n}.mp3", 300)).ToList();
+    files[0].Size = 35_100_001;
+    files[1].Size = 35_100_002;
+    return (new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Ann Leckie/{name}", Name = name }, files);
+}
+
+var (favOldFolder, favOldFiles) = FavFolder("Lake of Souls");
+folders.Add(favOldFolder);
+allItems.AddRange(favOldFiles);
+index.Invalidate();
+favoriteIds.Add(favOldFolder.Id);
+var favRetry = WatchState.FavoritesRetry;
+WatchState.FavoritesRetry = TimeSpan.Zero; // the failed read above holds off the next ones
+await favRenames.MigrateAsync();
+WatchState.FavoritesRetry = favRetry;
+favoriteIds.Clear();
+SetFavorite(favBystander, favOldFolder, false);
+await svc.EditAsync(index.GetBook(favOldFolder.Id)!, new EditRequest { Title = "Lake of Souls", Author = "Ann Leckie", Overview = "Edited." }, default);
+folders.Remove(favOldFolder);
+allItems.RemoveAll(favOldFiles.Contains);
+index.Invalidate();
+await favRenames.MigrateAsync();
+var (favNewFolder, favNewFiles) = FavFolder("Lake of Souls (2023)");
+folders.Add(favNewFolder);
+allItems.AddRange(favNewFiles);
+index.Invalidate();
+favUsersFail = true;
+string favFailed;
+try { favFailed = (await favRenames.MigrateAsync()).ToString(); }
+catch (InvalidOperationException ex) { favFailed = "threw " + ex.Message; }
+favUsersFail = false;
+Check("rename: a failed read of the users for the favourites doesn't keep the book's edits from following", overrides.Get(favNewFolder.Path) is { Overview: "Edited." }, favFailed);
+index.GetBooks();
+await favRenames.MigrateAsync();
+Check("rename: a favourite alone carried over doesn't have the index read again", index.IsCurrent);
+Check("rename: a favourite book with nothing else kept for it stays its listener's favourite, in Jellyfin and in DogEar, and nobody else's",
+    index.GetBook(favNewFolder.Id) is { } favMoved && svc.IsFavorite(favRenamer, favMoved) && userData.GetValueOrDefault((favRenamer.Id, favNewFolder.Id)) is { IsFavorite: true }
+    && !svc.IsFavorite(favBystander, favMoved) && userData.GetValueOrDefault((favBystander.Id, favNewFolder.Id)) is not { IsFavorite: true },
+    $"{index.GetBook(favNewFolder.Id) is not null} {watch.IsFavorite(favRenamer, favNewFolder.Id)} {watch.IsFavorite(favBystander, favNewFolder.Id)}");
+SetFavorite(favRenamer, favNewFolder, false);
+index.Invalidate();
+await favRenames.MigrateAsync();
+Check("rename: a favourite carried over once, then taken off, stays off", !watch.IsFavorite(favRenamer, favNewFolder.Id) && userData[(favRenamer.Id, favNewFolder.Id)] is { IsFavorite: false });
 
 // ---------- a device's name, client and version in the log: control characters blanked, so they can't start lines that
 // look like the server's own (Jellyfin URL-decodes them from the client's Authorization header)

@@ -306,30 +306,35 @@ public sealed partial class BookService
                 continue;
             }
 
-            // A read that fails (Jellyfin's database locked: each try waits out its timeout) doesn't fail the convert,
-            // which calls this after its whole encode, nor is it tried again for every file and user: the index's copy
-            // stands in, as it does for an item gone from the library.
-            UserItemData? ud = null;
-            if (!indexOnly)
-            {
-                try
-                {
-                    ud = LiveUserData(user, book.Files[i], out _);
-                }
-                catch (Exception ex)
-                {
-                    indexOnly = true;
-                    _logger.LogWarning(ex, "Could not read played marks from Jellyfin for {Book}; the library index's copies are used", book.Title);
-                }
-            }
-
-            if ((ud ?? _userData.GetUserData(user, book.Files[i])) is { Played: true } mark)
+            if ((TryLiveUserData(user, book, book.Files[i], ref indexOnly) ?? _userData.GetUserData(user, book.Files[i])) is { Played: true } mark)
             {
                 marks.Add((i, mark.PlayCount, mark.LastPlayedDate));
             }
         }
 
         return marks;
+    }
+
+    // For a convert's record. A read that fails (Jellyfin's database locked: each try waits out its timeout) doesn't fail
+    // the convert, which asks after its whole encode, nor is it tried again for every file and user (indexOnly). Null then,
+    // and for an item gone from the library: what is known without Jellyfin stands in.
+    private UserItemData? TryLiveUserData(User user, Book book, BaseItem item, ref bool indexOnly)
+    {
+        if (indexOnly)
+        {
+            return null;
+        }
+
+        try
+        {
+            return _library.GetItemById(item.Id) is { } live ? _userData.GetUserData(user, live) : null;
+        }
+        catch (Exception ex)
+        {
+            indexOnly = true;
+            _logger.LogWarning(ex, "Could not read played marks and favourites from Jellyfin for {Book}; what DogEar holds of them is used", book.Title);
+            return null;
+        }
     }
 
     /// <summary>

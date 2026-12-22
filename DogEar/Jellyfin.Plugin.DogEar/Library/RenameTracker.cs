@@ -16,7 +16,7 @@ namespace Jellyfin.Plugin.DogEar.Library;
 /// Jellyfin derives item ids from file paths, so renaming or moving a book (or fixing a typo in a folder name)
 /// creates brand-new items and orphans everything stored against the old ones. After each index rebuild this
 /// finds data whose items no longer exist and moves it to the file with the same size (and name): listening
-/// positions, finished state, bookmarks, edits and uploaded covers. It also writes the progress back into
+/// positions, finished state, bookmarks, favourites, edits and uploaded covers. It also writes the progress back into
 /// Jellyfin's own watched state for the new items.
 /// </summary>
 public sealed class RenameTracker : IHostedService
@@ -30,6 +30,10 @@ public sealed class RenameTracker : IHostedService
     private readonly IUserDataManager _userData;
     private readonly ILogger<RenameTracker> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    // Every book seen in the index, by its first file: what a favourite is found again by, as Jellyfin keeps only the
+    // book's id with it. Only in memory, so a book renamed before the first pass after a start isn't in it. Under _gate.
+    private readonly Dictionary<Guid, FileKey> _firstFiles = new();
 
     public RenameTracker(
         BookIndex index,
@@ -131,6 +135,7 @@ public sealed class RenameTracker : IHostedService
             moved += RepointBookmarks(bookIds, files, keyed);
             moved += MoveByFirstFile(bookIds, files, keyed);
             moved += await MoveOverridesAsync(books, keyed, files).ConfigureAwait(false);
+            MoveFavorites(books, bookIds, files, keyed); // not counted: nothing in the index changes
 
             if (moved > 0)
             {
@@ -269,6 +274,43 @@ public sealed class RenameTracker : IHostedService
         }
 
         return moved;
+    }
+
+    // Whose favourite a book is follows its first file too, once for each old id (one taken off the new book stays off). It
+    // is asked of Jellyfin, whose failure (its database busy) leaves the rest of the pass as it is.
+    private void MoveFavorites(IReadOnlyList<Book> books, HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    {
+        foreach (var b in books)
+        {
+            if (b.KeyAt(0) is { } first)
+            {
+                _firstFiles[b.Id] = first;
+            }
+        }
+
+        try
+        {
+            var users = _users.GetUsers().ToList();
+            foreach (var (from, first) in _firstFiles.Where(f => !bookIds.Contains(f.Key)).ToList())
+            {
+                if (Find(keyed, first) is not Guid fileId || !Moved(from, files))
+                {
+                    continue;
+                }
+
+                _firstFiles.Remove(from);
+                foreach (var user in users.Where(u => _books.IsFavorite(u, from)))
+                {
+                    WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, user.Id, files[fileId].Book.Representative);
+                }
+            }
+
+            users.ForEach(_books.ReadFavorites); // while the books are there, for a later pass that finds one gone
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't carry favourites over to renamed or moved books: it tries again at the next change in the library");
+        }
     }
 
     private async Task<int> MoveOverridesAsync(IReadOnlyList<Book> books, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed, Dictionary<Guid, (Book Book, int Index)> files)

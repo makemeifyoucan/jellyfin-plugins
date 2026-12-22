@@ -72,7 +72,34 @@ public sealed partial class BookService
     }
 
     /// <summary>Whether the user marked the book a favourite (Jellyfin's flag on the book's item).</summary>
-    public bool IsFavorite(User user, Book book) => _watch.IsFavorite(user, book.Id);
+    public bool IsFavorite(User user, Book book) => IsFavorite(user, book.Id);
+
+    /// <summary>Whether the user marked the book of this id a favourite: also one that has left the library since their favourites were read.</summary>
+    public bool IsFavorite(User user, Guid bookId) => _watch.IsFavorite(user, bookId);
+
+    /// <summary>
+    /// <see cref="IsFavorite(User, Book)"/> for a convert's record, asked of Jellyfin too: DogEar doesn't hear of the data
+    /// Jellyfin gives back to an item that returned (<see cref="WatchSync.PushFavorite"/>). A folder's no doesn't count, as
+    /// Jellyfin answers a blank for one once a file in it changed (LibraryManager.cs v12.4 line 2729 drops the folder's
+    /// user data). For an item gone from the library DogEar's word stands alone, so a favourite only Jellyfin has is
+    /// missed then: the index's old copy can't tell it from one taken off since.
+    /// <paramref name="indexOnly"/> as in <see cref="PlayedMarks"/>.
+    /// </summary>
+    public bool IsFavoriteToRecord(User user, Book book, ref bool indexOnly)
+    {
+        var jellyfins = TryLiveUserData(user, book, book.Representative, ref indexOnly)?.IsFavorite;
+        return jellyfins == true || ((jellyfins is null || book.Representative is Folder) && IsFavorite(user, book));
+    }
+
+    /// <inheritdoc cref="WatchState.FavoriteSaved"/>
+    public event Action<Guid, Guid, bool>? FavoriteSaved
+    {
+        add => _watch.FavoriteSaved += value;
+        remove => _watch.FavoriteSaved -= value;
+    }
+
+    /// <summary>Reads the user's favourites now, if they weren't yet (<see cref="WatchState.ReadFavorites"/>).</summary>
+    public void ReadFavorites(User user) => _watch.ReadFavorites(user);
 
     /// <summary>
     /// A book's page. <paramref name="libraries"/>: the user's library ids (<see cref="GetUserLibraryIds"/>), when the
