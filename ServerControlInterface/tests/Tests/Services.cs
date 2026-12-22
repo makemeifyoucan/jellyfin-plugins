@@ -909,24 +909,18 @@ static class Services
             var ours = copies.Select(c => new LocalPlugin("/plugins/SCI_" + c.Version, true, new PluginManifest { Id = Plugin.PluginGuid, Name = "SCI", Version = c.Version, Status = c.Status })).ToList();
             Private(Restart(paths, Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? ours : null), true), "OnStopping")();
             var next = Restart(paths, NoPlugins, true);
-            var stop = next.History.TakeStopping()!;
-            stop.AtUtc = DateTime.UtcNow.AddDays(-3);
-            next.History.WriteStopping(stop);
+            next.History.WriteStopping(new StopRecord { AtUtc = DateTime.UtcNow.AddDays(-3), Kind = "restart", By = "admin", How = "now", PluginOff = next.History.TakeStopping()!.PluginOff });
             Private(next, "OnTick")();
             return next.History.Entries[^1];
         }
 
         var off = After(("1.0.0.0", PluginStatus.Disabled));
         check("restart: the stop that turned the plugin off, or removed it, isn't taken for the start that has it again",
-            off is { Kind: "first", StoppedUtc: null } && After(("2.0.0.0", PluginStatus.Disabled), ("1.0.0.0", PluginStatus.Deleted)) is { Kind: "first", StoppedUtc: null }, $"{off.Kind} {off.StoppedUtc}");
+            off is { Kind: "first", StoppedUtc: null, By: null } && After(("2.0.0.0", PluginStatus.Disabled), ("1.0.0.0", PluginStatus.Deleted)) is { Kind: "first", StoppedUtc: null }, $"{off.Kind} {off.StoppedUtc}");
         var slow = After(("1.0.0.0", PluginStatus.Active));
         check("restart: a stop with the plugin on is this start's, however long ago (the computer slept, a backup was restored); an update too",
-            slow is { Kind: "shutdown", StoppedUtc: not null } && After(("1.0.0.0", PluginStatus.Superseded), ("2.0.0.0", PluginStatus.Active)) is { Kind: "shutdown", StoppedUtc: not null }, $"{slow.Kind} {slow.StoppedUtc}");
-        var asked = Restart(TwoCopies.PathsIn(root), NoPlugins, true);
-        asked.History.WriteStopping(new StopRecord { AtUtc = DateTime.UtcNow.AddHours(-1), Kind = "restart", By = "admin", How = "now" });
-        Private(asked, "OnTick")();
-        var last = asked.History.Entries[^1];
-        check("restart: one that took an hour is still a restart, with who asked", last is { Kind: "restart", StoppedUtc: not null, By: "admin", How: "now" }, $"{last.Kind} {last.StoppedUtc} by {last.By}");
+            slow is { Kind: "restart", StoppedUtc: not null, By: "admin", How: "now" } && After(("1.0.0.0", PluginStatus.Superseded), ("2.0.0.0", PluginStatus.Active)) is { Kind: "restart", By: "admin" },
+            $"{slow.Kind} {slow.StoppedUtc} by {slow.By}");
     }
 
     // Maintenance mode past its end time, then turned on again with no end time, while its check runs over and over: right
