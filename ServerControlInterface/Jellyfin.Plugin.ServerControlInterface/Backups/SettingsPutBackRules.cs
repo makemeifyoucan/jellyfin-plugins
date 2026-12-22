@@ -135,7 +135,7 @@ public static class SettingsPutBackRules
         => now.Plugins.Find(p => IsFileOf(p, path)) ?? (Ran(path, copy) is { } ran ? now.Plugins.Find(p => p.File is null && p.Id == ran.Id) : null);
 
     private static bool IsFileOf(SettingsBackupPlugin plugin, string path)
-        => plugin.File is not null && string.Equals(SettingsFiles.PluginsPrefix + plugin.File, path, StringComparison.OrdinalIgnoreCase);
+        => plugin.Reads(path[SettingsFiles.PluginsPrefix.Length..]);
 
     private static bool IsPlugin(string path) => path.StartsWith(SettingsFiles.PluginsPrefix, StringComparison.Ordinal);
 

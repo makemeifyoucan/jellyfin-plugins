@@ -247,7 +247,8 @@ isn't, with why.
 - One copy at a time: restart or cancel before asking for something from another. The copy something waits for isn't
   cleaned up, and can't be deleted.
 - When the settings as they are can't be copied first, or the stop is cut short (Docker kills Jellyfin 10 seconds after
-  asking it to stop, unless told otherwise), it keeps waiting, says so, and the next stop goes on with it.
+  asking it to stop, unless told otherwise), it keeps waiting, says so, and the next stop goes on with it. No file is
+  written a second time: one Jellyfin went down over is named, for you to look at.
 - What is there now and isn't in the copy made first (a file over 5 MB, or one that isn't whole) is set aside before it is
   written over, in the copies' folder under `replaced`; the page says so. The next one set aside from the same place
   replaces it.
@@ -336,8 +337,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   (`settings-backup.json`). A file Jellyfin is writing as it is read is read again; an automatic copy is compared with the
   newest by those checksums and versions. The copies aren't kept beside the plugins' settings because Jellyfin 12.4 can
   delete that whole folder as it starts, when the path of its data folder has an underscore (`jellyfin #17699`).
-- What waits to be put back is in `data/ServerControlInterface/put-back.json`, saved again after each file; when it
-  can't be, no more is written. The files are
+- What waits to be put back is in `data/ServerControlInterface/put-back.json`, saved before each file is written;
+  when it can't be, no more is written. The files are
   written when the host says every service has stopped, before Jellyfin's own restart starts it again in the same
   process. That restart keeps each library's options in memory (12.4's `CollectionFolder.cs:35`), so the plugin clears them.
 - The side panel: Jellyfin 12.4 lists every plugin's pages under Plugins, whatever section they ask for. The page script

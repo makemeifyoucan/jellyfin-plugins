@@ -134,6 +134,15 @@ static class PutBack
 
     private static string Read(string root, string path) => File.ReadAllText(Path.Combine(root, path));
 
+    private static string StateOf(string root) => Path.Combine(root, "data", "ServerControlInterface", "put-back.json");
+
+    // A folder where the file goes: it can't be moved over.
+    private static void Unwritable(string file)
+    {
+        File.Delete(file);
+        Directory.CreateDirectory(Path.Combine(file, "x"));
+    }
+
     private static string Told(SettingsPutBackRequest? request)
         => request is null ? "none" : (request.DoneUtc is null ? "waits" : "done") + (request.Missed is null ? string.Empty : " " + request.Missed) + ": " + string.Join(", ", request.Files.Select(f => f.Part + " " + f.State + (f.Why is null ? string.Empty : " " + f.Why)));
 
@@ -210,16 +219,28 @@ static class PutBack
     {
         var (server, id) = await ChangedSince(root);
         await server.PutBack.AskAsync(id, [General, DogEar], null, default);
-        server.PutBack.Stopping(default);
         var next = new Backups.Server(root);
         check("put back: a stop killed before it: still waiting, and said", Told(next.PutBack.Current()) == "waits cut: General waiting, DogEar waiting", Told(next.PutBack.Current()));
 
         // Killed after the first file: the request as it was saved then.
         var half = next.PutBack.Current()!;
         half.Files[0].State = SettingsPutBackFile.Back;
-        JsonStateFile.Write(Path.Combine(root, "data", "ServerControlInterface", "put-back.json"), half, NullLogger.Instance);
+        JsonStateFile.Write(StateOf(root), half, NullLogger.Instance);
         await next.Stop();
         check("put back: one killed part of the way through is finished at the next stop, from where it was", Told(next.PutBack.Current()) == "done: General back, DogEar back" && Read(root, General).Contains("Den", StringComparison.Ordinal) && Read(root, DogEar) == "<PluginConfiguration/>", Told(next.PutBack.Current()));
+
+        // Killed as it wrote one, noted beforehand: that one may be back, and is never written again.
+        await next.PutBack.AskAsync(id, [General, DogEar], null, default);
+        half = next.PutBack.Current()!;
+        (half.Files[0].State, half.Files[0].Why) = (SettingsPutBackFile.Failed, SettingsPutBackFile.CutShort);
+        JsonStateFile.Write(StateOf(root), half, NullLogger.Instance);
+        Backups.Put(root, DogEar, Changed);
+        next = new Backups.Server(root);
+        await next.Stop();
+        check("put back: one killed as it wrote a file goes on with the others, and tells of that one", Told(next.PutBack.Current()) == "done: General failed cut, DogEar back" && Read(root, General).Contains("Den", StringComparison.Ordinal) && Read(root, DogEar) == "<PluginConfiguration/>", Told(next.PutBack.Current()));
+        half.Files.RemoveAt(1);
+        JsonStateFile.Write(StateOf(root), half, NullLogger.Instance);
+        check("put back: ...and when that was the last, nothing waits", Told(new Backups.Server(root).PutBack.Current()) == "done: General failed cut", Told(new Backups.Server(root).PutBack.Current()));
 
         // Too slow a drive: given up, and nothing written late.
         var slow = Path.Combine(root, "slow");
@@ -250,9 +271,7 @@ static class PutBack
         await server.PutBack.AskAsync(id, [General, DogEar], null, default);
         await server.Stop(() =>
         {
-            // A folder where the file goes: it can't be moved over.
-            File.Delete(Path.Combine(root, General));
-            Directory.CreateDirectory(Path.Combine(root, General, "x"));
+            Unwritable(Path.Combine(root, General));
         });
         check("put back: a file that can't be written is told of, and the others are back", Told(server.PutBack.Current()) == "done: General failed write, DogEar back" && Read(root, DogEar) == "<PluginConfiguration/>" && server.Lines.Exists(l => l.StartsWith("Error: Server Control Interface: couldn't put back config/system.xml", StringComparison.Ordinal)), Told(server.PutBack.Current()) + string.Join("|", server.Lines));
     }
@@ -277,9 +296,8 @@ static class PutBack
     {
         var (server, id) = await ChangedSince(root);
         await server.PutBack.AskAsync(id, [General, DogEar], null, default);
-        var state = Path.Combine(root, "data", "ServerControlInterface", "put-back.json");
-        File.Delete(Path.Combine(root, General));
-        Directory.CreateDirectory(Path.Combine(root, General, "x")); // so its write fails, and is logged
+        var state = StateOf(root);
+        Unwritable(Path.Combine(root, General)); // so its write fails, and is logged
         server.OnLine = line =>
         {
             if (line.Contains("couldn't put back", StringComparison.Ordinal))
@@ -288,13 +306,7 @@ static class PutBack
             }
         };
         await server.Stop();
-        check("put back: no more is written once what becomes of it can't be saved, and it is given up: the next stop would do it all again, over newer changes", Read(root, DogEar) == Changed, string.Join("|", server.Lines));
-
-        static void Unwritable(string file)
-        {
-            File.Delete(file);
-            Directory.CreateDirectory(Path.Combine(file, "x"));
-        }
+        check("put back: no more is written once what becomes of it can't be saved: the next stop would do it again, over newer changes", Read(root, DogEar) == Changed, string.Join("|", server.Lines));
     }
 
     // A file the stop's copy leaves out (over 5 MB, or not whole), or saved after it: put back over, it would be lost.
@@ -321,8 +333,7 @@ static class PutBack
         var (server, id) = await ChangedSince(root);
         await server.PutBack.AskAsync(id, [Films, DogEar], null, default);
         cache["/films"] = new MediaBrowser.Model.Configuration.LibraryOptions();
-        File.Delete(Path.Combine(root, DogEar));
-        Directory.CreateDirectory(Path.Combine(root, DogEar, "x"));
+        Unwritable(Path.Combine(root, DogEar));
         using var answer = new ManualResetEventSlim();
         server.OnLine = line =>
         {
@@ -345,7 +356,7 @@ static class PutBack
         }
 
         (server, _) = await ChangedSince(stuck);
-        using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", Path.Combine(stuck, "data", "ServerControlInterface", "put-back.json")))
+        using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", StateOf(stuck)))
         {
             await mkfifo.WaitForExitAsync();
         }
@@ -408,6 +419,6 @@ static class PutBack
         var asked = report!.PutBack!.Id;
         check("put back api: Cancel from a page that shows another request, or Dismiss while this one waits: 409, and it still waits",
             api.Forget("old", false) is ConflictResult && api.Forget(asked, true) is ConflictResult && server.PutBack.WaitsFor() == id, null);
-        check("put back api: cancelled, then 404; then the copy can go", api.Forget(asked, false) is NoContentResult && api.Forget(asked, false) is NotFoundResult && api.List().Value is { PutBack: null } && api.Delete(id) is NoContentResult, null);
+        check("put back api: cancelled, once; then the copy can go", api.Forget(asked, false) is NoContentResult && api.Forget(asked, false) is ConflictResult && api.List().Value is { PutBack: null } && api.Delete(id) is NoContentResult, null);
     }
 }

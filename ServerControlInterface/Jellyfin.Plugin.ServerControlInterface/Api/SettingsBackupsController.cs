@@ -102,7 +102,7 @@ public sealed class SettingsBackupsController : ControllerBase
     {
         try
         {
-            return _putBack.Forget(id, done) switch { true => NoContent(), false => Conflict(), _ => NotFound() };
+            return _putBack.Forget(id, done) ? NoContent() : Conflict();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json.Serialization;
 using MediaBrowser.Common.Plugins;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Backups;
@@ -60,9 +63,25 @@ public sealed class SettingsBackupPlugin
     /// <summary>Gets or sets its settings file's name in plugins/configurations, or null when it has none.</summary>
     public string? File { get; set; }
 
-    /// <summary>One of Jellyfin's plugins; one that doesn't run doesn't say which its settings file is.</summary>
-    public static SettingsBackupPlugin Of(LocalPlugin plugin)
-        => new() { Id = plugin.Id, Name = plugin.Name, Version = plugin.Version.ToString(), File = plugin.Instance?.GetPluginInfo().ConfigurationFileName };
+    /// <summary>
+    /// Gets or sets the names its settings file can have when it doesn't run, and so doesn't say: named after its assembly,
+    /// one of these, unless the plugin says otherwise.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Guesses { get; set; } = Array.Empty<string>();
+
+    public static SettingsBackupPlugin Of(LocalPlugin plugin) => new()
+    {
+        Id = plugin.Id,
+        Name = plugin.Name,
+        Version = plugin.Version.ToString(),
+        File = plugin.Instance?.GetPluginInfo().ConfigurationFileName,
+        Guesses = plugin.Instance is null ? plugin.DllFiles.Select(d => Path.GetFileNameWithoutExtension(d) + ".xml").ToList() : Array.Empty<string>()
+    };
+
+    /// <summary>Whether a file in plugins/configurations is its settings file, as far as it is known.</summary>
+    public bool Reads(string file)
+        => string.Equals(File, file, StringComparison.OrdinalIgnoreCase) || Guesses.Contains(file, StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>A file in the copy.</summary>

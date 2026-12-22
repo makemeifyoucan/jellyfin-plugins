@@ -119,11 +119,6 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
         await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (kind == SettingsBackupManifest.Stop && _putBack.Stopping(cancellationToken))
-            {
-                kind = SettingsBackupManifest.PutBack;
-            }
-
             var (files, leftOut) = await SettingsFiles.ReadAsync(_paths, cancellationToken).ConfigureAwait(false);
             if (files.Count == 0)
             {
@@ -133,7 +128,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
             var manifest = new SettingsBackupManifest
             {
                 CreatedUtc = DateTime.UtcNow,
-                Kind = kind,
+                Kind = kind == SettingsBackupManifest.Stop && _putBack.WaitsFor() is not null ? SettingsBackupManifest.PutBack : kind,
                 What = what,
                 By = by,
                 ServerVersion = _host.ApplicationVersionString,
