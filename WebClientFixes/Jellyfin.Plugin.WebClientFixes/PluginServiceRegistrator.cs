@@ -37,6 +37,6 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         // alone, and its check, which Jellyfin calls while it handles a stop.
         serviceCollection.AddSingleton<LateStopFilter>();
         serviceCollection.Configure<MvcOptions>(LateStopFilter.Register);
-        serviceCollection.AddScoped<IEventConsumer<PlaybackStopEventArgs>, LateStopCheck>();
+        serviceCollection.AddSingleton<IEventConsumer<PlaybackStopEventArgs>, LateStopCheck>();
     }
 }

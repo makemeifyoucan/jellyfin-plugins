@@ -97,7 +97,12 @@ public sealed class LateStopFilter : IAsyncActionFilter
             user.FindFirstValue(Claims.DeviceId),
             user.FindFirstValue(Claims.Device),
             user.FindFirstValue(Claims.Client));
-        return mode == FixMode.Watching ? PassOnAsync(request, next) : InTurnAsync(request, next, mode == FixMode.Active);
+        if (mode == FixMode.Watching)
+        {
+            return request.PlaySessionId is null ? next() : PassOnAsync(request, next); // watched, nothing waits
+        }
+
+        return InTurnAsync(request, next, mode == FixMode.Active);
     }
 
     /// <summary>
@@ -114,7 +119,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
 
         try
         {
-            if (!_judged.TryAdd(passed.Job, passed))
+            if (!_judged.TryAdd(passed.Job, passed.Job))
             {
                 return; // another Stop of the same play got here first
             }
@@ -123,8 +128,8 @@ public sealed class LateStopFilter : IAsyncActionFilter
             FixRetirement.Current?.Record(
                 FixId,
                 listed ? CheckResult.Clean : CheckResult.Bug,
-                passed.DeviceId,
-                passed.Device,
+                passed.From.DeviceId,
+                passed.From.Device,
                 listed ? "Jellyfin handled a Stop before it ended the play's transcode" : "Jellyfin ended a play's transcode before it handled its Stop");
         }
         catch (Exception ex)
@@ -155,18 +160,24 @@ public sealed class LateStopFilter : IAsyncActionFilter
             turns.LastStop = myStop ?? lastStop;
         }
 
-        var ending = Task.CompletedTask;
         try
         {
             if (active && myStop is not null && request.PlaySessionId is not null)
             {
-                myStop.Ending = ending = EndTranscode(request);
+                myStop.Ending = EndTranscodeAsync(request);
             }
 
             if (before is { IsCompleted: false })
             {
-                // No token: a request whose app hung up is still handled, in its turn, as Jellyfin would handle it.
-                await Task.WhenAny(before, Task.Delay(_waitLimit)).ConfigureAwait(false);
+                try
+                {
+                    // No token: a request whose app hung up is still handled, in its turn, as Jellyfin would handle it.
+                    await before.WaitAsync(_waitLimit).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    // Past the limit, it goes on without waiting any longer.
+                }
             }
 
             // A Start whose turn comes while the Stop before it still has files to delete: Jellyfin would have handled
@@ -183,7 +194,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
             mine.SetResult();
             try
             {
-                await ending.ConfigureAwait(false); // the Stop's answer waits for its files to be gone, as Jellyfin's does
+                await (myStop?.Ending ?? Task.CompletedTask).ConfigureAwait(false); // the Stop's answer waits for its files to be gone, as Jellyfin's does
             }
             catch (Exception ex)
             {
@@ -201,17 +212,8 @@ public sealed class LateStopFilter : IAsyncActionFilter
     }
 
     // Jellyfin's own call, made as the Stop arrives. It returns once ffmpeg has ended; its task ends with the files.
-    private Task EndTranscode(Request request)
-    {
-        try
-        {
-            return _transcodes.KillTranscodingJobs(request.DeviceId ?? string.Empty, request.PlaySessionId, _ => true);
-        }
-        catch (Exception ex)
-        {
-            return Task.FromException(ex);
-        }
-    }
+    private async Task EndTranscodeAsync(Request request) =>
+        await _transcodes.KillTranscodingJobs(request.DeviceId ?? string.Empty, request.PlaySessionId, _ => true).ConfigureAwait(false);
 
     // Checked or watched: a Stop is passed on with its transcode noted, for Judge.
     private async Task PassOnAsync(Request request, ActionExecutionDelegate next)
@@ -223,7 +225,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
             {
                 if (_transcodes.GetTranscodingJob(request.PlaySessionId) is { } job)
                 {
-                    _passed.Value = passed = new Passed(job, request.PlaySessionId, request.DeviceId, request.Device);
+                    _passed.Value = passed = new Passed(job, request.PlaySessionId, request);
                 }
             }
             catch (Exception ex)
@@ -265,7 +267,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
     }
 
     // A Stop passed on while checked or watched: the transcode listed for it then. Closed once its request is done.
-    private sealed class Passed(TranscodingJob job, string playSessionId, string? deviceId, string? device)
+    private sealed class Passed(TranscodingJob job, string playSessionId, Request from)
     {
         public volatile bool Closed;
 
@@ -273,9 +275,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
 
         public string PlaySessionId { get; } = playSessionId;
 
-        public string? DeviceId { get; } = deviceId;
-
-        public string? Device { get; } = device;
+        public Request From { get; } = from;
     }
 }
 

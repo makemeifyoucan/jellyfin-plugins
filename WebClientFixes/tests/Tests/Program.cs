@@ -1772,7 +1772,7 @@ var (lsApp, lsBase) = await TestHost(
         // As PluginServiceRegistrator registers them, with a shorter limit to a wait.
         services.AddSingleton(sp => new LateStopFilter(lsTranscodes, lsLog, NullLogger<LateStopFilter>.Instance, TimeSpan.FromMilliseconds(600)));
         services.Configure<MvcOptions>(LateStopFilter.Register);
-        services.AddScoped<MediaBrowser.Controller.Events.IEventConsumer<PlaybackStopEventArgs>, LateStopCheck>();
+        services.AddSingleton<MediaBrowser.Controller.Events.IEventConsumer<PlaybackStopEventArgs>, LateStopCheck>();
         services.AddControllers(o => o.Filters.Add(new LsArrival(lsWorld)));
         services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
     },
@@ -1790,8 +1790,8 @@ using (var lsHttp = new HttpClient())
     var lsUser = Guid.NewGuid().ToString("N");
     int LsStepped() => lsLog.Status().Single(x => x.Id == "late-stop").Count;
 
-    // A Start or a Stop of the play, sent once the request before it has reached the server's filters, so that they
-    // arrive in the order sent. Its answer is noted as answered:<play> (status when not 204).
+    // A Start or a Stop of the play. It returns once the request has reached late-stop's filter and taken its place
+    // there (LsArrival), so that requests arrive in the order sent. Its answer is noted as answered:<play> (status when not 204).
     async Task<Task> LsSend(string what, string? play, string query = "", string device = "tv", string? user = null, string? client = null, CancellationToken hangUp = default)
     {
         var arrived = lsWorld.Arrived;
@@ -1807,12 +1807,11 @@ using (var lsHttp = new HttpClient())
         }
 
         var answered = Answered();
-        for (var i = 0; i < 400 && lsWorld.Arrived == arrived; i++)
+        if (!await LsUntil(() => lsWorld.Arrived != arrived))
         {
-            await Task.Delay(5);
+            lsWorld.Note($"never-arrived:{play}");
         }
 
-        await Task.Delay(20);
         return answered;
 
         async Task Answered()
@@ -1829,15 +1828,15 @@ using (var lsHttp = new HttpClient())
         }
     }
 
-    // Waits until the server has noted the event (2 s at most).
-    async Task<bool> LsSeen(string lsNoted)
+    // Waits until it holds (2 s at most).
+    async Task<bool> LsUntil(Func<bool> holds)
     {
-        for (var i = 0; i < 400 && !lsWorld.Log().Split(' ').Contains(lsNoted); i++)
+        for (var i = 0; i < 400 && !holds(); i++)
         {
             await Task.Delay(5);
         }
 
-        return lsWorld.Log().Split(' ').Contains(lsNoted);
+        return holds();
     }
 
     // What the server noted, without the answers (an answer reaches the test a moment after what follows it there).
@@ -1904,7 +1903,7 @@ using (var lsHttp = new HttpClient())
         var lsWhileWaiting = lsWorld.Log();
         lsWorld.Gate("hangup").SetResult();
         await lsHeld;
-        var lsHandled = await LsSeen("start:b");
+        var lsHandled = await LsUntil(() => lsWorld.Log().Split(' ').Contains("start:b"));
         Check("late-stop: a request whose app hangs up while it waits is still handled, in its turn", lsWhileWaiting == "hungup:b" && lsHandled && LsHandled() == "hungup:b stop:a start:b" && lsWorld.Playing("tv") == "b", $"{lsWhileWaiting} | {lsWorld.Log()}");
     }
 
@@ -3646,7 +3645,7 @@ public sealed class LsWorld
     }
 }
 
-// Counts the requests as they reach MVC's filters, ahead of late-stop's (a filter on every action runs first).
+// Counts the requests once they have reached late-stop's filter (a filter on every action wraps an action's own).
 public sealed class LsArrival : Microsoft.AspNetCore.Mvc.Filters.IAsyncActionFilter
 {
     private readonly LsWorld _world;
@@ -3655,8 +3654,9 @@ public sealed class LsArrival : Microsoft.AspNetCore.Mvc.Filters.IAsyncActionFil
 
     public Task OnActionExecutionAsync(Microsoft.AspNetCore.Mvc.Filters.ActionExecutingContext context, Microsoft.AspNetCore.Mvc.Filters.ActionExecutionDelegate next)
     {
+        var rest = next(); // late-stop's filter has run up to its first wait: the request has its place
         _world.Arrive();
-        return next();
+        return rest;
     }
 }
 
@@ -3688,10 +3688,10 @@ public sealed class PlaystateController : ControllerBase
     [HttpPost("Sessions/Playing/Stopped")]
     public async Task<ActionResult> ReportPlaybackStopped([FromBody] MediaBrowser.Model.Session.PlaybackStopInfo info)
     {
-        var named = !string.IsNullOrWhiteSpace(info.PlaySessionId);
-        if (named && !_world.StopFirst)
+        Task End() => string.IsNullOrWhiteSpace(info.PlaySessionId) ? Task.CompletedTask : _transcodes.KillTranscodingJobs(DeviceId, info.PlaySessionId, _ => true);
+        if (!_world.StopFirst)
         {
-            await _transcodes.KillTranscodingJobs(DeviceId, info.PlaySessionId, _ => true);
+            await End();
         }
 
         await Wait();
@@ -3702,9 +3702,9 @@ public sealed class PlaystateController : ControllerBase
         }
 
         await Handle(info);
-        if (named && _world.StopFirst)
+        if (_world.StopFirst)
         {
-            await _transcodes.KillTranscodingJobs(DeviceId, info.PlaySessionId, _ => true);
+            await End();
         }
 
         return NoContent();
