@@ -27,6 +27,9 @@ public sealed record OutChapter(string Title, long StartMs, long EndMs);
 /// </summary>
 public static class FfTools
 {
+    // How much of a tool's errors is kept, at least, when it writes more (RunAsync).
+    private const int KeptErrors = 16_000;
+
     public static async Task<ProbeInfo?> ProbeAsync(string ffprobe, string file, CancellationToken ct)
     {
         var (code, stdout, _) = await RunAsync(
@@ -166,9 +169,14 @@ public static class FfTools
         };
         p.ErrorDataReceived += (_, e) =>
         {
-            if (e.Data is not null && stderr.Length < 16_000)
+            // The last of it is kept: a failure's reason is what the tool writes last, after any warnings.
+            if (e.Data is not null)
             {
                 stderr.AppendLine(e.Data);
+                if (stderr.Length > 2 * KeptErrors)
+                {
+                    stderr.Remove(0, stderr.Length - KeptErrors);
+                }
             }
         };
         p.Start();

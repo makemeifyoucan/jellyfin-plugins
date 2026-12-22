@@ -331,6 +331,9 @@ Check("fixed rewind: at most what the page's player takes", SmartRewind.Seconds(
 // Math.Abs(int.MinValue) throws, and the offset is a query's.
 string ZoneOf(int offset) { try { return ListeningStats.Zone(null, offset).Id; } catch (OverflowException) { return "threw"; } }
 Check("stats: an offset out of range is UTC, the smallest number too", ZoneOf(int.MinValue) == "UTC" && ZoneOf(int.MaxValue) == "UTC" && ZoneOf(-840) != "UTC", ZoneOf(int.MinValue));
+// A tool that warns a lot before it fails: the first 16,000 characters were kept, and its reason was lost.
+var (warnedCode, _, warnedErr) = await Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", "i=0; while [ $i -lt 2000 ]; do echo \"warning $i: a timestamp isn't right\" >&2; i=$((i+1)); done; echo 'the reason' >&2; exit 3" }, null, default);
+Check("tools' errors: the last of them is kept, where the reason is", warnedCode == 3 && warnedErr.TrimEnd().EndsWith("the reason", StringComparison.Ordinal) && warnedErr.Length < 40_000, $"{warnedCode} {warnedErr.Length} {warnedErr.TrimEnd().Split('\n')[^1]}");
 
 // ---------------- Plugin DLL references
 using (var fs = File.OpenRead("../../Jellyfin.Plugin.DogEar/bin/Release/net10.0/Jellyfin.Plugin.DogEar.dll"))

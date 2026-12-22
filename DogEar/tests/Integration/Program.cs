@@ -6024,6 +6024,28 @@ using (var cutNews = new CancellationTokenSource())
 hp[1].ProviderIds.Remove(ProviderKeys.Audible);
 ResponseCache.Clear();
 
+// The originals kept aside, when they can't all be listed (here a path too long to open; in a library, a folder Jellyfin
+// may not read). Found, the book's page and the Tools list failed with it.
+var deepDir = Directory.CreateTempSubdirectory("dogear-originals").FullName;
+var deepKept = Directory.CreateDirectory(Path.Combine(deepDir, M4bCombiner.OriginalsFolder)).FullName;
+File.WriteAllBytes(Path.Combine(deepKept, "one.mp3"), new byte[10]);
+var deepLevel = Directory.CreateDirectory(Path.Combine(deepKept, new string('d', 200))).FullName;
+File.CreateSymbolicLink(Path.Combine(deepLevel, "up"), deepKept); // each time round, 204 characters more
+var deepBook = new Book { Key = deepDir, Id = Guid.NewGuid(), LibraryId = libId, Representative = emptiedFile, Files = new BaseItem[] { emptiedFile }, Title = "Deep", FolderPath = deepDir };
+string deepFound;
+try
+{
+    deepFound = M4bCombiner.Originals(deepBook).Files > 0 ? "kept" : "none";
+}
+catch (IOException ex)
+{
+    deepFound = "threw " + ex.GetType().Name;
+}
+
+File.Delete(Path.Combine(deepLevel, "up"));
+Check("originals that can't all be listed: they still count as kept", deepFound == "kept" && M4bCombiner.Originals(deepBook) == (1, 10), deepFound);
+Directory.Delete(deepDir, true);
+
 foreach (var made in copyFiles.Concat(noLength).Concat(firstUnmeasured).Concat(lastUnmeasured).Append(emptiedFile))
 {
     allItems.Remove(made);
