@@ -254,10 +254,11 @@
                 q('sciHistory').innerHTML = history.length
                     ? (typical ? '<p>Usually back in ' + esc(typical) + '.</p>' : '') + table(['When', 'Took', 'How', 'Asked by', 'Plugins'], history.map(function (e) {
                         var failedHere = list(e.FailedPlugins);
+                        var off = long(e), took = off ? null : duration(e.Seconds);
                         return [
                             esc(when(e.StoppedUtc || e.ReadyUtc)),
-                            duration(e.Seconds) && !long(e) ? esc(duration(e.Seconds)) : '<span class="sciNothing">–</span>',
-                            how(e) + (long(e) ? '<div class="secondaryText">Started again ' + esc(when(e.ReadyUtc)) + ': the server may have been off or asleep in between, or run without this plugin.</div>' : ''),
+                            took ? esc(took) : '<span class="sciNothing">–</span>',
+                            how(e) + (off ? '<div class="secondaryText">Started again ' + esc(when(e.ReadyUtc)) + ': the server may have been off or asleep in between, or run without this plugin.</div>' : ''),
                             e.By ? esc(e.By) : '',
                             failedHere.length ? '<span class="sciError">Failed: ' + esc(failedHere.join(', ')) + '</span>' : (e.Kind === 'first' ? '' : '<span class="sciNothing">All loaded</span>')
                         ];

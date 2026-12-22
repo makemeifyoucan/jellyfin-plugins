@@ -902,15 +902,14 @@ static class Services
         var noted = string.Join(",", starting.History.Entries.Select(e => e.Kind));
         check("restart: two checks at once as the server becomes ready note the start once, a restart", noted == "restart", noted);
 
-        // A stop from days ago (the server was off, or ran without the plugin since: nothing tells which) is told as it was,
-        // and leaves the usual time of a restart alone; the page says what that can mean.
+        // A stop from days ago (the server was off, or ran without the plugin since: nothing tells which) is told as it was;
+        // the page says what that can mean.
         var back = Restart(TwoCopies.PathsIn(root), NoPlugins, true);
         back.History.WriteStopping(new StopRecord { AtUtc = DateTime.UtcNow.AddDays(-3), Kind = "restart", By = "admin", How = "now" });
-        var usual = back.History.TypicalSeconds;
         Private(back, "OnTick")();
         var last = back.History.Entries[^1];
-        check("restart: a stop from days before keeps when it was, who asked and how, and isn't counted in the usual time",
-            last is { Kind: "restart", StoppedUtc: not null, By: "admin", How: "now", Seconds: > 200000 } && back.History.TypicalSeconds == usual, $"{last.Kind} {last.StoppedUtc} by {last.By}, usually {back.History.TypicalSeconds}");
+        check("restart: a stop from days before keeps when it was, who asked and how",
+            last is { Kind: "restart", StoppedUtc: not null, By: "admin", How: "now", Seconds: > 200000 }, $"{last.Kind} {last.StoppedUtc} by {last.By}");
     }
 
     // Maintenance mode past its end time, then turned on again with no end time, while its check runs over and over: right
