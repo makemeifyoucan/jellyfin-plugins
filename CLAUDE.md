@@ -207,8 +207,9 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
   isn't its own. It reads no layout before that. A timer does nothing while the page is hidden.
 - A plugin's scripts reach devices without their comments and the white space around each line: each is marked
   `Strip="true"`, stripped by the build (`tools/strip.js`) and sent as it is embedded, never stripped again
-  (`tools/check-embedded.js <Folder>` checks the built DLL). So only a script's opening `/* */` comment may span lines: no string or template literal
-  text, and no other comment. Every build that runs the tests checks it (`tools/check-served.js <Folder>`).
+  (`tools/check-embedded.js <Folder>` checks the built DLL). So only a script's opening `/* */` comment may span
+  lines: no string or template literal text, and no other comment. Every build that runs the tests checks it
+  (`tools/check-served.js <Folder>`).
 - Over 500 lines: a test enforces its size as devices get it (compressed) and its list of wraps. Over 2,000 lines: also
   its start-up time (`tools/live-start.js`). Raise a budget only on purpose, and say why in the commit.
 - Server code on every request returns after one check when its feature is off.
