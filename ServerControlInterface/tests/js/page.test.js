@@ -103,6 +103,9 @@ run(async () => {
         check('settings: loaded, spinner gone', doc.querySelector('#ReplaceRestartButton').checked && !doc.querySelector('#ShowRestartCard').checked &&
             doc.querySelector('#ReloadWhenBack').checked && !doc.querySelector('#HealthAlerts').checked && doc.querySelector('#CountdownMinutes').value === '10' &&
             doc.querySelector('#ViewerMessage').value === 'Back soon.' && shown.loading === 0, shown.loading);
+        const dialogRow = doc.querySelector('#ReplaceRestartButton').closest('.checkboxContainer');
+        check('settings: the dialog\'s setting names the Shut down button too',
+            /Ask when and how to restart, and before shutting down/.test(dialogRow.textContent) && /Shut down button/.test(dialogRow.textContent), dialogRow.textContent);
         const plan = doc.querySelector('#sciPlan').textContent;
         check('plan: the scheduled restart, in words, with a dot', /When nobody is watching: waiting for 1 stream/.test(plan) && /Asked by admin/.test(plan) &&
             !!doc.querySelector('#sciPlan .sciDot'), plan);
