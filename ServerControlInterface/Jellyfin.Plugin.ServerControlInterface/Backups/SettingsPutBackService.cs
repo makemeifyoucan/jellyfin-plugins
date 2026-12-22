@@ -177,41 +177,52 @@ public sealed class SettingsPutBackService
 
             try
             {
-                var to = AtomicFile.Target(SettingsFiles.FileOf(_paths, file.Path));
+                var to = SettingsFiles.FileOf(_paths, file.Path);
+                if (!kept.Contains(file.Path))
+                {
+                    file.Why = SettingsPutBackFile.NotKept; // until it is
+                    file.SetAside = SetAside(to, file.Path);
+                }
 
-                // Noted before anything is written, and nothing is when that can't be saved: no stop writes a file a second
-                // time, over what was changed since. What came of it is saved with the next.
-                // The copy made first can lack the old one: it left it out (over 5 MB, not whole, not readable), or it was
-                // saved since. Then it is set aside, by its name alone: that needs no reading.
-                file.SetAside = File.Exists(to) && !kept.Contains(file.Path);
+                // Noted before it is written, and not written when that can't be saved: no stop writes a file a second time,
+                // over what was changed since. What came of it is saved with the next.
                 file.Why = SettingsPutBackFile.CutShort;
                 if (!Save(request))
                 {
                     return;
                 }
 
-                var bytes = SettingsPutBackRules.Content(file.Path, copy!.Files[file.Path], now); // no copy: said above
-                if (file.SetAside)
-                {
-                    AtomicFile.WriteSettingsAside(to, bytes, to + ".replaced");
-                }
-                else
-                {
-                    AtomicFile.WriteSettings(to, bytes);
-                }
-
+                AtomicFile.WriteSettings(to, SettingsPutBackRules.Content(file.Path, copy!.Files[file.Path], now)); // no copy: said above
                 (file.State, file.Why) = (SettingsPutBackFile.Back, null);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Server Control Interface: couldn't put back {Path}", file.Path);
-                (file.Why, file.SetAside) = (SettingsPutBackFile.NotWritten, false);
+                file.Why = file.Why == SettingsPutBackFile.NotKept ? file.Why : SettingsPutBackFile.NotWritten;
             }
         }
 
         request.DoneUtc = DateTime.UtcNow;
         Save(request);
         _logger.LogInformation("Server Control Interface: put back {Back} of {Count} settings files from {Backup}", request.Files.Count(f => f.State == SettingsPutBackFile.Back), request.Files.Count, request.Backup);
+    }
+
+    // Keeps what is there now when the copy made first doesn't have it: it left it out (over 5 MB, not whole, not readable),
+    // or it was saved since. Whether there was anything. What can't be kept throws, and isn't written over.
+    private bool SetAside(string file, string path)
+    {
+        byte[] bytes;
+        try
+        {
+            bytes = File.ReadAllBytes(file);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+
+        AtomicFile.WritePrivate(Path.Combine(_store.Folder, "replaced", path), bytes);
+        return true;
     }
 
     private bool Save(SettingsPutBackRequest request)

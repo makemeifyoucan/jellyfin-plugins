@@ -214,7 +214,7 @@
                 } else if (by.back) {
                     said.push('<p>' + esc('Put back ' + time(p.DoneUtc) + ': ' + by.back + from) + '</p>');
                 }
-                if (aside.true) { said.push('<p>' + esc('What was there of ' + aside.true + ' isn\'t in the copy made first, so it was kept beside the new file, with “.replaced” after its name.') + '</p>'); }
+                if (aside.true) { said.push('<p>' + esc('What was there of ' + aside.true + ' isn\'t in the copy made first, so it was set aside, in ' + report.Folder + ' under “replaced”.') + '</p>'); }
                 Object.keys(whys).forEach(function (why) {
                     said.push('<p class="sciError">' + esc('Not put back: ' + whys[why] + ' (' + failed(why) + ').') + '</p>');
                 });
@@ -225,6 +225,7 @@
 
             function failed(why) {
                 switch (why) {
+                    case 'keep': return 'what is there now couldn\'t be kept first: the server\'s log says why';
                     case 'write': return 'it couldn\'t be written: the server\'s log says why';
                     case 'cut': return 'Jellyfin went down as it was being written: see whether it is back';
                     case 'version': return 'Jellyfin was updated first';

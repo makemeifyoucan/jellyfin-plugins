@@ -37,6 +37,9 @@ public sealed class SettingsPutBackFile
     public const string Back = "back";
     public const string Failed = "failed";
 
+    /// <summary>What is there now couldn't be kept first, so it isn't written over.</summary>
+    public const string NotKept = "keep";
+
     /// <summary>It couldn't be written.</summary>
     public const string NotWritten = "write";
 
@@ -52,9 +55,9 @@ public sealed class SettingsPutBackFile
     /// <summary>Gets or sets what became of it: <see cref="Waiting"/>, <see cref="Back"/> or <see cref="Failed"/>.</summary>
     public string State { get; set; } = Waiting;
 
-    /// <summary>Gets or sets a value indicating whether what was there is kept beside it, its name ending in ".replaced": the copy made first doesn't have it.</summary>
+    /// <summary>Gets or sets a value indicating whether what was there is kept in the copies' folder, under "replaced": the copy made first doesn't have it.</summary>
     public bool SetAside { get; set; }
 
-    /// <summary>Gets or sets why it failed: <see cref="NotWritten"/>, <see cref="CutShort"/>, or why it can't be put back any more (<see cref="SettingsBackupChoice.Blocked"/>).</summary>
+    /// <summary>Gets or sets why it failed: <see cref="NotKept"/>, <see cref="NotWritten"/>, <see cref="CutShort"/>, or why it can't be put back any more (<see cref="SettingsBackupChoice.Blocked"/>).</summary>
     public string? Why { get; set; }
 }
