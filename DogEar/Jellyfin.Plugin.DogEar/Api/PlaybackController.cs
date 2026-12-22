@@ -48,17 +48,17 @@ public sealed class PlaybackController : DogEarControllerBase
             return error;
         }
 
-        var plan = Books.BuildPlan(book!, user!, chapterIndex, bookPositionTicks, fromStart);
-        if (plan.Error is not null)
-        {
-            return Ok(plan); // nothing to start: the page says why
-        }
-
         // From the beginning: the listener's place is cleared once the book really starts on the device asked, not now.
         // Any other play of the book drops one still waiting.
         if (!fromStart)
         {
             Books.CancelStartOver(book!, user!);
+        }
+
+        var plan = Books.BuildPlan(book!, user!, chapterIndex, bookPositionTicks, fromStart);
+        if (plan.Error is not null)
+        {
+            return Ok(plan); // nothing to start: the page says why
         }
 
         if (!deliver)

@@ -1984,6 +1984,7 @@
             : here && opts.bookPositionTicks != null ? placeAt(opts.bookPositionTicks)
                 : here && opts.fromStart ? { file: 0, pos: 0 } : null;
         if (there) {
+            planned.from = { file: state.fileIndex, pos: state.pos };
             state.fileIndex = there.file;
             state.pos = there.pos;
             planned.placed = true;
@@ -2041,6 +2042,10 @@
                 diag('play error', plan.Error);
                 sendDiagnostics('play error: ' + plan.Error);
                 if (plan.Error === 'chapters-changed') {
+                    if (planned.from && planned.book === normId((state.detail || { Book: {} }).Book.Id)) {
+                        state.fileIndex = planned.from.file; // the place shown was the chapter's
+                        state.pos = planned.from.pos;
+                    }
                     bookChanged(plan.BookId);
                 }
             } else {

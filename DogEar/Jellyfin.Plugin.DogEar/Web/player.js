@@ -189,7 +189,7 @@
         var heard = false;        // the file has played (kept from one of its streams to the next)
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
-        var cutShort = null;      // {id, ms, at}: where the last stream cut short ended, and when (see ended)
+        var cutShort = null;      // {id, ms, at, stream}: the last stream cut short, where it ended and when (see ended)
         var rate = 1;
         var userVolume = 1;       // the listener's volume (0-1, on the element's scale)
         var gain = 1;             // DogEar's fade (the sleep timer), on top of it; never saved, never reported
@@ -390,7 +390,9 @@
                 : !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (retryPlayed < 2000 ? 2 : 5));
             if (!full && retryPlayed >= 10000) {
                 log('stream cut short', { at: Math.round(at), runtime: Math.round(rt) });
-                failCutShort();
+                // Cut short: an error, which jellyfin-web answers with a new stream from here (or stops, reporting here).
+                cutShort = { id: item.Id, ms: at, at: Date.now(), stream: opts };
+                fire('error', [{ type: 'NETWORK_ERROR' }]);
                 return;
             }
             cutShort = null;
@@ -398,12 +400,6 @@
             var endMs = full && rt > 0 ? rt : at;
             tellDogEar('ended', { itemId: item.Id, full: full, ticks: endMs * TICKS_PER_MS });
             stopped(endMs);
-        }
-
-        // An error, which jellyfin-web answers with a new stream from here (or stops, reporting here).
-        function failCutShort() {
-            cutShort = { id: (opts.item || {}).Id, ms: fileMs(), at: Date.now() };
-            fire('error', [{ type: 'NETWORK_ERROR' }]);
         }
 
         // An end skipped for a stream change is heard once a seek would be late, should no new stream have come: one
@@ -886,17 +882,16 @@
             }
         };
 
-        // At a stream's end: whether a new one comes, for a seek (waitsForSeek; late too, until its timer has run: a
-        // hidden page's come late), a change of stream or one cut short (ended). Its retry late: asked for again here.
+        // At a stream's end, whether a new one was asked for: by a seek (waitsForSeek), by a stream cut short (ended) or
+        // for a change of stream. The latest ask over 15 s old (and waitsForSeek's timer run) got none: asked again.
         function awaitOrRetryStream() {
-            var s = seekTo;
-            if (self.isChangingStream || (s && !s.element && (seekOnItsWay() || s.held === opts))) {
-                return true;
+            var seek = seekTo && !seekTo.element ? seekTo : null, cut = cutShort && cutShort.stream === opts ? cutShort : null;
+            var asked = seek && !(cut && cut.at > seek.at) ? seek : cut;
+            if (asked && !(seek && seek.held === opts) && Date.now() - asked.at >= SEEK_LANDS_MS) {
+                self.isChangingStream = false; // that change is stuck (see endAfterChange)
+                seekFile(asked.ms * TICKS_PER_MS);
             }
-            if (cutShort && Date.now() - cutShort.at >= SEEK_LANDS_MS) {
-                failCutShort();
-            }
-            return !!cutShort;
+            return !!asked || self.isChangingStream;
         }
 
         self.unpause = function () {

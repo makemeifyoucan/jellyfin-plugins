@@ -11047,6 +11047,21 @@ run(async () => {
         t.w.close();
     }
     {
+        // A chapter the book no longer has tapped there: the player is back at the book's place, where a skip counts from.
+        const t = await stoppedBook({ __play: (plan, q) => (q.chapterIndex ? Object.assign(plan, { ItemIds: [], Error: 'chapters-changed' }) : plan) });
+        const rows = t.player().querySelectorAll('[data-chapter]');
+        rows[rows.length - 1].click();
+        await wait(1500);
+        t.player().querySelector('[data-act="fwd"]').click();
+        await wait(300);
+        t.player().querySelector('[data-act="play"]').click();
+        await wait(1500);
+        const plays = t.plays('book1');
+        check('a stopped book\'s player: a chapter the book no longer has, then a skip and Play: 30 s on from where it stopped', rows.length > 1 && plays.length === 2
+            && plays[0].chapterIndex === String(rows.length - 1) && near(ticksOf(plays[1]), 12 * 60 + 30, 2), plays);
+        t.w.close();
+    }
+    {
         // The player's slider, after a render: the place shown and Play's place are where it was dragged.
         const t = await stoppedBook();
         const slider = t.player().querySelector('input[type="range"]');

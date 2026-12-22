@@ -3060,12 +3060,16 @@ Started(againFiles[0]); // the book started some other way (Jellyfin's own Resum
 await Task.Delay(100);
 Check("start over: lapses when the play couldn't be delivered", undelivered is { Sent: false, Error: not null } && svc.GetResume(relisten, user).BookPositionTicks == placeBefore, undelivered?.Error);
 svc.AwaitStartOver(relisten, user, "dev1");
-// A chapter past the end of the book (an open page, its chapters since edited) isn't the book's start, and
-// leaves the "Play from beginning" waiting
+// A chapter past the end of the book (an open page, its chapters since edited) isn't the book's start. As any other
+// play, it drops a "Play from beginning" still waiting
 var chapterCount = svc.GetChapters(relisten, out _).Count;
 var goneChapter = PlanOf(await playback.Play(relisten.Id, chapterCount, null, deliver: false));
 var goneBefore = PlanOf(await playback.Play(relisten.Id, -1, null, deliver: false));
 Check("play: a chapter the book no longer has is refused, not the book from its start", goneChapter is { Error: "chapters-changed", Sent: false } && goneBefore is { Error: "chapters-changed" }, goneChapter?.Error);
+Started(againFiles[0]);
+await Task.Delay(100);
+Check("play: refused, it drops a \"Play from beginning\" still waiting", svc.GetResume(relisten, user).BookPositionTicks == placeBefore);
+svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: cleared once the book starts", !svc.GetResume(relisten, user).IsStarted && store.Get(user.Id, againFiles[1].Id) is null);
