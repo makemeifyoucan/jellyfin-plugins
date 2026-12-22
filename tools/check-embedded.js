@@ -7,8 +7,8 @@
 // run, or a DLL older than its sources fails here, whatever the build believed. What the server sends is the plugin's
 // own tests' to check, against the resource.
 //
-// For each Jellyfin.Plugin.*/ in the folder, its Release DLL's .js resources against the scripts tools/check-served.js
-// checks (scripts() in tools/strip.js), paired by manifest name (manifestName(), below).
+// For each project in the folder (Jellyfin.Plugin.*/ holding a .csproj), its Release DLL's .js resources against the
+// scripts tools/check-served.js checks (scripts() in tools/strip.js), paired by manifest name (manifestName(), below).
 // - Every script is a resource, holding strip() of it byte for byte (a byte order mark left out first, as the build does).
 // - Every .js resource is one of those scripts.
 // It prints each finding as <file>: <what>, and a line for the plugin.
@@ -68,7 +68,10 @@ function main(args) {
     }
     const findings = [];
     let checked = 0;
-    for (const project of fs.readdirSync(folder).filter(name => name.startsWith('Jellyfin.Plugin.'))) {
+    // The projects build.sh builds: Jellyfin.Plugin.*/*.csproj.
+    const built = name => name.startsWith('Jellyfin.Plugin.') && fs.statSync(path.join(folder, name)).isDirectory()
+        && fs.readdirSync(path.join(folder, name)).some(file => file.endsWith('.csproj'));
+    for (const project of fs.readdirSync(folder).filter(built)) {
         const dll = path.posix.join(folder, project, 'bin/Release/net10.0', `${project}.dll`);
         if (!fs.existsSync(dll)) {
             console.error(`${dll} is missing: build first`);

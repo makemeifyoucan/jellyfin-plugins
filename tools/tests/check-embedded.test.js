@@ -84,6 +84,11 @@ function found(name, status, expected) {
 found('each script held stripped, one with a byte order mark, two in folders: exit 0; the style sheet left alone', 0,
     ['embedded: 3 scripts, stripped as tools/strip.js leaves them']);
 
+// What git leaves of a project's folder once it is renamed: its build output, no project.
+write(path.join(scratch, 'Plug', 'Jellyfin.Plugin.Old', 'obj', 'project.assets.json'), '{}');
+found('a folder an old project left, with no .csproj in it: passed over, as build.sh does', 0,
+    ['embedded: 3 scripts, stripped as tools/strip.js leaves them']);
+
 write(a, A.replace('var a', 'var x'));
 found('a script edited since the build: a finding', 1, ['Plug/Jellyfin.Plugin.P/Web/a.js: the DLL holds 34 bytes that aren\'t the 34 '
     + 'tools/strip.js leaves of it (a DLL older than the script?)', 'embedded: 1 found']);
