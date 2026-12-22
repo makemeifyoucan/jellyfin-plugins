@@ -78,13 +78,13 @@ public sealed partial class BookService
     public bool IsFavorite(User user, Guid bookId) => _watch.IsFavorite(user, bookId);
 
     /// <summary>
-    /// <see cref="IsFavorite(User, Book)"/>, asked of Jellyfin itself: a flag Jellyfin gave back to an item that returned
-    /// (<see cref="WatchSync.PushFavorite"/>) isn't known otherwise. <paramref name="indexOnly"/> as in <see cref="PlayedMarks"/>.
+    /// <see cref="IsFavorite(User, Book)"/>, or Jellyfin says so: DogEar doesn't hear of a flag Jellyfin gives back to an item
+    /// that returned (<see cref="WatchSync.PushFavoriteAsync"/>). Jellyfin's no doesn't count: it answers a blank for a
+    /// folder once a file in it changed (LibraryManager.cs v12.4 line 2729 drops the folder's user data).
+    /// <paramref name="indexOnly"/> as in <see cref="PlayedMarks"/>.
     /// </summary>
-    public bool IsFavoriteNow(User user, Book book, ref bool indexOnly)
-    {
-        return TryLiveUserData(user, book, book.Representative, ref indexOnly)?.IsFavorite ?? IsFavorite(user, book);
-    }
+    public bool IsFavoriteAnywhere(User user, Book book, ref bool indexOnly) =>
+        IsFavorite(user, book) || TryLiveUserData(user, book, book.Representative, ref indexOnly) is { IsFavorite: true };
 
     /// <inheritdoc cref="WatchState.FavoriteSaved"/>
     public event Action<Guid, Guid, bool>? FavoriteSaved

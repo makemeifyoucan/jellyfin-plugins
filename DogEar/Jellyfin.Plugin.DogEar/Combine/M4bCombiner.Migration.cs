@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.DogEar.Library;
 using Jellyfin.Plugin.DogEar.Playback;
@@ -50,7 +51,7 @@ public sealed partial class M4bCombiner
                 m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = rp.BookPositionTicks, Finished = rp.IsFinished, LastActivityUtc = rp.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
             }
 
-            if (_books.IsFavoriteNow(user, book, ref indexOnly))
+            if (_books.IsFavoriteAnywhere(user, book, ref indexOnly))
             {
                 m.Favorites.Add(user.Id);
             }
@@ -174,13 +175,6 @@ public sealed partial class M4bCombiner
             SavePending();
         }
 
-        // Alone: moving the rest again would put an edit back, which reads the index again and so would try again at once.
-        if (m.FavoritesOnly)
-        {
-            MoveFavorites(m, book);
-            return;
-        }
-
         var kept = book.Files.Select(f => f.Id).ToHashSet();
         var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
 
@@ -218,12 +212,6 @@ public sealed partial class M4bCombiner
             WatchSync.Push(_users, _userData, _books.LiveItem, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = at });
         }
 
-        // A book that kept its id (several files, each converted) kept its favourites, and one taken off meanwhile stays off.
-        if (book.Id != m.OldBookId)
-        {
-            MoveFavorites(m, book);
-        }
-
         MoveBookmarks(m, book);
 
         var key = book.KeyAt(0);
@@ -253,6 +241,17 @@ public sealed partial class M4bCombiner
         }
 
         _store.Flush();
+
+        // Last, as a failed save is waited for. A book that kept its id (several files, each converted) kept its favourites,
+        // and one taken off meanwhile stays off.
+        if (book.Id != m.OldBookId)
+        {
+            foreach (var userId in m.Favorites)
+            {
+                await WatchSync.PushFavoriteAsync(_users, _userData, _books.LiveItem, _logger, userId, book.Representative, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+
         _logger.LogInformation("DogEar: moved progress and bookmarks of '{Title}' to its new files", book.Title);
     }
 
@@ -302,23 +301,6 @@ public sealed partial class M4bCombiner
         }
 
         return !_pendingUnsaved;
-    }
-
-    // One that can't be saved (Jellyfin's database busy) waits for the next rebuild, in a record of its own: everything
-    // else has moved.
-    private void MoveFavorites(PendingMigration m, Book book)
-    {
-        var failed = m.Favorites.Where(userId => !WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, userId, book.Representative)).ToHashSet();
-        if (failed.Count == 0)
-        {
-            return;
-        }
-
-        lock (_pendingLock)
-        {
-            _pending.Add(new PendingMigration { Id = m.Id, NewPath = m.NewPath, NewPaths = m.NewPaths, OldBookId = m.OldBookId, CreatedUtc = m.CreatedUtc, Favorites = failed, FavoritesOnly = true });
-            SavePending();
-        }
     }
 
     // The book page lists the old files until the rescan (MoveBookmarks): a favourite added or taken off there meanwhile.
@@ -450,9 +432,6 @@ public sealed partial class M4bCombiner
 
         /// <summary>Gets or sets the users who had the book as a favourite (empty in entries written before they were kept).</summary>
         public HashSet<Guid> Favorites { get; set; } = new();
-
-        /// <summary>Gets or sets a value indicating whether everything but <see cref="Favorites"/> has moved.</summary>
-        public bool FavoritesOnly { get; set; }
     }
 
     public sealed class PendingPosition

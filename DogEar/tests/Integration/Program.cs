@@ -221,7 +221,9 @@ var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 // staleCopies: Jellyfin 12.4 reads a user's data from the item object given (item.UserData, UserDataManager.cs v12.4
 // line 372), so a copy read before the data changed (an index's) gives what it had then: blank, here.
 var staleCopies = false;
-Guid? failSave = null; // an item whose user data can't be saved (SaveUserData throws)
+Guid? failSave = null; // an item whose user data can't be saved, the next failSaves times (SaveUserData throws)
+var failSaves = 0;
+WatchSync.FavoriteRetry = TimeSpan.Zero;
 var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
 {
     if (m.Name == "GetUserData" && staleCopies && a![1] is BaseItem copy && !ReferenceEquals(RowOf(copy.Id), copy)) { return new UserItemData { Key = copy.Id.ToString() }; }
@@ -229,7 +231,7 @@ var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
     if (m.Name == "SaveUserData" && a!.Length == 5)
     {
         var (u, i, d) = ((User)a[0]!, (BaseItem)a[1]!, (UserItemData)a[2]!);
-        if (i.Id == failSave) { throw new InvalidOperationException("database is locked"); }
+        if (i.Id == failSave && failSaves-- > 0) { throw new InvalidOperationException("database is locked"); }
         userData[(u.Id, i.Id)] = d;
         // Jellyfin raises UserDataSaved for every save (UserDataManager.cs 12.4 lines 50-108), once a handler is on.
         if (events.TryGetValue("UserDataSaved", out var saved))
@@ -2626,6 +2628,12 @@ var mcItems = mcFiles.Select((f, i) => FileItem(f, 6 + 2 * i)).ToList();
 var mcRep = new Folder { Id = Guid.NewGuid(), Path = mcDir, Name = "Many Parts" };
 var mcBook = new Book { Key = mcDir, Id = mcRep.Id, LibraryId = libId, Representative = mcRep, Files = mcItems, Title = "Many Parts", FolderTitle = "Many Parts", Author = "Author", FolderPath = mcDir, DateAdded = DateTime.UtcNow, Keys = mcItems.Select(_ => (FileKey?)null).ToList() };
 store.Set(user.Id, mcItems[1].Id, TimeSpan.FromSeconds(1).Ticks, false);
+// Jellyfin answers a blank for a folder once a file in it changed (LibraryManager.cs v12.4 line 2729).
+SetFavorite(user, mcRep, true);
+userData[(user.Id, mcRep.Id)] = new UserItemData { Key = mcRep.Id.ToString() };
+var mcIndexOnly = false;
+Check("convert record: a favourite DogEar knows of counts though Jellyfin answers a blank for its folder", svc.IsFavoriteAnywhere(user, mcBook, ref mcIndexOnly));
+SetFavorite(user, mcRep, false);
 // Jellyfin's flag alone, given back to a file or folder that returned: no UserDataSaved, so DogEar's set doesn't have it.
 userData[(user.Id, mcRep.Id)] = new UserItemData { Key = mcRep.Id.ToString(), IsFavorite = true };
 Check("combine to Opus: starts", await combiner.StartAsync(mcBook, true, AudioFormat.Opus, default) is null);
@@ -2637,19 +2645,9 @@ Check("combine to Opus: one Opus m4b with a chapter per file", mcStatus.State ==
 Check("combine to Opus: originals kept", mcFiles.All(f => File.Exists(Path.Combine(mcDir, M4bCombiner.OriginalsFolder, Path.GetFileName(f)))) && !mcFiles.Any(File.Exists));
 Keep(mcOut);
 var mcNewItem = FileItem(mcOut, 14, "Many Parts");
-folders.Add(mcRep); // in the library, so that the edit can be put on the book and on its new file
-allItems.Add(mcNewItem);
-await svc.EditAsync(mcBook, new EditRequest { Title = "Many Parts", Author = "Author", Overview = "Edited." }, default);
-failSave = mcNewItem.Id;
+(failSave, failSaves) = (mcNewItem.Id, 2); // its place, then its favourite mark, which is tried again
 Check("combine to Opus: position moved to the book position", await combiner.ApplyPendingAsync(new[] { OneFileBook(mcNewItem, mcDir, "Many Parts") }) == 1
     && store.Get(user.Id, mcNewItem.Id)?.P == TimeSpan.FromSeconds(7).Ticks && store.Get(user.Id, mcItems[1].Id) is null);
-failSave = null;
-index.GetBooks();
-await combiner.ApplyPendingAsync(new[] { OneFileBook(mcNewItem, mcDir, "Many Parts") });
-Check("combine to Opus: the favourite tried again alone doesn't put the book's edit back again, which reads the index again (and so would try again at once)", index.IsCurrent);
-folders.Remove(mcRep);
-allItems.Remove(mcNewItem);
-index.Invalidate();
 Check("combine to Opus: a book Jellyfin has as a favourite (its folder) stays one as a file, also when the first save fails", userData.GetValueOrDefault((user.Id, mcNewItem.Id)) is { IsFavorite: true } && watch.IsFavorite(user, mcNewItem.Id));
 
 // ---------- each file converted on its own (to MP3), keeping the book's files; one already MP3 stays as it is
@@ -5782,10 +5780,8 @@ catch (InvalidOperationException ex) { favFailed = "threw " + ex.Message; }
 favUsersFail = false;
 Check("rename: a failed read of the users for the favourites doesn't keep the book's edits from following", overrides.Get(favNewFolder.Path) is { Overview: "Edited." }, favFailed);
 index.GetBooks();
-failSave = favNewFolder.Id;
-await favRenames.MigrateAsync();
-failSave = null;
-await favRenames.MigrateAsync(); // and what failed is tried again
+(failSave, failSaves) = (favNewFolder.Id, 2);
+await favRenames.MigrateAsync(); // the save that fails is tried again, twice
 Check("rename: a favourite alone carried over doesn't have the index read again", index.IsCurrent);
 Check("rename: a favourite book with nothing else kept for it stays its listener's favourite, in Jellyfin and in DogEar, and nobody else's",
     index.GetBook(favNewFolder.Id) is { } favMoved && svc.IsFavorite(favRenamer, favMoved) && userData.GetValueOrDefault((favRenamer.Id, favNewFolder.Id)) is { IsFavorite: true }
