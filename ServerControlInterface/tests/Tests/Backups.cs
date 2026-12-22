@@ -458,7 +458,7 @@ static class Backups
             var running = Fake<IPlugin>.Of((m, _) => m.Name == nameof(IPlugin.GetPluginInfo) ? new PluginInfo("DogEar", new Version(0, 1), string.Empty, DogEarId, true) { ConfigurationFileName = "Jellyfin.Plugin.DogEar.xml" } : null);
             LocalPlugin Local(Guid id, string name, string version, IPlugin? instance, params string[] dlls) => new("/plugins/" + name, true, new PluginManifest { Id = id, Name = name, Version = version }) { Instance = instance, DllFiles = dlls.Select(d => "/plugins/" + name + "/" + d).ToList() };
             var plugins = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins"
-                ? new[] { Local(OffId, "Off", "1.0.0.0", null, "Lib.dll", "Jellyfin.Plugin.Off.dll") }.Concat(DogEar() is { Length: > 0 } version ? [Local(DogEarId, "DogEar", version, running)] : Array.Empty<LocalPlugin>()).ToArray()
+                ? new[] { Local(OffId, "Off", "1.0.0.0", null, "Lib.dll", "Jellyfin.Plugin.Off.dll") }.Concat(OffUpdated ? [Local(OffId, "Off", "1.1.0.0", null)] : Array.Empty<LocalPlugin>()).Concat(DogEar() is { Length: > 0 } version ? [Local(DogEarId, "DogEar", version, running)] : Array.Empty<LocalPlugin>()).ToArray()
                 : null);
             var host = Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersionString" ? Jellyfin : null);
             stopping.Register(_stopping.Cancel);
@@ -471,6 +471,9 @@ static class Backups
 
         /// <summary>What a line putting back logs sets off.</summary>
         public Action<string>? OnLine { get; set; }
+
+        /// <summary>Whether the plugin turned off was updated since Jellyfin started.</summary>
+        public bool OffUpdated { get; init; }
 
         public string Jellyfin { get; set; } = "12.4.0";
 

@@ -24,6 +24,7 @@ static class PutBack
             Libraries(check);
             await AtTheStop(check, Path.Combine(root, "stop"));
             await TurnedOff(check, Path.Combine(root, "off"));
+            await UpdatedWhileOff(check, Path.Combine(root, "updated"));
             await Refused(check, Path.Combine(root, "refused"));
             await CutShort(check, Path.Combine(root, "cut"));
             await NotCopied(check, Path.Combine(root, "notcopied"));
@@ -31,7 +32,7 @@ static class PutBack
             await Overtaken(check, Path.Combine(root, "overtaken"));
             await NotSaved(check, Path.Combine(root, "notsaved"));
             await SetAside(check, Path.Combine(root, "aside"));
-            await Hung(check, Path.Combine(root, "hung"));
+            await Memory(check, Path.Combine(root, "memory"));
             await OnePartDamaged(check, Path.Combine(root, "damaged"));
             await Kept(check, Path.Combine(root, "kept"));
             await Endpoints(check, Path.Combine(root, "api"));
@@ -144,7 +145,7 @@ static class PutBack
     }
 
     private static string Told(SettingsPutBackRequest? request)
-        => request is null ? "none" : (request.DoneUtc is null ? "waits" : "done") + (request.Missed is null ? string.Empty : " " + request.Missed) + ": " + string.Join(", ", request.Files.Select(f => f.Part + " " + f.State + (f.Why is null ? string.Empty : " " + f.Why)));
+        => request is null ? "none" : (request.DoneUtc is null ? "waits" : "done") + (request.Missed ? " missed" : string.Empty) + ": " + string.Join(", ", request.Files.Select(f => f.Part + " " + f.State + (f.Why is null ? string.Empty : " " + f.Why)));
 
     private static async Task AtTheStop(Action<string, bool, string?> check, string root)
     {
@@ -178,6 +179,18 @@ static class PutBack
         await server.Backups.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
         var off = (await server.PutBack.ChoicesAsync(Backups.Store(root).List()[0].Id, default))!.Parts[^1];
         check("put back: a plugin turned off since before the copy is installed all the same", off is { Name: "Off", Blocked: null, VersionNow: null }, off.Name + " " + off.Blocked);
+    }
+
+    // Updated while turned off: Jellyfin has both versions until its next start, the new one without its assemblies (12.4's
+    // PluginManager.cs:245, 827).
+    private static async Task UpdatedWhileOff(Action<string, bool, string?> check, string root)
+    {
+        Backups.DataFolder(root);
+        Backups.Put(root, "plugins/configurations/Jellyfin.Plugin.Off.xml", "<A/>");
+        var server = new Backups.Server(root) { OffUpdated = true };
+        await server.Backups.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
+        var off = (await server.PutBack.ChoicesAsync(Backups.Store(root).List()[0].Id, default))!.Parts[^1];
+        check("put back: ...and one updated while turned off", off is { Name: "Off", Blocked: null }, off.Name + " " + off.Blocked);
     }
 
     private static async Task Refused(Action<string, bool, string?> check, string root)
@@ -220,7 +233,7 @@ static class PutBack
         var (server, id) = await ChangedSince(root);
         await server.PutBack.AskAsync(id, [General, DogEar], null, default);
         var next = new Backups.Server(root);
-        check("put back: a stop killed before it: still waiting, and said", Told(next.PutBack.Current()) == "waits cut: General waiting, DogEar waiting", Told(next.PutBack.Current()));
+        check("put back: a stop killed before it: still waiting, and said", Told(next.PutBack.Current()) == "waits missed: General waiting, DogEar waiting", Told(next.PutBack.Current()));
 
         // Killed after the first file: the request as it was saved then.
         var half = next.PutBack.Current()!;
@@ -241,16 +254,6 @@ static class PutBack
         half.Files.RemoveAt(1);
         JsonStateFile.Write(StateOf(root), half, NullLogger.Instance);
         check("put back: ...and when that was the last, nothing waits", Told(new Backups.Server(root).PutBack.Current()) == "done: General failed cut", Told(new Backups.Server(root).PutBack.Current()));
-
-        // Too slow a drive: given up, and nothing written late.
-        var slow = Path.Combine(root, "slow");
-        (server, id) = await ChangedSince(slow);
-        await server.PutBack.AskAsync(id, [General], null, default);
-        server.PutBack.Limit = TimeSpan.Zero;
-        await server.Stop();
-        await Task.Delay(300);
-        check("put back: one that takes too long holds the stop up no longer than its limit (5 s; here 0), and waits for the next",
-            new Backups.Server(slow).PutBack is { Limit.TotalSeconds: 5 } later && Told(later.Current()) == "waits cut: General waiting" && Read(slow, General).Contains("Den", StringComparison.Ordinal), Told(server.PutBack.Current()));
     }
 
     private static async Task NotCopied(Action<string, bool, string?> check, string root)
@@ -259,7 +262,7 @@ static class PutBack
         await server.PutBack.AskAsync(id, [General], null, default);
         server.Backups.StopWait = TimeSpan.Zero; // the copy of the settings as they are fails
         await server.Stop();
-        check("put back: not when the settings as they are couldn't be copied first; it waits, and says why", Told(server.PutBack.Current()) == "waits copy: General waiting" && Read(root, General).Contains("Den", StringComparison.Ordinal), Told(server.PutBack.Current()));
+        check("put back: not when the settings as they are couldn't be copied first; it waits, and says so", Told(new Backups.Server(root).PutBack.Current()) == "waits missed: General waiting" && Read(root, General).Contains("Den", StringComparison.Ordinal), Told(server.PutBack.Current()));
         server = new Backups.Server(root);
         await server.Stop();
         check("put back: ...and the next stop does it", Told(server.PutBack.Current()) == "done: General back" && Read(root, General) == Backups.System12, Told(server.PutBack.Current()));
@@ -323,32 +326,40 @@ static class PutBack
         check("put back: what the copy made first doesn't have is set aside, and told: a file over 5 MB, one cut short, one saved since",
             At(DogEar) == big && At(Films) == "<LibraryOptions><Ena" && At(General).Contains("saved as it stopped", StringComparison.Ordinal) && At("config/logging.json") == "none"
             && string.Join(",", server.PutBack.Current()!.Files.Where(f => f.SetAside).Select(f => f.Part)) == "General,Library Films,DogEar" && Read(root, DogEar) == "<PluginConfiguration/>", Told(server.PutBack.Current()));
+
+        // One nobody can read: the stop's copy leaves it out, and it can't be set aside.
+        (server, id) = await ChangedSince(Path.Combine(root, "locked"));
+        await server.PutBack.AskAsync(id, [DogEar], null, default);
+        using (new FileStream(Path.Combine(root, "locked", DogEar), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await server.Stop();
+        }
+
+        check("put back: a file that can't be read is put back all the same", OperatingSystem.IsWindows() || Told(server.PutBack.Current()) == "done: DogEar back", Told(server.PutBack.Current()) + string.Join("|", server.Lines));
+
+        // What is on disk as a write fails is what a stop killed there leaves. (A link into /proc: read, never written.)
+        var killed = Path.Combine(root, "killed");
+        (server, id) = await ChangedSince(killed);
+        File.Delete(Path.Combine(killed, DogEar));
+        File.CreateSymbolicLink(Path.Combine(killed, DogEar), "/proc/version");
+        await server.PutBack.AskAsync(id, [DogEar], null, default);
+        SettingsPutBackRequest? left = null;
+        server.OnLine = line => left ??= line.Contains("couldn't put back", StringComparison.Ordinal) ? server.PutBack.Current() : null;
+        await server.Stop();
+        check("put back: a stop killed as it writes a file leaves word that the old one was set aside", OperatingSystem.IsWindows() || (Told(left) == "done: DogEar failed cut" && left!.Files[0].SetAside), Told(left) + " " + left?.Files[0].SetAside);
     }
 
-    // A later file on a drive that doesn't answer: the stop goes on, and Jellyfin's own restart, in the same process, would
-    // run with the library's options it still has in memory.
-    private static async Task Hung(Action<string, bool, string?> check, string root)
+    private static async Task Memory(Action<string, bool, string?> check, string root)
     {
+        // Jellyfin's own restart, in the same process, would run with the library's options it still has in memory.
         var cache = (System.Collections.IDictionary)typeof(MediaBrowser.Controller.Entities.CollectionFolder).GetFields(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Single(f => f.Name == "_libraryOptions").GetValue(null)!;
         var (server, id) = await ChangedSince(root);
-        await server.PutBack.AskAsync(id, [Films, DogEar], null, default);
+        await server.PutBack.AskAsync(id, [Films], null, default);
         cache["/films"] = new MediaBrowser.Model.Configuration.LibraryOptions();
-        Unwritable(Path.Combine(root, DogEar));
-        using var answer = new ManualResetEventSlim();
-        server.OnLine = line =>
-        {
-            if (line.Contains("couldn't put back", StringComparison.Ordinal))
-            {
-                answer.Wait(5000);
-            }
-        };
-        server.PutBack.Limit = TimeSpan.FromSeconds(1);
         await server.Stop();
-        var left = cache.Count;
-        answer.Set();
-        check("put back: a library's options are out of Jellyfin's memory once they are written, whatever holds up the rest", left == 0 && !Read(root, Films).Contains("Enabled", StringComparison.Ordinal), left.ToString());
+        check("put back: a library's options are out of Jellyfin's memory", cache.Count == 0 && !Read(root, Films).Contains("Enabled", StringComparison.Ordinal), cache.Count.ToString());
 
-        // The state of what waits can be on that drive too.
+        // A drive that doesn't answer: the copy fails for it, and nothing more is asked of it.
         var stuck = Path.Combine(root, "stuck");
         if (OperatingSystem.IsWindows())
         {
@@ -361,7 +372,7 @@ static class PutBack
             await mkfifo.WaitForExitAsync();
         }
 
-        server.Backups.StopWait = server.PutBack.Limit = TimeSpan.FromSeconds(0.3);
+        server.Backups.StopWait = TimeSpan.FromSeconds(0.3);
         var stop = server.Stop();
         check("put back: a stop isn't held up when what waits can't be read", await Task.WhenAny(stop, Task.Delay(5000)) == stop, null);
     }

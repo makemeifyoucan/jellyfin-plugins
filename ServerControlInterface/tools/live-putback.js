@@ -44,7 +44,7 @@ async function forget() {
     const p = (await report()).PutBack;
     if (p) { await api('DELETE', `/ServerControlInterface/Backups/PutBack/${p.Id}?done=${!!p.DoneUtc}`, { token }); }
 }
-const told = p => (p ? `${p.DoneUtc ? 'done' : 'waits'} ${p.Missed}: ${p.Files.map(f => `${f.Part} ${f.State} ${f.Why || ''}`).join(', ')}` : 'none');
+const told = p => (p ? `${p.DoneUtc ? 'done' : p.Missed ? 'missed' : 'waits'}: ${p.Files.map(f => `${f.Part} ${f.State} ${f.Why || ''}`).join(', ')}` : 'none');
 
 // Asks for the three parts of a copy, without the page.
 async function ask(id) {

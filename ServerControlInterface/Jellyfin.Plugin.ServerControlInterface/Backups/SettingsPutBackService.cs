@@ -38,9 +38,6 @@ public sealed class SettingsPutBackService
         _file = Path.Combine(Path.GetDirectoryName(folder)!, "put-back.json"); // the folder has one above it
     }
 
-    /// <summary>Gets or sets how long a stop gives it, once the services have stopped. Set by tests alone.</summary>
-    public TimeSpan Limit { get; set; } = TimeSpan.FromSeconds(5);
-
     /// <summary>What waits to be put back, or what was at the last stop that did; null for neither.</summary>
     public SettingsPutBackRequest? Current()
     {
@@ -56,7 +53,7 @@ public sealed class SettingsPutBackService
                 request.DoneUtc ??= File.GetLastWriteTimeUtc(_file); // Jellyfin went down over the last one
             }
 
-            request.Missed ??= request.DoneUtc is null && request.Id != _asked ? SettingsPutBackRequest.CutShort : null;
+            request.Missed = request.DoneUtc is null && request.Id != _asked;
             return request;
         }
     }
@@ -131,100 +128,99 @@ public sealed class SettingsPutBackService
 
     /// <summary>
     /// Once Jellyfin's services have stopped: puts back what waits, unless the settings as they are couldn't be copied
-    /// first. What isn't done in time waits for the next stop.
+    /// first. What isn't done waits for the next stop. The stop waits for this without a limit: the copy just made has read
+    /// every file this writes over, so their drives answer, and a write left running would come under the next start.
     /// </summary>
     public void Stopped(bool copied)
     {
-        if (Plugin.StandsAside)
+        if (Plugin.StandsAside || !copied)
         {
-            return;
+            return; // not copied: the log says why, and the drive may not answer
         }
 
-        using var giveUp = new CancellationTokenSource();
         try
         {
-            // On a thread of its own, which a file on a drive that doesn't answer can hold for good.
-            if (!Task.Run(() => PutBackAsync(copied, giveUp.Token)).Wait(Limit))
-            {
-                _logger.LogError("Server Control Interface: putting settings back took too long; the next stop goes on with it");
-            }
+            PutBackAsync().GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Server Control Interface: couldn't put settings back; the next stop tries again");
         }
-        finally
-        {
-            giveUp.Cancel();
-        }
     }
 
-    private async Task PutBackAsync(bool copied, CancellationToken cancellationToken)
+    private async Task PutBackAsync()
     {
         if (Current() is not { DoneUtc: null } request)
         {
             return;
         }
 
-        if (!copied)
-        {
-            request.Missed = SettingsPutBackRequest.NotCopied;
-            Save(request);
-            return;
-        }
-
-        var now = await NowAsync(cancellationToken).ConfigureAwait(false);
+        var now = await NowAsync(CancellationToken.None).ConfigureAwait(false);
         var copy = _store.Open(request.Backup);
         var newest = _store.List().FirstOrDefault() is { } entry ? _store.Read(entry) : null; // the settings as they were: the copy just made, or one the same
         var kept = (newest?.Files ?? new()).Where(f => now.Files.TryGetValue(f.Path, out var bytes) && SettingsBackupStore.Checksum(bytes) == f.Sha256).Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
         foreach (var file in request.Files.Where(f => f.State == SettingsPutBackFile.Waiting))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            // Noted before it is written, and not written when that can't be saved: no stop writes a file a second time, over
-            // what was changed since. What came of it is saved with the next.
-            (file.State, file.Why) = (SettingsPutBackFile.Failed, SettingsPutBackFile.CutShort);
-            if (!Save(request))
+            // Asked again: a request a stop missed can wait across an update of Jellyfin, or a plugin's removal.
+            file.State = SettingsPutBackFile.Failed;
+            file.Why = copy is null ? SettingsBackupChoice.Damaged : SettingsPutBackRules.Blocked(file.Path, copy.Manifest, copy.Files, now);
+            if (file.Why is not null)
             {
-                return;
+                continue;
             }
 
-            // Asked again: a request a stop missed can wait across an update of Jellyfin, or a plugin's removal.
-            file.Why = copy is null ? SettingsBackupChoice.Damaged
-                : SettingsPutBackRules.Blocked(file.Path, copy.Manifest, copy.Files, now)
-                ?? (Write(file, SettingsPutBackRules.Content(file.Path, copy.Files[file.Path], now), kept) ? null : SettingsPutBackFile.NotWritten);
-            file.State = file.Why is null ? SettingsPutBackFile.Back : SettingsPutBackFile.Failed;
+            try
+            {
+                var to = SettingsFiles.FileOf(_paths, file.Path);
+                file.SetAside = !kept.Contains(file.Path) && SetAside(to, file.Path);
+
+                // Noted before it is written, and not written when that can't be saved: no stop writes a file a second time,
+                // over what was changed since. What came of it is saved with the next.
+                file.Why = SettingsPutBackFile.CutShort;
+                if (!Save(request))
+                {
+                    return;
+                }
+
+                AtomicFile.WriteSettings(to, SettingsPutBackRules.Content(file.Path, copy!.Files[file.Path], now)); // no copy: said above
+                (file.State, file.Why) = (SettingsPutBackFile.Back, null);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Server Control Interface: couldn't put back {Path}", file.Path);
+                file.Why = SettingsPutBackFile.NotWritten;
+            }
         }
 
-        (request.DoneUtc, request.Missed) = (DateTime.UtcNow, null);
+        // Jellyfin keeps every library's options in a static, which its own restart doesn't clear (12.4's
+        // CollectionFolder.cs:35): it would go on with the old ones, and write them back.
+        CollectionFolder.OnCollectionFolderChange();
+        request.DoneUtc = DateTime.UtcNow;
         Save(request);
         _logger.LogInformation("Server Control Interface: put back {Back} of {Count} settings files from {Backup}", request.Files.Count(f => f.State == SettingsPutBackFile.Back), request.Files.Count, request.Backup);
     }
 
-    private bool Write(SettingsPutBackFile file, byte[] bytes, HashSet<string> kept)
+    // Keeps what is there now when the copy made first doesn't have it: it left it out (over 5 MB, or not whole), or it was
+    // saved since. Whether there was anything: one that can't be read can't be kept, and is put back all the same.
+    private bool SetAside(string file, string path)
     {
+        byte[] bytes;
         try
         {
-            var to = SettingsFiles.FileOf(_paths, file.Path);
-            if (File.Exists(to) && !kept.Contains(file.Path))
+            bytes = File.ReadAllBytes(file);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (File.Exists(file))
             {
-                // The copy made first left it out (over 5 MB, or not whole), or it was saved since: writing over it would lose it.
-                AtomicFile.WritePrivate(Path.Combine(_store.Folder, "replaced", file.Path), File.ReadAllBytes(to));
-                file.SetAside = true;
+                _logger.LogWarning(ex, "Server Control Interface: {Path} is put back over one that couldn't be read, and so not kept", path);
             }
 
-            AtomicFile.WriteSettings(to, bytes);
-
-            // Jellyfin keeps every library's options in a static, which its own restart doesn't clear (12.4's
-            // CollectionFolder.cs:35): it would go on with the old ones, and write them back. Here and not at the end, which a
-            // later file on a drive that doesn't answer can keep from coming.
-            CollectionFolder.OnCollectionFolderChange();
-            return true;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Server Control Interface: couldn't put back {Path}", file.Path);
             return false;
         }
+
+        AtomicFile.WritePrivate(Path.Combine(_store.Folder, "replaced", path), bytes);
+        return true;
     }
 
     private bool Save(SettingsPutBackRequest request)
@@ -241,8 +237,15 @@ public sealed class SettingsPutBackService
         var plugins = (Plugin.Installed(_plugins) ?? throw new InvalidOperationException("Jellyfin's list of plugins keeps changing"))
             .Where(p => p.Manifest.Status != PluginStatus.Deleted)
             .OrderByDescending(p => p.Instance is not null).ThenByDescending(p => p.Version)
-            .DistinctBy(p => p.Id)
-            .Select(SettingsBackupPlugin.Of)
+            .GroupBy(p => p.Id)
+            .Select(versions =>
+            {
+                // One updated while turned off has its assemblies listed under the version before alone, until the next start
+                // (12.4's PluginManager.cs:245, 827).
+                var plugin = SettingsBackupPlugin.Of(versions.First());
+                plugin.Guesses = plugin.File is null ? versions.SelectMany(v => SettingsBackupPlugin.Of(v).Guesses).ToList() : plugin.Guesses;
+                return plugin;
+            })
             .ToList();
         var (files, _) = await SettingsFiles.ReadAsync(_paths, cancellationToken).ConfigureAwait(false);
         return new SettingsNow(_host.ApplicationVersionString, plugins, SettingsFiles.Libraries(_paths).ToHashSet(StringComparer.Ordinal), files.ToDictionary(f => f.Path, f => f.Bytes, StringComparer.Ordinal));

@@ -41,7 +41,7 @@ const PARTS = {
 };
 // What waits, or came of it: each file's state and why, or two waiting.
 const request = (more, ...states) => Object.assign({
-    Id: 'r1', Backup: 'f', CopyUtc: '2026-12-22T12:30:00Z', DoneUtc: null, Missed: null,
+    Id: 'r1', Backup: 'f', CopyUtc: '2026-12-22T12:30:00Z', DoneUtc: null, Missed: false,
     Files: (states.length ? states : [['waiting'], ['waiting']]).map(([State, Why], i) => ({ Path: 'p' + i, Part: ['General', 'DogEar', 'Old <b>', 'Film'][i], State, Why: Why || null, SetAside: Why === 'aside' }))
 }, more);
 const clone = x => JSON.parse(JSON.stringify(x));
@@ -302,10 +302,10 @@ run(async () => {
         shown.refuse = null;
         shown.calls.length = 0;
         const again = async more => { shown.list = Object.assign({}, some, { PutBack: more }); doc.querySelector('#SciBackupsPage').dispatchEvent(new w.Event('pageshow')); await wait(10); };
-        await again(request({ Missed: 'copy' }));
-        check('a stop that couldn\'t copy the settings first: said, still waiting', lines().length === 2 && /^Waiting for a restart/.test(lines()[0]) && /couldn't be copied first/.test(lines()[1]) && !doc.querySelector('#sciRestart').classList.contains('hide'), lines().join('\n'));
-        await again(request({ Missed: 'cut' }, ['back'], ['waiting']));
-        check('a stop cut short part of the way: what is back already, and what waits', /^Waiting for a restart: DogEar,/.test(lines()[0]) && /went down before it was done/.test(lines()[1]) && lines()[2] === 'Back already: General.', lines().join('\n'));
+        await again(request({ Missed: true }));
+        check('a stop that didn\'t put it back: said, still waiting', lines().length === 2 && /^Waiting for a restart/.test(lines()[0]) && /couldn't be copied first/.test(lines()[1]) && !doc.querySelector('#sciRestart').classList.contains('hide'), lines().join('\n'));
+        await again(request({ Missed: true }, ['back'], ['waiting']));
+        check('a stop cut short part of the way: what is back already, and what waits', /^Waiting for a restart: DogEar,/.test(lines()[0]) && /stopped since without/.test(lines()[1]) && lines()[2] === 'Back already: General.', lines().join('\n'));
         await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['back', 'aside'], ['back']));
         check('what the copy made first doesn\'t have: where it was set aside', lines().length === 2 && lines()[1] === `What was there of General isn't in the copy made first, so it was set aside, in ${FOLDER} under “replaced”.`, lines().join('\n'));
         await again(request());

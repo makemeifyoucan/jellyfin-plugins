@@ -209,8 +209,7 @@
                 var whys = byReason(list(p.Files).filter(function (f) { return f.State === 'failed'; }), 'Why', 'Part'), aside = byReason(list(p.Files), 'SetAside', 'Part');
                 if (waiting) {
                     said.push('<p><span class="sciDot"></span>' + esc('Waiting for a restart: ' + by.waiting + from) + '</p>');
-                    if (p.Missed === 'copy') { said.push('<p>A stop didn\'t put it back, as the settings then couldn\'t be copied first: the server\'s log says why. The next stop tries again.</p>'); }
-                    if (p.Missed === 'cut') { said.push('<p>Jellyfin went down before it was done. The next stop goes on with it.</p>'); }
+                    if (p.Missed) { said.push('<p>Jellyfin has stopped since without putting it back: the stop was cut short, or the settings then couldn\'t be copied first (the server\'s log says so). The next stop tries again.</p>'); }
                     if (by.back) { said.push('<p>' + esc('Back already: ' + by.back + '.') + '</p>'); }
                 } else if (by.back) {
                     said.push('<p>' + esc('Put back ' + time(p.DoneUtc) + ': ' + by.back + from) + '</p>');

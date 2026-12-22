@@ -9,12 +9,6 @@ namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 /// </summary>
 public sealed class SettingsPutBackRequest
 {
-    /// <summary>A stop's copy of the settings as they were couldn't be made, so nothing was put back.</summary>
-    public const string NotCopied = "copy";
-
-    /// <summary>Jellyfin has started again since it was asked for, and not everything was done (it was killed, or a drive didn't answer).</summary>
-    public const string CutShort = "cut";
-
     /// <summary>Gets or sets which request this is: a page that shows another can't cancel it.</summary>
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
 
@@ -27,8 +21,11 @@ public sealed class SettingsPutBackRequest
     /// <summary>Gets or sets when a stop did it, or null while it waits for one.</summary>
     public DateTime? DoneUtc { get; set; }
 
-    /// <summary>Gets or sets why it still waits after a stop: <see cref="NotCopied"/>, <see cref="CutShort"/>, or null when no stop came yet. On disk, only the first.</summary>
-    public string? Missed { get; set; }
+    /// <summary>
+    /// Gets or sets a value indicating whether it still waits though Jellyfin has stopped since: that stop was cut short (or
+    /// was a crash), or couldn't copy the settings as they were first. Not on disk: a request that outlives a start says it.
+    /// </summary>
+    public bool Missed { get; set; }
 
     public List<SettingsPutBackFile> Files { get; set; } = new();
 }
