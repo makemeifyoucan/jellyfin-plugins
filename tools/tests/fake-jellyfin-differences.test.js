@@ -23,6 +23,7 @@
 //   player named
 //   The play path (all-fake-jellyfin-book-path): a Book plays by its address; a picked version: the player is given a
 //   copy of the item
+//   The items' wait (all-fake-jellyfin-items-gate-given-items): only where 12.4 asks the server before the start
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -864,6 +865,42 @@ async function aPickedVersionIsACopy() {
     check(name + 'no version picked: the item itself', plays[2].item === b2 && plays[2].mediaSource.Id === 'b2' && !plays[2].mediaSource.hasAlternateVersions);
 }
 
+// ---- the items' wait: only where 12.4 asks the server before the start
+
+// play() (playbackmanager.js 2115-2160) fetches only a play's ids. Of items given, it asks for more only for some:
+// translateItemsForPlayback (1824-1986), getAdditionalParts (2301-2326) and getIntros (265-279). Any other play goes on
+// at once: with 'items' held, it reaches 'precheck'.
+async function theItemsWait() {
+    const movie = more => Object.assign({ Id: 'm1', Name: 'Movie', Type: 'Movie', MediaType: 'Video', ServerId: 'srv1' }, more);
+    const episode = (id, more) => Object.assign(movie({ Id: id, Type: 'Episode', SeriesId: 'sr1' }), more);
+    const from = 600000000; // a start past the beginning asks for no intros
+    const cases = [
+        ['a book given', { items: [book('b1')] }, false],
+        ['two songs given', { items: [song('s1'), song('s2')] }, false],
+        ['no items given (nothing to play)', { items: [] }, false],
+        ['ids', { ids: ['b1'] }, true],
+        ['a playlist given', { items: [{ Id: 'p1', Type: 'Playlist', MediaType: 'Audio', IsFolder: true, ServerId: 'srv1' }] }, true],
+        ['a folder given', { items: [{ Id: 'f1', Type: 'Folder', IsFolder: true, ServerId: 'srv1' }] }, true],
+        ['a photo given', { items: [{ Id: 'ph1', Type: 'Photo', MediaType: 'Photo', ServerId: 'srv1' }] }, true],
+        ['a lone episode, not from its start', { items: [episode('e1')], startPositionTicks: from }, true],
+        ['two episodes, not from their start', { items: [episode('e1'), episode('e2')], startPositionTicks: from }, false],
+        ['a lone episode of no series, not from its start', { items: [episode('e1', { SeriesId: undefined })], startPositionTicks: from }, false],
+        ['a movie from its start (its intros)', { items: [movie()] }, true],
+        ['a movie not from its start', { items: [movie()], startPositionTicks: from }, false],
+        ['a movie from its start, not full screen', { items: [movie()], fullscreen: false }, false],
+        ['a channel', { items: [movie({ Type: 'TvChannel' })] }, false],
+        ['a movie of two parts, not from its start', { items: [movie({ PartCount: 2 })], startPositionTicks: from }, true]
+    ];
+    for (const [what, o, waits] of cases) {
+        const t = setup({ hold: ['items', 'precheck'], library: { b1: book('b1') } });
+        t.pm.play(o).catch(() => {}); // a play of nothing rejects
+        await turns();
+        const at = [t.pm.held('items'), t.pm.held('precheck')], started = waits || !o.items || o.items.length ? 1 : 0;
+        check(`the items' wait, ${what}: ${waits ? 'the play waits for the server' : 'the play goes on at once'}`,
+            at.join() === (waits ? '1,0' : `0,${started}`), at);
+    }
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
@@ -871,7 +908,7 @@ const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stop
     failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
     leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, playUnpausesATurnLater, stopWithNothingNextDestroys,
-    skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy];
+    skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, theItemsWait];
 
 run(async () => {
     for (const section of SECTIONS) {

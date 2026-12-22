@@ -85,10 +85,10 @@
  * options.remotePlayers, as autocast.js and the cast menu give it) and its target ({id, deviceName, supportedCommands});
  * getPlayerInfo gives them back as
  * jellyfin-web does; play with one current is its own play() (a rejection without one, or with enableRemotePlayers
- * false). Only those, getCurrentPlayer, currentItem (the player given: with none it throws), isPlaying (the player
- * given, or else the current one, for a null given too), paused, pause, unpause and playPause (the player given, or
- * the current one when the argument is left out: a null given reaches none; playPause asks the player's own playPause
- * first), setPlaybackRate and getPlaybackRate (the same), seekRelative (the player given, or else the current one: one
+ * false). Only those, getCurrentPlayer, currentItem (the player given: with none it throws),
+ * isPlaying (the player given, or else the current one, for a null given too), paused, pause, unpause and playPause
+ * (the player given, or the current one when the argument is left out: a null given reaches none; playPause asks the
+ * player's own playPause first), setPlaybackRate and getPlaybackRate (the same), seekRelative (the player given, or else the current one: one
  * other than this local player is refused, "not modelled", as its position isn't) and the events: the rest of this
  * fake works on its one local player. options.skips adds 12.4's fastForward and rewind (3974-3995), with and without
  * a list: the player's own when it has one (given 30 s and 10 s, userSettings' defaults), else seekRelative.
@@ -222,8 +222,9 @@
  * notification; each goes on to seek, unless it names another player or nothing plays).
  *
  * Gates: six of the server round trips have a name, so that a test can hold one and let it go in its own order:
- * items (pm.play: fetching and translating the items, 2134-2145), precheck (playInternal: runInterceptors and
- * detectBitrate, 2400 and 2407), playbackInfo (the user, the source item and the PlaybackInfo before player.play, 2683
+ * items (pm.play, where 12.4 asks the server before the start: a play by ids, and some of the items given, which
+ * asksServer() lists with their lines; a play of any other items given has no such wait), precheck (playInternal:
+ * runInterceptors and detectBitrate, 2400 and 2407), playbackInfo (the user, the source item and the PlaybackInfo before player.play, 2683
  * and 2738), user (getCurrentUser before nextTrack at an end, 3597, in both players' paths), changeInfo (a change of
  * stream's PlaybackInfo, 1757) and stopEncoding (stopActiveEncodings before its new source, 1791; the call after it,
  * 1794, which 12.4 doesn't wait for, has no name). pm.hold, pm.unhold, pm.release and pm.held: section "gates". A
@@ -1693,8 +1694,9 @@ function makePlaybackManager(window, player, options) {
         if (refused) {
             return window.Promise.reject(refused);
         }
-        // Once the items are fetched (the items' wait), the start (2147-2155, then playWithIntros 2328-2345)
-        return later(undefined, 'items').then(() => {
+        // Once the items are there, the start (2147-2155, then playWithIntros 2328-2345): after the items' wait when 12.4
+        // asks the server for something first, else in a microtask.
+        return (asksServer(items, o) ? later(undefined, 'items') : window.Promise.resolve()).then(() => {
             const index = startIndex(items, o);
             const first = items[index];
             if (!first) {
@@ -1707,6 +1709,28 @@ function makePlaybackManager(window, player, options) {
             return playInternal(first, first.playOptions, () => setPlaylist(items, index));
         });
     };
+    // Whether 12.4's play() asks the server for anything before playInternal: the items by their ids (2134-2142); a
+    // translation, which goes by the first item's Type (translateItemsForPlayback 1824-1913: a lone Episode of a series'
+    // episodes, but not one of several, nor one with no SeriesId, 2056-2073), a Photo's folder and a folder's items
+    // (1928-1986); the parts of an Episode or a Movie that has more than one (2301-2326); and the intros of a video
+    // started from its beginning, full screen, with no start index (265-279 and 250-262, at 2349; cinema mode on, its
+    // default). What comes back isn't modelled but for the ids: the items play as given.
+    const TRANSLATED = ['Program', 'Playlist', 'MusicArtist', 'PhotoAlbum', 'MusicGenre', 'Genre', 'Studio', 'Person', 'Series', 'Season'];
+    function asksServer(items, o) {
+        const first = items[0], start = items[o.startIndex || 0] || first;
+        if (!o.items) {
+            return true;
+        }
+        if (!first) {
+            return false;
+        }
+        const translates = TRANSLATED.includes(first.Type) || (first.Type === 'Episode' ? items.length === 1 && !!first.SeriesId
+            : first.MediaType === 'Photo' || !!first.IsFolder);
+        const parts = items.some(i => i.PartCount > 1 && ['Episode', 'Movie'].includes(i.Type));
+        const intros = start.MediaType === 'Video' && start.Type !== 'TvChannel' && start.Status !== 'InProgress'
+            && !o.startPositionTicks && !o.startIndex && o.fullscreen;
+        return translates || parts || intros;
+    }
     // play()'s start index, adjusted for additional parts (2147-2155; each item is one here): past the items it reads
     // none, a TypeError; a negative one becomes 0. Then playWithIntros' (2328-2335): one with no item is 0.
     function startIndex(items, o) {
