@@ -9688,6 +9688,37 @@ run(async () => {
             second && plays.length === 1 && song() === songs[1] && playingItem(t) === null, { second, plays: plays.length, song: song(), item: playingItem(t) });
         t.w.close();
     }
+    {
+        // dogear-lost-start-resend-after-song: jellyfin-web stops the song for the book, and the server never says how to
+        // stream it. Jellyfin's player was left current with nothing loaded, where every later play throws. With the
+        // answer to the start sent again it plays; with none to it either, another song still plays.
+        for (const answered of [true, false]) {
+            const t = await setup('#/home', { __pm: { jellyfinPlayer: true } });
+            await t.pm.play({ items: [t.itemFor(SONG)] });
+            await wait(1000);
+            t.pm.hold('playbackInfo');
+            t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+            await wait(150);
+            t.doc.querySelector('.abp-browser [data-book="book1"] [data-card-act="play"]').click();
+            await waitFor(() => t.pm.held('playbackInfo') === 1, 3000);
+            const left = t.pm.getCurrentPlayer() === t.pm.jellyfinPlayer && !t.pm.currentItem(t.pm.jellyfinPlayer);
+            if (answered) {
+                t.pm.unhold('playbackInfo');
+            }
+            await wait(50000);
+            if (answered) {
+                check('a book started over a song whose stream the server never answers for: sent again, it plays', left && !!playingItem(t), { left, item: playingItem(t) });
+            } else {
+                t.pm.unhold('playbackInfo');
+                const song = SONG.replace(/.$/, 'e');
+                await t.pm.play({ items: [t.itemFor(song)] }).catch(() => {});
+                await wait(1000);
+                check('...: never answered the second time either, a song picked then plays', left && (t.pm.currentItem(t.pm.jellyfinPlayer) || {}).Id === song,
+                    { left, player: (t.pm.getCurrentPlayer() || {}).id });
+            }
+            t.w.close();
+        }
+    }
     // The start watch rebuilt (dogear-start-lost-same-file's four gaps): what counts is a stream of the start's file asked
     // for since, and whether anything else was asked of playbackManager since.
     {

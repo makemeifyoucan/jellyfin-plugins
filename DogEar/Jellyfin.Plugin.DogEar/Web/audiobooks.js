@@ -2341,6 +2341,9 @@
             return;
         }
         diag('not started', { ms: Date.now() - w.plan.pressedAt, retry: w.retry.tried });
+        // After a song, jellyfin-web stopped its player for this start, which never came: left current with nothing
+        // loaded, it would have the start sent again, and every later play, throw (playbackmanager.js 12.4 line 3617).
+        hub.letGo();
         if (!w.retry.tried) {
             w.retry.tried = true;
             w.retry.run().then(function () {

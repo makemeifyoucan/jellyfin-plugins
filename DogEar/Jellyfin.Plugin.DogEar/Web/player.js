@@ -104,7 +104,7 @@
     hub.rate = function () {
         return 1;
     };
-    hub.seek = hub.setRate = hub.setGain = hub.watch = noop;
+    hub.seek = hub.setRate = hub.setGain = hub.watch = hub.letGo = noop;
     hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = function () {
         return false;
     };
@@ -2236,6 +2236,14 @@
 
         // Until when jellyfin-web may still be changing items (see "changes of item"), 0 when it isn't.
         hub.changing = changeUnderWay;
+
+        // Lets go of Jellyfin's audio player left with nothing loaded by a start that never came (letGoOther): for DogEar,
+        // once it takes its own start as lost. Not while a change of item past its stop may still be on its way.
+        hub.letGo = function () {
+            if (!changePastStop()) {
+                letGoOther(watchedPm);
+            }
+        };
 
         // When playbackManager was last asked to stop what plays (Date.now's ms), 0 if not since it is watched: for DogEar's
         // waits at a book's end (a start of its own goes by hub.picks).
