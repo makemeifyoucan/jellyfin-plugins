@@ -12755,7 +12755,7 @@ run(async () => {
     // The same for what is read, by its path; gives what ends it.
     const interceptGet = (t, re, answer) => {
         const getJSON = t.w.ApiClient.getJSON;
-        t.w.ApiClient.getJSON = url => (re.test(new URL(url).pathname) ? answer() : getJSON(url));
+        t.w.ApiClient.getJSON = url => (re.test(new URL(url).pathname) ? answer(() => getJSON(url)) : getJSON(url));
         return () => { t.w.ApiClient.getJSON = getJSON; };
     };
     const sleepLabelOf = t => (t.doc.querySelector('.abp-player .abp-sleep-label') || {}).textContent || '';
@@ -13105,8 +13105,7 @@ run(async () => {
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __play: (plan, q) => (q.bookPositionTicks != null ? byPlace(credits)(Object.assign(plan, { ItemIds: [CRED] }), q) : plan) }));
         t.a = await addAudio(t.w, CRED, 28 * 60 - 5);
         await wait(300);
-        const getJSON = t.w.ApiClient.getJSON;
-        t.w.ApiClient.getJSON = url => (/\/book6$/.test(new URL(url).pathname) ? wait(6000).then(() => getJSON(url)) : getJSON(url));
+        interceptGet(t, /\/book6$/, go => wait(6000).then(go));
         await openQueue(t.w);
         t.pm.hold('precheck');
         await seekTo(t.w, t.a, 28 * 60 - 0.3);

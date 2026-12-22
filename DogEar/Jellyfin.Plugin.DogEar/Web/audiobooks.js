@@ -73,7 +73,8 @@
         playing: false,        // something from a book is loaded in the player
         planned: { at: 0 },    // the last start playBook asked for, its record (planPending, keepPause, watchStart)
         resolving: null,       // the id of the playing file whose book is being loaded
-        creditsAllowed: null,  // {book, index}: a credits chapter the listener picked on purpose (creditsPick)
+        creditsAllowed: null,  // {book, index}: a credits chapter the listener picked on purpose (creditsPick), or the end
+                               // credits when the next book didn't come (settleNext)
         pickedBook: null,      // {id, file, pos}: the stopped book whose place was picked since its stop, and its place before
                                // (stoppedHere, dropPick)
         endHandledFor: null,   // book id whose end (auto-play next / finish) has been handled
@@ -664,9 +665,8 @@
         var a = audioEl();
         settleNext(a);
         if (!a) {
-            // A stop is handled as Jellyfin stops (hookPlaybackEvents). Between two files the player holds nothing for
-            // a moment (Jellyfin asks the server how to stream the next one): a switch on its way. Empty otherwise, it
-            // stopped without a word (found as the element empties).
+            // A stop is handled as Jellyfin stops (hookPlaybackEvents). Between two files the player holds nothing for a
+            // moment (Jellyfin asks the server how to stream the next): a switch. Empty otherwise, it stopped unsaid.
             if (!switching()) {
                 onStopped();
             }
@@ -782,7 +782,7 @@
         if (!g || (!p && nextStands(g))) {
             return;
         }
-        var stands = !!p && nextComing(g), came = stands && !!a && playingId() === p.file;
+        var stands = nextComing(g), came = stands && !!a && playingId() === p.file;
         if (stands && !came && (planPending() || (p.watch && !p.watch.told))) {
             return;
         }
@@ -797,7 +797,7 @@
         } else if (a && detailIs(g.book.Book.Id) && fileIndexOf(playingId()) >= 0) {
             var credits = skippedCreditsStart(state.detail);
             if (atSkippedCredits(credits)) {
-                state.creditsAllowed = { book: g.book.Book.Id, index: chapters().filter(function (c) { return c.BookStartTicks < credits; }).length };
+                state.creditsAllowed = { book: g.book.Book.Id, index: indexAt(chapters(), credits) };
             }
         }
         endAgain(g.book);
@@ -1406,9 +1406,10 @@
         // Only a book played to its very end goes on to the next one. Stopped just short of it (a Stop in its last seconds,
         // or waiting at its skipped end credits), or with "End of chapter" set (a last file shorter than measured ends
         // before that chapter does), it is only marked finished: the listener wants no next book.
-        var goesOn = (bookOver() || waited)
-            && bookEnded(queued || state.endedBook !== d.Book.Id || (sleep && sleep.mode === 'chapter'));
-        goesOn = goesOn || (!!state.goingOn && nextComing(state.goingOn)); // its credits played out unheard meanwhile
+        if (bookOver() || waited) {
+            bookEnded(queued || state.endedBook !== d.Book.Id || (sleep && sleep.mode === 'chapter'));
+        }
+        var goesOn = !!state.goingOn && nextComing(state.goingOn); // from this stop, or its credits played out unheard
         state.endedBook = null;
         state.itemId = null;
         seekLandedInPlan = false; // a jump to test once a start plays: none will, here
@@ -1570,11 +1571,11 @@
     // replaces the book, and a Stop would stop it too). markOnly: the
     // book is only marked finished, as the listener stopped it, or Jellyfin's queue goes on to an item that isn't one of its
     // files (queuedAfter), at its stop or at its skipped end credits (creditsEnd), which plays instead. (The server doesn't
-    // let Jellyfin's stop report that follows reopen it, see BookService.JustFinished.) Gives whether a next book is to start.
+    // let Jellyfin's stop report that follows reopen it, see BookService.JustFinished.)
     function bookEnded(markOnly) {
         var d = state.detail;
         if (!d || endHandled(d)) {
-            return false;
+            return;
         }
         state.endHandledFor = d.Book.Id;
         dropPlan(d.Book.Id); // a start into the book on its way (a Next just before this one) mustn't play it again
@@ -1603,11 +1604,8 @@
             if (!going || !nextStands(going)) {
                 return false; // auto, below: see otherStart
             }
-            var kept = pauseKept(), sent = playBook(next.Id, { auto: true });
+            var sent = playKeepingPause(next.Id, { auto: true }); // paused meanwhile (the listener, the sleep timer), it waits
             going.plan = state.planned;
-            if (kept) {
-                state.planned.pause = { held: false }; // paused meanwhile (the listener, the sleep timer): that book waits
-            }
             return sent;
         }).then(function (sent) {
             if (sent) {
@@ -1616,7 +1614,6 @@
                 tickSoon(); // settleNext
             }
         }).then(refreshShelfSoon);
-        return !!next;
     }
 
     // ---- Jellyfin's queue after the book (Up next, the end at skipped end credits)
@@ -2466,11 +2463,15 @@
         if (otherStart()) {
             return; // it would replace that start, and the other book never play (dogear-next-during-other-start-replaces-it)
         }
-        var kept = pauseKept(), was = state.planned;
-        playBook(state.detail.Book.Id, opts);
+        playKeepingPause(state.detail.Book.Id, opts, inFile);
+    }
+
+    function playKeepingPause(bookId, opts, inFile) {
+        var kept = pauseKept(), was = state.planned, sent = playBook(bookId, opts);
         if (kept && state.planned !== was) {
-            state.planned.pause = { held: inFile && kept.held };
+            state.planned.pause = { held: !!inFile && kept.held };
         }
+        return sent;
     }
 
     function seekInFile(ticks) {
