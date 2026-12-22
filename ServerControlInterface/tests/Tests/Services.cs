@@ -910,6 +910,15 @@ static class Services
         await Task.Delay(700);
         check("shutdown: Jellyfin stopping another way just after it was taken: no Shutdown call (it would make a restart a shutdown), and the stop names nobody",
             took && lateCalls() == string.Empty && theirs is { By: null, How: null }, $"took: {took}, calls: {lateCalls()}, by {theirs?.By} ({theirs?.How})");
+        // A backup restore sets ShouldRestart at once and stops the host 500 ms later (BackupService.cs v12.4:75-84):
+        // a Shutdown meanwhile would set it back to false, and the backup would not be restored (Program.cs:205-208).
+        var (restoring, restoringCalls) = CountingStops();
+        var restore = Restart(TwoCopies.PathsIn(Path.Combine(root, "restore")), NoPlugins,
+            Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_ShouldRestart" ? true : null), null, restoring);
+        var restoreTook = restore.ShutdownSoon("admin");
+        await Task.Delay(700);
+        check("shutdown: Jellyfin already set to restart (a backup restore, stopping 500 ms later): no Shutdown call, which would undo it",
+            restoreTook && restoringCalls() == string.Empty, $"took: {restoreTook}, calls: {restoringCalls()}");
         check("shutdown: asked once Jellyfin is stopping: 409, saying why, and no Shutdown call",
             afterStop is ObjectResult { StatusCode: StatusCodes.Status409Conflict, Value: "Jellyfin is restarting or shutting down." } && lateCalls() == string.Empty,
             $"{afterStop.GetType().Name}, calls: {lateCalls()}");

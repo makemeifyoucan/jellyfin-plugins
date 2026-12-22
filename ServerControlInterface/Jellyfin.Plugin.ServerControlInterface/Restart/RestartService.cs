@@ -157,14 +157,13 @@ public sealed class RestartService : IHostedService, IDisposable
             await Task.Delay(500).ConfigureAwait(false);
             lock (_lock)
             {
-                if (_stopping)
+                if (_stopping || _host.ShouldRestart)
                 {
-                    // Jellyfin stopping meanwhile another way: a Restart now would undo a shutdown, and a Shutdown a
-                    // restart (each sets ShouldRestart, read once the host has stopped: SystemManager.cs v12.4:131-139,
-                    // Program.cs:267). Only a stop already under way is seen: Jellyfin's own Restart or Shutdown sets
-                    // ShouldRestart and stops the host 100 ms after it is called, so one called up to 100 ms before
-                    // this check isn't: whichever of the two sets ShouldRestart last decides, and the history names this
-                    // asker (the plan's accepted window, sci-shutdown-dialog).
+                    // A stop under way is left as it is: ours would undo it, as the last to set ShouldRestart decides
+                    // (SystemManager.cs v12.4:131-139, read at Program.cs:267). Seen: Jellyfin stopping, or set to
+                    // restart (a backup restore sets it 500 ms before it stops: BackupService.cs v12.4:75-84). Not
+                    // seen: Jellyfin's own Restart or Shutdown in its first 100 ms, before it sets either (the plan's
+                    // accepted window, sci-shutdown-dialog).
                     return;
                 }
 
