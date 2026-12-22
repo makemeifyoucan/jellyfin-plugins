@@ -12,7 +12,7 @@ Only administrators see any of it (but the maintenance screen).
 ## Install
 
 1. In Jellyfin, Dashboard › Plugins › Repositories, add the plugin repository (`https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`),
-   then install **Server Control Interface** from the Catalog. By hand instead: unzip
+   then install **Server Control Interface** from Dashboard › Plugins (under *Available*). By hand instead: unzip
    `servercontrolinterface_<version>.zip` from the Releases page into a new folder `ServerControlInterface_<version>` in
    Jellyfin's `plugins` folder.
 2. Restart Jellyfin, then reload the web client.
@@ -59,7 +59,7 @@ Every restart is followed in a corner card, whoever started it: this dialog, Jel
 administrator, a plugin install, or `docker restart`. The card shows four stages:
 
 1. **Shutting down**: Jellyfin has said it is restarting; playback and tasks stop.
-2. **Offline**: the server doesn't answer. A timer runs.
+2. **Offline**: the server doesn't answer, or a reverse proxy answers that it is gone. A timer runs.
 3. **Starting**: Jellyfin answers with its "Server is loading" page.
 4. **Back**: the server answers as a new start. Each start gets its own id from the plugin, so a server that never
    went down isn't mistaken for one that restarted.
@@ -67,7 +67,8 @@ administrator, a plugin install, or `docker restart`. The card shows four stages
 Once Jellyfin is back, the card says how long the restart took (the server's own measure, from the moment it began to
 stop). It also names any plugin that failed to load, and any still waiting for another restart. It then reloads the
 page, so the page runs the server's current scripts, and shows the report again after the reload. Without a failure,
-the report goes after 20 seconds.
+the report goes after 20 seconds. When this plugin itself didn't load, the page isn't reloaded (the card would go with
+it) and the card says so until you press Done.
 
 While Jellyfin is down:
 - **The tab's title** follows the restart ("↻ Restarting 0:42 · Jellyfin", then "✓ Jellyfin is back"), so you can work
@@ -85,7 +86,8 @@ While Jellyfin is down:
   happens: Jellyfin's Shut down button stops it, and Docker starts it again.
 - **A lost connection** with no word from the server (a network blip, a crash) shows "Lost the connection". If the
   same start of the server answers again, the card says "Connected again" and goes. So does a server that answers
-  ready when the page never learned which start it was.
+  ready when the page never learned which start it was. When the server restarted before the page lost it (the
+  computer was asleep), the card says when it restarted.
 - **Down for a long time:** after 5 minutes down (offline, or starting again and again), the card asks the server
   every 10 seconds instead of every second, and leaving isn't held.
 
@@ -123,7 +125,8 @@ in front.
 - **Stop…** opens a line under the row for an optional message on their screen, then *Stop playback*. Devices that
   take no commands (some apps, DLNA) say so instead.
 - **Signed in, not playing:** the rest, with when they were last active.
-- **Message everyone:** shown for 20 seconds on every device that can show messages; it says how many it reached.
+- **Message everyone:** shown for 20 seconds on every device that can show messages; it says how many it was sent to (not an app
+  with no connection open, which can't get one).
 
 ## Server health
 
@@ -135,12 +138,14 @@ worst first, each with what to do about it; then the detail:
   5% (for conversions on a Linux RAM disk, tmpfs: under a tenth and a quarter of its size where those are less): the
   database, images and conversions need room. A disk with only libraries is a problem under 1 GB, worth a look
   under 5 GB. A library folder that isn't there is a problem (in Docker, usually a volume that didn't mount), and a
-  drive or share that doesn't answer within 10 seconds is said so.
+  drive or share that doesn't answer within 10 seconds is said so. A folder whose free space the system doesn't give is
+  named.
 - **Plugins** that failed to load or don't fit this Jellyfin, plugins waiting for a restart, and a restart Jellyfin is
   asking for.
 - **Scheduled tasks that failed** the last time they ran, with the error.
 - **Errors in the server's log:** the last 24 hours of errors, alike ones together (names, paths and numbers set
-  aside), how many times and when last, with the exception's first line. Fatal ones are a problem.
+  aside), how many times and when last, with the exception's first line. Fatal ones are a problem. It says so when it
+  couldn't read the log, or read only the end of a long one.
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
 
@@ -153,15 +158,15 @@ finding stays quiet on that device until it changes (a disk from low to full, ea
 start), or until that device hasn't had it from the server for a day: gone for a day and back, or a day without a look
 at the dashboard, it shows again. A disk on its limit, back and forth, stays quiet. While a drive or share doesn't
 answer, the card keeps what the last check that reached it found, marked as from an earlier check. Not in it: a plugin
-waiting for a restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own) and
-the log's errors (only on the page). Turned off in the settings: no check in the background, and no card. Each check
+waiting for a restart (the Restart dialog and the settings page list those), maintenance mode (a card of its own, but
+a change to it that couldn't be saved is a finding here) and the log's errors (only on the page). Turned off in the settings: no check in the background, and no card. Each check
 asks every library folder whether it is there and how much room is left, as Jellyfin's dashboard does when it opens: if
 disks or a NAS set to sleep stop sleeping once the alerts are on, turn them off.
 
 ## Updates
 
-Dashboard › Updates (in the side panel, beneath Dashboard). The server looks when you open it and when you press **Check
-again**, never by itself.
+Dashboard › Updates (in the side panel, beneath Dashboard). The server looks when you open it, when you press **Check
+again** and once an update asked for there is installed, never by itself.
 
 - **Jellyfin:** the version that runs and the newest stable one, with its release notes. Jellyfin itself is updated the
   way it was installed (in Docker, a new image), not from here; a new major version comes with a word about the plugins.
@@ -172,7 +177,8 @@ again**, never by itself.
   and a version older than it is named but not offered. So is one an older version was installed over: Jellyfin goes back
   to it. The plugins that come with Jellyfin aren't listed: they are updated with it.
 - **Update…** asks first, naming the version and every repository that lists it, because Jellyfin chooses among them
-  (with a warning when one isn't Jellyfin's own), then has Jellyfin install it. While Jellyfin installs one, whoever
+  (with a warning when one isn't Jellyfin's own), then has Jellyfin install it: it reads the repositories again and
+  downloads the plugin from the address its repository lists. While Jellyfin installs one, whoever
   asked, that plugin's button says *Installing…*. It takes effect at the next restart: **Restart…**, above the list,
   opens the Restart dialog. An update turns a plugin that was turned off on again, as Jellyfin's installer does.
 - A repository that can't be read, or lists nothing, is named, and the page doesn't say everything is up to date.
@@ -208,17 +214,21 @@ Dashboard › Server Control Interface, under *Maintenance mode*: a message for 
 and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Turn on maintenance mode**.
 
 - **What's playing** either stops at once, with the message on the viewer's screen, or **can finish**: each device
-  playing keeps going until that item ends (a pause is fine), told it can finish; the next item is refused.
+  playing keeps going until that item ends (a pause is fine), told it can finish; the next item is refused. A Chromecast
+  finishes too: its streams come with the sign-in of the phone that started it, so while a viewer's device finishes, any
+  stream that viewer's sign-in asks for goes by.
 - **While it's on**, only administrators can use Jellyfin. Everyone else's apps get Jellyfin's own "access is
   restricted" answer (the one a parental access schedule gives), and signing in says "You are not authorized to access
   the server at this time". Nobody is signed out.
 - **In the web client and the Android app**, viewers see a maintenance screen with your message (and until when). It
   asks every 10 seconds whether it's over (not while it's in the background: it asks once it's shown again), then
-  returns to the page they were on, still signed in. The sign-in page says maintenance is on before anyone tries;
+  returns to the page they were on, still signed in. The sign-in page says maintenance is on before anyone tries, until
+  it is over;
   *Sign in as an administrator* gets past the screen, to the sign-in page.
 - **It stays on through restarts**: turn it on, restart and work, then turn it off. While it's on, a card in the corner
   of the dashboard's pages says so, with **Turn off**; the Restart dialog says it stays on; Server health lists it; and
-  Dashboard › Activity records when it went on and off, and who did it.
+  Dashboard › Activity records when it went on and off, and who did it. When a change to it couldn't be saved (a full
+  disk, say), the settings page and the health alerts say what a restart would undo.
 
 ## How it works
 
@@ -231,14 +241,16 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
   on, a request with a sign-in is refused (403, `X-Application-Error-Code: ParentalControl`, marked
-  `X-Sci-Maintenance`) unless it is an administrator's, an API key's, or from a device finishing its item. Always let
+  `X-Sci-Maintenance`) unless it is an administrator's, an API key's, from a device finishing its item, or for a stream
+  (`/Videos/`, `/Audio/`) with the sign-in of a viewer whose device is finishing. Always let
   through: the web client's files, the plugin's own endpoints, the public server info and branding, signing out, and
   `System/Info` and `Users/Me` (jellyfin-web checks its stored sign-in with them as it loads, and would forget the
   sign-in if refused). The state is kept in `plugins/configurations/ServerControlInterface/maintenance.json`.
 - Sessions comes from Jellyfin's session manager, with the CPU of Jellyfin and its ffmpeg processes measured over the
-  time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup. Health
-  uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of the day's log
-  files. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
+  time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup (less the
+  file cache the kernel can take back, as Docker counts it). Health
+  uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of each of the last 24
+  hours' log files: the days' logs, or Jellyfin's under another name (a `logging.json` of your own) when there are none. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
   pages in `Status`, which they ask for every 5 minutes; a device keeps the keys it dismissed in its local storage.
 - Updates has Jellyfin read each repository that is turned on (`IInstallationManager.GetPackages`), and reads the list of
   stable releases on `repo.jellyfin.org`, only when the page asks and for 15 seconds at most. Jellyfin 12.4 has no check
@@ -249,8 +261,9 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - The page half is one script added to jellyfin-web's `index.html` as it is served (nothing on disk changes). It
   listens to jellyfin-web's live connection for the server's restart and shutdown messages, takes the Restart
   and Shut down buttons' clicks before Jellyfin's handler, and holds restart and shutdown requests. During a restart
-  it asks `Ping` once a second, and at once when the tab comes back to the front. The build strips the script's comments; the plugin compresses it once at
-  the smallest size (about 13 KB with Brotli), and each device keeps it for a year, until the plugin's next version.
+  it asks `Ping` once a second (giving up on an answer after 10 seconds), and at once when the tab comes back to the
+  front. A page signed in to another server (jellyfin-web's `multiserver`) shows nothing of this one. The build strips the script's comments; the plugin compresses it once at
+  the smallest size (about 16 KB with Brotli), and each device keeps it for a year, until the plugin's next version.
 - With the dialog, the card and the health alerts all off, nothing is added to the page.
 - The edited page goes out as Jellyfin's own does: compressed (Brotli or gzip, as the device asks; about 1.5 KB), with
   an ETag of its own, and as a "not modified" answer when a device reloads a page it already has.
@@ -328,6 +341,7 @@ doesn't matter.
 `live-updates.js` checks the side panel (SCI's pages beneath Dashboard, on a desktop and a phone, and after the window
 crosses a phone's width), then installs an older Home Load Probe from this repository's published manifest and updates it
 from the Updates page. It needs GitHub and `repo.jellyfin.org`; it puts the repositories back and removes the plugin.
+With Home Load Probe installed already (the final check before a release, with every plugin), it leaves the update out.
 
 `live-pages.js` gives the server something to show: a second "device" (with a live connection, as a real app has) that
 says it plays Delta, one of the shared films, and a library of its own whose folder is then removed. On a desktop and a

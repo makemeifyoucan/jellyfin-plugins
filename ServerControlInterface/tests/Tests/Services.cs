@@ -110,6 +110,8 @@ static class Services
 
         check("maint: an unreadable maintenance.json starts off; turned on, it is saved and read back", unreadable is null, unreadable);
 
+        await UnsavedChecks(check, Path.Combine(root, "unsaved"));
+
         TwoCopies.StateFile(root, "maintenance.json", "{\"on\":true,\"message\":null,\"mode\":null,\"by\":null,\"finishing\":null}");
         MaintenanceService? maintenance = null;
         MaintenanceLine? line = null;
@@ -149,6 +151,30 @@ static class Services
         check("maint: ...and with no message stored, viewers get the default one: on the maintenance screen, and in a refusal",
             screen == MaintenanceRules.DefaultMessage && viewer.Response.StatusCode == StatusCodes.Status403Forbidden && refused == MaintenanceRules.DefaultMessage,
             $"screen: \"{screen}\", refusal: {viewer.Response.StatusCode} \"{refused}\"");
+    }
+
+    // The state can't be saved (here a folder stands where the file goes): maintenance mode still comes on and off, and it
+    // and the health check say what a restart would undo, until a save works.
+    private static async Task UnsavedChecks(Action<string, bool, string?> check, string root)
+    {
+        var paths = TwoCopies.PathsIn(root);
+        TwoCopies.StateFile(root, "maintenance.json", "{\"on\":true,\"message\":\"Old\"}");
+        var file = Path.Combine(Plugin.StateFolder(paths), "maintenance.json");
+        var maintenance = Maintenance(paths);
+        var asSaved = maintenance.Line().Unsaved;
+        File.Delete(file);
+        Directory.CreateDirectory(file);
+        var changed = await maintenance.TurnOnAsync("admin", Guid.Empty, "New", "now", null);
+        var off = await maintenance.TurnOffAsync("admin", Guid.Empty);
+        var health = Health(paths, NoPlugins, NoStorage, maintenance: maintenance);
+        var report = await health.CheckAsync(false);
+        var alerted = health.Alerts?.Any(a => a.Problem && a.Text == off.Unsaved) == true;
+        Directory.Delete(file);
+        var on = await maintenance.TurnOnAsync("admin", Guid.Empty, "New", "now", null);
+        check("maint: a change that couldn't be saved says what a restart undoes, on the settings page and in the health alerts; once saved, nothing",
+            asSaved is null && changed.Unsaved?.Contains("brings back its message", StringComparison.Ordinal) == true && off is { On: false } && off.Unsaved?.Contains("a restart turns it on again", StringComparison.Ordinal) == true
+            && report.MaintenanceUnsaved == off.Unsaved && alerted && on is { On: true, Unsaved: null },
+            $"{asSaved} / {changed.Unsaved} / {off.Unsaved} / {report.MaintenanceUnsaved} {alerted} / {on.Unsaved}");
     }
 
     // Jellyfin's plugin list read while an install changes it (its plugin manager hands out its own plain list).
@@ -308,7 +334,7 @@ static class Services
         Directory.CreateDirectory(logs);
         var now = DateTime.UtcNow;
         string Error(DateTime at, string level, string message) => $"[{at.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)} +00:00] [{level}] [12] Some.Source: {message}\n";
-        var day = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        var day = TimeZoneInfo.ConvertTimeFromUtc(now, TimeZoneInfo.Local).ToString("yyyyMMdd", CultureInfo.InvariantCulture); // the files' date is the server's own
         File.WriteAllText(Path.Combine(logs, $"log_{day}.log"), Error(now.AddMinutes(-30), "ERR", "In the full part"));
         File.WriteAllText(Path.Combine(logs, $"log_{day}_001.log"), Error(now.AddMinutes(-2), "FTL", "Just before the roll"));
         File.WriteAllText(Path.Combine(logs, $"log_{day}_002.log"), Error(now.AddMinutes(-1), "ERR", "In the newest part"));
@@ -317,6 +343,35 @@ static class Services
         check("health: a day's log rolled over (log_yyyyMMdd_001.log): its newest part read", rolled.LogErrors.Any(g => g.Message == "In the newest part"), rolledErrors);
         check("health: right after a roll, the fatal error written just before it (in the part before the newest) is reported",
             rolled.LogErrors.Any(g => g.Fatal && g.Message == "Just before the roll") && rolled.Findings.Any(f => f.Area == "Log" && f.Level == Level.Error), rolledErrors);
+
+        // No log read: said, not "no errors". An empty folder, and a log in another format (a logging.json of one's own).
+        // One under another name than a day's log is read.
+        async Task<HealthReport> WithLog(string folder, string name, string? text)
+        {
+            var at = Path.Combine(root, folder);
+            Directory.CreateDirectory(Path.Combine(at, "log"));
+            if (text is not null)
+            {
+                File.WriteAllText(Path.Combine(at, "log", name), text);
+            }
+
+            return await Health(TwoCopies.PathsIn(at), NoPlugins, NoStorage).CheckAsync();
+        }
+
+        bool SaysUnread(HealthReport r) => r.LogUnread && r.Findings.Any(f => f.Area == "Log" && f.Level == Level.Warning);
+        var none = await WithLog("log-none", string.Empty, null);
+        var json = await WithLog("log-json", $"log_{day}.log", "{\"@t\":\"2026-12-07T08:00:00Z\",\"@l\":\"Error\",\"@m\":\"Failed\"}\n");
+        var renamed = await WithLog("log-renamed", "jellyfin.log", Error(now.AddMinutes(-3), "ERR", "Under its own name"));
+        check("health: with no log to read, or one in another format, it says the log couldn't be read; one under another name is read",
+            SaysUnread(none) && SaysUnread(json) && !SaysUnread(renamed) && renamed.LogErrors.Count == 1 && !rolled.LogUnread, $"{none.LogUnread} {json.LogUnread} {renamed.LogUnread} {renamed.LogErrors.Count} errors");
+
+        // A log longer than what is read of it: said when what was left out may be of the last 24 hours, not when it is older.
+        var line = Error(now.AddHours(-2), "INF", new string('x', 1000));
+        var filler = string.Concat(Enumerable.Repeat(line, (HealthService.LogTailBytes / line.Length) + 10));
+        var older = Error(now.AddHours(-30), "INF", new string('x', 1000));
+        var cut = await WithLog("log-cut", $"log_{day}.log", filler);
+        var whole = await WithLog("log-whole", $"log_{day}.log", string.Concat(Enumerable.Repeat(older, (HealthService.LogTailBytes / older.Length) + 10)) + line);
+        check("health: a log read only from part-way through the last 24 hours is said to be; one whose part left out is older isn't", cut.LogCut && !whole.LogCut && !rolled.LogCut, $"{cut.LogCut} {whole.LogCut}");
 
         // A noisy day: a fatal error in the morning, then more distinct errors than the page lists. The fatal error is
         // still said, and once: Jellyfin logged the same message as an error first.
@@ -349,6 +404,12 @@ static class Services
             storage.Libraries = new[] { new LibraryStorageInfo { Id = Guid.NewGuid(), Name = "Shows", Folders = new[] { At(Path.Combine(root, "shows")) } } };
             return Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? storage : null);
         }
+        // A folder that is there, whose free space the system doesn't give (Jellyfin then sends -1): listed as such.
+        var unmeasured = Storage();
+        unmeasured.CacheFolder = new() { Path = cacheRoot, ResolvedPath = cacheRoot, FreeSpace = -1, UsedSpace = -1 };
+        var unmeasuredReport = await Health(TwoCopies.PathsIn(root), NoPlugins, Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? unmeasured : null)).CheckAsync(false);
+        check("health: a folder whose free space isn't known is listed as such, on no disk and not missing",
+            unmeasuredReport.Unmeasured.Select(f => f.Label).SequenceEqual(["Cache"]) && unmeasuredReport.Disks.Count == 0 && unmeasuredReport.Missing.Count == 0, null);
         var missing = (await Health(TwoCopies.PathsIn(root), NoPlugins, Folders(cacheRoot)).CheckAsync(false)).Missing.Select(f => f.Label);
         var cacheGone = (await Health(TwoCopies.PathsIn(root), NoPlugins, Folders(Path.Combine(root, "no-cache"))).CheckAsync(false)).Missing.Select(f => f.Label);
         check("health: the image cache not made yet, or emptied, isn't missing while the cache folder is there; a library's folder is",
@@ -620,7 +681,7 @@ static class Services
         var paths = TwoCopies.PathsIn(root);
         var sent = new List<string>();
         var stopped = new List<string>();
-        var viewers = new[] { Playing("one"), Playing("two") };
+        var viewers = new[] { Playing("one"), Playing("two"), Playing("three", connected: false) };
         var sessions = Fake<ISessionManager>.Of((m, args) =>
         {
             switch (m.Name)
@@ -657,7 +718,7 @@ static class Services
         var stoppedOne = await service.StopAsync("one", "Bye");
         var stoppedTwo = await service.StopAsync("two", "Bye");
         var stops = Sent();
-        check("messages: Message everyone (one session failing) and Stop… with a message",
+        check("messages: Message everyone (one session failing, one with no connection open to take it: neither counted) and Stop… with a message",
             everyone == 1 && all == "Message from the administrator|Hello|20000|none" && stoppedOne && stoppedTwo
             && stops == "Playback stopped|Bye|20000|none" && string.Join(",", stopped) == "one,two",
             $"{everyone}: {all} / {stoppedOne},{stoppedTwo}: {stops} / stopped {string.Join(",", stopped)}");
@@ -1010,8 +1071,10 @@ static class Services
         return Task.CompletedTask;
     }
 
-    internal static SessionInfo Playing(string id) => new(Fake<ISessionManager>.Of((_, _) => null), NullLogger.Instance)
+    // A viewer playing, its connection open (or, as an app that only asks over HTTP has none, not).
+    internal static SessionInfo Playing(string id, bool connected = true) => new(Fake<ISessionManager>.Of((_, _) => null), NullLogger.Instance)
     {
+        SessionControllers = connected ? new[] { Fake<ISessionController>.Of((m, _) => m.Name == "get_IsSessionActive" ? true : null) } : Array.Empty<ISessionController>(),
         Id = id,
         DeviceId = id + "-tv",
         DeviceName = "TV " + id,
@@ -1042,7 +1105,7 @@ static class Services
         NullLogger<RestartService>.Instance);
 
     // Jellyfin started (core startup completed) unless said otherwise.
-    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true) => new(
+    private static HealthService Health(IApplicationPaths paths, IPluginManager plugins, ISystemManager system, bool started = true, MaintenanceService? maintenance = null) => new(
         system,
         Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_CoreStartupHasCompleted" ? started : null),
         plugins,
@@ -1051,7 +1114,7 @@ static class Services
         Fake<IServerConfigurationManager>.Of((m, _) => m.Name == "GetConfiguration" ? new EncodingOptions() : null),
         paths,
         Restart(paths, plugins, false),
-        Maintenance(paths),
+        maintenance ?? Maintenance(paths),
         NullLogger<HealthService>.Instance);
 
     // No folders: the health check's storage part has nothing to measure.

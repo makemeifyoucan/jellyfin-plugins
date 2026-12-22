@@ -606,6 +606,42 @@ run(async () => {
             shown.loading === 0 && shown.gets === gets + 2 && errors.length === 0, shown.alerts.join(' | ') + ' / ' + shown.loading);
     }
     {
+        // The answers lost, the changes made (a proxy's 504, a connection that dropped): the state asked again shows them, so
+        // nothing says they failed. With no state either, it isn't known.
+        const state = { History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [], Maintenance: { On: true, Message: 'Moving' } };
+        const { w, doc, shown, errors } = await open(state, { withScript: true, ajaxFails: 504 });
+        state.Maintenance.On = false;
+        doc.querySelector('#sciMaintOff').click();
+        await wait(20);
+        const off = /^Off/.test(doc.querySelector('#sciMaint').textContent);
+        state.Plan = null;
+        doc.querySelector('#sciCancel').click();
+        await wait(20);
+        const none = /^None/.test(doc.querySelector('#sciPlan').textContent);
+        state.Maintenance.On = true;
+        doc.querySelector('#sciMaintForm').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        await wait(20);
+        const on = /^On/.test(doc.querySelector('#sciMaint').textContent);
+        check('an answer lost, the change made: Turn off, Cancel restart and Turn on each show it, and none says it failed', off && none && on && shown.alerts.length === 0 && shown.loading === 0 && errors.length === 0,
+            [off, none, on, shown.alerts.join(' | '), shown.loading].join());
+    }
+    {
+        const { w, doc, shown, state } = await open({ History: [], Maintenance: { On: false, Message: '' } }, { ajaxFails: 504 });
+        state.status = new Error('504');
+        doc.querySelector('#sciMaintForm').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        await wait(20);
+        check('Turn on, with no answer and no state either: not said to have failed', shown.alerts.length === 1 && /isn't known whether that was done/.test(shown.alerts[0]), shown.alerts.join(' | '));
+    }
+    {
+        // A change the server couldn't save: said, on and off.
+        const said = [];
+        for (const On of [true, false]) {
+            const { doc } = await open({ History: [], Maintenance: { On, Message: 'M', Unsaved: 'Couldn\'t be <saved>.' } });
+            said.push([...doc.querySelectorAll('#sciMaint .sciError')].map(e => e.textContent).join());
+        }
+        check('maintenance: a change that couldn\'t be saved is said, on and off', said.join('|') === 'Couldn\'t be <saved>.|Couldn\'t be <saved>.', said.join('|'));
+    }
+    {
         // Cancel restart answered 404: no plan left to cancel (the card or another page cancelled it, or it ran), as wanted.
         const { doc, shown, errors } = await open({ History: [], Plan: { Mode: 'idle', By: 'admin' }, Streams: [], Tasks: [] }, { withScript: true, ajaxFails: 404 });
         doc.querySelector('#sciCancel').click();

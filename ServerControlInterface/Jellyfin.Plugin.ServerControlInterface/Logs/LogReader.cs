@@ -36,6 +36,13 @@ public static partial class LogReader
     [GeneratedRegex(@"^\[(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d\d:\d\d)?)\] \[(?<level>VRB|DBG|INF|WRN|ERR|FTL)\] (?:\[[^\]]*\] (?<source>[^:\[\]]+?): )?(?<message>.*)$")]
     internal static partial Regex EntryLine();
 
+    /// <summary>When the entry a line starts was written, in UTC, or null for a line that starts none.</summary>
+    internal static DateTime? TimeOf(string line) => TimeOf(EntryLine().Match(line));
+
+    /// <summary>When an <see cref="EntryLine"/> match's entry was written, in UTC (a time without an offset is taken as UTC), or null.</summary>
+    internal static DateTime? TimeOf(Match m)
+        => m.Success && DateTimeOffset.TryParse(m.Groups["at"].Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at.UtcDateTime : null;
+
     /// <summary>The rank of a level (0 Verbose to 5 Fatal), or -1 for none.</summary>
     public static int Rank(string? level) => level is null ? -1 : Array.IndexOf(Levels, level);
 

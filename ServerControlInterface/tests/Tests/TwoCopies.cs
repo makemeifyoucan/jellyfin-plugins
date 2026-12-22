@@ -325,6 +325,18 @@ static class TwoCopies
 
         check("copies: after saves at the same moment, the settings running are the ones in the file", inFile == inMemory, inFile + " in the file, " + inMemory + " running");
 
+        // A message with a control character (pasted from elsewhere): what was saved is read back, not taken for a file
+        // that can't be read (which would lose every setting at the next start).
+        var controlDir = NewDir();
+        var control = (PluginConfiguration)Activator.CreateInstance(typeof(PluginConfiguration))!;
+        control.CountdownMinutes = 18;
+        control.ViewerMessage = "Back\u000b soon";
+        ((IHasPluginConfiguration)Alone(typeof(Plugin).Assembly, controlDir)).UpdateConfiguration(control);
+        var controlLines = new List<string>();
+        var reread = (PluginConfiguration)((IHasPluginConfiguration)Alone(typeof(Plugin).Assembly, controlDir, controlLines)).Configuration;
+        check("copies: a message for viewers with a control character is read back with the other settings at the next start",
+            reread is { CountdownMinutes: 18, ViewerMessage: "Back\u000b soon" } && controlLines.Count == 0, $"{reread.CountdownMinutes} {string.Join(" | ", controlLines)}");
+
         // A settings file that can't be read: the defaults, logged once, the file left as it is. No file yet: the
         // defaults, nothing written.
         var copyC = new PluginCopy("SCI C").LoadPlugin(pluginDll);

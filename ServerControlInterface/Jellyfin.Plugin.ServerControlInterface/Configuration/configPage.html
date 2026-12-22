@@ -270,8 +270,9 @@
                     q('sciMaint').innerHTML = '';
                     return;
                 }
+                var unsaved = m.Unsaved ? '<p class="sciError">' + esc(m.Unsaved) + '</p>' : '';
                 if (!on) {
-                    q('sciMaint').innerHTML = '<p class="sciNothing">Off.</p>';
+                    q('sciMaint').innerHTML = '<p class="sciNothing">Off.</p>' + unsaved;
                     if (!q('sciMaintMessage').value) {
                         q('sciMaintMessage').value = m.Message || '';
                     }
@@ -289,7 +290,7 @@
                 if (m.Refused) {
                     html += '<p class="secondaryText">Kept out ' + plural(m.Refused, 'request', 'requests') + ' so far.</p>';
                 }
-                q('sciMaint').innerHTML = html;
+                q('sciMaint').innerHTML = html + unsaved;
             }
 
             function show(s) {
@@ -467,8 +468,9 @@
                         q('sciCancel').classList.add('hide');
                         q('sciPlan').innerHTML = '<p><span class="sciDot"></span>Restarting now.</p>';
                     }, function (r) {
-                        // 409: a restart already under way, or Jellyfin shutting down.
-                        Dashboard.alert(r && r.status === 409 ? 'Jellyfin is already restarting or shutting down.' : 'Jellyfin didn\'t restart. Try again.');
+                        // 409: a restart already under way, or Jellyfin shutting down. No status: no answer came, perhaps as it went.
+                        Dashboard.alert(!(r && r.status) ? 'The server didn\'t answer: it may be restarting. If it isn\'t, try again.'
+                            : r.status === 409 ? 'Jellyfin is already restarting or shutting down.' : 'Jellyfin didn\'t restart. Try again.');
                     });
                 }
             });
@@ -478,32 +480,38 @@
                 Dashboard.showLoadingMsg();
                 ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Maintenance'), contentType: 'application/json', dataType: 'json',
                     data: JSON.stringify({ Message: q('sciMaintMessage').value.trim(), Mode: q('sciMaintMode').value, Hours: parseFloat(q('sciMaintHours').value) || 0 })
-                }).then(function () {
-                    return refresh(true);
-                }, function () {
-                    Dashboard.alert('Maintenance mode didn\'t turn on. Try again.');
-                }).then(function () { Dashboard.hideLoadingMsg(); });
+                }).then(function () { return true; }, function () { return false; }).then(function (done) {
+                    settled(done, function () { return status.Maintenance && status.Maintenance.On; }, 'Maintenance mode didn\'t turn on. Try again.');
+                });
                 return false;
             });
 
-            // Turn off and Cancel restart: busy and a failure said, as turning maintenance mode on; the state drawn again either
-            // way, through the page script once done. gone: an answer that means it is done already (Cancel's 404: no plan
-            // left to cancel, as the card reads it).
-            function undo(path, failed, gone) {
+            // After an action, done or failed: the state drawn again, through the page script. A failure is said by that state,
+            // as the answer may have been lost with the change made: isSo() then holds, and nothing is said.
+            function settled(done, isSo, failed) {
+                refresh(true).then(function () {
+                    Dashboard.hideLoadingMsg();
+                    if (!done && !(status && isSo())) {
+                        Dashboard.alert(status ? failed : 'The server doesn\'t answer, so it isn\'t known whether that was done. Refresh shows it once it does.');
+                    }
+                });
+            }
+
+            // Turn off and Cancel restart: busy, as turning maintenance mode on. gone: an answer that means it is done already
+            // (Cancel's 404: no plan left to cancel, as the card reads it).
+            function undo(path, isSo, failed, gone) {
                 Dashboard.showLoadingMsg();
                 ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl(path) }).then(function () { return true; }, function (e) {
-                    if (gone && e && e.status === gone) { return true; }
-                    Dashboard.alert(failed);
-                    return false;
-                }).then(function (done) { return refresh(done); }).then(function () { Dashboard.hideLoadingMsg(); });
+                    return !!(gone && e && e.status === gone);
+                }).then(function (done) { settled(done, isSo, failed); });
             }
 
             q('sciMaintOff').addEventListener('click', function () {
-                undo('ServerControlInterface/Maintenance', 'Maintenance mode didn\'t turn off. Try again.');
+                undo('ServerControlInterface/Maintenance', function () { return !(status.Maintenance && status.Maintenance.On); }, 'Maintenance mode didn\'t turn off. Try again.');
             });
 
             q('sciCancel').addEventListener('click', function () {
-                undo('ServerControlInterface/Restart', 'The scheduled restart wasn\'t cancelled. Try again.', 404);
+                undo('ServerControlInterface/Restart', function () { return !status.Plan; }, 'The scheduled restart wasn\'t cancelled. Try again.', 404);
             });
         })();
     </script>

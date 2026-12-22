@@ -51,6 +51,18 @@ public sealed class ServerLoad
         return long.TryParse(text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var bytes) && bytes > 0 && bytes < long.MaxValue / 2 ? bytes : null;
     }
 
+    /// <summary>
+    /// What a container uses of its limit, in bytes: memory.current less the file cache not used lately (inactive_file in
+    /// memory.stat, both cgroup v2), as Docker's own count does. The kernel gives that cache back when it is asked for
+    /// memory, and a media server's reads fill the limit with it. Null when nothing is read.
+    /// </summary>
+    public static long? CgroupUsed(string? current, string? stat)
+    {
+        const string Cache = "inactive_file ";
+        var line = stat?.Split('\n').FirstOrDefault(l => l.StartsWith(Cache, StringComparison.Ordinal));
+        return ParseCgroupBytes(current) is { } used ? Math.Max(0, used - (ParseCgroupBytes(line?[Cache.Length..]) ?? 0)) : null;
+    }
+
     public async Task<LoadLine> SampleAsync(string ffmpegName)
     {
         var (at, self, ffmpeg) = Take(ffmpegName);
@@ -124,7 +136,7 @@ public sealed class ServerLoad
         try
         {
             var limit = ParseCgroupBytes(ReadOrNull("/sys/fs/cgroup/memory.max"));
-            var used = ParseCgroupBytes(ReadOrNull("/sys/fs/cgroup/memory.current"));
+            var used = CgroupUsed(ReadOrNull("/sys/fs/cgroup/memory.current"), ReadOrNull("/sys/fs/cgroup/memory.stat"));
             var (total, available) = File.Exists("/proc/meminfo") ? ParseMemInfo(File.ReadAllText("/proc/meminfo")) : (null, null);
             if (limit is { } l && used is { } u && (total is null || l < total))
             {

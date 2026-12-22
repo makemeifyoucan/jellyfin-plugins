@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Controller.Session;
@@ -12,12 +13,19 @@ public static class SessionMessages
 {
     /// <summary>
     /// Shows a message on a session's screen, from no controlling session (Jellyfin's ISessionManager is
-    /// <c>#nullable disable</c>, so null needs no <c>!</c>). False when it couldn't: a client that can't show messages,
-    /// or has just gone, misses it, and the caller goes on with the others. Never with a request's token: closing the
-    /// page that asked would cancel it, and every session after it would be skipped.
+    /// <c>#nullable disable</c>, so null needs no <c>!</c>). False when it couldn't: a client with no connection open to
+    /// take one (Jellyfin sends to a session's controllers, and with none says nothing: its SessionManager.cs:1325-1334
+    /// in 12.4), or one that has just gone, misses it, and the caller goes on with the others. Never with a request's
+    /// token: closing the page that asked would cancel it, and every session after it would be skipped.
     /// </summary>
     public static async Task<bool> SendAsync(ISessionManager sessions, SessionInfo session, string header, string text, int timeoutMs, ILogger logger)
     {
+        if (!session.SessionControllers.Any(c => c.IsSessionActive))
+        {
+            logger.LogDebug("Server Control Interface: {Device} has no connection open to show the {Header} message", session.DeviceName, header);
+            return false;
+        }
+
         try
         {
             await sessions.SendMessageCommand(null, session.Id, new MessageCommand { Header = header, Text = text, TimeoutMs = timeoutMs }, CancellationToken.None).ConfigureAwait(false);

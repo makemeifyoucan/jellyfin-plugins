@@ -65,6 +65,22 @@ async function open(answers, opts = {}) {
 
 run(async () => {
     {
+        // The subtitles' tip only where they are the only reason: with another, the stream would still be converted. And no
+        // word of tone mapping, which Jellyfin leaves off by default (EncodingOptions.cs:33-35 in 12.4).
+        const because = async reasons => {
+            const { doc, close } = await open(Object.assign({}, full, { Sessions: [{ Id: 'r', User: 'Sam', Playing: { Title: 'Film', How: 'Transcode', Reasons: reasons } }] }));
+            const text = doc.querySelector('#SciSessionsPage tbody tr').textContent;
+            close();
+            return text;
+        };
+        const alone = await because(['SubtitleCodecNotSupported']);
+        const both = await because(['SubtitleCodecNotSupported', 'VideoCodecNotSupported']);
+        const hdr = await because(['VideoRangeTypeNotSupported']);
+        check('playing: converted for the subtitles alone: the tip; with another reason: no tip that says it would play without', /would play without converting/.test(alone) && /burned into the picture/.test(both) &&
+            !/would play without/.test(both), alone + ' / ' + both);
+        check('playing: an HDR video the device can\'t show: not said to be tone-mapped', /HDR video/.test(hdr) && !/tone/.test(hdr), hdr);
+    }
+    {
         const { w, doc, shown, errors, close } = await open(full);
         const tiles = [...doc.querySelectorAll('#sciLoad > div')].map(t => t.textContent);
         check('load: five tiles in words', tiles.join('|') === 'Playing3|Converting1|Jellyfin CPU12%|Converting CPU61%|Memory free2.0 GB', tiles.join('|'));

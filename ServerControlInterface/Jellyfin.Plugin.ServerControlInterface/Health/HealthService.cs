@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.ServerControlInterface.Logs;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
 using MediaBrowser.Common.Configuration;
@@ -265,6 +266,16 @@ public sealed class HealthService : IHostedService, IDisposable
             };
         }
 
+        if (r.MaintenanceUnsaved is { } unsaved)
+        {
+            yield return new Finding { Level = Level.Error, Area = "Maintenance", Key = $"maintenance:unsaved:{r.MaintenanceSinceUtc?.Ticks}", Text = unsaved };
+        }
+
+        if (r.LogUnread)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Log", Text = "The server's log couldn't be read, so its errors weren't checked." };
+        }
+
         var fatal = r.LogFatal;
         if (fatal > 0)
         {
@@ -292,6 +303,7 @@ public sealed class HealthService : IHostedService, IDisposable
     {
         var now = DateTime.UtcNow;
         var unclean = _restart.History.Entries.Where(e => e.Kind == "unexpected" && e.ReadyUtc > now.AddDays(-30)).Select(e => e.ReadyUtc).ToList();
+        var maintenance = _maintenance.Line();
         var report = new HealthReport
         {
             CheckedUtc = now,
@@ -302,7 +314,8 @@ public sealed class HealthService : IHostedService, IDisposable
             StartedUtc = _restart.StartedUtc,
             UncleanStarts = unclean.Count,
             LastUncleanStartUtc = unclean.Max(t => (DateTime?)t),
-            MaintenanceSinceUtc = _maintenance.IsOn ? _maintenance.Line().SinceUtc ?? now : null,
+            MaintenanceSinceUtc = maintenance.On ? maintenance.SinceUtc ?? now : null,
+            MaintenanceUnsaved = maintenance.Unsaved,
             FailedTasks = _tasks.ScheduledTasks
                 .Where(t => t.LastExecutionResult?.Status == TaskCompletionStatus.Failed)
                 .Select(t => new TaskFailure { Name = t.Name, EndUtc = t.LastExecutionResult.EndTimeUtc, Error = t.LastExecutionResult.ErrorMessage })
@@ -342,11 +355,16 @@ public sealed class HealthService : IHostedService, IDisposable
             var folders = await storage.ConfigureAwait(false);
             report.Disks = HealthRules.Disks(folders);
             report.Missing = folders.Where(f => !f.Found).ToList();
+            report.Unmeasured = folders.Where(f => f.Found && f.FreeBytes < 0).ToList();
         }
 
         if (log is not null)
         {
-            (report.LogErrors, report.LogFatal) = await log.ConfigureAwait(false);
+            var read = await log.ConfigureAwait(false);
+            report.LogErrors = read.Groups.Take(50).ToList();
+            report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
+            report.LogUnread = !read.AnyEntry;
+            report.LogCut = read.Cut;
         }
 
         // A list that can't be read for now (an install changing it) shows no plugins until the next look.
@@ -418,13 +436,12 @@ public sealed class HealthService : IHostedService, IDisposable
         return list;
     }
 
-    // The latest error groups, and the fatal entries counted before the list is cut.
-    private (List<LogGroup> Groups, int Fatal) ReadLog(DateTime nowUtc)
+    private LogRead ReadLog(DateTime nowUtc)
     {
         List<string> names;
         try
         {
-            names = HealthRules.LogFiles(Directory.EnumerateFiles(_paths.LogDirectoryPath).Select(f => Path.GetFileName(f)), nowUtc, TimeZoneInfo.Local);
+            names = HealthRules.LogFiles(new DirectoryInfo(_paths.LogDirectoryPath).EnumerateFiles().Select(f => LogReader.FileLine(f.Name, f.Length, f.LastWriteTimeUtc)).ToList(), nowUtc, TimeZoneInfo.Local);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -432,21 +449,25 @@ public sealed class HealthService : IHostedService, IDisposable
             names = new List<string>();
         }
 
-        var groups = HealthRules.ScanLog(LogLines(names), nowUtc.AddHours(-24));
-        return (groups.Take(50).ToList(), groups.Sum(g => g.FatalCount));
+        var read = new LogRead();
+        read.Groups = HealthRules.ScanLog(LogLines(names, nowUtc.AddHours(-24), read), nowUtc.AddHours(-24));
+        return read;
     }
 
     // The files' lines, the oldest file first, read as the scan asks for them: up to a few megabytes a file, not kept.
-    private IEnumerable<string> LogLines(List<string> names)
+    // Noted in read: whether any line was an entry, and whether a file read from the middle began within the time asked for.
+    private IEnumerable<string> LogLines(List<string> names, DateTime sinceUtc, LogRead read)
     {
         foreach (var name in Enumerable.Reverse(names))
         {
             var path = Path.Combine(_paths.LogDirectoryPath, name);
-            using var reader = OpenTail(path);
+            using var reader = OpenTail(path, out var cut);
             if (reader is null)
             {
                 continue;
             }
+
+            var started = false; // an entry seen in this file: from then on, no line is matched here
 
             while (true)
             {
@@ -466,14 +487,23 @@ public sealed class HealthService : IHostedService, IDisposable
                     break;
                 }
 
+                if (!started && LogReader.TimeOf(line) is { } at)
+                {
+                    started = true;
+                    read.AnyEntry = true;
+                    read.Cut |= cut && at > sinceUtc;
+                }
+
                 yield return line;
             }
         }
     }
 
-    // Jellyfin keeps writing the file: read it shared, from its last few megabytes. Null when it's gone or can't be read.
-    private StreamReader? OpenTail(string path)
+    // Jellyfin keeps writing the file: read it shared, from its last few megabytes (cut: it holds more). Null when it's
+    // gone or can't be read.
+    private StreamReader? OpenTail(string path, out bool cut)
     {
+        cut = false;
         FileStream? stream = null;
         StreamReader? reader = null;
         try
@@ -486,8 +516,9 @@ public sealed class HealthService : IHostedService, IDisposable
             stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan);
             var skip = Math.Max(0, stream.Length - LogTailBytes);
             stream.Seek(skip, SeekOrigin.Begin);
+            cut = skip > 0;
             reader = new StreamReader(stream, Encoding.UTF8, true, 65536);
-            if (skip > 0)
+            if (cut)
             {
                 reader.ReadLine(); // the cut line
             }
@@ -501,5 +532,15 @@ public sealed class HealthService : IHostedService, IDisposable
             _logger.LogDebug(ex, "Server Control Interface: couldn't read {Path}", path);
             return null;
         }
+    }
+
+    // The log's errors of the last 24 hours, the latest group first, and how much of it was read.
+    private sealed class LogRead
+    {
+        public List<LogGroup> Groups { get; set; } = new();
+
+        public bool AnyEntry { get; set; }
+
+        public bool Cut { get; set; }
     }
 }

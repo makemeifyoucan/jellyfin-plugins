@@ -136,6 +136,23 @@ run(async () => {
         close();
     }
     {
+        // A folder whose free space the system doesn't give; the log not read, or only its end.
+        const some = Object.assign({}, fine, { Disks: [], Unmeasured: [{ Label: 'Shows', Path: '/media/shows' }], LogUnread: true });
+        const cut = Object.assign({}, fine, { LogCut: true });
+        const { doc, errors, close } = await open([some, cut, Object.assign({}, sick, { LogCut: true })]);
+        const text = id => doc.querySelector(id).textContent;
+        check('storage: a folder whose free space isn\'t known is named, not "No disks reported"', /Free space not known:Shows \/media\/shows/.test(text('#sciStorage')) && !/No disks reported/.test(text('#sciStorage')), text('#sciStorage'));
+        check('log: not read: says so, not "No errors"', /couldn't be read.*weren't checked/.test(text('#sciLog')) && !/No errors/.test(text('#sciLog')), text('#sciLog'));
+        doc.querySelector('#sciCheck').click();
+        await wait(20);
+        const none = text('#sciLog');
+        doc.querySelector('#sciCheck').click();
+        await wait(20);
+        check('log: only its end read: says errors may be missing, with none and with some', /No errors in what was read of the last 24 hours.*may be missing/.test(none) &&
+            /Database is locked.*may be missing/.test(text('#sciLog')) && errors.length === 0, none + ' / ' + text('#sciLog'));
+        close();
+    }
+    {
         const odd = { Findings: 'x', Disks: [{ FreeBytes: 'lots', Folders: null, Level: 'Weird' }, null].filter(Boolean), Missing: [{ Label: '<b>x</b>', Path: '<i>p</i>' }],
             FailedTasks: [{ Name: '<u>t</u>', EndUtc: 'never' }], LogErrors: [{ Message: '<script>alert(1)</script>', Count: 'many' }], StartedUtc: 'soon', ServerVersion: '<s>v</s>' };
         const { doc, errors, shown, close } = await open(odd);

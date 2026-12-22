@@ -149,7 +149,7 @@
                 SecondaryAudioNotSupported: 'the device can\'t switch to this audio track',
                 StreamCountExceedsLimit: 'the file has more tracks than the device takes',
                 VideoProfileNotSupported: 'the video\'s profile is beyond the device',
-                VideoRangeTypeNotSupported: 'the device can\'t show this HDR video, so it is tone-mapped',
+                VideoRangeTypeNotSupported: 'the device can\'t show this kind of HDR video',
                 VideoCodecTagNotSupported: 'the device doesn\'t accept the video\'s codec tag',
                 VideoLevelNotSupported: 'the video\'s level is beyond the device',
                 VideoResolutionNotSupported: 'the video\'s resolution is beyond the device',
@@ -175,7 +175,7 @@
                 if (reasons.some(function (r) { return /Bitrate/.test(r); })) {
                     return 'The limit is the app\'s quality setting, or ' + (remote ? 'the user\'s internet streaming limit (Dashboard › Users)' : 'a limit in Dashboard › Users') + '.';
                 }
-                if (reasons.indexOf('SubtitleCodecNotSupported') >= 0) {
+                if (reasons.length === 1 && reasons[0] === 'SubtitleCodecNotSupported') { // the only reason: without it, nothing is converted
                     return 'Text subtitles (SRT), or none, would play without converting.';
                 }
                 if (reasons.some(function (r) { return /^Unknown/.test(r); })) {

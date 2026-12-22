@@ -32,6 +32,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     private readonly object _lock = new();
     private readonly string _path;
     private MaintenanceState _state;
+    private (bool On, string Message, DateTime? UntilUtc) _saved; // what maintenance.json holds, as far as a restart reads it
     private volatile bool _on;
     private long _refused;
     private Timer? _timer;
@@ -51,6 +52,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         _state.Message = MaintenanceRules.CleanMessage(_state.Message); // null or empty: the default, as TurnOnAsync stores it
         _state.Mode = _state.Mode == "finish" ? "finish" : "now";
         _on = _state.On;
+        _saved = (_state.On, _state.Message, _state.UntilUtc);
     }
 
     /// <summary>Gets a value indicating whether maintenance mode is on: read on every request, so without a lock.</summary>
@@ -83,11 +85,11 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     public void CountRefused() => Interlocked.Increment(ref _refused);
 
     /// <summary>Whether a request passes while maintenance mode is on: <see cref="MaintenanceRules.Passes"/>, with the devices finishing now.</summary>
-    public bool Passes(bool signedIn, bool privileged, string? deviceId)
+    public bool Passes(bool signedIn, bool privileged, string? deviceId, Guid userId, bool stream)
     {
         lock (_lock)
         {
-            return MaintenanceRules.Passes(signedIn, privileged, deviceId, _state.Finishing);
+            return MaintenanceRules.Passes(signedIn, privileged, deviceId, userId, stream, _state.Finishing);
         }
     }
 
@@ -104,6 +106,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 By = _state.On ? _state.By : null,
                 UntilUtc = _state.On ? _state.UntilUtc : null,
                 Finishing = _state.Finishing.Select(f => f.Name).ToList(),
+                Unsaved = Unsaved(),
                 Refused = Interlocked.Read(ref _refused)
             };
         }
@@ -147,6 +150,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                     ? viewers.Where(s => s.NowPlayingItem is not null && !string.IsNullOrEmpty(s.DeviceId)).Select(s => new FinishingDevice
                     {
                         DeviceId = s.DeviceId,
+                        UserId = s.UserId,
                         ItemId = s.NowPlayingItem.Id.ToString("N"),
                         Name = $"{s.UserName} on {s.DeviceName}: {s.NowPlayingItem.Name}",
                         LastSeenUtc = now
@@ -282,5 +286,19 @@ public sealed class MaintenanceService : IHostedService, IDisposable
         }
     }
 
-    private void Save() => JsonStateFile.Write(_path, _state, _logger);
+    // Under the lock, as Save is. What a restart would undo of the state in memory: only what it reads back.
+    private string? Unsaved()
+    {
+        var undone = _saved.On != _state.On ? (_state.On ? "turns it off" : "turns it on again")
+            : _state.On && (_saved.Message != _state.Message || _saved.UntilUtc != _state.UntilUtc) ? "brings back its message and end from before" : null;
+        return undone is null ? null : $"Maintenance mode is {(_state.On ? "on" : "off")}, but the change couldn't be saved: a restart {undone}. The server's log says why.";
+    }
+
+    private void Save()
+    {
+        if (JsonStateFile.Write(_path, _state, _logger))
+        {
+            _saved = (_state.On, _state.Message, _state.UntilUtc);
+        }
+    }
 }

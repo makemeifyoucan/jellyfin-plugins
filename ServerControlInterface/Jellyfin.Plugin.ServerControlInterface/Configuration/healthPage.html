@@ -144,7 +144,7 @@
             }
 
             function drawStorage() {
-                var disks = list(report.Disks), missing = list(report.Missing);
+                var disks = list(report.Disks), missing = list(report.Missing), unmeasured = list(report.Unmeasured);
                 var html = '';
                 if (disks.length) {
                     html += table(['Disk', 'Free', 'Folders'], disks.map(function (d, i) {
@@ -158,12 +158,17 @@
                             }).join('')
                         ];
                     }));
-                } else if (!report.StorageTimedOut && report.StorageError == null) {
+                } else if (!report.StorageTimedOut && report.StorageError == null && !unmeasured.length) {
                     html += '<p class="sciNothing">No disks reported.</p>';
                 }
                 if (missing.length) {
                     html += '<p class="sciError">Not there:</p>' + missing.map(function (f) {
                         return '<p class="sciError">' + esc(f.Label) + ' <span class="sciPath">' + esc(f.Path) + '</span></p>';
+                    }).join('');
+                }
+                if (unmeasured.length) {
+                    html += '<p class="sciNothing">Free space not known:</p>' + unmeasured.map(function (f) {
+                        return '<p class="sciNothing">' + esc(f.Label) + ' <span class="sciPath">' + esc(f.Path) + '</span></p>';
                     }).join('');
                 }
                 if (report.StorageTimedOut) {
@@ -192,14 +197,17 @@
 
             function drawLog() {
                 var groups = list(report.LogErrors);
-                q('sciLog').innerHTML = groups.length
+                var cut = report.LogCut ? '<div class="fieldDescription">Only the end of a long log is read here, 4 MB of each file: errors earlier in the day may be missing.</div>' : '';
+                q('sciLog').innerHTML = report.LogUnread
+                    ? '<p class="sciNothing">The server\'s log couldn\'t be read, or is in a format this page doesn\'t know, so its errors weren\'t checked.</p>'
+                    : groups.length
                     ? table(['Last', 'Times', 'Where', 'Message'], groups.map(function (g) {
                         return [esc(when(g.LastUtc)), esc(String(g.Count)), esc(g.Source),
                             (g.Fatal ? '<span class="sciError">Fatal: </span>' : '') + esc(g.Message) +
                             (g.Exception ? '<p class="secondaryText">' + esc(g.Exception) + '</p>' : '')];
                     })) + '<div class="fieldDescription">The last 24 hours, alike errors together. Many come and go, a metadata site not answering for one; ' +
-                        'one that repeats is worth a look. Server log (in the side panel) has the whole log, to search and follow.</div>'
-                    : '<p class="sciNothing">No errors in the last 24 hours.</p>';
+                        'one that repeats is worth a look. Server log (in the side panel) has the whole log, to search and follow.</div>' + cut
+                    : '<p class="sciNothing">No errors ' + (cut ? 'in what was read of ' : 'in ') + 'the last 24 hours.</p>' + cut;
             }
 
             function drawServer() {

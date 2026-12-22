@@ -4,7 +4,9 @@
 // from the page. For that it installs an older Home Load Probe from this repository's own published manifest (so it
 // needs GitHub and repo.jellyfin.org), beside a repository that doesn't exist, and updates it with Update…, a restart
 // pending until the end. Last, an install that takes its time, from a repository of its own on this machine: the page,
-// opened again meanwhile, still says it is installing. It puts the repositories back and removes the plugin.
+// opened again meanwhile, still says it is installing. It puts the repositories back and removes the plugin. With a Home
+// Load Probe installed already (every plugin installed, before a release), the update is left out: an older one over it
+// would load both at the next start, and removing it afterwards would remove the one that was there.
 // From the repository root, inside the build lock (CLAUDE.md The lock: live-server.sh starts a server only there):
 //   flock -o "$(tools/lock-path.sh)" bash -c \
 //     'trap "./tools/live-server.sh stop" EXIT;
@@ -144,11 +146,13 @@ async function slowChecks(page, token, probe) {
     fs.mkdirSync(out, { recursive: true });
     const token = (await api('POST', '/Users/AuthenticateByName', { body: { Username: 'admin', Pw: PASSWORD } })).AccessToken;
     const before = await api('GET', '/Repositories', { token });
+    const there = (await api('GET', '/Plugins', { token })).some(p => p.Name === PROBE);
+    if (there) { console.log(`${PROBE} is installed already: the update isn't checked`); }
     let browser;
     try {
         await api('POST', '/Repositories', { token, body: [{ Name: 'Will', Url: MANIFEST, Enabled: true }, { Name: 'No such repository', Url: GONE, Enabled: true }] });
         const probe = (await api('GET', '/Packages', { token })).find(p => p.name === PROBE);
-        await api('POST', `/Packages/Installed/${encodeURIComponent(PROBE)}?version=${probe.versions[1].version}`, { token });
+        if (!there) { await api('POST', `/Packages/Installed/${encodeURIComponent(PROBE)}?version=${probe.versions[1].version}`, { token }); }
         browser = await chromium.launch();
         for (const [device, options] of DEVICES) {
             const context = await browser.newContext({ ...options, deviceScaleFactor: 2 });
@@ -157,7 +161,7 @@ async function slowChecks(page, token, probe) {
             page.on('pageerror', e => { if (!FAILED.test(e.message)) { errors.push(e.message); } });
             await signIn(page);
             await sidebarChecks(page, device);
-            await updateChecks(page, device);
+            if (!there) { await updateChecks(page, device); }
             check(`${device}: no page errors`, errors.length === 0, errors.join(' | '));
             await context.close();
         }
@@ -170,7 +174,7 @@ async function slowChecks(page, token, probe) {
     } finally {
         if (browser) { await browser.close(); }
         await api('POST', '/Repositories', { token, body: before }).catch(e => check('repositories put back', false, e.message));
-        for (const p of (await api('GET', '/Plugins', { token })).filter(x => x.Name === PROBE)) {
+        for (const p of (await api('GET', '/Plugins', { token })).filter(x => !there && x.Name === PROBE)) {
             await api('DELETE', `/Plugins/${p.Id}/${p.Version}`, { token }).catch(e => check('Home Load Probe removed', false, e.message));
         }
     }

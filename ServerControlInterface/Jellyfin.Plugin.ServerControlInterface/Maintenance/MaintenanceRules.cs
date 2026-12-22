@@ -96,10 +96,21 @@ public static class MaintenanceRules
 
     /// <summary>
     /// Whether a signed-in request passes: administrators and API keys always, a device finishing its item, nobody
-    /// else. A request that isn't signed in passes: it can only reach what Jellyfin shows anyone.
+    /// else. A request that isn't signed in passes: it can only reach what Jellyfin shows anyone. A stream
+    /// (<see cref="IsStream"/>) passes for the user of a finishing device, whichever device it names: a Chromecast asks for
+    /// its streams with the token alone, that of the phone that started it, and Jellyfin takes them for the phone's (its
+    /// AuthorizationContext.cs:146-148 in 12.4 gives a request that names no device the token's). Nothing new can be started that way: what
+    /// a player asks before (PlaybackInfo) is refused.
     /// </summary>
-    public static bool Passes(bool signedIn, bool privileged, string? deviceId, IEnumerable<FinishingDevice> finishing)
-        => !signedIn || privileged || (!string.IsNullOrEmpty(deviceId) && finishing.Any(f => f.DeviceId == deviceId));
+    public static bool Passes(bool signedIn, bool privileged, string? deviceId, Guid userId, bool stream, IReadOnlyCollection<FinishingDevice> finishing)
+        => !signedIn || privileged
+            || (!string.IsNullOrEmpty(deviceId) && finishing.Any(f => f.DeviceId == deviceId))
+            || (stream && userId != Guid.Empty && finishing.Any(f => f.UserId == userId));
+
+    /// <summary>A stream, its parts or its subtitles: read from /Videos/ or /Audio/.</summary>
+    public static bool IsStream(string method, string relativePath)
+        => (method.Equals("GET", StringComparison.OrdinalIgnoreCase) || method.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
+            && (relativePath.StartsWith("/Videos/", StringComparison.OrdinalIgnoreCase) || relativePath.StartsWith("/Audio/", StringComparison.OrdinalIgnoreCase));
 
     public static bool Expired(MaintenanceState state, DateTime nowUtc) => state.On && state.UntilUtc is { } until && nowUtc >= until;
 

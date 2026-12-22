@@ -30,7 +30,9 @@
  * - wraps: the browser functions it wraps (XMLHttpRequest, fetch, WebSocket), each once, and their handler tables.
  * - restart requests: holding the web client's restart and shutdown requests for the dialog, the dashboard's two
  *   buttons, and noticing a restart begin.
- * - following a restart: its stages from the server's Ping, the reload once it is back, the report.
+ * - following a restart.
+ *   - its stages: from the server's Ping, until it is back.
+ *   - back: the report, the reload, the notification and the sound; leaving the page meanwhile.
  * - maintenance mode: the maintenance screen, its polling, and the notice on the sign-in page.
  * - the card: the corner card for a restart, a scheduled restart, maintenance mode and the health alerts; sci-status for
  *   the settings page.
@@ -68,7 +70,7 @@
         maint: param('m') === '1'
     };
     // Timings, in milliseconds; tests shorten them.
-    var T = { poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000 };
+    var T = { poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000, answerIn: 10000 };
     for (var timing in window.SCI_TEST_TIMING) {
         T[timing] = window.SCI_TEST_TIMING[timing];
     }
@@ -181,9 +183,26 @@
         }
     }
 
-    // A request that carries no sign-in: answered whatever became of the page's.
+    // A request that carries no sign-in: answered whatever became of the page's. Given up after a while: a connection
+    // nothing answers on (a server gone without closing it, a network that drops everything) fails only after minutes, or
+    // never, and what waits for it (the card, the maintenance screen) would stand still.
     function get(path) {
-        return nativeFetch(base + path, { cache: 'no-store' });
+        return new Promise(function (resolve, reject) {
+            var stop = window.AbortController ? new AbortController() : null;
+            var late = setTimeout(function () {
+                reject(new Error('no answer'));
+                if (stop) {
+                    stop.abort(); // or each such look would hold one of the browser's few connections to the server
+                }
+            }, T.answerIn);
+            nativeFetch(base + path, stop ? { cache: 'no-store', signal: stop.signal } : { cache: 'no-store' }).then(function (r) {
+                clearTimeout(late);
+                resolve(r);
+            }, function (e) {
+                clearTimeout(late);
+                reject(e);
+            });
+        });
     }
 
     function api(path, options) {
@@ -233,9 +252,19 @@
         return /^#!?\/(dashboard|metadata|configurationpage)\b/i.test(location.hash);
     }
 
-    // This server (the script's), not another that jellyfin-web is connected to (multiserver); ws: read as http:.
+    // This server (the script's), not another that jellyfin-web is connected to (multiserver); ws: read as http:. In any
+    // case, as Jellyfin takes its base URL.
     function ours(url) {
-        return new URL(url, location.href).href.replace(/^ws/, 'http').indexOf(base) === 0;
+        return new URL(url, location.href).href.replace(/^ws/, 'http').toLowerCase().indexOf(base.toLowerCase()) === 0;
+    }
+
+    // Signed in to another server (multiserver): its administrator, and its token, are nothing to this one.
+    function elsewhere() {
+        try {
+            return !ours(client().serverAddress() + '/');
+        } catch (e) {
+            return false; // no address yet
+        }
     }
 
     // Element.closest by hand (an engine without it: see the top).
@@ -620,20 +649,18 @@
         if (following() || admin !== true) {
             return;
         }
-        get('ServerControlInterface/Ping').then(function (r) {
-            if (r.status === 503 || r.status === 502 || r.status === 504) {
+        look().then(function (answer) {
+            if (answer === 'offline' || answer === 'starting') {
                 follow('lost');
-            } else {
-                return json(r).then(function (p) {
-                    sawBoot(p.bootId);
-                });
+            } else if (answer) {
+                sawBoot(answer.bootId);
             }
-        }, function () {
-            follow('lost');
-        }).catch(function () { /* not its Ping's answer */ });
+        });
     }
 
     // ---------------------------------------------------------------- following a restart
+
+    // -------------------------------- its stages
 
     function follow(kind) {
         // A restart or shutdown under way: a held request has nothing left to decide, with the card or without. Not a
@@ -683,6 +710,33 @@
         } catch (e) { /* not kept */ }
     }
 
+    // What the server says of itself: its Ping's answer ({ bootId, ready }); { ready, without } when it is up without this
+    // plugin (removed, or it failed to load); 'starting', 'offline', or null for an answer that says neither (a proxy's
+    // own sign-in, say).
+    function look() {
+        return get('ServerControlInterface/Ping?t=' + Date.now()).then(function (r) {
+            if (r.status !== 404) {
+                return r.ok ? r.json().then(null, function () { return null; }) : notUp(r);
+            }
+            return get('System/Info/Public').then(function (p) { // Jellyfin's own answer decides
+                return p.ok ? { bootId: null, ready: true, without: true } : notUp(p);
+            });
+        }).then(null, function () {
+            return 'offline';
+        });
+    }
+
+    // A 503 is Jellyfin's own while it starts, or a reverse proxy's with Jellyfin gone. Its startup page's says when to try
+    // again (12.4's Jellyfin.Server/ServerSetupApp/SetupServer.cs:176-199); the one after that, until it is ready, doesn't
+    // (Jellyfin.Api/Middleware/ServerStartupMessageMiddleware.cs:46): believed once it is known to be starting. A 404 for
+    // Jellyfin's own page too, or any other 5xx, is a proxy with nothing behind it.
+    function notUp(r) {
+        if (r.status === 503 && (r.headers.get('Retry-After') || (mon && mon.phase === 'starting'))) {
+            return 'starting';
+        }
+        return r.status === 404 || r.status >= 500 ? 'offline' : null;
+    }
+
     function tick() {
         clearTimeout(timer);
         if (!mon || !ACTIVE[mon.phase]) {
@@ -694,38 +748,15 @@
         var stale = function () {
             return asked !== mon || n !== ticks;
         };
-        get('ServerControlInterface/Ping?t=' + Date.now()).then(function (r) {
-            if (r.status === 503) {
-                return 'starting'; // Jellyfin's own startup page
-            }
-            if (r.status === 404) {
-                // The server is up without this plugin (removed, or it failed to load): its own answer decides.
-                return get('System/Info/Public').then(function (p) {
-                    return p.ok ? { bootId: null, ready: true, without: true } : 'starting';
-                });
-            }
-            if (!r.ok) {
-                return 'offline'; // a reverse proxy's 502 or 504
-            }
-            return r.json();
-        }).then(function (answer) {
+        look().then(function (answer) {
             if (stale()) {
                 return;
             }
-            if (typeof answer === 'string') {
-                mon.wentDown = true;
-                mon.phase = answer;
-            } else {
+            if (answer && typeof answer === 'object') {
                 answered(answer);
-            }
-        }, function () {
-            if (!stale()) {
+            } else {
                 mon.wentDown = true;
-                mon.phase = 'offline';
-            }
-        }).then(function () {
-            if (stale()) {
-                return;
+                mon.phase = answer || 'offline';
             }
             save();
             render();
@@ -797,9 +828,12 @@
         render();
     }
 
+    // -------------------------------- back
+
     function back(ping) {
         mon.phase = 'back';
-        mon.seconds = (Date.now() - mon.startedAt) / 1000;
+        mon.backAt = Date.now();
+        mon.seconds = (mon.backAt - mon.startedAt) / 1000;
         mon.newBoot = ping.bootId || null;
         mon.without = !!ping.without;
         knownBoot = ping.bootId || knownBoot;
@@ -809,25 +843,15 @@
             closeDialog(true);
         }
         notify();
-        // The report: the server's own measure of the restart, and what it loaded.
         var which = mon;
-        (ping.without ? Promise.reject(new Error('no plugin')) : loadStatus()).then(function (s) {
-            var latest = s.History && s.History[0];
-            if (latest && latest.Seconds != null && latest.Kind !== 'first' && Date.parse(latest.ReadyUtc) > which.startedAt - 60000) {
-                which.seconds = latest.Seconds;
-            }
-            which.failed = (s.FailedPlugins || []).map(function (p) { return p.Name + ' ' + p.Version; });
-            which.stillWaiting = (s.WaitingPlugins || []).map(function (p) { return p.Name + ' ' + p.Version; });
-        }, function () {
-            which.failed = null; // not known: nothing said about the plugins
-            which.stillWaiting = [];
-        }).then(function () {
+        readReport(which).then(function () {
             if (mon !== which) {
                 return;
             }
             save();
             render();
-            if (OPT.reload) {
+            // Not without this plugin: the page loaded again wouldn't have this script, and what the card says would go.
+            if (OPT.reload && !which.without) {
                 which.reloadAt = Date.now() + T.reloadIn;
                 save();
                 render();
@@ -839,6 +863,44 @@
             } else {
                 showReport(which);
             }
+        });
+    }
+
+    // The report: the server's own measure of the restart, and what it loaded.
+    function readReport(which) {
+        return (which.without ? Promise.reject(new Error('no plugin')) : whenSignedIn().then(loadStatus)).then(function (s) {
+            var latest = s.History && s.History[0];
+            if (latest && latest.Kind !== 'first') {
+                if (Date.parse(latest.ReadyUtc) <= which.startedAt - 60000) {
+                    // It restarted before this page lost it (a computer asleep meanwhile): the time since isn't the restart's.
+                    if (which.kind === 'lost') {
+                        which.seconds = null;
+                        which.readyAt = latest.ReadyUtc;
+                    }
+                } else if (latest.Seconds != null) {
+                    which.seconds = latest.Seconds;
+                }
+            }
+            which.failed = (s.FailedPlugins || []).map(function (p) { return p.Name + ' ' + p.Version; });
+            which.stillWaiting = (s.WaitingPlugins || []).map(function (p) { return p.Name + ' ' + p.Version; });
+        }).then(null, function () {
+            which.failed = null; // not known: nothing said about the plugins
+            which.stillWaiting = [];
+        });
+    }
+
+    // A page loaded during the restart has jellyfin-web's sign-in only some time after this script: waited for, not for
+    // ever (signed out, or jellyfin-web gave up on the server that was gone; the page's reload may then have it).
+    function whenSignedIn() {
+        return new Promise(function (resolve) {
+            var left = 20;
+            (function wait() {
+                if (token() || !left--) {
+                    resolve();
+                } else {
+                    setTimeout(wait, T.poll);
+                }
+            })();
         });
     }
 
@@ -858,7 +920,7 @@
         which.reloadAt = null;
         save();
         render();
-        if (!(which.failed && which.failed.length) && !(which.stillWaiting && which.stillWaiting.length)) {
+        if (!which.without && !(which.failed && which.failed.length) && !(which.stillWaiting && which.stillWaiting.length)) {
             setTimeout(dismissIf(which), T.reportFor);
         }
     }
@@ -1089,15 +1151,41 @@
         location.reload();
     }
 
-    // The sign-in page, while maintenance mode is on (the page was served with m=1): say so before anyone tries.
+    // The sign-in page, while maintenance mode is on (the page was served with m=1): say so before anyone tries, until it
+    // is over. Not to someone signed in: before jellyfin-web has started, nobody seems to be.
+    var noticeTimer = null;
+    var noticeHidden = false; // by its ×, until someone signs in or out
+
+    function noticeFits() {
+        return client() && !token() && !elsewhere() && onSignInPage() && !noticeHidden && !mon;
+    }
+
     function signInNotice() {
-        if (!OPT.maint || token()) {
+        clearTimeout(noticeTimer);
+        if (!OPT.maint || document.hidden) {
+            return; // shown, it looks at once (below)
+        }
+        if (!client()) {
+            noticeTimer = setTimeout(signInNotice, 500);
             return;
         }
+        if (!noticeFits()) {
+            return; // again on the next page (prepare)
+        }
+        var again = function () {
+            clearTimeout(noticeTimer); // two looks out at once leave one timer
+            noticeTimer = setTimeout(signInNotice, T.maintPoll);
+        };
         get('ServerControlInterface/Maintenance').then(json).then(function (m) {
-            if (!m || !m.On || token() || mon) {
+            if (!m || !m.On) {
+                OPT.maint = false;
+                removeNotice();
                 return;
             }
+            if (!noticeFits()) {
+                return;
+            }
+            again();
             var el = cardEl();
             el.setAttribute('data-notice', '1');
             fill(el, '<div class="sciHead"><span class="sciDot"></span><b>Down for maintenance</b>' +
@@ -1105,8 +1193,17 @@
                 '<div class="sciDetail"><p>' + esc(m.Message || '') + '</p>' +
                 (m.UntilUtc ? '<p class="sciMuted">' + esc(untilWords(m.UntilUtc)) + '</p>' : '') +
                 '<p class="sciMuted">Only administrators can sign in right now.</p></div>');
-        }, function () { /* nothing to say */ });
+        }).catch(again); // a restart during maintenance: what it said stays
     }
+
+    function removeNotice() {
+        var notice = document.querySelector('#sciCard[data-notice]');
+        if (notice) {
+            notice.remove();
+        }
+    }
+
+    document.addEventListener('visibilitychange', signInNotice);
 
     // ---------------------------------------------------------------- the card
 
@@ -1193,9 +1290,11 @@
         if (mon.seconds != null) {
             html += '<p>' + (mon.kind === 'shutdown' ? 'Started again ' : 'Restarted in ') +
                 (mon.kind === 'shutdown' ? esc(duration(mon.seconds)) + ' after stopping.' : esc(duration(mon.seconds)) + '.') + '</p>';
+        } else if (mon.readyAt) {
+            html += '<p>It restarted at ' + esc(dayTime(new Date(mon.readyAt))) + '.</p>';
         }
         if (mon.without) {
-            html += '<p class="sciError">Server Control Interface didn\'t load after the restart.</p>';
+            html += '<p class="sciError">Server Control Interface didn\'t load after the restart.</p><p class="sciMuted">Dashboard › Plugins shows why.</p>';
         }
         if (mon.failed && mon.failed.length) {
             html += '<p class="sciError">' + (mon.failed.length === 1 ? 'A plugin failed to load:' : 'Plugins failed to load:') + '</p><ul>' +
@@ -1330,7 +1429,8 @@
             dismiss();
         } else if (what === 'hide') {
             if (!mon) {
-                removeCard(); // the sign-in page's notice: nothing else hides with it
+                noticeHidden = true; // the sign-in page's notice: nothing else hides with it
+                removeNotice();
             } else if (following()) {
                 cardHidden = true;
                 render();
@@ -1954,13 +2054,21 @@
     // The endpoint's refusal, in the dialog; verb: what Jellyfin's own button does instead.
     function sendFailed(d, verb) {
         return function (e) {
-            var gone = e && e.status === 404;
+            var code = e && e.status;
+            var gone = code === 404;
+            // No answer, or a proxy's that had none: the server may have taken it all the same. What it says now is asked
+            // for, and shown above (a restart scheduled after all, say).
+            var unknown = !code || code === 502 || code === 504;
             if (gone) {
                 OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
             }
             dialogFail(d, gone
                 ? 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.'
-                : 'The server didn\'t accept it (' + ((e && e.message) || 'no answer') + '). Nothing was changed.');
+                : unknown ? 'No answer came back, so the server may or may not have taken it. See above what it says now.'
+                    : 'The server didn\'t accept it (HTTP ' + code + '). Nothing was changed.');
+            if (unknown && dialog === d) {
+                fillDialog(d);
+            }
         };
     }
 
@@ -1989,7 +2097,7 @@
     // ---------------------------------------------------------------- the sidebar
 
     // jellyfin-web lists every plugin's pages under Plugins, whatever section they ask for (12.4's
-    // src/apps/dashboard/components/drawer/sections/PluginDrawerSection.tsx:53-63 reads no MenuSection). These ones are
+    // src/apps/dashboard/components/drawer/sections/PluginDrawerSection.tsx:47-57 reads no MenuSection). These ones are
     // about the server: copies of their links go beneath Dashboard, and the links themselves are hidden once the copies
     // are there. The settings page stays under Plugins, and so do all of them in a sidebar laid out another way.
     var MENU = /^#\/configurationpage\?name=ServerControl\w+$/; // Plugin.cs, GetPages
@@ -2066,13 +2174,21 @@
         try {
             saved = JSON.parse(sessionStorage.getItem(STORE));
         } catch (e) { /* none */ }
-        if (!saved || !saved.startedAt || Date.now() - saved.startedAt > 30 * 60 * 1000) {
+        if (!saved || !saved.startedAt || Date.now() - (saved.backAt || saved.startedAt) > 30 * 60 * 1000 || saved.without) { // without: this script is here again, so is the plugin
             save();
             return;
         }
         mon = saved;
         if (mon.phase === 'back' || mon.phase === 'report') {
-            showReport(mon); // reloaded by the card, or by hand once the server was back
+            // Reloaded by the card, or by hand once the server was back; what the plugins did asked now if it wasn't known.
+            var which = mon;
+            which.reloadAt = null;
+            render();
+            (which.failed ? Promise.resolve() : readReport(which)).then(function () {
+                if (mon === which) {
+                    showReport(which);
+                }
+            });
         } else if (ACTIVE[mon.phase]) {
             render();
             tick();
@@ -2086,6 +2202,11 @@
     function checkAdmin() {
         var c = client();
         if (!c || typeof c.getCurrentUserId !== 'function' || !token()) {
+            return Promise.resolve(admin);
+        }
+        if (elsewhere()) {
+            admin = false;
+            adminFor = null;
             return Promise.resolve(admin);
         }
         var user = c.getCurrentUserId();
@@ -2120,14 +2241,15 @@
             statusAt = 0;
             statusFloor = statusAsked;
             alertsShown = [];
+            noticeHidden = false;
             if (!following()) {
                 cardHidden = false;
             }
         }
-        var notice = t && document.querySelector('#sciCard[data-notice]');
-        if (notice) {
-            notice.remove();
+        if (t || !onSignInPage()) {
+            removeNotice();
         }
+        signInNotice();
         checkAdmin().then(function (isAdmin) {
             if (isAdmin === true && !knownBoot) {
                 get('ServerControlInterface/Ping').then(json).then(function (p) {
