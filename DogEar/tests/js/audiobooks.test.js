@@ -10132,6 +10132,36 @@ run(async () => {
         check('a book taken out of its series while the books missing from it are asked for: not listed on its page', answered === 1 && !doc.querySelector('.abp-book .abp-missing-row'), { answered });
         w.close();
     }
+    {
+        // ... an answer asked for before the page was drawn again is drawn all the same: the newer request may fail.
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Series/Missing': [{ Sequence: '2', Title: 'The Well of Ascension', Year: 2009 }] });
+        const getJSON = w.ApiClient.getJSON;
+        let asked = 0;
+        w.ApiClient.getJSON = url => (/Series\/Missing/.test(url) ? (++asked === 1 ? wait(2000).then(() => getJSON(url)) : wait(3000).then(REFUSED)) : getJSON(url));
+        await openBook2(doc);
+        await wait(500);
+        doc.querySelector('.abp-book [data-act="favorite"]').click();
+        await wait(5000);
+        check('a book\'s page drawn again while its missing books are asked for, the newer request failing: the first one\'s are listed',
+            asked === 2 && doc.querySelectorAll('.abp-book .abp-missing-row').length === 1, { asked });
+        w.close();
+    }
+    {
+        // ... but not one the last user asked for, on a page still open as another signs in.
+        let user = 'user1', answered = 0;
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Series/Missing': [{ Sequence: '2', Title: 'The Well of Ascension', Year: 2009 }] });
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getCurrentUserId = () => user;
+        w.ApiClient.getJSON = url => (/Series\/Missing/.test(url) ? wait(4000).then(() => { answered++; return getJSON(url); }) : getJSON(url));
+        await openBook2(doc);
+        await wait(300);
+        user = 'user2';
+        await waitFor(() => answered > 0, 6000);
+        await wait(100);
+        check('a book\'s page open as another user signs in: the last user\'s answer isn\'t drawn on it', answered === 1 && !!doc.querySelector('.abp-book') && !doc.querySelector('.abp-book .abp-missing-row'),
+            { answered, page: !!doc.querySelector('.abp-book') });
+        w.close();
+    }
     // The start watch rebuilt (dogear-start-lost-same-file's four gaps): what counts is a stream of the start's file asked
     // for since, and whether anything else was asked of playbackManager since.
     {

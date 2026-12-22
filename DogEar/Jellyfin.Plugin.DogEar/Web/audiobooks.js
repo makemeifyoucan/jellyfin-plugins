@@ -4224,24 +4224,27 @@
 
     // A part of a page (selector) filled by a request of its own, asked for at each draw of the page. What it last showed
     // (s.later) is drawn with the page: drawn again, or reopened by Back (openScreen), the page is as long as it was, and
-    // its place still fits. The answer is drawn when it differs, in a new box (draw adds listeners to it), and not once
-    // the page was drawn again: that draw's own answer comes.
+    // its place still fits. An answer is drawn when it differs, in the page's latest draw, while that asks the same and
+    // no newer answer has come (newestLoad), and for the user who asked (forgetUser gives the page a new s.later).
     function laterPart(s, path, query, selector, draw) {
-        var key = path + JSON.stringify(query), box = s.el.querySelector(selector), shown = s.later[key];
-        var fill = function () {
-            var fresh = box.cloneNode(false);
-            box.replaceWith(fresh);
-            box = fresh;
-            draw(box, JSON.parse(shown));
+        var later = s.later, key = path + JSON.stringify(query), box = s.el.querySelector(selector), shown;
+        var part = s.parts[path] = s.parts[path] || {}; // counts its loads, apart from the page's own
+        part.key = key;
+        part.show = function (answer) {
+            if (box.isConnected && answer !== shown) {
+                shown = later[key] = answer;
+                var fresh = box.cloneNode(false); // draw adds listeners to it
+                box.replaceWith(fresh);
+                box = fresh;
+                draw(box, JSON.parse(answer));
+            }
         };
-        if (shown) {
-            fill();
+        if (later[key]) {
+            part.show(later[key]);
         }
-        api.get(path, query).then(function (answer) {
-            var now = JSON.stringify(answer || []);
-            if (box.isConnected && now !== shown) {
-                shown = s.later[key] = now;
-                fill();
+        newestLoad(part, api.get(path, query)).then(function (answer) {
+            if (later === s.later && part.key === key) {
+                part.show(JSON.stringify(answer || []));
             }
         }, function () {});
     }
@@ -4455,6 +4458,7 @@
         var top = topScreen(), was = opts.replay && places[s.key];
         s.place = was ? was.y : 0; // gone to once it has drawn (toPlace)
         s.later = was ? was.later : {}; // see laterPart
+        s.parts = {};
         if (!top) {
             // Reopened from another address, Jellyfin's page under it is built anew or shown again: back to where it was
             // then. By Forward from that page, it is where it is now.
