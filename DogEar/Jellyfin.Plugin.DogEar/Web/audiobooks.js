@@ -755,6 +755,11 @@
         return !!d && state.endHandledFor === d.Book.Id;
     }
 
+    // Whether the book has ended at its skipped end credits, which play on unheard until the next book starts (bookEnded).
+    function creditsUnheard() {
+        return !!(state.goingOn && state.goingOn.silent && state.playing);
+    }
+
     // Whether nothing was asked for since a book's end (goingOn), in DogEar or in Jellyfin, a Stop included: the next book
     // would undo it.
     function nextStands(g) {
@@ -1297,8 +1302,21 @@
             } else {
                 sleepJumped();
             }
+            backFromEnd();
         }
         tickSoon();
+    }
+
+    // A move back into the book while its skipped end credits play unheard (bookEnded): it plays on from there, heard, and
+    // the next book doesn't start over it.
+    function backFromEnd() {
+        var d = state.detail;
+        if (creditsUnheard() && state.goingOn.book.Book.Id === d.Book.Id && bookPos() < endMoments(d).reset) {
+            state.goingOn = null;
+            dropPlan();
+            endFade();
+            endAgain(d);
+        }
     }
 
     // The loaded book's files by item id (normalized), built once per book: the player looks a file up on every event.
@@ -1371,7 +1389,7 @@
         seekLandedInPlan = false; // a jump to test once a start plays: none will, here
         if (goesOn) {
             state.goingOn.stopped = true;
-            pauseSleep(); // the timer goes on with the next book (settleNext), as from skipped end credits
+            pauseSleep(); // the timer waits for the next book (settleNext)
         } else {
             clearSleep();
         }
@@ -1524,12 +1542,10 @@
     // The book is over (played to the end, at the start of skipped end credits, or "Start now" in Up next): mark it
     // finished, then start the next book of the series if there is one. If it still plays (at the end credits, not at
     // its stop: onStopped), with no next book, playback stops there, unless a start of another book is on its way (it
-    // replaces the book, and a Stop would stop it too). With one, the credits play on unheard until it starts (silent: the
-    // server answers twice first). Not paused: that would pass for the listener's Pause. Not stopped: Jellyfin's Now
-    // Playing closes at a stop with nothing next (remotecontrol.js:561-569 at 12.4). markOnly: the book is only marked finished, as the listener stopped
-    // it, or Jellyfin's queue goes on to an item that isn't one of its files (queuedAfter), at its stop or at its skipped
-    // end credits (creditsEnd), which plays instead. (The server doesn't let Jellyfin's stop report that follows reopen it, see
-    // BookService.JustFinished.) Gives whether a next book is to start.
+    // replaces the book, and a Stop would stop it too). markOnly: the
+    // book is only marked finished, as the listener stopped it, or Jellyfin's queue goes on to an item that isn't one of its
+    // files (queuedAfter), at its stop or at its skipped end credits (creditsEnd), which plays instead. (The server doesn't
+    // let Jellyfin's stop report that follows reopen it, see BookService.JustFinished.) Gives whether a next book is to start.
     function bookEnded(markOnly) {
         var d = state.detail;
         if (!d || endHandled(d)) {
@@ -1543,8 +1559,11 @@
         var going = state.goingOn = next && { book: d, picks: hub.picks(), planned: state.planned, plan: null, silent: false, stopped: false };
         if (!markOnly && state.playing && audioEl() && !planPending()) {
             if (next) {
+                // The credits play on unheard until it starts (the server answers twice first). Not paused: that would pass
+                // for the listener's Pause. Not stopped: Jellyfin's Now Playing closes at a stop with nothing next
+                // (remotecontrol.js:561-569 at 12.4). Limit: iOS keeps a page from setting the volume, and they are heard.
                 going.silent = true;
-                endFade();
+                hub.setGain(0);
             } else {
                 askStop();
                 toast('Finished: ' + d.Book.Title);
@@ -2794,7 +2813,7 @@
     // fade picks up again from there. The fade is the player's own share of the listener's volume, never saved as theirs.
     // Not while a book plays its skipped end credits unheard (bookEnded).
     function endFade() {
-        hub.setGain(state.goingOn && state.goingOn.silent && state.playing ? 0 : 1);
+        hub.setGain(creditsUnheard() ? 0 : 1);
     }
 
     function clearSleep() {
@@ -3042,7 +3061,7 @@
         var due = false;
         if (sleep.mode === 'time') {
             var left = sleepLeft(sleep);
-            if (left < 10000 && left > 0 && !state.goingOn) {
+            if (left < 10000 && left > 0 && !creditsUnheard()) {
                 hub.setGain(Math.max(0.05, left / 10000)); // fade out over the last 10 s
             }
             due = left <= 0;
@@ -3173,7 +3192,7 @@
                     fileEnded = false;
                     return planPending() && state.planned.file ? undefined : pass();
                 }
-                if (next && audioEl() && state.goingOn && state.goingOn.silent) {
+                if (next && audioEl() && creditsUnheard()) {
                     return; // the book has ended, the next one on its way (bookEnded): not on into its credits' own file
                 }
                 if (audioEl() || remoteOn() || planPending()) {
@@ -5262,7 +5281,7 @@
     function markListened(b, c) {
         var to = chapterEnd(c), here = playingBook(b.Id) && !otherStart(), d = state.detail;
         var credits = here ? skippedCreditsStart(d) : -1;
-        // A file Jellyfin hasn't measured counts for nothing in the book's length: the end isn't known then.
+        // A file Jellyfin hasn't measured counts for nothing in the book's length: with one from here on, its end isn't known.
         var whole = here && to >= (credits >= 0 ? credits : d.Book.DurationTicks) - TICKS && d.Files.slice(c.FileIndex).every(function (f) { return f.RuntimeTicks > 0; });
         var asked = whole ? api.post('Books/' + b.Id + '/Finished') : api.post('Books/' + b.Id + '/Position', null, { BookPositionTicks: to });
         if (whole) {

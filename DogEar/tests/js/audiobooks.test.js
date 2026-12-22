@@ -13074,6 +13074,21 @@ run(async () => {
             && !!el && !el.paused && el.volume === 1 && !nextStarted(t.calls) && /^29:/.test(sleepLabelOf(t)), Object.assign({ label: sleepLabelOf(t), volume: el && el.volume, paused: el && el.paused }, atEnd(t)));
         t.w.close();
     }
+    for (const asked of ['Finished', 'Play']) {
+        // ... a chapter in the same file: heard, and not replaced by the next book, before the server answers or after
+        const t = await credBook(28 * 60 - 5);
+        await openQueue(t.w);
+        intercept(t, asked === 'Play' ? /book6\/Play/ : /\/Finished/, go => wait(3000).then(go));
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        await wait(300);
+        t.doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await wait(500);
+        const heard = t.a.volume;
+        await wait(5000);
+        check(`a chapter in the same file picked while the server is asked for the next book (${asked}): it plays, heard, and no next book`,
+            heard === 1 && playingItem(t) === CRED && !t.a.paused, Object.assign({ heard }, atEnd(t)));
+        t.w.close();
+    }
     {
         // ... Next then (the lock screen, a headset) does nothing: the credits' own file doesn't play, the next book does
         const t = await setup('#/home', Object.assign({}, CRED_ROUTES, SPLIT_ROUTES, { 'Audiobooks/Books/book5': Object.assign({}, SPLIT, { HasEmbeddedChapters: false }) }));
@@ -13092,9 +13107,7 @@ run(async () => {
     {
         // ... that file's own end meanwhile, in a book DogEar started: jellyfin-web goes on to the credits' file, unheard, and
         // the next book still comes
-        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { 'Audiobooks/Books/book5': Object.assign({}, SPLIT, { HasEmbeddedChapters: false }) },
-            Object.assign({}, SPLIT_ROUTES, { 'Audiobooks/Books/book5': Object.assign({}, SPLIT, { HasEmbeddedChapters: false }) }),
-            { __play: (plan, q) => (q.chapterIndex != null ? atChapter(SPLIT)(plan, q) : plan) }));
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, SPLIT_ROUTES, { 'Audiobooks/Books/book5': Object.assign({}, SPLIT, { HasEmbeddedChapters: false }), __play: atChapter(SPLIT) }));
         await addAudio(t.w, SPLIT_IDS[0], 60);
         await wait(300);
         await openQueue(t.w);
