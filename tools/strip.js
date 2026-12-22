@@ -1,7 +1,7 @@
 // The rule a plugin's device scripts reach devices by, without their comments: strip() and the helpers
 // tools/check-served.js's checks share with it (kept(), opening()), and the list of a plugin's scripts those checks
-// read (scripts(), which tools/check-organization.js reads too). The build runs it on every script marked
-// Strip="true" (tools/strip-scripts.targets: the command at the end), so it needs no npm package: ./build.sh
+// read (scripts(), which tools/check-organization.js reads too). The build runs it on every script a
+// plugin embeds (tools/strip-scripts.targets: the command at the end), so it needs no npm package: ./build.sh
 // --no-tests installs none.
 'use strict';
 const fs = require('fs');
@@ -10,7 +10,7 @@ const path = require('path');
 // ---------------------------------------------------------------- the rule
 
 // .NET's string.Trim() set (char.IsWhiteSpace): JavaScript's \s, less U+FEFF, plus U+0085. The rule began in the
-// plugins' C#, and a plugin that strips in its own code still trims with it.
+// plugins' C#.
 const WHITE = '[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
 const LEADING = new RegExp(`^${WHITE}+`);
 const TRAILING = new RegExp(`${WHITE}+$`);
@@ -107,7 +107,7 @@ function scripts(folder) {
 module.exports = { strip, kept, opening, withoutBom, scripts };
 
 // Whether <file> is one of the scripts tools/check-served.js checks: scripts() of a plugin's folder (one with a
-// build.yaml, beside tools/), so a marked script that check passes over is refused rather than stripped unchecked.
+// build.yaml, beside tools/), so an embedded script that check passes over is refused rather than stripped unchecked.
 // Folders and files are matched as the same file on disk (device and inode), not by name: MSBuild's path keeps the case
 // it was written in, which a filesystem that ignores case (macOS's, Windows') still finds. <file> itself is taken as
 // it is (lstat), so a link to a script isn't the script; scripts() walks no link, so a file under a linked folder is
@@ -128,7 +128,7 @@ function checked(file) {
 }
 
 // STRIP_IN=<in> STRIP_OUT=<out> node tools/strip.js: writes strip() of <in> to <out>, as the build runs it for each
-// script marked Strip="true" (tools/strip-scripts.targets; the paths go through the environment so that no shell reads
+// script a plugin embeds (tools/strip-scripts.targets; the paths go through the environment so that no shell reads
 // them). <in> must be one checked() lists, and UTF-8, a byte order mark left out (one in UTF-16 stops it, where a
 // StreamReader would have read it). It writes a temporary file beside <out>, named by its process, and renames it, so a
 // run cut short leaves no partial <out> for a later build to take as up to date; a failed one removes it. A failure is

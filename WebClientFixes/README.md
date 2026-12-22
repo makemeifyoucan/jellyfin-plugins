@@ -9,8 +9,8 @@ Jellyfin still needs each fix, and turns off the ones it no longer needs (see [A
 
 ## Install
 
-1. In Jellyfin, Dashboard › Plugins › Repositories, add the plugin repository (`https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`),
-   then install **Web Client Fixes** from the Catalog and restart Jellyfin. By hand instead: unzip
+1. In Jellyfin, open Dashboard › Plugins › Manage Repositories and add the plugin repository (`https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`),
+   then install **Web Client Fixes** on the Plugins page (under *Available*) and restart Jellyfin. By hand instead: unzip
    `webclientfixes_<version>.zip` from the Releases page into a new folder `WebClientFixes_<version>` in Jellyfin's
    `plugins` folder and restart. Coming from 1.0.x: delete the old `WebClientFixes_1.0.x` folder first (public releases
    are numbered from 0.9, so Jellyfin won't offer them as an update); the settings carry over. Installing an older
