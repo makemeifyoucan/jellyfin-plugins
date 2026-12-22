@@ -59,12 +59,16 @@ public sealed class ScanState : IDisposable
         }
     }
 
-    /// <summary>True when the file was already checked for chapters in this state (same stamp).</summary>
-    public bool ChaptersChecked(Guid fileId, string stamp)
+    /// <summary>
+    /// True when the file was already checked for chapters in this state (same stamp). With <paramref name="anySidecars"/>
+    /// the stamp has no side-cars' times (they follow it, each after a ':'), and one with any is the same.
+    /// </summary>
+    public bool ChaptersChecked(Guid fileId, string stamp, bool anySidecars = false)
     {
         lock (_lock)
         {
-            return _data.Chapters.TryGetValue(fileId, out var s) && s == stamp;
+            return _data.Chapters.TryGetValue(fileId, out var s)
+                && (s == stamp || (anySidecars && s.StartsWith(stamp + ":", StringComparison.Ordinal)));
         }
     }
 

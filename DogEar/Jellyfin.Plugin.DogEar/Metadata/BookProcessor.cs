@@ -178,9 +178,11 @@ public sealed class BookProcessor
             }
 
             // Already looked, and neither the file, its folder (a side-car added), its side-cars nor the ASIN changed since.
-            var stamp = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin) + SidecarTimes(file.Path, book.Files.Count == 1);
+            // A side-car out of reach for now says nothing: the rest decides, so its chapters aren't replaced meanwhile.
+            var sidecars = SidecarTimes(file.Path, book.Files.Count == 1);
+            var stamp = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin) + sidecars;
             var look = file.Id + "|" + stamp;
-            if (_state.ChaptersChecked(file.Id, stamp) || _unasked.TryGet(look, out _))
+            if (_state.ChaptersChecked(file.Id, stamp, anySidecars: sidecars is null) || _unasked.TryGet(look, out _))
             {
                 continue;
             }
@@ -191,7 +193,7 @@ public sealed class BookProcessor
             }
             catch (SourceUnavailableException ex)
             {
-                _logger.LogDebug(ex, "The chapters of {Name} couldn't be read or asked for", file.Name);
+                _logger.LogDebug(ex, "Audible's chapters couldn't be asked for {Name}", file.Name);
                 _unasked.Set(look, true);
                 continue;
             }
@@ -200,8 +202,8 @@ public sealed class BookProcessor
                 _logger.LogDebug(ex, "Could not read chapters for {Name}", file.Name);
             }
 
-            // Marked once the look is over (a cancelled one, or one that couldn't read a side-car or ask Audible, is
-            // retried; any other failed one isn't repeated).
+            // Marked once the look is over (a cancelled one, or one Audible couldn't be asked in, is retried; any other
+            // failed one isn't repeated).
             _state.MarkChaptersChecked(file.Id, stamp);
         }
     }
@@ -242,13 +244,7 @@ public sealed class BookProcessor
         IReadOnlyList<ParsedChapter> parsed = Array.Empty<ParsedChapter>();
         if (Plugin.Config.ReadSidecarChapters)
         {
-            parsed = ReadSidecar(file.Path, book.Files.Count == 1, out var unread);
-            if (parsed.Count < 2 && unread && _chapters.GetChapters(file.Id).Count > 1)
-            {
-                // Out of reach for now (a link to a mount that is down): Audible's don't replace the chapters imported
-                // from it, and it is read once it can be.
-                throw new SourceUnavailableException("A side-car of " + file.Name + " can't be read");
-            }
+            parsed = ReadSidecar(file.Path, book.Files.Count == 1);
         }
 
         if (parsed.Count < 2 && Plugin.Config.UseAudibleChapters && book.Files.Count == 1 && !string.IsNullOrWhiteSpace(bookAsin))
@@ -320,8 +316,8 @@ public sealed class BookProcessor
 
     // The times of the file's side-cars, for its stamp: most editors save a corrected one in place, which leaves the
     // folder's own time as it was. Empty when it has none, so the stamps kept from before side-cars counted stand, and
-    // those files aren't looked at (nor Audible asked) again.
-    private string SidecarTimes(string audioPath, bool onlyFileInBook)
+    // those files aren't looked at (nor Audible asked) again. Null when one is out of reach (a link to a mount that is down).
+    private string? SidecarTimes(string audioPath, bool onlyFileInBook)
     {
         var times = string.Empty;
         if (!Plugin.Config.ReadSidecarChapters)
@@ -334,12 +330,18 @@ public sealed class BookProcessor
             try
             {
                 // A link's own time doesn't move with its target's.
-                var changed = File.ResolveLinkTarget(path, returnFinalTarget: true)?.LastWriteTimeUtc ?? File.GetLastWriteTimeUtc(path);
-                times += ":" + changed.Ticks.ToString(CultureInfo.InvariantCulture);
+                var read = File.ResolveLinkTarget(path, returnFinalTarget: true) ?? new FileInfo(path);
+                if (!read.Exists)
+                {
+                    return null;
+                }
+
+                times += ":" + read.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogDebug(ex, "Could not read the time of {Path}", path);
+                return null;
             }
         }
 
@@ -402,10 +404,8 @@ public sealed class BookProcessor
         return candidates.Distinct().Where(File.Exists);
     }
 
-    // unread: one of its side-cars couldn't be read.
-    private IReadOnlyList<ParsedChapter> ReadSidecar(string audioPath, bool onlyFileInBook, out bool unread)
+    private IReadOnlyList<ParsedChapter> ReadSidecar(string audioPath, bool onlyFileInBook)
     {
-        unread = false;
         foreach (var path in SidecarPaths(audioPath, onlyFileInBook))
         {
             try
@@ -426,7 +426,6 @@ public sealed class BookProcessor
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                unread = true;
                 _logger.LogDebug(ex, "Could not read {Path}", path);
             }
         }
