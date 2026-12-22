@@ -2633,12 +2633,17 @@ SetFavorite(user, mcRep, false);
 // The other way for a file: one that came back to an earlier path has that path's id again, and Jellyfin its newer data.
 SetFavorite(user, mcItems[0], true);
 userData[(user.Id, mcItems[0].Id)] = new UserItemData { Key = mcItems[0].Id.ToString() };
+Check("convert record: a favourite counts when the file's item has left the library, which leaves only the index's old copy", svc.IsFavoriteToRecord(user, OneFileBook(mcItems[0], mcDir, "Many Parts"), ref mcIndexOnly));
+allItems.Add(mcItems[0]);
 Check("convert record: a favourite Jellyfin says was taken off a file doesn't count, though DogEar has it", !svc.IsFavoriteToRecord(user, OneFileBook(mcItems[0], mcDir, "Many Parts"), ref mcIndexOnly));
+allItems.Remove(mcItems[0]);
 SetFavorite(user, mcItems[0], false);
 // Jellyfin's flag alone, given back to a file or folder that returned: no UserDataSaved, so DogEar's set doesn't have it.
 userData[(user.Id, mcRep.Id)] = new UserItemData { Key = mcRep.Id.ToString(), IsFavorite = true };
+folders.Add(mcRep);
 Check("combine to Opus: starts", await combiner.StartAsync(mcBook, true, AudioFormat.Opus, default) is null);
 var mcStatus = await Done(mcBook.Id);
+folders.Remove(mcRep);
 var mcOut = Path.Combine(mcDir, "Many Parts.m4b");
 var mcProbe = await ProbeAll(mcOut);
 Check("combine to Opus: one Opus m4b with a chapter per file", mcStatus.State == "done" && Audio(mcProbe) == "opus 48000 1" && Chapters(mcProbe) == "01 Start|02 End" && Math.Abs(Seconds(mcProbe) - 14) < 0.5,

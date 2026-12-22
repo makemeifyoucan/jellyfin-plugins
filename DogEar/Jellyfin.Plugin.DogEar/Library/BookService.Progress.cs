@@ -305,8 +305,8 @@ public sealed partial class BookService
     }
 
     // For a convert's record. A read that fails (Jellyfin's database locked: each try waits out its timeout) doesn't fail
-    // the convert, which asks after its whole encode, nor is it tried again for every file and user (indexOnly): null, and
-    // what is known without Jellyfin stands in, as the index's copy does for an item gone from the library.
+    // the convert, which asks after its whole encode, nor is it tried again for every file and user (indexOnly). Null then,
+    // and for an item gone from the library: what is known without Jellyfin stands in.
     private UserItemData? TryLiveUserData(User user, Book book, BaseItem item, ref bool indexOnly)
     {
         if (indexOnly)
@@ -316,7 +316,7 @@ public sealed partial class BookService
 
         try
         {
-            return LiveUserData(user, item, out _);
+            return _library.GetItemById(item.Id) is { } live ? _userData.GetUserData(user, live) : null;
         }
         catch (Exception ex)
         {
