@@ -7565,7 +7565,13 @@ async function speedChanges(fixes, opts = {}) {
             ['back-place: Lyrics with times, which go to the line being sung by themselves: left alone', [async p => {
                 await p.open('#/lyrics', 'lyricPage', 2000, '<div class="lyricsLine dynamicLyric"></div>'); await p.scroll(694);
                 await p.open('#/details?id=a', 'itemDetailPage', 900);
-                p.back(); p.put('lyricPage', 2000); await p.scroll(1000);
+                p.back(); p.put('lyricPage', 2000, '<div class="lyricsLine dynamicLyric"></div>'); await p.scroll(1000);
+            }], r => r.p.y === 1000 && r.p.heard === r.p.listening],
+            ['back-place: Lyrics left without times, come back to with (the next song\'s): left alone', [async p => {
+                await p.open('#/lyrics', 'lyricPage', 2000, '<div class="lyricsLine"></div>'); await p.scroll(694);
+                await p.open('#/details?id=a', 'itemDetailPage', 900);
+                p.back(); p.put('lyricPage', 800); await sleep(200);
+                const el = p.doc.querySelector('.page'); el.innerHTML = '<div class="lyricsLine dynamicLyric"></div>'; p.grow(el, 2000); await p.scroll(1000);
             }], r => r.p.y === 1000 && r.p.heard === r.p.listening],
             ['back-place: Lyrics without times: put back', [async p => {
                 await p.open('#/lyrics', 'lyricPage', 2000, '<div class="lyricsLine"></div>'); await p.scroll(694);

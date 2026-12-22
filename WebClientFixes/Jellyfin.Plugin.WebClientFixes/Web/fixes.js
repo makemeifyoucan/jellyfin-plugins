@@ -5502,7 +5502,7 @@
     function keepPlace() {
         var page = placeDue || layoutIs('tv') ? null : shownPage();
         var entry = page && window.navigation.currentEntry;
-        if (!entry || page.getElementsByClassName('dynamicLyric').length) {
+        if (!entry) {
             return;
         }
         places.delete(entry.key); // to the end: the first is the one scrolled longest ago
@@ -5628,6 +5628,10 @@
     // already, it waits for the next change.
     function tryPlace(due, still) {
         if (!placeReady(due)) {
+            return;
+        }
+        if (due.page.getElementsByClassName('dynamicLyric').length) {
+            endPlace(); // Lyrics with times: at the line being sung, whatever song it was left on
             return;
         }
         var y = due.place.y, from = window.scrollY, judged = still && !due.restored;
