@@ -78,7 +78,7 @@ run(async () => {
         check('an update: its version, repository and day', /1\.2\.0\.0/.test(beta.cells[2].textContent) && /From Mine, .*2026/.test(beta.cells[2].textContent) && !!beta.cells[2].querySelector('.sciDot'), beta.cells[2].textContent);
         check('an update: each version\'s changes under What\'s new, as text', /What's new1\.2\.0\.0<img src=x> new1\.1\.0\.0It doesn't say\./.test(beta.cells[2].textContent) && !doc.querySelector('img'), beta.cells[2].textContent);
         check('a plugin\'s name opens Jellyfin\'s page for it', beta.querySelector('a').getAttribute('href') === '#/dashboard/plugins/b2?name=Beta%20%3Cb%3E');
-        check('an update Jellyfin installs by itself says so, not for a plugin turned off (the task skips it)', /installs it by itself/.test(row('Theta').textContent) && !/installs it by itself/.test(row('Delta').textContent));
+        check('an update Jellyfin installs by itself says so, not for a plugin turned off (the task skips it)', /updates this plugin by itself/.test(row('Theta').textContent) && !/updates this plugin by itself/.test(row('Delta').textContent));
         check('a plugin turned off says so', /Turned off/.test(row('Delta').cells[1].textContent));
         check('up to date, in no repository, and a version for a newer Jellyfin', /Up to date/.test(row('Alpha').textContent) && /In none of your repositories/.test(row('Epsilon').textContent) &&
             /4\.0\.0\.0 needs Jellyfin 13\.0\.0\.0 or later/.test(row('Zeta').textContent) && !/Up to date/.test(row('Zeta').textContent));
@@ -186,10 +186,10 @@ run(async () => {
         const apart = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha'), plugin('e5', 'Epsilon', { Listed: false }), plugin('g7', 'Eta', { Listed: false, Removed: true, Waiting: true })] }));
         check('a plugin in none of the repositories: said, and not everything is up to date', apart.text('sciVerdict') === 'No updates found, but not everything could be checked' && apart.text('sciFindings') === '1 plugin is in none of your repositories, so its updates can\'t be seen here.', apart.text('sciVerdict') + apart.text('sciFindings'));
         apart.close();
-        const beside = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha', { Held: '2.5.0.0', Beside: [{ Name: 'Alpha', Version: '3.0.0.0', Status: 'Malfunctioned' }, { Name: 'Alpha', Version: '2.0.0.0', Status: 'Disabled' }] })] }));
+        const beside = await open(Object.assign({}, base, { Plugins: [plugin('a1', 'Alpha', { Held: '2.5.0.0', AutoUpdate: true, Beside: [{ Name: 'Alpha', Version: '3.0.0.0', Status: 'Malfunctioned' }, { Name: 'Alpha', Version: '2.0.0.0', Status: 'Disabled' }] })] }));
         const cells = beside.row('Alpha').cells;
         check('newer versions installed beside the one that runs: failed, or turned off, and not said to be up to date', /3\.0\.0\.0 is installed too, but failed to load\..*2\.0\.0\.0 is installed too, but turned off\./.test(cells[1].textContent) &&
-            /Nothing newer than 3\.0\.0\.0\s*2\.5\.0\.0 isn't offered: a newer version, 3\.0\.0\.0, is installed\.$/.test(cells[2].textContent) && beside.text('sciVerdict') === 'No updates found', beside.row('Alpha').textContent + beside.text('sciVerdict'));
+            /Nothing newer than 3\.0\.0\.0\s*2\.5\.0\.0 isn't offered: a newer version, 3\.0\.0\.0, is installed\.\s*Jellyfin's Update Plugins task updates this plugin by itself\.$/.test(cells[2].textContent) && beside.text('sciVerdict') === 'No updates found', beside.row('Alpha').textContent + beside.text('sciVerdict'));
         beside.close();
         const none = await open(Object.assign({}, base, { Plugins: [] }));
         check('no plugins', none.text('sciPlugins') === 'No plugins installed.');

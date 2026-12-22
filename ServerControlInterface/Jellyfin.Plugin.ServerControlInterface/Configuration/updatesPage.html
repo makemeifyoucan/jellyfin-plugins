@@ -167,7 +167,6 @@
                 if (update) {
                     var released = day(update.ReleasedUtc);
                     html = '<p>' + dot(esc(update.Version)) + '</p>' + second('From ' + list(update.Repositories).map(name).join(' and ') + (released ? ', ' + released : '')) +
-                        (p.AutoUpdate && !p.Disabled ? second('Jellyfin\'s Update Plugins task installs it by itself.') : '') +
                         '<details><summary class="button-link focusable">What\'s new</summary>' + list(p.Notes).map(function (n) {
                             return '<p><b>' + esc(n.Version) + '</b></p><p class="sciChanges">' + esc(n.Changes || 'It doesn\'t say.') + '</p>';
                         }).join('') + '</details>';
@@ -178,6 +177,11 @@
                 }
                 if (p.Held) {
                     html += second(p.Held + ' isn\'t offered: a newer version, ' + p.Beside[0].Version + ', is installed.');
+                }
+                // The task looks only for something newer than the copy that runs: it may install a version held back here too
+                // (12.4's InstallationManager.cs:501-520).
+                if ((update || p.Held) && p.AutoUpdate && !p.Disabled) {
+                    html += second('Jellyfin\'s Update Plugins task updates this plugin by itself.');
                 }
                 return html + (later ? second(later.Version + ' needs Jellyfin ' + later.Needs + ' or later.') : '');
             }
