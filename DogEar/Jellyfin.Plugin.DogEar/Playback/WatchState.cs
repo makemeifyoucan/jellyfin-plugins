@@ -87,6 +87,9 @@ public sealed class WatchState : IDisposable
     /// </summary>
     public void ReadFavorites(User user) => _ = Favorites(user);
 
+    /// <summary>Raised with the user, the item and whether it is a favourite, at each save of the user's data for a book's file or folder.</summary>
+    public event Action<Guid, Guid, bool>? FavoriteSaved;
+
     public void Dispose() => _userData.UserDataSaved -= OnSaved;
 
     private HashSet<Guid>? Favorites(User user) => _favorites.TryGetValue(user.Id, out var set) ? set : LoadFavorites(user);
@@ -195,6 +198,8 @@ public sealed class WatchState : IDisposable
                     }
                 }
             }
+
+            FavoriteSaved?.Invoke(e.UserId, e.Item.Id, ud.IsFavorite);
         }
     }
 

@@ -117,6 +117,7 @@ public sealed partial class M4bCombiner : IHostedService, IDisposable
                 _runningFile.Settle(read, 0);
             }
         });
+        _books.FavoriteSaved += OnFavoriteSaved; // until Stop
     }
 
     public Task StartAsync(CancellationToken cancellationToken)

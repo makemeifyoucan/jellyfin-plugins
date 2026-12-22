@@ -71,11 +71,12 @@ public static class WatchSync
     /// Jellyfin has it as one already: Jellyfin gives a new item what it kept of a removed one with the same tags without
     /// raising UserDataSaved (ItemPersistenceService.ReattachUserDataAsync, v12.4 line 221), so WatchState hears of it here.
     /// </summary>
-    public static void PushFavorite(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item) =>
+    /// <returns>Whether it didn't fail: a favourite is kept nowhere but in Jellyfin, so the caller tries again later.</returns>
+    public static bool PushFavorite(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item) =>
         Update(users, userData, live, logger, userId, item, "favourite mark", ud => ud.IsFavorite = true);
 
-    // Saves the user's data on the live item when change says it changed it.
-    private static void Update(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item, string what, Func<UserItemData, bool> change)
+    // Saves the user's data on the live item when change says it changed it. False when that failed.
+    private static bool Update(IUserManager users, IUserDataManager userData, Func<BaseItem, BaseItem> live, ILogger logger, Guid userId, BaseItem item, string what, Func<UserItemData, bool> change)
     {
         try
         {
@@ -84,10 +85,13 @@ public static class WatchSync
             {
                 userData.SaveUserData(user, item, ud, UserDataSaveReason.Import, CancellationToken.None);
             }
+
+            return true;
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "DogEar couldn't copy the {What} to {Item}", what, item.Id); // once only: not tried again
+            logger.LogWarning(ex, "DogEar couldn't copy the {What} to {Item}", what, item.Id); // a place or a played mark isn't tried again
+            return false;
         }
     }
 }

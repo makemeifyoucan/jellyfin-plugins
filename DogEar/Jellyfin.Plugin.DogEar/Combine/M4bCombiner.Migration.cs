@@ -50,7 +50,7 @@ public sealed partial class M4bCombiner
                 m.Positions.Add(new PendingPosition { UserId = user.Id, BookPositionTicks = rp.BookPositionTicks, Finished = rp.IsFinished, LastActivityUtc = rp.LastActivityUtc ?? ResumeCalculator.PlayedWithoutDate });
             }
 
-            if (_books.IsFavorite(user, book))
+            if (_books.IsFavoriteNow(user, book, ref indexOnly))
             {
                 m.Favorites.Add(user.Id);
             }
@@ -214,10 +214,7 @@ public sealed partial class M4bCombiner
         // A book that kept its id (several files, each converted) kept its favourites, and one taken off meanwhile stays off.
         if (book.Id != m.OldBookId)
         {
-            foreach (var userId in m.Favorites)
-            {
-                WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, userId, book.Representative);
-            }
+            MoveFavorites(m, book);
         }
 
         MoveBookmarks(m, book);
@@ -298,6 +295,48 @@ public sealed partial class M4bCombiner
         }
 
         return !_pendingUnsaved;
+    }
+
+    // One that can't be saved (Jellyfin's database busy) waits for the next rebuild, in a record of its own: everything
+    // else has moved.
+    private void MoveFavorites(PendingMigration m, Book book)
+    {
+        var failed = m.Favorites.Where(userId => !WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, userId, book.Representative)).ToList();
+        if (failed.Count == 0)
+        {
+            return;
+        }
+
+        lock (_pendingLock)
+        {
+            _pending.Add(new PendingMigration { Id = m.Id, NewPath = m.NewPath, NewPaths = m.NewPaths, OldBookId = m.OldBookId, CreatedUtc = m.CreatedUtc, Favorites = failed });
+            SavePending();
+        }
+    }
+
+    // The book page lists the old files until the rescan (MoveBookmarks): a favourite added or taken off there meanwhile.
+    private void OnFavoriteSaved(Guid userId, Guid itemId, bool on)
+    {
+        lock (_pendingLock)
+        {
+            var changed = _pending.Where(m => m.OldBookId == itemId && m.Favorites.Contains(userId) != on).ToList();
+            foreach (var m in changed)
+            {
+                if (on)
+                {
+                    m.Favorites.Add(userId);
+                }
+                else
+                {
+                    m.Favorites.Remove(userId);
+                }
+            }
+
+            if (changed.Count > 0)
+            {
+                SavePending();
+            }
+        }
     }
 
     // Each user's bookmarks as they are now, not as recorded: the book page lists the old files until the index holds the

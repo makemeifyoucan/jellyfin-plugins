@@ -77,6 +77,35 @@ public sealed partial class BookService
     /// <summary>Whether the user marked the book of this id a favourite: also one that has left the library since their favourites were read.</summary>
     public bool IsFavorite(User user, Guid bookId) => _watch.IsFavorite(user, bookId);
 
+    /// <summary>
+    /// <see cref="IsFavorite(User, Book)"/>, asked of Jellyfin itself: a flag Jellyfin gave back to an item that returned
+    /// (<see cref="WatchSync.PushFavorite"/>) isn't known otherwise. <paramref name="indexOnly"/> as in <see cref="PlayedMarks"/>.
+    /// </summary>
+    public bool IsFavoriteNow(User user, Book book, ref bool indexOnly)
+    {
+        if (!indexOnly)
+        {
+            try
+            {
+                return LiveUserData(user, book.Representative, out _) is { IsFavorite: true };
+            }
+            catch (Exception ex)
+            {
+                indexOnly = true;
+                _logger.LogWarning(ex, "Could not read favourites from Jellyfin for {Book}; what DogEar knew of them is used", book.Title);
+            }
+        }
+
+        return IsFavorite(user, book);
+    }
+
+    /// <inheritdoc cref="WatchState.FavoriteSaved"/>
+    public event Action<Guid, Guid, bool>? FavoriteSaved
+    {
+        add => _watch.FavoriteSaved += value;
+        remove => _watch.FavoriteSaved -= value;
+    }
+
     /// <summary>Reads the user's favourites now, if they weren't yet (<see cref="WatchState.ReadFavorites"/>).</summary>
     public void ReadFavorites(User user) => _watch.ReadFavorites(user);
 
