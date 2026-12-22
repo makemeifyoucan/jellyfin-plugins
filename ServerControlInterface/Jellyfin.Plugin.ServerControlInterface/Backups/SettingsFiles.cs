@@ -127,9 +127,8 @@ public static class SettingsFiles
                 return (null, SettingsBackupLeftOut.Large);
             }
 
-            using var buffer = new MemoryStream();
-            await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
-            var bytes = buffer.ToArray();
+            var bytes = new byte[stream.Length];
+            await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
             return IsWhole(Path.GetExtension(file), bytes) ? (bytes, null) : (null, SettingsBackupLeftOut.Unreadable);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)

@@ -9,7 +9,7 @@ const { pageChecks, wait, until, loseFocus } = require('./pages');
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/backupsPage.html'), 'utf8');
 const { check, run, pageWindow, start } = pageChecks();
 
-const copy = (id, kind, more) => Object.assign({ Id: id, CreatedUtc: '2026-12-22T12:30:00Z', Kind: kind, What: null, By: null, ServerVersion: '12.4.0', Size: 9000, Changed: [], Versions: [], LeftOut: [] }, more);
+const copy = (id, kind, more) => Object.assign({ Id: id, CreatedUtc: '2026-12-22T12:30:00Z', Kind: kind, What: null, By: null, ServerVersion: '12.4.0', Changed: [], Versions: [], LeftOut: [] }, more);
 const FOLDER = '/config/data/ServerControlInterface/settings-backups';
 const some = {
     Folder: FOLDER,

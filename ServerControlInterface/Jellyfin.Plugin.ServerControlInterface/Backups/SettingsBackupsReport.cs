@@ -30,9 +30,6 @@ public sealed class SettingsBackupLine
     /// <summary>Gets or sets the Jellyfin that ran, or null when what the copy holds can't be read (a damaged zip).</summary>
     public string? ServerVersion { get; set; }
 
-    /// <summary>Gets or sets the zip's size in bytes.</summary>
-    public long Size { get; set; }
-
     /// <summary>Gets or sets the parts that changed since the copy before it, or null when there is none to compare with.</summary>
     public List<string>? Changed { get; set; }
 

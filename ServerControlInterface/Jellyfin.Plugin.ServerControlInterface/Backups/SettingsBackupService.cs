@@ -136,7 +136,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
 
             cancellationToken.ThrowIfCancellationRequested();
             var made = _store.Write(manifest, files);
-            _logger.LogInformation("Server Control Interface: copied the settings ({Count} files) to {File}", files.Count, made.File);
+            _logger.LogInformation("Server Control Interface: copied the settings ({Count} files) to {File}", files.Count, made);
             _store.Prune(manifest.CreatedUtc);
             return true;
         }
@@ -156,7 +156,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
         SettingsBackupManifest? before = null;
         foreach (var entry in Enumerable.Reverse(_store.List()))
         {
-            var line = new SettingsBackupLine { Id = entry.Id, CreatedUtc = entry.CreatedUtc, Kind = entry.Kind, Size = SizeOf(entry.File) };
+            var line = new SettingsBackupLine { Id = entry.Id, CreatedUtc = entry.CreatedUtc, Kind = entry.Kind };
             if (_store.Read(entry) is { } manifest)
             {
                 line.What = manifest.What;
@@ -217,16 +217,4 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
             .Where(p => p.Instance is not null)
             .Select(p => new SettingsBackupPlugin { Id = p.Id, Name = p.Name, Version = p.Version.ToString(), File = p.Instance!.GetPluginInfo().ConfigurationFileName }) // checked just above
             .ToList();
-
-    private static long SizeOf(string file)
-    {
-        try
-        {
-            return new FileInfo(file).Length;
-        }
-        catch (IOException)
-        {
-            return 0; // deleted meanwhile
-        }
-    }
 }

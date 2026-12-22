@@ -175,7 +175,7 @@ static class Backups
         check("backup: what changed since the copy before, in words, each part once: Jellyfin's settings, tasks, libraries (one new, one gone), plugins by name",
             changed == "Transcoding, other.xml, Scheduled tasks, Library Films, Library Music, Library Shows, Gone, Intro Skipper, Old", changed);
         two.LeftOut.Add(new SettingsBackupLeftOut { Path = "config/encoding.xml", Why = "unreadable" });
-        check("backup: a file either copy left out isn't told as changed", !SettingsParts.Changed(one, two).Contains("Transcoding"), null);
+        check("backup: a file the later copy left out isn't told as changed", !SettingsParts.Changed(one, two).Contains("Transcoding"), null);
         var versions = string.Join(", ", SettingsParts.Versions(one, two).Select(v => $"{v.Name} {v.From}>{v.To}"));
         check("backup: which versions ran: Jellyfin, a plugin updated, one gone, one new", versions == "Jellyfin 12.4.0>12.5.0, DogEar 0.10.0.0>0.10.1.0, Gone 1.0>, Intro Skipper >2.0", versions);
         var unknown = Copy("12.4.0", null, one.Files.Select(f => f.Path + "=" + f.Sha256).ToArray());
@@ -215,7 +215,7 @@ static class Backups
         File.WriteAllText(Path.Combine(folder, "settings-mine.zip"), "not one of ours");
         var copies = service.Report().Copies;
         check("backup: the copies, newest first, each with what changed since the one before; the oldest has none to compare with",
-            copies.Count == 4 && copies[1] is { Kind: "hand", By: null, Changed.Count: 0 } && copies[2] is { Kind: "hand", By: "Admin", Changed: ["General"] } && copies[3] is { Kind: "daily", Changed: null, ServerVersion: "12.4.0", Size: > 0 },
+            copies.Count == 4 && copies[1] is { Kind: "hand", By: null, Changed.Count: 0 } && copies[2] is { Kind: "hand", By: "Admin", Changed: ["General"] } && copies[3] is { Kind: "daily", Changed: null, ServerVersion: "12.4.0" },
             string.Join(" / ", copies.Select(c => c.Id + " " + (c.Changed is null ? "-" : string.Join(",", c.Changed)))));
         check("backup: a damaged copy is listed by its name, without what it holds", copies[0] is { Kind: "stop", ServerVersion: null, Changed: null }, null);
         check("backup: only a copy listed can be read or deleted, never a path",

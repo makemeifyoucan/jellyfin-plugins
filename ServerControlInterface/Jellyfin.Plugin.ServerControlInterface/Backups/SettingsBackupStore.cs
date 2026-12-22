@@ -67,9 +67,9 @@ public sealed class SettingsBackupStore
 
     /// <summary>
     /// Writes a copy: the manifest and the files it lists. It can hold passwords and API keys, so only the account Jellyfin
-    /// runs as can read it (Windows: whoever can read Jellyfin's data folder).
+    /// runs as can read it (Windows: whoever can read Jellyfin's data folder). Returns its path.
     /// </summary>
-    public Entry Write(SettingsBackupManifest manifest, IReadOnlyList<(string Path, byte[] Bytes)> files)
+    public string Write(SettingsBackupManifest manifest, IReadOnlyList<(string Path, byte[] Bytes)> files)
     {
         using var buffer = new MemoryStream();
         using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, true))
@@ -87,10 +87,9 @@ public sealed class SettingsBackupStore
         }
 
         var number = (List().FirstOrDefault()?.Number ?? 0) + 1;
-        var id = Prefix + number.ToString("D6", CultureInfo.InvariantCulture) + "-" + manifest.CreatedUtc.ToString(Stamp, CultureInfo.InvariantCulture) + "-" + manifest.Kind;
-        var made = new Entry(id, Path.Combine(Folder, id + ".zip"), number, manifest.CreatedUtc, manifest.Kind);
-        AtomicFile.WritePrivate(made.File, buffer.ToArray());
-        return made;
+        var file = Path.Combine(Folder, Prefix + number.ToString("D6", CultureInfo.InvariantCulture) + "-" + manifest.CreatedUtc.ToString(Stamp, CultureInfo.InvariantCulture) + "-" + manifest.Kind + ".zip");
+        AtomicFile.WritePrivate(file, buffer.ToArray());
+        return file;
     }
 
     public static List<SettingsBackupFile> Describe(IEnumerable<(string Path, byte[] Bytes)> files)

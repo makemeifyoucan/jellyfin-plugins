@@ -119,14 +119,13 @@
             }
 
             function changedCell(c) {
-                var parts = list(c.Changed), versions = list(c.Versions), html;
                 if (!c.ServerVersion) { return '<p class="sciError">Damaged: it can\'t be read</p>'; }
-                html = !c.Changed ? quiet('No earlier copy to compare with')
-                    : (parts.length ? '<p>' + esc(parts.join(', ')) + '</p>' : versions.length || list(c.LeftOut).length ? '' : quiet('Nothing')) +
-                        versions.map(function (v) { return second(version(v)); }).join('');
-                return html + list(c.LeftOut).map(function (l) {
-                    return '<p><span class="sciDot"></span>' + esc('Without ' + l.Path.split('/').pop() + (l.Why === 'large' ? ': over 5 MB' : ': it couldn\'t be read')) + '</p>';
-                }).join('');
+                var said = (list(c.Changed).length ? '<p>' + esc(c.Changed.join(', ')) + '</p>' : '') +
+                    list(c.Versions).map(function (v) { return second(version(v)); }).join('') +
+                    list(c.LeftOut).map(function (l) {
+                        return '<p><span class="sciDot"></span>' + esc('Without ' + l.Path.split('/').pop() + (l.Why === 'large' ? ': over 5 MB' : ': it couldn\'t be read')) + '</p>';
+                    }).join('');
+                return c.Changed ? said || quiet('Nothing') : quiet('No earlier copy to compare with') + said;
             }
 
             function actions(c) {
