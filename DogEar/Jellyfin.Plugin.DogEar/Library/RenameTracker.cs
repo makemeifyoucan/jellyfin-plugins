@@ -135,7 +135,7 @@ public sealed class RenameTracker : IHostedService
             moved += RepointBookmarks(bookIds, files, keyed);
             moved += MoveByFirstFile(bookIds, files, keyed);
             moved += await MoveOverridesAsync(books, keyed, files).ConfigureAwait(false);
-            moved += MoveFavorites(books, bookIds, files, keyed);
+            MoveFavorites(books, bookIds, files, keyed); // not counted: nothing in the index changes
 
             if (moved > 0)
             {
@@ -279,7 +279,7 @@ public sealed class RenameTracker : IHostedService
     // Whose favourite a book is follows its first file too, once for each old id (one taken off the new book stays off). It
     // is known from Jellyfin alone, so a failure (its database busy) leaves the old id for the next pass, and the rest of
     // this pass as it is.
-    private int MoveFavorites(IReadOnlyList<Book> books, HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
+    private void MoveFavorites(IReadOnlyList<Book> books, HashSet<Guid> bookIds, Dictionary<Guid, (Book Book, int Index)> files, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed)
     {
         foreach (var b in books)
         {
@@ -289,7 +289,6 @@ public sealed class RenameTracker : IHostedService
             }
         }
 
-        var moved = 0;
         try
         {
             var users = _users.GetUsers().ToList();
@@ -302,7 +301,6 @@ public sealed class RenameTracker : IHostedService
 
                 var whose = users.Where(u => _books.IsFavorite(u, from)).ToList();
                 var carried = whose.Count(u => WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, u.Id, files[fileId].Book.Representative));
-                moved += carried;
                 if (carried == whose.Count)
                 {
                     _firstFiles.Remove(from);
@@ -315,8 +313,6 @@ public sealed class RenameTracker : IHostedService
         {
             _logger.LogWarning(ex, "DogEar couldn't carry favourites over to renamed or moved books: it tries again at the next change in the library");
         }
-
-        return moved;
     }
 
     private async Task<int> MoveOverridesAsync(IReadOnlyList<Book> books, Dictionary<long, List<(Guid Id, FileKey Key)>> keyed, Dictionary<Guid, (Book Book, int Index)> files)

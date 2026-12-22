@@ -2637,11 +2637,19 @@ Check("combine to Opus: one Opus m4b with a chapter per file", mcStatus.State ==
 Check("combine to Opus: originals kept", mcFiles.All(f => File.Exists(Path.Combine(mcDir, M4bCombiner.OriginalsFolder, Path.GetFileName(f)))) && !mcFiles.Any(File.Exists));
 Keep(mcOut);
 var mcNewItem = FileItem(mcOut, 14, "Many Parts");
+folders.Add(mcRep); // in the library, so that the edit can be put on the book and on its new file
+allItems.Add(mcNewItem);
+await svc.EditAsync(mcBook, new EditRequest { Title = "Many Parts", Author = "Author", Overview = "Edited." }, default);
 failSave = mcNewItem.Id;
 Check("combine to Opus: position moved to the book position", await combiner.ApplyPendingAsync(new[] { OneFileBook(mcNewItem, mcDir, "Many Parts") }) == 1
     && store.Get(user.Id, mcNewItem.Id)?.P == TimeSpan.FromSeconds(7).Ticks && store.Get(user.Id, mcItems[1].Id) is null);
 failSave = null;
+index.GetBooks();
 await combiner.ApplyPendingAsync(new[] { OneFileBook(mcNewItem, mcDir, "Many Parts") });
+Check("combine to Opus: the favourite tried again alone doesn't put the book's edit back again, which reads the index again (and so would try again at once)", index.IsCurrent);
+folders.Remove(mcRep);
+allItems.Remove(mcNewItem);
+index.Invalidate();
 Check("combine to Opus: a book Jellyfin has as a favourite (its folder) stays one as a file, also when the first save fails", userData.GetValueOrDefault((user.Id, mcNewItem.Id)) is { IsFavorite: true } && watch.IsFavorite(user, mcNewItem.Id));
 
 // ---------- each file converted on its own (to MP3), keeping the book's files; one already MP3 stays as it is
@@ -5773,10 +5781,12 @@ try { favFailed = (await favRenames.MigrateAsync()).ToString(); }
 catch (InvalidOperationException ex) { favFailed = "threw " + ex.Message; }
 favUsersFail = false;
 Check("rename: a failed read of the users for the favourites doesn't keep the book's edits from following", overrides.Get(favNewFolder.Path) is { Overview: "Edited." }, favFailed);
+index.GetBooks();
 failSave = favNewFolder.Id;
 await favRenames.MigrateAsync();
 failSave = null;
 await favRenames.MigrateAsync(); // and what failed is tried again
+Check("rename: a favourite alone carried over doesn't have the index read again", index.IsCurrent);
 Check("rename: a favourite book with nothing else kept for it stays its listener's favourite, in Jellyfin and in DogEar, and nobody else's",
     index.GetBook(favNewFolder.Id) is { } favMoved && svc.IsFavorite(favRenamer, favMoved) && userData.GetValueOrDefault((favRenamer.Id, favNewFolder.Id)) is { IsFavorite: true }
     && !svc.IsFavorite(favBystander, favMoved) && userData.GetValueOrDefault((favBystander.Id, favNewFolder.Id)) is not { IsFavorite: true },

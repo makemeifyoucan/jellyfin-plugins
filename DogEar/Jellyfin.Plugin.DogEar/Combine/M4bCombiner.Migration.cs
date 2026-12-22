@@ -174,6 +174,13 @@ public sealed partial class M4bCombiner
             SavePending();
         }
 
+        // Alone: moving the rest again would put an edit back, which reads the index again and so would try again at once.
+        if (m.FavoritesOnly)
+        {
+            MoveFavorites(m, book);
+            return;
+        }
+
         var kept = book.Files.Select(f => f.Id).ToHashSet();
         var gone = m.OldFileIds.Where(id => !kept.Contains(id)).ToList();
 
@@ -301,7 +308,7 @@ public sealed partial class M4bCombiner
     // else has moved.
     private void MoveFavorites(PendingMigration m, Book book)
     {
-        var failed = m.Favorites.Where(userId => !WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, userId, book.Representative)).ToList();
+        var failed = m.Favorites.Where(userId => !WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, userId, book.Representative)).ToHashSet();
         if (failed.Count == 0)
         {
             return;
@@ -309,30 +316,29 @@ public sealed partial class M4bCombiner
 
         lock (_pendingLock)
         {
-            _pending.Add(new PendingMigration { Id = m.Id, NewPath = m.NewPath, NewPaths = m.NewPaths, OldBookId = m.OldBookId, CreatedUtc = m.CreatedUtc, Favorites = failed });
+            _pending.Add(new PendingMigration { Id = m.Id, NewPath = m.NewPath, NewPaths = m.NewPaths, OldBookId = m.OldBookId, CreatedUtc = m.CreatedUtc, Favorites = failed, FavoritesOnly = true });
             SavePending();
         }
     }
 
     // The book page lists the old files until the rescan (MoveBookmarks): a favourite added or taken off there meanwhile.
+    // Runs at every save of a book's user data, playback's included, and almost always nothing is pending.
     private void OnFavoriteSaved(Guid userId, Guid itemId, bool on)
     {
+        if (_pending.Count == 0)
+        {
+            return;
+        }
+
         lock (_pendingLock)
         {
-            var changed = _pending.Where(m => m.OldBookId == itemId && m.Favorites.Contains(userId) != on).ToList();
-            foreach (var m in changed)
+            var changed = false;
+            foreach (var m in _pending.Where(m => m.OldBookId == itemId))
             {
-                if (on)
-                {
-                    m.Favorites.Add(userId);
-                }
-                else
-                {
-                    m.Favorites.Remove(userId);
-                }
+                changed |= on ? m.Favorites.Add(userId) : m.Favorites.Remove(userId);
             }
 
-            if (changed.Count > 0)
+            if (changed)
             {
                 SavePending();
             }
@@ -443,7 +449,10 @@ public sealed partial class M4bCombiner
         public List<PendingPlayed> Played { get; set; } = new();
 
         /// <summary>Gets or sets the users who had the book as a favourite (empty in entries written before they were kept).</summary>
-        public List<Guid> Favorites { get; set; } = new();
+        public HashSet<Guid> Favorites { get; set; } = new();
+
+        /// <summary>Gets or sets a value indicating whether everything but <see cref="Favorites"/> has moved.</summary>
+        public bool FavoritesOnly { get; set; }
     }
 
     public sealed class PendingPosition
