@@ -1886,6 +1886,20 @@ using (var lsHttp = new HttpClient())
     await lsStuck;
     Check("late-stop: a Start goes on after the limit when the Stop before it doesn't end", lsBeforeRelease == "start:b answered:b" && lsWaited is >= 500 and < 2500, $"{lsBeforeRelease} after {lsWaited} ms");
 
+    // A Stop that ends long after the limit: by then the requests after it have an order of their own, which stays.
+    lsWorld.Clear();
+    var lsOld = await LsSend("stop", "a", "?hold=old");
+    await await LsSend("start", "b");
+    var lsNewer = await LsSend("start", "c", "?hold=newer");
+    lsWorld.Gate("old").SetResult();
+    await lsOld;
+    var lsLast = await LsSend("stop", "d");
+    await Task.Delay(100);
+    var lsOrderKept = !lsWorld.Log().Contains("stop:d", StringComparison.Ordinal);
+    lsWorld.Gate("newer").SetResult();
+    await Task.WhenAll(lsNewer, lsLast);
+    Check("late-stop: a Stop that ends after the limit leaves the requests after it in their order", lsOrderKept && LsHandled() == "start:b stop:a start:c stop:d", lsWorld.Log());
+
     lsWorld.Clear();
     var lsFailing = await LsSend("stop", "a", "?fail=1&slow=100");
     var lsAfterFailure = await LsSend("start", "b");

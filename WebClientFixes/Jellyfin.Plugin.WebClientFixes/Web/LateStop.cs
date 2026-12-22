@@ -203,7 +203,9 @@ public sealed class LateStopFilter : IAsyncActionFilter
 
             lock (_lock)
             {
-                if (turns.Last.IsCompleted && turns.LastStop is not { Ending.IsCompleted: false })
+                // Only its own: a request that ends past the limit can find a newer order under its sign-in.
+                if (turns.Last.IsCompleted && turns.LastStop is not { Ending.IsCompleted: false }
+                    && _turns.TryGetValue(key, out var current) && ReferenceEquals(current, turns))
                 {
                     _turns.Remove(key);
                 }
