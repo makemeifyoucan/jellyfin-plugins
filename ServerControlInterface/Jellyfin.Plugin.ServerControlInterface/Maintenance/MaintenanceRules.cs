@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Microsoft.AspNetCore.Http;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Maintenance;
 
@@ -96,10 +97,27 @@ public static class MaintenanceRules
 
     /// <summary>
     /// Whether a signed-in request passes: administrators and API keys always, a device finishing its item, nobody
-    /// else. A request that isn't signed in passes: it can only reach what Jellyfin shows anyone.
+    /// else. A request that isn't signed in passes: it can only reach what Jellyfin shows anyone. The stream of an item
+    /// (<see cref="StreamItem"/>) passes for the user finishing it, whichever device asks: a Chromecast asks with the token
+    /// alone, that of the phone that started it, and Jellyfin takes it for the phone (its AuthorizationContext.cs:146-148 in
+    /// 12.4 gives a request that names no device the token's).
     /// </summary>
-    public static bool Passes(bool signedIn, bool privileged, string? deviceId, IEnumerable<FinishingDevice> finishing)
-        => !signedIn || privileged || (!string.IsNullOrEmpty(deviceId) && finishing.Any(f => f.DeviceId == deviceId));
+    public static bool Passes(bool signedIn, bool privileged, string? deviceId, Guid userId, Guid? streamItem, IReadOnlyCollection<FinishingDevice> finishing)
+        => !signedIn || privileged
+            || (!string.IsNullOrEmpty(deviceId) && finishing.Any(f => f.DeviceId == deviceId))
+            || (streamItem is { } item && userId != Guid.Empty && finishing.Any(f => f.UserId == userId && f.ItemId == item.ToString("N")));
+
+    /// <summary>
+    /// The item whose stream, its parts or its subtitles a request reads (/Videos/{id}/… or /Audio/{id}/…), or null for any
+    /// other request. The id is the one its player reports (MediaBrowser.Model/Dlna/StreamInfo.cs:887-894 in 12.4).
+    /// </summary>
+    public static Guid? StreamItem(string method, string relativePath)
+    {
+        var s = relativePath.Split('/', 4);
+        return (HttpMethods.IsGet(method) || HttpMethods.IsHead(method)) && s.Length == 4
+            && (s[1].Equals("Videos", StringComparison.OrdinalIgnoreCase) || s[1].Equals("Audio", StringComparison.OrdinalIgnoreCase))
+            && Guid.TryParse(s[2], out var id) ? id : null;
+    }
 
     public static bool Expired(MaintenanceState state, DateTime nowUtc) => state.On && state.UntilUtc is { } until && nowUtc >= until;
 

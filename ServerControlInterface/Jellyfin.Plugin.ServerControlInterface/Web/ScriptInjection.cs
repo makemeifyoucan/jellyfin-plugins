@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.ServerControlInterface.Configuration;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
+using MediaBrowser.Controller;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -44,10 +45,12 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
 
     private readonly ILogger<ScriptInjectionStartupFilter> _logger;
     private readonly MaintenanceService _maintenance;
+    private readonly IServerApplicationHost _host;
 
-    public ScriptInjectionStartupFilter(MaintenanceService maintenance, ILogger<ScriptInjectionStartupFilter> logger)
+    public ScriptInjectionStartupFilter(MaintenanceService maintenance, IServerApplicationHost host, ILogger<ScriptInjectionStartupFilter> logger)
     {
         _maintenance = maintenance;
+        _host = host;
         _logger = logger;
     }
 
@@ -80,7 +83,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
     /// watching before jellyfin-web (and any other injected plugin script) starts: its hold on the Restart button and
     /// the restart request has to be in place before they are used. Pure, for tests.
     /// </summary>
-    public static string Inject(string html, string version, PluginConfiguration config, bool maintenance = false)
+    public static string Inject(string html, string version, PluginConfiguration config, bool maintenance = false, string? serverId = null)
     {
         if (html.Contains(ScriptPath, StringComparison.Ordinal))
         {
@@ -88,7 +91,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
         }
 
         // Relative to /web/ so it works with any BaseUrl and behind a reverse proxy path.
-        var tag = $"<script defer src=\"../{ScriptPath}?v={version}&replace={Flag(config.ReplaceRestartButton)}&card={Flag(config.ShowRestartCard)}&reload={Flag(config.ReloadWhenBack)}&alerts={Flag(config.HealthAlerts)}{(maintenance ? "&m=1" : string.Empty)}\"></script>";
+        var tag = $"<script defer src=\"../{ScriptPath}?v={version}&replace={Flag(config.ReplaceRestartButton)}&card={Flag(config.ShowRestartCard)}&reload={Flag(config.ReloadWhenBack)}&alerts={Flag(config.HealthAlerts)}{(string.IsNullOrEmpty(serverId) ? string.Empty : "&s=" + Uri.EscapeDataString(serverId))}{(maintenance ? "&m=1" : string.Empty)}\"></script>";
         var headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
         var firstScript = html.IndexOf("<script", StringComparison.OrdinalIgnoreCase);
         var idx = firstScript >= 0 && (headEnd < 0 || firstScript < headEnd) ? firstScript : headEnd;
@@ -195,7 +198,7 @@ public sealed class ScriptInjectionStartupFilter : IStartupFilter
                 && string.IsNullOrEmpty(context.Response.Headers.ContentEncoding))
             {
                 var text = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
-                return Encoding.UTF8.GetBytes(Inject(text, Version, Plugin.Config, maintenance));
+                return Encoding.UTF8.GetBytes(Inject(text, Version, Plugin.Config, maintenance, _host.SystemId));
             }
         }
         catch (Exception ex)

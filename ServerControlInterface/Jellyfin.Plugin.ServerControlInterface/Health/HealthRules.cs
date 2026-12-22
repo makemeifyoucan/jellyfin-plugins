@@ -23,7 +23,7 @@ public static partial class HealthRules
     {
         if (freeBytes < 0)
         {
-            return Level.Ok; // not measured: the folder rows say what is wrong
+            return Level.Ok; // not measured
         }
 
         if (holdsServerFolders)
@@ -43,7 +43,7 @@ public static partial class HealthRules
         return freeBytes < GB ? Level.Error : freeBytes < 5 * GB ? Level.Warning : Level.Ok;
     }
 
-    /// <summary>The folders grouped by disk (the device id, or the folder itself when unknown), worst first. Missing folders are left out.</summary>
+    /// <summary>The folders grouped by disk (the device id, or the folder itself when unknown), worst first. Folders missing, or whose free space isn't known, are left out (<see cref="HealthReport.Missing"/>, <see cref="HealthReport.Unmeasured"/>).</summary>
     public static List<DiskLine> Disks(IEnumerable<FolderLine> folders)
     {
         return folders.Where(f => f.Found && f.FreeBytes >= 0)
@@ -65,7 +65,9 @@ public static partial class HealthRules
             .OrderByDescending(d => d.Level).ThenBy(d => d.TotalBytes > 0 ? (double)d.FreeBytes / d.TotalBytes : 1).ToList();
     }
 
-    [GeneratedRegex(@"^\s*(?<type>[\w.]+(?:Exception|Error))(?:: (?<text>.*))?$")]
+    // An exception that wraps an error code names it after its type: "SqliteException (0x80004005): SQLite Error 5…",
+    // "SocketException (111): Connection refused".
+    [GeneratedRegex(@"^\s*(?<type>[\w.]+(?:Exception|Error)(?: \(-?\w+\))?)(?:: (?<text>.*))?$")]
     private static partial Regex ExceptionLine();
 
     [GeneratedRegex(@"""[^""]*""|'[^']*'|\b[0-9a-f]{32}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|(?:/[^\s/]+){2,}|[A-Z]:\\\S+|\d+", RegexOptions.IgnoreCase)]
@@ -101,7 +103,7 @@ public static partial class HealthRules
             }
 
             last = null;
-            if (!DateTimeOffset.TryParse(m.Groups["at"].Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) || at.UtcDateTime < sinceUtc)
+            if (LogReader.TimeOf(m) is not { } at || at < sinceUtc)
             {
                 continue;
             }
@@ -117,9 +119,9 @@ public static partial class HealthRules
             }
 
             group.Count++;
-            if (at.UtcDateTime >= group.LastUtc)
+            if (at >= group.LastUtc)
             {
-                group.LastUtc = at.UtcDateTime;
+                group.LastUtc = at;
                 group.Message = Cut(message, 400);
                 group.Exception = null;
             }
@@ -135,30 +137,12 @@ public static partial class HealthRules
     }
 
     /// <summary>
-    /// Of the log folder's files, Jellyfin's own days' logs (<see cref="LogReader.DayLog"/>) that cover the last 24 hours,
-    /// newest first: for each day, the newest part of its log and the one before it. Once a day's log is full (at 100 MB,
-    /// Jellyfin.Server/Resources/Configuration/logging.json:30 in 12.4) the newest part holds the day's latest entries;
-    /// right after a roll it holds almost none, and the part before holds the errors written just before.
+    /// Of the log folder's files, those of Jellyfin's own logs with entries of the last 24 hours, newest first: each part
+    /// of its days' logs (<see cref="LogReader.DayLog"/>), then the logs under another name (a logging.json of one's own:
+    /// <see cref="LogReader.KindOf"/>) written since, which may also be another program's.
     /// </summary>
-    public static List<string> LogFiles(IEnumerable<string> names, DateTime nowUtc, TimeZoneInfo zone)
+    public static List<LogFileLine> LogFiles(IEnumerable<LogFileLine> files, DateTime nowUtc, TimeZoneInfo zone)
     {
-        var parts = new Dictionary<string, List<(int Part, string Name)>>(StringComparer.Ordinal);
-        foreach (var name in names)
-        {
-            if (LogReader.DayLog(name) is not { } log)
-            {
-                continue;
-            }
-
-            var (day, part) = log;
-            if (!parts.TryGetValue(day, out var list))
-            {
-                parts[day] = list = new List<(int Part, string Name)>();
-            }
-
-            list.Add((part, name));
-        }
-
         // A file's date is the server's own (Serilog's daily roll goes by the local clock): the server's days from 24 hours
         // ago to now.
         var days = new List<string>();
@@ -168,7 +152,8 @@ public static partial class HealthRules
             days.Add(day.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
         }
 
-        return days.Where(parts.ContainsKey).SelectMany(day => parts[day].OrderByDescending(p => p.Part).Take(2).Select(p => p.Name)).ToList();
+        return LogReader.Ordered(files.Where(f => f.Kind == "server" && ((f.Day is not null && days.Contains(f.Day)) || f.ModifiedUtc >= nowUtc.AddHours(-24))))
+            .OrderByDescending(f => f.Day).ThenByDescending(f => f.Part).ToList(); // no day: last, in Ordered's order
     }
 
     internal static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";

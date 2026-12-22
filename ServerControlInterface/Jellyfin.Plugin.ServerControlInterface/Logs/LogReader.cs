@@ -18,6 +18,9 @@ public static partial class LogReader
     /// <summary>Only this much of the end of a file is read: Jellyfin's daily files are rarely near it.</summary>
     public const long MaxRead = 64L * 1024 * 1024;
 
+    /// <summary>How much later than the log followed another must be written to be followed in its place, where neither is a day's.</summary>
+    public static readonly TimeSpan TakesOver = TimeSpan.FromMinutes(1);
+
     private static readonly string[] Levels = { "Verbose", "Debug", "Information", "Warning", "Error", "Fatal" };
 
     private static readonly Dictionary<string, string> Short = new(StringComparer.Ordinal)
@@ -35,6 +38,25 @@ public static partial class LogReader
     /// </summary>
     [GeneratedRegex(@"^\[(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: [+-]\d\d:\d\d)?)\] \[(?<level>VRB|DBG|INF|WRN|ERR|FTL)\] (?:\[[^\]]*\] (?<source>[^:\[\]]+?): )?(?<message>.*)$")]
     internal static partial Regex EntryLine();
+
+    /// <summary>
+    /// The files in the log folder whose names pass <paramref name="keep"/>, each one's size and write time read only then:
+    /// from names, as DirectoryInfo.EnumerateFiles reads every file's as it lists it. A file gone since it was listed
+    /// (Jellyfin's cleanup of old logs) is left out, rather than failing the listing.
+    /// </summary>
+    public static IEnumerable<LogFileLine> Files(string dir, Func<string, bool> keep)
+        => Directory.Exists(dir)
+            ? Directory.EnumerateFiles(dir).Select(f => Path.GetFileName(f)).Where(n => SafeName(n) && keep(n))
+                .Select(n => new FileInfo(Path.Combine(dir, n))).Where(f => f.Exists) // one read: Exists, Length and the time
+                .Select(f => FileLine(f.Name, f.Length, f.LastWriteTimeUtc))
+            : Array.Empty<LogFileLine>();
+
+    /// <summary>When the entry a line starts was written, in UTC, or null for a line that starts none.</summary>
+    internal static DateTime? TimeOf(string line) => TimeOf(EntryLine().Match(line));
+
+    /// <summary>When an <see cref="EntryLine"/> match's entry was written, in UTC (a time without an offset is taken as UTC), or null.</summary>
+    internal static DateTime? TimeOf(Match m)
+        => m.Success && DateTimeOffset.TryParse(m.Groups["at"].Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at.UtcDateTime : null;
 
     /// <summary>The rank of a level (0 Verbose to 5 Fatal), or -1 for none.</summary>
     public static int Rank(string? level) => level is null ? -1 : Array.IndexOf(Levels, level);
@@ -89,9 +111,9 @@ public static partial class LogReader
 
     /// <summary>
     /// The lines of a stream from its position, each with the byte offset it starts at. A last line without its end
-    /// is left out (still being written).
+    /// is left out (still being written), but for a file that is <paramref name="complete"/>.
     /// </summary>
-    public static IEnumerable<(long Offset, string Text)> Lines(Stream stream)
+    public static IEnumerable<(long Offset, string Text)> Lines(Stream stream, bool complete = false)
     {
         var start = stream.Position;
         var buffer = new byte[64 * 1024];
@@ -119,15 +141,23 @@ public static partial class LogReader
             pending.Write(buffer, from, read - from);
             position += read;
         }
+
+        if (complete && pending.Length > 0)
+        {
+            yield return (lineStart, Decode(pending));
+        }
     }
 
     /// <summary>
     /// Entries from lines: a line in Jellyfin's format starts one, and the lines after it (an exception, its stack)
     /// are its detail. Lines before the first entry, or in a file of another format (ffmpeg's), are entries of their
-    /// own without a level.
+    /// own without a level. Each is <see cref="LogEntry.Found"/> when the words of <paramref name="query"/> are in its
+    /// message, its source or a line of its detail.
     /// </summary>
-    public static IEnumerable<LogEntry> Entries(IEnumerable<(long Offset, string Text)> lines)
+    public static IEnumerable<LogEntry> Entries(IEnumerable<(long Offset, string Text)> lines, string? query = null)
     {
+        var words = query?.Trim() ?? string.Empty;
+        bool Has(string? text) => text?.Contains(words, StringComparison.OrdinalIgnoreCase) ?? false; // no words: in all
         LogEntry? current = null;
         StringBuilder? detail = null;
         foreach (var (offset, text) in lines)
@@ -141,6 +171,7 @@ public static partial class LogReader
                 }
 
                 var (source, shortSource) = SourceOf(m);
+                var message = m.Groups["message"].Value;
                 current = new LogEntry
                 {
                     Offset = offset,
@@ -148,12 +179,14 @@ public static partial class LogReader
                     Level = Short[m.Groups["level"].Value],
                     FullSource = source,
                     Source = shortSource,
-                    Message = Cut(m.Groups["message"].Value, MaxMessage)
+                    Message = Cut(message, MaxMessage),
+                    Found = Has(message) || Has(source)
                 };
                 detail = null;
             }
             else if (current is not null && current.Level is not null)
             {
+                current.Found = current.Found || Has(text);
                 detail ??= new StringBuilder();
                 if (detail.Length < MaxDetail)
                 {
@@ -167,7 +200,7 @@ public static partial class LogReader
                     yield return Finish(current, detail);
                 }
 
-                current = text.Length == 0 ? null : new LogEntry { Offset = offset, Message = Cut(text, MaxMessage) };
+                current = text.Length == 0 ? null : new LogEntry { Offset = offset, Message = Cut(text, MaxMessage), Found = Has(text) };
                 detail = null;
             }
         }
@@ -178,24 +211,8 @@ public static partial class LogReader
         }
     }
 
-    /// <summary>Whether an entry shows: at least the level asked (entries without one show with every level), and the words anywhere in it.</summary>
-    public static bool Matches(LogEntry e, string? minLevel, string? query)
-    {
-        if (minLevel is not null && e.Level is not null && Rank(e.Level) < Rank(minLevel))
-        {
-            return false;
-        }
-
-        if (string.IsNullOrWhiteSpace(query))
-        {
-            return true;
-        }
-
-        var q = query.Trim();
-        return e.Message.Contains(q, StringComparison.OrdinalIgnoreCase)
-            || (e.FullSource?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
-            || (e.Detail?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false);
-    }
+    // At least the level asked: entries without one show with every level.
+    private static bool AtLeast(LogEntry e, string? minLevel) => minLevel is null || e.Level is null || Rank(e.Level) >= Rank(minLevel);
 
     /// <summary>
     /// A page of a file, newest first: up to <paramref name="limit"/> matching entries before the offset
@@ -225,7 +242,7 @@ public static partial class LogReader
         }
 
         stream.Position = start;
-        var lines = Lines(stream);
+        var lines = Lines(stream, KindOf(name) == "other"); // an app's uploaded log, as it was sent
         if (start > 0 && (after is null || skipped))
         {
             lines = lines.Skip(1); // the first line read is most likely cut
@@ -234,7 +251,7 @@ public static partial class LogReader
         var found = new Queue<LogEntry>();
         var older = skipped;
         var last = start;
-        foreach (var e in Entries(lines))
+        foreach (var e in Entries(lines, query))
         {
             if (before is { } b && e.Offset >= b)
             {
@@ -243,7 +260,7 @@ public static partial class LogReader
 
             last = e.Offset;
 
-            if (!Matches(e, minLevel, query))
+            if (!e.Found || !AtLeast(e, minLevel))
             {
                 continue;
             }
@@ -271,7 +288,7 @@ public static partial class LogReader
 
     private static LogEntry Finish(LogEntry e, StringBuilder? detail)
     {
-        if (detail is { Length: > 0 })
+        if (e.Found && detail is { Length: > 0 })
         {
             e.Detail = detail.Length >= MaxDetail ? detail.ToString(0, MaxDetail) + "…" : detail.ToString();
         }
@@ -297,12 +314,21 @@ public static partial class LogReader
     /// <summary>
     /// The file a page shows first and follows: the newest of Jellyfin's own logs, a day's log (<see cref="DayLog"/>)
     /// whenever there is one, so another file written since (a tool's log, which <see cref="KindOf"/> can't tell from
-    /// Jellyfin's) isn't taken for today's; the newest of the others on a server that names its log otherwise.
+    /// Jellyfin's) isn't taken for today's; the newest of the others on a server that names its log otherwise. Of those,
+    /// the one <paramref name="followed"/> stays until another was written <see cref="TakesOver"/> later: two logs written
+    /// side by side (all of it, and its errors) would take turns.
     /// </summary>
-    public static string? Newest(IEnumerable<LogFileLine> files)
+    public static string? Newest(IEnumerable<LogFileLine> files, string? followed = null)
     {
         var server = files.Where(f => f.Kind == "server").ToList();
         var days = server.Where(f => f.Day is not null).ToList();
-        return Ordered(days.Count > 0 ? days : server).Select(f => f.Name).FirstOrDefault();
+        if (days.Count > 0)
+        {
+            return Ordered(days).First().Name;
+        }
+
+        var newest = Ordered(server).FirstOrDefault();
+        var still = server.FirstOrDefault(f => f.Name == followed);
+        return newest?.ModifiedUtc - still?.ModifiedUtc < TakesOver ? followed : newest?.Name; // either missing: the newest
     }
 }

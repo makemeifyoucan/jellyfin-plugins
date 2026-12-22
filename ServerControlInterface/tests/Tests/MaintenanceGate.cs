@@ -37,6 +37,10 @@ static class MaintenanceGate
 
     private static async Task Checks(Action<string, bool, string?> check, string root)
     {
+        // Viewers named 1234, true and false, and an administrator named 4321, for names sent as a number, true or false.
+        var admin = Administrator("admin");
+        var viewer = new User("viewer", "provider", "reset");
+        User[] everyone = [admin, viewer, Administrator("4321"), new("1234", "provider", "reset"), new("true", "provider", "reset"), new("false", "provider", "reset")];
         var lookups = 0;
         var auth = Fake<IAuthorizationContext>.Of((_, args) =>
         {
@@ -46,15 +50,14 @@ static class MaintenanceGate
             {
                 "key" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, IsApiKey = true }),
                 "finishing" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "finishing-tv" }),
+                // A Chromecast's requests for its stream: the token of the phone that started it, and no device, which
+                // Jellyfin fills in with the phone's (AuthorizationContext.cs:146-148 in 12.4).
+                "cast" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "phone", User = everyone[1] }),
                 "stranger" => Task.FromResult(new AuthorizationInfo { IsAuthenticated = false }),
                 "broken" => Task.FromException<AuthorizationInfo>(new InvalidOperationException("no such token")),
                 _ => Task.FromResult(new AuthorizationInfo { IsAuthenticated = true, DeviceId = "viewer-tv" })
             };
         });
-        // Viewers named 1234, true and false, and an administrator named 4321, for names sent as a number, true or false.
-        var admin = Administrator("admin");
-        var viewer = new User("viewer", "provider", "reset");
-        User[] everyone = [admin, viewer, Administrator("4321"), new("1234", "provider", "reset"), new("true", "provider", "reset"), new("false", "provider", "reset")];
         // As Jellyfin's UserManager, the empty id and a blank name throw (noted: the gate shouldn't ask).
         var blankLookups = 0;
         object Blank()
@@ -71,6 +74,7 @@ static class MaintenanceGate
         });
         // One viewer playing on the device that will finish its item when maintenance mode is turned on with "finish".
         var playing = Services.Playing("finishing"); // on the device finishing-tv
+        playing.UserId = viewer.Id;
         var sessions = Fake<ISessionManager>.Of((m, _) => m.Name == "get_Sessions" ? new[] { playing } : null);
 
         var web = Path.Combine(root, "web");
@@ -85,7 +89,7 @@ static class MaintenanceGate
         {
             var maintenance = app.Services.GetRequiredService<MaintenanceService>();
             using var http = new HttpClient();
-            await GateChecks(check, maintenance, baseUrl, () => lookups);
+            await GateChecks(check, maintenance, baseUrl, playing.NowPlayingItem.Id, () => lookups);
             await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
             await MoreGateChecks(check, http, baseUrl, () => lookups, thrown, caught);
             await SignInChecks(check, http, baseUrl, viewer.Id, admin.Id, () => blankLookups);
@@ -99,7 +103,7 @@ static class MaintenanceGate
         }
     }
 
-    private static async Task GateChecks(Action<string, bool, string?> check, MaintenanceService maintenance, string baseUrl, Func<int> lookups)
+    private static async Task GateChecks(Action<string, bool, string?> check, MaintenanceService maintenance, string baseUrl, Guid finishingItem, Func<int> lookups)
     {
         using var http = new HttpClient();
         async Task<HttpResponseMessage> Send(string path, string? token = null, string? signIn = null)
@@ -157,6 +161,12 @@ static class MaintenanceGate
         check("gate: off, a request forgets the sign-ins it remembered: on again, the viewer's is looked up afresh",
             LetBy(between) && stillRefused.StatusCode == HttpStatusCode.Forbidden && lookups() == before + 2, $"{Seen(between)} {Seen(stillRefused)} lookups {before} -> {lookups()}");
         check("gate: \"finish\": the device finishing its item goes by", LetBy(finishing), Seen(finishing));
+        var castStream = await Send($"/Videos/{finishingItem}/hls1/main/0.ts", "cast");
+        var castNew = await Send($"/Audio/{Guid.NewGuid()}/universal", "cast");
+        var castElse = await Send("/UserViews", "cast");
+        var otherStream = await Send($"/Videos/{finishingItem}/hls1/main/0.ts", "viewer");
+        check("gate: \"finish\": the stream of the item finishing, asked for with its viewer's token alone (a Chromecast's), goes by; another item's, anything else with that token, or another viewer's, doesn't",
+            LetBy(castStream) && Refused(castNew) && Refused(castElse) && Refused(otherStream), $"{Seen(castStream)} {Seen(castNew)} {Seen(castElse)} {Seen(otherStream)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
         var after = await Send("/UserViews", "viewer");
         check("gate: off again, the viewer's request goes by", LetBy(after), Seen(after));

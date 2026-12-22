@@ -273,8 +273,12 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
         try
         {
+            // A control character in the message for viewers (pasted from elsewhere) is saved as a character reference that
+            // XML 1.0 doesn't allow: read without that check, or a save the page said worked would lose every setting at
+            // the next start.
             using var stream = File.OpenRead(path);
-            var file = XDocument.Load(stream);
+            using var reader = XmlReader.Create(stream, new XmlReaderSettings { CheckCharacters = false });
+            var file = XDocument.Load(reader);
             var settings = Serializer.Deserialize(file.CreateReader()) as PluginConfiguration ?? throw new InvalidDataException("The settings file holds no settings");
 
             // Saved before the health alerts (0.1.0.0) with the dialog and the card both off, nothing was added to the page:
