@@ -43,6 +43,11 @@ public sealed partial class BookService
                 plan.StartIndex = chapters[ci].FileIndex;
                 plan.StartPositionTicks = chapters[ci].StartTicks;
             }
+            else
+            {
+                // An open page names a chapter of the list it loaded, which can have been edited since.
+                plan.Error = "the book's chapters have changed.";
+            }
 
             return plan;
         }

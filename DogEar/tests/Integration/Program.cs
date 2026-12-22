@@ -3059,9 +3059,17 @@ Started(againFiles[0]); // the book started some other way (Jellyfin's own Resum
 await Task.Delay(100);
 Check("start over: lapses when the play couldn't be delivered", undelivered is { Sent: false, Error: not null } && svc.GetResume(relisten, user).BookPositionTicks == placeBefore, undelivered?.Error);
 svc.AwaitStartOver(relisten, user, "dev1");
+// A chapter past the end of the book (an open page, its chapters since edited) isn't the book's start, and
+// leaves the "Play from beginning" waiting
+var chapterCount = svc.GetChapters(relisten, out _).Count;
+var goneChapter = ((await playback.Play(relisten.Id, chapterCount, null, deliver: false)).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
+var goneBefore = ((await playback.Play(relisten.Id, -1, null, deliver: false)).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
+Check("play: a chapter the book no longer has is refused, not the book from its start", goneChapter is { Error: not null, Sent: false } && goneBefore is { Error: not null }, goneChapter?.Error);
 Started(againFiles[0]);
 await Task.Delay(100);
 Check("start over: cleared once the book starts", !svc.GetResume(relisten, user).IsStarted && store.Get(user.Id, againFiles[1].Id) is null);
+var lastChapter = ((await playback.Play(relisten.Id, chapterCount - 1, null, deliver: false)).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
+Check("play: the last chapter plays", lastChapter is { Error: null } && (lastChapter.StartIndex > 0 || lastChapter.StartPositionTicks > 0));
 
 // The play before it on the same device was transcoded: its Stop is recorded 1.5 s or more late (PlaystateController.cs
 // 12.4 lines 251-258), after the new start. That Stop doesn't bring the old place back, in another file or in the one

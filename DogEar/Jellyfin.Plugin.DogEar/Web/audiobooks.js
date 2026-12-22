@@ -2038,6 +2038,9 @@
                 toast(plan.Error === 'not-connected' ? 'This device lost its connection to the server. Please try again.' : 'Could not start playback: ' + plan.Error);
                 diag('play error', plan.Error);
                 sendDiagnostics('play error: ' + plan.Error);
+                if (opts.chapterIndex != null) {
+                    bookChanged(plan.BookId); // its chapters may have been edited since the page loaded them
+                }
             } else {
                 toast('Could not start playback'); // an answer with no files (DogEar's server always names them)
             }

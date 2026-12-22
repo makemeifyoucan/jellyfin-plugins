@@ -9264,6 +9264,23 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- a chapter the book no longer has (edited on another device since the page opened): told, and the page
+    // shows the book's chapters as they are now
+    {
+        const { w, doc, calls } = await setup('#/home', { __play: (plan, q) => (q.chapterIndex ? Object.assign(plan, { ItemIds: [], Error: 'the book\'s chapters have changed.' }) : plan) });
+        await wait(900);
+        doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
+        await wait(150);
+        const asks = () => calls.filter(c => c.path === 'Audiobooks/Books/book1' && c.method !== 'POST').length;
+        const before = asks();
+        doc.querySelector('.abp-book [data-chapter="2"]').click();
+        await wait(300);
+        const toasts = [...doc.querySelectorAll('.abp-toast')].map(t => t.textContent);
+        check('a chapter the book no longer has: told why', toasts.includes('Could not start playback: the book\'s chapters have changed.'), toasts);
+        check('a chapter the book no longer has: the page loads the book again', asks() - before >= 2, asks() - before);
+        w.close();
+    }
+
     // ---------------- the opening credits tapped on the page of a book not loaded: they play (a pick of credits isn't
     // skipped), from the book's start
     {
