@@ -33,8 +33,8 @@ keeps its own clock (`t.clock`) for its window's `Date.now` and the timers of a 
   - **Jellyfin's audio player left behind** (`leftBehind`, `letGoOther`): after a song, `htmlaudioplayer` (the desktop
     app's `mpvaudioplayer`), never the video player or a reader, can stay current with nothing loaded as a book starts.
     When the book's start never comes, DogEar has playbackManager drop it: at the Stop that ends the start, or when the
-    book's late `play()` isn't played (`unanswered`), unless a newer change of item is past its stop. Past 15 s
-    (`PLAY_SETTLES`) nothing drops it. Limits: dogear-stop-while-loading-limits, wcf-reader-fail-left-player.
+    book's late `play()` isn't played (`unanswered`), unless a newer change of item is past its stop. Once the move is
+    15 s old (`PLAY_SETTLES`), nothing drops it. Limits: dogear-stop-while-loading-limits, wcf-reader-fail-left-player.
   - **Commands while the book's file is on its way** (*a pause as a file comes*, `watchSeeks`, `watchStop`) are passed
     on naming DogEar's player: a Pause or a Play at once (before the file's `play()` has come, only within those 15 s);
     a skip or a seek once it has come; a Stop too, but only within those 15 s. A speed isn't (a limit).

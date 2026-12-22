@@ -246,7 +246,7 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 - **Levels:** give the command its level each round: with none, it reuses the last one typed. `max` only when the user
   asks. A plugin's file sets no level.
 - **A batch of documents alone** may take one fresh reviewer each round instead of `/code-review`, with the round's
-  level as its effort and the round's range.
+  range, and the round's level as its effort.
 
 **Findings:**
 - Class each: an error (a bug, or a statement that is wrong), a gap (something the change should say, decide or test and
