@@ -49,6 +49,13 @@ public sealed class BookMetadataService
             .OfType<IBookMetadataSource>();
 
     /// <summary>
+    /// Whether the item's library still has Jellyfin ask DogEar for its metadata, as Jellyfin tells it for a library with
+    /// metadata sources set (BaseItemManager.cs v12.4 lines 40-43).
+    /// </summary>
+    public bool FetchesFor(BaseItem item) =>
+        _library.GetLibraryOptions(item).GetTypeOptions(item.GetType().Name) is not { } options || options.MetadataFetchers.Contains(Plugin.PluginName, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Searches all enabled sources and returns candidates ranked best first.
     /// </summary>
     public async Task<List<BookCandidate>> SearchAsync(string title, string? author, CancellationToken ct) =>

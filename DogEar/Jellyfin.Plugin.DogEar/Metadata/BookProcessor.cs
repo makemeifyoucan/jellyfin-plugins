@@ -77,7 +77,7 @@ public sealed class BookProcessor
     /// Multi-file books are plain folders, which Jellyfin's AudioBook providers never see. Single-file books are left
     /// to the normal pipeline (enable the "DogEar" fetcher on the library), but for one whose search there failed because a
     /// source couldn't be asked (<see cref="ScanState.SearchFailed"/>): it is looked up again here until the sources answer,
-    /// and only what it lacks is filled in: nothing tells what its tags gave from what was edited, or another provider's.
+    /// and only what it lacks is filled in (and its title, with "Use online titles" on, as for any book): nothing tells what its tags gave from what was edited, or another provider's.
     /// Known limit: so a tag's genre and author stay until a refresh in Jellyfin that replaces all metadata.
     /// </summary>
     public async Task<bool> FillMetadataAsync(Book book, bool overwrite, CancellationToken ct)
@@ -85,8 +85,9 @@ public sealed class BookProcessor
         var item = book.Representative;
         if (item is not Folder)
         {
-            // A book locked in Jellyfin since is left alone, as Jellyfin's own refresh leaves it.
-            if (!_state.SearchFailed(book.Key) || item.IsLocked)
+            // A book locked in Jellyfin since is left alone, as Jellyfin's own refresh leaves it, and one whose library has had
+            // DogEar switched off.
+            if (!_state.SearchFailed(book.Key) || item.IsLocked || !_metadata.FetchesFor(item))
             {
                 return false;
             }
@@ -112,6 +113,7 @@ public sealed class BookProcessor
         }
 
         var complete = Complete(item);
+        var lockedMeanwhile = false;
         BookCandidate? c;
         bool answered;
         try
@@ -139,11 +141,17 @@ public sealed class BookProcessor
                 stillWanted: current =>
                 {
                     complete = Complete(current);
-                    return current.GetProviderId(ProviderKeys.Match) == lookedUp && (overwrite || !complete) && (current is Folder || !current.IsLocked);
+                    lockedMeanwhile = current is not Folder && current.IsLocked;
+                    return current.GetProviderId(ProviderKeys.Match) == lookedUp && (overwrite || !complete) && !lockedMeanwhile;
                 },
                 saved: (current, _) => complete = Complete(current),
                 // The rest of the match is in, but the book isn't done: its cover is asked for again with the unasked ones.
                 coverUnasked: () => answered = false).ConfigureAwait(false);
+        }
+
+        if (lockedMeanwhile)
+        {
+            return false; // looked up again once unlocked
         }
 
         if (answered || complete)

@@ -200,10 +200,12 @@ List<VirtualFolderInfo> ListRead()
     during?.Invoke();
     return new List<VirtualFolderInfo> { new() { Name = "Audiobooks", ItemId = libId.ToString("N"), CollectionType = CollectionTypeOptions.books, Locations = new[] { Root } } };
 }
+var libraryOptions = new MediaBrowser.Model.Configuration.LibraryOptions(); // the audiobook library's: DogEar not switched off
 var library = Fake<ILibraryManager>.Create((m, a) => m.Name switch
 {
     "GetVirtualFolders" when failVirtualFolders && ++failedListReads > 0 && BlockThen(listFailAfterMs) => throw new IOException("a library's options file can't be read"),
     "GetVirtualFolders" => ListRead(),
+    "GetLibraryOptions" => libraryOptions,
     "GetItemList" when a!.Length == 1 && a[0] is InternalItemsQuery q => ItemList(q),
     "FindByPath" => FindByPath((string)a![0]!),
     "GetItemById" when a!.Length == 1 && a[0] is Guid g && ItemReadHook(g) => null,
@@ -4411,15 +4413,17 @@ var newOne = Ab($"{Root}/Ann Leckie/Provenance/Provenance.m4b", 500, mixed: fals
 newOne.Size = 88_000_009;
 allItems.Add(newOne);
 index.Invalidate();
-async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked = false, bool cover = false)
+async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked = false, bool cover = false, bool lockedDuring = false)
 {
     var stateDir = PathsAt(Directory.CreateTempSubdirectory().FullName);
     var state = new ScanState(stateDir, NullLogger<ScanState>.Instance);
     var search = duringRefresh;
     var asked = 0;
+    var scanning = false;
     var http = new AnswerHandler(u =>
     {
         asked += u.AbsolutePath == "/search.json" ? 1 : 0;
+        newOne.IsLocked |= scanning && lockedDuring && u.AbsolutePath == "/works/OL11W.json";
         return u.AbsolutePath switch
         {
             "/search.json" => (search, search == System.Net.HttpStatusCode.OK ? """{"docs":[{"key":"/works/OL11W","title":"Provenance","author_name":["Ann Leckie"],"cover_i":111}]}""" : string.Empty),
@@ -4453,6 +4457,7 @@ async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked =
     using var restarted = new ScanState(stateDir, NullLogger<ScanState>.Instance);
     var processor = new BookProcessor(service, overrides, chapterMgr, restarted, NullLogger<BookProcessor>.Instance);
     newOne.IsLocked = locked;
+    scanning = true;
     index.Invalidate();
     var steps = new List<string> { refreshed.HasMetadata ? "found" : "empty" };
     foreach (var step in new[] { "scan", "scan", "back", "daily", "daily" })
@@ -4469,6 +4474,10 @@ async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked =
 
         await processor.FillMetadataAsync(index.GetBook(newOne.Id)!, false, default);
         steps.Add($"{asked}{(newOne.Overview is null ? string.Empty : "+")}");
+        if (lockedDuring && newOne.IsLocked)
+        {
+            (newOne.IsLocked, lockedDuring) = (false, false); // and unlocked before the next run
+        }
     }
 
     newOne.IsLocked = false;
@@ -4486,6 +4495,20 @@ var newUnknown = await NewOne(System.Net.HttpStatusCode.NotFound);
 Check("...one every source answered for isn't searched for again", newUnknown == "empty 1 1 1 1 1", newUnknown);
 var newLocked = await NewOne(System.Net.HttpStatusCode.TooManyRequests, locked: true);
 Check("...nor one locked in Jellyfin since", newLocked == "empty 1 1 1 1 1", newLocked);
+var newLockedDuring = await NewOne(System.Net.HttpStatusCode.TooManyRequests, lockedDuring: true);
+Check("...one locked while it is looked up isn't written, and is looked up again once unlocked", newLockedDuring == "empty 2 2 2 4 6+", newLockedDuring);
+libraryOptions.TypeOptions = new[] { new MediaBrowser.Model.Configuration.TypeOptions { Type = "AudioBook", MetadataFetchers = new[] { "Another" } } };
+var newSwitchedOff = await NewOne(System.Net.HttpStatusCode.TooManyRequests);
+libraryOptions.TypeOptions = new[] { new MediaBrowser.Model.Configuration.TypeOptions { Type = "AudioBook", MetadataFetchers = new[] { "DogEar" } } };
+var newSwitchedOn = await NewOne(System.Net.HttpStatusCode.TooManyRequests);
+libraryOptions.TypeOptions = Array.Empty<MediaBrowser.Model.Configuration.TypeOptions>();
+Check("...nor is one searched for once DogEar is switched off in its library's metadata sources", newSwitchedOff == "empty 1 1 1 1 1" && newSwitchedOn == newDown, $"{newSwitchedOff} | {newSwitchedOn}");
+var onlineTitlesWere = Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles;
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = true;
+newOne.Name = "provenance_64k";
+await NewOne(System.Net.HttpStatusCode.TooManyRequests);
+Jellyfin.Plugin.DogEar.Plugin.Config.UseOnlineTitles = onlineTitlesWere;
+Check("...with online titles asked for in the settings, it gets the match's, as any book does", newOne.Name == "Provenance", newOne.Name);
 allItems.Remove(newOne);
 index.Invalidate();
 
