@@ -275,7 +275,11 @@ public sealed partial class M4bCombiner
         var key = book.KeyAt(0);
         _store.MoveSettings(null, m.OldBookId, book.Id, key); // everyone's speed and voice boost for the book
         _books.Listening.MoveBook(m.OldBookId, book.Id, key); // and everyone's listening history
-        _books.Listening.Flush(); // on disk before the record goes, as SavePending does for the places
+
+        // On disk before the record goes. The record isn't kept for a history that couldn't be saved, as it is for the
+        // places (SavePending): moved again, it would undo later places. It is then saved by its own timer, or lost with a
+        // server that stops before a save works.
+        _books.Listening.Flush();
 
         // Read, moved and saved in one hold of the store's lock: an edit saved meanwhile isn't lost (BookOverrides.Update).
         if (_overrides.Update(book.Key, o =>

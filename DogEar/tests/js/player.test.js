@@ -2108,6 +2108,15 @@ run(async () => {
         await takenAgain(t, ctx, 32, 3000);
         // In those 2 minutes: at 0, 3, 13, 16, 36, 39, 79 and 82 s.
         check('sleep: ...then after 20 s, 40 s: a long call isn\'t fought over', t.audio.resumes === r0 + 8, t.audio.resumes - r0);
+        // Minutes of quiet, and three short sounds: the rest is 10 s again, not a minute.
+        t.w.document.dispatchEvent(new t.w.Event('visibilitychange'));
+        await turns();
+        t.clock(300000);
+        await takenAgain(t, ctx, 3, 4000);
+        const quiet = ctx.state;
+        t.clock(3000);
+        await turns();
+        check('sleep: ...and from 10 s again after minutes of quiet', quiet === 'suspended' && ctx.state === 'running', { quiet, now: ctx.state });
         done(t, 'sleep taken again and again');
     }
     {

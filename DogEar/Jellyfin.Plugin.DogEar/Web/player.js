@@ -1160,9 +1160,10 @@
 
         // The context fell asleep, or runs again (its 'statechange'); or a spent pair of wakes has had its rest (watchSleep).
         function fellAsleep() {
-            if (!elementPlays() || Date.now() - lastWake >= wakeRest) {
-                var spent = wakeTook && sleepWakes >= WAKES_WHILE_PLAYING;
-                freshWakes(spent ? Math.min(60000, wakeRest * 2) : wakeRest);
+            var since = Date.now() - lastWake;
+            if (!elementPlays() || since >= wakeRest) {
+                var fought = wakeTook && sleepWakes >= WAKES_WHILE_PLAYING && since < 2 * wakeRest;
+                freshWakes(fought ? Math.min(60000, wakeRest * 2) : WAKE_REST_MS);
             }
             watchSleep();
         }
@@ -1172,7 +1173,8 @@
         // it stays asleep (Android can say yes and leave it asleep), twice in all, and never sooner than 3 s after the last
         // wake. After those the next tap tries; and where one of them took (the system took the context again: a call, a
         // notification's sound), so does a fresh pair once the last wake has had its rest (wakeRest), as the page hears
-        // nothing when the system is done with it: 10 s, then 20 s, 40 s and each minute, so a long call isn't fought over.
+        // nothing when the system is done with it: 10 s, then 20 s, 40 s and each minute, so a long call isn't fought over;
+        // from 10 s again once it has run on well past its rest.
         function watchSleep() {
             clearTimeout(sleepTimer);
             sleepTimer = null;
