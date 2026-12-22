@@ -7324,6 +7324,7 @@ var halfwayMigration = new M4bCombiner.PendingMigration { NewPath = halfwayFile,
 halfwayMigration.Positions.Add(new M4bCombiner.PendingPosition { UserId = halfwayListener, BookPositionTicks = TimeSpan.FromMinutes(2).Ticks, LastActivityUtc = DateTime.UtcNow.AddMinutes(-5) });
 halfwayMigration.Favorites.Add(user.Id);
 store.SaveSettings(halfwayListener, halfwayOld, 1.4, null, null, null);
+listening.Add(halfwayListener, halfwayOld, DateTime.UtcNow.AddMinutes(-7), DateTime.UtcNow.AddMinutes(-5));
 BookOverride HalfwayEdit(int file) => new() { Chapters = new ChapterEdit { Files = halfwayOldKeys.ToList(), Titles = new() { [file] = "Renamed" } } };
 overrides.Update(halfwayBook.Key, _ => HalfwayEdit(7));
 var halfwayData = DataDirWith(("combine-pending.json", JsonSerializer.Serialize(new[] { halfwayMigration })));
@@ -7340,6 +7341,7 @@ var halfwayFirst = await ApplyHalfway();
 var halfwayKept = ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(halfwayData), "combine-pending.json")?.Any(p => p.OldBookId == halfwayOld) == true;
 var halfwayMoved = store.Get(halfwayListener, halfwayItem.Id)?.P;
 var halfwayOnDisk = HalfwayPlaceOnDisk();
+var halfwayHistory = File.ReadAllText(Path.Combine(tmp, "Audiobooks", "listening.json")).Contains(halfwayBook.Id.ToString(), StringComparison.Ordinal);
 store.Set(halfwayListener, halfwayItem.Id, TimeSpan.FromMinutes(6).Ticks, false); // heard on in the new file
 var halfwayFavorite = userData.GetValueOrDefault((user.Id, halfwayItem.Id)) is { IsFavorite: true };
 SetFavorite(user, halfwayItem, false); // and no favourite any more
@@ -7349,10 +7351,10 @@ var halfwayGone = !File.Exists(DataFile(halfwayData, "combine-pending.json"));
 await halfwayCombiner.StopAsync(default);
 Release(halfwayCombiner);
 Check("migration: one that fails part way isn't thrown away: kept on file, finished at the next rebuild, a place heard on and a favourite taken off since kept",
-    halfwayFirst == 0 && halfwayKept && halfwayMoved == TimeSpan.FromMinutes(2).Ticks && halfwayOnDisk == halfwayMoved && halfwaySecond == 1 && halfwayGone
+    halfwayFirst == 0 && halfwayKept && halfwayMoved == TimeSpan.FromMinutes(2).Ticks && halfwayOnDisk == halfwayMoved && halfwayHistory && halfwaySecond == 1 && halfwayGone
     && store.Get(halfwayListener, halfwayItem.Id)?.P == TimeSpan.FromMinutes(6).Ticks && store.GetSettings(halfwayListener, halfwayItem.Id).Book.Speed == 1.4
     && halfwayFavorite && userData.GetValueOrDefault((user.Id, halfwayItem.Id)) is { IsFavorite: false },
-    $"{halfwayFirst} {halfwayKept} {halfwayMoved} {halfwayOnDisk} {halfwaySecond} {halfwayGone} {store.Get(halfwayListener, halfwayItem.Id)?.P}");
+    $"{halfwayFirst} {halfwayKept} {halfwayMoved} {halfwayOnDisk} {halfwayHistory} {halfwaySecond} {halfwayGone} {store.Get(halfwayListener, halfwayItem.Id)?.P}");
 overrides.Update(halfwayBook.Key, _ => new BookOverride());
 
 // ---------- the same in a book that kept its id (each file converted), whose old file started a minute into it: a
@@ -7366,6 +7368,8 @@ halfwayCombiner = LateCombiner(keptIdData);
 await halfwayCombiner.StartAsync(default);
 var keptIdFirst = await ApplyHalfway();
 var keptIdOnce = store.GetBookmarks(halfwayListener, halfwayBook.Id);
+var keptIdLater = Guid.NewGuid(); // a first bookmark of theirs, in the new file
+store.AddBookmark(keptIdLater, halfwayBook.Id, 0, TimeSpan.FromMinutes(5).Ticks, "added since");
 Inside<List<M4bCombiner.PendingMigration>>(halfwayCombiner, "_pending")[0].Positions.Add(new M4bCombiner.PendingPosition { UserId = halfwayListener, BookPositionTicks = TimeSpan.FromMinutes(7).Ticks, LastActivityUtc = DateTime.UtcNow });
 overrides.Update(halfwayBook.Key, _ => { var edit = HalfwayEdit(0); edit.HasItemEdits = true; return edit; });
 otherRows.Add(halfwayItem); // a row of Jellyfin's: the edit is written to it
@@ -7379,10 +7383,11 @@ var keptIdDone = await keptIdSecond;
 await halfwayCombiner.StopAsync(default);
 Release(halfwayCombiner);
 var keptIdTwice = store.GetBookmarks(halfwayListener, halfwayBook.Id);
-Check("migration: one that fails part way in a book that kept its id moves each bookmark once",
+Check("migration: one that fails part way in a book that kept its id moves each bookmark once, and none added since",
     keptIdFirst == 0 && keptIdDone == 1 && keptIdOnce is [{ } keptIdMark] && keptIdMark.PositionTicks == TimeSpan.FromMinutes(4).Ticks
-    && keptIdTwice is [{ } keptIdSame] && keptIdSame.PositionTicks == TimeSpan.FromMinutes(4).Ticks,
-    $"{keptIdFirst} {keptIdDone} {string.Join(",", keptIdOnce.Select(b => b.PositionTicks))} {string.Join(",", keptIdTwice.Select(b => b.PositionTicks))}");
+    && keptIdTwice is [{ } keptIdSame] && keptIdSame.PositionTicks == TimeSpan.FromMinutes(4).Ticks
+    && store.GetBookmarks(keptIdLater, halfwayBook.Id) is [{ } keptIdNew] && keptIdNew.PositionTicks == TimeSpan.FromMinutes(5).Ticks,
+    $"{keptIdFirst} {keptIdDone} {store.GetBookmarks(keptIdLater, halfwayBook.Id).FirstOrDefault()?.PositionTicks} {string.Join(",", keptIdOnce.Select(b => b.PositionTicks))} {string.Join(",", keptIdTwice.Select(b => b.PositionTicks))}");
 Check("migration: as the book's edit is put back, the places moved are on disk and off the record on file",
     keptIdReached && keptIdOnFile is [{ Positions.Count: 0 }] && keptIdPlace == TimeSpan.FromMinutes(7).Ticks, $"{keptIdReached} {keptIdOnFile?.Count} {keptIdOnFile?.FirstOrDefault()?.Positions.Count} {keptIdPlace}");
 overrides.Update(halfwayBook.Key, _ => new BookOverride());

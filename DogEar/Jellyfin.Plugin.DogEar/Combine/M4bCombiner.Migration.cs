@@ -339,11 +339,11 @@ public sealed partial class M4bCombiner
     }
 
     // Called under _pendingLock. A write that fails is tried again at the next index rebuild (ApplyPendingAsync) and at
-    // shutdown: a migration applied but still on file would be applied again after a restart. The progress store goes on
-    // disk first: until it is, the record on file is the only copy of the places moved off it.
+    // shutdown: a migration applied but still on file would be applied again after a restart. Everyone's
+    // progress and listening history go on disk first: until they are, only the record on file leads to what moved off it.
     private bool SavePending()
     {
-        _pendingUnsaved = !(_store.Flush()
+        _pendingUnsaved = !(_store.Flush() && _books.Listening.Flush()
             && (_pending.Count == 0 ? _pendingFile.Delete() : _pendingFile.Write(JsonSerializer.Serialize(_pending))));
         return !_pendingUnsaved;
     }
@@ -377,11 +377,16 @@ public sealed partial class M4bCombiner
     // live list wins, by bookmark id: a recorded one goes to its recorded place in the book, one added since to its place
     // in the old files (OldPlace), and one deleted since stays deleted. A file kept as it was keeps its id, so the list is
     // read and replaced in one hold of the store's lock. A listener with none left under the old id deleted them all. Once
-    // for each listener: in a book that kept its id, a later run would take the moved list for the old one.
+    // for a migration: in a book that kept its id, a later run would take what is in the new files for places in the old.
     private void MoveBookmarks(PendingMigration m, Book book)
     {
+        if (m.BookmarksMoved)
+        {
+            return;
+        }
+
         var recorded = m.Bookmarks.GroupBy(b => b.UserId).ToDictionary(g => g.Key, g => g.ToList());
-        foreach (var user in _store.UsersWithBookmarks(m.OldBookId).Where(u => !m.BookmarksMoved.Contains(u)))
+        foreach (var user in _store.UsersWithBookmarks(m.OldBookId))
         {
             var mine = recorded.GetValueOrDefault(user) ?? [];
 
@@ -391,11 +396,6 @@ public sealed partial class M4bCombiner
             _store.MoveBookmarks(user, m.OldBookId, book.Id, live => withoutIds
                 ? mine.Select(r => Placed(book, null, r.BookPositionTicks, r.Note, r.CreatedUtc))
                 : live.Select(Moved).OfType<Bookmark>());
-            lock (_pendingLock)
-            {
-                m.BookmarksMoved.Add(user);
-            }
-
             Bookmark? Moved(Bookmark b)
             {
                 if (mine.Find(r => r.Id == b.Id) is { } r)
@@ -406,6 +406,8 @@ public sealed partial class M4bCombiner
                 return OldPlace(m, book, b) is { } at ? Placed(book, b.Id, at, b.Note, b.CreatedUtc) : null;
             }
         }
+
+        m.BookmarksMoved = true;
     }
 
     // A null id: a new one.
@@ -479,8 +481,8 @@ public sealed partial class M4bCombiner
 
         public List<PendingBookmark> Bookmarks { get; set; } = new();
 
-        /// <summary>Gets or sets the users whose bookmarks have moved, in a migration that isn't finished (see MoveBookmarks).</summary>
-        public HashSet<Guid> BookmarksMoved { get; set; } = new();
+        /// <summary>Gets or sets a value indicating whether the bookmarks have moved, in a migration that isn't finished.</summary>
+        public bool BookmarksMoved { get; set; }
 
         /// <summary>Gets or sets the old files Jellyfin marked played, per user (empty in entries written before they were kept).</summary>
         public List<PendingPlayed> Played { get; set; } = new();
