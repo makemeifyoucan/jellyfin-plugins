@@ -42,9 +42,6 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
     public const string ErrorCodeHeader = "X-Application-Error-Code";
     public const string ParentalControl = "ParentalControl";
 
-    // Jellyfin.Api's UserRoles.Administrator, the role its authentication gives administrators and API keys.
-    private const string Administrator = "Administrator";
-
     // Stepped in: a device's refusals count once in this long (the refused requests of a page, its reloads).
     private static readonly TimeSpan CountEvery = TimeSpan.FromMinutes(1);
 
@@ -187,7 +184,7 @@ public sealed class ParentalRefusalStartupFilter : IStartupFilter
     private static bool RefusedBySchedule(HttpContext context)
     {
         var principal = context.User;
-        if (!Guid.TryParse(principal.FindFirstValue(Claims.UserId), out var id) || id == Guid.Empty || principal.IsInRole(Administrator))
+        if (!Guid.TryParse(principal.FindFirstValue(Claims.UserId), out var id) || id == Guid.Empty || principal.IsInRole(Claims.Administrator))
         {
             return false;
         }

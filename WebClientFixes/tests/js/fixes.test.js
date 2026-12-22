@@ -151,7 +151,7 @@ async function setup(fixes, opts = {}) {
     if (opts.audio !== false) { webAudio(w); }
     if (opts.apiClient !== false) {
         w.ApiClient = {
-            accessToken: () => 'token', getUrl: p => 'http://srv/' + p,
+            accessToken: () => 'token', getCurrentUserId: () => 'user', getUrl: p => 'http://srv/' + p,
             ajax(req) { posts.push({ url: req.url, body: JSON.parse(req.data) }); return Promise.resolve(); }
         };
     }
@@ -3975,6 +3975,117 @@ async function speedChanges(fixes, opts = {}) {
         await wait(20);
         check('0.15 pause check: ...one an hour after it is', checksOf(s) === 'pause-key:clean,pause-key:clean', checksOf(s));
     });
+    // Whose word a check's result is: the server takes it as the word of who is signed in as it is sent, and jellyfin-web
+    // signs out and in without loading the page again (utils/dashboard.js logout).
+    // A sign-in is announced as jellyfin-web's connection manager announces it ('localusersignedin', with the user).
+    const asUser = s => {
+        s.w.Events = s.w.Events || jellyfinEvents();
+        return user => {
+            s.w.ApiClient.getCurrentUserId = () => user;
+            s.w.ApiClient.accessToken = () => user;
+            if (user) { s.w.Events.trigger({}, 'localusersignedin', [{ Id: user }]); }
+        };
+    };
+    test('pause-key', async check => {
+        // Whose a clean pass after a sign-out is doesn't hang on what the script happened to look at meanwhile: a user
+        // who signed in and out with nothing checked is still the one who signed out.
+        const s = await pauseSetup('f=&c=pause-key', { fixed: true }), signIn = asUser(s);
+        signIn('admin');
+        s.press(19, '');
+        await wait(1000);
+        signIn(null);
+        signIn('kid');
+        signIn(null);
+        await wait(3600000);
+        s.press(19, '');
+        await wait(1000);
+        signIn('admin');
+        await wait(61000);
+        const asAdmin = checksOf(s);
+        signIn('kid');
+        await wait(61000);
+        check('said: a clean pass after the sign-out of a user nothing was checked for: theirs, not the user\'s before them', asAdmin === 'pause-key:clean' && checksOf(s) === asAdmin + ',' + asAdmin, asAdmin + ' ' + checksOf(s));
+    });
+    test('pause-key', async check => {
+        const s = await pauseSetup('f=&c=pause-key', { fixed: true });
+        s.w.ApiClient.getCurrentUserId = () => 'kid';
+        s.press(19, '');
+        await wait(1000);
+        s.w.ApiClient.getCurrentUserId = () => null;
+        s.w.ApiClient.accessToken = () => null;
+        await wait(3600000);
+        s.press(19, '');
+        await wait(1000);
+        s.w.ApiClient.getCurrentUserId = () => 'kid';
+        s.w.ApiClient.accessToken = () => 'kid';
+        await wait(61000);
+        check('said: after a sign-out with no sign-in announced on the page: nobody\'s word, not told', checksOf(s) === 'pause-key:clean', checksOf(s));
+    });
+    test('pause-key', async check => {
+        const s = await pauseSetup('f=&c=pause-key', { fixed: true }), signIn = asUser(s);
+        for (const user of ['kid', 'kid', 'admin', 'kid']) {
+            signIn(user);
+            s.press(19, '');
+            await wait(1000);
+        }
+        check('said: a clean pass an hour for each user signed in on the page', checksOf(s) === 'pause-key:clean,pause-key:clean', checksOf(s));
+    });
+    for (const [fixed, next, again] of [[true, 'kid', true], [true, 'admin', false], [true, null, false], [false, 'admin', true]]) {
+        test('pause-key', async check => {
+            const s = await pauseSetup('f=&c=pause-key', { fixed }), signIn = asUser(s), told = 'pause-key:' + (fixed ? 'clean' : 'bug');
+            const ajax = s.w.ApiClient.ajax;
+            s.w.ApiClient.ajax = function (r) { ajax.apply(this, arguments); return Promise.reject(new TypeError('Failed to fetch')); };
+            signIn('kid');
+            s.press(19, '');
+            await wait(50);
+            s.w.ApiClient.ajax = ajax;
+            const first = checksOf(s) === told;
+            signIn(next);
+            await wait(61000);
+            signIn('admin');
+            await wait(180000);
+            check('said: a ' + told + ' the server didn\'t take from one user, ' + (next || 'nobody') + ' signed in a minute later: ' + (again ? 'sent again' : 'dropped, never sent as another user\'s word'),
+                first && checksOf(s) === (again ? told + ',' + told : told), first + ' ' + checksOf(s));
+        });
+    }
+    test('pause-key', async check => {
+        const s = await pauseSetup('f=&c=pause-key', { fixed: true }), signIn = asUser(s);
+        signIn(null);
+        s.press(19, '');
+        await wait(1000);
+        signIn('admin');
+        await wait(5000);
+        check('said: a clean pass seen before anyone signed in on the page: nobody\'s word, never sent', checksOf(s) === '', checksOf(s));
+        s.press(19, '');
+        await wait(1000);
+        const own = checksOf(s);
+        signIn(null);
+        await wait(3600000);
+        s.press(19, '');
+        await wait(1000);
+        signIn('kid');
+        await wait(5000);
+        const asKid = checksOf(s);
+        signIn('admin');
+        await wait(61000);
+        check('said: ...one seen after a sign-out: held for the user who signed out, never sent as the next one\'s', own === 'pause-key:clean' && asKid === own && checksOf(s) === own + ',' + own, own + ' ' + asKid + ' ' + checksOf(s));
+    });
+    test('pause-key', async check => {
+        const s = await pauseSetup('f=&c=pause-key', { fixed: true }), signIn = asUser(s);
+        const ajax = s.w.ApiClient.ajax;
+        s.w.ApiClient.ajax = () => Promise.reject(new TypeError('Failed to fetch'));
+        signIn('kid');
+        s.press(19, '');
+        await wait(50);
+        s.w.ApiClient.ajax = ajax;
+        signIn('admin');
+        await wait(12 * 60000);
+        const meanwhile = checksOf(s);
+        signIn('kid');
+        s.press(19, '');
+        await wait(1000);
+        check('said: a clean pass given up on (its user not back within ten minutes) doesn\'t hold back that user\'s next one', meanwhile === '' && checksOf(s) === 'pause-key:clean', meanwhile + ' ' + checksOf(s));
+    });
     test('pause-key', async check => {
         const s = await pauseSetup('f=&w=pause-key');
         s.press(19, '');
@@ -6264,7 +6375,7 @@ async function speedChanges(fixes, opts = {}) {
         const socket = sdkApi();
         const original = socket.Api.prototype.subscribe;
         const apiClient = {
-            accessToken: () => 'token', getUrl: p => 'http://srv/' + p,
+            accessToken: () => 'token', getCurrentUserId: () => 'user', getUrl: p => 'http://srv/' + p,
             ajax(req) { s.posts.push({ url: req.url, body: JSON.parse(req.data) }); return Promise.resolve(); }
         };
         const sdkLater = () => { apiClient._sdk = socket.api; apiClient.subscribe = socket.api.subscribe.bind(socket.api); };
@@ -10293,6 +10404,23 @@ async function speedChanges(fixes, opts = {}) {
         gone.client.getQueryCache().listeners.forEach(l => l({ type: 'updated', action: { type: 'error', error: { status: 401 } }, query: { queryKey: ['Gone'], queryHash: '["Gone"]', state: { status: 'error', errorUpdatedAt: 1 } } }));
         await wait(0);
         check('0.16 server-name check: a query refused after leaving the cache tells nothing', checksOf(gone) === '', checksOf(gone));
+    });
+    test('server-name', async check => {
+        // The refusal comes once the sign-out is done: it is the word of the user who signed out, sent when they sign
+        // back in, though nothing else of theirs was told on the page.
+        const n = await signInAgain('f=&c=server-name', REFUSALS['left failed']), api = n.w.ApiClient;
+        n.w.Events = jellyfinEvents();
+        const user = id => { api.getCurrentUserId = () => id; api.accessToken = () => id; if (id) { n.w.Events.trigger({}, 'localusersignedin', [{ Id: id }]); } };
+        user('kid');
+        await n.signIn('t1');
+        n.tick(1000);
+        user(null);
+        await n.signOut();
+        await wait(1000);
+        const signedOut = checksOf(n);
+        user('kid');
+        await wait(5000);
+        check('said: server-name: a clean pass seen just after a sign-out is the word of who signed out: sent once they are back', signedOut === '' && checksOf(n) === 'server-name:clean', signedOut + ' ' + checksOf(n));
     });
     test('server-name', async check => {
         const runs = await Promise.all([signInAgain('f=&w=server-name', { unauthorized: () => {} }), signInAgain('f=&w=server-name')]);

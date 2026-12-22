@@ -19,6 +19,8 @@ namespace Jellyfin.Plugin.WebClientFixes.Retirement;
 /// the situation behind its bug came up and Jellyfin handled it by itself (a clean pass), or when the bug happened.
 /// Enough clean passes and no bug turn the fix off while devices keep watching; the bug coming back turns it on again.
 /// Where one look settles it, the device reports that Jellyfin fixed the bug and the fix retires at once.
+/// Any signed-in user can post a report, naming any device, so turning a fix off takes an administrator's word or that of
+/// two users (<see cref="FixState.Agreed"/>); the bug counts from anyone.
 /// Every check and watch ends by a set date, and a watch that ends quietly retires the fix for good.
 /// </summary>
 public sealed class FixRetirement
@@ -29,12 +31,18 @@ public sealed class FixRetirement
     /// <summary>Clean passes must come from this many devices: one device alone can't retire a fix for everyone.</summary>
     public const int DevicesNeeded = 2;
 
+    /// <summary>Without an administrator's report, this many users must say Jellyfin handled the bug (<see cref="OneUser"/> and the settings page say "a second user").</summary>
+    public const int UsersNeeded = 2;
+
     /// <summary>The most devices a check keeps track of; clean passes from further new devices are ignored.</summary>
     public const int MaxDevicesTracked = 32;
     public const string AutoRetireSwitch = "auto-retire";
     public static readonly TimeSpan CheckFor = TimeSpan.FromDays(30);
     public static readonly TimeSpan WatchFor = TimeSpan.FromDays(30);
     public static readonly TimeSpan CleanSpacing = TimeSpan.FromHours(1);
+
+    // What a check with FixState.NeedsAgreement lacks, for its reason and the log (the settings page has its own words).
+    private const string OneUser = "without an administrator's report or a second user's";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 
@@ -185,8 +193,18 @@ public sealed class FixRetirement
     /// <param name="deviceId">The device's id, as Jellyfin's claims give it for the request (its Authorization header's, else its sign-in's): one device counts once an hour at most.</param>
     /// <param name="deviceName">The device's name, from the same claims, for the reason shown.</param>
     /// <param name="detail">What the device saw.</param>
+    /// <param name="by">Whose report it is.</param>
     /// <returns>False for an unknown fix or result.</returns>
-    public bool Record(string fix, string result, string? deviceId, string? deviceName, string? detail)
+    public bool Report(string fix, string result, string? deviceId, string? deviceName, string? detail, Reporter by) =>
+        Take(fix, result, deviceId, deviceName, detail, by);
+
+    /// <summary>What the server saw by itself as it served a device: as <see cref="Report"/>, but nobody needs to agree.</summary>
+    /// <returns>False for an unknown fix or result.</returns>
+    public bool Record(string fix, string result, string? deviceId, string? deviceName, string? detail) =>
+        Take(fix, result, deviceId, deviceName, detail, null);
+
+    // by: whose report it is, null for the server's own.
+    private bool Take(string fix, string result, string? deviceId, string? deviceName, string? detail, Reporter? by)
     {
         var info = Find(fix);
         var read = CheckResult.Read(result);
@@ -217,12 +235,23 @@ public sealed class FixRetirement
                         break;
                     // Only from a fix one look settles: one device alone can't retire a fix checked by clean passes.
                     case CheckResult.Fixed when info.Waiting is not null:
-                        s.FixedOn = version;
-                        SetMode(info, s, FixMode.Retired, now, null, $"Jellyfin {version} handled it by itself{where}: retired");
-                        changed = true;
+                        changed = Hear(s, by);
+                        if (s.Agreed)
+                        {
+                            s.FixedOn = version;
+                            SetMode(info, s, FixMode.Retired, now, null, $"Jellyfin {version} handled it by itself{where}: retired");
+                        }
+
                         break;
                     case CheckResult.Clean when info.Waiting is null:
-                        changed = CountClean(info, s, Key(deviceId ?? deviceName), version, now);
+                        // Heard first: someone else's word counts even where their pass doesn't (a shared browser).
+                        changed = Hear(s, by);
+                        changed |= CountClean(s, Key(deviceId ?? deviceName), now);
+                        if (changed)
+                        {
+                            WatchIfEnough(info, s, version, now);
+                        }
+
                         break;
                 }
             }
@@ -365,24 +394,42 @@ public sealed class FixRetirement
         return parts.Count == 0 ? string.Empty : " (" + string.Join(": ", parts) + ")";
     }
 
-    /// <summary>Device ids aren't kept: a short hash tells devices apart.</summary>
-    private static string Key(string? device) =>
-        string.IsNullOrEmpty(device) ? "?" : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(device)))[..16];
+    /// <summary>Device and user ids aren't kept: a short hash tells them apart.</summary>
+    private static string Key(string? id) =>
+        string.IsNullOrEmpty(id) ? "?" : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id)))[..16];
 
-    private bool CountClean(FixInfo info, FixState s, string key, string version, DateTime now)
+    /// <summary>Notes who says Jellyfin handled the bug. Returns whether that was new.</summary>
+    private static bool Hear(FixState s, Reporter? by)
     {
-        if (s.LastCleanByDevice.TryGetValue(key, out var last) && now - last < CleanSpacing)
+        if (s.Agreed)
+        {
+            return false;
+        }
+
+        if (by is null || by.IsAdministrator)
+        {
+            s.Trusted = true;
+            return true;
+        }
+
+        return s.Users.Add(Key(by.UserId));
+    }
+
+    /// <summary>Counts a clean pass, unless its device had one within the hour or is one too many. Returns whether it counted.</summary>
+    private static bool CountClean(FixState s, string device, DateTime now)
+    {
+        if (s.LastCleanByDevice.TryGetValue(device, out var last) && now - last < CleanSpacing)
         {
             return false;
         }
 
         // Device ids come from the device: past MaxDevicesTracked new ones are ignored, so retirement.json stays small.
-        if (!s.LastCleanByDevice.ContainsKey(key) && s.LastCleanByDevice.Count >= MaxDevicesTracked)
+        if (!s.LastCleanByDevice.ContainsKey(device) && s.LastCleanByDevice.Count >= MaxDevicesTracked)
         {
             return false;
         }
 
-        s.LastCleanByDevice[key] = now;
+        s.LastCleanByDevice[device] = now;
         s.Clean++;
         var day = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         if (!s.CleanDays.Contains(day))
@@ -390,9 +437,15 @@ public sealed class FixRetirement
             s.CleanDays.Add(day);
         }
 
+        return true;
+    }
+
+    /// <summary>Turns a checked fix off, to be watched, once its clean passes are enough and enough people agree.</summary>
+    private void WatchIfEnough(FixInfo info, FixState s, string version, DateTime now)
+    {
         // The devices of this check: LastCleanByDevice starts empty with each check.
         var devices = s.LastCleanByDevice.Count;
-        if (s.Clean >= CleanNeeded && s.CleanDays.Count >= DaysNeeded && devices >= DevicesNeeded)
+        if (s.Clean >= CleanNeeded && s.CleanDays.Count >= DaysNeeded && devices >= DevicesNeeded && s.Agreed)
         {
             s.FixedOn = version;
             var until = now + WatchFor;
@@ -400,10 +453,8 @@ public sealed class FixRetirement
         }
         else
         {
-            _logger.LogDebug("Web Client Fixes: {Fix} handled by Jellyfin {Version} by itself ({Clean} of {Needed}, on {Days} of {DaysNeeded} days, on {Devices} of {DevicesNeeded} devices)", info.Name, version, s.Clean, CleanNeeded, s.CleanDays.Count, DaysNeeded, devices, DevicesNeeded);
+            _logger.LogDebug("Web Client Fixes: {Fix} handled by Jellyfin {Version} by itself ({Clean} of {Needed}, on {Days} of {DaysNeeded} days, on {Devices} of {DevicesNeeded} devices{Agreement})", info.Name, version, s.Clean, CleanNeeded, s.CleanDays.Count, DaysNeeded, devices, DevicesNeeded, s.Agreed ? string.Empty : ", " + OneUser);
         }
-
-        return true;
     }
 
     private bool NoteSwitchesLocked(PluginConfiguration config, DateTime now)
@@ -469,6 +520,11 @@ public sealed class FixRetirement
                 var what = info.Waiting is not null
                     ? "still waiting for " + info.Waiting
                     : $"{s.Clean} of {CleanNeeded} clean passes, on {s.CleanDays.Count} of {DaysNeeded} days, on {s.LastCleanByDevice.Count} of {DevicesNeeded} devices";
+                if (s.NeedsAgreement)
+                {
+                    what += ", " + OneUser;
+                }
+
                 SetMode(info, s, FixMode.Active, now, null, $"not enough evidence on Jellyfin {version} in {CheckFor.TotalDays:0} days ({what}): stays on, checks ended until the next upgrade");
                 changed = true;
             }
@@ -506,6 +562,8 @@ public sealed class FixRetirement
             s.Clean = mode == FixMode.Retired ? s.Clean : 0;
             s.CleanDays.Clear();
             s.LastCleanByDevice.Clear();
+            s.Users.Clear();
+            s.Trusted = false;
         }
 
         _logger.LogInformation("Web Client Fixes: {Fix} is now {Mode}: {Reason}", info.Name, mode, reason);
@@ -537,6 +595,7 @@ public sealed class FixRetirement
         {
             s.CleanDays ??= new();
             s.LastCleanByDevice ??= new();
+            s.Users ??= new();
         }
 
         return data;
