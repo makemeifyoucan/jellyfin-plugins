@@ -11,13 +11,29 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// </summary>
 internal static class Json
 {
+    /// <summary>
+    /// A string's text; null when it isn't a string, or holds none that can be read (half a surrogate pair, which
+    /// JsonDocument.Parse takes and GetString refuses): one bad field costs that field, not the answer it is in.
+    /// </summary>
+    public static string? Text(this JsonElement e)
+    {
+        try
+        {
+            return e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
     public static string? Str(this JsonElement e, string name)
     {
         if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v))
         {
             return v.ValueKind switch
             {
-                JsonValueKind.String => v.GetString(),
+                JsonValueKind.String => v.Text(),
                 JsonValueKind.Number => v.GetRawText(),
                 _ => null
             };
@@ -35,7 +51,7 @@ internal static class Json
                 return i;
             }
 
-            if (v.ValueKind == JsonValueKind.String && int.TryParse(v.GetString(), out i))
+            if (v.ValueKind == JsonValueKind.String && int.TryParse(v.Text(), out i))
             {
                 return i;
             }
@@ -53,7 +69,7 @@ internal static class Json
         }
 
         return v.ValueKind == JsonValueKind.Number ? v.GetDouble()
-            : v.ValueKind == JsonValueKind.String && double.TryParse(v.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0;
+            : v.ValueKind == JsonValueKind.String && double.TryParse(v.Text(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0;
     }
 
     public static IEnumerable<JsonElement> Arr(this JsonElement e, string name)
@@ -79,7 +95,7 @@ internal static class Json
     {
         foreach (var x in e.Arr(name))
         {
-            if (x.ValueKind == JsonValueKind.String && x.GetString() is { Length: > 0 } s)
+            if (x.ValueKind == JsonValueKind.String && x.Text() is { Length: > 0 } s)
             {
                 yield return s;
             }

@@ -26,6 +26,12 @@ public sealed class BookProcessor
     private readonly ILogger<BookProcessor> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    // Work a source couldn't be asked for: a book's attempt, a file's chapters (its id and stamp). That says nothing of the
+    // book, so it isn't kept in ScanState, but it is left alone until the scheduled task's next run (AskFailedAgain), a day
+    // at most, or a restart: a source that is down or out of quota for days isn't asked for every book on each of Jellyfin's
+    // library scans, every 12 hours (RefreshMediaLibraryTask.cs v12.4 line 52).
+    private readonly Storage.ExpiringCache<string, bool> _unasked = new(TimeSpan.FromDays(1), 10_000, StringComparer.Ordinal);
+
     public BookProcessor(BookMetadataService metadata, BookOverrides overrides, IChapterManager chapters, ScanState state, ILogger<BookProcessor> logger)
     {
         _metadata = metadata;
@@ -34,6 +40,9 @@ public sealed class BookProcessor
         _state = state;
         _logger = logger;
     }
+
+    /// <summary>Asks again, from here on, for what a source couldn't be asked for before.</summary>
+    public void AskFailedAgain() => _unasked.Clear();
 
     /// <summary>
     /// Processes one book. Returns true when metadata was matched and applied.
@@ -81,13 +90,25 @@ public sealed class BookProcessor
 
         // A book that found nothing last time is left alone for a while (unless its title or author changed).
         var attempt = book.Key + "|" + book.Title + "|" + book.Author;
-        if (!overwrite && _state.TriedRecently(attempt))
+        if (!overwrite && (_state.TriedRecently(attempt) || _unasked.TryGet(attempt, out _)))
         {
             return false;
         }
 
-        var c = await _metadata.FindBestAsync(book.Title, book.Author, folder.ProviderIds, ct).ConfigureAwait(false);
         var complete = Complete(folder);
+        BookCandidate? c;
+        bool answered;
+        try
+        {
+            (c, answered) = await _metadata.FindBestAsync(book.Title, book.Author, folder.ProviderIds, ct).ConfigureAwait(false);
+        }
+        catch (SourceUnavailableException ex)
+        {
+            _logger.LogDebug(ex, "The match of '{Title}' couldn't be asked; left as it is", book.Title);
+            _unasked.Set(attempt, true);
+            return false;
+        }
+
         if (c is not null)
         {
             // A cover an admin uploaded or set from a URL stays, even with "overwrite" on, and so does an ASIN an admin
@@ -107,7 +128,15 @@ public sealed class BookProcessor
                 saved: (item, _) => complete = Complete(item)).ConfigureAwait(false);
         }
 
-        _state.MarkTried(attempt, complete);
+        if (answered || complete)
+        {
+            _state.MarkTried(attempt, complete);
+        }
+        else
+        {
+            _unasked.Set(attempt, true);
+        }
+
         return c is not null;
     }
 
@@ -149,7 +178,8 @@ public sealed class BookProcessor
 
             // Already looked, and neither the file, its folder (a side-car added) nor the ASIN changed since.
             var stamp = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin);
-            if (_state.ChaptersChecked(file.Id, stamp))
+            var look = file.Id + "|" + stamp;
+            if (_state.ChaptersChecked(file.Id, stamp) || _unasked.TryGet(look, out _))
             {
                 continue;
             }
@@ -158,12 +188,19 @@ public sealed class BookProcessor
             {
                 await FillFileChaptersAsync(book, fi, bookAsin, ct).ConfigureAwait(false);
             }
+            catch (SourceUnavailableException ex)
+            {
+                _logger.LogDebug(ex, "Audible's chapters couldn't be asked for {Name}", file.Name);
+                _unasked.Set(look, true);
+                continue;
+            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogDebug(ex, "Could not read chapters for {Name}", file.Name);
             }
 
-            // Marked once the look is over (a cancelled one is retried next time, a failed one isn't repeated).
+            // Marked once the look is over (a cancelled one, or one Audible couldn't be asked in, is retried; any other
+            // failed one isn't repeated).
             _state.MarkChaptersChecked(file.Id, stamp);
         }
     }
