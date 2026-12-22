@@ -5455,24 +5455,25 @@
     // libraryMenu.js 816-817 scrolls to the top every page whose pageshow doesn't say it was restored: a React page's
     // never does (Page.tsx 49), nor does an older page's built again (jellyfin-web v12.4). The browser puts a place back
     // once, as the page is first drawn, and Home is still empty then.
-    // Here each history entry's place is kept as it scrolls, and as a link leaves it once its page has shown (by its key
-    // in the browser's Navigation API: Chromium 102, Firefox 147, Safari 26.2; without it the fix does nothing), with its
-    // address, the window's width and the tab open on the page. Back or Forward to an entry left more than PLACE_NEAR
-    // down, at another address, makes a restore due: it takes the first pageshow at that address and scrolls there once,
-    // as soon as the page can: in the first frame after it if the page is whole by then, else once the page has stopped
-    // changing for PLACE_STILL. It gives up, with no late jump, at a touch, a click, the wheel or a key, at any
-    // navigation, as the page is hidden, or after PLACE_GIVE_UP. While a restore is due nothing is kept, so a second Back
-    // before the page loads loses no place. The same address as now is a dialog closing or another plugin's screen:
-    // nothing to put back. In the TV layout the focus scrolls the page: left alone, also when it is picked after a place
-    // was kept. So is Lyrics: it shows whatever song plays by then, and goes to the line being sung by itself
-    // (lyrics.js 211-229, 73-77).
-    // Checking: a page built again, judged once it is still (never in the first frame: a Jellyfin that puts the place
-    // back may do so a frame later): there by itself is a clean pass; above its place, though it can be scrolled to it,
-    // is the bug. Watching (off): the page is left where it is until that bug is seen.
+    // Here each history entry's place is kept as its own page scrolls, and as a link leaves it (by its key in the browser's
+    // Navigation API: Chromium 102, Firefox 147, Safari 26.2; without it the fix does nothing), with its address, the
+    // window's width, the tab open on the page and whether a list is past its first page of results. Back or Forward to
+    // an entry left more than PLACE_NEAR down, at another address, makes a restore due: it takes the first pageshow at
+    // that address and scrolls there once, as soon as the page can: in the first frame after it if the page is whole by
+    // then, else once the page has stopped changing for PLACE_STILL. It gives up, with no late jump, at a touch, a click,
+    // the wheel or a key, at any navigation, as the page is hidden, once the page was scrolled some other way, or after
+    // PLACE_GIVE_UP. While a restore is due nothing is kept, so a second Back before the page loads loses no place. The
+    // same address as now is a dialog closing or another plugin's screen: nothing to put back. In the TV layout the focus
+    // scrolls the page: left alone, also when it is picked after a place was kept. So is Lyrics: it shows whatever song
+    // plays by then, and goes to the line being sung by itself (lyrics.js 211-229, 73-77).
+    // Checking: a page built again that couldn't reach its place in its first frame, judged once it is still (not in the
+    // first frame: a Jellyfin that puts the place back may do so a frame later): there by itself is a clean pass; above
+    // its place, though it can be scrolled to it, is the bug. Watching (off): the page is left where it is until that bug
+    // is seen.
     var PLACE_NEAR = 20, PLACE_STILL = 1000, PLACE_GIVE_UP = 10000, PLACES_KEPT = 50;
     var PLACE_INPUTS = ['pointerdown', 'wheel', 'keydown'];
     var places = null; // the entries' places by key, the last scrolled last (a Map: every browser with the API has it)
-    var placeShown = null; // the entry the last page was shown for: until then, the page up is still the one before
+    var placeShown = null; // the address the last page was shown for: until the next shows, the page up is that one's
     var placeDue = null; // the restore under way
 
     // ---- the page and its place
@@ -5500,14 +5501,37 @@
         return panel ? panel.getAttribute('data-index') : null;
     }
 
+    // Whether a list is past its first page of results: built again, it starts on its first (list.js 439-442).
+    function pastFirstResults(page) {
+        var buttons = page.getElementsByClassName('btnPreviousPage');
+        for (var i = 0; i < buttons.length; i++) {
+            if (!buttons[i].disabled && buttons[i].getClientRects().length) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Whether the page up is the one at this address, not still the one before it: shown for it, or a React page (none of
+    // those in .mainAnimatedPages, viewContainer.js) that stays as only the address's query changes (Favorites on Home).
+    function pageIsHere(page) {
+        var here = window.location.href;
+        return !placeShown || placeShown === here || (hashRoute(placeShown) === hashRoute(here) &&
+            !page.parentNode.classList.contains('mainAnimatedPages'));
+    }
+
+    function hashRoute(url) {
+        return routeOf(url.slice(url.indexOf('#')));
+    }
+
     function keepPlace() {
         var page = placeDue || layoutIs('tv') ? null : shownPage();
-        var entry = page && window.navigation.currentEntry;
+        var entry = page && pageIsHere(page) && window.navigation.currentEntry;
         if (!entry) {
             return;
         }
         places.delete(entry.key); // to the end: the first is the one scrolled longest ago
-        places.set(entry.key, { y: window.scrollY, url: entry.url, width: window.innerWidth, tab: openTab(page) });
+        places.set(entry.key, { y: window.scrollY, url: entry.url, width: window.innerWidth, tab: openTab(page), past: pastFirstResults(page) });
         if (places.size > PLACES_KEPT) {
             places.delete(places.keys().next().value);
         }
@@ -5520,14 +5544,14 @@
     // ---- a restore, from the navigation to its end
 
     function placeNavigate(e) {
-        if (e.navigationType === 'push' && placeShown === window.navigation.currentEntry.key) {
+        if (e.navigationType === 'push') {
             keepPlace(); // a tab opened, or a tap that ended a restore, moved nothing
         }
         endPlace(); // whatever was due: any navigation is past it
         var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
         if (place && place.y > PLACE_NEAR && place.url === to.url && to.url !== window.location.href &&
-            routeOf(to.url.slice(to.url.indexOf('#'))) !== '/lyrics' && !layoutIs('tv')) {
-            placeDue = { place: place, page: null, restored: false, still: null, observers: [] };
+            hashRoute(to.url) !== '/lyrics' && !layoutIs('tv')) {
+            placeDue = { place: place, page: null, restored: false, first: null, judged: false, still: null, sizes: null, changes: null };
             placeDue.giveUp = setTimeout(endPlace, PLACE_GIVE_UP);
             hearPlace('addEventListener');
         }
@@ -5548,7 +5572,10 @@
             placeDue = null;
             clearTimeout(due.giveUp);
             clearTimeout(due.still);
-            due.observers.forEach(function (o) { o.disconnect(); });
+            if (due.page) {
+                due.sizes.disconnect();
+                due.changes.disconnect();
+            }
             hearPlace('removeEventListener');
         }
     }
@@ -5565,43 +5592,46 @@
         if (!page.classList || !page.classList.contains('page')) {
             return;
         }
-        placeShown = window.navigation.currentEntry.key;
+        placeShown = window.location.href;
         if (!due || due.page || window.location.href !== due.place.url) {
             return;
         }
         due.page = page;
         due.restored = !!(e.detail && e.detail.isRestored);
-        var sizes = new window.ResizeObserver(placeChanged), changes = new window.MutationObserver(placeMutated);
-        sizes.observe(page);
-        changes.observe(page, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
-        changes.observe(document.body, { childList: true }); // Jellyfin's spinner, added as it first shows
-        due.observers = [sizes, changes];
-        hearSpinner(changes);
+        due.sizes = new window.ResizeObserver(placeChanged);
+        due.changes = new window.MutationObserver(placeMutated);
+        due.changes.observe(page, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+        due.changes.observe(document.body, { childList: true }); // Jellyfin's spinner, added as it first shows
+        hearParts(due);
         placeChanged();
         window.requestAnimationFrame(function () {
             if (placeDue === due) {
-                attempt('a page\'s first frame', tryPlace, [due, false]);
+                attempt('a page\'s first frame', placeDrawn, [due]);
             }
         });
     }
 
-    // Jellyfin's spinner showing and hiding, once it has shown a first time (loading.ts); hearing it again changes nothing.
-    function hearSpinner(changes) {
+    // What comes later than the page: its parts, by their sizes (its own box doesn't grow with them, site.scss 88-90), and
+    // Jellyfin's spinner, once it has shown a first time (loading.ts). Hearing one again only starts the wait again.
+    function hearParts(due) {
+        for (var part = due.page.firstElementChild; part; part = part.nextElementSibling) {
+            due.sizes.observe(part);
+        }
         var spinner = document.getElementsByClassName('docspinner')[0];
         if (spinner) {
-            changes.observe(spinner, { attributes: true, attributeFilter: ['class'] });
+            due.changes.observe(spinner, { attributes: true, attributeFilter: ['class'] });
         }
     }
 
     // Of the classes that change on a page only its own (shown, hidden) and a tab panel's (open, closed) count: its
     // cards' change as their pictures load.
-    function placeMutated(records, changes) {
+    function placeMutated(records) {
         var due = placeDue;
         if (due && records.some(function (r) {
             var on = r.target;
             return r.type === 'childList' || on === due.page || on.classList.contains('pageTabContent') || on.classList.contains('docspinner');
         })) {
-            hearSpinner(changes);
+            hearParts(due);
             placeChanged();
         }
     }
@@ -5617,11 +5647,23 @@
         }
     }
 
-    // Shown, as wide as it was, on the tab it was left on, and not loading (Jellyfin's spinner).
+    // Shown, as wide as it was, on the tab and the page of results it was left on, and not loading (Jellyfin's spinner).
     function placeReady(due) {
         var place = due.place;
         return due.page.getClientRects().length > 0 && window.innerWidth === place.width &&
-            (place.tab === null || openTab(due.page) === place.tab) && !document.querySelector('.docspinner.mdlSpinnerActive');
+            (place.tab === null || openTab(due.page) === place.tab) && pastFirstResults(due.page) === place.past &&
+            !document.querySelector('.docspinner.mdlSpinnerActive');
+    }
+
+    // The page's first frame: where it is by then, and whether its place could be reached already. Then it isn't judged,
+    // whatever keeps it waiting: the browser alone may have put it back.
+    function placeDrawn(due) {
+        var y = due.place.y;
+        due.first = window.scrollY;
+        scrollToPlace(y);
+        due.judged = !due.restored && Math.abs(window.scrollY - y) > PLACE_NEAR;
+        scrollToPlace(due.first);
+        tryPlace(due, false);
     }
 
     // The page's first frame, or the page still: puts the place back if the page is ready for it, and ends the restore.
@@ -5632,12 +5674,16 @@
         if (!placeReady(due)) {
             return;
         }
-        var y = due.place.y, from = window.scrollY, judged = still && !due.restored;
+        var y = due.place.y, from = window.scrollY, judged = still && due.judged;
         if (Math.abs(from - y) <= PLACE_NEAR) {
             endPlace();
             if (judged) {
                 evidence('back-place', 'clean', routeOf(window.location.hash) + ': back at its place by itself');
             }
+            return;
+        }
+        if (from > PLACE_NEAR && due.first !== null && Math.abs(from - due.first) > PLACE_NEAR) {
+            endPlace(); // scrolled since, with nothing in PLACE_INPUTS: a screen reader, a fling
             return;
         }
         scrollToPlace(y);
@@ -5648,7 +5694,7 @@
         }
         endPlace();
         var went = routeOf(window.location.hash) + ': ' + Math.round(from) + ' to ' + Math.round(to) + ' px';
-        if (judged && reached && from < y) {
+        if (judged && reached) { // from above it: from below, it could have been reached in the first frame
             bug('back-place', went);
         }
         if (repairing('back-place')) {

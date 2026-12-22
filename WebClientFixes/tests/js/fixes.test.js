@@ -7330,7 +7330,8 @@ async function speedChanges(fixes, opts = {}) {
     // ================================================================ back-place (jellyfin-android #2157)
     // A window with what jsdom lacks: the Navigation API (an entry a page, each with its key), layout (a page as tall as
     // it is given, 800 px of it in view, shown unless hidden) with its scrolling (clamped, its event sent after), and
-    // ResizeObserver. Jellyfin's part is libraryMenu.js's: every page shown that isn't restored goes to the top.
+    // ResizeObserver (a page's own box never grows with what it holds, viewContainer.scss 1-8 and site.scss 88-90 v12.4:
+    // only its children's do). Jellyfin's part is libraryMenu.js's: every page shown that isn't restored goes to the top.
     async function placePage(fixes, opts = {}) {
         const p = { y: 0, sizes: [], heard: 0, writes: [] };
         const entries = [{ key: 'k0', url: 'http://srv/web/index.html#/home' }];
@@ -7358,12 +7359,16 @@ async function speedChanges(fixes, opts = {}) {
         });
         Object.assign(p, { w, doc, posts, listening: p.heard });
         const go = () => w.history.replaceState(null, '', entries[at].url);
+        // Jellyfin's older pages have a container of their own (viewContainer.js 10-14).
+        const old = ['itemDetailPage', 'listPage', 'lyricPage'], kept = doc.createElement('div');
+        kept.className = 'mainAnimatedPages';
+        doc.body.appendChild(kept);
         p.page = (id, h, html) => {
             const el = doc.createElement('div');
-            el.id = id; el.className = 'page'; el.__h = h; el.innerHTML = html || '';
-            return doc.body.appendChild(el);
+            el.id = id; el.className = 'page'; el.__h = h; el.innerHTML = html || '<div></div>';
+            return (old.includes(id) ? kept : doc.body).appendChild(el);
         };
-        p.grow = (el, h) => { el.__h = h; p.sizes.filter(s => s.el === el).forEach(s => s.fn()); };
+        p.grow = (el, h) => { el.__h = h; p.sizes.filter(s => s.el.parentNode === el).forEach(s => s.fn()); };
         p.scroll = async y => { w.scrollTo(0, y); await sleep(5); };
         p.push = hash => {
             const url = 'http://srv/web/index.html' + hash;
@@ -7382,16 +7387,20 @@ async function speedChanges(fixes, opts = {}) {
         p.leave = async (y = 694, html) => { const el = p.page('indexPage', 2000, html); p.show(el, false); await p.scroll(y); await p.open('#/details?id=a', 'itemDetailPage', 900); };
         p.home = async (h = 2000, o = {}) => {
             p.back();
+            const spinner = o.spin && spinning(p);
             const el = p.page('indexPage', o.whole ? h : 800, o.html);
             p.swap(el);
             p.show(el, !!o.restored);
             if (o.y !== undefined) { p.y = o.y; }
             await sleep(200);
             if (!o.whole) { p.grow(el, h); }
+            if (spinner) { spinner.classList.remove('mdlSpinnerActive'); }
             return el;
         };
         return p;
     }
+    const paging = later => `<div class="paging"><button class="btnPreviousPage"${later ? '' : ' disabled'}></button></div>`;
+    const r5 = {};
     const spinning = p => { const s = p.doc.createElement('div'); s.className = 'docspinner mdlSpinnerActive'; return p.doc.body.appendChild(s); };
     const tabs = open => [0, 1].map(i => `<div class="pageTabContent${i === open ? ' is-active' : ''}" data-index="${i}"></div>`).join('');
 
@@ -7567,6 +7576,37 @@ async function speedChanges(fixes, opts = {}) {
                 await p.open('#/details?id=a', 'itemDetailPage', 900);
                 p.back(); p.put('lyricPage', 2000);
             }], r => r.p.y === 0 && r.p.heard === r.p.listening],
+            ['back-place: the page still up scrolled before the one gone back to shows: that one\'s place stays', [async p => {
+                await p.leave(); await p.scroll(50); p.back(); p.w.dispatchEvent(new p.w.Event('pointerdown')); await p.scroll(90);
+                await p.open('#/details?id=b', 'itemDetailPage', 900);
+                await p.home();
+            }], r => r.p.y === 694],
+            ['back-place: another item\'s page still up scrolled before this one\'s shows: not its place', [async p => {
+                await p.open('#/details?id=a', 'itemDetailPage', 2000); p.push('#/details?id=b'); await p.scroll(694);
+                await p.open('#/details?id=c', 'itemDetailPage', 900);
+                p.back(); p.put('itemDetailPage', 2000);
+            }], r => r.p.y === 0],
+            ['back-place: Favorites opened from Home, Home not left: its own place', [async p => {
+                p.show(p.page('indexPage', 2000), false); await p.scroll(300); p.push('#/home?tab=1'); await p.scroll(694);
+                await p.open('#/details?id=a', 'itemDetailPage', 900);
+                await p.home();
+            }], r => r.p.y === 694],
+            ['back-place: scrolled after Back with no touch, wheel or key (a screen reader, a fling): left there', [async p => { await p.leave(); await p.home(); await p.scroll(1100); }], r => r.p.y === 1100 && r.p.heard === r.p.listening],
+            ['back-place: a list left on its second page, built again on its first: left at the top', [async p => {
+                await p.open('#/list?genreId=g', 'listPage', 2000, paging(true)); await p.scroll(694);
+                await p.open('#/details?id=a', 'itemDetailPage', 900);
+                p.back(); p.put('listPage', 2000, paging(false));
+            }], r => r.p.y === 0],
+            ['back-place: a list left on its first page: put back', [async p => {
+                await p.open('#/list?genreId=g', 'listPage', 2000, paging(false)); await p.scroll(694);
+                await p.open('#/details?id=a', 'itemDetailPage', 900);
+                p.back(); p.put('listPage', 2000, paging(false));
+            }], r => r.p.y === 694],
+            ['back-place: a section put in, that grows by itself later: put back', [async p => {
+                await p.leave(); const el = await p.home(1200); await sleep(100);
+                const s = el.appendChild(p.doc.createElement('div')); await sleep(700); el.__h = 2000; p.sizes.filter(o => o.el === s).forEach(o => o.fn()); await sleep(600);
+                r5.early = p.y;
+            }], r => r5.early === 0 && r.p.y === 694],
             ['back-place: every page covered (DogEar\'s screens), scrolled to the top, then left: the place stays', [async p => {
                 const el = p.page('indexPage', 2000); p.show(el, false); await p.scroll(694);
                 el.classList.add('hide'); p.y = 0; p.w.dispatchEvent(new p.w.Event('scroll')); await sleep(5);
@@ -7585,12 +7625,13 @@ async function speedChanges(fixes, opts = {}) {
         const said = (r, what, y, mode) => checksOf(r.p) === what && r.p.y === y && modeOf(r.p.w, 'back-place') === mode;
         const c = 'f=&c=back-place', w = 'f=&w=back-place';
         await cases(check, make, run, [
+            ['back-place check: whole and at its place in its first frame, Jellyfin\'s spinner still up: nothing said', [c, { whole: true, y: 694, spin: true }], r => said(r, '', 694, 'check')],
             ['back-place check: 12.4: the bug, and put back', [c], r => said(r, 'back-place:bug', 694, 'check') && appliedCount(r.p.w, 'back-place') === 1],
             ['back-place check: at its place by itself, once still: a clean pass', [c, { at: 690 }], r => said(r, 'back-place:clean', 690, 'check') && appliedCount(r.p.w, 'back-place') === 0],
             ['back-place check: whole in its first frame: put back, nothing said', [c, { whole: true }], r => said(r, '', 694, 'check')],
             ['back-place check: a page Jellyfin kept: put back, nothing said', [c, { restored: true }], r => said(r, '', 694, 'check')],
             ['back-place check: too short for its place: nothing said', [c, { h: 1200 }], r => said(r, '', 400, 'check')],
-            ['back-place check: below its place: nothing said', [c, { at: 900 }], r => said(r, '', 694, 'check')],
+            ['back-place check: below its place: nothing said', [c, { at: 900 }], r => said(r, '', 900, 'check')],
             ['back-place watch: 12.4: the bug, the fix back on, and put back', [w], r => said(r, 'back-place:bug', 694, 'fix')],
             ['back-place watch: at its place by itself: nothing said', [w, { at: 690 }], r => said(r, '', 690, 'watch')],
             ['back-place watch: whole in its first frame: left at the top', [w, { whole: true }], r => said(r, '', 0, 'watch') && appliedCount(r.p.w, 'back-place') === 0],
