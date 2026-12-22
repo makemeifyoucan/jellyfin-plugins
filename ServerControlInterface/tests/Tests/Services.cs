@@ -916,7 +916,7 @@ static class Services
 
         var off = After(("1.0.0.0", PluginStatus.Disabled));
         check("restart: the stop that turned the plugin off, or removed it, isn't taken for the start that has it again",
-            off is { Kind: "first", StoppedUtc: null, By: null } && After(("2.0.0.0", PluginStatus.Disabled), ("1.0.0.0", PluginStatus.Deleted)) is { Kind: "first", StoppedUtc: null }, $"{off.Kind} {off.StoppedUtc}");
+            off is { Kind: "first", StoppedUtc: null, By: null } && After() is { Kind: "first", StoppedUtc: null } && After(("2.0.0.0", PluginStatus.Disabled), ("1.0.0.0", PluginStatus.Deleted)) is { Kind: "first", StoppedUtc: null }, $"{off.Kind} {off.StoppedUtc}");
         var slow = After(("1.0.0.0", PluginStatus.Active));
         check("restart: a stop with the plugin on is this start's, however long ago (the computer slept, a backup was restored); an update too",
             slow is { Kind: "restart", StoppedUtc: not null, By: "admin", How: "now" } && After(("1.0.0.0", PluginStatus.Superseded), ("2.0.0.0", PluginStatus.Active)) is { Kind: "restart", By: "admin" },

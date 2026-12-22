@@ -397,10 +397,10 @@ public sealed class RestartService : IHostedService, IDisposable
 
             record.AtUtc = DateTime.UtcNow;
             record.Kind = _host.ShouldRestart ? "restart" : "shutdown";
-            // Jellyfin marks it at once, and stops running it at this stop (12.4's PluginManager.cs:340-350, :564-574). An
-            // update leaves another copy on.
-            var copies = Plugin.Installed(_plugins)?.Where(p => p.Id == Plugin.PluginGuid).ToList();
-            record.PluginOff = copies is { Count: > 0 } && copies.TrueForAll(p => p.Manifest.Status is PluginStatus.Disabled or PluginStatus.Deleted);
+            // Turned off, Jellyfin marks it at once; removed, it takes it off its list, or marks it when its folder can't be
+            // deleted yet (12.4's PluginManager.cs:274-292, :340-350, :702-717). An update leaves another copy on.
+            record.PluginOff = Plugin.Installed(_plugins)?.Where(p => p.Id == Plugin.PluginGuid)
+                .All(p => p.Manifest.Status is PluginStatus.Disabled or PluginStatus.Deleted) == true;
             History.WriteStopping(record);
         }
         catch (Exception ex)
