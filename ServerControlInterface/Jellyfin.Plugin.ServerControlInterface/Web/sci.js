@@ -2015,16 +2015,14 @@
         var home = links.length && linksIn('server').filter(function (a) { return a.getAttribute('href') === '#/dashboard'; })[0];
         var row = home && closest(home, 'li');
         var menu = document.getElementById('sciMenu');
-        if (!row) { // not drawn yet, laid out another way, or this plugin just uninstalled
-            if (menu) {
-                menu.remove();
-            }
-            return;
+        if (menu && (!row || menu.children.length !== links.length)) {
+            menu.remove(); // the list of pages changed, or this plugin was just uninstalled
+            menu = null;
         }
-        if (!menu || menu.children.length !== links.length) {
-            if (menu) {
-                menu.remove();
-            }
+        if (!row) {
+            return; // not drawn yet, or laid out another way
+        }
+        if (!menu) {
             menu = document.createElement('li');
             menu.id = 'sciMenu';
             menu.style.listStyle = 'none';
