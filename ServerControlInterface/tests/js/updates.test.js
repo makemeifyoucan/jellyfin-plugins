@@ -158,7 +158,7 @@ run(async () => {
         const { text, errors, close } = await open(report);
         check('a newer Jellyfin counts and is a finding', text('sciVerdict') === '1 update available' && /Jellyfin 13\.0 is out: this server runs 12\.4\.0/.test(text('sciFindings')));
         check('a major version: how to update, and to check the plugins first', /pull the new image/.test(text('sciJellyfin')) && /new major version/.test(text('sciJellyfin')));
-        check('a repository that couldn\'t be read is named, and a plugin it may list isn\'t said to be in none', /Gone couldn't be read, or lists no plugins.*https:\/\/gone\/m\.json/.test(text('sciFindings')) && /Not found in the repositories that could be read/.test(text('sciPlugins')), text('sciPlugins'));
+        check('a repository that couldn\'t be read is named, and a plugin it may list isn\'t said to be in none', /"Gone" couldn't be read, or lists no plugins.*https:\/\/gone\/m\.json/.test(text('sciFindings')) && /Not found in the repositories that could be read/.test(text('sciPlugins')), text('sciPlugins'));
         check('no errors with those', errors.length === 0, errors.join(' | '));
         close();
         const blind = await open(Object.assign({}, base, { NewestServer: null, Plugins: null }));

@@ -1,11 +1,12 @@
 # Server Control Interface (Jellyfin 12.x plugin)
 
-Admin control of a Jellyfin server from its dashboard, in five parts. **Restarting**: you choose when Jellyfin
+Admin control of a Jellyfin server from its dashboard, in six parts. **Restarting**: you choose when Jellyfin
 restarts, without cutting anyone off by surprise, and a card in the corner tells you when it's back. **Sessions**: who
 is playing what, how the server delivers it and why it converts, with the server's load, and a way to stop playback or
 message everyone. **Server health**: what needs a look, from full disks to missing library folders and errors in the
-log, and a card on the dashboard when something turns bad. **Server log**: Jellyfin's log to search, filter and follow, each error with its exception. **Maintenance mode**:
-only administrators can use Jellyfin while you work on it; everyone else sees your message.
+log, and a card on the dashboard when something turns bad. **Server log**: Jellyfin's log to search, filter and follow,
+each error with its exception. **Updates**: what is newer than what you have, Jellyfin and plugins, and a button to
+install each plugin's. **Maintenance mode**: only administrators can use Jellyfin while you work on it; everyone else sees your message.
 Only administrators see any of it (but the maintenance screen).
 
 ## Install
@@ -16,7 +17,10 @@ Only administrators see any of it (but the maintenance screen).
    Jellyfin's `plugins` folder.
 2. Restart Jellyfin, then reload the web client.
 
-Everything is on from the start. Dashboard › Server Control Interface (in the side panel) has the switches.
+Everything is on from the start. Dashboard › Server Control Interface (in the side panel, under Plugins) has the
+switches. The other pages, Sessions, Server health, Server log and Updates, are in the side panel beneath Dashboard. With
+the dialog, the card and the health alerts all off, or in a Jellyfin whose side panel is laid out another way, they stay
+where Jellyfin puts every plugin's pages, under Plugins.
 
 ## The Restart dialog
 
@@ -103,7 +107,7 @@ kept in `plugins/configurations/ServerControlInterface/history.json` (the last 3
 
 ## Sessions
 
-Dashboard › Sessions (in the side panel's Server section). It updates every 5 seconds while it is open and the tab is
+Dashboard › Sessions (in the side panel, beneath Dashboard). It updates every 5 seconds while it is open and the tab is
 in front.
 
 - **Server load:** how many play and how many have their video converted (streams that convert only their audio, light
@@ -154,6 +158,25 @@ the log's errors (only on the page). Turned off in the settings: no check in the
 asks every library folder whether it is there and how much room is left, as Jellyfin's dashboard does when it opens: if
 disks or a NAS set to sleep stop sleeping once the alerts are on, turn them off.
 
+## Updates
+
+Dashboard › Updates (in the side panel, beneath Dashboard). The server looks when you open it and when you press **Check
+again**, never by itself.
+
+- **Jellyfin:** the version that runs and the newest stable one, with its release notes. Jellyfin itself is updated the
+  way it was installed (in Docker, a new image), not from here; a new major version comes with a word about the plugins.
+- **Plugins:** each one installed, those with an update first: the version you have, the newest this Jellyfin can run,
+  which repository has it and since when, and what each version since yours changed, under **What's new**. A newer version
+  that needs a newer Jellyfin is named but not offered. A plugin in none of your repositories says so, and one turned off
+  too. The plugins that come with Jellyfin aren't listed: they are updated with it.
+- **Update…** asks first, naming the version and the repository (with a warning when it isn't Jellyfin's own), then has
+  Jellyfin install it. It takes effect at the next restart: **Restart…**, above the list, opens the Restart dialog. An
+  update turns a plugin that was turned off on again, as Jellyfin's installer does.
+- A repository that can't be read, or lists nothing, is named, and the page doesn't say everything is up to date.
+
+Jellyfin's own *Update Plugins* task installs updates by itself for the plugins that allow it, and those say so. The
+plugins of this repository don't: they are updated only when you do it.
+
 ## Server log
 
 Dashboard › Server log: Jellyfin's log, newest first, an entry with its details (an error's exception, a stack trace)
@@ -200,7 +223,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   included: Jellyfin restarts inside its own process, so Docker isn't involved). It also keeps the scheduled restart,
   sends the warnings with Jellyfin's own message command, and restarts with Jellyfin's own restart. Endpoints, under
   `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), `Shutdown` (POST), `Sessions`,
-  `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, `Log/Files`, `Log` (`file`, `level`, `q`,
+  `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, `Updates`, `Log/Files`, `Log` (`file`, `level`, `q`,
   `before`, `after`, `limit`), `Maintenance` (POST, DELETE), administrators
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
@@ -214,6 +237,12 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of the day's log
   files. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
   pages in `Status`, which they ask for every 5 minutes; a device keeps the keys it dismissed in its local storage.
+- Updates has Jellyfin read each repository that is turned on (`IInstallationManager.GetPackages`), and reads the list of
+  stable releases on `repo.jellyfin.org`, only when the page asks and for 15 seconds at most. Jellyfin 12.4 has no check
+  for a newer version of itself. An update is installed by Jellyfin's own installer (`Packages/Installed`), for that
+  version and repository; the page then looks again, because Jellyfin answers success for a package it couldn't unpack.
+- The side panel: Jellyfin 12.4 lists every plugin's pages under Plugins, whatever section they ask for. The page script
+  puts copies of these four links beneath Dashboard and hides the ones under Plugins, on the dashboard's pages only.
 - The page half is one script added to jellyfin-web's `index.html` as it is served (nothing on disk changes). It
   listens to jellyfin-web's live connection for the server's restart and shutdown messages, takes the Restart
   and Shut down buttons' clicks before Jellyfin's handler, and holds restart and shutdown requests. During a restart
@@ -238,8 +267,9 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 ```
 
 Its tests: `tests/Tests` (the scheduled-restart rules, the history, the script injection, the load and session words,
-the disk levels, the log grouping and the health findings) and `tests/js` (the page script in jsdom against a fake
-server that restarts, the settings page, and the Sessions and Server health pages).
+the disk levels, the log grouping, the health findings and what counts as an update) and `tests/js` (the page script in
+jsdom against a fake server that restarts, the settings page, and the Sessions, Server health, Server log and Updates
+pages).
 
 In a real Jellyfin, with this plugin alone:
 
@@ -251,6 +281,7 @@ JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
 node tools/live-pages.js out
 node ServerControlInterface/tools/live-restart.js out
 node ServerControlInterface/tools/live-pages.js out
+node ServerControlInterface/tools/live-updates.js out
 node ServerControlInterface/tools/live-maintenance.js out
 node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android
 node ServerControlInterface/tools/maintenance.js \
@@ -273,7 +304,7 @@ when maintenance mode is already on). 0.3.1.0's medians in the cloud container, 
 on first visits in four runs of five (12.1 ms in the fifth, the container's noise) and 1.6-2.1 ms on reloads; with
 maintenance mode on, 6.4-13.5 ms and 3.0-4.2 ms (five runs).
 
-The four live checks share `tools/live-common.js`: the server's address and password, their FAIL lines, the API as
+The five live checks share `tools/live-common.js`: the server's address and password, their FAIL lines, the API as
 a device of their own, the shared films, and signing in through the web client.
 
 `live-restart.js` uses the real dashboard on a desktop and a phone. It schedules a restart and cancels it, then
@@ -290,6 +321,10 @@ container to the plugin, so only `tests/js` checks the form's container words.
 media, README *Checking the plugins in a real Jellyfin*: it makes only what is missing, so on a server that has it they
 start at once) and read the films' ids from its `items.json`; their "devices" only say they play a film, so its length
 doesn't matter.
+
+`live-updates.js` checks the side panel (SCI's pages beneath Dashboard, on a desktop and a phone, and after the window
+crosses a phone's width), then installs an older Home Load Probe from this repository's published manifest and updates it
+from the Updates page. It needs GitHub and `repo.jellyfin.org`; it puts the repositories back and removes the plugin.
 
 `live-pages.js` gives the server something to show: a second "device" (with a live connection, as a real app has) that
 says it plays Delta, one of the shared films, and a library of its own whose folder is then removed. On a desktop and a

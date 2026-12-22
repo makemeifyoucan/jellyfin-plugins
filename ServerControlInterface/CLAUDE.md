@@ -11,6 +11,7 @@ Server Control Interface's own parts.
   starts (through the lock, with `trap "./tools/live-server.sh stop" EXIT`):
   - `node ServerControlInterface/tools/live-pages.js <dir>`: the pages, the edited index.html (compressed, 304 on a
     reload), sessions, health, the log;
+  - `node ServerControlInterface/tools/live-updates.js <dir>`: the sidebar, and an update installed from the Updates page;
   - `node ServerControlInterface/tools/live-restart.js <dir>`: a real restart from the dashboard;
   - `node ServerControlInterface/tools/live-maintenance.js <dir>`: maintenance mode with a real viewer;
   - `node ServerControlInterface/tools/live-shutdown.js <dir>`: the Shut down button's form, then a real shutdown, which
@@ -42,7 +43,7 @@ there.
 - C#: a type per file, except small types only one other type uses (the root's rule) and the types of one JSON shape
   (an answer the API sends, or a file the plugin stores), which share a file named after the shape's root, so the whole
   shape reads in one place: `Health/HealthReport.cs`, `Restart/ServerSnapshot.cs`, `Sessions/SessionsSnapshot.cs`,
-  `Logs/LogPage.cs`, `Maintenance/MaintenanceState.cs`. A type that two shapes hold (`MaintenanceLine`, in the
+  `Logs/LogPage.cs`, `Updates/UpdatesReport.cs`, `Maintenance/MaintenanceState.cs`. A type that two shapes hold (`MaintenanceLine`, in the
   server's snapshot and in maintenance mode's answer) has a file of its own.
 - `Web/sci.js` opens with a map of its sections and the dialog's sub-sections: keep it in step with the headers.
 - The browser functions sci.js wraps are in its *wraps* section, each wrapped once, and the other sections add

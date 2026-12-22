@@ -59,8 +59,8 @@
                 <h2 class="sectionTitle">Updates</h2>
                 <button is="emby-button" type="button" class="raised" id="sciCheck"><span>Check again</span></button>
             </div>
-            <p class="sciIntro">New versions of Jellyfin and of the plugins installed. The server looks for them when you open this page,
-                and installs one only when you say so.</p>
+            <p class="sciIntro">New versions of Jellyfin and of the plugins installed. The server looks for them when you open this page;
+                nothing is installed from here until you say so.</p>
 
             <div class="sciGroup">
                 <h3 class="sectionTitle" id="sciVerdict">Checking…</h3>
@@ -129,7 +129,7 @@
                 if (server && server.Newer) { findings.push(dot(esc('Jellyfin ' + server.Version + ' is out: this server runs ' + report.ServerVersion + '.'))); }
                 if (!server) { findings.push(dot('Jellyfin\'s newest version couldn\'t be read from repo.jellyfin.org.')); }
                 unread.forEach(function (r) {
-                    findings.push(dot(esc('The plugin repository ' + (r.Name || r.Url) + ' couldn\'t be read, or lists no plugins. The server\'s log says which.') +
+                    findings.push(dot(esc('The plugin repository "' + (r.Name || r.Url) + '" couldn\'t be read, or lists no plugins. The server\'s log says which.') +
                         ' <span class="secondaryText sciPath">' + esc(r.Url) + '</span>'));
                 });
                 if (!report.Plugins) { findings.push(dot('Jellyfin was changing its plugins as they were read. Check again.')); }

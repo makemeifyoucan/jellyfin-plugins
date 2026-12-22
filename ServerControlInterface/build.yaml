@@ -16,7 +16,8 @@ description: >
   and stops playback or messages everyone. Server health reports low disks, missing library folders, plugins and
   tasks that failed, crashes and errors in the log, and says so on administrators' dashboard pages when a check every
   5 minutes finds something wrong. Server log searches, filters and follows Jellyfin's log, each
-  error with its exception. Maintenance mode lets only administrators in while you work (it
+  error with its exception. Updates lists newer versions of Jellyfin and of each plugin, with what changed, and installs a
+  plugin's when you say so. Maintenance mode lets only administrators in while you work (it
   stays on through restarts), stops or lets finish what is playing, and shows everyone else your message on a
   maintenance screen that carries on by itself when it's over.
 artifacts:
