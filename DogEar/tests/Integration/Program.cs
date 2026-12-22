@@ -2087,7 +2087,7 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
 }
 
 // Files that look damaged or are, or whose bit rate is easily misread, beside another. An mp3 with no Xing header states no
-// length, but at a constant bit rate its bytes tell it.
+// length.
 {
     var aac32 = (".m4a", new[] { "-c:a", "aac", "-b:a", "32k" });
     var plainMp3 = mp3Tone.Concat(new[] { "-write_xing", "0" }).ToArray();
@@ -2101,13 +2101,6 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
         return (refused + status.Message, status.State, File.Exists(made) ? await FfTools.ProbeAsync("ffprobe", made, default) : null, made, Untouched(book, files));
     }
 
-    async Task Hole(string file, int part)
-    {
-        var bytes = await File.ReadAllBytesAsync(file);
-        Array.Clear(bytes, bytes.Length / 3, bytes.Length / part);
-        await File.WriteAllBytesAsync(file, bytes);
-    }
-
     // Runs ffmpeg on a file, which then holds what it made.
     async Task Remade(string file, string[] before, params string[] after)
     {
@@ -2117,20 +2110,29 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
         File.Move(made, file, true);
     }
 
-    var hole = await Changed("Mixed with a plain mp3 with a hole", new[] { (".mp3", plainMp3), aac32 }, 30, f => Hole(f, 4));
-    Check("combine: mixed, a hole in an mp3 that states no length: stopped, the file named, nothing changed", hole.State == "failed" && hole.Said.StartsWith("01 One.mp3 plays only ", StringComparison.Ordinal) && hole.Untouched, hole.Said);
-
     // 15 s of a file of an hour (its 3 s over and over): too much to leave out unsaid (0.5% of an hour, 18 s, was let by).
     var small = await Changed("Mixed with a hole", new[] { (".m4a", new[] { "-ar", "8000", "-c:a", "aac", "-b:a", "16k" }), (".mp3", mp3Tone) }, 3, async f =>
     {
         await Remade(f, new[] { "-stream_loop", "1199" }, "-c", "copy");
-        await Hole(f, 250);
+        var bytes = await File.ReadAllBytesAsync(f);
+        Array.Clear(bytes, bytes.Length / 3, bytes.Length / 250);
+        await File.WriteAllBytesAsync(f, bytes);
     });
     Check("combine: mixed, a hole of some seconds in a long file: stopped, the file named, nothing changed", small.State == "failed" && small.Said.StartsWith("01 One.m4a plays only ", StringComparison.Ordinal) && small.Untouched, small.Said);
 
     var covered = await Changed("Mixed with a cover in a plain mp3", new[] { (".mp3", plainMp3.Concat(new[] { "-b:a", "32k" }).ToArray()), aac32 }, 30, f =>
         Remade(f, new[] { "-f", "lavfi", "-i", "color=size=640x480:rate=1:duration=1" }, "-map", "1", "-map", "0", "-c:a", "copy", "-c:v", "bmp", "-write_xing", "0"));
     Check("combine: mixed, the cover in an mp3 that states no length isn't in its bit rate", covered.State == "done" && covered.Made is { BitRate: < 45_000 }, $"{covered.State} {covered.Said} {covered.Made}");
+
+    var joined = await Changed("Mixed with plain mp3s joined end to end", new[] { (".mp3", plainMp3), aac32 }, 30, async f =>
+    {
+        var tag = new byte[300_000]; // the second's tags: "ID3", version 2.3, and the size of the rest, 7 bits a byte
+        "ID3\u0003"u8.CopyTo(tag);
+        for (var (i, left) = (9, tag.Length - 10); i > 5; i--, left >>= 7) { tag[i] = (byte)(left & 127); }
+        var bytes = await File.ReadAllBytesAsync(f);
+        await File.WriteAllBytesAsync(f, bytes.Concat(tag).Concat(bytes).ToArray());
+    });
+    Check("combine: mixed, an mp3 joined from two, the second's tags in the middle: whole, at its bit rate", joined.State == "done" && joined.Made is { DurationSeconds: > 89.8 and < 90.2, BitRate: < 75_000 }, $"{joined.State} {joined.Said} {joined.Made}");
 
     var linked = await Changed("Mixed with a link to a plain mp3", new[] { (".mp3", plainMp3), aac32 }, 30, f =>
     {
@@ -2149,6 +2151,9 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
     });
     var rightSide = (await Tones(turns.Out, 1, channel: 1))[0];
     Check("combine: mixed, an mp3 that turns stereo part way keeps its right side", rightSide.Length is > 5.8 and < 6.3, $"{turns.State} {turns.Said} {turns.Made} {rightSide}");
+
+    var left = await Changed("Mixed with one channel named left", new[] { (".flac", new[] { "-af", "pan=FL|FL=c0" }), (".m4a", new[] { "-ac", "2", "-c:a", "aac" }) }, 3, _ => Task.CompletedTask);
+    Check("combine: mixed, one channel named left is on both sides", (await Tones(left.Out, 1, channel: 1))[0].Length is > 2.8 and < 3.3, $"{left.State} {left.Said} {left.Made}");
 
     var film = await Changed("Mixed with a longer picture track", new[] { (".m4a", new[] { "-c:a", "aac" }), (".mp3", mp3Tone) }, 3, f =>
         Remade(f, new[] { "-f", "lavfi", "-i", "color=size=16x16:rate=5:duration=8" }, "-map", "1", "-map", "0", "-c:a", "copy", "-c:v", "mpeg4"));

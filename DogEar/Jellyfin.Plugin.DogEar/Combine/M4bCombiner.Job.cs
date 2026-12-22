@@ -280,7 +280,7 @@ public sealed partial class M4bCombiner
                 format.Kbps(inputs.Max(i => probes[i].BitRate), channels),
                 channels,
                 inputs.Sum(i => probes[i].DurationSeconds),
-                decodeRate is { } rate ? new MeasuredFiles(rate, inputs.Select(i => probes[i]).ToList()) : null);
+                decodeRate is { } rate ? new MeasuredFiles(rate, inputs.Select(i => probes[i].DurationSeconds).ToList()) : null);
         }
     }
 

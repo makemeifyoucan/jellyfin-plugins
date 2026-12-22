@@ -20,7 +20,7 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 // decoder (its extradata), as an .m4a's AAC does and a .aac file doesn't. StatedSeconds: the
 // sound's own length as the file states it (another track can be longer), null when it states none (a .aac file, an mp3
 // with no Xing header): DurationSeconds and BitRate are then guesses from its first seconds, which can be many times off
-// (CountSoundAsync).
+// (M4bCombiner.MeasureAsync).
 public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, string Profile, int Bits, string Codebooks, bool HasHeader, double? StatedSeconds);
 
 /// <summary>One chapter of a new file, in milliseconds from its start.</summary>
@@ -78,41 +78,18 @@ public static class FfTools
                 : audio.Num("duration") is > 0 and var own ? own : format.Num("duration"));
     }
 
-    /// <summary>
-    /// Reads a file that states no length through: its sound's bytes, tags and cover left out, and the seconds they are
-    /// at its bit rate, null when that isn't constant. Damage a decoder skips is in those bytes, so a file that plays
-    /// shorter than that has lost sound.
-    /// </summary>
-    public static async Task<(long Bytes, double? Seconds)> CountSoundAsync(string ffprobe, string file, CancellationToken ct)
+    /// <summary>The bytes of a file's sound, read through: its tags and covers left out, those in the middle too.</summary>
+    public static async Task<long> SoundBytesAsync(string ffprobe, string file, CancellationToken ct)
     {
-        var packets = new Dictionary<(string Duration, long Bytes), int>(); // how many there are of each
+        // The mp3 parser gives a tag in the middle (files joined end to end) as one packet; no real one is this big.
+        const long MostInPacket = 8192;
+        var bytes = 0L;
         await RunAsync(
             ffprobe,
-            new[] { "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=duration_time,size", "-of", "csv=p=0", file },
-            line =>
-            {
-                if (line.Split(',') is [var duration, var size, ..] && long.TryParse(size, NumberStyles.None, CultureInfo.InvariantCulture, out var n))
-                {
-                    packets[(duration, n)] = packets.GetValueOrDefault((duration, n)) + 1;
-                }
-            },
+            new[] { "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=size", "-of", "csv=p=0", file },
+            line => bytes += long.TryParse(line.Trim(','), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n <= MostInPacket ? n : 0,
             ct).ConfigureAwait(false);
-        if (packets.Count == 0)
-        {
-            return (0, null);
-        }
-
-        // Constant: a byte more or less in every packet but the odd one (damage makes one big packet).
-        var bytes = packets.Sum(p => p.Key.Bytes * p.Value);
-        var usual = packets.MaxBy(p => p.Value).Key;
-        var alike = packets.Where(p => p.Key.Duration == usual.Duration && Math.Abs(p.Key.Bytes - usual.Bytes) <= 1).ToList();
-        var (count, size) = (alike.Sum(p => p.Value), alike.Sum(p => p.Key.Bytes * p.Value));
-        if (count < 0.99 * packets.Values.Sum() || !double.TryParse(usual.Duration, NumberStyles.Float, CultureInfo.InvariantCulture, out var each))
-        {
-            return (bytes, null);
-        }
-
-        return (bytes, bytes * each * count / size);
+        return bytes;
     }
 
     // The setup header in a Vorbis stream's extradata (its last part: after byte 5 and "vorbis", Vorbis I section 4.2.1),
