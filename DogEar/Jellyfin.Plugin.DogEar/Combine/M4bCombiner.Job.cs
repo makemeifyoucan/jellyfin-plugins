@@ -46,7 +46,7 @@ public sealed partial class M4bCombiner
             Directory.CreateDirectory(work);
             status.State = "running";
             status.Message = "Reading the files";
-            outputs = await PlanJobAsync(book, oneFile, format, ct).ConfigureAwait(false);
+            outputs = await PlanJobAsync(book, oneFile, format, status, ct).ConfigureAwait(false);
 
             // On record before the first file is written, so a start after the server was killed finds what to clean up.
             var job = new RunningJob { Folder = folder, Work = work, Partials = outputs.Select(o => o.Partial).ToList(), Finals = outputs.Select(o => o.Final).ToList() };
@@ -84,7 +84,7 @@ public sealed partial class M4bCombiner
     }
 
     // The new files, from the book's files read with ffprobe; refused when there is nothing to do or no encoder for it.
-    private async Task<List<Output>> PlanJobAsync(Book book, bool oneFile, AudioFormat format, CancellationToken ct)
+    private async Task<List<Output>> PlanJobAsync(Book book, bool oneFile, AudioFormat format, CombineStatusDto status, CancellationToken ct)
     {
         var found = await ProbeAllAsync(book, ct).ConfigureAwait(false);
         if (CannotRead(book, found) is { } unreadable)
@@ -93,41 +93,39 @@ public sealed partial class M4bCombiner
         }
 
         var probes = found.Select(p => p!).ToList(); // CannotRead refused any null
-        var kinds = probes.Select(JoinKind).Distinct(StringComparer.Ordinal).ToList();
-        if (oneFile && kinds.Count > 1)
+        int? decodeRate = null;
+        if (oneFile && probes.Select(JoinKind).Distinct(StringComparer.Ordinal).Skip(1).Any())
         {
-            throw new InvalidOperationException("The book's files aren't all in one format (" + string.Join(", ", kinds) + "): DogEar can't join them into one file yet.");
+            NeedsEncoder(format);
+            status.Message = "Measuring the files";
+            decodeRate = format.SampleRate ?? probes.Max(p => p.SampleRate);
+            probes = await MeasureAsync(book, probes, decodeRate.Value, ChannelsOf(probes), ct).ConfigureAwait(false);
         }
 
-        var outputs = Plan(book, oneFile, format, probes);
+        var outputs = Plan(book, oneFile, format, probes, decodeRate);
         if (outputs.Count == 0)
         {
             throw new InvalidOperationException(AlreadyIn(book, format));
         }
 
-        if (outputs.Any(o => !o.Copy) && !_encoder.SupportsEncoder(format.Encoder))
+        if (outputs.Any(o => !o.Copy))
         {
-            throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
+            NeedsEncoder(format);
         }
 
         return outputs;
     }
 
-    // What a file must share with the others to be joined with them, in words. ffmpeg's concat demuxer, which joins them,
-    // decodes every file with the first one's decoder and header (libavformat concatdec.c, copy_stream_props): files that
-    // differ in what that header holds would lose audio or play garbled, at their full length.
-    private static string JoinKind(ProbeInfo p)
+    private void NeedsEncoder(AudioFormat format)
     {
-        if (p.Codec == "mp3")
+        if (!_encoder.SupportsEncoder(format.Encoder))
         {
-            return p.Codec; // each frame carries its own header
+            throw new InvalidOperationException($"This server's ffmpeg can't encode {format.Name}: it has no {format.Encoder} encoder. Jellyfin's own ffmpeg (jellyfin-ffmpeg) has it.");
         }
-
-        var extra = p.Codebooks.Length > 0 ? $" encoder settings {p.Codebooks}"
-            : p.Bits > 0 ? $" {p.Bits} bit"
-            : string.Empty;
-        return $"{p.Codec} {p.Profile}".TrimEnd() + $" {p.SampleRate} Hz {p.Channels} ch{extra}";
     }
+
+    // One channel or two: the most any of the files has, no more than two.
+    private static int ChannelsOf(IEnumerable<ProbeInfo> probes) => Math.Clamp(probes.Max(p => p.Channels), 1, 2);
 
     // Each new file in turn, the job's percent following the whole book's length.
     private async Task EncodeAllAsync(Book book, List<Output> outputs, AudioFormat format, string work, CombineStatusDto status, CancellationToken ct)
@@ -156,11 +154,13 @@ public sealed partial class M4bCombiner
     // Each new file read back: its length and chapters as planned, or the job fails before anything moves.
     private async Task VerifyAsync(List<Output> outputs, CancellationToken ct)
     {
-        var checks = await ProbeEachAsync(outputs.Select(o => o.Partial).ToList(), (path, token) => FfTools.ProbeAsync(_encoder.ProbePath, path, token), ct).ConfigureAwait(false);
+        var checks = await EachAsync(outputs.Count, (i, token) => FfTools.ProbeAsync(_encoder.ProbePath, outputs[i].Partial, token), ct).ConfigureAwait(false);
         for (var n = 0; n < outputs.Count; n++)
         {
             var (o, check) = (outputs[n], checks[n]);
-            if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > Math.Max(3, o.Seconds * 0.005) || check.ChapterCount != o.Chapters.Count)
+            // Measured files give the length to expect; others only what they say, which a long book adds up.
+            var slack = o.DecodeRate is null ? Math.Max(3, o.Seconds * 0.005) : 3;
+            if (check is null || Math.Abs(check.DurationSeconds - o.Seconds) > slack || check.ChapterCount != o.Chapters.Count)
             {
                 var which = outputs.Count > 1 ? " (" + Path.GetFileName(o.Final) + ")" : string.Empty;
                 throw new InvalidOperationException(check is null
@@ -222,7 +222,8 @@ public sealed partial class M4bCombiner
 
     // What the job writes: one file of every source (combining), or one of each source not yet in the format, which
     // keeps the book's files (converting). Names are chosen here, so each partial file sits beside its new file.
-    private List<Output> Plan(Book book, bool oneFile, AudioFormat format, IReadOnlyList<ProbeInfo> probes)
+    // decodeRate: the sample rate to decode each file at on its own, for files in different formats made into one.
+    private List<Output> Plan(Book book, bool oneFile, AudioFormat format, IReadOnlyList<ProbeInfo> probes, int? decodeRate)
     {
         var chapters = _books.GetChapters(book, out _);
         // The sources too: on a file system that ignores case, "Book.M4B" is where "Book.m4b" would go.
@@ -263,8 +264,8 @@ public sealed partial class M4bCombiner
         Output NewOutput(IReadOnlyList<int> inputs, string final, string partial, Dictionary<string, string?> tags)
         {
             var first = probes[inputs[0]];
-            var copy = inputs.All(i => probes[i].Codec == format.Codec && probes[i].Profile == first.Profile && probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
-            var channels = Math.Clamp(inputs.Max(i => probes[i].Channels), 1, 2);
+            var copy = decodeRate is null && inputs.All(i => probes[i].Codec == format.Codec && probes[i].Profile == first.Profile && probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
+            var channels = ChannelsOf(inputs.Select(i => probes[i]));
             return new Output(
                 inputs,
                 partial,
@@ -274,7 +275,8 @@ public sealed partial class M4bCombiner
                 copy,
                 format.Kbps(inputs.Max(i => probes[i].BitRate), channels),
                 channels,
-                inputs.Sum(i => probes[i].DurationSeconds));
+                inputs.Sum(i => probes[i].DurationSeconds),
+                decodeRate);
         }
     }
 
@@ -309,8 +311,8 @@ public sealed partial class M4bCombiner
         return stem;
     }
 
-    // The book's chapters within the given files, timed from the start of the first with the lengths ffprobe measured
-    // (closer to the decoded audio).
+    // The book's chapters within the given files, timed from the start of the first with the lengths ffprobe
+    // measured (closer to the decoded audio), or MeasureAsync did.
     private static List<OutChapter> ChaptersOf(IReadOnlyList<ChapterDto> source, IReadOnlyList<int> inputs, IReadOnlyList<ProbeInfo> probes)
     {
         var offsets = new Dictionary<int, double>();
@@ -380,12 +382,24 @@ public sealed partial class M4bCombiner
 
     private async Task EncodeAsync(Book book, Output o, AudioFormat format, string? cover, string work, Action<double> progressSeconds, CancellationToken ct)
     {
-        var listFile = Path.Combine(work, "files.txt");
         var metaFile = Path.Combine(work, "metadata.txt");
-        await File.WriteAllTextAsync(listFile, FfTools.ConcatList(o.Inputs.Select(i => book.Files[i].Path)), ct).ConfigureAwait(false);
         await File.WriteAllTextAsync(metaFile, FfTools.Metadata(o.Tags, o.Chapters), ct).ConfigureAwait(false);
 
-        var args = new List<string> { "-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats", "-f", "concat", "-safe", "0", "-i", listFile, "-i", metaFile };
+        var args = new List<string> { "-hide_banner", "-nostdin", "-y", "-v", "error", "-progress", "pipe:1", "-nostats" };
+        Func<Stream, CancellationToken, Task>? feed = null;
+        if (o.DecodeRate is { } rate)
+        {
+            args.AddRange(RawArgs(rate, o.Channels).Append("-i").Append("pipe:0"));
+            feed = (to, token) => DecodeAllAsync(book, o, rate, to, token);
+        }
+        else
+        {
+            var listFile = Path.Combine(work, "files.txt");
+            await File.WriteAllTextAsync(listFile, FfTools.ConcatList(o.Inputs.Select(i => book.Files[i].Path)), ct).ConfigureAwait(false);
+            args.AddRange(new[] { "-f", "concat", "-safe", "0", "-i", listFile });
+        }
+
+        args.AddRange(new[] { "-i", metaFile });
         if (cover is not null)
         {
             args.AddRange(new[] { "-i", cover });
@@ -407,7 +421,7 @@ public sealed partial class M4bCombiner
             {
                 progressSeconds(us / 1e6);
             }
-        }, ct).ConfigureAwait(false);
+        }, ct, feed: feed).ConfigureAwait(false);
         if (code != 0)
         {
             throw new InvalidOperationException("ffmpeg failed: " + LastLines(err));
@@ -566,7 +580,7 @@ public sealed partial class M4bCombiner
         }
     }
 
-    /// <summary>One new file: the source files it is made of (by index in the book), where it is written and goes, and how.</summary>
+    /// <summary>One new file: the source files it is made of (by index in the book), where it is written and goes, and how. DecodeRate: see <see cref="Plan"/>.</summary>
     private sealed record Output(
         IReadOnlyList<int> Inputs,
         string Partial,
@@ -576,5 +590,6 @@ public sealed partial class M4bCombiner
         bool Copy,
         int Kbps,
         int Channels,
-        double Seconds);
+        double Seconds,
+        int? DecodeRate);
 }

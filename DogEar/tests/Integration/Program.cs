@@ -1,6 +1,8 @@
 using Jellyfin.Plugin.DogEar.Combine;
 using Book = Jellyfin.Plugin.DogEar.Library.Book;
+using System.Globalization;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
@@ -2006,42 +2008,84 @@ var libMonitor = Fake<ILibraryMonitor>.Create((m, a) => { if (m.Name == "ReportF
 var usersAll = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? new[] { user } : m.Name == "GetUserById" ? user : Common(m, a));
 var combiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, encoder, libMonitor, sessions, paths, NullLogger<M4bCombiner>.Instance);
 Check("combine: refuses single files", M4bCombiner.CannotCombine(index.GetBooks().First(b => b.Files.Count == 1)) is not null && M4bCombiner.CannotCombine(combBook) is null);
-// Files the concat demuxer can't join (release review before 0.10.0.0, final round): an AAC file then an mp3 (it decodes
-// every file with the first one's decoder: the mp3's audio is lost), or AAC files of two profiles (one header for both):
-// refused, nothing changed, not joined with part of the audio lost or garbled.
-// Also AAC files of one profile and two sample rates and channel counts: in an m4a they are in that header too. And FLAC
-// files of two bit depths (the decoder refuses the second's frames) or Vorbis files of two qualities (their codebooks are
-// in the header: the second plays as near silence, at its full length).
-foreach (var (kind, dirName, ext, first, second) in new[]
+// Books in mixed formats (dogear-combine-mixed-formats): ffmpeg's concat demuxer decodes every file with the first one's
+// decoder and header, so an mp3 after an AAC file was lost, AAC files of two profiles, rates or channel counts garbled,
+// FLAC files of two bit depths refused by the decoder, and Vorbis files of two qualities (their codebooks are in the
+// header) played as near silence at their full length. Each file is decoded on its own instead: every one is there, in
+// its place, as loud as it was, and its chapter starts where it does.
+var aac = new[] { "-c:a", "aac" };
+var mp3Tone = new[] { "-c:a", "libmp3lame", "-b:a", "64k" };
+var flac24 = new[] { "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24" };
+foreach (var (kind, format, expect, files) in new (string, AudioFormat, string, (string Ext, string[] Args)[])[]
 {
-    ("an AAC file then an mp3", "Mixed Codecs", ".m4a", new[] { "-c:a", "aac" }, new[] { "-c:a", "libmp3lame", "-b:a", "64k" }),
-    ("AAC files of two profiles", "Mixed Profiles", ".m4a", new[] { "-c:a", "aac" }, new[] { "-c:a", "aac", "-profile:a", "aac_main" }),
-    ("AAC files of two sample rates and channel counts", "Mixed Rates", ".m4a", new[] { "-c:a", "aac" }, new[] { "-c:a", "aac", "-ar", "22050", "-ac", "2" }),
-    ("FLAC files of two bit depths", "Mixed Depths", ".flac", new[] { "-c:a", "flac", "-sample_fmt", "s16" }, new[] { "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24" }),
-    ("Vorbis files of two qualities", "Mixed Qualities", ".ogg", new[] { "-c:a", "libvorbis", "-q:a", "0" }, new[] { "-c:a", "libvorbis", "-q:a", "9" }),
-    ("Vorbis files of two qualities in Matroska (no bit rate told)", "Mixed Matroska", ".mka", new[] { "-c:a", "libvorbis", "-q:a", "0" }, new[] { "-c:a", "libvorbis", "-q:a", "9" }),
+    ("an AAC file then an mp3", AudioFormat.Aac, "aac 44100 1", new[] { (".m4a", aac), (".mp3", mp3Tone) }),
+    ("AAC files of two profiles", AudioFormat.Aac, "aac 44100 1", new[] { (".m4a", aac), (".m4a", aac.Concat(new[] { "-profile:a", "aac_main" }).ToArray()) }),
+    ("AAC files of two sample rates and channel counts, the lower first", AudioFormat.Aac, "aac 44100 2", new[] { (".m4a", aac.Concat(new[] { "-ar", "22050" }).ToArray()), (".m4a", aac.Concat(new[] { "-ac", "2" }).ToArray()) }),
+    ("FLAC files of two bit depths", AudioFormat.Aac, "aac 44100 1", new[] { (".flac", new[] { "-c:a", "flac", "-sample_fmt", "s16" }), (".flac", flac24) }),
+    ("Vorbis files of two qualities", AudioFormat.Aac, "aac 44100 1", new[] { (".ogg", new[] { "-c:a", "libvorbis", "-q:a", "0" }), (".ogg", new[] { "-c:a", "libvorbis", "-q:a", "9" }) }),
+    ("Vorbis files of two qualities in Matroska (no bit rate told)", AudioFormat.Aac, "aac 44100 1", new[] { (".mka", new[] { "-c:a", "libvorbis", "-q:a", "0" }), (".mka", new[] { "-c:a", "libvorbis", "-q:a", "9" }) }),
+    ("mp3, FLAC, AAC and Opus into Opus", AudioFormat.Opus, "opus 48000 1", new[] { (".mp3", mp3Tone), (".flac", flac24), (".m4a", aac), (".opus", new[] { "-c:a", "libopus", "-b:a", "24k" }) }),
+    ("Opus, AAC and mp3 into MP3", AudioFormat.Mp3, "mp3 48000 1", new[] { (".opus", new[] { "-c:a", "libopus", "-b:a", "24k" }), (".m4a", aac), (".mp3", mp3Tone) }),
+    ("an mp3 of a variable bit rate that doesn't say its length, then an AAC file", AudioFormat.Aac, "aac 44100 1", new[] { (".mp3", new[] { "-c:a", "libmp3lame", "-q:a", "6", "-write_xing", "0" }), (".m4a", aac) }),
 })
 {
-    var mixDir = Path.Combine(work, "Author", dirName);
-    Directory.CreateDirectory(mixDir);
-    var mixFiles = new[] { Path.Combine(mixDir, "01 One" + ext), Path.Combine(mixDir, "02 Two" + (second[1] == "libmp3lame" ? ".mp3" : ext)) };
-    var mixArgs = new[] { first, second };
-    for (var i = 0; i < 2; i++)
-    {
-        var (code, _, err) = await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-ac", "1" }.Concat(mixArgs[i]).Append(mixFiles[i]).ToArray(), null, default);
-        if (code != 0) { Console.WriteLine(err); }
-    }
+    var (mixBook, mixFiles) = await MixedBook("Mixed " + kind, files);
+    var mixRefused = await combiner.StartAsync(mixBook, true, format, default);
+    var mixStatus = await Done(mixBook.Id);
+    var mixOut = Path.Combine(mixBook.FolderPath!, mixBook.Title + format.Extension);
+    var mixProbe = File.Exists(mixOut) ? await FfTools.ProbeAsync("ffprobe", mixOut, default) : null;
+    Check($"combine: {kind}: combined", mixRefused is null && mixStatus.State == "done" && $"{mixProbe?.Codec} {mixProbe?.SampleRate} {mixProbe?.Channels}" == expect && !mixFiles.Any(File.Exists),
+        $"{mixRefused} {mixStatus.State} {mixStatus.Message} {mixProbe}");
+    var starts = (await ProbeAll(mixOut)).TryGetProperty("chapters", out var mixChapters) ? mixChapters.EnumerateArray().Select(c => double.Parse(c.GetProperty("start_time").GetString()!, CultureInfo.InvariantCulture)).ToList() : new();
+    var tones = await Tones(mixOut, files.Length);
+    Check($"combine: {kind}: each file whole, as loud as it was, from where its chapter starts",
+        starts.Count == files.Length && tones.Select((t, i) => Math.Abs(t.Start - starts[i]) < 0.06 && Math.Abs(t.Length - 3) < 0.12 && t.Level is > 0.08 and < 0.17).All(ok => ok) && Math.Abs(mixProbe!.DurationSeconds - (3 * files.Length)) < 0.2,
+        string.Join(" ", starts.Select(x => x.ToString("0.00", CultureInfo.InvariantCulture))) + " | " + string.Join(" ", tones) + " | " + mixProbe?.DurationSeconds);
+}
 
-    var mixItems = mixFiles.Select(f => new AudioBook { Id = Guid.NewGuid(), Path = f, Name = Path.GetFileNameWithoutExtension(f), RunTimeTicks = TimeSpan.FromSeconds(3).Ticks, IsInMixedFolder = true }).ToList();
-    var mixRep = new Folder { Id = Guid.NewGuid(), Path = mixDir, Name = "Mixed" };
-    var mixBook = new Book { Key = mixDir, Id = mixRep.Id, LibraryId = libId, Representative = mixRep, Files = mixItems, Title = "Mixed", FolderTitle = "Mixed", Author = "Author", FolderPath = mixDir, DateAdded = DateTime.UtcNow, Keys = mixItems.Select(_ => (FileKey?)null).ToList() };
-    var mixRefused = await combiner.StartAsync(mixBook, true, AudioFormat.Aac, default);
-    for (var w = 0; mixRefused is null && w < 120 && combiner.Status(mixBook.Id).State is "queued" or "running" or "verifying"; w++) { await Task.Delay(250); }
-    var mixStatus = combiner.Status(mixBook.Id);
-    // Its message gives no advice that can't work (converting file by file leaves AAC files as they are).
-    Check($"combine: {kind}: refused, nothing changed", (mixRefused is not null || mixStatus.State == "failed") && mixFiles.All(File.Exists) && !File.Exists(Path.Combine(mixDir, "Mixed.m4b"))
-        && !(mixRefused ?? mixStatus.Message ?? string.Empty).Contains("file by file", StringComparison.Ordinal),
-        mixRefused ?? mixStatus.State + " " + mixStatus.Message);
+// One of the files cut short (its header still says 20 s): the job stops, naming it, rather than leave out its end.
+{
+    var (trimBook, trimFiles) = await MixedBook("Mixed cut short", new[] { (".m4a", aac), (".mp3", mp3Tone) }, 20);
+    File.WriteAllBytes(trimFiles[1], File.ReadAllBytes(trimFiles[1])[..60_000]);
+    var trimRefused = await combiner.StartAsync(trimBook, true, AudioFormat.Aac, default);
+    var trimStatus = await Done(trimBook.Id);
+    Check("combine: mixed, a file cut short: stopped, the file named", trimRefused is null && trimStatus.State == "failed" && trimStatus.Message!.StartsWith("02 Two.mp3 plays only 7 of its 20 seconds", StringComparison.Ordinal), trimRefused + trimStatus.Message);
+    Check("combine: mixed, a file cut short: nothing changed, nothing left", Directory.EnumerateFileSystemEntries(trimBook.FolderPath!).Order().SequenceEqual(trimFiles), string.Join(" ", Directory.EnumerateFileSystemEntries(trimBook.FolderPath!)));
+}
+
+// The encoder fails part way, or the server stops: no partial file, no ffmpeg left running, and the encoder's own reason.
+if (!OperatingSystem.IsWindows())
+{
+    var (breakBook, breakFiles) = await MixedBook("Mixed failing", new[] { (".m4a", aac), (".mp3", mp3Tone) }, 20);
+    var fakeDir = Directory.CreateTempSubdirectory().FullName;
+    var fake = Path.Combine(fakeDir, "ffmpeg");
+    var mode = Path.Combine(fakeDir, "mode");
+    // Decodes as ffmpeg does; as the encoder it takes a little, writes a little, then fails or waits.
+    File.WriteAllText(fake, $"""
+        #!/bin/sh
+        case "$*" in *pipe:0*) ;; *) exec ffmpeg "$@" ;; esac
+        for out; do :; done
+        head -c 100000 > "$out"
+        if [ "$(cat '{mode}')" = fail ]; then echo 'No space left on device' >&2; exit 1; fi
+        echo $$ > '{mode}'
+        exec sleep 60
+        """);
+    File.SetUnixFileMode(fake, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    var fakeEncoder = Fake<MediaBrowser.Controller.MediaEncoding.IMediaEncoder>.Create((m, a) => m.Name == "get_EncoderPath" ? fake : m.Name == "get_ProbePath" ? "ffprobe" : m.Name == "SupportsEncoder" ? true : Common(m, a));
+    using var breakCombiner = new M4bCombiner(index, svc, store, overrides, usersAll, userDataMgr, fakeEncoder, libMonitor, sessions, paths, NullLogger<M4bCombiner>.Instance);
+    bool Untouched() => Directory.EnumerateFileSystemEntries(breakBook.FolderPath!).Order().SequenceEqual(breakFiles);
+    File.WriteAllText(mode, "fail");
+    await breakCombiner.StartAsync(breakBook, true, AudioFormat.Aac, default);
+    var breakStatus = await Done(breakBook.Id, breakCombiner);
+    Check("combine: mixed, the encoder fails part way: its own reason, nothing left", breakStatus is { State: "failed", Message: "ffmpeg failed: No space left on device" } && Untouched(), breakStatus.State + " " + breakStatus.Message);
+    File.WriteAllText(mode, "wait");
+    await breakCombiner.StartAsync(breakBook, true, AudioFormat.Aac, default);
+    var encoderPid = "wait";
+    for (var w = 0; w < 100 && encoderPid is "wait" or ""; w++) { await Task.Delay(100); encoderPid = File.ReadAllText(mode).Trim(); }
+    await breakCombiner.StopAsync(default);
+    var stopStatus = await Done(breakBook.Id, breakCombiner);
+    Check("combine: mixed, the server stops part way: nothing left, no ffmpeg running", stopStatus is { State: "failed", Message: "Cancelled." } && Untouched() && int.TryParse(encoderPid, out _) && !Directory.Exists("/proc/" + encoderPid), $"{stopStatus.State} {stopStatus.Message} {encoderPid}");
+    Directory.Delete(fakeDir, true);
 }
 
 // Vorbis files of one format whose headers name no bit rate (ffmpeg's own encoder), only the whole files' averages
@@ -2526,6 +2570,39 @@ async Task<JsonElement> ProbeAll(string file)
 {
     var (_, json, _) = await FfTools.RunAsync("ffprobe", new[] { "-v", "error", "-show_entries", "stream=codec_type,codec_name,sample_rate,channels:stream_disposition=attached_pic:format=duration:format_tags", "-show_chapters", "-of", "json", file }, null, default);
     return JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json).RootElement.Clone();
+}
+// A book of files made with the given extensions and codecs, each a tone of its own (400 Hz, then 700, 1000, ...).
+async Task<(Book Book, string[] Files)> MixedBook(string title, (string Ext, string[] Args)[] files, int seconds = 3)
+{
+    var dir = Path.Combine(work, "Author", title);
+    Directory.CreateDirectory(dir);
+    var names = new[] { "01 One", "02 Two", "03 Three", "04 Four" };
+    var paths = files.Select((f, i) => Path.Combine(dir, names[i] + f.Ext)).ToArray();
+    for (var i = 0; i < files.Length; i++) { await Make(paths[i], $"sine=frequency={400 + (300 * i)}:duration={seconds}", files[i].Args); }
+    var items = paths.Select(f => FileItem(f, seconds)).ToList();
+    var rep = new Folder { Id = Guid.NewGuid(), Path = dir, Name = title };
+    return (new Book { Key = dir, Id = rep.Id, LibraryId = libId, Representative = rep, Files = items, Title = title, FolderTitle = title, Author = "Author", FolderPath = dir, DateAdded = DateTime.UtcNow, Keys = items.Select(_ => (FileKey?)null).ToList() }, paths);
+}
+
+// Where each of MixedBook's tones is in a file: its start, its length and its level (0.125 as made), in steps of 20 ms.
+async Task<List<(double Start, double Length, double Level)>> Tones(string file, int count)
+{
+    const int Rate = 16000, Step = 320;
+    using var raw = new MemoryStream();
+    await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-i", file, "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1" }, null, default, read: (from, token) => from.CopyToAsync(raw, token));
+    var sound = MemoryMarshal.Cast<byte, float>(raw.ToArray()).ToArray();
+    var levels = Enumerable.Range(0, count).Select(i => new List<double>()).ToList();
+    for (var at = 0; at + Step <= sound.Length; at += Step)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            var (re, im) = (0.0, 0.0);
+            for (var n = 0; n < Step; n++) { var (sin, cos) = Math.SinCos(2 * Math.PI * (400 + (300 * i)) * n / Rate); re += sound[at + n] * cos; im += sound[at + n] * sin; }
+            levels[i].Add(2 * Math.Sqrt((re * re) + (im * im)) / Step);
+        }
+    }
+
+    return levels.Select(l => { var on = l.Select((x, n) => (x, n)).Where(p => p.x > 0.04).ToList(); return on.Count == 0 ? (0.0, 0.0, 0.0) : (on[0].n * 0.02, (on[^1].n + 1 - on[0].n) * 0.02, on.Select(p => p.x).Order().ElementAt(on.Count / 2)); }).ToList();
 }
 string Tag(JsonElement p, string name) => p.TryGetProperty("format", out var f) && f.TryGetProperty("tags", out var t)
     ? t.EnumerateObject().Where(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)).Select(x => x.Value.GetString()).FirstOrDefault() ?? "" : "";
