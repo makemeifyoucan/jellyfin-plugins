@@ -2583,7 +2583,7 @@ run(async () => {
         const text = t.dialog().textContent;
         check('shutdown: in a container, says Docker often starts it again, and how to keep it stopped',
             /Docker or Podman, or the image's own supervisor, often starts Jellyfin again at once/.test(text) && /docker stop or podman stop/.test(text), text);
-        check('shutdown: the plugins waiting load (or go) at the next start', /Waiting for Jellyfin's next start: DogEar 0\.9\.2\.0, Old 1\.0\.0\.0 \(removed\)\. They load, or a removed one goes, when it next starts\./.test(text), text);
+        check('shutdown: the plugins waiting are said to take effect at the next start', /Waiting for Jellyfin's next start: DogEar 0\.9\.2\.0, Old 1\.0\.0\.0 \(removed\)\. The changes take effect when it next starts\./.test(text), text);
         check('shutdown: the scheduled restart is dropped', /Already scheduled: .*\. Shutting down drops it\./.test(text), text);
         check('shutdown: maintenance mode stays on until its end', /Maintenance mode stays on until .*: only administrators get back in\./.test(text), text);
         check('shutdown: no choices of when, and the button says what it stops',

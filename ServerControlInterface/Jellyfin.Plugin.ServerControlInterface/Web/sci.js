@@ -1553,7 +1553,7 @@
         if (waiting.length) {
             html += '<p>' + (shutdown ? 'Waiting for Jellyfin\'s next start: ' : 'Waiting for this restart: ') + waiting.map(function (p) {
                 return esc(p.Name + ' ' + p.Version) + (p.Status === 'Deleted' ? ' (removed)' : '');
-            }).join(', ') + '.' + (shutdown ? ' They load, or a removed one goes, when it next starts.' : '') + '</p>';
+            }).join(', ') + '.' + (shutdown ? ' The changes take effect when it next starts.' : '') + '</p>';
         } else if (s.PendingRestart) {
             html += '<p>Jellyfin says a restart is needed to apply changes' + (shutdown ? ': they apply when it next starts.' : '.') + '</p>';
         }

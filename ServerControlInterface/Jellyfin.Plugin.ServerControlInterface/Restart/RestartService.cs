@@ -221,7 +221,7 @@ public sealed class RestartService : IHostedService, IDisposable
             ReadyUtc = ReadyUtc,
             InContainer = InContainer,
             PendingRestart = _host.HasPendingRestart,
-            WaitingPlugins = plugins.Where(p => PluginLine.IsWaiting(p.Manifest.Status)).Select(PluginLine.From).ToList(),
+            WaitingPlugins = plugins.Where(p => PluginLine.IsWaiting(PluginLine.StatusOf(p))).Select(PluginLine.From).ToList(),
             FailedPlugins = plugins.Where(p => PluginLine.IsFailed(p.Manifest.Status)).Select(PluginLine.From).ToList(),
             Streams = Playing().Select(s => new StreamLine
             {
