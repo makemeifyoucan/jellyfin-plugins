@@ -1,0 +1,30 @@
+using System.Threading.Tasks;
+using Jellyfin.Plugin.ServerControlInterface.Updates;
+using MediaBrowser.Common.Api;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Api;
+
+/// <summary>The Updates page's data, under /ServerControlInterface. Administrators only.</summary>
+[ApiController]
+[CurrentCopy]
+[Route("ServerControlInterface")]
+[Authorize(Policy = Policies.RequiresElevation)]
+public sealed class UpdatesController : ControllerBase
+{
+    private readonly UpdatesService _updates;
+
+    public UpdatesController(UpdatesService updates)
+    {
+        _updates = updates;
+    }
+
+    /// <summary>Jellyfin's newest version, and each installed plugin's update.</summary>
+    [HttpGet("Updates")]
+    public async Task<ActionResult<UpdatesReport>> Updates()
+    {
+        Response.Headers.CacheControl = "no-store";
+        return await _updates.CheckAsync().ConfigureAwait(false);
+    }
+}

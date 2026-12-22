@@ -18,6 +18,7 @@
  *   A page that gets such an answer shows the maintenance screen with the administrator's message, asks every 10
  *   seconds whether it is over (not while the page is hidden), and then returns to where it was. The sign-in page says
  *   so before anyone tries.
+ * - The sidebar: this plugin's pages (its settings apart) beneath Dashboard in the dashboard's own.
  *
  * During a restart the server can't serve anything, so everything here runs in the page from before: the card asks
  * the server's Ping every second, and tells a restarted server from one that never went down by the id each start
@@ -39,6 +40,7 @@
  * - the dialog: the Restart dialog, and its shut-down form.
  *   - what it shows: what is happening on the server, the choices and what each would do, what follows a shutdown.
  *   - opening it, choosing, sending: the keyboard, a held request let go or cancelled, the server's answer.
+ * - the sidebar: this plugin's pages beneath Dashboard, on the dashboard's pages.
  * - start: who is signed in (again on each page and sign-in), picking up a restart in progress, waiting for jellyfin-web.
  */
 (function () {
@@ -1169,7 +1171,7 @@
             if (mon.kind === 'restart' && elapsed >= slowAfter()) {
                 html += '<p><b>Taking longer than usual' + (mon.typical ? ' (usually ' + esc(duration(mon.typical)) + ')' : '') + '.</b></p>';
                 if (mon.waiting && mon.waiting.length) {
-                    html += '<p>A plugin installed or updated for this restart is the usual cause:</p><ul>' +
+                    html += '<p>A plugin changed for this restart is the usual cause:</p><ul>' +
                         mon.waiting.map(function (n) { return '<li>' + esc(n) + '</li>'; }).join('') + '</ul>';
                 }
                 html += '<p class="sciMuted">The server\'s log says what it is doing' +
@@ -1553,7 +1555,7 @@
         if (waiting.length) {
             html += '<p>' + (shutdown ? 'Waiting for Jellyfin\'s next start: ' : 'Waiting for this restart: ') + waiting.map(function (p) {
                 return esc(p.Name + ' ' + p.Version) + (p.Status === 'Deleted' ? ' (removed)' : '');
-            }).join(', ') + '.' + (shutdown ? ' They load, or a removed one goes, when it next starts.' : '') + '</p>';
+            }).join(', ') + '.' + (shutdown ? ' The changes take effect when it next starts.' : '') + '</p>';
         } else if (s.PendingRestart) {
             html += '<p>Jellyfin says a restart is needed to apply changes' + (shutdown ? ': they apply when it next starts.' : '.') + '</p>';
         }
@@ -1984,6 +1986,79 @@
         updateDialog(d);
     }
 
+    // ---------------------------------------------------------------- the sidebar
+
+    // jellyfin-web lists every plugin's pages under Plugins, whatever section they ask for (12.4's
+    // src/apps/dashboard/components/drawer/sections/PluginDrawerSection.tsx:53-63 reads no MenuSection). These ones are
+    // about the server: copies of their links go beneath Dashboard, and the links themselves are hidden once the copies
+    // are there. The settings page stays under Plugins, and so do all of them in a sidebar laid out another way.
+    var MENU = /^#\/configurationpage\?name=ServerControl\w+$/; // Plugin.cs, GetPages
+    var MENU_PAGES = 4;
+    var menuWatch = null;
+
+    // The admin pages with a sidebar: not the metadata manager (12.4's src/apps/dashboard/AppLayout.tsx:33-34).
+    function hasMenu() {
+        return onAdminPage() && !/^#!?\/metadata/i.test(location.hash);
+    }
+
+    function linksIn(section) {
+        var list = closest(document.getElementById(section + '-subheader'), 'ul');
+        return list ? [].slice.call(list.querySelectorAll('a')) : [];
+    }
+
+    function placeMenu() {
+        if (!hasMenu()) {
+            menuWatch.disconnect(); // left the dashboard: watched again on the next admin page (prepare)
+            menuWatch = null;
+            return;
+        }
+        function isPage(a) { return MENU.test(a.getAttribute('href')); }
+        var listed = linksIn('plugins');
+        var links = listed.filter(isPage);
+        // Each page once, and all of them or none: jellyfin-web gives a plugin's links one React key (PluginDrawerSection.tsx:49),
+        // so a list that changed can keep old links beside the new, or, this plugin uninstalled, all but its last.
+        var pages = links.filter(function (a, i) {
+            return !links.slice(0, i).some(function (b) { return b.getAttribute('href') === a.getAttribute('href'); });
+        });
+        var home = pages.length === MENU_PAGES && linksIn('server').filter(function (a) { return a.getAttribute('href') === '#/dashboard'; })[0];
+        var row = home && closest(home, 'li');
+        var menu = document.getElementById('sciMenu');
+        if (!row) { // not drawn yet, laid out another way, or this plugin just uninstalled
+            if (menu) {
+                menu.remove();
+            }
+            return;
+        }
+        if (!menu) {
+            menu = document.createElement('li');
+            menu.id = 'sciMenu';
+            menu.style.listStyle = 'none';
+            pages.forEach(function (a) {
+                var copy = a.cloneNode(true);
+                copy.style.display = '';
+                copy.style.paddingLeft = '32px'; // as Jellyfin indents Libraries' own pages (ServerDrawerSection.tsx:115)
+                menu.appendChild(copy);
+            });
+            row.parentNode.insertBefore(menu, row.nextSibling);
+        }
+        // The others shown: React may have reused a link hidden here for another page.
+        listed.forEach(function (a) { a.style.display = isPage(a) ? 'none' : ''; });
+        var open = location.hash.split('&')[0];
+        [].forEach.call(menu.children, function (copy) {
+            copy.classList.toggle('Mui-selected', copy.getAttribute('href') === open);
+        });
+    }
+
+    // The sidebar is drawn once its list of pages has come, and again when the window crosses a phone's width: watched
+    // on the dashboard's pages, and nowhere else.
+    function watchMenu() {
+        if (!menuWatch && hasMenu() && window.MutationObserver) {
+            menuWatch = new MutationObserver(placeMenu);
+            menuWatch.observe(document.body, { childList: true, subtree: true });
+            placeMenu();
+        }
+    }
+
     // ---------------------------------------------------------------- start
 
     function resume() {
@@ -2035,6 +2110,7 @@
         var fromAdmin = seenAdmin;
         seenHref = location.href;
         seenAdmin = onAdminPage();
+        watchMenu();
         if (t !== seenToken) {
             // Signed in or out: asked again, nothing left hidden, and nothing kept of the last sign-in's /Status (an
             // administrator's), nor taken from one still on its way: jellyfin-web doesn't reload.

@@ -65,16 +65,28 @@ public sealed class PluginLine
 
     public string Version { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets Jellyfin's status: Restart (installed or updated), Deleted (removed), Malfunctioned, NotSupported.</summary>
+    /// <summary>Gets or sets Jellyfin's status: Restart (installed, updated, turned on or off), Deleted (removed), Malfunctioned, NotSupported.</summary>
     public string Status { get; set; } = string.Empty;
 
-    /// <summary>Whether Jellyfin waits for a restart to load the plugin (installed or updated) or to remove it.</summary>
+    /// <summary>
+    /// The plugin's status as Jellyfin's own API gives it (12.4's MediaBrowser.Common/Plugins/LocalPlugin.cs:119): one just
+    /// installed, updated, turned on or turned off is waiting for a restart. Jellyfin keeps that in memory only
+    /// (RestartRequired, Emby.Server.Implementations/Plugins/PluginManager.cs:949-966); the manifest never says it. A version
+    /// installed and then replaced before the restart keeps the mark, but it won't load: superseded, as its manifest says.
+    /// </summary>
+    public static PluginStatus StatusOf(LocalPlugin plugin)
+        => plugin.RestartRequired && (plugin.Manifest.Status is PluginStatus.Active or PluginStatus.Disabled) ? PluginStatus.Restart : plugin.Manifest.Status;
+
+    /// <summary>Whether Jellyfin waits for a restart to load or unload the plugin, or to remove it.</summary>
     public static bool IsWaiting(PluginStatus status) => status is PluginStatus.Restart or PluginStatus.Deleted;
+
+    /// <summary>The same of an installed plugin, whose manifest alone doesn't say (<see cref="StatusOf"/>).</summary>
+    public static bool IsWaiting(LocalPlugin plugin) => IsWaiting(StatusOf(plugin));
 
     /// <summary>Whether the plugin failed to load, or isn't made for this Jellyfin version.</summary>
     public static bool IsFailed(PluginStatus status) => status is PluginStatus.Malfunctioned or PluginStatus.NotSupported;
 
-    public static PluginLine From(LocalPlugin plugin) => new() { Name = plugin.Name, Version = plugin.Version.ToString(), Status = plugin.Manifest.Status.ToString() };
+    public static PluginLine From(LocalPlugin plugin) => new() { Name = plugin.Name, Version = plugin.Version.ToString(), Status = StatusOf(plugin).ToString() };
 }
 
 public sealed class StreamLine
