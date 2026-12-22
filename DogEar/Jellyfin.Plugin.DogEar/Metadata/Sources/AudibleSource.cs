@@ -69,27 +69,29 @@ public sealed partial class AudibleSource : SourceBase
 
     public override async Task<BookCandidate?> GetAsync(string id, CancellationToken ct)
     {
-        JsonDocument? answer = null;
         SourceUnavailableException? down = null;
         try
         {
-            answer = await GetJsonAsync($"https://api.audnex.us/books/{Q(id.ToUpperInvariant())}?region={Region}", ct).ConfigureAwait(false);
+            using var doc = await GetJsonAsync($"https://api.audnex.us/books/{Q(id.ToUpperInvariant())}?region={Region}", ct).ConfigureAwait(false);
+            if (doc?.RootElement is { } record && record.Str("asin") is { } asin)
+            {
+                return FromAudnexus(record, asin);
+            }
         }
         catch (SourceUnavailableException ex)
         {
             down = ex;
         }
 
-        using var doc = answer;
-        if (doc is null || doc.RootElement.Str("asin") is not { } asin)
-        {
-            // Audnexus doesn't know the book, or is down: Audible's own record of it. Never a search, which would come
-            // back here for an ASIN (it once did, and looped forever). With Audnexus down, Audible not knowing the book
-            // isn't an answer: Audnexus may.
-            return await GetFromCatalogAsync(id, ct).ConfigureAwait(false) ?? (down is null ? null : throw down);
-        }
+        // Audnexus doesn't know the book, or is down: Audible's own record of it. Never a search, which would come back
+        // here for an ASIN (it once did, and looped forever). With Audnexus down, Audible not knowing the book isn't an
+        // answer: Audnexus may.
+        return await GetFromCatalogAsync(id, ct).ConfigureAwait(false) ?? (down is null ? null : throw down);
+    }
 
-        var r = doc.RootElement;
+    // A book's record as Audnexus returns it.
+    private BookCandidate FromAudnexus(JsonElement r, string asin)
+    {
         var c = new BookCandidate
         {
             Source = Name,

@@ -100,15 +100,13 @@ public sealed partial class PlaybackMonitor
             }
 
             var prior = _store.Get(user.Id, e.Item.Id);
-            var pos = e.PlaybackPositionTicks ?? prior?.P ?? 0;
 
             // For an audiobook, Jellyfin's PlayedToCompletion means "stopped in its last MaxAudiobookResume minutes" (5 by
             // default), not "at the end": trusted only for a stop that reports no position, or in the book's last file
             // close to its end. Another file whose length Jellyfin measured too long (VBR) ends short of it; when the
             // book's next file starts right after, it counts as finished then (OnPlaybackStart).
             var finished = e.PlaybackPositionTicks is null
-                ? e.PlayedToCompletion
-                : runtime > 0 && (pos >= runtime - Math.Min(StopAtEndTicks, runtime / 5) || (e.PlayedToCompletion && pos >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id)));
+                || (runtime > 0 && (ticks >= runtime - Math.Min(StopAtEndTicks, runtime / 5) || (e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id))));
             if (!finished && _books.JustFinished(user.Id, e.Item.Id))
             {
                 continue; // the stop that follows the player's finish (at skipped end credits, or Start now in Up next)
@@ -129,13 +127,13 @@ public sealed partial class PlaybackMonitor
                 continue; // file 1 stopped at its start while its jump is on its way or held (Jellyfin's idle Stop)
             }
 
-            if (!finished && pos < StartedAtBeginningTicks && prior is { P: > 0 } && prior.P > pos)
+            if (!finished && ticks < StartedAtBeginningTicks && prior is { P: > 0 } && prior.P > ticks)
             {
                 // Stopped almost immediately after a resume: keep the earlier position.
                 continue;
             }
 
-            SetProgress(user, e.Item.Id, ref book, finished ? runtime : pos, finished);
+            SetProgress(user, e.Item.Id, ref book, finished ? runtime : ticks, finished);
         }
 
         return true;

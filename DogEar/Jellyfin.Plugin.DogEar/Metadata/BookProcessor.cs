@@ -26,8 +26,10 @@ public sealed class BookProcessor
     private readonly ILogger<BookProcessor> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    // The files whose Audible chapters couldn't be asked, with their stamp then: asked again after a while, or a restart.
-    private readonly Storage.ExpiringCache<Guid, string> _chaptersFailed = new(ScanState.FailedRetryAfter, 5000);
+    // Work a source couldn't be asked for: a book's attempt, a file's chapters (its id and stamp). That says nothing of the
+    // book, so it isn't kept in ScanState, but it is left alone for hours, or until a restart: a source that is down or out
+    // of quota for days isn't asked for every book on every library scan.
+    private readonly Storage.ExpiringCache<string, bool> _unasked = new(TimeSpan.FromHours(6), 10_000, StringComparer.Ordinal);
 
     public BookProcessor(BookMetadataService metadata, BookOverrides overrides, IChapterManager chapters, ScanState state, ILogger<BookProcessor> logger)
     {
@@ -84,7 +86,7 @@ public sealed class BookProcessor
 
         // A book that found nothing last time is left alone for a while (unless its title or author changed).
         var attempt = book.Key + "|" + book.Title + "|" + book.Author;
-        if (!overwrite && _state.TriedRecently(attempt))
+        if (!overwrite && (_state.TriedRecently(attempt) || _unasked.TryGet(attempt, out _)))
         {
             return false;
         }
@@ -99,7 +101,7 @@ public sealed class BookProcessor
         catch (SourceUnavailableException ex)
         {
             _logger.LogDebug(ex, "The match of '{Title}' couldn't be asked; left as it is", book.Title);
-            _state.MarkTried(attempt, complete, answered: false);
+            _unasked.Set(attempt, true);
             return false;
         }
 
@@ -122,7 +124,15 @@ public sealed class BookProcessor
                 saved: (item, _) => complete = Complete(item)).ConfigureAwait(false);
         }
 
-        _state.MarkTried(attempt, complete, answered);
+        if (answered || complete)
+        {
+            _state.MarkTried(attempt, complete);
+        }
+        else
+        {
+            _unasked.Set(attempt, true);
+        }
+
         return c is not null;
     }
 
@@ -164,7 +174,8 @@ public sealed class BookProcessor
 
             // Already looked, and neither the file, its folder (a side-car added) nor the ASIN changed since.
             var stamp = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin);
-            if (_state.ChaptersChecked(file.Id, stamp) || (_chaptersFailed.TryGet(file.Id, out var failed) && failed == stamp))
+            var look = file.Id + "|" + stamp;
+            if (_state.ChaptersChecked(file.Id, stamp) || _unasked.TryGet(look, out _))
             {
                 continue;
             }
@@ -176,7 +187,7 @@ public sealed class BookProcessor
             catch (SourceUnavailableException ex)
             {
                 _logger.LogDebug(ex, "Audible's chapters couldn't be asked for {Name}", file.Name);
-                _chaptersFailed.Set(file.Id, stamp);
+                _unasked.Set(look, true);
                 continue;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

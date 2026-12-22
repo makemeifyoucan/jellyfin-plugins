@@ -161,7 +161,7 @@ public sealed class BookMetadataService
             return (c, true);
         }
 
-        BookCandidate? d = null;
+        BookCandidate? d;
         try
         {
             d = await source.GetAsync(c.Id, ct).ConfigureAwait(false);

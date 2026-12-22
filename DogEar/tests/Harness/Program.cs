@@ -103,17 +103,17 @@ Check("a book number before a title that is a number: both kept", odyssey.Title 
 // .NET's \d takes any Unicode digit, but int.Parse and decimal.Parse with InvariantCulture take ASCII ones alone: a
 // folder named with full-width or Arabic-Indic digits threw, and the whole book index failed to build
 // (dogear-unicode-digits-break-index).
-BookLocation? Tried(string path)
+T? Tried<T>(Func<T> parse) where T : class
 {
-    try { return BookPathParser.Parse(R, path); } catch (Exception ex) { Console.WriteLine($"  threw {ex.GetType().Name}"); return null; }
+    try { return parse(); } catch (Exception ex) { Console.WriteLine($"  threw {ex.GetType().Name}"); return null; }
 }
-var wide = Tried($"{R}/作者/シリーズ/３ - タイトル/x.m4b");
+var wide = Tried(() => BookPathParser.Parse(R, $"{R}/作者/シリーズ/３ - タイトル/x.m4b"));
 Check("a full-width digit leading a title doesn't throw, and isn't read as an index", wide is { Title: "３ - タイトル", SeriesIndex: null }, $"{wide?.Title} {wide?.SeriesIndex}");
-var arabic = Tried($"{R}/Author/Series/Title, Book ٣/x.m4b");
+var arabic = Tried(() => BookPathParser.Parse(R, $"{R}/Author/Series/Title, Book ٣/x.m4b"));
 Check("an Arabic-Indic book number doesn't throw", arabic is { SeriesIndex: null }, $"{arabic?.Title} {arabic?.SeriesIndex}");
-var wideYear = Tried($"{R}/Author/A Book (２０２０)/x.m4b");
+var wideYear = Tried(() => BookPathParser.Parse(R, $"{R}/Author/A Book (２０２０)/x.m4b"));
 Check("a year in full-width digits doesn't throw, and isn't a year", wideYear is { Year: null }, $"{wideYear?.Title} {wideYear?.Year}");
-var wideLead = Tried($"{R}/Author/２０２０ - A Book/x.m4b");
+var wideLead = Tried(() => BookPathParser.Parse(R, $"{R}/Author/２０２０ - A Book/x.m4b"));
 Check("a full-width year leading a title doesn't throw", wideLead is { Year: null }, $"{wideLead?.Title} {wideLead?.Year}");
 Check("an ASIN of Unicode digits that aren't ASCII isn't an ASIN", !AudibleSource.AsinRegex().IsMatch("١٢٣٤٥٦٧٨٩X") && AudibleSource.AsinRegex().IsMatch("123456789X"));
 
@@ -207,17 +207,13 @@ var oc = ChapterFileParser.ParseText(ogm);
 Eq("ogm count", 2, oc.Count);
 Eq("ogm name", "Middle", oc[1].Title);
 // The same for side-car chapter files, and a number too long for a long or an int: no throw, the line isn't a chapter.
-IReadOnlyList<ParsedChapter>? TriedChapters(Func<IReadOnlyList<ParsedChapter>> parse)
-{
-    try { return parse(); } catch (Exception ex) { Console.WriteLine($"  threw {ex.GetType().Name}"); return null; }
-}
-var wideCue = TriedChapters(() => ChapterFileParser.ParseCue("FILE \"b.m4b\" MP4\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 ０５:００:００\n  TRACK 03 AUDIO\n    INDEX 01 10:00:00\n"));
+var wideCue = Tried(() => ChapterFileParser.ParseCue("FILE \"b.m4b\" MP4\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 ０５:００:００\n  TRACK 03 AUDIO\n    INDEX 01 10:00:00\n"));
 Eq("a cue index in full-width digits is left out", 2, wideCue?.Count ?? -1);
-var longCue = TriedChapters(() => ChapterFileParser.ParseCue("FILE \"b.m4b\" MP4\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 99999999999999999999:00:00\n  TRACK 03 AUDIO\n    INDEX 01 10:00:00\n"));
+var longCue = Tried(() => ChapterFileParser.ParseCue("FILE \"b.m4b\" MP4\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 99999999999999999999:00:00\n  TRACK 03 AUDIO\n    INDEX 01 10:00:00\n"));
 Eq("a cue index too long for a number is left out", 2, longCue?.Count ?? -1);
-var wideTxt = TriedChapters(() => ChapterFileParser.ParseText("00:00:00 Intro\n٠٠:٠٥:٠٠ Arabic-Indic\n00:10:00 Two\n"));
+var wideTxt = Tried(() => ChapterFileParser.ParseText("00:00:00 Intro\n٠٠:٠٥:٠٠ Arabic-Indic\n00:10:00 Two\n"));
 Eq("a text line in Arabic-Indic digits is left out", 2, wideTxt?.Count ?? -1);
-var wideOgm = TriedChapters(() => ChapterFileParser.ParseText("CHAPTER01=00:00:00.000\nCHAPTER０２=00:10:00.000\nCHAPTER99999999999=00:20:00.000\nCHAPTER03=00:30:00.000\nCHAPTER03NAME=Third\nCHAPTER99999999999NAME=Long\n"));
+var wideOgm = Tried(() => ChapterFileParser.ParseText("CHAPTER01=00:00:00.000\nCHAPTER０２=00:10:00.000\nCHAPTER99999999999=00:20:00.000\nCHAPTER03=00:30:00.000\nCHAPTER03NAME=Third\nCHAPTER99999999999NAME=Long\n"));
 Check("OGM lines in full-width digits or too long a number are left out", wideOgm is { Count: 2 } && wideOgm[1].Title == "Third", wideOgm is null ? "threw" : string.Join(",", wideOgm.Select(c => c.Title)));
 
 // ---------------- TextMatch

@@ -3602,10 +3602,10 @@ index.Invalidate();
 
 // ---------- Identify: the picked match replaces the previous one's leftovers; automatic runs keep an admin's cover
 System.Net.Http.IHttpClientFactory Http(System.Net.Http.HttpMessageHandler h) => Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(h, disposeHandler: false)); // as Jellyfin's factory: lookups dispose their client
-BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary)
+BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null)
 {
     var none = Http(new NotFoundHandler());
-    return new BookMetadataService(new AudibleSource(none, NullLogger<AudibleSource>.Instance), new ITunesSource(none, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(Http(openLibrary), NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(none, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance);
+    return new BookMetadataService(new AudibleSource(audible is null ? none : Http(audible), NullLogger<AudibleSource>.Instance), new ITunesSource(none, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(Http(openLibrary), NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(none, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance);
 }
 
 var olHttp = new RouteHandler(new Dictionary<string, string>
@@ -4041,9 +4041,8 @@ var (lookupMatchBefore, lookupOverviewBefore) = (againFolder.GetProviderId(Provi
 againFolder.SetProviderId(ProviderKeys.Match, "OpenLibrary:OL42W");
 againFolder.Overview = "Identified by hand.";
 index.Invalidate();
-ScanState StateIn(string dir) => new(Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? dir : Common(m, a)), NullLogger<ScanState>.Instance);
 var lookupDir = Directory.CreateTempSubdirectory().FullName;
-var lookupState = StateIn(lookupDir);
+var lookupState = new ScanState(PathsAt(lookupDir), NullLogger<ScanState>.Instance);
 var recordDown = true;
 var lookupHttp = new AnswerHandler(u => u.AbsolutePath switch
 {
@@ -4076,31 +4075,31 @@ recordDown = false;
 await lookupProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
 Check("...and once it answers, the book gets its own match's record", againFolder.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL42W" && againFolder.Overview == "The right edition.", $"{againFolder.GetProviderId(ProviderKeys.Match)} {againFolder.Overview}");
 
-// A search a source failed in is tried again within a day; one every source answered waits its 7 days. Told apart by
-// asking with a retry period of 6 days: tried just now, the second is recent and the first isn't.
+// A search a source failed in is held back for a while, in memory; one every source answered, for the 7 days ScanState
+// keeps. Told apart by a processor made anew on the same state, as after a restart.
 againFolder.ProviderIds.Remove(ProviderKeys.Match);
 againFolder.ProviderIds.Remove(ProviderKeys.Audible);
 againFolder.Overview = null;
 index.Invalidate();
 var lookupBook = index.GetBook(relisten.Id)!;
-var lookupAttempt = lookupBook.Key + "|" + lookupBook.Title + "|" + lookupBook.Author;
-async Task<(bool Now, bool InADay)> TriedAfter(System.Net.HttpStatusCode search)
+async Task<(int Once, int Twice, int Restarted)> Searches(System.Net.HttpStatusCode status)
 {
-    ResponseCache.Clear();
-    var dir = Directory.CreateTempSubdirectory().FullName;
-    using var state = StateIn(dir);
-    var http = new AnswerHandler(u => (u.AbsolutePath == "/search.json" ? search : System.Net.HttpStatusCode.NotFound, string.Empty));
-    await new BookProcessor(MetaWith(http), overrides, chapterMgr, state, NullLogger<BookProcessor>.Instance).FillMetadataAsync(lookupBook, false, default);
-    var now = state.TriedRecently(lookupAttempt);
-    var period = ScanState.RetryAfter;
-    ScanState.RetryAfter = period - TimeSpan.FromDays(1);
-    var inADay = !state.TriedRecently(lookupAttempt);
-    ScanState.RetryAfter = period;
-    return (now, inADay);
+    using var state = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance);
+    var http = new StatusHandler(u => u.AbsolutePath == "/search.json" ? status : System.Net.HttpStatusCode.NotFound, string.Empty);
+    BookProcessor Made() => new(MetaWith(http), overrides, chapterMgr, state, NullLogger<BookProcessor>.Instance);
+    async Task<int> After(BookProcessor by)
+    {
+        ResponseCache.Clear();
+        await by.FillMetadataAsync(lookupBook, false, default);
+        return http.Calls("openlibrary.org");
+    }
+
+    var first = Made();
+    return (await After(first), await After(first), await After(Made()));
 }
 
-var (searchFailed, searchEmpty) = (await TriedAfter(System.Net.HttpStatusCode.TooManyRequests), await TriedAfter(System.Net.HttpStatusCode.NotFound));
-Check("a search that failed is held back for hours, one that found nothing for 7 days", searchFailed == (true, true) && searchEmpty == (true, false), $"{searchFailed} {searchEmpty}");
+var (searchFailed, searchEmpty) = (await Searches(System.Net.HttpStatusCode.TooManyRequests), await Searches(System.Net.HttpStatusCode.NotFound));
+Check("a search that failed is held back for a while, not stored as one that found nothing", searchFailed == (1, 1, 2) && searchEmpty == (1, 1, 1), $"{searchFailed} {searchEmpty}");
 
 // Audible's chapters: a failed read isn't stored as "checked"; it is asked again after a while (or a restart). "Not
 // found" is an answer, and is stored.
@@ -4113,27 +4112,22 @@ var chapterBook = index.FindByAnyId(chapterItem.Id)!;
 var chaptersWere = Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters;
 Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = true;
 var chapterStatus = System.Net.HttpStatusCode.ServiceUnavailable;
-var chapterCalls = 0;
-var chapterHttp = new AnswerHandler(u => { chapterCalls += u.AbsolutePath.EndsWith("/chapters", StringComparison.Ordinal) ? 1 : 0; return (chapterStatus, string.Empty); });
-BookProcessor ChapterProc()
-{
-    var none = Http(new NotFoundHandler());
-    return new BookProcessor(new BookMetadataService(new AudibleSource(Http(chapterHttp), NullLogger<AudibleSource>.Instance), new ITunesSource(none, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(none, NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(none, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance),
-        overrides, chapterMgr, lookupState, NullLogger<BookProcessor>.Instance);
-}
+var chapterHttp = new StatusHandler(_ => chapterStatus, string.Empty);
+int ChapterCalls() => chapterHttp.Calls("api.audnex.us");
+BookProcessor ChapterProc() => new(MetaWith(new NotFoundHandler(), chapterHttp), overrides, chapterMgr, lookupState, NullLogger<BookProcessor>.Instance);
 
 ResponseCache.Clear();
 var chapterProc = ChapterProc();
 await chapterProc.FillChaptersAsync(chapterBook, default);
 await chapterProc.FillChaptersAsync(chapterBook, default);
-var chapterCallsDown = chapterCalls; // the next scan, moments later, doesn't ask a service that is down
+var chapterCallsDown = ChapterCalls(); // the next scan, moments later, doesn't ask a service that is down
 await ChapterProc().FillChaptersAsync(chapterBook, default);
-var chapterCallsLater = chapterCalls;
+var chapterCallsLater = ChapterCalls();
 chapterStatus = System.Net.HttpStatusCode.NotFound;
 await ChapterProc().FillChaptersAsync(chapterBook, default);
 ResponseCache.Clear();
 await ChapterProc().FillChaptersAsync(chapterBook, default);
-Check("Audible chapters: a failed read is asked again later, a \"not found\" isn't", (chapterCallsDown, chapterCallsLater, chapterCalls) == (1, 2, 3), $"{chapterCallsDown} {chapterCallsLater} {chapterCalls}");
+Check("Audible chapters: a failed read is asked again later, a \"not found\" isn't", (chapterCallsDown, chapterCallsLater, ChapterCalls()) == (1, 2, 3), $"{chapterCallsDown} {chapterCallsLater} {ChapterCalls()}");
 Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = chaptersWere;
 allItems.Remove(chapterItem);
 againFolder.Overview = lookupOverviewBefore;
