@@ -36,6 +36,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private DateTime _lastPlanCheck;
     private RestartPlan? _plan;
     private StopRecord? _asked;
+    private bool _askedSent; // _asked's call made: until then a stop is someone else's (sci-restart-skip-asked)
     private RestartEntry? _unnoted;
     private bool _restarting;
     private bool _stopping;
@@ -138,6 +139,7 @@ public sealed class RestartService : IHostedService, IDisposable
 
         _restarting = true;
         _asked = new StopRecord { Kind = "restart", By = by, How = how };
+        _askedSent = false;
         _plan = null;
         return true;
     }
@@ -156,6 +158,8 @@ public sealed class RestartService : IHostedService, IDisposable
                     // ShouldRestart, read once the host has stopped: SystemManager.cs:131-138, Program.cs:267).
                     return;
                 }
+
+                _askedSent = true;
             }
 
             _system.Restart();
@@ -361,7 +365,9 @@ public sealed class RestartService : IHostedService, IDisposable
                 _restarting = true;
                 _stopping = true;
                 _plan = null;
-                record = _asked ?? new StopRecord();
+                // The asker's only once its call is made: a stop that comes first (Jellyfin's own, within the 500 ms
+                // before it) is written as nobody's here.
+                record = _askedSent && _asked is not null ? _asked : new StopRecord();
             }
 
             record.AtUtc = DateTime.UtcNow;

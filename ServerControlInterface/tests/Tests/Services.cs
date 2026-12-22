@@ -850,6 +850,21 @@ static class Services
         await Task.Delay(700);
         check("restart: Jellyfin stopping another way just after a restart now was taken: the restart doesn't follow, the shutdown stays one",
             took && laterRestarts() == 0, $"took: {took}, {laterRestarts()} restarts");
+
+        // ...and its history names nobody: the stop was Jellyfin's, not the one asked for here (sci-restart-skip-asked).
+        var skipped = taken.History.TakeStopping();
+        check("restart: ...and the stop is written as Jellyfin's own, with no asker",
+            skipped is { Kind: "shutdown", By: null, How: null }, $"{skipped?.Kind} by {skipped?.By} ({skipped?.How})");
+
+        // A restart now that went ahead names who asked.
+        var (sent, sentRestarts) = CountingRestarts();
+        var asked = Restart(TwoCopies.PathsIn(Path.Combine(root, "sent")), NoPlugins, true, null, sent);
+        asked.RestartSoon("admin", "now");
+        await Task.Delay(700);
+        Private(asked, "OnStopping")();
+        var named = asked.History.TakeStopping();
+        check("restart: a restart now that went ahead: its stop names who asked, and how",
+            sentRestarts() == 1 && named is { By: "admin", How: "now" }, $"{sentRestarts()} restarts, by {named?.By} ({named?.How})");
     }
 
     // Jellyfin's system manager, counting its restarts.
