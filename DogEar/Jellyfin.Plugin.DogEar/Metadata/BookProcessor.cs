@@ -179,17 +179,16 @@ public sealed class BookProcessor
 
             // Already looked, and neither the file, its folder (a side-car added), its side-cars nor the ASIN changed since.
             var withoutSidecars = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin);
-            var sidecars = SidecarTimes(file.Path, book.Files.Count == 1);
-            var stamp = withoutSidecars + sidecars;
+            var stamp = withoutSidecars + SidecarTimes(file.Path, book.Files.Count == 1);
             var look = file.Id + "|" + stamp;
             if (_state.ChaptersChecked(file.Id, stamp) || _unasked.TryGet(look, out _))
             {
                 continue;
             }
 
-            // A version up to 0.10.0.0 read the side-car as it is now, or as it was before a correction saved in place: its
-            // stamps don't name side-cars, and one added since would have moved the folder's time.
-            var readByEarlier = sidecars.Length > 0 && _state.ChapterStampIs(file.Id, withoutSidecars);
+            // A version up to 0.10.0.0 looked at the file with this side-car beside it: its stamps don't name side-cars,
+            // and one added since would have moved the folder's time.
+            var readByEarlier = _state.ChaptersChecked(file.Id, withoutSidecars);
             try
             {
                 await FillFileChaptersAsync(book, fi, bookAsin, readByEarlier, ct).ConfigureAwait(false);

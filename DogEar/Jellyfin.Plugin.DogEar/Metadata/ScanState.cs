@@ -81,15 +81,6 @@ public sealed class ScanState : IDisposable
         return then.Length <= now.Length && now.Select((part, i) => part == Unknown || (i < then.Length && part == then[i])).All(same => same);
     }
 
-    /// <summary>True when the file was last checked for chapters in exactly this state.</summary>
-    public bool ChapterStampIs(Guid fileId, string stamp)
-    {
-        lock (_lock)
-        {
-            return _data.Chapters.TryGetValue(fileId, out var s) && s == stamp;
-        }
-    }
-
     public void MarkChaptersChecked(Guid fileId, string stamp)
     {
         lock (_lock)

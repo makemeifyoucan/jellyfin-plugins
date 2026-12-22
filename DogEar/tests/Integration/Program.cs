@@ -5208,12 +5208,15 @@ async Task<string> Corrected(string kind)
 
     await carProc.FillChaptersAsync(book, default);
     var seen = ChapterNames(file.Id);
-    File.WriteAllText(holds, "00:00:00 One\n00:20:00 Two, corrected\n");
-    File.SetLastWriteTimeUtc(holds, DateTime.UtcNow.AddMinutes(1));
     if (kind == "removed")
     {
         File.Delete(holds);
         Directory.SetLastWriteTimeUtc(dir, DateTime.UtcNow.AddMinutes(1));
+    }
+    else
+    {
+        File.WriteAllText(holds, "00:00:00 One\n00:20:00 Two, corrected\n");
+        File.SetLastWriteTimeUtc(holds, DateTime.UtcNow.AddMinutes(1));
     }
 
     if (kind == "updated")
