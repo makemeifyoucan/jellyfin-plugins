@@ -26,7 +26,7 @@ static class Backups
         var root = Directory.CreateTempSubdirectory("sci-backups-").FullName;
         try
         {
-            var stuck = StuckDrive(Path.Combine(root, "stuck")); // waits out both limits (10 s) while the others run
+            var stuck = StuckDrive(Path.Combine(root, "stuck")); // waits out both limits
             Whole(check);
             await WhatGoesIn(check, Path.Combine(root, "files"));
             await CutShort(check, Path.Combine(root, "cut"));
@@ -37,8 +37,8 @@ static class Backups
             await Failing(check, Path.Combine(root, "failing"));
             await Endpoints(check, Path.Combine(root, "api"));
             var (install, stop, lines) = await stuck;
-            check("backup: a settings file on a drive that doesn't answer holds a plugin install up for 10 s and a stop for 5 s, no longer",
-                install is null or (>= 9.5 and < 20) && stop is null or (>= 4.5 and < 15), $"install {install:0.0} s, stop {stop:0.0} s {lines}");
+            check("backup: a settings file on a drive that doesn't answer holds a plugin install and a stop up for their limits (10 s and 5 s; here 0.6 and 0.3), no longer",
+                (install is null or (>= 0.55 and < 5)) && (stop is null or (>= 0.25 and < 5)) && Service(root, out _) is { InstallWait.TotalSeconds: 10, StopWait.TotalSeconds: 5 }, $"install {install:0.0} s, stop {stop:0.0} s {lines}");
         }
         finally
         {
@@ -84,14 +84,14 @@ static class Backups
             check("backup: each file as it is on disk", await reader.ReadToEndAsync() == System12, null);
         }
 
-        var manifest = Store(root).Read(Store(root).List()[0])!;
+        var manifest = Newest(root);
         check("backup: a file over 5 MB and one that isn't whole are left out, and named",
             string.Join(" ", manifest.LeftOut.Select(l => l.Path + "=" + l.Why)) == "plugins/configurations/Big.xml=large plugins/configurations/Cut.xml=unreadable", string.Join(" ", manifest.LeftOut.Select(l => l.Path + "=" + l.Why)));
         var system = manifest.Files.Find(f => f.Path == "config/system.xml");
         check("backup: it says when, why and by whom it was made, what ran, and each file's size and checksum",
             manifest is { Kind: "hand", By: "Admin", What: null, ServerVersion: "12.4.0" } && DateTime.UtcNow - manifest.CreatedUtc < TimeSpan.FromMinutes(1)
             && manifest.Plugins is [{ Name: "DogEar", Version: "0.10.0.0", File: "Jellyfin.Plugin.DogEar.xml" }] && manifest.Files.Count == 7
-            && system?.Size == System12.Length && system.Sha256 == Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(System12))), global::System.Text.Json.JsonSerializer.Serialize(manifest));
+            && system?.Size == System12.Length && system.Sha256 == Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(System12))), System.Text.Json.JsonSerializer.Serialize(manifest));
         if (!OperatingSystem.IsWindows())
         {
             const UnixFileMode Others = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
@@ -116,7 +116,7 @@ static class Backups
         await Task.Delay(50);
         Put(root, "config/system.xml", System12);
         await making;
-        var manifest = Store(root).Read(Store(root).List()[0])!;
+        var manifest = Newest(root);
         check("backup: a file read while Jellyfin was writing it is read again, and in the copy", manifest.LeftOut.Count == 0 && manifest.Files.Exists(f => f.Path == "config/system.xml"), null);
     }
 
@@ -129,7 +129,7 @@ static class Backups
         await service.StartAsync(default);
         string Kinds() => string.Join(",", Store(root).List().Select(e => e.Kind));
         await service.OnEvent(Installing("DogEar", "0.10.1.0"));
-        check("backup: a copy before a plugin is installed, naming it", Kinds() == "install" && Store(root).Read(Store(root).List()[0])!.What == "DogEar 0.10.1.0", Kinds() + string.Join("|", lines));
+        check("backup: a copy before a plugin is installed, naming it", Kinds() == "install" && Newest(root).What == "DogEar 0.10.1.0", Kinds() + string.Join("|", lines));
         await service.OnEvent(Installing("Intro Skipper", "1.0.0.0"));
         var daily = await service.MakeAsync(SettingsBackupManifest.Daily, null, null, default);
         check("backup: no automatic copy that would hold the same as the newest", !daily && Kinds() == "install", Kinds());
@@ -139,8 +139,9 @@ static class Backups
         await service.MakeAsync(SettingsBackupManifest.Daily, null, null, default);
         check("backup: a setting changed: a new copy", Kinds() == "daily,hand,install", Kinds());
         version = "0.10.1.0";
-        await stopping.CancelAsync(); // Jellyfin begins to stop: its callbacks have run once this returns
-        check("backup: a copy as Jellyfin begins to stop, before the stop goes on (here a plugin's version changed alone)", Kinds() == "stop,daily,hand,install", Kinds() + string.Join("|", lines));
+        await stopping.CancelAsync();
+        await service.StopAsync(default);
+        check("backup: a copy as Jellyfin begins to stop, made before the plugin's service has stopped (here a plugin's version changed alone)", Kinds() == "stop,daily,hand,install", Kinds() + string.Join("|", lines));
         // The newest is a damaged zip: nothing to compare with, so a copy is made.
         File.WriteAllText(Store(root).List()[0].File, "not a zip");
         check("backup: after a copy that can't be read, a new one", await service.MakeAsync(SettingsBackupManifest.Daily, null, null, default), Kinds());
@@ -225,6 +226,7 @@ static class Backups
         {
             await service.OnEvent(Installing("DogEar", "0.10.1.0"));
             await stopping.CancelAsync();
+            await service.StopAsync(default);
         }
         catch (Exception ex)
         {
@@ -269,21 +271,27 @@ static class Backups
         async Task<(double Seconds, List<string> Lines)> Timed(string folder, Func<SettingsBackupService, CancellationTokenSource, Task> act)
         {
             DataFolder(folder);
-            using (var mkfifo = global::System.Diagnostics.Process.Start("mkfifo", Path.Combine(folder, "config", "stuck.xml")))
+            using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", Path.Combine(folder, "config", "stuck.xml")))
             {
                 await mkfifo.WaitForExitAsync();
             }
 
             var stopping = new CancellationTokenSource();
             var service = Service(folder, out var lines, null, stopping.Token);
+            service.InstallWait = TimeSpan.FromSeconds(0.6);
+            service.StopWait = TimeSpan.FromSeconds(0.3);
             await service.StartAsync(default);
-            var clock = global::System.Diagnostics.Stopwatch.StartNew();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             await act(service, stopping);
             return (clock.Elapsed.TotalSeconds, lines);
         }
 
         var install = Timed(Path.Combine(root, "install"), (service, _) => service.OnEvent(Installing("DogEar", "0.10.1.0")));
-        var stop = Timed(Path.Combine(root, "stop"), (_, stopping) => stopping.CancelAsync());
+        var stop = Timed(Path.Combine(root, "stop"), async (service, stopping) =>
+        {
+            await stopping.CancelAsync();
+            await service.StopAsync(default);
+        });
         await Task.WhenAll(install, stop);
         return ((await install).Seconds, (await stop).Seconds, string.Join(" | ", (await install).Lines.Concat((await stop).Lines)));
     }
@@ -332,6 +340,8 @@ static class Backups
     private static PluginInstallingEventArgs Installing(string name, string version) => new(new InstallationInfo { Id = Guid.NewGuid(), Name = name, Version = Version.Parse(version) });
 
     private static SettingsBackupStore Store(string root) => new(SettingsBackupService.FolderIn(TwoCopies.PathsIn(root)), NullLogger.Instance);
+
+    private static SettingsBackupManifest Newest(string root) => Store(root).Read(Store(root).List()[0])!;
 
     // The service, with DogEar running and a plugin that isn't (turned off).
     private static SettingsBackupService Service(string root, out List<string> lines, Func<string>? dogEar = null, CancellationToken stopping = default)

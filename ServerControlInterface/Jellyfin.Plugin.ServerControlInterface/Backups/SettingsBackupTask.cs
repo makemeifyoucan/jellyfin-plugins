@@ -41,11 +41,7 @@ public sealed class SettingsBackupTask : IScheduledTask, IConfigurableScheduledT
 
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        if (!Plugin.StandsAside)
-        {
-            await _backups.MakeAsync(SettingsBackupManifest.Daily, null, null, cancellationToken).ConfigureAwait(false);
-        }
-
+        await _backups.MakeAsync(SettingsBackupManifest.Daily, null, null, cancellationToken).ConfigureAwait(false);
         progress.Report(100);
     }
 }

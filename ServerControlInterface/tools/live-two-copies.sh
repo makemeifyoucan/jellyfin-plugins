@@ -107,9 +107,9 @@ check "the warning names the newer copy as the one the next start keeps, and its
 tags=$(curl -fs "$BASE/web/index.html" | grep -o 'ServerControlInterface/sci.js' | wc -l || true)
 check "the page has one script tag" "$(is "$tags" 1)" "$tags"
 pages=$(curl -fs "$BASE/web/ConfigurationPages?enableInMainMenu=true" -H "$H" | python3 -c 'import json, sys; print(",".join(p["Name"] for p in json.load(sys.stdin)))' || true)
-check "each page listed once" "$(is "$pages" "Server Control Interface,ServerControlSessions,ServerControlHealth,ServerControlLog,ServerControlUpdates")" "$pages"
+check "each page listed once" "$(is "$pages" "Server Control Interface,ServerControlSessions,ServerControlHealth,ServerControlLog,ServerControlUpdates,ServerControlBackups")" "$pages"
 for u in ServerControlInterface/Maintenance ServerControlInterface/Status ServerControlInterface/Health ServerControlInterface/Sessions \
-    ServerControlInterface/Log/Files ServerControlInterface/Updates ServerControlInterface/sci.js "Plugins/$ID/Configuration" api-docs/openapi.json; do
+    ServerControlInterface/Log/Files ServerControlInterface/Updates ServerControlInterface/Backups ServerControlInterface/sci.js "Plugins/$ID/Configuration" api-docs/openapi.json; do
     code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/$u" -H "$H" || true)
     check "$u answers" "$(is "$code" 200)" "$code"
 done

@@ -7,7 +7,7 @@ message everyone. **Server health**: what needs a look, from full disks to missi
 log, and a card on the dashboard when something turns bad. **Server log**: Jellyfin's log to search, filter and follow,
 each error with its exception. **Updates**: what is newer than what you have, Jellyfin and plugins, and a button to
 install each plugin's. **Settings backups**: copies of Jellyfin's, your libraries' and your plugins' settings, made
-before anything risky and every day. **Maintenance mode**: only administrators can use Jellyfin while you work on it; everyone else sees your message.
+before each plugin install, at each stop and every day. **Maintenance mode**: only administrators can use Jellyfin while you work on it; everyone else sees your message.
 Only administrators see any of it (but the maintenance screen).
 
 ## Install
@@ -20,9 +20,8 @@ Only administrators see any of it (but the maintenance screen).
 
 Everything is on from the start. Dashboard › Server Control Interface (in the side panel, under Plugins) has the
 switches. The other pages, Sessions, Server health, Server log, Updates and Settings backups, are in the side panel
-beneath Dashboard. With
-the dialog, the card and the health alerts all off, or in a Jellyfin whose side panel is laid out another way, they stay
-where Jellyfin puts every plugin's pages, under Plugins.
+beneath Dashboard. With the dialog, the card and the health alerts all off, or in a Jellyfin whose side panel is laid
+out another way, they stay where Jellyfin puts every plugin's pages, under Plugins.
 
 ## The Restart dialog
 

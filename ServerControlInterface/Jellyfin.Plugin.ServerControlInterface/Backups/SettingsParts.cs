@@ -24,7 +24,7 @@ public static class SettingsParts
     };
 
     /// <summary>The name of the part a file belongs to, and where it goes in a list: Jellyfin's settings, tasks, libraries, plugins.</summary>
-    public static (int Order, string Name) Of(string path, IEnumerable<SettingsBackupPlugin>? plugins)
+    private static (int Order, string Name) Of(string path, List<SettingsBackupPlugin> plugins)
     {
         var file = path[(path.LastIndexOf('/') + 1)..];
         if (path.StartsWith(SettingsFiles.TasksPrefix, StringComparison.Ordinal))
@@ -43,7 +43,7 @@ public static class SettingsParts
             return (300, "Library " + path[SettingsFiles.LibrariesPrefix.Length..].Split('/')[0]);
         }
 
-        var plugin = plugins?.FirstOrDefault(p => string.Equals(p.File, file, StringComparison.OrdinalIgnoreCase));
+        var plugin = plugins.Find(p => string.Equals(p.File, file, StringComparison.OrdinalIgnoreCase));
         if (plugin is not null)
         {
             return (400, plugin.Name);
@@ -68,7 +68,6 @@ public static class SettingsParts
         return before.Keys.Union(after.Keys)
             .Where(p => !unknown.Contains(p) && before.GetValueOrDefault(p) != after.GetValueOrDefault(p))
             .Select(p => Of(p, plugins))
-            .Distinct()
             .OrderBy(p => p.Order).ThenBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(p => p.Name)
             .Distinct()

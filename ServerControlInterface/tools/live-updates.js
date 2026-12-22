@@ -16,15 +16,12 @@ const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const { chromium } = require('playwright');
-const { BASE, PASSWORD, DEVICES, check, finish, apiAs, signIn } = require('./live-common.js');
+const { BASE, DEVICES, check, finish, apiAs, adminToken, MANIFEST, PROBE, probes, installOlderProbe, removeProbe, pageErrors, signIn } = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-updates');
 const { api } = apiAs('Updates check');
-const MANIFEST = 'https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json';
 const GONE = 'https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/no-such-manifest.json';
-const PROBE = 'Home Load Probe';
 const OWN = ['Sessions', 'Server health', 'Server log', 'Updates', 'Settings backups'];
-const FAILED = /unexpected null reference/i; // jellyfin-web's own Scroller, leaving the home page
 
 // What the sidebar shows, section by section, and which of it is selected.
 function sidebar() {
@@ -33,7 +30,7 @@ function sidebar() {
 }
 
 async function placed(page) {
-    await page.waitForFunction(() => document.querySelectorAll('#sciMenu a').length === 5, null, { timeout: 15000 }).catch(() => null);
+    await page.waitForFunction(n => document.querySelectorAll('#sciMenu a').length === n, OWN.length, { timeout: 15000 }).catch(() => null);
     return page.evaluate(sidebar);
 }
 
@@ -146,21 +143,19 @@ async function slowChecks(page, token, probe) {
 
 (async () => {
     fs.mkdirSync(out, { recursive: true });
-    const token = (await api('POST', '/Users/AuthenticateByName', { body: { Username: 'admin', Pw: PASSWORD } })).AccessToken;
+    const token = await adminToken(api);
     const before = await api('GET', '/Repositories', { token });
-    const there = (await api('GET', '/Plugins', { token })).some(p => p.Name === PROBE);
+    const there = (await probes(api, token)).length > 0;
     if (there) { console.log(`${PROBE} is installed already: the update isn't checked`); }
     let browser;
     try {
         await api('POST', '/Repositories', { token, body: [{ Name: 'Will', Url: MANIFEST, Enabled: true }, { Name: 'No such repository', Url: GONE, Enabled: true }] });
-        const probe = (await api('GET', '/Packages', { token })).find(p => p.name === PROBE);
-        if (!there) { await api('POST', `/Packages/Installed/${encodeURIComponent(PROBE)}?version=${probe.versions[1].version}`, { token }); }
+        const probe = there ? (await api('GET', '/Packages', { token })).find(p => p.name === PROBE) : (await installOlderProbe(api, token)).probe;
         browser = await chromium.launch();
         for (const [device, options] of DEVICES) {
             const context = await browser.newContext({ ...options, deviceScaleFactor: 2 });
             const page = await context.newPage();
-            const errors = [];
-            page.on('pageerror', e => { if (!FAILED.test(e.message)) { errors.push(e.message); } });
+            const errors = pageErrors(page);
             await signIn(page);
             await sidebarChecks(page, device);
             if (!there) { await updateChecks(page, device); }
@@ -176,9 +171,7 @@ async function slowChecks(page, token, probe) {
     } finally {
         if (browser) { await browser.close(); }
         await api('POST', '/Repositories', { token, body: before }).catch(e => check('repositories put back', false, e.message));
-        for (const p of (await api('GET', '/Plugins', { token })).filter(x => !there && x.Name === PROBE)) {
-            await api('DELETE', `/Plugins/${p.Id}/${p.Version}`, { token }).catch(e => check('Home Load Probe removed', false, e.message));
-        }
+        if (!there) { await removeProbe(api, token); }
     }
     finish();
 })();

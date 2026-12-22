@@ -6,7 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
-using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 
@@ -34,24 +34,44 @@ public static class SettingsFiles
     private static readonly JsonDocumentOptions Json = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
     /// <summary>Every settings file with what is in it, by path, and those left out.</summary>
-    public static async Task<(List<(string Path, byte[] Bytes)> Files, List<SettingsBackupLeftOut> LeftOut)> ReadAsync(IApplicationPaths paths, CancellationToken cancellationToken)
+    public static async Task<(List<(string Path, byte[] Bytes)> Files, List<SettingsBackupLeftOut> LeftOut)> ReadAsync(IServerApplicationPaths paths, CancellationToken cancellationToken)
     {
         var files = new List<(string Path, byte[] Bytes)>();
         var leftOut = new List<SettingsBackupLeftOut>();
-        foreach (var (name, file) in Find(paths).OrderBy(f => f.Name, StringComparer.Ordinal))
+        async Task<List<(string Name, string File)>> TakeAsync(IEnumerable<(string Name, string File)> found, bool last)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var (bytes, why) = await ReadOneAsync(file, cancellationToken).ConfigureAwait(false);
-            if (bytes is not null)
+            var again = new List<(string Name, string File)>();
+            foreach (var (name, file) in found)
             {
-                files.Add((name, bytes));
+                var (bytes, why) = await ReadOneAsync(file, cancellationToken).ConfigureAwait(false);
+                if (bytes is not null)
+                {
+                    files.Add((name, bytes));
+                }
+                else if (why == SettingsBackupLeftOut.Unreadable && !last)
+                {
+                    again.Add((name, file));
+                }
+                else if (why is not null)
+                {
+                    leftOut.Add(new SettingsBackupLeftOut { Path = name, Why = why });
+                }
             }
-            else if (why is not null)
-            {
-                leftOut.Add(new SettingsBackupLeftOut { Path = name, Why = why });
-            }
+
+            return again;
         }
 
+        // Jellyfin and most plugins write a settings file in place: it is cut short while they do. Those are read again, all
+        // after one wait, so a disk that has filled up and cut many short doesn't use up the time a stop gives this.
+        var cutShort = await TakeAsync(Find(paths), false).ConfigureAwait(false);
+        if (cutShort.Count > 0)
+        {
+            await Task.Delay(Again, cancellationToken).ConfigureAwait(false);
+            await TakeAsync(cutShort, true).ConfigureAwait(false);
+        }
+
+        files.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
+        leftOut.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
         return (files, leftOut);
     }
 
@@ -59,7 +79,7 @@ public static class SettingsFiles
     /// The settings files, each with its name in a copy. A folder that can't be listed is thrown: a copy without it would
     /// look whole.
     /// </summary>
-    private static IEnumerable<(string Name, string File)> Find(IApplicationPaths paths)
+    private static IEnumerable<(string Name, string File)> Find(IServerApplicationPaths paths)
     {
         var config = paths.ConfigurationDirectoryPath;
         foreach (var file in FilesIn(config, ".xml", ".json"))
@@ -74,8 +94,8 @@ public static class SettingsFiles
         }
 
         // A library is a folder: its options, a .mblink file for each of its media folders and an empty file naming its
-        // type (12.4's ServerApplicationPaths.cs:34-35, LibraryManager.AddVirtualFolder).
-        var libraries = Path.Combine(paths.ProgramDataPath, "root", "default");
+        // type (12.4's LibraryManager.AddVirtualFolder).
+        var libraries = paths.DefaultUserViewsPath;
         foreach (var library in Directory.Exists(libraries) ? Directory.GetDirectories(libraries) : Array.Empty<string>())
         {
             foreach (var file in FilesIn(library, ".xml", ".mblink", ".collection"))
@@ -98,37 +118,23 @@ public static class SettingsFiles
     /// <summary>What is in a file, or why it is left out; neither when it has gone (a library deleted meanwhile).</summary>
     private static async Task<(byte[]? Bytes, string? Why)> ReadOneAsync(string file, CancellationToken cancellationToken)
     {
-        for (var last = false; ; last = true)
+        try
         {
-            try
+            if (new FileInfo(file).Length > MaxSize)
             {
-                if (new FileInfo(file).Length > MaxSize)
-                {
-                    return (null, SettingsBackupLeftOut.Large);
-                }
-
-                var bytes = await File.ReadAllBytesAsync(file, cancellationToken).ConfigureAwait(false);
-                if (IsWhole(Path.GetExtension(file), bytes))
-                {
-                    return (bytes, null);
-                }
-            }
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-            {
-                return (null, null);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // tried once more
+                return (null, SettingsBackupLeftOut.Large);
             }
 
-            if (last)
-            {
-                return (null, SettingsBackupLeftOut.Unreadable);
-            }
-
-            // Jellyfin and most plugins write a settings file in place: it is cut short while they do.
-            await Task.Delay(Again, cancellationToken).ConfigureAwait(false);
+            var bytes = await File.ReadAllBytesAsync(file, cancellationToken).ConfigureAwait(false);
+            return IsWhole(Path.GetExtension(file), bytes) ? (bytes, null) : (null, SettingsBackupLeftOut.Unreadable);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return (null, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (null, SettingsBackupLeftOut.Unreadable);
         }
     }
 

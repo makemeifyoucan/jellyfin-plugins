@@ -65,7 +65,7 @@ public sealed class SettingsBackupStore
     }
 
     /// <summary>
-    /// Writes a copy, listing its files in the manifest. It can hold passwords and API keys, so only the account Jellyfin
+    /// Writes a copy: the manifest and the files it lists. It can hold passwords and API keys, so only the account Jellyfin
     /// runs as can read it (Windows: whoever can read Jellyfin's data folder).
     /// </summary>
     public Entry Write(SettingsBackupManifest manifest, IReadOnlyList<(string Path, byte[] Bytes)> files)

@@ -13,14 +13,13 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
-const { BASE, PASSWORD, LIVE_DIR, DEVICES, check, finish, sleep, apiAs, signIn } = require('./live-common.js');
+const {
+    BASE, LIVE_DIR, DEVICES, check, finish, sleep, apiAs, adminToken, restarted, MANIFEST, PROBE, probes, installOlderProbe, removeProbe, pageErrors, signIn
+} = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-backups');
 const { raw, api } = apiAs('Backups check');
-const MANIFEST = 'https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json';
-const PROBE = 'Home Load Probe';
 const FOLDER = path.join(LIVE_DIR, 'data/data/ServerControlInterface/settings-backups');
-const FAILED = /unexpected null reference/i; // jellyfin-web's own Scroller, leaving the home page
 
 let token;
 const copies = async () => (await api('GET', '/ServerControlInterface/Backups', { token })).Copies;
@@ -61,23 +60,15 @@ async function serverChecks(there) {
 
     if (!there) {
         await change('encoding', s => { s.EncodingThreadCount = 2; });
-        const probe = (await api('GET', '/Packages', { token })).find(p => p.name === PROBE);
-        const version = probe.versions[1].version;
-        await api('POST', `/Packages/Installed/${encodeURIComponent(PROBE)}?version=${version}`, { token });
+        const { version } = await installOlderProbe(api, token);
         list = await copies();
         check('before a plugin is installed, whoever asks: a copy that names it', list.length === was + 1 && list[0].Kind === 'install' && list[0].What === `${PROBE} ${version}` && list[0].Changed.join() === 'Transcoding', told(list[0]));
     }
 
     await change('', s => { s.QuickConnectAvailable = !s.QuickConnectAvailable; });
-    const boot = (await api('GET', '/ServerControlInterface/Status', { token })).BootId;
-    await api('POST', '/System/Restart', { token });
-    for (let i = 0; i < 120; i++) {
-        await sleep(500);
-        const s = await api('GET', '/ServerControlInterface/Status', { token }).catch(() => null);
-        if (s && s.BootId !== boot) { break; }
-    }
+    const back = await restarted(api, token);
     list = await copies();
-    check('as Jellyfin restarts: a copy, General changed', list[0].Kind === 'stop' && list[0].Changed.join() === 'General', told(list[0]));
+    check('as Jellyfin restarts: a copy, General changed', back && list[0].Kind === 'stop' && list[0].Changed.join() === 'General', told(list[0]));
     check('only Jellyfin\'s own account can read the copies', (fs.statSync(FOLDER).mode & 0o77) === 0 && fs.readdirSync(FOLDER).every(f => (fs.statSync(path.join(FOLDER, f)).mode & 0o77) === 0));
 }
 
@@ -124,9 +115,9 @@ async function pageChecks(page, device, there) {
 
 (async () => {
     fs.mkdirSync(out, { recursive: true });
-    token = (await api('POST', '/Users/AuthenticateByName', { body: { Username: 'admin', Pw: PASSWORD } })).AccessToken;
-    const [repositories, encoding, system, plugins] = await Promise.all(['/Repositories', '/System/Configuration/encoding', '/System/Configuration', '/Plugins'].map(url => api('GET', url, { token })));
-    const there = plugins.some(p => p.Name === PROBE);
+    token = await adminToken(api);
+    const [repositories, encoding, system] = await Promise.all(['/Repositories', '/System/Configuration/encoding', '/System/Configuration'].map(url => api('GET', url, { token })));
+    const there = (await probes(api, token)).length > 0;
     if (there) { console.log(`${PROBE} is installed already: the copy before an install isn't checked`); }
     let browser;
     try {
@@ -137,8 +128,7 @@ async function pageChecks(page, device, there) {
         for (const [device, options] of DEVICES) {
             const context = await browser.newContext({ ...options, deviceScaleFactor: 2 });
             const page = await context.newPage();
-            const errors = [];
-            page.on('pageerror', e => { if (!FAILED.test(e.message)) { errors.push(e.message); } });
+            const errors = pageErrors(page);
             await signIn(page);
             await pageChecks(page, device, there);
             check(`${device}: no page errors`, errors.length === 0, errors.join(' | '));
@@ -151,9 +141,7 @@ async function pageChecks(page, device, there) {
         for (const [url, body] of [['/Repositories', repositories], ['/System/Configuration/encoding', encoding], ['/System/Configuration', system]]) {
             await api('POST', url, { token, body }).catch(e => check(url + ' put back', false, e.message));
         }
-        for (const p of (await api('GET', '/Plugins', { token })).filter(x => !there && x.Name === PROBE)) {
-            await api('DELETE', `/Plugins/${p.Id}/${p.Version}`, { token }).catch(e => check('Home Load Probe removed', false, e.message));
-        }
+        if (!there) { await removeProbe(api, token); }
     }
     finish();
 })();

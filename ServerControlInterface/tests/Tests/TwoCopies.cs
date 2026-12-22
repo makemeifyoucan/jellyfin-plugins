@@ -156,6 +156,9 @@ static class TwoCopies
                 + " | ServerControlLog, Server log, Jellyfin.Plugin.ServerControlInterface.Configuration.logPage.html, True, server, receipt_long"
                 + " | ServerControlUpdates, Updates, Jellyfin.Plugin.ServerControlInterface.Configuration.updatesPage.html, True, server, system_update_alt"
                 + " | ServerControlBackups, Settings backups, Jellyfin.Plugin.ServerControlInterface.Configuration.backupsPage.html, True, server, settings_backup_restore", pages);
+        var beneath = ((IHasWebPages)pluginA).GetPages().Count(p => p.Name.StartsWith("ServerControl", StringComparison.Ordinal));
+        check("copies: the page script knows how many of them go beneath Dashboard (sci.js, MENU_PAGES)",
+            System.Text.Encoding.UTF8.GetString(PageScript.Get()!.Plain).Contains($"var MENU_PAGES = {beneath};", StringComparison.Ordinal), beneath.ToString());
 
         // Once the acting copy is uninstalled while the server runs, the other answers Jellyfin's settings API: it saves
         // new settings with its own serializer, which the file then has.
@@ -400,9 +403,9 @@ static class TwoCopies
         return running;
     }
 
-    internal static IApplicationPaths PathsIn(string root) => Fake<IApplicationPaths>.Of((m, _) => m.Name switch
+    internal static IServerApplicationPaths PathsIn(string root) => Fake<IServerApplicationPaths>.Of((m, _) => m.Name switch
     {
-        "get_ProgramDataPath" => root,
+        "get_DefaultUserViewsPath" => Path.Combine(root, "root", "default"),
         "get_DataPath" => Path.Combine(root, "data"),
         "get_ConfigurationDirectoryPath" => Path.Combine(root, "config"),
         "get_PluginsPath" => Path.Combine(root, "plugins"),
@@ -471,7 +474,7 @@ static class TwoCopies
     // folder as Jellyfin does (its response compression, /web/ as index.html, no-cache). What `outside` registers goes in
     // ahead of the copies, what `inside` registers after them: a startup filter registered first wraps the ones after it.
     // IndexPage and MaintenanceGate use it too.
-    internal static async Task<(WebApplication App, string Url)> Host(string web, IApplicationPaths paths, IPluginManager manager, Assembly[] copies, Action<IServiceCollection>? outside = null,
+    internal static async Task<(WebApplication App, string Url)> Host(string web, IServerApplicationPaths paths, IPluginManager manager, Assembly[] copies, Action<IServiceCollection>? outside = null,
         Action<IServiceCollection>? inside = null)
     {
         var server = Fake<IServerApplicationHost>.Of((m, _) => m.Name switch
@@ -486,6 +489,7 @@ static class TwoCopies
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         var services = builder.Services;
         services.AddResponseCompression(); // as Jellyfin registers it: its defaults, so nothing over HTTPS
+        services.AddSingleton<IApplicationPaths>(paths);
         services.AddSingleton(paths);
         services.AddSingleton(manager);
         services.AddSingleton(server);

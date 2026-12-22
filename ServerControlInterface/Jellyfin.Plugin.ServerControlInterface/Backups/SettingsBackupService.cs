@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Events;
@@ -21,20 +20,16 @@ namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 /// </summary>
 public sealed class SettingsBackupService : IHostedService, IEventConsumer<PluginInstallingEventArgs>, IDisposable
 {
-    /// <summary>How long a stop waits for its copy: Docker kills a container 10 seconds after asking it to stop.</summary>
-    private static readonly TimeSpan StopWait = TimeSpan.FromSeconds(5);
-
-    private static readonly TimeSpan InstallWait = TimeSpan.FromSeconds(10);
-
-    private readonly IApplicationPaths _paths;
+    private readonly IServerApplicationPaths _paths;
     private readonly IServerApplicationHost _host;
     private readonly IPluginManager _plugins;
     private readonly IHostApplicationLifetime _lifetime;
     private readonly ILogger<SettingsBackupService> _logger;
     private readonly SettingsBackupStore _store;
     private readonly SemaphoreSlim _turn = new(1, 1); // one copy at a time: each is compared with the one before
+    private Task _stopCopy = Task.CompletedTask;
 
-    public SettingsBackupService(IApplicationPaths paths, IServerApplicationHost host, IPluginManager plugins, IHostApplicationLifetime lifetime, ILogger<SettingsBackupService> logger)
+    public SettingsBackupService(IServerApplicationPaths paths, IServerApplicationHost host, IPluginManager plugins, IHostApplicationLifetime lifetime, ILogger<SettingsBackupService> logger)
     {
         _paths = paths;
         _host = host;
@@ -44,23 +39,27 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
         _store = new SettingsBackupStore(FolderIn(paths), logger);
     }
 
+    /// <summary>Gets or sets how long a stop gives its copy: Docker kills a container 10 seconds after asking it to stop. Set by tests alone.</summary>
+    public TimeSpan StopWait { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Gets or sets how long a plugin install waits for its copy. Set by tests alone.</summary>
+    public TimeSpan InstallWait { get; set; } = TimeSpan.FromSeconds(10);
+
     /// <summary>
     /// Where the copies are. Not beside the plugin's other files: Jellyfin 12.4 can delete plugins/configurations as it
     /// starts (it takes it for an old version of a plugin when the data folder's path has an underscore: jellyfin #17699).
     /// </summary>
-    public static string FolderIn(IApplicationPaths paths) => Path.Combine(paths.DataPath, "ServerControlInterface", "settings-backups");
+    public static string FolderIn(IServerApplicationPaths paths) => Path.Combine(paths.DataPath, "ServerControlInterface", "settings-backups");
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        if (!Plugin.StandsAside) // another copy of the plugin runs (see the remarks on Plugin): it makes the copies
-        {
-            _lifetime.ApplicationStopping.Register(OnStopping);
-        }
-
+        // Begun with the stop, and waited for in StopAsync: waiting here would hold back everything else that hears of the
+        // stop (Jellyfin's word to its clients, RestartService's note of when it was).
+        _lifetime.ApplicationStopping.Register(() => _stopCopy = TryAsync(SettingsBackupManifest.Stop, null, StopWait));
         return Task.CompletedTask;
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StopAsync(CancellationToken cancellationToken) => _stopCopy;
 
     public void Dispose() => _turn.Dispose();
 
@@ -68,18 +67,13 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     /// Before a plugin version is installed, whoever asked: Jellyfin's installer waits for this before it downloads it
     /// (12.4's InstallationManager.cs:322).
     /// </summary>
-    public async Task OnEvent(PluginInstallingEventArgs eventArgs)
-    {
-        if (!Plugin.StandsAside)
-        {
-            var package = eventArgs.Argument;
-            await TryAsync(SettingsBackupManifest.Install, package.Name + " " + package.Version, InstallWait).ConfigureAwait(false);
-        }
-    }
+    public Task OnEvent(PluginInstallingEventArgs eventArgs)
+        => TryAsync(SettingsBackupManifest.Install, eventArgs.Argument.Name + " " + eventArgs.Argument.Version, InstallWait);
 
     /// <summary>
     /// Copies the settings now. Returns whether it made a copy: an automatic one that would hold the same as the newest
-    /// isn't made. Throws when it can't.
+    /// isn't made, and none is where another copy of the plugin runs (see the remarks on <see cref="Plugin"/>): that one
+    /// makes them. Throws when it can't.
     /// </summary>
     /// <param name="kind">Why (<see cref="SettingsBackupManifest.Kind"/>).</param>
     /// <param name="what">What is about to be installed, or null.</param>
@@ -87,6 +81,11 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     /// <param name="cancellationToken">Gives up the copy.</param>
     public async Task<bool> MakeAsync(string kind, string? what, string? by, CancellationToken cancellationToken)
     {
+        if (Plugin.StandsAside)
+        {
+            return false;
+        }
+
         await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -169,15 +168,6 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
 
         _store.Delete(entry);
         return true;
-    }
-
-    // Waited for here, on the thread that stops Jellyfin: it goes on to stop its services when this returns.
-    private void OnStopping()
-    {
-        if (!Plugin.StandsAside)
-        {
-            TryAsync(SettingsBackupManifest.Stop, null, StopWait).Wait(StopWait);
-        }
     }
 
     // The copy, for at most this long: what waits for it goes on, and a failure is only logged.
