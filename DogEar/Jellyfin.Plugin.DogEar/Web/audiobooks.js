@@ -4209,15 +4209,8 @@
 
     // Books of the series that aren't in the library (from Audible; needs one book matched to Audible).
     function missingBooks(s, series, author) {
-        var box = s.el.querySelector('.abp-missing');
-        if (!box) {
-            return;
-        }
-        api.get('Series/Missing', seriesQuery(series, author)).then(function (list) {
-            if (!list || !list.length || !box.isConnected) {
-                return;
-            }
-            var html = listSection('Not in your library', list.map(function (m) {
+        laterPart(s, 'Series/Missing', seriesQuery(series, author), '.abp-missing', function (box, list) {
+            box.innerHTML = !list.length ? '' : listSection('Not in your library', list.map(function (m) {
                 return listRowHtml({
                     cls: 'abp-missing-row',
                     lead: esc(m.Sequence),
@@ -4226,8 +4219,31 @@
                     aside: m.Year || ''
                 });
             }).join(''), 'abp-missing-list');
-            drawLater(s, function () { box.innerHTML = html; });
-        }, function () { /* no Audible match or offline: show nothing */ });
+        }); // no Audible match or offline: nothing shown
+    }
+
+    // A part of a page (selector) filled by a request of its own. What it last showed (s.later) is drawn at once with the
+    // page: drawn again, or reopened by Back (openScreen), the page is as long as it was, and its place still fits. The
+    // answer is drawn when it differs; of two on their way, the newer one stays.
+    function laterPart(s, path, query, selector, draw) {
+        var key = path + JSON.stringify(query);
+        var fill = function () {
+            var box = s.el.querySelector(selector);
+            if (box) {
+                draw(box, JSON.parse(s.later[key]));
+            }
+        };
+        if (s.later[key]) {
+            fill();
+        }
+        s.laterLoads[path] = s.laterLoads[path] || {}; // counted apart from the page's own
+        newestLoad(s.laterLoads[path], api.get(path, query)).then(function (answer) {
+            var shown = JSON.stringify(answer || []);
+            if (!s.closed && shown !== s.later[key]) {
+                s.later[key] = shown;
+                fill();
+            }
+        }, function () {});
     }
 
     function detailButton(act, iconName, title, cls, iconCls) {
@@ -4438,6 +4454,8 @@
         s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '" data-abp-key="' + s.key + '"></div>');
         var top = topScreen(), was = opts.replay && places[s.key];
         s.place = was ? was.y : 0; // gone to once it has drawn (toPlace)
+        s.later = was ? was.later : {}; // see laterPart
+        s.laterLoads = {};
         if (!top) {
             // Reopened from another address, Jellyfin's page under it is built anew or shown again: back to where it was
             // then. By Forward from that page, it is where it is now.
@@ -4472,28 +4490,13 @@
         return s;
     }
 
-    // A page reopened by Back/Forward goes back to where it was at its first draw (before, it is too short to scroll),
-    // and again as each part that comes later is drawn (drawLater), which moves what is below it. The listener's first
-    // touch, click, key or wheel ends that: the page is theirs from then on.
+    // A page reopened by Back/Forward goes back to where it was at its first draw, its later parts drawn with it
+    // (laterPart): before, it is too short to scroll.
     function toPlace(s) {
         if (s.place && topScreen() === s) {
-            s.back = s.place;
-            window.scrollTo(0, s.back);
-            var inputs = ['pointerdown', 'touchstart', 'wheel', 'keydown'];
-            var used = function () {
-                s.back = 0;
-                inputs.forEach(function (type) { document.removeEventListener(type, used, true); });
-            };
-            inputs.forEach(function (type) { document.addEventListener(type, used, { capture: true, passive: true }); });
+            window.scrollTo(0, s.place);
         }
         s.place = 0;
-    }
-
-    function drawLater(s, draw) {
-        draw();
-        if (s.back && topScreen() === s) {
-            window.scrollTo(0, s.back);
-        }
     }
 
     function dropScreen(s, restore) {
@@ -4502,7 +4505,7 @@
             return;
         }
         if (!s.bound) { // a route's page isn't reopened under its key
-            places[s.key] = { y: s.place || (topScreen() === s ? window.scrollY : s.scroll) || 0, under: nativeScroll };
+            places[s.key] = { y: s.place || (topScreen() === s ? window.scrollY : s.scroll) || 0, under: nativeScroll, later: s.later };
         }
         screens.splice(i, 1);
         s.closed = true;
@@ -6098,24 +6101,16 @@
 
     // "More from <series>": the other books of the series as a card row, then the ones not in the library.
     function seriesRow(s, b) {
-        // The page is drawn again after each change: of two answers on their way, the newer one stays.
-        s.seriesLoads = s.seriesLoads || {}; // counted apart from the page's own
-        newestLoad(s.seriesLoads, api.get('Books', seriesQuery(b.Series, b.Author))).then(function (books) {
-            var box = s.el.querySelector('.abp-series-row');
-            if (!box || s.closed) {
-                return;
-            }
+        laterPart(s, 'Books', seriesQuery(b.Series, b.Author), '.abp-series-row', function (box, books) {
             sortSeries(books);
             books.forEach(function (x) { s.books[x.Id] = x; });
             var others = books.filter(function (x) { return x.Id !== b.Id; });
+            box.className = others.length ? 'verticalSection detailVerticalSection emby-scroller-container abp-series-row' : 'abp-series-row';
+            box.innerHTML = others.length ? rowHtml('More from ' + b.Series, others.map(function (x) { return cardHtml(x); }).join(''), { inPage: true, link: 'series' }) : '';
             if (others.length) {
-                drawLater(s, function () {
-                    box.className = 'verticalSection detailVerticalSection emby-scroller-container abp-series-row';
-                    box.innerHTML = rowHtml('More from ' + b.Series, others.map(function (x) { return cardHtml(x); }).join(''), { inPage: true, link: 'series' });
-                    wireRow(box);
-                });
+                wireRow(box);
             }
-        }, function () {});
+        });
         missingBooks(s, b.Series, b.Author);
     }
 

@@ -10047,34 +10047,39 @@ run(async () => {
         check('...: Jellyfin\'s page scrolled on, then Forward and Back: where it was last', shown() === '' && y === 900, { shown: shown(), y });
         w.close();
     }
-    for (const [then, event, moved, ends] of [['there once they are drawn', null, 0, 700], ['moved by the page itself (a long overview\'s Show more), there all the same', null, 330, 700],
-        ['scrolled by the listener meanwhile, it stays', 'wheel', 100, 100], ['tapped meanwhile, it stays', 'pointerdown', 0, 300]]) {
-        // The same, near the bottom of a book's page whose later parts (the books missing from its series) come after its
-        // first draw: until then the page is too short to go there.
-        const { w, doc } = await setup('#/home', { 'Audiobooks/Series/Missing': [{ Sequence: '2', Title: 'The Well of Ascension', Year: 2009 }] });
+    {
+        // The same, near the bottom of a book's page whose later parts (the books missing from its series) come in an
+        // answer of their own: reopened, it is drawn with what they last showed, as long as it was.
+        const missing = [{ Sequence: '2', Title: 'The Well of Ascension', Year: 2009 }];
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Series/Missing': missing });
         const getJSON = w.ApiClient.getJSON;
         w.ApiClient.getJSON = url => (/Series\/Missing/.test(url) ? wait(1500) : Promise.resolve()).then(() => getJSON(url));
+        const rows = () => doc.querySelectorAll('.abp-book .abp-missing-row').length;
         let y = 0;
-        const bottom = () => (doc.querySelector('.abp-book .abp-missing-row') ? 900 : 300);
         Object.defineProperty(w, 'scrollY', { configurable: true, get: () => y });
-        w.scrollTo = (x, to) => { y = Math.min(to, bottom()); };
+        w.scrollTo = (x, to) => { y = Math.min(to, rows() ? 900 : 300); };
         await wait(900);
         doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
         await wait(300);
         doc.querySelector('.abp-browser [data-book="book2"] .cardImageContainer').click();
-        await waitFor(() => bottom() === 900, 5000);
+        await waitFor(() => rows() === 1, 5000);
         y = 700;
         w.history.pushState({ usr: null, key: 'elsewhere' }, '', '#/movies');
         await wait(300);
+        missing.push({ Sequence: '8', Title: 'Ghostbloods', Upcoming: true });
         w.history.back();
         await wait(800);
-        const first = y;
-        if (event) {
-            doc.querySelector('.abp-book').dispatchEvent(new w.Event(event, { bubbles: true }));
-        }
-        y = moved || y;
-        await waitFor(() => bottom() === 900, 5000);
-        check('Back to a book\'s page near its bottom, its later parts still to come: ' + then, first === 300 && y === ends, { first, y });
+        const first = { y, rows: rows() };
+        y = 100; // the listener scrolls
+        await waitFor(() => rows() === 2, 5000);
+        check('Back to a book\'s page near its bottom, its later parts still to come: there at its first draw', first.y === 700 && first.rows === 1, first);
+        check('...: then a new answer is drawn, and the page stays where the listener scrolled it', rows() === 2 && y === 100, { rows: rows(), y });
+        missing.length = 0;
+        doc.querySelector('.abp-book [data-act="favorite"]').click();
+        await wait(500);
+        const kept = rows();
+        await wait(2500);
+        check('...: drawn again after a change, it shows them until the new answer, here an empty one', kept === 2 && rows() === 0, { kept, rows: rows() });
         w.close();
     }
     // The start watch rebuilt (dogear-start-lost-same-file's four gaps): what counts is a stream of the start's file asked
