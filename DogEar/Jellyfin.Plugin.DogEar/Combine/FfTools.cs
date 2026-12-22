@@ -194,11 +194,14 @@ public static class FfTools
         return (p.ExitCode, stdout.ToString(), stderr.ToString());
     }
 
-    /// <summary>A name that is safe as a file name on any of Jellyfin's platforms.</summary>
+    /// <summary>
+    /// A name that is safe as a file name on any of Jellyfin's platforms: at most 150 characters, and 200 bytes as UTF-8,
+    /// as Linux takes 255 bytes a name (a title in Chinese has three a character), the job's suffix and extension included.
+    /// </summary>
     public static string SafeFileName(string name)
     {
         var bad = Path.GetInvalidFileNameChars().Concat(new[] { '<', '>', ':', '"', '/', '\\', '|', '?', '*' }).ToHashSet();
         var clean = new string(name.Select(c => bad.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
-        return clean.Length == 0 ? "Audiobook" : clean.Length > 150 ? clean[..150] : clean;
+        return clean.Length == 0 ? "Audiobook" : Library.TextCut.Utf8(Library.TextCut.Chars(clean, 150), 200);
     }
 }

@@ -5795,6 +5795,11 @@ controller.AddBookmark(lastUnmeasuredBook.Id, new BookmarkRequest { FileIndex = 
 var cappedMarks = store.GetBookmarks(user.Id, lastUnmeasuredBook.Id);
 Check("bookmark past its file's end: at the end; in a file not measured, as asked",
     cappedMarks.Select(b => (b.FileIndex, b.PositionTicks)).Order().SequenceEqual(new[] { (0, Min(100)), (1, Min(5)) }), string.Join(",", cappedMarks.Select(b => (b.FileIndex, b.PositionTicks / Min(1)))));
+// Text cut to a length: a character past U+FFFF at the cut goes whole. Found, half of it stayed, which isn't text.
+Check("bookmark note: cut without splitting a character", cappedMarks.Any(b => b.Note == new string('a', 499)), string.Join(",", cappedMarks.Select(b => b.Note.Length)));
+Check("chapter title: cut without splitting a character",
+    svc.EditChapters(edBook, new[] { Ce(0, 0, new string('b', 199) + "😀") }) is null && svc.GetChapters(edBook, out _)[0].Title == new string('b', 199), svc.GetChapters(edBook, out _)[0].Title.Length.ToString());
+
 foreach (var made in copyFiles.Concat(noLength).Concat(firstUnmeasured).Concat(lastUnmeasured))
 {
     allItems.Remove(made);

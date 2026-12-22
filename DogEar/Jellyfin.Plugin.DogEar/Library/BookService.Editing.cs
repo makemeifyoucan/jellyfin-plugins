@@ -256,7 +256,7 @@ public sealed partial class BookService
     }
 
     private static string ChapterTitle(ChapterEditDto c, int number) =>
-        string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : c.Title.Trim()[..Math.Min(200, c.Title.Trim().Length)];
+        string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : TextCut.Chars(c.Title.Trim(), 200);
 
     // A book whose chapters are its files: only their titles change. Returns why the list can't be saved, or null.
     private static string? EditFileTitles(Book book, IReadOnlyList<ChapterEditDto> chapters, ChapterEdit edit, IReadOnlyList<ChapterDto> current)

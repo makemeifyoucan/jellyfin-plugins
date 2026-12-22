@@ -312,7 +312,16 @@ Check("diagnostics: one report per device a minute",
     gate.TryPass("u|phone", t0) && !gate.TryPass("u|phone", t0.AddSeconds(30)) && gate.TryPass("u|tablet", t0.AddSeconds(30)) && gate.TryPass("u|phone", t0.AddSeconds(61)));
 Eq("log text: control characters blanked (no forged log lines)", "a b  c x", Jellyfin.Plugin.DogEar.Api.LogText.Clean("a\nb\r\tc\u0007x", 100));
 Eq("log text: capped", "abc", Jellyfin.Plugin.DogEar.Api.LogText.Clean("abcdef", 3));
+Check("log text: capped without splitting a character (half of one isn't text)", Jellyfin.Plugin.DogEar.Api.LogText.Clean("ab😀c", 3) == "ab" && Jellyfin.Plugin.DogEar.Api.LogText.Clean("ab😀c", 4) == "ab😀");
 Check("log text: null stays null", Jellyfin.Plugin.DogEar.Api.LogText.Clean(null, 3) is null);
+
+// ---------------- the low findings of the server reviews (dogear-server-review-low, -0-9-8-low)
+// A one-file book named by a title in Chinese: Linux takes 255 bytes a name, and 150 characters came to 450.
+var longName = Jellyfin.Plugin.DogEar.Combine.FfTools.SafeFileName(string.Concat(Enumerable.Repeat("三体", 100)));
+Check("safe file name: short enough in bytes too, whole characters", System.Text.Encoding.UTF8.GetByteCount(longName) is > 190 and <= 200 && longName.All(c => c is '三' or '体'), longName.Length.ToString());
+var cutName = Jellyfin.Plugin.DogEar.Combine.FfTools.SafeFileName(new string('a', 149) + "😀 and more");
+Check("safe file name: cut without splitting a character", cutName == new string('a', 149), cutName.Length.ToString());
+Eq("safe file name: a short one as it is", "Dune_ Messiah", Jellyfin.Plugin.DogEar.Combine.FfTools.SafeFileName("Dune: Messiah"));
 
 // ---------------- Plugin DLL references
 using (var fs = File.OpenRead("../../Jellyfin.Plugin.DogEar/bin/Release/net10.0/Jellyfin.Plugin.DogEar.dll"))
