@@ -5068,26 +5068,41 @@ File.SetLastWriteTimeUtc(Path.Combine(carDir, "car.chapters.txt"), DateTime.UtcN
 var carFolderStill = Directory.GetLastWriteTimeUtc(carDir) == carFolderTime;
 await processor.FillChaptersAsync(carBook, default);
 var carInPlace = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+// The side-car a link to a file elsewhere, which is corrected there: neither the folder's time nor the link's moves.
+var carTarget = Path.Combine(Directory.CreateTempSubdirectory("abp-sidecar-target").FullName, "master.txt");
+File.WriteAllText(carTarget, "00:00:00 One\n00:15:00 Two, linked\n");
+File.Delete(Path.Combine(carDir, "car.chapters.txt"));
+File.CreateSymbolicLink(Path.Combine(carDir, "car.chapters.txt"), carTarget);
+Directory.SetLastWriteTimeUtc(carDir, DateTime.UtcNow.AddMinutes(1.5));
+await processor.FillChaptersAsync(carBook, default);
+var carLinked = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+File.WriteAllText(carTarget, "00:00:00 One\n00:16:00 Two, at the link's target\n");
+File.SetLastWriteTimeUtc(carTarget, DateTime.UtcNow.AddMinutes(1));
+await processor.FillChaptersAsync(carBook, default);
+var carAtTarget = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+Directory.Delete(Path.GetDirectoryName(carTarget)!, true);
 chapters[carFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Own 1" }, new ChapterInfo { StartPositionTicks = Min(5), Name = "Own 2" } };
 Directory.SetLastWriteTimeUtc(carDir, DateTime.UtcNow.AddMinutes(2));
 await processor.FillChaptersAsync(carBook, default);
 var carOwn = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
 chapters.Remove(carFile.Id);
 Directory.Delete(carDir, true);
-// A folder with no side-car: a file looked at by an earlier version isn't looked at again after an update (each would ask
-// Audible once more).
+// A file with no side-car: looked at by an earlier version, it isn't looked at again after an update (each would ask
+// Audible once more), nor when a text file DogEar wouldn't read for it is saved in its folder.
 var bareDir = Directory.CreateTempSubdirectory("abp-bare").FullName;
 var bareFile = new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(bareDir, "bare.m4b"), Name = "Bare", RunTimeTicks = Min(60) };
 File.WriteAllText(bareFile.Path, "x");
+File.WriteAllText(Path.Combine(bareDir, "booklist.txt"), "x");
 var bareConfig = Jellyfin.Plugin.DogEar.Plugin.Config;
 scanState.MarkChaptersChecked(bareFile.Id, string.Join(':', Directory.GetLastWriteTimeUtc(bareDir).Ticks, bareFile.DateModified.Ticks, Min(60), string.Empty, bareConfig.ReadSidecarChapters, bareConfig.UseAudibleChapters));
 var bareReads = chapterReads;
 await processor.FillChaptersAsync(new Book { Key = "bare-test", Id = bareFile.Id, LibraryId = libId, Representative = bareFile, Files = new BaseItem[] { bareFile }, Title = "Bare" }, default);
 Directory.Delete(bareDir, true);
-Check("side-car: a folder without one keeps its stamp: a file looked at before isn't looked at again", chapterReads == bareReads, $"{chapterReads - bareReads}");
+Check("side-car: a file without one keeps its stamp (another text file beside it): looked at before, it isn't again", chapterReads == bareReads, $"{chapterReads - bareReads}");
 Check("side-car: corrected after its import, it is read again; the file's own chapters still win",
     (carFirst, carCorrected, carOwn) == ("One,Two", "One,Two, corrected,Three", "Own 1,Own 2"), $"{carFirst} | {carCorrected} | {carOwn}");
 Check("side-car: corrected and saved in place (its folder's time unmoved), it is read again", carFolderStill && carInPlace == "One,Two, in place", $"{carFolderStill} {carInPlace}");
+Check("side-car: a link, its target corrected in place, is read again", (carLinked, carAtTarget) == ("One,Two, linked", "One,Two, at the link's target"), $"{carLinked} | {carAtTarget}");
 
 // A chapter save landing while another is built on the record as it was (another admin's, or a convert's migration moving
 // the chapters to the new files: dogear-chapter-save-races): the later save is refused and writes nothing, so the one

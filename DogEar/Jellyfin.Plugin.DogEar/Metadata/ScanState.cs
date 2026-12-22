@@ -12,7 +12,7 @@ namespace Jellyfin.Plugin.DogEar.Metadata;
 /// <summary>
 /// Remembers work that found nothing, so scans don't repeat it: books no source could match (retried after
 /// <see cref="RetryAfter"/>, or at once when their title or author changes) and files already checked for chapter
-/// side-cars (checked again when the file, its folder or a side-car in it changes). Without this every library scan
+/// side-cars (checked again when the file, its folder or its side-car changes). Without this every library scan
 /// would search the web again for every unmatched book. Kept in plugins/configurations/Audiobooks/scan-state.json.
 /// </summary>
 public sealed class ScanState : IDisposable
