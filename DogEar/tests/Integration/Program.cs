@@ -5944,6 +5944,22 @@ var givenUpRan = Soon(() => Volatile.Read(ref givenUpPasses) > 0, 500);
 await givenUp.StopAsync(default);
 Check("Recently Added: a start given up runs no pass", !givenUpRan);
 
+// The listening log after a rename or a convert: what is only in memory follows the book. Found, a Mark played just
+// before it couldn't be taken back after it, and a part of a second was lost.
+var movedLog = new ListeningLog(PathsAt(DataDirWith()), NullLogger<ListeningLog>.Instance);
+var (movedFrom, movedTo, movedAt) = (Guid.NewGuid(), Guid.NewGuid(), DateTime.UtcNow.AddMinutes(-5));
+movedLog.Finish(user.Id, movedFrom, DateTime.UtcNow, undoable: true);
+movedLog.MoveBook(movedFrom, movedTo);
+var undoneAfterMove = movedLog.UndoFinish(user.Id, movedTo, TimeSpan.FromMinutes(10));
+var (partFrom, partTo) = (Guid.NewGuid(), Guid.NewGuid());
+movedLog.Add(user.Id, partFrom, movedAt, movedAt.AddSeconds(0.6));
+movedLog.MoveBook(partFrom, partTo);
+movedLog.Add(user.Id, partTo, movedAt.AddSeconds(0.6), movedAt.AddSeconds(1.2));
+var partSeconds = movedLog.Snapshot(user.Id).Hours.Values.Sum(h => h.GetValueOrDefault(partTo));
+Check("log: a Mark played just before a rename can still be taken back after it", undoneAfterMove && movedLog.TimesFinished(user.Id, movedTo) == 0, $"{undoneAfterMove} {movedLog.TimesFinished(user.Id, movedTo)}");
+Check("log: the part of a second heard before a rename counts after it", partSeconds == 1, partSeconds.ToString());
+movedLog.Dispose();
+
 foreach (var made in copyFiles.Concat(noLength).Concat(firstUnmeasured).Concat(lastUnmeasured).Append(emptiedFile))
 {
     allItems.Remove(made);

@@ -326,6 +326,11 @@ Check("safe file name: short enough in bytes too, whole characters", System.Text
 var cutName = Jellyfin.Plugin.DogEar.Combine.FfTools.SafeFileName(new string('a', 149) + "😀 and more");
 Check("safe file name: cut without splitting a character", cutName == new string('a', 149), cutName.Length.ToString());
 Eq("safe file name: a short one as it is", "Dune_ Messiah", Jellyfin.Plugin.DogEar.Combine.FfTools.SafeFileName("Dune: Messiah"));
+// The page's player takes at most 120 s of a fixed rewind; the server's own plans took whatever was typed.
+Check("fixed rewind: at most what the page's player takes", SmartRewind.Seconds(TimeSpan.FromHours(1), false, 600) == 120 && SmartRewind.Seconds(TimeSpan.FromHours(1), false, 120) == 120 && SmartRewind.Seconds(TimeSpan.FromHours(1), false, -5) == 0);
+// Math.Abs(int.MinValue) throws, and the offset is a query's.
+string ZoneOf(int offset) { try { return ListeningStats.Zone(null, offset).Id; } catch (OverflowException) { return "threw"; } }
+Check("stats: an offset out of range is UTC, the smallest number too", ZoneOf(int.MinValue) == "UTC" && ZoneOf(int.MaxValue) == "UTC" && ZoneOf(-840) != "UTC", ZoneOf(int.MinValue));
 
 // ---------------- Plugin DLL references
 using (var fs = File.OpenRead("../../Jellyfin.Plugin.DogEar/bin/Release/net10.0/Jellyfin.Plugin.DogEar.dll"))

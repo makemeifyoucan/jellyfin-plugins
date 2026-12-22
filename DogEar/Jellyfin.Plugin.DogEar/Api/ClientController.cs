@@ -56,7 +56,7 @@ public sealed class ClientController : DogEarControllerBase
         {
             SkipBackSeconds = Math.Clamp(c.SkipBackSeconds, 5, 300),
             SkipForwardSeconds = Math.Clamp(c.SkipForwardSeconds, 5, 300),
-            ResumeRewindSeconds = Math.Clamp(c.ResumeRewindSeconds, 0, 120),
+            ResumeRewindSeconds = Math.Clamp(c.ResumeRewindSeconds, 0, SmartRewind.MaxFixedSeconds),
             SmartRewindSteps = SmartRewind.Steps.Select(step => new[] { step.FromSeconds, step.Seconds }).ToArray(),
             PreviousChapterThresholdSeconds = Math.Clamp(c.PreviousChapterThresholdSeconds, 0, 60),
             ShowHomeShelf = c.ShowHomeShelf,
