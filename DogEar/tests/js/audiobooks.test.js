@@ -9789,6 +9789,87 @@ run(async () => {
             gone && plays.length === 2 && !!hub.item() && hub.item().Id === multiFiles[0].ItemId, { gone, plays: plays.length, item: hub.item() && hub.item().Id });
         w.close();
     }
+    // Review round 1 (high) of the rebuilt watch.
+    {
+        // 1: in a SyncPlay group a play reaches jellyfin-web's own (the one counted) once the group's queue comes back, so
+        // a chapter's may be counted after a newer chapter was picked: it isn't something picked over the newer one.
+        const { w, doc, hub, pm } = await setup('#/home', { __play: placedPlay });
+        await addAudio(w, multiFiles[1].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const asked = [];
+        hub.watch(); // hooked before the group is joined: the group keeps player.js's wrapper as jellyfin-web's own
+        const own = pm.play;
+        pm.play = o => { asked.push(o); return wait(1000).then(() => own.call(pm, o)); };
+        pm.syncPlayEnabled = true;
+        doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await waitFor(() => asked.length === 1, 4000);
+        doc.querySelector('.abp-player [data-chapter="2"]').click();
+        await wait(15000);
+        check('start watch, a SyncPlay group: a chapter tapped as an earlier tap\'s play comes back: it is sent, and plays',
+            asked.length === 2 && !!hub.item() && hub.item().Id === multiFiles[2].ItemId, { asked: asked.length, item: hub.item() && hub.item().Id });
+        w.close();
+    }
+    {
+        // 2: the clock set back between the start being sent and its play(): the book playing isn't sent again.
+        const { w, doc, hub, pm, pmOptions } = await setup('#/home', { __play: placedPlay });
+        await addAudio(w, multiFiles[1].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const plays = recordPlays(pm);
+        pmOptions.delay = 400;
+        doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await waitFor(() => plays.length === 1, 4000);
+        const now = w.Date.now;
+        w.Date.now = () => now.call(w.Date) - 60000;
+        await wait(100000);
+        w.Date.now = now;
+        check('start watch: the device\'s clock set back as a start is on its way: it plays, and isn\'t sent again',
+            plays.length === 1 && !!hub.item() && hub.item().Id === multiFiles[0].ItemId, { plays: plays.length, item: hub.item() && hub.item().Id });
+        w.close();
+    }
+    {
+        // 3: the queue can't be read (another plugin's getPlaylist throws): a move is taken to go somewhere.
+        const { w, doc, hub, pm } = await setup('#/home', { __play: placedPlay });
+        await addAudio(w, multiFiles[1].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const plays = recordPlays(pm);
+        pm.hold('items');
+        doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await waitFor(() => pm.held('items') === 1, 4000);
+        pm.unhold('items');
+        await wait(500);
+        const entry = (await pm.getPlaylist())[2];
+        pm.getPlaylist = () => { throw new Error('a wrapper failed'); };
+        pm.setCurrentPlaylistItem(entry.PlaylistItemId);
+        await wait(40000);
+        check('start watch: a file picked in a queue DogEar can\'t read, over a start whose play never came: it plays on, the start isn\'t sent again',
+            plays.length === 1 && !!hub.item() && hub.item().Id === multiFiles[2].ItemId, { plays: plays.length, item: hub.item() && hub.item().Id });
+        w.close();
+    }
+    {
+        // 4: between two files, the listener picks in the queue the very file jellyfin-web is moving on to: a pick still.
+        const { w, doc, hub, pm } = await setup('#/home', { __play: placedPlay });
+        const a = await addAudio(w, multiFiles[1].ItemId, 290);
+        await wait(1300);
+        await openQueue(w);
+        const plays = recordPlays(pm);
+        pm.hold('items');
+        doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await waitFor(() => pm.held('items') === 1, 4000);
+        pm.unhold('items');
+        pm.hold('user'); // jellyfin-web's own way on to Part 3 waits
+        await wait(500);
+        await playToEnd(w, a);
+        await waitFor(() => pm.held('user') === 1, 3000);
+        const between = pm.held('user') === 1;
+        await pickInQueue(w.__t, 2);
+        await wait(40000);
+        check('start watch: the file jellyfin-web is moving on to, picked in its queue between two files: it plays on, the start isn\'t sent again',
+            between && plays.length === 1 && !!hub.item() && hub.item().Id === multiFiles[2].ItemId, { between, plays: plays.length, item: hub.item() && hub.item().Id });
+        w.close();
+    }
     {
         // A start back into the end of the file before, played out into the file it came from within the 8 s: the
         // player told how it went as it began to play, so it isn't sent again.

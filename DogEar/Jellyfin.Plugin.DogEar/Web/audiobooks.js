@@ -47,7 +47,7 @@
         hub.seek = hub.setRate = hub.setGain = hub.watch = hub.picked = function () {};
         hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = function () { return false; };
         hub.contextState = function () { return 'none'; };
-        hub.lastStop = hub.picks = hub.startedAt = function () { return 0; };
+        hub.lastStop = hub.picks = hub.starts = function () { return 0; };
         hub.picksSince = function () { return []; };
         hub.stoppedFor = function () { return ''; };
     }
@@ -915,8 +915,13 @@
 
     // Whether the listener asked for anything since the start (a Stop, a play, a pick in Jellyfin's queue, or, once the
     // server has answered, a Next or Previous that goes somewhere: hookPlayer), Jellyfin's own controls and pages
-    // included: the start is over then, neither played nor sent again.
+    // included: the start is over then, neither played nor sent again. In a SyncPlay group only a Stop: a play is counted
+    // there once the group's queue comes back (picksOver), an earlier start's too.
     function overtakenBy(p) {
+        var pm = localPlayer();
+        if (pm && pm.syncPlayEnabled) {
+            return hub.lastStop() > p.at; // what else is counted then may have been asked before this start
+        }
         var picks = picksOver(p);
         return picks.all > Math.min(picks.ofFile, 1);
     }
@@ -925,6 +930,7 @@
     function countPicks(p) {
         hub.watch(); // from the page's first start on
         p.sent = hub.picks();
+        p.starts = hub.starts();
     }
 
     // Whether jellyfin-web is changing items, as player.js tells (hub.changing: from playbackManager.play until it
@@ -2200,7 +2206,7 @@
         // Only a stream of the start's own file asked for since is it arriving: not the old play (of the same file, of the
         // file it moves from, or of the next, played on into). A start that played on past its own file has been told as
         // it began to play (w.told).
-        if (playingId() === w.file && hub.startedAt() >= w.at) {
+        if (playingId() === w.file && hub.starts() > state.planned.starts) {
             if (!w.loaded) {
                 w.loaded = true; // there, its start not settled yet: the player tells how it goes
                 setTimeout(function () { startTimedOut(w); }, START_MS);
@@ -3090,7 +3096,7 @@
                     // While the server answers a start of DogEar's, a Next or Previous doesn't overtake it: the start plays.
                     var answering = planPending() && !state.planned.file;
                     if (!answering) {
-                        tellMove(pm, args[0], function (q) { return next ? nextInQueue(q, repeatOf(pm)) : q.list[q.at - 1]; });
+                        tellMove(pm, args[0], function (q) { return next ? nextInQueue(q, repeatOf(pm)) : q.list[q.at - 1]; }, next && normId(hub.stoppedFor()));
                     }
                     return orig.apply(pm, args);
                 };
@@ -3120,17 +3126,16 @@
 
     // A move in Jellyfin's queue passed on to jellyfin-web is told to the player as a pick (hub.picked) when it goes to an
     // item (to: the queue's entry it goes to, or none, as jellyfin-web decides: `playbackmanager.js` 12.4 lines 3097, 3216,
-    // 3241), here and not on a device controlled from here. Not jellyfin-web's own Next, going on at an item's end: its
-    // stop has named that item.
-    function tellMove(pm, player, to) {
+    // 3241), here and not on a device controlled from here. stoppedFor: for a Next, the item the change past its stop goes
+    // to (hub.stoppedFor): a Next to it is jellyfin-web's own, going on at an item's end.
+    function tellMove(pm, player, to, stoppedFor) {
         if (!state.planned.at || !isHere(player || currentPlayer(pm))) {
             return; // no start of DogEar's to overtake, or another device's move
         }
-        var stoppedFor = normId(hub.stoppedFor());
         queueOf(pm).then(function (q) {
             var entry = q && to(q);
-            if (entry && normId(entry.Id) !== stoppedFor) {
-                hub.picked([entry.Id]);
+            if (!q || (entry && normId(entry.Id) !== stoppedFor)) {
+                hub.picked(entry ? [entry.Id] : []); // a queue that can't be read: taken to go somewhere
             }
         });
     }

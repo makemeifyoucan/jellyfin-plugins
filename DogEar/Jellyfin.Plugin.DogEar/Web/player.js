@@ -111,7 +111,7 @@
     hub.contextState = function () {
         return 'none';
     };
-    hub.lastStop = hub.picks = hub.startedAt = function () {
+    hub.lastStop = hub.picks = hub.starts = function () {
         return 0;
     };
     hub.picksSince = function () {
@@ -478,6 +478,7 @@
         // sleep"): silent, stuck. With when its play() was called (asked), so DogEar can tell an older stream's from its
         // own start's (jellyfin-web stops the old stream as it changes items, which interrupts a start still pending).
         var playAskedAt = 0, startAskedAt = 0; // the latest play()'s, and start's (not a stream change)
+        var startsAsked = 0; // how many of those starts (hub.starts)
 
         function tellStart(streamInfo, outcome, asked) {
             tellDogEar('started', { itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome, asked: asked });
@@ -680,6 +681,7 @@
             seekTo = null; // only jellyfin-web's change of the file's stream can be where a seek lands
             supersede(seeksMade, true);
             startAskedAt = Date.now();
+            startsAsked++;
             heldOver = false;
             afterOther = !!leftBehind(watchedPm);
         }
@@ -2256,9 +2258,10 @@
             return changePastStop() && named && named.Id || '';
         };
 
-        // When the player's last start was asked of it (its play(), Date.now's ms), a change of the stream playing aside.
-        hub.startedAt = function () {
-            return startAskedAt;
+        // How many starts were asked of the player (its play()), changes of the stream playing aside: a count, which a clock
+        // set back doesn't move.
+        hub.starts = function () {
+            return startsAsked;
         };
 
         // DogEar's own start is about to ask playbackManager for its play: watched from now, so that the page's first
