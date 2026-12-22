@@ -108,6 +108,11 @@ static class Updates
         check("updates: an older version Jellyfin runs beside a newer one that failed to load, or is turned off, is the one compared",
             Look(Copy(id, "2.0.0.0", PluginStatus.Malfunctioned), Copy(id, "1.0.0.0", waiting: true)) is [{ Version: "1.0.0.0", Waiting: true, Update.Version: "3.0.0.0" }]
             && Look(Copy(id, "2.0.0.0", PluginStatus.Disabled), Copy(id, "1.0.0.0", runs: true)) is [{ Version: "1.0.0.0", Disabled: false, Running: "1.0.0.0" }], null);
+        // A version installed and turned off stays off when installed again, and one that failed here may fail again and take
+        // the copy that runs with it.
+        PluginUpdateLine Beside(PluginStatus status) => Look(Copy(id, "3.0.0.0", status), Copy(id, "1.0.0.0", runs: true)).Single();
+        check("updates: a newer version already installed, turned off or failed, isn't offered as an update",
+            Beside(PluginStatus.Disabled).Update is null && Beside(PluginStatus.Malfunctioned).Update is null && Beside(PluginStatus.NotSupported).Update is null && Beside(PluginStatus.Superseded).Update is not null, null);
         check("updates: a plugin turned off is offered its update, and said to be off", Look(Copy(id, "1.0.0.0", PluginStatus.Disabled)) is [{ Disabled: true, Waiting: false, Running: null, Update.Version: "3.0.0.0" }], null);
         check("updates: a removed plugin is offered none", Look(Copy(id, "1.0.0.0", PluginStatus.Deleted, runs: true)) is [{ Removed: true, Waiting: true, Update: null }], null);
         check("updates: Jellyfin's bundled plugins are left out", Look(Copy(id, "1.0.0.0", runs: true, bundled: true)).Length == 0, null);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Jellyfin.Plugin.ServerControlInterface.Restart;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Updates;
 
@@ -59,6 +60,9 @@ public sealed class PluginUpdateLine
 
     /// <summary>Gets or sets the version that runs now, or null when none does.</summary>
     public string? Running { get; set; }
+
+    /// <summary>Gets or sets newer versions installed too that Jellyfin doesn't run: turned off (Disabled), Malfunctioned or NotSupported.</summary>
+    public List<PluginLine> Beside { get; set; } = new();
 
     /// <summary>Gets or sets a value indicating whether it is turned off: an update turns it on again.</summary>
     public bool Disabled { get; set; }

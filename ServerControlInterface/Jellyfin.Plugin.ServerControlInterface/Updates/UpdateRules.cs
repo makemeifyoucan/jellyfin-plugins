@@ -85,8 +85,14 @@ public static partial class UpdateRules
             return line;
         }
 
+        // A newer version already here, turned off or failed, is told but not offered: installed again it stays off (12.4's
+        // PluginManager.cs, PopulateManifest and ImportPluginFrom), or may fail again once Jellyfin has deleted this one.
+        var beside = copies.Where(p => p.Version > kept.Version && (p.Manifest.Status == PluginStatus.Disabled || PluginLine.IsFailed(p.Manifest.Status)))
+            .OrderByDescending(p => p.Version).ToList();
+        line.Beside = beside.Select(PluginLine.From).ToList();
+
         var newer = listed.Where(v => v.Number > Whole(kept.Version)).ToList();
-        var runs = newer.Where(v => RunsOn(v.Version.TargetAbi, server)).ToList();
+        var runs = newer.Where(v => RunsOn(v.Version.TargetAbi, server) && !beside.Any(p => Whole(p.Version).Equals(v.Number))).ToList();
         if (runs.Count > 0)
         {
             line.Update = Told(runs[0].Package, runs[0].Version);

@@ -166,13 +166,14 @@ again**, never by itself.
 - **Jellyfin:** the version that runs and the newest stable one, with its release notes. Jellyfin itself is updated the
   way it was installed (in Docker, a new image), not from here; a new major version comes with a word about the plugins.
 - **Plugins:** each one installed, those with an update first: the version you have, the newest this Jellyfin can run,
-  which repository has it and since when, and what each version since yours changed, under **What's new**. A newer version
-  that needs a newer Jellyfin is named but not offered. A plugin in none of your repositories says so, and one turned off
-  too. The plugins that come with Jellyfin aren't listed: they are updated with it.
+  which repository has it and since when, and what each version since yours changed, under **What's new**. A newer
+  version that needs a newer Jellyfin is named but not offered. A plugin in none of your repositories says so, and one
+  turned off too. A newer version that is installed but turned off, or failed to load, is told beside the one that runs,
+  not offered. The plugins that come with Jellyfin aren't listed: they are updated with it.
 - **Update…** asks first, naming the version and every repository that lists it, because Jellyfin chooses among them
-  (with a warning when one isn't Jellyfin's own), then has Jellyfin install it. While Jellyfin installs one, whoever asked,
-  that plugin's button says *Installing…*. It takes effect at the next restart: **Restart…**, above the list, opens the Restart dialog. An
-  update turns a plugin that was turned off on again, as Jellyfin's installer does.
+  (with a warning when one isn't Jellyfin's own), then has Jellyfin install it. While Jellyfin installs one, whoever
+  asked, that plugin's button says *Installing…*. It takes effect at the next restart: **Restart…**, above the list,
+  opens the Restart dialog. An update turns a plugin that was turned off on again, as Jellyfin's installer does.
 - A repository that can't be read, or lists nothing, is named, and the page doesn't say everything is up to date.
 
 Jellyfin's own *Update Plugins* task installs updates by itself for the plugins that allow it, and those say so. The

@@ -142,7 +142,8 @@
                 if (!report.Repositories) { findings.push(dot('No plugin repository is turned on, so there is nowhere to look for plugin updates. Dashboard › Plugins › Repositories has them.')); }
                 if (!report.Plugins) { findings.push(dot('Jellyfin was changing its plugins as they were read. Check again.')); }
                 q('sciVerdict').textContent = updates ? plural(updates, 'update', 'updates') + ' available'
-                    : findings.length ? 'No updates found, but not everything could be checked' : 'Everything is up to date';
+                    : findings.length ? 'No updates found, but not everything could be checked'
+                    : list(report.Plugins).some(function (p) { return list(p.Beside).length; }) ? 'No updates found' : 'Everything is up to date';
                 q('sciFindings').innerHTML = findings.map(function (f) { return '<li>' + f + '</li>'; }).join('');
                 q('sciChecked').textContent = 'Checked ' + when(report.CheckedUtc, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + '.';
             }
@@ -173,13 +174,16 @@
                 } else if (!p.Listed) {
                     html = quiet(list(report.Unread).length ? 'Not found in the repositories that could be read' : 'In none of your repositories');
                 } else if (!later) {
-                    html = quiet('Up to date');
+                    html = quiet(list(p.Beside).length ? 'No other version is newer' : 'Up to date');
                 }
                 return html + (later ? second(later.Version + ' needs Jellyfin ' + later.Needs + ' or later.') : '');
             }
 
+            var BESIDE = { Malfunctioned: 'failed to load', NotSupported: 'isn\'t made for this Jellyfin' };
             function installedCell(p) {
-                return esc(p.Version) + (p.Disabled ? second('Turned off') : '') +
+                return esc(p.Version) + (p.Disabled ? second('Turned off') : '') + list(p.Beside).map(function (o) {
+                    return second(o.Version + ' is installed too, but ' + (BESIDE[o.Status] || 'turned off') + '.');
+                }).join('') +
                     (p.Waiting && !p.Removed ? '<p>' + dot('Waiting for a restart') + '</p>' + (p.Running && p.Running !== p.Version ? second(p.Running + ' runs until then.') : '') : '');
             }
 
