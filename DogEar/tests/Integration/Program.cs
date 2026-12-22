@@ -3063,6 +3063,7 @@ foreach (var (label, report) in new[] { ("never seen", (string?)null), ("reporte
     if (report is not null) { Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: report)); }
     svc.AwaitStartOver(relisten, user, "dev1");
     Started(againFiles[0], playId: "new-play");
+    JellyfinSaves(againFiles[1], 10);
     Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-unseen"));
     Check($"start over: the play before {label}: its late Stop isn't the place", !svc.GetResume(relisten, user).IsStarted,
         $"{svc.GetResume(relisten, user).FileIndex}");
