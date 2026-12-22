@@ -1904,6 +1904,15 @@ using (var lsHttp = new HttpClient())
         lsWorld.DeleteMs = 250;
     }
 
+    // A Stop that Jellyfin failed to handle cleared nothing, and wouldn't have without the fix: not counted either.
+    lsStepped = LsStepped();
+    lsWorld.Clear();
+    lsWorld.Transcode("unhandled");
+    var lsUnhandled = await LsSend("stop", "unhandled", "?fail=1");
+    await await LsSend("start", "after");
+    await lsUnhandled;
+    Check("late-stop: a Stop that ended in an error, its files still there at the next Start: not counted", LsHandled().StartsWith("failed:unhandled start:after", StringComparison.Ordinal) && LsStepped() == lsStepped, $"{lsWorld.Log()} stepped {LsStepped() - lsStepped}");
+
     lsStepped = LsStepped();
     lsWorld.Clear();
     lsWorld.Transcode("a");

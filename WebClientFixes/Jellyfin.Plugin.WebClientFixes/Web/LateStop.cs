@@ -178,10 +178,13 @@ public sealed class LateStopFilter : IAsyncActionFilter
                 CountStopsAhead(turns, place, request);
             }
 
-            await (active ? next() : PassOnAsync(request, next)).ConfigureAwait(false);
-            if (ended is not null)
+            if (!active)
             {
-                ended.Handled = true;
+                await PassOnAsync(request, next).ConfigureAwait(false);
+            }
+            else if (await next().ConfigureAwait(false) is { Exception: null, Canceled: false } && ended is not null)
+            {
+                ended.Handled = true; // an action that threw, or that another filter answered for, handled nothing
             }
         }
         finally
