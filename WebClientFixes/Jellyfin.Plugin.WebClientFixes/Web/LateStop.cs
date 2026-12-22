@@ -56,7 +56,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
     private readonly TimeSpan _waitLimit;
     private readonly object _lock = new();
 
-    // Each sign-in with a Start or a Stop in flight, or a Stop's transcode still being ended.
+    // Each sign-in with a Start or a Stop in flight, or a Stop's transcode still being ended with no Start since.
     private readonly Dictionary<string, Turns> _turns = new(StringComparer.OrdinalIgnoreCase); // under _lock
 
     // The Stop this request passed on while checked or watched, for Judge: it flows into Jellyfin's action and what it awaits.
@@ -146,7 +146,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
         var myStop = request.IsStop ? new StopTurn() : null;
         Turns turns;
         Task? before;
-        StopTurn? lastStop;
+        List<StopTurn>? stopsBefore = null;
         lock (_lock)
         {
             if (!_turns.TryGetValue(key, out turns!))
@@ -155,9 +155,17 @@ public sealed class LateStopFilter : IAsyncActionFilter
             }
 
             before = turns.Last;
-            lastStop = turns.LastStop;
             turns.Last = mine.Task;
-            turns.LastStop = myStop ?? lastStop;
+            if (myStop is not null)
+            {
+                (turns.Stops ??= new List<StopTurn>()).Add(myStop);
+            }
+            else
+            {
+                // The Stops since the Start before: this Start's to count, so each is counted once.
+                stopsBefore = turns.Stops;
+                turns.Stops = null;
+            }
         }
 
         try
@@ -180,11 +188,11 @@ public sealed class LateStopFilter : IAsyncActionFilter
                 }
             }
 
-            // A Start whose turn comes while the Stop before it still has files to delete: Jellyfin would have handled
+            // A Start whose turn comes while a Stop before it still has files to delete: Jellyfin would have handled
             // that Stop after it.
-            if (active && myStop is null && lastStop is { Ending.IsCompleted: false } && Interlocked.Exchange(ref lastStop.Counted, 1) == 0)
+            if (active && stopsBefore?.Count(s => s.Ending is { IsCompleted: false }) is > 0 and var late)
             {
-                _log.Record(FixId, request.Device, request.Client, "handled a transcoded item's Stop before the next item's Start, which it would have cleared");
+                _log.Record(FixId, request.Device, request.Client, "handled a transcoded item's Stop before the next item's Start, which it would have cleared", count: late);
             }
 
             await (active ? next() : PassOnAsync(request, next)).ConfigureAwait(false);
@@ -204,7 +212,7 @@ public sealed class LateStopFilter : IAsyncActionFilter
             lock (_lock)
             {
                 // Only its own: a request that ends past the limit can find a newer order under its sign-in.
-                if (turns.Last.IsCompleted && turns.LastStop is not { Ending.IsCompleted: false }
+                if (turns.Last.IsCompleted && turns.Stops?.Exists(s => s.Ending is { IsCompleted: false }) != true
                     && _turns.TryGetValue(key, out var current) && ReferenceEquals(current, turns))
                 {
                     _turns.Remove(key);
@@ -257,14 +265,13 @@ public sealed class LateStopFilter : IAsyncActionFilter
     {
         public Task Last { get; set; } = Task.CompletedTask;
 
-        public StopTurn? LastStop { get; set; }
+        // The Stops since its latest Start.
+        public List<StopTurn>? Stops { get; set; }
     }
 
     // A Stop in the order. Ending: the fix's ending of its transcode, done when the files are gone.
     private sealed class StopTurn
     {
-        public int Counted; // a field, for Interlocked
-
         public Task? Ending { get; set; }
     }
 

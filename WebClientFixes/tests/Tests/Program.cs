@@ -1858,6 +1858,16 @@ using (var lsHttp = new HttpClient())
     Check("late-stop: a Start during a Stop whose transcode is still being ended is handled after that Stop, which is handled before its files are deleted and answered after", LsHandled(lsInOrder) == "stop:a start:b deleted:a" && lsInOrder.EndsWith("deleted:a answered:a", StringComparison.Ordinal), lsInOrder);
     Check("late-stop: the next item stays shown; Jellyfin's own call found nothing left to end; counted once", lsWorld.Playing("tv") == "b" && lsWorld.Kills == 2 && LsStepped() == lsStepped + 1, $"playing {lsWorld.Playing("tv")} kills {lsWorld.Kills} stepped {LsStepped() - lsStepped}");
 
+    // jellyfin-web's two Stops when an item runs out: the second finds nothing to end, the first still counts.
+    lsStepped = LsStepped();
+    lsWorld.Clear();
+    lsWorld.Transcode("run-out");
+    var lsRunOut = new[] { await LsSend("stop", "run-out"), await LsSend("stop", "run-out") };
+    await Task.Delay(100);
+    await await LsSend("start", "next");
+    await Task.WhenAll(lsRunOut);
+    Check("late-stop: two Stops of one play, then the Start while the files are still there: in order, counted once", LsHandled() == "stop:run-out stop:run-out start:next deleted:run-out" && LsStepped() == lsStepped + 1, $"{lsWorld.Log()} stepped {LsStepped() - lsStepped}");
+
     // A Start after a Stop whose files are gone, and after a Stop played directly: nothing to count.
     lsStepped = LsStepped();
     lsWorld.Clear();
