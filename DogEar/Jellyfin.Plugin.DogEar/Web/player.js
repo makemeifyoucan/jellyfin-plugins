@@ -111,11 +111,15 @@
     hub.contextState = function () {
         return 'none';
     };
-    hub.lastStop = hub.lastMove = hub.plays = function () {
+    hub.lastStop = hub.picks = hub.startedAt = function () {
         return 0;
     };
-    hub.playIds = function () {
+    hub.picksSince = function () {
         return [];
+    };
+    hub.picked = noop;
+    hub.stoppedFor = function () {
+        return '';
     };
     hub.boostAvailable = boostAvailable;
 
@@ -1365,7 +1369,8 @@
         // empty then, is between two items, not stopped), and so do a Stop between two items and the look for a leftover
         // player before each play.
         var PLAY_SETTLES = 15000;
-        var watchedPm = null, playsUnderWay = [], changeAt = 0, playsAsked = 0, playsNamed = [];
+        var watchedPm = null, playsUnderWay = [], changeAt = 0;
+        var picks = [], picksMade = 0; // see picked
 
         // Until when a change of item is under way at the latest (Date.now's ms), 0 when none is.
         function changeUnderWay() {
@@ -1384,15 +1389,24 @@
             return changeAt > 0;
         }
 
-        // A play asked of playbackManager (o: its options): under way from now, counted (hub.plays), and the items it
-        // names kept for the last 20 (hub.playIds).
-        function playUnderWay(at, o) {
-            playsAsked++;
-            playsNamed.push((o && (o.ids || (o.items || []).map(function (i) { return i && i.Id; }))) || []);
-            if (playsNamed.length > 20) {
-                playsNamed.shift();
+        // What was asked of playbackManager, in order (hub.picks counts it, hub.picksSince lists it, the last 20 kept): each
+        // Stop of what plays, each play, and each move in Jellyfin's queue that goes to an item (DogEar's hooks tell those:
+        // hub.picked). DogEar's own start is overtaken once anything but its own play was asked since. ids: the items it
+        // goes to, as asked (a folder's id, not its files'), none for a Stop.
+        function picked(ids) {
+            picksMade++;
+            picks.push(ids);
+            if (picks.length > 20) {
+                picks.shift();
             }
-            playsUnderWay.push(at);
+        }
+
+        // A play asked (o: its options), save a theme song Jellyfin starts for the page shown: nobody picked it
+        // (themeMediaPlayer.js 12.4 lines 41-46, the only play with enableRemotePlayers false).
+        function playPicked(o) {
+            if (!o || o.enableRemotePlayers !== false) {
+                picked((o && (o.ids || (o.items || []).map(function (i) { return i && i.Id; }))) || []);
+            }
         }
 
         // Hooked at DogEar's first start in the page (hub.watch), or at this player's first play, the earliest it can be
@@ -1414,7 +1428,8 @@
                     letGo(pm, 'before play');
                 }
                 var at = Date.now(), m = noteStart(arguments[0], beginMove()), result;
-                playUnderWay(at, arguments[0]);
+                playsUnderWay.push(at);
+                playPicked(arguments[0]);
                 stopEnded.forEach(function (s) { s.old = true; }); // see endedFor
                 pauseNext = false;
                 var settled = m.settle = function () { // m.settle: see gaveWayFor
@@ -1451,7 +1466,6 @@
             };
             events.on(pm, 'playbackstop', function (e, info) {
                 if (info && info.nextItem) {
-                    moveTaken();
                     changeAt = Date.now();
                     named = info.nextItem.item || info.nextItem;
                     letGoChange = stoppedForAnother(pm, info);
@@ -1596,10 +1610,7 @@
         // What a report of playbackManager's does first (see watchPlaybackManager).
         var firstOn = {
             playbackcancelled: cancelledAfterLetGo,
-            playbackstart: function (pm, player) {
-                giveWay(pm, player);
-                moveTaken();
-            }
+            playbackstart: giveWay
         };
 
         // ---- a stop between two items
@@ -1646,7 +1657,6 @@
         // item: 12.4 lines 3600-3606). A stop naming nothing leaves the change and its item as noted.
         var named = null;
         var stopEnded = []; // the changes Stops ended ({ item, at, old }): a play of such an item on its way isn't played
-        var lastMove = 0, moveAsked = 0; // hub.lastMove, and one asked whose change of item hasn't come yet (moveTaken)
         var move = null; // the latest move under way ({ at, stopped }): once a Stop came, its play isn't played
 
         // A move begins (playbackManager.play is watched in "changes of item"): a Stop before it no longer holds a play
@@ -1668,6 +1678,7 @@
         function endChange() {
             var m = moveUnderWay();
             lastStop = Date.now();
+            picked([]);
             pauseNext = false;
             if (!changeUnderWay() && !m) {
                 return false;
@@ -1829,21 +1840,11 @@
                 var fn = pm[name];
                 if (typeof fn === 'function') {
                     pm[name] = function () {
-                        var at = beginMove().at;
-                        // A Next with a change past its stop is jellyfin-web's own, going on at an item's end
-                        // (onPlaybackStopped, 12.4 lines 3578 and 3599).
-                        moveAsked = name === 'nextTrack' && changePastStop() ? 0 : at;
+                        beginMove();
                         return fn.apply(this, arguments);
                     };
                 }
             });
-        }
-
-        // The listener's move takes: another item stops for its own, or it starts. One with nothing to go to (Next at the
-        // queue's end) never does.
-        function moveTaken() {
-            lastMove = moveAsked || lastMove;
-            moveAsked = 0;
         }
 
         // ---- a stop during a stream change
@@ -2239,22 +2240,25 @@
             return lastStop;
         };
 
-        // When the listener's last move in Jellyfin's queue (Next, Previous, a queue entry picked) that went to an item
-        // was asked (Date.now's ms), 0 if none was: they went on from any start of DogEar's asked before it.
-        hub.lastMove = function () {
-            return lastMove;
+        // How many picks playbackManager was asked for since it is watched, and those after the nth, each the ids of its
+        // items (see picked). hub.picked: DogEar's hooks tell a move in Jellyfin's queue that they pass on.
+        hub.picks = function () {
+            return picksMade;
+        };
+        hub.picksSince = function (n) {
+            return n < picksMade ? picks.slice(-(picksMade - n)) : [];
+        };
+        hub.picked = picked;
+
+        // The id of the item the change of item past its stop goes to, '' with none: jellyfin-web's own nextTrack, going on
+        // at an item's end, goes to that item (onPlaybackStopped, 12.4 lines 3578 and 3599).
+        hub.stoppedFor = function () {
+            return changePastStop() && named && named.Id || '';
         };
 
-        // How many plays playbackManager was asked for since this player's first play: a play asked after a start of
-        // DogEar's own may be the one that lands in its place.
-        hub.plays = function () {
-            return playsAsked;
-        };
-
-        // The ids of the items the nth of those plays named (ids or items, as asked: a folder's id, not its files'), none
-        // for one older than the last 20.
-        hub.playIds = function (n) {
-            return playsNamed[playsNamed.length - 1 - (playsAsked - n)] || [];
+        // When the player's last start was asked of it (its play(), Date.now's ms), a change of the stream playing aside.
+        hub.startedAt = function () {
+            return startAskedAt;
         };
 
         // DogEar's own start is about to ask playbackManager for its play: watched from now, so that the page's first

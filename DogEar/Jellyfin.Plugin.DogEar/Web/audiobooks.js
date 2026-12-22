@@ -44,11 +44,12 @@
         hub.item = hub.element = hub.position = function () { return null; };
         hub.fileLength = function () { return 0; };
         hub.rate = function () { return 1; };
-        hub.seek = hub.setRate = hub.setGain = hub.watch = function () {};
+        hub.seek = hub.setRate = hub.setGain = hub.watch = hub.picked = function () {};
         hub.boost = hub.boostOn = hub.wake = hub.boostAvailable = hub.changing = hub.seeking = hub.moving = function () { return false; };
         hub.contextState = function () { return 'none'; };
-        hub.lastStop = hub.lastMove = hub.plays = function () { return 0; };
-        hub.playIds = function () { return []; };
+        hub.lastStop = hub.picks = hub.startedAt = function () { return 0; };
+        hub.picksSince = function () { return []; };
+        hub.stoppedFor = function () { return ''; };
     }
 
     function jellyfin(part) {
@@ -574,6 +575,10 @@
         }
     }
 
+    function repeatOf(pm) {
+        return pm && typeof pm.getRepeatMode === 'function' ? pm.getRepeatMode() : '';
+    }
+
     var MEDIA_ERRORS = { 1: 'aborted', 2: 'network', 3: 'decode', 4: 'source not supported' };
 
     // The player's audio element. Its events are caught at the document (media events don't bubble, but capture sees
@@ -831,11 +836,11 @@
     // Whether a start playBook asked for is still on its way: while the server works out where it starts (20 s at
     // most), then until its first file plays, as long as player.js says the change is under way (changing). A start in
     // the file playing (a bookmark, a place in it) is on its way for as long as the change is: the old stream plays on
-    // meanwhile, until Jellyfin has the server's answer for the new one. A Stop since (Jellyfin's too: player.js tells)
-    // has ended it.
+    // meanwhile, until Jellyfin has the server's answer for the new one. Anything else asked for since has ended it
+    // (overtakenBy).
     function planPending() {
         var p = state.planned;
-        if (!p.over && hub.lastStop() <= p.at
+        if (!p.over && !overtakenBy(p)
             && (p.file ? (p.same || playingId() !== p.file) && changing() : notYet(p.at + PLAN_MS))) {
             return true;
         }
@@ -890,18 +895,36 @@
         }
     }
 
-    // Whether playbackManager was asked for a play naming the start's file beside the start's own, since DogEar sent
-    // it (hub.plays and hub.playIds, against the count before it: the plan's sent, startLocally). The start's own play
-    // is the first counted after that: as it is asked, or later in a SyncPlay group (its request runs jellyfin-web's
-    // play once the group's queue comes back: syncPlay/ui/players/NoActivePlayer.js lines 46 and 64, core/QueueCore.js
-    // line 233, at 12.4). A play of something else doesn't count: the dropped start may still land after it.
+    // What was asked of playbackManager since the start's own play was about to be (planned.sent): how many picks (all), and
+    // how many naming the start's file (ofFile). The first of those is the start's own play: as it is asked, or later in
+    // a SyncPlay group (its request runs jellyfin-web's play once the group's queue comes back:
+    // syncPlay/ui/players/NoActivePlayer.js lines 46 and 64, core/QueueCore.js line 233, at 12.4).
+    function picksOver(p) {
+        var picks = hub.picksSince(p.sent || 0); // none counted before the page's first start
+        var ofFile = picks.filter(function (ids) {
+            return ids.some(function (id) { return normId(id) === p.file; });
+        });
+        return { all: picks.length, ofFile: ofFile.length };
+    }
+
+    // Whether another play naming the start's file was asked since its own. A play of something else doesn't count: the
+    // dropped start may still land after it.
     function playedSince(p) {
-        for (var n = (p.sent || 0) + 2; n <= hub.plays(); n++) {
-            if (hub.playIds(n).map(normId).indexOf(p.file) >= 0) {
-                return true;
-            }
-        }
-        return false;
+        return picksOver(p).ofFile > 1;
+    }
+
+    // Whether the listener asked for anything since the start (a Stop, a play, a pick in Jellyfin's queue, or, once the
+    // server has answered, a Next or Previous that goes somewhere: hookPlayer), Jellyfin's own controls and pages
+    // included: the start is over then, neither played nor sent again.
+    function overtakenBy(p) {
+        var picks = picksOver(p);
+        return picks.all > Math.min(picks.ofFile, 1);
+    }
+
+    // The start's own play is about to be asked (or the server asked where it starts): what is asked from now on counts.
+    function countPicks(p) {
+        hub.watch(); // from the page's first start on
+        p.sent = hub.picks();
     }
 
     // Whether jellyfin-web is changing items, as player.js tells (hub.changing: from playbackManager.play until it
@@ -1499,7 +1522,7 @@
     // repeat one plays the file again), or null. Read only at the moments it matters (upNextFree, creditsEnd).
     function queuedAfterBook() {
         var pm = localPlayer();
-        var repeat = pm && typeof pm.getRepeatMode === 'function' ? pm.getRepeatMode() : '';
+        var repeat = repeatOf(pm);
         return queueOf(pm).then(function (q) {
             if (!q || repeat === 'RepeatOne') {
                 return null;
@@ -1843,10 +1866,10 @@
         hub.wake('play pressed');
         var pressedAt = Date.now();
         // Overtaken before the server has answered: by a newer start, by DogEar's Stop or the book's end (dropPlan), or
-        // by a Stop from Jellyfin's own controls or a remote (player.js tells when playbackManager was last asked to
-        // stop).
+        // by anything asked of Jellyfin meanwhile (overtakenBy).
+        countPicks(planned);
         var overtaken = function () {
-            return state.planned !== planned || planned.dropped || hub.lastStop() > pressedAt;
+            return state.planned !== planned || planned.dropped || overtakenBy(planned);
         };
         diag('play', { book: bookId, local: !!pm, q: q, online: navigator.onLine, connection: connectionOpen() });
         var send = function () { return api.post('Books/' + bookId + '/Play', q, undefined, true); };
@@ -1956,10 +1979,9 @@
         var files = (plan.ItemIds || []).map(normId);
         var queued = queuedWithBook(pm, files); // read before the play replaces Jellyfin's queue
         // Its new queue resets the repeat mode too (`playqueuemanager.js:42` at 12.4, setPlaylist): read now, put back below.
-        var repeat = typeof pm.getRepeatMode === 'function' && pm.getRepeatMode(), setBefore = repeatSet;
+        var repeat = repeatOf(pm), setBefore = repeatSet;
         try {
-            hub.watch(); // from the page's first start on
-            planned.sent = hub.plays(); // the plays asked before this one, for stopDropped
+            countPicks(planned);
             var r = pm.play({ ids: plan.ItemIds, serverId: client().serverId(), startIndex: plan.StartIndex || 0, startPositionTicks: plan.StartPositionTicks || 0 });
             var played = Promise.resolve(r).then(function () { return true; }, function (e) {
                 playFailed(e);
@@ -2126,8 +2148,8 @@
 
     // A start playBook asked for is watched (its record's watch, state.planned.watch) from its plan until the player
     // has told how it went (onStarted), a minute at most: {plan, retry, file (the one it starts in), at,
-    // until, loaded, told, started}. One the listener stopped, paused or left in Jellyfin's queue meanwhile isn't
-    // watched, nor one a newer start replaced (the newer start has a record of its own).
+    // until, loaded, told, started}. One the listener stopped, paused or left for something else meanwhile
+    // (overtakenBy) isn't watched, nor one a newer start replaced (the newer start has a record of its own).
     var START_MS = 8000, START_WATCH_MS = 60000;
     var addedTold = false; // the player's reason for adding itself (hub.added) has been reported
 
@@ -2164,10 +2186,8 @@
         if (state.planned.watch !== w || w.told) {
             return;
         }
-        if (Math.max(hub.lastStop(), hub.lastMove()) > w.at) {
-            // Stopped since (Jellyfin's Stop too: the player keeps the start from playing after it), or another item
-            // picked in Jellyfin's queue: not sent over it.
-            state.planned.watch = null;
+        if (overtakenBy(state.planned)) {
+            state.planned.watch = null; // stopped, or something else picked since: not sent over it
             return;
         }
         if (!playingHere()) {
@@ -2177,9 +2197,10 @@
             state.planned.watch = null;
             return;
         }
-        // Only the start's own file is it arriving: another of the book's is the old play (the file it moves from, or the
-        // next, played on into). A start that played on past its own file has been told as it began to play (w.told).
-        if (playingId() === w.file) {
+        // Only a stream of the start's own file asked for since is it arriving: not the old play (of the same file, of the
+        // file it moves from, or of the next, played on into). A start that played on past its own file has been told as
+        // it began to play (w.told).
+        if (playingId() === w.file && hub.startedAt() >= w.at) {
             if (!w.loaded) {
                 w.loaded = true; // there, its start not settled yet: the player tells how it goes
                 setTimeout(function () { startTimedOut(w); }, START_MS);
@@ -2193,8 +2214,7 @@
             state.planned.watch = null; // there, then gone before it started: stopped, not sent again
             return;
         }
-        // Until jellyfin-web gives up at the latest, or a move asked since has gone somewhere (hub.lastMove) or nowhere.
-        var underWay = Math.max(hub.changing() - Date.now(), hub.moving() > w.at ? START_MS : 0);
+        var underWay = hub.changing() - Date.now(); // until jellyfin-web gives up at the latest
         if (underWay > 0) {
             setTimeout(function () { startTimedOut(w); }, underWay);
             return;
@@ -3066,6 +3086,14 @@
             pm[name] = function () {
                 prevPress = false;
                 var next = name === 'nextTrack', args = arguments, move = next ? nextChapter : prevChapter;
+                var pass = function () {
+                    // While the server answers a start of DogEar's, a Next or Previous doesn't overtake it: the start plays.
+                    var answering = planPending() && !state.planned.file;
+                    if (!answering) {
+                        tellMove(pm, args[0], function (q) { return next ? nextInQueue(q, repeatOf(pm)) : q.list[q.at - 1]; });
+                    }
+                    return orig.apply(pm, args);
+                };
                 if (audioEl() || remoteOn() || planPending()) {
                     if (chapterNavActive()) {
                         return move();
@@ -3080,14 +3108,37 @@
                         }
                         var at = currentChapter().Index, to = next ? at + 1 : Math.max(at - 1, skipCreditsTo(chapters()));
                         return inQueueOrder(pm, next, to).then(function (ours) {
-                            return !ours ? orig.apply(pm, args) : next ? nextChapter() : goChapter(to);
+                            return !ours ? pass() : next ? nextChapter() : goChapter(to);
                         });
                     }
                 }
-                return orig.apply(pm, args);
+                return pass();
             };
         });
         hookQueuePick(pm);
+    }
+
+    // A move in Jellyfin's queue passed on to jellyfin-web is told to the player as a pick (hub.picked) when it goes to an
+    // item (to: the queue's entry it goes to, or none, as jellyfin-web decides: `playbackmanager.js` 12.4 lines 3097, 3216,
+    // 3241), here and not on a device controlled from here. Not jellyfin-web's own Next, going on at an item's end: its
+    // stop has named that item.
+    function tellMove(pm, player, to) {
+        if (!state.planned.at || !isHere(player || currentPlayer(pm))) {
+            return; // no start of DogEar's to overtake, or another device's move
+        }
+        var stoppedFor = normId(hub.stoppedFor());
+        queueOf(pm).then(function (q) {
+            var entry = q && to(q);
+            if (entry && normId(entry.Id) !== stoppedFor) {
+                hub.picked([entry.Id]);
+            }
+        });
+    }
+
+    // The queue's entry jellyfin-web's Next goes to (playqueuemanager.js 12.4 lines 236-270, getNextItemInfo).
+    function nextInQueue(q, repeat) {
+        var at = repeat === 'RepeatOne' ? q.at : q.at + 1;
+        return q.list[repeat === 'RepeatAll' && at >= q.list.length ? 0 : at];
     }
 
     // A file of the paused book picked in Now Playing's queue (`playbackmanager.js` setCurrentPlaylistItem, 12.4 line
@@ -3112,15 +3163,20 @@
         };
         pm.setCurrentPlaylistItem = function (playlistItemId, player) {
             var args = arguments;
-            if (!ours(player)) {
+            var picked = function (q) { return q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0]; };
+            var pass = function () {
+                tellMove(pm, player, picked);
                 return orig.apply(pm, args);
+            };
+            if (!ours(player)) {
+                return pass();
             }
             return queueOf(pm).then(function (q) {
-                var entry = q && q.list.filter(function (e) { return e.PlaylistItemId === playlistItemId; })[0];
+                var entry = q && picked(q);
                 // ours read again once the queue is in: another plugin's getPlaylist may take its time
                 var file = q && q.at >= 0 && entry && ours(player) ? fileIndexOf(normId(entry.Id)) : -1;
                 if (file < 0) {
-                    return orig.apply(pm, args);
+                    return pass();
                 }
                 seekBook(fileStart(file));
             });

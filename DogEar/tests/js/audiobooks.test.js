@@ -9683,6 +9683,112 @@ run(async () => {
             second && plays.length === 1 && song() === songs[1] && playingItem(t) === null, { second, plays: plays.length, song: song(), item: playingItem(t) });
         t.w.close();
     }
+    // The start watch rebuilt (dogear-start-lost-same-file's four gaps): what counts is a stream of the start's file asked
+    // for since, and whether anything else was asked of playbackManager since.
+    {
+        // Gap 1: a start in the file already playing (the book page's Play from beginning) whose play never comes: the old
+        // stream isn't it arriving, so it is sent again, and plays.
+        const { w, doc, hub, pm } = await setup('#/home');
+        await addAudio(w, 'aaaa1111aaaa1111aaaa1111aaaa1111', 200);
+        await wait(1300);
+        w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
+        await wait(800);
+        const plays = recordPlays(pm);
+        pm.hold('items');
+        doc.querySelector('.abp-book [data-act="restart"]').click();
+        await wait(50);
+        doc.querySelector('.abp-confirm [data-id="ok"]').click();
+        await waitFor(() => pm.held('items') === 1, 3000);
+        const same = plays.length === 1 && hub.item().Id === plays[0].ids[0];
+        const streams = pm.streamInfos.length;
+        pm.unhold('items');
+        await waitFor(() => pm.streamInfos.length > streams, 30000);
+        await wait(1000);
+        check('start watch: a start in the file already playing whose play never comes: sent again, and plays',
+            same && plays.length === 2 && pm.streamInfos.length === streams + 1 && !!hub.item() && hub.item().Id === 'aaaa1111aaaa1111aaaa1111aaaa1111',
+            { same, plays: plays.length, streams: pm.streamInfos.length - streams });
+        w.close();
+    }
+    {
+        // Gap 2: a song played from Jellyfin's pages over a book whose play never comes: the book isn't sent over it.
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true } });
+        await wait(900);
+        const plays = recordPlays(t.pm);
+        t.pm.hold('items');
+        await playFromLibrary(t.doc, 'book1');
+        await waitFor(() => t.pm.held('items') === 1, 3000);
+        t.pm.unhold('items');
+        await wait(500);
+        await t.pm.play({ items: [t.itemFor(SONG)] });
+        await wait(40000);
+        const song = (t.pm.currentItem(t.pm.jellyfinPlayer) || {}).Id;
+        check('start watch: a song picked from Jellyfin\'s pages over a book whose play never came: it plays on, the book isn\'t sent again',
+            plays.length === 2 && song === SONG && playingItem(t) === null, { plays: plays.length, song, item: playingItem(t) });
+        t.w.close();
+    }
+    // Gap 3: while the server still answers a chapter picked in DogEar (1.5 s), a file picked in Jellyfin's queue, or
+    // another item played from Jellyfin's pages: that plays on, the chapter isn't played over it.
+    for (const [what, go] of [
+        ['a file picked in Jellyfin\'s queue', t => pickInQueue(t, 2)],
+        ['a file played from Jellyfin\'s pages', t => { t.pm.play({ items: [t.itemFor(multiFiles[2].ItemId)] }); }]
+    ]) {
+        const t = await setup('#/home', { __play: placedPlay });
+        await addAudio(t.w, multiFiles[1].ItemId, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        const plays = recordPlays(t.pm);
+        t.doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await wait(500);
+        const early = plays.length === 0;
+        await go(t);
+        await wait(4000);
+        const shown = t.doc.querySelector('.abp-player .abp-chapter-name').textContent;
+        check(`start watch: ${what} while the server answers DogEar's start: DogEar's player shows it, not the start's place`,
+            shown.startsWith('Part 3'), shown);
+        await wait(16000);
+        check(`start watch: ${what} while the server answers DogEar's start: it plays on, the start isn't played over it`,
+            early && !plays.some(p => p.ids) && playingItem(t) === multiFiles[2].ItemId, { early, plays: plays.length, item: playingItem(t) });
+        t.w.close();
+    }
+    {
+        // A theme song Jellyfin starts for a page shown meanwhile (themeMediaPlayer.js 12.4 lines 41-46) isn't the listener's
+        // pick: the book pressed plays all the same.
+        const t = await setup('#/home', { __play: placedPlay, __pm: { jellyfinPlayer: true } });
+        await wait(900);
+        await playFromLibrary(t.doc, 'book2');
+        await wait(300);
+        t.pm.play({ items: [t.itemFor(SONG)], aspectRatio: 'cover', fullscreen: false, enableRemotePlayers: false });
+        await wait(6000);
+        check('start watch: a theme song started while the server answers DogEar\'s start: the book plays',
+            playingItem(t) === multiFiles[0].ItemId, playingItem(t));
+        t.w.close();
+    }
+    {
+        // Gap 4: a chapter's play stops the old file, then never comes (the server never says how to stream it), and a
+        // Next with nothing to go to was pressed before that stop: the Next isn't what the stop is for, so the chapter
+        // is sent again, and plays.
+        const { w, doc, hub, pm } = await setup('#/home', { __play: placedPlay });
+        await addAudio(w, multiFiles[2].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const plays = recordPlays(pm);
+        pm.hold('items');
+        pm.hold('playbackInfo');
+        doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await waitFor(() => pm.held('items') === 1, 3000);
+        pm.unhold('items');
+        await wait(500);
+        pm.nextTrack();
+        await wait(200);
+        pm.release('items');
+        await waitFor(() => pm.held('playbackInfo') === 1, 3000);
+        const gone = !hub.item();
+        pm.unhold('playbackInfo');
+        await waitFor(() => !!hub.item(), 60000);
+        check('start watch: a Next with nothing to go to, then the start\'s own stop of the old file, its play never coming: sent again, and plays',
+            gone && plays.length === 2 && !!hub.item() && hub.item().Id === multiFiles[0].ItemId, { gone, plays: plays.length, item: hub.item() && hub.item().Id });
+        w.close();
+    }
     {
         // A start back into the end of the file before, played out into the file it came from within the 8 s: the
         // player told how it went as it began to play, so it isn't sent again.
@@ -12168,7 +12274,7 @@ run(async () => {
     // (dogear-play-after-stopped-start-stopped): book 2's Part 1 plays, Part 3 is tapped in the chapter list, the server
     // has answered, DogEar's Stop; 2 s on Jellyfin plays Part 3 (the item page's Play): it plays (found: stopped as the
     // dropped start's late play, for 20 s after the Stop). Another play asked of playbackManager since DogEar's own
-    // (hub.plays) is what tells them apart.
+    // (hub.picksSince) is what tells them apart.
     {
         const t = await setup('#/home', { __play: atChapter(multi), __pm: { delay: 400 } });
         await addAudio(t.w, B1, 60);
@@ -12224,14 +12330,14 @@ run(async () => {
         await playFromLibrary(t.doc, 'book2');
         await waitFor(() => posted(t.calls, 'Audiobooks/Books/book2/Play').length === 1);
         await turns();
-        const counted = t.hub.plays();
+        const counted = t.hub.picks();
         t.pm.stop();
         await wait(2000);
         const stopped = !t.hub.item();
         await t.pm.play({ items: [t.itemFor(B1)] });
         await wait(3000);
         check('the page\'s first start: counted, stopped on its way by Jellyfin\'s Stop, then Jellyfin\'s own play of its file 2 s on plays',
-            counted === 1 && stopped && t.hub.plays() === 2 && playingItem(t) === B1 && !t.hub.element().paused, { counted, stopped, item: playingItem(t) });
+            counted === 1 && stopped && t.hub.picks() === 3 && playingItem(t) === B1 && !t.hub.element().paused, { counted, stopped, item: playingItem(t) });
         t.w.close();
     }
     {
