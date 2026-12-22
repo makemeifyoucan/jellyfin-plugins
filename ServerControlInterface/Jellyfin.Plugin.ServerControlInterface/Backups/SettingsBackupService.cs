@@ -61,7 +61,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     {
         // Begun with the stop, and waited for in StopAsync: waiting here would hold back everything else that hears of the
         // stop (Jellyfin's word to its clients, RestartService's note of when it was).
-        _lifetime.ApplicationStopping.Register(() => _stopCopy = TryAsync(_putBack.Stopping() ? SettingsBackupManifest.PutBack : SettingsBackupManifest.Stop, null));
+        _lifetime.ApplicationStopping.Register(() => _stopCopy = Task.Run(() => TryAsync(_putBack.Stopping() ? SettingsBackupManifest.PutBack : SettingsBackupManifest.Stop, null)));
 
         // Every service has stopped by then, and the next start hasn't begun, also in Jellyfin's own restart (12.4's
         // Program.cs:145-163): what is written here is what it reads. StopAsync has waited for the copy.
@@ -193,16 +193,21 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     /// <summary>A copy's zip, or null when there is none with this id.</summary>
     public string? FileOf(string id) => _store.Find(id)?.File;
 
-    /// <summary>Deletes a copy; false when there is none with this id.</summary>
-    public bool Delete(string id)
+    /// <summary>Deletes a copy, unless something waits to be put back from it.</summary>
+    public Deletion Delete(string id)
     {
         if (_store.Find(id) is not { } entry)
         {
-            return false;
+            return Deletion.NoCopy;
+        }
+
+        if (_putBack.WaitsFor() == id)
+        {
+            return Deletion.Waits;
         }
 
         _store.Delete(entry);
-        return true;
+        return Deletion.Deleted;
     }
 
     // For what must go on without it: a failure is only logged. Whether the settings are copied (now, or by the newest copy).
@@ -224,6 +229,19 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     private List<SettingsBackupPlugin>? Running()
         => Plugin.Installed(_plugins)?
             .Where(p => p.Instance is not null)
-            .Select(p => new SettingsBackupPlugin { Id = p.Id, Name = p.Name, Version = p.Version.ToString(), File = p.Instance!.GetPluginInfo().ConfigurationFileName }) // checked just above
+            .Select(SettingsBackupPlugin.Of)
             .ToList();
+
+    /// <summary>What came of deleting a copy.</summary>
+    public enum Deletion
+    {
+        /// <summary>It is gone.</summary>
+        Deleted,
+
+        /// <summary>There is none with this id.</summary>
+        NoCopy,
+
+        /// <summary>Something waits to be put back from it.</summary>
+        Waits
+    }
 }

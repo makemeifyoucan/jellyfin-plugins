@@ -55,13 +55,13 @@ public sealed class SettingsPutBackService
     /// <summary>What of a copy can be put back now, or null when there is no such copy or it can't be read.</summary>
     public async Task<SettingsBackupChoices?> ChoicesAsync(string id, CancellationToken cancellationToken)
     {
-        if (_store.Find(id) is not { } entry || _store.Read(entry) is not { } copy || _store.ReadFiles(entry, copy) is not { } then)
+        if (_store.Open(id) is not { } copy)
         {
             return null;
         }
 
         var now = await NowAsync(cancellationToken).ConfigureAwait(false);
-        return new SettingsBackupChoices { Id = id, ServerVersion = copy.ServerVersion, ServerVersionNow = now.ServerVersion, Parts = SettingsPutBackRules.Choices(copy, then, now) };
+        return new SettingsBackupChoices { ServerVersion = copy.Manifest.ServerVersion, ServerVersionNow = now.ServerVersion, Parts = SettingsPutBackRules.Choices(copy.Manifest, copy.Files, now) };
     }
 
     /// <summary>Has these files of a copy put back at the next stop. All of them or none: one that can't be refuses the rest.</summary>
@@ -85,8 +85,14 @@ public sealed class SettingsPutBackService
                 return SettingsPutBackAnswer.AnotherWaits;
             }
 
-            var request = new SettingsPutBackRequest { Backup = id, CopyUtc = entry.CreatedUtc, AskedUtc = DateTime.UtcNow, By = by, Files = parts.Where(p => files.Contains(p.Path)).ToList() };
-            return JsonStateFile.Write(_file, request, _logger) ? SettingsPutBackAnswer.Waits : SettingsPutBackAnswer.NotSaved;
+            var request = new SettingsPutBackRequest { Backup = id, CopyUtc = entry.CreatedUtc, Files = parts.Where(p => files.Contains(p.Path)).ToList() };
+            if (!JsonStateFile.Write(_file, request, _logger))
+            {
+                return SettingsPutBackAnswer.NotSaved;
+            }
+
+            _logger.LogInformation("Server Control Interface: {By} asked to put back {Count} settings files from {Backup} at the next stop", by ?? "an API key", request.Files.Count, id);
+            return SettingsPutBackAnswer.Waits;
         }
     }
 
@@ -166,16 +172,16 @@ public sealed class SettingsPutBackService
         }
 
         var now = await NowAsync(cancellationToken).ConfigureAwait(false);
-        var copy = _store.Find(request.Backup) is { } entry && _store.Read(entry) is { } manifest && _store.ReadFiles(entry, manifest) is { } files ? (Manifest: manifest, Files: files) : default;
-        // Asked again: a request a stop missed can wait across an update of Jellyfin, or a plugin's removal.
-        var choices = copy.Files is null ? new() : SettingsPutBackRules.Choices(copy.Manifest, copy.Files, now);
+        var copy = _store.Open(request.Backup);
         try
         {
             foreach (var file in request.Files.Where(f => f.State == SettingsPutBackFile.Waiting))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var part = choices.Find(c => c.Files.Contains(file.Path));
-                file.Why = part is null ? SettingsBackupChoice.Damaged : part.Blocked ?? (Write(file.Path, SettingsPutBackRules.Content(file.Path, copy.Files![file.Path], now)) ? null : SettingsPutBackFile.NotWritten); // a part is the copy's
+                // Asked again: a request a stop missed can wait across an update of Jellyfin, or a plugin's removal.
+                file.Why = copy is null ? SettingsBackupChoice.Damaged
+                    : SettingsPutBackRules.Blocked(file.Path, copy.Manifest, copy.Files, now)
+                    ?? (Write(file.Path, SettingsPutBackRules.Content(file.Path, copy.Files[file.Path], now)) ? null : SettingsPutBackFile.NotWritten);
                 file.State = file.Why is null ? SettingsPutBackFile.Back : SettingsPutBackFile.Failed;
                 Save(request); // each as it is done: a stop killed here goes on after it at the next
             }
@@ -221,10 +227,9 @@ public sealed class SettingsPutBackService
             .Where(p => p.Manifest.Status != PluginStatus.Deleted)
             .OrderByDescending(p => p.Instance is not null).ThenByDescending(p => p.Version)
             .DistinctBy(p => p.Id)
-            .Select(p => new SettingsBackupPlugin { Id = p.Id, Name = p.Name, Version = p.Version.ToString(), File = p.Instance?.GetPluginInfo().ConfigurationFileName })
+            .Select(SettingsBackupPlugin.Of)
             .ToList();
         var (files, _) = await SettingsFiles.ReadAsync(_paths, cancellationToken).ConfigureAwait(false);
-        var libraries = Directory.Exists(_paths.DefaultUserViewsPath) ? Directory.GetDirectories(_paths.DefaultUserViewsPath).Select(d => Path.GetFileName(d)) : Array.Empty<string>();
-        return new SettingsNow(_host.ApplicationVersionString, plugins, libraries.ToHashSet(StringComparer.Ordinal), files.ToDictionary(f => f.Path, f => f.Bytes, StringComparer.Ordinal));
+        return new SettingsNow(_host.ApplicationVersionString, plugins, SettingsFiles.Libraries(_paths).ToHashSet(StringComparer.Ordinal), files.ToDictionary(f => f.Path, f => f.Bytes, StringComparer.Ordinal));
     }
 }

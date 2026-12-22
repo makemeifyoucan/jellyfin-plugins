@@ -1,5 +1,5 @@
 'use strict';
-// What the plugin's live tools share (live-pages.js, live-updates.js, live-backups.js, live-restart.js, live-maintenance.js, maintenance.js): the server
+// What the plugin's live tools share (live-pages.js, live-updates.js, live-backups.js, live-putback.js, live-restart.js, live-maintenance.js, maintenance.js): the server
 // tools/live-server.sh started, its checks' output, its API as a device of its own, the shared live media's movies,
 // and signing in through the real web client.
 const fs = require('fs');
@@ -46,10 +46,10 @@ function apiAs(defaultDevice) {
 
 const adminToken = api => api('POST', '/Users/AuthenticateByName', { body: { Username: 'admin', Pw: PASSWORD } }).then(r => r.AccessToken);
 
-// Asks Jellyfin to restart and waits until it answers again: whether it did, within a minute.
-async function restarted(api, token) {
+// Has Jellyfin restarted (asked through its API, or as given) and waits until it answers again: whether it did, within a minute.
+async function restarted(api, token, ask = () => api('POST', '/System/Restart', { token })) {
     const before = (await api('GET', '/ServerControlInterface/Ping')).bootId;
-    await api('POST', '/System/Restart', { token });
+    await ask();
     for (let i = 0; i < 120; i++) {
         await sleep(500);
         if (await api('GET', '/ServerControlInterface/Ping').then(p => p.ready && p.bootId !== before, () => false)) { return true; }
@@ -81,6 +81,12 @@ function pageErrors(page) {
     return errors;
 }
 
+// The Settings backups page, its copies listed.
+async function openBackups(page) {
+    await page.goto(BASE + '#/configurationpage?name=ServerControlBackups', { waitUntil: 'networkidle' });
+    await page.waitForSelector('#sciCopies table', { timeout: 15000 });
+}
+
 // The shared live media's movies (README, *Checking the plugins in a real Jellyfin*): the files and the Movies library,
 // scanned to the end, made or added only when missing; then each item's id by its path under media/.
 function liveMovies() {
@@ -107,5 +113,5 @@ async function signIn(page, name = 'admin', pw = PASSWORD) {
 }
 
 module.exports = {
-    SERVER, BASE, PASSWORD, LIVE_DIR, DEVICES, check, finish, sleep, auth, apiAs, adminToken, restarted, MANIFEST, PROBE, probes, installOlderProbe, removeProbe, pageErrors, liveMovies, signIn
+    SERVER, BASE, PASSWORD, LIVE_DIR, DEVICES, check, finish, sleep, auth, apiAs, adminToken, restarted, MANIFEST, PROBE, probes, installOlderProbe, removeProbe, pageErrors, openBackups, liveMovies, signIn
 };

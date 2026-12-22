@@ -65,14 +65,19 @@ public sealed class SettingsBackupStore
         }
     }
 
-    /// <summary>The files in a copy, by path, but for those that aren't what was copied; null when it can't be read.</summary>
-    public Dictionary<string, byte[]>? ReadFiles(Entry entry, SettingsBackupManifest copy)
+    /// <summary>The copy with this id and everything in it, or null when there is none or it can't be read.</summary>
+    public Copy? Open(string id)
     {
+        if (Find(id) is not { } entry || Read(entry) is not { } manifest)
+        {
+            return null;
+        }
+
         try
         {
             using var zip = ZipFile.OpenRead(entry.File);
             var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-            foreach (var file in copy.Files.Where(f => f.Size <= SettingsFiles.MaxSize))
+            foreach (var file in manifest.Files.Where(f => f.Size <= SettingsFiles.MaxSize))
             {
                 if (zip.GetEntry(file.Path) is not { } packed || packed.Length != file.Size)
                 {
@@ -88,7 +93,7 @@ public sealed class SettingsBackupStore
                 }
             }
 
-            return files;
+            return new Copy(entry, manifest, files);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -179,4 +184,10 @@ public sealed class SettingsBackupStore
 
     /// <summary>A copy on disk, as its name tells it.</summary>
     public sealed record Entry(string Id, string File, int Number, DateTime CreatedUtc, string Kind);
+
+    /// <summary>A copy, opened.</summary>
+    /// <param name="Entry">Which one.</param>
+    /// <param name="Manifest">What it says it holds.</param>
+    /// <param name="Files">What is in it, by path; a file that isn't what was copied is not there.</param>
+    public sealed record Copy(Entry Entry, SettingsBackupManifest Manifest, IReadOnlyDictionary<string, byte[]> Files);
 }

@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
-const { BASE, DEVICES, check, finish, sleep, apiAs, adminToken, pageErrors, liveMovies, signIn } = require('./live-common.js');
+const { DEVICES, check, finish, apiAs, adminToken, restarted, pageErrors, openBackups, liveMovies, signIn } = require('./live-common.js');
 
 const out = path.resolve(process.argv[2] || 'live-putback');
 const after = process.argv.includes('--after');
@@ -46,7 +46,6 @@ const told = p => (p ? `${p.DoneUtc ? 'done' : 'waits'} ${p.Missed}: ${p.Files.m
 async function ask(id) {
     const { Parts } = await api('GET', `/ServerControlInterface/Backups/${id}/Parts`, { token });
     await api('POST', `/ServerControlInterface/Backups/${id}/PutBack`, { token, body: Parts.filter(p => PARTS.includes(p.Name)).flatMap(p => p.Files) });
-    return Parts;
 }
 
 async function checkBack(how) {
@@ -57,11 +56,6 @@ async function checkBack(how) {
     check(`${how}: a copy of the settings as they were was made first`, Copies[0].Kind === 'putback', Copies[0].Kind);
 }
 
-async function openPage(page) {
-    await page.goto(BASE + '#/configurationpage?name=ServerControlBackups', { waitUntil: 'networkidle' });
-    await page.waitForSelector('#sciCopies table', { timeout: 15000 });
-}
-
 // The form on a phone, looked at alone; then the whole way on a desktop.
 async function throughThePage(browser) {
     for (const [device, options] of [...DEVICES].reverse()) {
@@ -69,7 +63,7 @@ async function throughThePage(browser) {
         const page = await context.newPage();
         const errors = pageErrors(page);
         await signIn(page);
-        await openPage(page);
+        await openBackups(page);
         await page.locator('[data-putback]').first().click();
         const form = page.locator('[data-putbackform]');
         await form.waitFor({ timeout: 15000 });
@@ -92,15 +86,9 @@ async function restartFromThePage(page, form) {
     const now = await read();
     check('desktop: asked for, it waits and says so, and nothing has changed yet', /^Waiting for a restart: General, Library Movies, TMDb, from the copy/.test(await page.textContent('#sciWaitingText')) && Object.values(now).every(v => v === SINCE), JSON.stringify(now));
     await page.screenshot({ path: path.join(out, 'desktop-putback-waiting.png'), fullPage: true });
-    const boot = (await api('GET', '/ServerControlInterface/Ping')).bootId;
     await page.click('#sciRestart');
     await page.locator('.sciDialog').waitFor({ timeout: 5000 });
-    await page.locator('.sciDialog [data-act="go"]').click();
-    let back = false;
-    for (let i = 0; i < 120 && !back; i++) {
-        await sleep(500);
-        back = await api('GET', '/ServerControlInterface/Ping').then(p => p.ready && p.bootId !== boot, () => false);
-    }
+    check('desktop: Restart… and Restart now in the dialog: Jellyfin is back within a minute', await restarted(api, token, () => page.locator('.sciDialog [data-act="go"]').click()));
     await checkBack('Jellyfin\'s own restart');
     // The page reloads itself once Jellyfin is back (the plugin's setting, on by default).
     const said = await page.waitForFunction(() => /^Put back .*: General, Library Movies, TMDb, from the copy/.test((document.querySelector('#sciWaitingText') || {}).textContent), null, { timeout: 30000, polling: 250 }).then(() => true, () => false);

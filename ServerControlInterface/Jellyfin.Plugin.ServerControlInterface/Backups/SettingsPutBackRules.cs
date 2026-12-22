@@ -37,6 +37,7 @@ public static class SettingsPutBackRules
                     Name = g.Key.Part.Name,
                     Files = g.Select(f => f.Path).ToList(),
                     Blocked = g.Key.Blocked,
+                    MovesServer = g.Any(f => f.Path == SettingsFiles.ConfigPrefix + "network.xml"),
                     Same = g.Key.Blocked is null && g.All(f => Same(f.Path, then[f.Path], now))
                 };
                 if (g.Key.Plugin is { } file && Installed(file, copy, now) is { } plugin && Ran(file, copy)?.Version is { } version && version != plugin.Version)
@@ -75,7 +76,8 @@ public static class SettingsPutBackRules
         return stream.ToArray();
     }
 
-    private static string? Blocked(string path, SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
+    /// <summary>Why a file of a copy can't be put back (<see cref="SettingsBackupChoice.Blocked"/>), or null when it can.</summary>
+    public static string? Blocked(string path, SettingsBackupManifest copy, IReadOnlyDictionary<string, byte[]> then, SettingsNow now)
     {
         if (path is SettingsFiles.ConfigPrefix + "database.xml" or SettingsFiles.ConfigPrefix + "migrations.xml")
         {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using MediaBrowser.Common.Plugins;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 
@@ -58,6 +59,10 @@ public sealed class SettingsBackupPlugin
 
     /// <summary>Gets or sets its settings file's name in plugins/configurations, or null when it has none.</summary>
     public string? File { get; set; }
+
+    /// <summary>One of Jellyfin's plugins; one that doesn't run doesn't say which its settings file is.</summary>
+    public static SettingsBackupPlugin Of(LocalPlugin plugin)
+        => new() { Id = plugin.Id, Name = plugin.Name, Version = plugin.Version.ToString(), File = plugin.Instance?.GetPluginInfo().ConfigurationFileName };
 }
 
 /// <summary>A file in the copy.</summary>

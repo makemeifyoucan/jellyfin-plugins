@@ -78,9 +78,9 @@
             var page = document.querySelector('#SciBackupsPage');
             var report = null;
             var asked = 0; // the latest request for the copies: an older one still out isn't drawn
-            var opened = null; // the copy whose form is open
-            var parts = null; // what of it can be put back, once the server has said; null for its Delete form
-            var ticked = {}; // the parts ticked there, by their place in the list
+            // The form that is open: { id: its copy, parts: what of it can be put back (none for a Delete form), ticked: which of
+            // those are, by their place in the list }.
+            var form = null;
 
             function q(id) { return page.querySelector('#' + id); }
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -160,7 +160,7 @@
             // ---------------- Putting back
 
             // Why a part can't be put back, after its name.
-            function because(why) {
+            function because(why, parts) {
                 switch (why) {
                     case 'version': return 'this copy is from Jellyfin ' + parts.ServerVersion + ', and ' + parts.ServerVersionNow + ' runs now';
                     case 'never': return 'has to match the server\'s database';
@@ -170,44 +170,53 @@
                 }
             }
 
-            function box(p, i) {
+            function box(p, i, ticked) {
                 var notes = [p.Same ? 'Same as now' : 'Changed since'];
                 if (p.VersionNow) { notes.push('from version ' + p.Version + '; ' + p.VersionNow + ' is installed now'); }
-                if (list(p.Files).indexOf('config/network.xml') >= 0) { notes.push('the server\'s address or port may change'); }
+                if (p.MovesServer) { notes.push('the server\'s address or port may change'); }
                 return '<div class="checkboxContainer checkboxContainer-withDescription"><label><input is="emby-checkbox" type="checkbox" data-part="' + i + '"' + (ticked[i] ? ' checked' : '') + '><span>' + esc(p.Name) + '</span></label>' +
                     '<div class="fieldDescription checkboxFieldDescription">' + esc(notes.join(' · ')) + '</div></div>';
             }
 
+            // The names of these, each once, by what they have under a key.
+            function byReason(items, key, name) {
+                var by = {};
+                items.forEach(function (x) {
+                    var names = by[x[key]] = by[x[key]] || [];
+                    if (names.indexOf(x[name]) < 0) { names.push(x[name]); }
+                });
+                Object.keys(by).forEach(function (k) { by[k] = by[k].join(', '); });
+                return by;
+            }
+
             function putBackForm(c) {
-                var all = list(parts.Parts), can = all.filter(function (p) { return !p.Blocked; }), whys = {};
-                all.forEach(function (p) { if (p.Blocked) { (whys[p.Blocked] = whys[p.Blocked] || []).push(p.Name); } });
+                var all = list(form.parts.Parts), can = all.filter(function (p) { return !p.Blocked; });
+                var whys = byReason(all.filter(function (p) { return p.Blocked; }), 'Blocked', 'Name');
                 return '<form data-putbackform><p>' + esc(can.length ? 'Put back from the copy made ' + made(c) + ', when Jellyfin next restarts or stops. The settings as they are then are copied first.'
                     : 'Nothing in the copy made ' + made(c) + ' can be put back.') + '</p>' +
-                    all.map(function (p, i) { return p.Blocked ? '' : box(p, i); }).join('') +
-                    Object.keys(whys).map(function (why) { return second('Can\'t be put back: ' + whys[why].join(', ') + ' (' + because(why) + ')'); }).join('') +
+                    all.map(function (p, i) { return p.Blocked ? '' : box(p, i, form.ticked); }).join('') +
+                    Object.keys(whys).map(function (why) { return second('Can\'t be put back: ' + whys[why] + ' (' + because(why, form.parts) + ')'); }).join('') +
                     '<div class="sciButtons">' + (can.length ? '<button is="emby-button" type="submit" class="raised button-submit"><span>Put back at the next restart</span></button>' : '') +
                     '<button is="emby-button" type="button" class="raised" data-keep><span>Close</span></button></div></form>';
             }
 
             // What waits to be put back, or what the last stop that did came to.
             function notice() {
-                var p = report && report.PutBack, waiting = waits(), names = {}, said = [];
+                var p = report && report.PutBack, waiting = waits(), said = [];
                 q('sciWaiting').classList.toggle('hide', !p);
                 if (!p) { return; }
-                function named(state, why) {
-                    return list(p.Files).filter(function (f) { return f.State === state && (!why || f.Why === why); }).map(function (f) { return f.Part; })
-                        .filter(function (n, i, a) { return a.indexOf(n) === i; }).join(', ');
-                }
+                var from = ', from the copy made ' + time(p.CopyUtc) + '.', by = byReason(list(p.Files), 'State', 'Part');
+                var whys = byReason(list(p.Files).filter(function (f) { return f.State === 'failed'; }), 'Why', 'Part');
                 if (waiting) {
-                    said.push('<p><span class="sciDot"></span>' + esc('Waiting for a restart: ' + named('waiting') + ', from the copy made ' + time(p.CopyUtc) + '.') + '</p>');
+                    said.push('<p><span class="sciDot"></span>' + esc('Waiting for a restart: ' + by.waiting + from) + '</p>');
                     if (p.Missed === 'copy') { said.push('<p>The last stop didn\'t put it back: the settings as they were couldn\'t be copied first. The server\'s log says why. The next stop tries again.</p>'); }
                     if (p.Missed === 'cut') { said.push('<p>The last stop ended before it was done. The next one goes on with it.</p>'); }
+                    if (by.back) { said.push('<p>' + esc('Back already: ' + by.back + '.') + '</p>'); }
+                } else if (by.back) {
+                    said.push('<p>' + esc('Put back ' + time(p.DoneUtc) + ': ' + by.back + from) + '</p>');
                 }
-                if (named('back')) { said.push('<p>' + esc((waiting ? 'Back already: ' : 'Put back ' + time(p.DoneUtc) + ': ') + named('back') + (waiting ? '.' : ', from the copy made ' + time(p.CopyUtc) + '.')) + '</p>'); }
-                list(p.Files).forEach(function (f) {
-                    if (f.State !== 'failed' || names[f.Why]) { return; }
-                    names[f.Why] = true;
-                    said.push('<p class="sciError">' + esc('Not put back: ' + named('failed', f.Why) + ' (' + failed(f.Why) + ').') + '</p>');
+                Object.keys(whys).forEach(function (why) {
+                    said.push('<p class="sciError">' + esc('Not put back: ' + whys[why] + ' (' + failed(why) + ').') + '</p>');
                 });
                 q('sciWaitingText').innerHTML = said.join('');
                 q('sciRestart').classList.toggle('hide', !waiting);
@@ -227,7 +236,7 @@
                 var copies = list(report && report.Copies), rows = [];
                 copies.forEach(function (c) {
                     rows.push([esc(made(c)), esc(why(c)), esc(c.ServerVersion), changedCell(c), actions(c)]);
-                    if (c.Id === opened) { rows.push([parts ? putBackForm(c) : deleteForm(c)]); }
+                    if (form && c.Id === form.id) { rows.push([form.parts ? putBackForm(c) : deleteForm(c)]); }
                 });
                 q('sciCount').textContent = copies.length === 1 ? '1 copy' : copies.length ? copies.length + ' copies' : 'Copies';
                 q('sciCopies').innerHTML = rows.length ? table(['Made', 'Why', 'Jellyfin', 'What changed', ''], rows)
@@ -247,10 +256,10 @@
                 if (mine !== asked) { return; }
                 var on = document.activeElement && document.activeElement.closest('#sciCopies form button, #sciCopies form input');
                 report = r && typeof r === 'object' ? r : null;
-                if (!copy(opened)) { opened = null; }
+                if (form && !copy(form.id)) { form = null; }
                 draw();
                 if (on) {
-                    (opened ? q('sciCopies').querySelector(on.hasAttribute('data-keep') ? '[data-keep]' : on.hasAttribute('data-part') ? '[data-part="' + on.getAttribute('data-part') + '"]' : '[type="submit"]') : q('sciResult')).focus({ preventScroll: true });
+                    (form ? q('sciCopies').querySelector(on.hasAttribute('data-keep') ? '[data-keep]' : on.hasAttribute('data-part') ? '[data-part="' + on.getAttribute('data-part') + '"]' : '[type="submit"]') : q('sciResult')).focus({ preventScroll: true });
                 }
             }
 
@@ -304,9 +313,13 @@
             function remove(c) {
                 var buttons = q('sciCopies').querySelectorAll('[data-deleteform] button');
                 [].forEach.call(buttons, function (b) { b.disabled = true; });
-                ApiClient.ajax({ type: 'DELETE', url: url(c.Id) }).then(function () { return true; }, function (e) { return !!e && (e.status === 404 || (e.status === 409 && 'waits')); }).then(function (gone) {
-                    opened = null;
-                    say(gone === true ? 'Deleted the copy made ' + made(c) + '.' : gone ? 'The copy wasn\'t deleted: something waits to be put back from it. Restart Jellyfin or cancel that first.' : 'The copy wasn\'t deleted. Try again.', gone !== true);
+                ApiClient.ajax({ type: 'DELETE', url: url(c.Id) }).then(function () { return 404; }, function (e) { return e && e.status; }).then(function (status) {
+                    form = null;
+                    if (status === 404) { // gone, now or before
+                        say('Deleted the copy made ' + made(c) + '.');
+                    } else {
+                        say('The copy wasn\'t deleted' + (status === 409 ? ': something waits to be put back from it. Restart Jellyfin or cancel that first.' : '. Try again.'), true);
+                    }
                     q('sciResult').focus({ preventScroll: true });
                     return load();
                 });
@@ -323,9 +336,7 @@
                 ApiClient.getJSON(url(id, '/Parts')).then(function (r) {
                     done();
                     if (!copy(id)) { return; }
-                    parts = r;
-                    ticked = {};
-                    opened = id;
+                    form = { id: id, parts: r, ticked: {} };
                     draw();
                     q('sciCopies').querySelector('[data-putbackform] input, [data-putbackform] button').focus();
                 }, function (e) {
@@ -335,9 +346,9 @@
                 });
             }
 
-            function putBack(id) {
-                var files = [];
-                list(parts.Parts).forEach(function (p, i) { if (ticked[i]) { files = files.concat(p.Files); } });
+            function putBack() {
+                var files = [], id = form.id;
+                list(form.parts.Parts).forEach(function (p, i) { if (form.ticked[i]) { files = files.concat(p.Files); } });
                 if (!files.length) {
                     say('Tick what to put back first.', true);
                     return;
@@ -345,12 +356,12 @@
                 var mine = ++asked;
                 [].forEach.call(q('sciCopies').querySelectorAll('[data-putbackform] button'), function (b) { b.disabled = true; });
                 ApiClient.ajax({ type: 'POST', url: url(id, '/PutBack'), data: JSON.stringify(files), contentType: 'application/json', dataType: 'json' }).then(function (r) {
-                    opened = parts = null;
+                    form = null;
                     say('Nothing has changed yet: it is put back when Jellyfin restarts.');
                     return mine === asked ? show(mine, r) : load();
                 }, function (e) {
                     var status = e && e.status;
-                    opened = parts = null;
+                    form = null;
                     say(status === 409 ? 'Something waits to be put back already.' : status === 404 ? 'That copy is gone, or damaged.' : status === 400 ? 'The server changed meanwhile, and not all of that can be put back now. Open the form again.'
                         : 'It wasn\'t taken down. Try again.', true);
                     return load();
@@ -362,18 +373,17 @@
                 if (get) { download(get.getAttribute('data-download'), get); }
                 if (back) { choose(back.getAttribute('data-putback'), back); }
                 if (!open && !keep) { return; }
-                var id = open ? open.getAttribute('data-delete') : opened, from = parts ? 'putback' : 'delete';
-                opened = open ? id : null;
-                parts = null;
+                var closed = form;
+                form = open ? { id: open.getAttribute('data-delete') } : null;
                 draw();
-                q('sciCopies').querySelector(open ? '[data-keep]' : '[data-' + from + '="' + id + '"]').focus();
+                q('sciCopies').querySelector(open ? '[data-keep]' : '[data-' + (closed.parts ? 'putback' : 'delete') + '="' + closed.id + '"]').focus();
             });
             q('sciCopies').addEventListener('change', function (e) {
-                if (e.target.hasAttribute('data-part')) { ticked[e.target.getAttribute('data-part')] = e.target.checked; }
+                if (e.target.hasAttribute('data-part')) { form.ticked[e.target.getAttribute('data-part')] = e.target.checked; }
             });
             q('sciCopies').addEventListener('submit', function (e) {
                 e.preventDefault();
-                if (parts) { putBack(opened); } else { remove(copy(opened)); }
+                if (form.parts) { putBack(); } else { remove(copy(form.id)); }
             });
 
             q('sciForget').addEventListener('click', function () {

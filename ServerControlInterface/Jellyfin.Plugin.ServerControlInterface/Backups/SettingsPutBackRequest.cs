@@ -21,11 +21,6 @@ public sealed class SettingsPutBackRequest
     /// <summary>Gets or sets when that copy was made.</summary>
     public DateTime CopyUtc { get; set; }
 
-    public DateTime AskedUtc { get; set; }
-
-    /// <summary>Gets or sets who asked, or null (an API key).</summary>
-    public string? By { get; set; }
-
     /// <summary>Gets or sets when a stop did it, or null while it waits for one.</summary>
     public DateTime? DoneUtc { get; set; }
 

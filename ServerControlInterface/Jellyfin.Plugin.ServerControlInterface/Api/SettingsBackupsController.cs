@@ -116,14 +116,14 @@ public sealed class SettingsBackupsController : ControllerBase
     [HttpDelete("Backups/{id}")]
     public ActionResult Delete([FromRoute] string id)
     {
-        if (_putBack.WaitsFor() == id)
-        {
-            return Conflict();
-        }
-
         try
         {
-            return _backups.Delete(id) ? NoContent() : NotFound();
+            return _backups.Delete(id) switch
+            {
+                SettingsBackupService.Deletion.Deleted => NoContent(),
+                SettingsBackupService.Deletion.Waits => Conflict(),
+                _ => NotFound()
+            };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

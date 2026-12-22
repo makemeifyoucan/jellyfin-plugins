@@ -5,8 +5,6 @@ namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 /// <summary>What of a copy can be put back now: the page's Put back form.</summary>
 public sealed class SettingsBackupChoices
 {
-    public string Id { get; set; } = string.Empty;
-
     /// <summary>Gets or sets the Jellyfin that ran when the copy was made.</summary>
     public string ServerVersion { get; set; } = string.Empty;
 
@@ -44,6 +42,9 @@ public sealed class SettingsBackupChoice
 
     /// <summary>Gets or sets why it can't be put back, or null when it can.</summary>
     public string? Blocked { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the server's address or port can change with it.</summary>
+    public bool MovesServer { get; set; }
 
     /// <summary>Gets or sets the plugin's version when the copy was made, when another is installed now.</summary>
     public string? Version { get; set; }

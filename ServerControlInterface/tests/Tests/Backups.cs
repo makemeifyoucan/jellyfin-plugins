@@ -229,8 +229,8 @@ static class Backups
             string.Join(" / ", copies.Select(c => c.Id + " " + (c.Changed is null ? "-" : string.Join(",", c.Changed)))));
         check("backup: a damaged copy is listed by its name, without what it holds", copies[0] is { Kind: "stop", ServerVersion: null, Changed: null }, null);
         check("backup: only a copy listed can be read or deleted, never a path",
-            new[] { "../../../config/system", "settings-mine", string.Empty, copies[1].Id + ".zip", "/etc/passwd" }.All(id => service.FileOf(id) is null && !service.Delete(id)) && service.FileOf(copies[1].Id) is not null, null);
-        check("backup: a damaged copy can be deleted", service.Delete(copies[0].Id) && service.Report().Copies.Count == 3 && !service.Delete(copies[0].Id), null);
+            new[] { "../../../config/system", "settings-mine", string.Empty, copies[1].Id + ".zip", "/etc/passwd" }.All(id => service.FileOf(id) is null && service.Delete(id) == SettingsBackupService.Deletion.NoCopy) && service.FileOf(copies[1].Id) is not null, null);
+        check("backup: a damaged copy can be deleted", service.Delete(copies[0].Id) == SettingsBackupService.Deletion.Deleted && service.Report().Copies.Count == 3 && service.Delete(copies[0].Id) == SettingsBackupService.Deletion.NoCopy, null);
     }
 
     private static async Task Failing(Action<string, bool, string?> check, string root)
@@ -387,9 +387,7 @@ static class Backups
     private static async Task Endpoints(Action<string, bool, string?> check, string root)
     {
         DataFolder(root);
-        var server = new Server(root);
-        var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "Admin")], "test")) };
-        var api = new SettingsBackupsController(server.Backups, server.PutBack, NullLogger<SettingsBackupsController>.Instance) { ControllerContext = new ControllerContext { HttpContext = http } };
+        var api = new Server(root).Api(out var http);
         var report = (await api.Make()).Value;
         check("backup api: Back up now makes a copy, named after who asked, and answers with the list", report?.Copies is [{ Kind: "hand", By: "Admin" }] && http.Response.Headers.CacheControl == "no-store", null);
         var id = report!.Copies[0].Id;
@@ -450,8 +448,8 @@ static class Backups
     /// <summary>A server with its settings in a folder: DogEar running, a plugin turned off, and the services over them.</summary>
     internal sealed class Server
     {
-        public static readonly Guid DogEarId = Guid.NewGuid();
-        public static readonly Guid OffId = Guid.NewGuid();
+        private static readonly Guid DogEarId = Guid.NewGuid();
+        private static readonly Guid OffId = Guid.NewGuid();
         private readonly CancellationTokenSource _stopped = new();
         private readonly CancellationTokenSource _stopping = new();
 
@@ -479,6 +477,13 @@ static class Backups
         public SettingsPutBackService PutBack { get; }
 
         public SettingsBackupService Backups { get; }
+
+        /// <summary>The page's endpoints, asked by an administrator.</summary>
+        public SettingsBackupsController Api(out DefaultHttpContext http)
+        {
+            http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "Admin")], "test")) };
+            return new SettingsBackupsController(Backups, PutBack, NullLogger<SettingsBackupsController>.Instance) { ControllerContext = new ControllerContext { HttpContext = http } };
+        }
 
         /// <summary>Stops as Jellyfin's host does; before the services have stopped, <paramref name="between"/>.</summary>
         public async Task Stop(Action? between = null)

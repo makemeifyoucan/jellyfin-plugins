@@ -27,10 +27,10 @@ const some = {
 };
 const without = (report, id) => ({ Folder: report.Folder, Copies: report.Copies.filter(c => c.Id !== id) });
 const PARTS = {
-    Id: 'f', ServerVersion: '12.4.0', ServerVersionNow: '12.4.0',
+    ServerVersion: '12.4.0', ServerVersionNow: '12.4.0',
     Parts: [
         { Name: 'General', Files: ['config/system.xml'], Same: false, Blocked: null },
-        { Name: 'Networking', Files: ['config/network.xml'], Same: true, Blocked: null },
+        { Name: 'Networking', Files: ['config/network.xml'], Same: true, MovesServer: true, Blocked: null },
         { Name: 'Database engine', Files: ['config/database.xml'], Same: false, Blocked: 'never' },
         { Name: 'Library <u>Films', Files: ['root/default/Films/options.xml'], Same: false, Blocked: null },
         { Name: 'Library Old', Files: ['root/default/Old/options.xml'], Same: false, Blocked: 'gone' },
@@ -41,7 +41,7 @@ const PARTS = {
 };
 // What waits, or came of it: each file's state and why, or two waiting.
 const request = (more, ...states) => Object.assign({
-    Backup: 'f', CopyUtc: '2026-12-22T12:30:00Z', AskedUtc: '2026-12-22T13:00:00Z', By: 'Admin', DoneUtc: null, Missed: null,
+    Backup: 'f', CopyUtc: '2026-12-22T12:30:00Z', DoneUtc: null, Missed: null,
     Files: (states.length ? states : [['waiting'], ['waiting']]).map(([State, Why], i) => ({ Path: 'p' + i, Part: ['General', 'DogEar', 'Old <b>', 'Film'][i], State, Why: Why || null }))
 }, more);
 const clone = x => JSON.parse(JSON.stringify(x));

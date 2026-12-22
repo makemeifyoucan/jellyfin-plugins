@@ -1,12 +1,10 @@
 // ---------------- Putting settings back from a copy
 // What of a copy can be put back (SettingsPutBackRules), the request and what a stop does with it (SettingsPutBackService,
 // called by SettingsBackupService as Jellyfin stops), and the endpoints. After Backups.cs, with its data folder and server.
-using System.Security.Claims;
 using System.Text;
 using Jellyfin.Plugin.ServerControlInterface;
 using Jellyfin.Plugin.ServerControlInterface.Api;
 using Jellyfin.Plugin.ServerControlInterface.Backups;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -75,9 +73,10 @@ static class PutBack
             [Ran(dogEar, "DogEar", "0.11.0.0", "Jellyfin.Plugin.DogEar.xml"), Ran(off, "Off", "1.0", null), Ran(twin, "DogEar", "7.0", "Twin.xml")],
             ["Films"],
             files ?? new(then) { [General] = Bytes("<Other/>"), ["config/ScheduledTasks/b.js"] = Bytes("[1]") });
-        var told = Told(SettingsPutBackRules.Choices(copy, then, Now("12.4.0")));
+        var choices = SettingsPutBackRules.Choices(copy, then, Now("12.4.0"));
+        var told = Told(choices);
         check("put back: each part of a copy, changed since (~) or the same as now (=): Jellyfin's settings, task times, a library's options, plugins (one turned off too, each of two with one name); not the database engine's nor an old Jellyfin's conversions, nor what is no longer there, nor a damaged file",
-            told == "General~, Transcoding!damaged, Networking=, Database engine!never, migrations.xml!never, Scheduled tasks~, Library Films=, Library Old!gone, DogEar= 0.10.0.0>0.11.0.0, DogEar=, Gone!gone, Off=", told);
+            choices.Single(c => c.MovesServer).Name == "Networking" && told == "General~, Transcoding!damaged, Networking=, Database engine!never, migrations.xml!never, Scheduled tasks~, Library Films=, Library Old!gone, DogEar= 0.10.0.0>0.11.0.0, DogEar=, Gone!gone, Off=", told);
         told = Told(SettingsPutBackRules.Choices(copy, then, Now("12.5.0")));
         check("put back: once Jellyfin runs in another version, only plugins' settings, with both of the plugin's versions named",
             told == "General!version, Transcoding!version, Networking!version, Database engine!never, migrations.xml!never, Scheduled tasks!version, Library Films!version, Library Old!gone, DogEar= 0.10.0.0>0.11.0.0, DogEar=, Gone!gone, Off=", told);
@@ -115,9 +114,9 @@ static class PutBack
     }
 
     // A server with a copy made, everything changed since, and the copy's id.
-    private static async Task<(Backups.Server Server, string Id)> ChangedSince(string root, string jellyfin = "12.4.0", string dogEar = "0.10.0.0")
+    private static async Task<(Backups.Server Server, string Id)> ChangedSince(string root)
     {
-        var server = new Backups.Server(root) { Jellyfin = jellyfin, DogEar = () => dogEar };
+        var server = new Backups.Server(root);
         Backups.DataFolder(root);
         await server.Backups.MakeAsync(SettingsBackupManifest.Hand, null, null, default);
         Backups.Put(root, General, Backups.System12.Replace("Home", "Den", StringComparison.Ordinal));
@@ -136,7 +135,7 @@ static class PutBack
         var (server, id) = await ChangedSince(root);
         var answer = await server.PutBack.AskAsync(id, [General, Films], "Admin", default);
         var asked = server.PutBack.Current();
-        check("put back: asked for, it waits, and nothing changes", answer == SettingsPutBackAnswer.Waits && Told(asked) == "waits: General waiting, Library Films waiting" && asked is { By: "Admin" } && asked.Backup == id && Read(root, General).Contains("Den", StringComparison.Ordinal), Told(asked));
+        check("put back: asked for, it waits, and nothing changes", answer == SettingsPutBackAnswer.Waits && Told(asked) == "waits: General waiting, Library Films waiting" && asked!.Backup == id && Read(root, General).Contains("Den", StringComparison.Ordinal), Told(asked));
         check("put back: another request while one waits is refused", await server.PutBack.AskAsync(id, [DogEar], null, default) == SettingsPutBackAnswer.AnotherWaits && server.PutBack.Current()!.Files.Count == 2, null);
         string? between = null;
         await server.Stop(() => between = Read(root, General));
@@ -282,13 +281,12 @@ static class PutBack
     private static async Task Endpoints(Action<string, bool, string?> check, string root)
     {
         var (server, id) = await ChangedSince(root);
-        var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "Admin")], "test")) };
-        var api = new SettingsBackupsController(server.Backups, server.PutBack, NullLogger<SettingsBackupsController>.Instance) { ControllerContext = new ControllerContext { HttpContext = http } };
+        var api = server.Api(out var http);
         var parts = (await api.Parts(id)).Value;
-        check("put back api: what of a copy can be put back", parts is { ServerVersion: "12.4.0", ServerVersionNow: "12.4.0" } && parts.Id == id && Told(parts.Parts) == "General~, Logging=, Scheduled tasks=, Library Films~, DogEar~" && http.Response.Headers.CacheControl == "no-store" && (await api.Parts("x")).Result is NotFoundResult, Told(parts!.Parts));
+        check("put back api: what of a copy can be put back", parts is { ServerVersion: "12.4.0", ServerVersionNow: "12.4.0" } && Told(parts.Parts) == "General~, Logging=, Scheduled tasks=, Library Films~, DogEar~" && http.Response.Headers.CacheControl == "no-store" && (await api.Parts("x")).Result is NotFoundResult, Told(parts!.Parts));
         check("put back api: a file it can't, 400; no such copy, 404", (await api.PutBack(id, ["config/x.xml"])).Result is BadRequestResult && (await api.PutBack("x", [General])).Result is NotFoundResult, null);
         var report = (await api.PutBack(id, [General])).Value;
-        check("put back api: asked for, by whom, with the copies", report is { Copies.Count: 1, PutBack.By: "Admin" } && Told(report.PutBack) == "waits: General waiting", Told(report?.PutBack));
+        check("put back api: asked for, by whom, with the copies", report is { Copies.Count: 1 } && server.Lines.Exists(l => l.Contains("Admin asked to put back 1 settings files", StringComparison.Ordinal)) && Told(report.PutBack) == "waits: General waiting", Told(report?.PutBack));
         check("put back api: another meanwhile, or deleting that copy: 409", (await api.PutBack(id, [DogEar])).Result is ConflictResult && api.Delete(id) is ConflictResult, null);
         check("put back api: cancelled, also twice; then the copy can go", api.Forget() is NoContentResult && api.Forget() is NoContentResult && api.List().Value is { PutBack: null } && api.Delete(id) is NoContentResult, null);
     }
