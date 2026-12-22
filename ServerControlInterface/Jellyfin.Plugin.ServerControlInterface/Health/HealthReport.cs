@@ -34,10 +34,10 @@ public sealed class HealthReport
     /// <summary>Gets or sets the fatal entries in the log's last 24 hours, all of them: LogErrors holds only the latest groups.</summary>
     public int LogFatal { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether no entry was found in the log: no file, none that could be read, or another format.</summary>
+    /// <summary>Gets or sets a value indicating whether the log couldn't be read: no file, none that could be opened, or another format. An empty one is only quiet.</summary>
     public bool LogUnread { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether some of the last 24 hours wasn't read: only the end of a long file is.</summary>
+    /// <summary>Gets or sets a value indicating whether some of the last 24 hours wasn't read: only the end of a long file is, and only the newest of many.</summary>
     public bool LogCut { get; set; }
 
     public string? FfmpegPath { get; set; }

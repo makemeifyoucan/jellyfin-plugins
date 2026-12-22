@@ -67,7 +67,8 @@
         card: param('card') !== '0',
         reload: param('reload') !== '0',
         alerts: param('alerts') === '1',
-        maint: param('m') === '1'
+        maint: param('m') === '1',
+        server: (param('s') || '').toLowerCase() // this server's id
     };
     // Timings, in milliseconds; tests shorten them.
     var T = { poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000, answerIn: 10000 };
@@ -257,18 +258,28 @@
     }
 
     // This server (the script's), not another that jellyfin-web is connected to (multiserver); ws: read as http:. In any
-    // case, as Jellyfin takes its base URL.
+    // case, as Jellyfin takes its base URL. Also at the address jellyfin-web found it under: its local one, say, on a page
+    // opened at its public one (12.4's src/lib/jellyfin-apiclient/connectionManager.js:481-489).
     function ours(url) {
-        return new URL(url, location.href).href.replace(/^ws/, 'http').toLowerCase().indexOf(base.toLowerCase()) === 0;
+        var asked = new URL(url, location.href).href.replace(/^ws/, 'http').toLowerCase();
+        return asked.indexOf(base.toLowerCase()) === 0 ||
+            (!!OPT.server && signedInServer() === OPT.server && asked.indexOf(client().serverAddress().replace(/\/*$/, '/').toLowerCase()) === 0);
     }
 
-    // Signed in to another server (multiserver): its administrator, and its token, are nothing to this one.
-    function elsewhere() {
+    // The id of the server jellyfin-web's client is for, or '' while it has none.
+    function signedInServer() {
         try {
-            return !ours(client().serverAddress() + '/');
+            return client().serverId().toLowerCase();
         } catch (e) {
-            return false; // no address yet
+            return '';
         }
+    }
+
+    // Signed in to another server (multiserver): its administrator, and its token, are nothing to this one. By its id: one
+    // server can have two addresses.
+    function elsewhere() {
+        var id = signedInServer();
+        return !!(id && OPT.server) && id !== OPT.server;
     }
 
     // Element.closest by hand (an engine without it: see the top).
@@ -1161,6 +1172,7 @@
     // The sign-in page, while maintenance mode is on (the page was served with m=1): say so before anyone tries, until it
     // is over. Not to someone signed in: before jellyfin-web has started, nobody seems to be.
     var noticeTimer = null;
+    var noticeLooks = 0;
     var noticeHidden = false; // by its ×, until someone signs in or out
 
     function noticeFits() {
@@ -1169,18 +1181,23 @@
 
     function signInNotice() {
         clearTimeout(noticeTimer);
-        if (!OPT.maint || document.hidden || !client()) {
+        var n = ++noticeLooks; // only the latest look's answer counts: an older one could bring back what a newer one ended
+        if (document.hidden || !client()) {
             return; // shown, or with jellyfin-web's client there, it looks at once
         }
-        if (!noticeFits()) {
+        if (!OPT.maint || !noticeFits()) {
             removeNotice(); // again on the next page (prepare)
             return;
         }
         var again = function () {
-            clearTimeout(noticeTimer); // two looks out at once leave one timer
-            noticeTimer = setTimeout(signInNotice, T.maintPoll);
+            if (n === noticeLooks) {
+                noticeTimer = setTimeout(signInNotice, T.maintPoll);
+            }
         };
         maintenanceNow().then(function (m) {
+            if (n !== noticeLooks) {
+                return;
+            }
             if (!m || !m.On) {
                 OPT.maint = false;
                 removeNotice();

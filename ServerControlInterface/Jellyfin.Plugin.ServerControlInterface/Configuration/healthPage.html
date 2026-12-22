@@ -193,7 +193,7 @@
 
             function drawLog() {
                 var groups = list(report.LogErrors);
-                var cut = report.LogCut ? '<div class="fieldDescription">Only the end of a long log is read here, up to 4 MB of each file: errors earlier in the day may be missing.</div>' : '';
+                var cut = report.LogCut ? '<div class="fieldDescription">Only the end of a long log is read here (up to 4 MB of a file, 16 MB in all): errors earlier in the day may be missing.</div>' : '';
                 if (report.LogUnread) {
                     q('sciLog').innerHTML = '<p class="sciNothing">The server\'s log couldn\'t be read, or is in a format this page doesn\'t know, so its errors weren\'t checked.</p>';
                     return;

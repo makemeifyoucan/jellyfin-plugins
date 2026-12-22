@@ -37,6 +37,9 @@ public sealed class HealthService : IHostedService, IDisposable
     /// <summary>The most read of all of them together: the two newest parts of two days' logs in full, or a little of each of many.</summary>
     public const int LogTotalBytes = 4 * LogTailBytes;
 
+    /// <summary>The most log files read, the newest: more than a day's of hourly ones; of ones by the minute, a part of the day.</summary>
+    public const int MostLogFiles = 50;
+
     /// <summary>How often the alerts' check runs; the first is a minute after Jellyfin starts.</summary>
     public static readonly TimeSpan AlertsEvery = TimeSpan.FromMinutes(5);
 
@@ -366,7 +369,7 @@ public sealed class HealthService : IHostedService, IDisposable
             var read = await log.ConfigureAwait(false);
             report.LogErrors = read.Groups.Take(50).ToList();
             report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
-            report.LogUnread = !read.AnyEntry;
+            report.LogUnread = read.InDoubt && !read.AnyEntry;
             report.LogCut = read.Cut;
         }
 
@@ -405,13 +408,20 @@ public sealed class HealthService : IHostedService, IDisposable
                 return;
             }
 
+            // One Jellyfin makes when it needs it is no problem while the folder it goes in is there: nothing to say of it yet.
             var path = folder.ResolvedPath ?? folder.Path;
+            var found = Directory.Exists(path);
+            if (!found && madeWhenNeeded && Directory.Exists(Path.GetDirectoryName(path)))
+            {
+                return;
+            }
+
             list.Add(new FolderLine
             {
                 Label = label,
                 Path = folder.Path,
                 Server = server,
-                Found = Directory.Exists(path) || (madeWhenNeeded && Path.GetDirectoryName(path) is { } parent && Directory.Exists(parent)),
+                Found = found,
                 FreeBytes = folder.FreeSpace,
                 UsedBytes = folder.UsedSpace,
                 DeviceId = folder.DeviceId,
@@ -441,24 +451,33 @@ public sealed class HealthService : IHostedService, IDisposable
 
     private LogRead ReadLog(DateTime nowUtc)
     {
-        List<string> names;
+        var names = new List<string>();
+        var read = new LogRead();
         try
         {
-            names = HealthRules.LogFiles(LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server").ToList(), nowUtc, TimeZoneInfo.Local);
+            var files = LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server").ToList();
+            names = HealthRules.LogFiles(files, nowUtc, TimeZoneInfo.Local);
+            read.InDoubt = files.Count == 0; // a server that logs too little to write one a day still has older ones
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogDebug(ex, "Server Control Interface: couldn't list {Path}", _paths.LogDirectoryPath);
-            names = new List<string>();
+            read.InDoubt = true;
         }
 
-        var read = new LogRead();
+        if (names.Count > MostLogFiles)
+        {
+            names.RemoveRange(MostLogFiles, names.Count - MostLogFiles);
+            read.Cut = true;
+        }
+
         read.Groups = HealthRules.ScanLog(LogLines(names, nowUtc.AddHours(-24), read), nowUtc.AddHours(-24));
         return read;
     }
 
     // The files' lines, the oldest file first, read as the scan asks for them: up to a few megabytes a file, not kept.
-    // Noted in read: whether any line was an entry, and whether a file read from the middle began within the time asked for.
+    // Noted in read: whether any line was an entry, whether there was anything else, and whether a file read from the middle
+    // began within the time asked for.
     private IEnumerable<string> LogLines(List<string> names, DateTime sinceUtc, LogRead read)
     {
         var most = Math.Min(LogTailBytes, LogTotalBytes / Math.Max(1, names.Count));
@@ -468,6 +487,7 @@ public sealed class HealthService : IHostedService, IDisposable
             using var reader = OpenTail(path, most, out var cut);
             if (reader is null)
             {
+                read.InDoubt = true;
                 continue;
             }
 
@@ -497,6 +517,8 @@ public sealed class HealthService : IHostedService, IDisposable
                     read.AnyEntry = true;
                     read.Cut |= cut && at > sinceUtc;
                 }
+
+                read.InDoubt |= !started && line.Length > 0;
 
                 yield return line;
             }
@@ -544,6 +566,9 @@ public sealed class HealthService : IHostedService, IDisposable
         public List<LogGroup> Groups { get; set; } = new();
 
         public bool AnyEntry { get; set; }
+
+        // No log at all, one that couldn't be opened, or text that was no entry: an empty log is only a quiet one.
+        public bool InDoubt { get; set; }
 
         public bool Cut { get; set; }
     }

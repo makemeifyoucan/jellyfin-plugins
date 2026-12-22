@@ -157,8 +157,7 @@ public static partial class HealthRules
 
         var parts = files.Where(f => f.Day is not null).ToLookup(f => f.Day);
         var others = files.Where(f => f.Kind == "server" && f.ModifiedUtc >= nowUtc.AddHours(-24) && (f.Day is null || !days.Contains(f.Day)));
-        return days.SelectMany(day => parts[day].OrderByDescending(f => f.Part).Take(2)).Concat(LogReader.Ordered(others))
-            .Take(24).Select(f => f.Name).ToList(); // a day's worth of hourly ones
+        return days.SelectMany(day => parts[day].OrderByDescending(f => f.Part).Take(2)).Concat(LogReader.Ordered(others)).Select(f => f.Name).ToList();
     }
 
     internal static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";

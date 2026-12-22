@@ -282,7 +282,7 @@ async function open(opts = {}) {
             // Signed in as server.userId with server.token: a test signs in as someone else by changing them.
             w.ApiClient = {
                 accessToken: () => server.token,
-                serverId: () => 'srv1',
+                serverId: () => server.id || 'srv1',
                 serverAddress: () => server.address || 'http://srv',
                 getCurrentUserId: () => server.userId,
                 getCurrentUser: () => Promise.resolve({ Policy: { IsAdministrator: server.admin } })
@@ -1181,26 +1181,36 @@ run(async () => {
     {
         // jellyfin-web signed in to another server (multiserver), as an administrator there: none of this one's cards,
         // and its token isn't sent here. The same address in another case is this server.
-        const at = async address => {
+        // So is it at an address of its own that jellyfin-web found by itself (its local one, on a page opened at its
+        // public one): its restart request, sent there, is held too.
+        const at = async (address, id) => {
             const server = makeServer();
             server.maint = { On: true, Message: 'Off', By: 'admin' };
             server.address = address;
-            const t = await open({ server });
+            server.id = id;
+            const t = await open({ server, query: 'v=1&replace=1&card=1&reload=1&s=srv1' });
             await wait(60);
             const seen = [t.w.ServerControlInterface.state().admin, !!t.card(), server.requests.some(r => r.auth)].join();
+            const restart = new t.w.XMLHttpRequest();
+            restart.open('POST', address + '/System/Restart');
+            restart.send();
+            const held = !!t.dialog();
             await shut(t);
-            return seen;
+            return seen + ',' + held;
         };
-        const other = await at('http://other:8096');
-        const same = await at('HTTP://SRV');
+        const other = await at('http://other:8096', 'srv2');
+        const same = await at('HTTP://SRV', 'SRV1');
+        const local = await at('http://192.168.1.10:8096', 'srv1');
         // A restart's report kept for the page, which then opens signed in to the other server.
         const server = makeServer();
         server.address = 'http://other:8096';
-        const t = await open({ server, session: { kind: 'restart', startedAt: Date.now() - 30000, phase: 'report', oldBoot: 'boot-0', seconds: 20, failed: null, stillWaiting: [] } });
+        server.id = 'srv2';
+        const t = await open({ server, query: 'v=1&replace=1&card=1&reload=1&s=srv1', session: { kind: 'restart', startedAt: Date.now() - 30000, phase: 'report', oldBoot: 'boot-0', seconds: 20, failed: null, stillWaiting: [] } });
         await wait(600);
         check('multiserver: ...nor sent to ask what a restart did', !server.requests.some(r => r.auth), server.requests.filter(r => r.auth).map(r => r.url).join());
         await shut(t);
-        check('multiserver: another server\'s administrator is nobody here, and their token stays there', other === 'false,false,false' && same === 'true,true,true', other + ' / ' + same);
+        check('multiserver: another server\'s administrator is nobody here, and their token stays there', other === 'false,false,false,false' && same === 'true,true,true,true', other + ' / ' + same);
+        check('multiserver: this server at another address of its own is still this one', local === 'true,true,true,true', local);
     }
     {
         // The restart card hidden: once the server is back it shows again, with the reload's countdown and Stay, so the
@@ -1761,6 +1771,23 @@ run(async () => {
         await wait(100);
         check('sign-in page: the notice stays through a restart, goes once maintenance is over, and nothing more is asked', through && !t.card() && server.requests.length === asked,
             through + ' ' + !!t.card() + ' ' + (server.requests.length - asked));
+        await shut(t);
+    }
+    {
+        // A slow look's "on", come after a newer look's "off" (the tab hidden and shown again): it doesn't bring back the
+        // notice, which nothing would then take away.
+        const server = makeServer();
+        server.maint = maintOn;
+        const t = await open({ server, hash: '#/login', noToken: true, query: 'v=1&replace=1&card=1&reload=1&m=1' });
+        await until(() => t.card());
+        server.maintGetDelay = 200;
+        await until(() => !server.maintGetDelay); // the slow look is on its way
+        const asked = server.requests.length;
+        server.maint = { On: false };
+        t.doc.dispatchEvent(new t.w.Event('visibilitychange'));
+        await wait(300);
+        check('sign-in page: an older look\'s answer doesn\'t bring the notice back', !t.card() && server.requests.length === asked + 1,
+            (t.card() && t.card().textContent) + ' ' + (server.requests.length - asked));
         await shut(t);
     }
     {

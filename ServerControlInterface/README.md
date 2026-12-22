@@ -250,8 +250,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup (less the
   file cache the kernel can take back, as Docker counts it). Health
   uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of each of the last 24
-  hours' log files: the days' logs, and Jellyfin's under another name (a `logging.json` of your own); of more than four, less
-  of each, 16 MB in all. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
+  hours' log files: the days' logs, and Jellyfin's under another name (a `logging.json` of your own), the
+  newest 50 at most; of more than four, less of each, 16 MB in all. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
   pages in `Status`, which they ask for every 5 minutes; a device keeps the keys it dismissed in its local storage.
 - Updates has Jellyfin read each repository that is turned on (`IInstallationManager.GetPackages`), and reads the list of
   stable releases on `repo.jellyfin.org`, only when the page asks and for 15 seconds at most. Jellyfin 12.4 has no check
@@ -263,7 +263,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   listens to jellyfin-web's live connection for the server's restart and shutdown messages, takes the Restart
   and Shut down buttons' clicks before Jellyfin's handler, and holds restart and shutdown requests. During a restart
   it asks `Ping` once a second (giving up on an answer after 10 seconds), and at once when the tab comes back to the
-  front. A page signed in to another server (jellyfin-web's `multiserver`) shows nothing of this one. The build strips the script's comments; the plugin compresses it once at
+  front. A page signed in to another server (jellyfin-web's `multiserver`, told by the server's id, which the script's
+  address carries) shows nothing of this one. The build strips the script's comments; the plugin compresses it once at
   the smallest size (about 16 KB with Brotli), and each device keeps it for a year, until the plugin's next version.
 - With the dialog, the card and the health alerts all off, nothing is added to the page.
 - The edited page goes out as Jellyfin's own does: compressed (Brotli or gzip, as the device asks; about 1.5 KB), with

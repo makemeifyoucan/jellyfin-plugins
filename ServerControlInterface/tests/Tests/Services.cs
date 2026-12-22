@@ -372,6 +372,14 @@ static class Services
         bool SaysUnread(HealthReport r) => r.LogUnread && r.Findings.Any(f => f.Area == "Log" && f.Level == Level.Warning);
         var none = await WithLog("log-none", string.Empty, null);
         var json = await WithLog("log-json", $"log_{day}.log", "{\"@t\":\"2026-12-07T08:00:00Z\",\"@l\":\"Error\",\"@m\":\"Failed\"}\n");
+        var empty = await WithLog("log-empty", $"log_{day}.log", string.Empty);
+        var quiet = Path.Combine(root, "log-quiet", "log", "log_20250101.log");
+        Directory.CreateDirectory(Path.GetDirectoryName(quiet)!);
+        File.WriteAllText(quiet, Error(now.AddDays(-9), "ERR", "Long ago"));
+        File.SetLastWriteTimeUtc(quiet, now.AddDays(-9));
+        var nothingLately = await Health(TwoCopies.PathsIn(Path.Combine(root, "log-quiet")), NoPlugins, NoStorage).CheckAsync();
+        check("health: a log with nothing in it, or none of the last 24 hours beside older ones (a server that logs only errors), is a quiet one, not one that couldn't be read",
+            !empty.LogUnread && !nothingLately.LogUnread && nothingLately.LogErrors.Count == 0, $"{empty.LogUnread} {nothingLately.LogUnread}");
         var renamed = await WithLog("log-renamed", "jellyfin.log", Error(now.AddMinutes(-3), "ERR", "Under its own name"));
         check("health: with no log to read, or one in another format, it says the log couldn't be read; one under another name is read",
             SaysUnread(none) && SaysUnread(json) && !SaysUnread(renamed) && renamed.LogErrors.Count == 1 && !rolled.LogUnread, $"{none.LogUnread} {json.LogUnread} {renamed.LogUnread} {renamed.LogErrors.Count} errors");
@@ -392,6 +400,17 @@ static class Services
         var hourly = await Health(TwoCopies.PathsIn(Path.Combine(root, "log-hourly")), NoPlugins, NoStorage).CheckAsync();
         check("health: of many logs, the end of each is read", hourly.LogCut && string.Join(",", hourly.LogErrors.Select(g => $"{g.Message} x{g.Count}")) == "At the end x24",
             hourly.LogCut + " " + string.Join(",", hourly.LogErrors.Select(g => $"{g.Message} x{g.Count}")));
+        // Rolled by the minute: more files than are read, which is said.
+        var minutes = Directory.CreateDirectory(Path.Combine(root, "log-minutes", "log")).FullName;
+        for (var i = 0; i < 60; i++)
+        {
+            var file = Path.Combine(minutes, $"jellyfin-{i:00}.log");
+            File.WriteAllText(file, Error(now.AddMinutes(-i), i > 55 ? "FTL" : "INF", "Minute"));
+            File.SetLastWriteTimeUtc(file, now.AddMinutes(-i));
+        }
+
+        var byMinute = await Health(TwoCopies.PathsIn(Path.Combine(root, "log-minutes")), NoPlugins, NoStorage).CheckAsync();
+        check("health: more log files than are read: said to be cut, as an error in the others would be missing", byMinute.LogCut && !byMinute.LogUnread, $"{byMinute.LogCut} {byMinute.LogUnread}");
         check("health: a log read only from part-way through the last 24 hours is said to be; one whose part left out is older isn't", cut.LogCut && !whole.LogCut && !rolled.LogCut, $"{cut.LogCut} {whole.LogCut}");
 
         // A noisy day: a fatal error in the morning, then more distinct errors than the page lists. The fatal error is
@@ -418,7 +437,7 @@ static class Services
         {
             var storage = Storage();
             storage.CacheFolder = At(cache);
-            storage.ImageCacheFolder = At(Path.Combine(cache, "images"));
+            storage.ImageCacheFolder = new() { Path = Path.Combine(cache, "images"), ResolvedPath = Path.Combine(cache, "images"), FreeSpace = -1, UsedSpace = -1 }; // not there: as Jellyfin measures it
             storage.Libraries = new[] { new LibraryStorageInfo { Id = Guid.NewGuid(), Name = "Shows", Folders = new[] { At(Path.Combine(root, "shows")) } } };
             return Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? storage : null);
         }
@@ -428,10 +447,11 @@ static class Services
         var unmeasuredReport = await Health(TwoCopies.PathsIn(root), NoPlugins, Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? unmeasured : null)).CheckAsync(false);
         check("health: a folder whose free space isn't known is listed as such, on no disk and not missing",
             unmeasuredReport.Unmeasured.Select(f => f.Label).SequenceEqual(["Cache"]) && unmeasuredReport.Disks.Count == 0 && unmeasuredReport.Missing.Count == 0, null);
-        var missing = (await Health(TwoCopies.PathsIn(root), NoPlugins, Folders(cacheRoot)).CheckAsync(false)).Missing.Select(f => f.Label);
+        var notMade = await Health(TwoCopies.PathsIn(root), NoPlugins, Folders(cacheRoot)).CheckAsync(false);
+        var missing = notMade.Missing.Select(f => f.Label);
         var cacheGone = (await Health(TwoCopies.PathsIn(root), NoPlugins, Folders(Path.Combine(root, "no-cache"))).CheckAsync(false)).Missing.Select(f => f.Label);
-        check("health: the image cache not made yet, or emptied, isn't missing while the cache folder is there; a library's folder is",
-            string.Join(",", missing) == "Shows" && string.Join(",", cacheGone) == "Cache,Image cache,Shows", string.Join(",", missing) + " / " + string.Join(",", cacheGone));
+        check("health: the image cache not made yet, or emptied, isn't missing, nor its free space unknown, while the cache folder is there; a library's folder is",
+            string.Join(",", missing) == "Shows" && notMade.Unmeasured.Count == 0 && string.Join(",", cacheGone) == "Cache,Image cache,Shows", string.Join(",", missing) + " / " + string.Join(",", cacheGone));
 
         // The health alerts' check, every few minutes: the quick parts, not the log (tens of MB). What it finds is what
         // /Status sends the dashboard's pages, and a look at the health page sets the same. Switched off: no check, and
@@ -595,6 +615,21 @@ static class Services
             byWhom.Count == 2 && byWhom.All(l => l.Contains(", by an administrator", StringComparison.Ordinal)), string.Join(" | ", byWhom));
         check("maint: \"now\" from a page that went away at once still tells and stops both viewers (not with the request's token)",
             string.Join(",", told) == "one,two" && string.Join(",", stopped) == "one,two", $"told={string.Join(",", told)} stopped={string.Join(",", stopped)}");
+
+        // One whose connection is disposed of just then (Jellyfin's controller throws): the caller goes on with the others.
+        var leaving = Playing("leaving");
+        leaving.SessionControllers = [Fake<ISessionController>.Of((_, _) => throw new ObjectDisposedException("WebSocketController"))];
+        bool? reached;
+        try
+        {
+            reached = await SessionMessages.SendAsync(sessions, leaving, "Maintenance", "Back soon", 1000, NullLogger.Instance);
+        }
+        catch (ObjectDisposedException)
+        {
+            reached = null;
+        }
+
+        check("sessions: a message to a device whose connection is just being disposed of counts as not shown, and stops nothing", reached == false, reached?.ToString() ?? "threw");
 
         // The Sessions page's Message everyone and Stop…, sent as a page that went away at once would: not with its token.
         told.Clear();

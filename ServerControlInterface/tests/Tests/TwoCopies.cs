@@ -458,6 +458,8 @@ static class TwoCopies
     // folder as Jellyfin does (its response compression, /web/ as index.html, no-cache). What `outside` registers goes in
     // ahead of the copies, what `inside` registers after them: a startup filter registered first wraps the ones after it.
     // IndexPage and MaintenanceGate use it too.
+    internal const string ServerId = "0123456789abcdef0123456789abcdef";
+
     internal static async Task<(WebApplication App, string Url)> Host(string web, IApplicationPaths paths, IPluginManager manager, Assembly[] copies, Action<IServiceCollection>? outside = null,
         Action<IServiceCollection>? inside = null)
     {
@@ -465,6 +467,7 @@ static class TwoCopies
         {
             "get_ApplicationVersion" => new Version(12, 4, 0),
             "get_CoreStartupHasCompleted" => true,
+            "get_SystemId" => ServerId,
             _ => null
         });
         var builder = WebApplication.CreateBuilder();

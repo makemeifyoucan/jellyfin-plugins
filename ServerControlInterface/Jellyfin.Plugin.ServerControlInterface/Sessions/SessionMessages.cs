@@ -20,14 +20,15 @@ public static class SessionMessages
     /// </summary>
     public static async Task<bool> SendAsync(ISessionManager sessions, SessionInfo session, string header, string text, int timeoutMs, ILogger logger)
     {
-        if (!session.SessionControllers.Any(c => c.IsSessionActive))
-        {
-            logger.LogDebug("Server Control Interface: {Device} has no connection open to show the {Header} message", session.DeviceName, header);
-            return false;
-        }
-
         try
         {
+            // Inside the try: a controller throws once its connection is disposed of.
+            if (!session.SessionControllers.Any(c => c.IsSessionActive))
+            {
+                logger.LogDebug("Server Control Interface: {Device} has no connection open to show the {Header} message", session.DeviceName, header);
+                return false;
+            }
+
             await sessions.SendMessageCommand(null, session.Id, new MessageCommand { Header = header, Text = text, TimeoutMs = timeoutMs }, CancellationToken.None).ConfigureAwait(false);
             return true;
         }
