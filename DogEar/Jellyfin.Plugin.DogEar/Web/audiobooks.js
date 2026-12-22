@@ -1338,10 +1338,13 @@
     // The book stopped, with nothing to play next here: as Jellyfin stopped (hookPlaybackEvents), or found by look (an
     // empty player, no change under way). queued: another player plays what Jellyfin queued after it (queuedAfter).
     function onStopped(queued) {
-        if (remoteOn() || (!state.playing && !state.itemId)) {
-            // No book played on this device (the one shown can be another device's), or its stop was handled. A timer kept
-            // for the next book goes when that book never came.
-            if (!remoteOn() && sleep && sleep.forNext && nextNeverCame()) {
+        if (remoteOn()) {
+            return; // the book shown is another device's
+        }
+        if (!state.playing && !state.itemId) {
+            // No book played on this device, or its stop was handled. A timer kept for the next book goes when that book
+            // never came.
+            if (sleep && sleep.forNext && nextNeverCame()) {
                 clearSleep();
                 render();
             }
@@ -1472,7 +1475,7 @@
         }
 
         var next = autoNext(d);
-        if (next && !state.paused && state.endHandledFor !== d.Book.Id && pos < m.end && pos >= m.upNext && upNextFree(d)) {
+        if (next && !state.paused && !endHandled(d) && pos < m.end && pos >= m.upNext && upNextFree(d)) {
             showUpNext(next, Math.max(1, Math.ceil((m.end - pos) / rate() / TICKS)));
         } else if (!state.paused || pos < m.upNext) {
             hideUpNext();
@@ -1537,7 +1540,7 @@
     // answered twice. Gives whether a next book is to start.
     function bookEnded(markOnly) {
         var d = state.detail;
-        if (!d || state.endHandledFor === d.Book.Id) {
+        if (!d || endHandled(d)) {
             return false;
         }
         state.endHandledFor = d.Book.Id;
@@ -1554,14 +1557,16 @@
                 toast('Finished: ' + d.Book.Title);
             }
         }
-        var start = null, marked = true; // the next book's start (state.planned)
-        api.post('Books/' + d.Book.Id + '/Finished', { played: true }).catch(function () {
-            marked = false;
+        var start = null; // the next book's start (state.planned)
+        api.post('Books/' + d.Book.Id + '/Finished', { played: true }).then(function () {
+            return true;
+        }, function () {
             // Not marked, and no longer playing (onStopped): Play or Next from its end may end it again.
             if (!playingBook(d.Book.Id)) {
                 endAgain(d);
             }
-        }).then(function () {
+            return false;
+        }).then(function (marked) {
             // Not after a Stop (Jellyfin's bar, the notification), or anything else picked meanwhile, in DogEar or in
             // Jellyfin: the next book would undo it. (auto: see otherStart.)
             if (!next || hub.picks() !== picks || state.planned !== planned) {
@@ -1575,7 +1580,7 @@
         }).then(function (sent) {
             if (sent) {
                 toast('Now playing: ' + next.Title); // only when its start was sent (playBook): a failed one has told why
-            } else if (next && start && state.planned === start) {
+            } else if (state.planned === start) {
                 tickSoon(); // letGoOfEnded, onStopped
             } else if (next) {
                 endAgain(d);
@@ -1675,7 +1680,7 @@
     // once (the play it overtook is never answered): the book is only marked finished. So it is when something else was
     // picked in Jellyfin while the answer was waited for (overtakenBy): the next book would replace it.
     function creditsEnd(d) {
-        if (state.endHandledFor === d.Book.Id) {
+        if (endHandled(d)) {
             return;
         }
         var pending = planPending(), planned = state.planned, back = pending && planned.queueBack, asked = Date.now();
@@ -1699,7 +1704,7 @@
         (back ? queueBackOrStop(back, asked, asked + START_MS) : Promise.resolve(true)).then(function (inQueue) {
             return inQueue ? queuedAfterBook() : null;
         }).then(function (entry) {
-            if (!detailIs(d.Book.Id) || state.endHandledFor === d.Book.Id || state.planned !== planned) {
+            if (!detailIs(d.Book.Id) || endHandled(d) || state.planned !== planned) {
                 return; // ended meanwhile, another book is loaded, or another start was asked for
             }
             if (hub.lastStop() > asked) {
@@ -5274,7 +5279,8 @@
     // Not while another book's start is on its way: this one is on its way out (startMove).
     function markListened(b, c) {
         var to = chapterEnd(c), here = playingBook(b.Id) && !otherStart(), d = state.detail;
-        var whole = here && to >= (skippedCreditsStart(d) >= 0 ? skippedCreditsStart(d) : d.Book.DurationTicks) - TICKS;
+        var credits = here ? skippedCreditsStart(d) : -1;
+        var whole = here && to >= (credits >= 0 ? credits : d.Book.DurationTicks) - TICKS;
         var asked = whole ? api.post('Books/' + b.Id + '/Finished') : api.post('Books/' + b.Id + '/Position', null, { BookPositionTicks: to });
         if (here && !whole) {
             seekBook(to);

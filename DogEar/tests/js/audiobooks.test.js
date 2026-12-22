@@ -12752,6 +12752,13 @@ run(async () => {
         const ajax = t.w.ApiClient.ajax;
         t.w.ApiClient.ajax = req => (re.test(req.url) ? answer(() => ajax(req)) : ajax(req));
     };
+    // The same for what is read, by its path; gives what ends it.
+    const interceptGet = (t, re, answer) => {
+        const getJSON = t.w.ApiClient.getJSON;
+        t.w.ApiClient.getJSON = url => (re.test(new URL(url).pathname) ? answer() : getJSON(url));
+        return () => { t.w.ApiClient.getJSON = getJSON; };
+    };
+    const sleepLabelOf = t => (t.doc.querySelector('.abp-player .abp-sleep-label') || {}).textContent || '';
     const slowly = go => wait(1500).then(go);
     const toastsOf = t => (t.doc.querySelector('.abp-toasts') || {}).textContent || '';
 
@@ -12982,7 +12989,7 @@ run(async () => {
         await playToEnd(t.w, t.a, 30 * 60);
         await wait(1500);
         await openQueue(t.w);
-        const label = (t.doc.querySelector('.abp-player .abp-sleep-label') || {}).textContent || '';
+        const label = sleepLabelOf(t);
         check(refused ? '...it goes when the next book doesn\'t start' : 'a 30-minute timer goes on into the next book', refused ? label === ''
             : playingItem(t) === A1 && /^29:/.test(label), { label, item: playingItem(t) });
         t.w.close();
@@ -13057,7 +13064,7 @@ run(async () => {
         await addAudio(t.w, A1, 60);
         await wait(1300);
         await openQueue(t.w);
-        const label = (t.doc.querySelector('.abp-player .abp-sleep-label') || {}).textContent || '';
+        const label = sleepLabelOf(t);
         check('...and when a Stop comes before the next book plays: no timer in the book played after it', asked === 1 && label === '', { asked, label, item: playingItem(t) });
         t.w.close();
     }
@@ -13081,12 +13088,12 @@ run(async () => {
         await wait(500);
         t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
         await wait(800);
-        const getJSON = t.w.ApiClient.getJSON, page = () => t.doc.querySelector('.abp-book').textContent;
-        t.w.ApiClient.getJSON = url => (/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) ? REFUSED() : getJSON(url));
+        const page = () => t.doc.querySelector('.abp-book').textContent;
+        const restore = interceptGet(t, /\/Audiobooks\/Books\/book1$/, REFUSED);
         t.doc.querySelector('.abp-book [data-act="played"]').click();
         await wait(500);
         check('a book page\'s refresh failing: the page stays, and it says so', /Chapter 2/.test(page()) && /Could not refresh this book/.test(toastsOf(t)), { page: page().slice(0, 60), toasts: toastsOf(t) });
-        t.w.ApiClient.getJSON = getJSON;
+        restore();
         delete t.routes['Audiobooks/Books/book1']; // setup's 404, as Jellyfin answers
         t.doc.querySelector('.abp-book [data-act="played"]').click();
         await wait(500);
@@ -13099,8 +13106,8 @@ run(async () => {
         await wait(500);
         t.w.location.hash = '#/details?id=fedc0000000000000000000000000001&serverId=srv1';
         await wait(800);
-        const getJSON = t.w.ApiClient.getJSON, saved = () => posted(t.calls, 'Audiobooks/Books/book1/Chapters').length;
-        t.w.ApiClient.getJSON = url => (/\/Audiobooks\/Books\/book1$/.test(new URL(url).pathname) ? REFUSED() : getJSON(url));
+        const saved = () => posted(t.calls, 'Audiobooks/Books/book1/Chapters').length;
+        const restore = interceptGet(t, /\/Audiobooks\/Books\/book1$/, REFUSED);
         const remove = async () => {
             t.doc.querySelector('.abp-book [data-chapter-menu="2"]').click();
             await wait(50);
@@ -13113,7 +13120,7 @@ run(async () => {
         await remove();
         check('a chapter edit from a page whose refresh failed after the last one: not saved, and it says why', first === 1 && saved() === 1
             && /The chapters have changed/.test(toastsOf(t)), { first, saved: saved(), toasts: toastsOf(t) });
-        t.w.ApiClient.getJSON = getJSON;
+        restore();
         await remove();
         await wait(300);
         await remove();
@@ -13126,8 +13133,8 @@ run(async () => {
         await wait(500);
         t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
         await wait(300);
-        const browser = t.doc.querySelector('.abp-browser'), getJSON = t.w.ApiClient.getJSON;
-        t.w.ApiClient.getJSON = url => (new URL(url).pathname === '/Audiobooks/Books' ? REFUSED() : getJSON(url));
+        const browser = t.doc.querySelector('.abp-browser');
+        interceptGet(t, /^\/Audiobooks\/Books$/, REFUSED);
         if (how === 'search') {
             browser.querySelector('.abp-filter').value = 'some narrator';
             browser.querySelector('.abp-filter').dispatchEvent(new t.w.Event('input'));
@@ -13146,9 +13153,9 @@ run(async () => {
         await wait(500);
         t.doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
         await wait(300);
-        const browser = t.doc.querySelector('.abp-browser'), getJSON = t.w.ApiClient.getJSON, cards = () => browser.querySelectorAll('.abp-card').length;
+        const browser = t.doc.querySelector('.abp-browser'), cards = () => browser.querySelectorAll('.abp-card').length;
         const before = cards();
-        t.w.ApiClient.getJSON = url => (new URL(url).pathname === '/Audiobooks/Books' ? REFUSED() : getJSON(url));
+        interceptGet(t, /^\/Audiobooks\/Books$/, REFUSED);
         browser.querySelector('.abp-filter').value = 'mistborn'; // a search asks for the narrators
         browser.querySelector('.abp-filter').dispatchEvent(new t.w.Event('input'));
         await wait(500);
