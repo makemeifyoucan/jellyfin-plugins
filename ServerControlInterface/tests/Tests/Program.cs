@@ -769,6 +769,7 @@ Check("atomic file: written, its folder made, replaced; a failed move throws and
 Directory.Delete(atomicDir, true);
 
 await Services.Run(Check);
+await Updates.Run(Check);
 await IndexPage.Run(Check);
 await MaintenanceGate.Run(Check);
 await TwoCopies.Run(Check);

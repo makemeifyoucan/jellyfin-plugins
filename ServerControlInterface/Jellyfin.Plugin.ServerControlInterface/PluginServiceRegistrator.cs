@@ -2,6 +2,7 @@ using Jellyfin.Plugin.ServerControlInterface.Health;
 using Jellyfin.Plugin.ServerControlInterface.Maintenance;
 using Jellyfin.Plugin.ServerControlInterface.Restart;
 using Jellyfin.Plugin.ServerControlInterface.Sessions;
+using Jellyfin.Plugin.ServerControlInterface.Updates;
 using Jellyfin.Plugin.ServerControlInterface.Web;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
@@ -22,6 +23,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<HealthService>()); // the alerts' check every few minutes
         serviceCollection.AddSingleton<MaintenanceService>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<MaintenanceService>());
+        serviceCollection.AddSingleton<UpdatesService>();
         serviceCollection.AddTransient<IStartupFilter, MaintenanceStartupFilter>();
         serviceCollection.AddTransient<IStartupFilter, ScriptInjectionStartupFilter>();
     }

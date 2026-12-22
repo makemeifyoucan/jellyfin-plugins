@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Updates</title>
+</head>
+<body>
+<div id="SciUpdatesPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-button">
+    <!-- Layout only: colours come from Jellyfin's classes and theme variables, so every theme applies. -->
+    <style>
+        #SciUpdatesPage .sciIntro { margin: 0 0 2em; }
+        #SciUpdatesPage .sciGroup { margin-bottom: 2em; }
+        #SciUpdatesPage .sciGroup > .sectionTitle,
+        #SciUpdatesPage .sciHead > .sectionTitle { font-weight: 700; }
+        #SciUpdatesPage .sciGroup > .sectionTitle { margin: 0 0 1em; }
+        #SciUpdatesPage .sciHead { gap: .5em; flex-wrap: wrap; margin: 0 0 1em; }
+        #SciUpdatesPage .sciHead > .sectionTitle { flex-grow: 1; margin: 0; }
+        #SciUpdatesPage .sciFindings { list-style: none; padding: 0; margin: 0 0 .5em; }
+        #SciUpdatesPage .sciFindings li { margin: 0 0 .6em; }
+        #SciUpdatesPage .sciNothing { opacity: .7; }
+        #SciUpdatesPage .sciError { color: var(--jf-palette-error-light, #f44336); }
+        #SciUpdatesPage .sciDot { display: inline-block; width: .55em; height: .55em; border-radius: 50%; margin-right: .45em;
+            background: var(--jf-palette-warning-main, #f2b01e); }
+        #SciUpdatesPage .sciTable { overflow-x: auto; }
+        #SciUpdatesPage .sciTable table { width: 100%; font-variant-numeric: tabular-nums; }
+        #SciUpdatesPage .sciTable .detailTableHeaderCell,
+        #SciUpdatesPage .sciTable .detailTableBodyCell { padding: .45em .6em; vertical-align: top; text-align: left; }
+        #SciUpdatesPage .sciTable tbody tr { border-top: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+        #SciUpdatesPage .sciTable p { margin: 0 0 .2em; }
+        #SciUpdatesPage .sciPath { overflow-wrap: anywhere; }
+        #SciUpdatesPage .sciLabel { display: none; }
+        #SciUpdatesPage .sciChanges { white-space: pre-line; overflow-wrap: anywhere; }
+        #SciUpdatesPage .sciTable details { margin: .3em 0; }
+        #SciUpdatesPage .sciButtons { display: flex; gap: .5em; flex-wrap: wrap; margin-top: .6em; }
+        #SciUpdatesPage .sciWaiting { display: flex; gap: .5em 1em; flex-wrap: wrap; align-items: center; margin: 0 0 1em; }
+        #SciUpdatesPage .sciWaiting p { margin: 0; }
+        /* Phones: each row becomes a block, with the column names beside the values. */
+        @media all and (max-width: 40em) {
+            #SciUpdatesPage .sciTable thead { display: none; }
+            #SciUpdatesPage .sciTable table,
+            #SciUpdatesPage .sciTable tbody,
+            #SciUpdatesPage .sciTable tr { display: block; }
+            #SciUpdatesPage .sciTable tbody tr { padding: .6em 0; }
+            #SciUpdatesPage .sciTable .detailTableBodyCell { display: flow-root; padding: .15em 0 .15em 7em; }
+            #SciUpdatesPage .sciTable .detailTableBodyCell:first-child { padding-left: 0; font-weight: 600; }
+            #SciUpdatesPage .sciTable .sciEmpty { display: none; }
+            #SciUpdatesPage .sciLabel { display: block; float: left; width: 6.5em; margin-left: -7em; font-weight: normal; }
+            /* The server's facts stay two columns: a name and its value. */
+            #SciUpdatesPage .sciFacts table { display: table; }
+            #SciUpdatesPage .sciFacts tbody { display: table-row-group; }
+            #SciUpdatesPage .sciFacts tbody tr { display: table-row; }
+            #SciUpdatesPage .sciFacts .detailTableBodyCell,
+            #SciUpdatesPage .sciFacts .detailTableBodyCell:first-child { display: table-cell; padding: .45em .6em .45em 0; font-weight: normal; }
+        }
+    </style>
+    <div data-role="content">
+        <div class="content-primary">
+            <div class="sectionTitleContainer flex align-items-center sciHead">
+                <h2 class="sectionTitle">Updates</h2>
+                <button is="emby-button" type="button" class="raised" id="sciCheck"><span>Check again</span></button>
+            </div>
+            <p class="sciIntro">New versions of Jellyfin and of the plugins installed. The server looks for them when you open this page,
+                and installs one only when you say so.</p>
+
+            <div class="sciGroup">
+                <h3 class="sectionTitle" id="sciVerdict">Checking…</h3>
+                <ul id="sciFindings" class="sciFindings"></ul>
+                <div id="sciChecked" class="fieldDescription"></div>
+            </div>
+
+            <div class="sciGroup">
+                <h3 class="sectionTitle">Jellyfin</h3>
+                <div id="sciJellyfin"></div>
+            </div>
+
+            <div class="sciGroup">
+                <h3 class="sectionTitle">Plugins</h3>
+                <p id="sciResult" role="status" tabindex="-1"></p>
+                <div id="sciWaiting" class="sciWaiting hide">
+                    <p id="sciWaitingText"></p>
+                    <button is="emby-button" type="button" class="raised" id="sciRestart"><span>Restart…</span></button>
+                </div>
+                <div id="sciPlugins"></div>
+            </div>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            var page = document.querySelector('#SciUpdatesPage');
+            var report = null;
+            var checking = 0; // the latest check: an older one still out (the page shown again meanwhile) isn't drawn
+            var opened = null; // the plugin whose Update form is open
+            var installing = null; // the plugin Jellyfin is installing an update for: one at a time
+
+            function q(id) { return page.querySelector('#' + id); }
+            function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+            function list(x) { return Array.isArray(x) ? x : []; }
+            function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+            function when(iso, options) {
+                var d = new Date(iso);
+                return !iso || isNaN(d) || d.getFullYear() < 2000 ? '' : d.toLocaleString([], options);
+            }
+            function day(iso) { return when(iso, { year: 'numeric', month: 'short', day: 'numeric' }); }
+            function quiet(text) { return '<p class="sciNothing">' + esc(text) + '</p>'; }
+            function second(text) { return '<p class="secondaryText">' + esc(text) + '</p>'; }
+            function dot(html) { return '<span class="sciDot"></span>' + html; }
+            function plugin(id) { return list(report && report.Plugins).filter(function (p) { return p.Id === id; })[0] || null; }
+
+            // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
+            function table(heads, rows) {
+                var named = heads.some(Boolean);
+                return '<div class="sciTable"><table class="detailTable">' + (named ? '<thead><tr>' +
+                    heads.map(function (h) { return '<th class="detailTableHeaderCell">' + esc(h) + '</th>'; }).join('') +
+                    '</tr></thead>' : '') + '<tbody>' + rows.map(function (r) {
+                        return '<tr>' + r.map(function (cell, i) {
+                            var empty = cell === '' || cell == null;
+                            return '<td class="detailTableBodyCell' + (empty ? ' sciEmpty' : '') + '"' + (r.length < heads.length ? ' colspan="' + heads.length + '"' : '') + '>' +
+                                (i && heads[i] ? '<span class="sciLabel secondaryText">' + esc(heads[i]) + '</span>' : '') + (empty ? '' : cell) + '</td>';
+                        }).join('') + '</tr>';
+                    }).join('') + '</tbody></table></div>';
+            }
+
+            // ---------------- What the check found
+
+            function drawVerdict() {
+                var server = report.NewestServer, unread = list(report.Unread), findings = [];
+                var updates = list(report.Plugins).filter(function (p) { return p.Update; }).length + (server && server.Newer ? 1 : 0);
+                if (server && server.Newer) { findings.push(dot(esc('Jellyfin ' + server.Version + ' is out: this server runs ' + report.ServerVersion + '.'))); }
+                if (!server) { findings.push(dot('Jellyfin\'s newest version couldn\'t be read from repo.jellyfin.org.')); }
+                unread.forEach(function (r) {
+                    findings.push(dot(esc('The plugin repository ' + (r.Name || r.Url) + ' couldn\'t be read, or lists no plugins. The server\'s log says which.') +
+                        ' <span class="secondaryText sciPath">' + esc(r.Url) + '</span>'));
+                });
+                if (!report.Plugins) { findings.push(dot('Jellyfin was changing its plugins as they were read. Check again.')); }
+                q('sciVerdict').textContent = updates ? plural(updates, 'update', 'updates') + ' available'
+                    : !server || unread.length || !report.Plugins ? 'No updates found, but not everything could be checked' : 'Everything is up to date';
+                q('sciFindings').innerHTML = findings.map(function (f) { return '<li>' + f + '</li>'; }).join('');
+                q('sciChecked').textContent = 'Checked ' + when(report.CheckedUtc, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + '.';
+            }
+
+            function drawJellyfin() {
+                var server = report.NewestServer, released = server && day(server.ReleasedUtc);
+                var newest = !server ? '<span class="sciNothing">Unknown</span>'
+                    : (server.Newer ? dot(esc(server.Version)) : esc(server.Version)) + (released ? ' <span class="secondaryText">' + esc(released) + '</span>' : '') +
+                        '<p><a is="emby-linkbutton" class="button-link" target="_blank" rel="noopener noreferrer" href="' + esc(server.NotesUrl) + '">Release notes</a></p>';
+                var help = !server || !server.Newer ? '' : '<div class="fieldDescription">Jellyfin is updated the way it was installed, not from here: with Docker, pull the new ' +
+                    'image and create the container again. Back up the server\'s data first.' +
+                    (server.Major ? ' This is a new major version: plugins may need new versions for it, so check that yours have them.' : '') + '</div>';
+                q('sciJellyfin').innerHTML = table(['', ''], [['Running', esc(report.ServerVersion)], ['Newest', newest]])
+                    .replace('class="sciTable"', 'class="sciTable sciFacts"') + help;
+            }
+
+            // ---------------- The plugins
+
+            function newestCell(p) {
+                var html = '', update = p.Update, later = p.NeedsServer;
+                if (p.Removed) { return quiet('Removed at the next restart'); }
+                if (update) {
+                    var released = day(update.ReleasedUtc);
+                    html = '<p>' + dot(esc(update.Version)) + '</p>' + second((update.Repository ? 'From ' + update.Repository : '') + (released ? ', ' + released : '')) +
+                        (p.AutoUpdate && !p.Disabled ? second('Jellyfin\'s Update Plugins task installs it by itself.') : '') +
+                        '<details><summary class="button-link focusable">What\'s new</summary>' + list(p.Notes).map(function (n) {
+                            return '<p><b>' + esc(n.Version) + '</b></p><p class="sciChanges">' + esc(n.Changes || 'It doesn\'t say.') + '</p>';
+                        }).join('') + '</details>';
+                } else if (!p.Listed) {
+                    html = quiet(list(report.Unread).length ? 'Not found in the repositories that could be read' : 'In none of your repositories');
+                } else if (!later) {
+                    html = quiet('Up to date');
+                }
+                return html + (later ? second(later.Version + ' needs Jellyfin ' + later.Needs + ' or later.') : '');
+            }
+
+            function installedCell(p) {
+                return esc(p.Version) + (p.Disabled ? second('Turned off') : '') +
+                    (p.Waiting && !p.Removed ? '<p>' + dot('Waiting for a restart') + '</p>' + (p.Running && p.Running !== p.Version ? second(p.Running + ' runs until then.') : '') : '');
+            }
+
+            function actionCell(p) {
+                if (!p.Update) { return ''; }
+                return '<button is="emby-button" type="button" class="raised" data-update="' + esc(p.Id) + '"' + (installing ? ' disabled' : '') + '><span>' +
+                    (installing === p.Id ? 'Installing…' : 'Update…') + '</span></button>';
+            }
+
+            function form(p) {
+                var u = p.Update;
+                return '<form data-updateform="' + esc(p.Id) + '"><p>' + esc('Install ' + p.Name + ' ' + u.Version + ' from ' + (u.Repository || 'its repository') + '?') +
+                    ' <span class="secondaryText sciPath">' + esc(u.RepositoryUrl) + '</span></p>' +
+                    '<p>It takes effect at Jellyfin\'s next restart.' + (p.Disabled ? ' This plugin is turned off: the update turns it on again.' : '') + '</p>' +
+                    // As Jellyfin's own plugin page warns before it installs from any other repository.
+                    (/^https:\/\/repo\.jellyfin\.org\//.test(u.RepositoryUrl) ? '' : '<p>This isn\'t Jellyfin\'s own repository. A plugin can do anything the server can: install it only if you trust who made it.</p>') +
+                    '<div class="sciButtons"><button is="emby-button" type="submit" class="raised button-submit"><span>Install update</span></button>' +
+                    '<button is="emby-button" type="button" class="raised" data-keep><span>' + esc('Keep ' + p.Version) + '</span></button></div></form>';
+            }
+
+            // The ones to do something about first, then as the server sorts them: by name.
+            function rank(p) { return p.Update ? 0 : p.Waiting ? 1 : 2; }
+
+            function drawPlugins() {
+                var plugins = list(report.Plugins), rows = [];
+                [0, 1, 2].forEach(function (r) {
+                    plugins.filter(function (p) { return rank(p) === r; }).forEach(function (p) {
+                        rows.push(['<a is="emby-linkbutton" class="button-link" href="#/dashboard/plugins/' + encodeURIComponent(p.Id) + '?name=' + encodeURIComponent(p.Name) + '">' + esc(p.Name) + '</a>',
+                            installedCell(p), newestCell(p), actionCell(p)]);
+                        if (p.Update && opened === p.Id) { rows.push([form(p)]); }
+                    });
+                });
+                q('sciPlugins').innerHTML = rows.length ? table(['Plugin', 'Installed', 'Newest', ''], rows)
+                    : quiet(report.Plugins ? 'No plugins installed.' : 'Unknown.');
+                var waiting = plugins.filter(function (p) { return p.Waiting; }).length;
+                q('sciWaiting').classList.toggle('hide', !waiting);
+                q('sciWaitingText').textContent = plural(waiting, 'plugin waits', 'plugins wait') + ' for a restart.';
+            }
+
+            function draw() {
+                if (!report) {
+                    q('sciVerdict').textContent = 'Couldn\'t check for updates';
+                    ['sciFindings', 'sciJellyfin', 'sciPlugins'].forEach(function (id) { q(id).innerHTML = ''; });
+                    q('sciChecked').textContent = '';
+                    q('sciWaiting').classList.add('hide');
+                    return;
+                }
+                drawVerdict();
+                drawJellyfin();
+                drawPlugins();
+            }
+
+            function check() {
+                var mine = ++checking;
+                q('sciCheck').disabled = true;
+                q('sciVerdict').textContent = 'Checking…';
+                return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Updates')).then(function (r) {
+                    return r && typeof r === 'object' ? r : null;
+                }, function () {
+                    return null;
+                }).then(function (r) {
+                    if (mine !== checking) { return; }
+                    report = r;
+                    opened = null;
+                    q('sciCheck').disabled = !!installing; // left and shown again while one installs
+                    draw();
+                });
+            }
+
+            // ---------------- Installing an update
+
+            function say(text, failed) {
+                q('sciResult').textContent = text;
+                q('sciResult').className = failed ? 'sciError' : '';
+            }
+
+            // Jellyfin's answer isn't enough: it says 204 for a package it couldn't install too (12.4's
+            // Emby.Server.Implementations/Updates/InstallationManager.cs, PerformPackageInstallation: one that isn't a
+            // zip is only logged), and a proxy may give up on a long download. What is installed afterwards is.
+            function settled(id, name, version, status) {
+                var p = plugin(id), title = name + ' ' + version;
+                if (p && p.Version === version) {
+                    say(title + ' is installed. It takes effect at Jellyfin\'s next restart.');
+                } else if (!report || !report.Plugins) {
+                    say('Couldn\'t see whether ' + title + ' was installed. Check again.', true);
+                } else if (status === 404) {
+                    say(title + ' wasn\'t installed: Jellyfin didn\'t find it in the repositories.', true);
+                } else if (status === 204 || status === 500) {
+                    say(title + ' wasn\'t installed. The server\'s log says why.', true);
+                } else {
+                    say('No answer about ' + title + ': Jellyfin may still be installing it. Check again in a minute.', true);
+                }
+            }
+
+            function install(p) {
+                var u = p.Update;
+                installing = p.Id;
+                opened = null;
+                say('Installing ' + p.Name + ' ' + u.Version + '…');
+                q('sciCheck').disabled = true;
+                drawPlugins();
+                q('sciResult').focus();
+                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('Packages/Installed/' + encodeURIComponent(u.Package || p.Name),
+                    { assemblyGuid: p.Id, version: u.Version, repositoryUrl: u.RepositoryUrl }) }).then(function () { return 204; }, function (e) {
+                    return e && e.status;
+                }).then(function (status) {
+                    installing = null;
+                    return check().then(function () { settled(p.Id, p.Name, u.Version, status); });
+                });
+            }
+
+            q('sciPlugins').addEventListener('click', function (e) {
+                var open = e.target.closest('[data-update]'), keep = e.target.closest('[data-keep]');
+                if (!open && !keep) { return; }
+                var id = open ? open.getAttribute('data-update') : opened;
+                opened = open ? id : null;
+                drawPlugins();
+                [].forEach.call(q('sciPlugins').querySelectorAll(open ? '[type="submit"]' : '[data-update]'), function (b) {
+                    if (open || b.getAttribute('data-update') === id) { b.focus(); }
+                });
+            });
+            q('sciPlugins').addEventListener('submit', function (e) {
+                var p = plugin(opened);
+                e.preventDefault();
+                if (p && p.Update && !installing) { install(p); }
+            });
+
+            q('sciRestart').addEventListener('click', function () {
+                if (window.ServerControlInterface && window.ServerControlInterface.openRestartDialog &&
+                    window.ServerControlInterface.openRestartDialog() !== false) {
+                    return;
+                }
+                if (window.confirm('Restart Jellyfin now?')) {
+                    ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now' }), contentType: 'application/json' }).then(function () {
+                        say('Restarting now.');
+                    }, function (r) {
+                        // 409: a restart already under way, or Jellyfin shutting down.
+                        Dashboard.alert(r && r.status === 409 ? 'Jellyfin is already restarting or shutting down.' : 'Jellyfin didn\'t restart. Try again.');
+                    });
+                }
+            });
+
+            page.addEventListener('pageshow', function () {
+                if (!installing) { say(''); }
+                Dashboard.showLoadingMsg();
+                check().then(function () { Dashboard.hideLoadingMsg(); });
+            });
+            q('sciCheck').addEventListener('click', function () {
+                say('');
+                check();
+            });
+        })();
+    </script>
+</div>
+</body>
+</html>
