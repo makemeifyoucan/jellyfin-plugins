@@ -669,7 +669,8 @@ var sourceLines = source.Split('\n').Select(l => l.Trim()).ToArray();
 var sentLines = text.Split('\n');
 // 0.17.1: every line sent is a line of the source less its indentation, in order, and every line left out is blank, a
 // line of the opening /* */ block (fixes.js's closes on a line of its own: checked below) or starts with //: a check
-// of its own on tools/strip.js's rule, whose bytes the server's are held to below. No line sent is blank or starts
+// of its own on tools/strip.js's rule (build.sh holds the embedded script to its bytes, and the script sent to the
+// embedded one below). No line sent is blank or starts
 // with // (strip.js keeps one where code follows a \r, U+2028 or U+2029 in it; fixes.js has none, and
 // tools/tests/check-served.test.js holds that case).
 var opening = sourceLines[0].StartsWith("/*", StringComparison.Ordinal) ? Array.FindIndex(sourceLines, l => l.Contains("*/", StringComparison.Ordinal)) + 1 : 0;
@@ -690,14 +691,15 @@ foreach (var line in sentLines.Append<string?>(null))
 
 Check("api: fixes.js's opening block closes on a line of its own (where the 0.15 check counts it)", opening > 1 && sourceLines[opening - 1] == "*/", opening > 0 ? sourceLines[opening - 1] : "no */");
 Check("0.15 api: the script is sent as lines of fixes.js in order, without their indentation, leaving out only comments and blank lines, at under half its size", inOrder && onlyComments && sentLines.All(l => l == l.Trim() && l.Length > 0 && !l.StartsWith("//", StringComparison.Ordinal)) && text.Length * 2 < source.Length, $"{sentLines.Length} of {sourceLines.Length} lines, {text.Length} of {source.Length} chars, in order {inOrder}, only comments {onlyComments}");
-// Devices get node tools/strip.js's output on Web/fixes.js, byte for byte (the server's copy before compression; the
-// checks above hold the compressed copies to it).
+// Devices get the script as the build embedded it, byte for byte (the server's copy before compression; the checks
+// above hold the compressed copies to it). That the embedded copy is tools/strip.js's output is build.sh's check on the
+// built DLL (tools/check-embedded.js).
+using var embeddedStream = typeof(Plugin).Assembly.GetManifestResourceStream(typeof(Plugin).Namespace + ".Web.fixes.js");
+using var embeddedCopy = new MemoryStream();
+embeddedStream?.CopyTo(embeddedCopy);
+var embedded = embeddedStream is null ? null : embeddedCopy.ToArray();
+Check("api: fixes.js is sent as the build embedded it, byte for byte", script is not null && embedded is not null && script.FileContents.AsSpan().SequenceEqual(embedded), embedded is null ? "no Web.fixes.js resource in the plugin" : $"{script?.FileContents.Length} bytes sent, {embedded.Length} embedded");
 var nodeFiles = Directory.CreateTempSubdirectory();
-var stripped = Path.Combine(nodeFiles.FullName, "fixes.stripped.js");
-var (stripExit, stripErrors) = repo is null || sourceFile is null ? (null, "no repository")
-    : RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = sourceFile, ["STRIP_OUT"] = stripped });
-var toolStripped = stripExit == 0 ? File.ReadAllBytes(stripped) : null;
-Check("api: fixes.js is sent as tools/strip.js leaves it, byte for byte", script is not null && toolStripped is not null && script.FileContents.AsSpan().SequenceEqual(toolStripped), toolStripped is null ? $"tools/strip.js: exit {stripExit}, {stripErrors}" : $"{script?.FileContents.Length} bytes sent, {toolStripped.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin WebClientFixes builds it)");
 // ...and the script sent parses (node --check), for a run of this suite alone: build.sh's tools/check-served.js checks
 // it too.
 var sentFile = Path.Combine(nodeFiles.FullName, "fixes.sent.js");
@@ -719,16 +721,11 @@ string? RepoRoot()
     return up?.FullName;
 }
 
-// node with these arguments and environment: its exit code (null when it didn't run or end within a minute) and what it
+// node with these arguments: its exit code (null when it didn't run or end within a minute) and what it
 // printed on stderr, or why.
-(int? Exit, string Errors) RunNode(string[] args, Dictionary<string, string>? env = null)
+(int? Exit, string Errors) RunNode(string[] args)
 {
     var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-    foreach (var (name, value) in env ?? [])
-    {
-        start.Environment[name] = value;
-    }
-
     try
     {
         using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
