@@ -102,6 +102,8 @@ async function updateChecks(page, device) {
     await page.screenshot({ path: path.join(out, 'desktop-updates-installed.png'), fullPage: true });
     await page.click('#sciRestart');
     await page.waitForSelector('.sciDialog', { timeout: 10000 });
+    // It opens at once, and lists the plugins once the server has answered.
+    await page.waitForFunction(name => document.querySelector('.sciDialog').textContent.includes(name), PROBE, { timeout: 10000 }).catch(() => {});
     const dialog = await page.locator('.sciDialog').textContent();
     check('desktop: Restart… opens the dialog, which lists the plugin just updated', dialog.includes(PROBE), dialog);
     await page.keyboard.press('Escape');
