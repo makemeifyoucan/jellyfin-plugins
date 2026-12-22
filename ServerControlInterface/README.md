@@ -11,7 +11,7 @@ Only administrators see any of it (but the maintenance screen).
 
 ## Install
 
-1. In Jellyfin, Dashboard › Plugins › Repositories, add the plugin repository (`https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`),
+1. In Jellyfin, Dashboard › Plugins › Manage Repositories, add the plugin repository (`https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`),
    then install **Server Control Interface** from Dashboard › Plugins (under *Available*). By hand instead: unzip
    `servercontrolinterface_<version>.zip` from the Releases page into a new folder `ServerControlInterface_<version>` in
    Jellyfin's `plugins` folder.

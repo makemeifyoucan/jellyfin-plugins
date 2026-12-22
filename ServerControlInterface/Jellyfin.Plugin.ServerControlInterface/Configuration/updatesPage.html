@@ -139,7 +139,7 @@
                 if (unlisted && !unread.length) {
                     findings.push(dot(plural(unlisted, 'plugin is', 'plugins are') + ' in none of your repositories, so ' + (unlisted === 1 ? 'its' : 'their') + ' updates can\'t be seen here.'));
                 }
-                if (!report.Repositories) { findings.push(dot('No plugin repository is turned on, so there is nowhere to look for plugin updates. Dashboard › Plugins › Repositories has them.')); }
+                if (!report.Repositories) { findings.push(dot('No plugin repository is turned on, so there is nowhere to look for plugin updates. Dashboard › Plugins › Manage Repositories has them.')); }
                 if (!report.Plugins) { findings.push(dot('Jellyfin was changing its plugins as they were read. Check again.')); }
                 q('sciVerdict').textContent = updates ? plural(updates, 'update', 'updates') + ' available'
                     : findings.length ? 'No updates found, but not everything could be checked'
