@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.DogEar.Metadata;
@@ -79,6 +81,30 @@ public sealed class ScanState : IDisposable
     }
 
     /// <summary>
+    /// Whether the chapters Jellyfin has for the file are the ones DogEar imported into it last (from a side-car or
+    /// Audible), not the file's own: a corrected side-car may replace them.
+    /// </summary>
+    public bool ChaptersImported(Guid fileId, IReadOnlyList<ChapterInfo> stored)
+    {
+        lock (_lock)
+        {
+            return _data.Imported.TryGetValue(fileId, out var s) && s == Signature(stored);
+        }
+    }
+
+    public void MarkChaptersImported(Guid fileId, IReadOnlyList<ChapterInfo> saved)
+    {
+        lock (_lock)
+        {
+            _data.Imported[fileId] = Signature(saved);
+            MarkDirty();
+        }
+    }
+
+    private static string Signature(IReadOnlyList<ChapterInfo> chapters) =>
+        string.Join('\n', chapters.Select(c => c.StartPositionTicks.ToString(CultureInfo.InvariantCulture) + " " + c.Name));
+
+    /// <summary>
     /// Forgets books and files that are no longer in the library, so the file doesn't grow forever. Run after a full
     /// pass over the library.
     /// </summary>
@@ -92,9 +118,12 @@ public sealed class ScanState : IDisposable
                 removed += _data.Tried.Remove(key) ? 1 : 0;
             }
 
-            foreach (var id in _data.Chapters.Keys.Where(id => !fileIds.Contains(id)).ToList())
+            foreach (var byFile in new[] { _data.Chapters, _data.Imported })
             {
-                removed += _data.Chapters.Remove(id) ? 1 : 0;
+                foreach (var id in byFile.Keys.Where(id => !fileIds.Contains(id)).ToList())
+                {
+                    removed += byFile.Remove(id) ? 1 : 0;
+                }
             }
 
             if (removed > 0)
@@ -133,6 +162,7 @@ public sealed class ScanState : IDisposable
         var data = read ?? new Data();
         data.Tried = new Dictionary<string, DateTime>(data.Tried ?? new(), StringComparer.Ordinal);
         data.Chapters ??= new();
+        data.Imported ??= new();
         return data;
     }
 
@@ -141,5 +171,8 @@ public sealed class ScanState : IDisposable
         public Dictionary<string, DateTime> Tried { get; set; } = new(StringComparer.Ordinal);
 
         public Dictionary<Guid, string> Chapters { get; set; } = new();
+
+        // The chapters DogEar last saved into Jellyfin for a file, as starts and names (ChaptersImported).
+        public Dictionary<Guid, string> Imported { get; set; } = new();
     }
 }

@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { pageChecks, wait, until } = require('./rejections');
+const { pageChecks, wait, until } = require('./pages');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/logPage.html'), 'utf8');
 // The page script, which styles its corner card's classes for the whole document, the dashboard's pages included.

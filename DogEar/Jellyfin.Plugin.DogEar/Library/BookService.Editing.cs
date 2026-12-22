@@ -86,8 +86,11 @@ public sealed partial class BookService
         // kept while the edit sends it unchanged, else a refresh of the item would take it away.
         var keptAlready = !book.SeriesFromFolders && series is not null && string.Equals(series, o.Series, StringComparison.Ordinal);
         o.Series = series is null || (!keptAlready && string.Equals(series, book.FolderSeries ?? string.Empty, StringComparison.Ordinal)) ? null : series;
-        // A series of the edit's own keeps its number with it; in the folder's series, a number that differs.
-        o.SeriesIndex = o.Series is { Length: > 0 } || req.SeriesIndex != book.FolderSeriesIndex ? req.SeriesIndex : null;
+        // A series of the edit's own keeps its number with it; in the folder's series, a number that differs. A number
+        // the folders give, emptied, is kept as emptied (BookOverride.NoNumber), else the folders' would show again.
+        o.SeriesIndex = o.Series is { Length: > 0 } || req.SeriesIndex != book.FolderSeriesIndex
+            ? req.SeriesIndex ?? (book.FolderSeriesIndex is null ? null : BookOverride.NoNumber)
+            : null;
         // Emptied, the year stays empty; left empty on a book without one, a year found later still shows.
         o.Year = req.Year ?? (book.Year is not null || o.Year == 0 ? 0 : null);
         o.HasItemEdits = true;
@@ -163,7 +166,10 @@ public sealed partial class BookService
         var people = new List<PersonInfo>();
         if (!string.IsNullOrWhiteSpace(author))
         {
-            people.AddRange(SplitNames(author).Select(n => new PersonInfo { Name = n, Type = PersonKind.Author }));
+            // An author the edit keeps is split at commas as typed; the folders' isn't: an author folder is often
+            // "Last, First" (as TextMatch reads it), one person.
+            var names = string.IsNullOrWhiteSpace(o.Author) ? SplitNames(author, ';', '&') : SplitNames(author);
+            people.AddRange(names.Select(n => new PersonInfo { Name = n, Type = PersonKind.Author }));
         }
 
         people.AddRange((o.Narrators ?? Array.Empty<string>()).Select(n => new PersonInfo { Name = n, Type = PersonKind.Narrator }));
@@ -322,8 +328,9 @@ public sealed partial class BookService
         // cover) stay. The chapters are this list's, built on that read, so they are saved only if the record's chapters
         // are still the ones read: another admin's chapter save, or a convert's migration moving them to the new
         // files, landing in between was replaced, keyed to the old files (dogear-chapter-save-races). The record and
-        // Jellyfin's chapters are saved in one hold of _chapterSaves, so two saves reach Jellyfin in the record's order.
-        lock (_chapterSaves)
+        // Jellyfin's chapters are saved in one hold of BookOverrides.ChapterSaves, so two saves reach Jellyfin in the
+        // record's order, and a scan's put-back or import doesn't land in between (BookProcessor).
+        lock (_overrides.ChapterSaves)
         {
             var changed = false;
             _overrides.Update(book.Key, o =>
@@ -551,7 +558,9 @@ public sealed partial class BookService
     // An edited field as it is kept: trimmed, and null when left empty.
     private static string? Trimmed(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 
-    private static IEnumerable<string> SplitNames(string s) =>
-        s.Split(new[] { ',', ';', '&' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+    private static IEnumerable<string> SplitNames(string s) => SplitNames(s, ',', ';', '&');
+
+    private static IEnumerable<string> SplitNames(string s, params char[] at) =>
+        s.Split(at, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Distinct(StringComparer.OrdinalIgnoreCase);
 }

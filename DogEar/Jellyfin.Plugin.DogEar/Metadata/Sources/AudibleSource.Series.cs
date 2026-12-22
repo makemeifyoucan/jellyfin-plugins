@@ -82,7 +82,14 @@ public sealed partial class AudibleSource
         foreach (var batch in chosen.Select(c => c.Asin).Chunk(40))
         {
             using var doc = await GetJsonAsync($"{host}?asins={string.Join(',', batch.Select(Q))}&response_groups=product_attrs,media&image_sizes=500", ct).ConfigureAwait(false);
-            foreach (var p in doc?.RootElement.Arr("products") ?? Enumerable.Empty<JsonElement>())
+            if (doc is null)
+            {
+                // Not answered (a timeout, a 5xx): no listing rather than its books as released and titled "Book N", which
+                // the news check would take for back catalogue (and SeriesLookup would keep); it asks again next time.
+                return Array.Empty<SeriesEntry>();
+            }
+
+            foreach (var p in doc.RootElement.Arr("products"))
             {
                 if (p.Str("asin") is { } a)
                 {

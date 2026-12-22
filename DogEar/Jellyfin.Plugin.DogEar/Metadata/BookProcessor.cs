@@ -98,6 +98,7 @@ public sealed class BookProcessor
             var lookedUp = folder.GetProviderId(ProviderKeys.Match);
             await _metadata.ApplyAsync(folder, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct,
                 keepCover: () => _overrides.Get(book.Key) is { HasOwnCover: true }, keepAsin: () => _overrides.Get(book.Key) is { HasItemEdits: true },
+                keepYear: () => _overrides.Get(book.Key) is { Year: not null },
                 stillWanted: current =>
                 {
                     complete = Complete(current);
@@ -116,7 +117,7 @@ public sealed class BookProcessor
         // in-memory "already looked" check comes before the database query for embedded chapters.
         var folderTimes = new Dictionary<string, long>(StringComparer.Ordinal);
         book.Representative.TryGetProviderId(ProviderKeys.Audible, out var bookAsin);
-        var edits = _overrides.Get(book.Key)?.ChaptersFor(book)?.Marks;
+        var edits = EditedMarks(book);
         if (edits is not { Count: > 0 } && !Plugin.Config.ReadSidecarChapters && !Plugin.Config.UseAudibleChapters)
         {
             return;
@@ -132,12 +133,11 @@ public sealed class BookProcessor
 
             // An edited file is compared on every scan (only edited files, and only a read unless they differ): a save
             // into Jellyfin that failed, or Jellyfin reading the file's own chapters again, is put right.
-            IReadOnlyList<ChapterMark>? marks = null;
-            if (edits?.TryGetValue(fi, out marks) == true)
+            if (edits?.ContainsKey(fi) == true)
             {
                 try
                 {
-                    KeepEditedChapters(file, marks!);
+                    KeepEditedChapters(book, fi, file);
                 }
                 catch (Exception ex)
                 {
@@ -156,7 +156,7 @@ public sealed class BookProcessor
 
             try
             {
-                await FillFileChaptersAsync(book, file, bookAsin, ct).ConfigureAwait(false);
+                await FillFileChaptersAsync(book, fi, bookAsin, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -168,24 +168,37 @@ public sealed class BookProcessor
         }
     }
 
+    // The book's chapter edits, by file, as saved now (read again under BookOverrides.ChapterSaves where it saves).
+    private Dictionary<int, IReadOnlyList<ChapterMark>>? EditedMarks(Book book) => _overrides.Get(book.Key)?.ChaptersFor(book)?.Marks;
+
     // An admin edited the file's chapters: no side-car or Audible read replaces them, and when Jellyfin has read the
-    // file's own again (the file changed, or the book was renamed into new items) the edit goes back in.
-    private void KeepEditedChapters(BaseItem file, IReadOnlyList<ChapterMark> marks)
+    // file's own again (the file changed, or the book was renamed into new items) the edit goes back in. The edit is read
+    // again and put back under BookOverrides.ChapterSaves: an editor's save landing meanwhile isn't overwritten.
+    private void KeepEditedChapters(Book book, int fi, BaseItem file)
     {
-        var stored = _chapters.GetChapters(file.Id);
-        if (!stored.Select(c => (c.StartPositionTicks, c.Name)).SequenceEqual(marks.Select(m => (m.Start, (string?)m.Title))))
+        lock (_overrides.ChapterSaves)
         {
-            _chapters.SaveChapters(file, marks.Select(m => m.ToInfo()).ToList());
-            BookService.ChaptersChanged();
-            _logger.LogInformation("DogEar: put back the edited chapters of '{Name}'", file.Name);
+            if (EditedMarks(book) is not { } edits || !edits.TryGetValue(fi, out var marks))
+            {
+                return;
+            }
+
+            var stored = _chapters.GetChapters(file.Id);
+            if (!stored.Select(c => (c.StartPositionTicks, c.Name)).SequenceEqual(marks.Select(m => (m.Start, (string?)m.Title))))
+            {
+                _chapters.SaveChapters(file, marks.Select(m => m.ToInfo()).ToList());
+                BookService.ChaptersChanged();
+                _logger.LogInformation("DogEar: put back the edited chapters of '{Name}'", file.Name);
+            }
         }
     }
 
-    private async Task FillFileChaptersAsync(Book book, BaseItem file, string? bookAsin, CancellationToken ct)
+    private async Task FillFileChaptersAsync(Book book, int fi, string? bookAsin, CancellationToken ct)
     {
-        if (_chapters.GetChapters(file.Id).Count > 1)
+        var file = book.Files[fi];
+        if (!Replaceable(file))
         {
-            return; // embedded chapters win
+            return;
         }
 
         IReadOnlyList<ParsedChapter> parsed = Array.Empty<ParsedChapter>();
@@ -208,12 +221,34 @@ public sealed class BookProcessor
         var infos = parsed.Where(p => p.StartTicks < runtime)
             .Select(p => new ChapterInfo { StartPositionTicks = p.StartTicks, Name = p.Title })
             .ToList();
-        if (infos.Count > 1)
+        if (infos.Count < 2)
         {
-            _chapters.SaveChapters(file, infos);
-            BookService.ChaptersChanged();
-            _logger.LogInformation("DogEar: saved {Count} chapters for '{Name}'", infos.Count, file.Name);
+            return;
         }
+
+        // Saved under BookOverrides.ChapterSaves, once no chapter edit of the file and no chapters of its own have come
+        // since the read: an editor's save landing during the side-car's or Audible's read isn't overwritten.
+        lock (_overrides.ChapterSaves)
+        {
+            if (EditedMarks(book)?.ContainsKey(fi) == true || !Replaceable(file))
+            {
+                return;
+            }
+
+            _chapters.SaveChapters(file, infos);
+            _state.MarkChaptersImported(file.Id, infos);
+        }
+
+        BookService.ChaptersChanged();
+        _logger.LogInformation("DogEar: saved {Count} chapters for '{Name}'", infos.Count, file.Name);
+    }
+
+    // Whether the file's chapters in Jellyfin may be replaced by imported ones: none of its own (embedded chapters win),
+    // or those DogEar imported itself, which give way to a side-car corrected since.
+    private bool Replaceable(BaseItem file)
+    {
+        var stored = _chapters.GetChapters(file.Id);
+        return stored.Count < 2 || _state.ChaptersImported(file.Id, stored);
     }
 
     private static string ChapterStamp(BaseItem file, long folderTicks, string? asin) =>

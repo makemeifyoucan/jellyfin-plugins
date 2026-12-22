@@ -36,9 +36,18 @@ the server, so you can close the page. While one is waiting, the dashboard shows
 restart** and **Restart now…**, and the plugin's settings page lists it too. It is kept in memory: a restart for any
 other reason, a crash included, clears it.
 
-The plugin also holds any other restart request from the web client for the same dialog (axios and fetch both). If
-Jellyfin's page ever changes so the button isn't recognised, Jellyfin's own restart still works, and the card still
-follows it.
+The dashboard's **Shut down** button opens the dialog's shut-down form instead. It shows who is watching and which
+tasks are running, then what happens next. In a container (Docker, Podman), it says that Docker or Podman, or the
+image's own supervisor, often starts Jellyfin again at once: Jellyfin's Docker guide sets the restart policy
+`unless-stopped`, which does, and Shut down is then a slower restart. To keep it stopped, stop the container itself
+(`docker stop` or `podman stop`). Outside a container, it says Jellyfin stays stopped unless a service manager starts
+it again. The plugin can't see a restart policy or a service manager, so it never says which will happen. Then
+**Cancel**, **Restart instead** (the Restart dialog above), or **Shut down**, which Recent restarts lists with who
+asked.
+
+The plugin also holds any other restart or shutdown request from the web client for the same dialog (axios and fetch
+both). If Jellyfin's page ever changes so a button isn't recognised, Jellyfin's own restart and shutdown still work,
+and the card still follows them.
 
 ## The restart card
 
@@ -80,7 +89,7 @@ While Jellyfin is down:
 
 | Setting | Default |
 |---|---|
-| Ask when and how to restart (the dialog) | On |
+| Ask when and how to restart, and before shutting down (the dialog) | On |
 | Follow restarts in a corner card | On |
 | Reload the page when Jellyfin is back | On |
 | Say when a health check turns bad (the health alerts) | On (off when updating from 0.1.0.0 with the dialog and the card both off, so nothing is added to the page unasked) |
@@ -190,7 +199,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - The server half gives each start of the server its own id and records each stop and start (in-process restarts
   included: Jellyfin restarts inside its own process, so Docker isn't involved). It also keeps the scheduled restart,
   sends the warnings with Jellyfin's own message command, and restarts with Jellyfin's own restart. Endpoints, under
-  `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), `Sessions`,
+  `/ServerControlInterface`: `Ping` (the start's id, anonymous), `Status`, `Restart` (POST, DELETE), `Shutdown` (POST), `Sessions`,
   `Sessions/Message` (POST), `Sessions/{id}/Stop` (POST), `Health`, `Log/Files`, `Log` (`file`, `level`, `q`,
   `before`, `after`, `limit`), `Maintenance` (POST, DELETE), administrators
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
@@ -206,9 +215,9 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   files. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
   pages in `Status`, which they ask for every 5 minutes; a device keeps the keys it dismissed in its local storage.
 - The page half is one script added to jellyfin-web's `index.html` as it is served (nothing on disk changes). It
-  listens to jellyfin-web's live connection for the server's restart and shutdown messages, takes the Restart button's
-  click before Jellyfin's handler, and holds restart requests. During a restart it asks `Ping` once a second, and at
-  once when the tab comes back to the front. The build strips the script's comments; the plugin compresses it once at
+  listens to jellyfin-web's live connection for the server's restart and shutdown messages, takes the Restart
+  and Shut down buttons' clicks before Jellyfin's handler, and holds restart and shutdown requests. During a restart
+  it asks `Ping` once a second, and at once when the tab comes back to the front. The build strips the script's comments; the plugin compresses it once at
   the smallest size (about 13 KB with Brotli), and each device keeps it for a year, until the plugin's next version.
 - With the dialog, the card and the health alerts all off, nothing is added to the page.
 - The edited page goes out as Jellyfin's own does: compressed (Brotli or gzip, as the device asks; about 1.5 KB), with
@@ -245,7 +254,10 @@ node ServerControlInterface/tools/live-pages.js out
 node ServerControlInterface/tools/live-maintenance.js out
 node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android
 node ServerControlInterface/tools/maintenance.js \
-    node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android'
+    node tools/live-start.js --plugin ServerControlInterface --script ServerControlInterface/sci.js --budget 25,10 --android
+node ServerControlInterface/tools/live-shutdown.js out
+JELLYFIN_LIVE_PLUGINS=ServerControlInterface ./tools/live-server.sh
+node ServerControlInterface/tools/live-shutdown.js out --after'
 ```
 
 From the repository root. `live-server.sh` starts a server only inside the build lock (the repository's `CLAUDE.md`
@@ -261,12 +273,18 @@ when maintenance mode is already on). 0.3.1.0's medians in the cloud container, 
 on first visits in four runs of five (12.1 ms in the fifth, the container's noise) and 1.6-2.1 ms on reloads; with
 maintenance mode on, 6.4-13.5 ms and 3.0-4.2 ms (five runs).
 
-The three live checks share `tools/live-common.js`: the server's address and password, their FAIL lines, the API as
+The four live checks share `tools/live-common.js`: the server's address and password, their FAIL lines, the API as
 a device of their own, the shared films, and signing in through the web client.
 
 `live-restart.js` uses the real dashboard on a desktop and a phone. It schedules a restart and cancels it, then
 restarts with the Restart button, Now. It watches the card through each stage, the page's own reload and the report
 after it, and saves screenshots.
+
+`live-shutdown.js` uses the dashboard's Shut down button. On a phone, the form opens instead of Jellyfin's confirm,
+Cancel leaves the server up, and Restart instead restarts it from the Restart dialog. On a desktop, Shut down stops
+the server and the card says so. That ends the server, so it runs last; once `live-server.sh` has started it again,
+`--after` checks that Recent restarts' newest row is that shutdown, asked by admin. The cloud container isn't a
+container to the plugin, so only `tests/js` checks the form's container words.
 
 `live-pages.js` and `live-maintenance.js` run `tools/live-media.py --sets movies` first (the repository's shared live
 media, README *Checking the plugins in a real Jellyfin*: it makes only what is missing, so on a server that has it they

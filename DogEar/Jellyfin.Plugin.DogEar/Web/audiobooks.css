@@ -9,6 +9,22 @@
     --abp-card-scale: 1;    /* 1 = Jellyfin's own card size (plugin setting "Card size") */
     --abp-text-scale: 1;    /* 1 = Jellyfin's own text size (plugin setting "Text size") */
     --abp-accent: var(--jf-palette-primary-main, #00a4dc);
+    /* Tints of the text colour, where it is used (currentColor in a custom property is read at its use). Grey for old
+       TV engines (jellyfin-web 12.4 supports Chrome 27 on), which have no color-mix: a var() of one they can't read
+       would be no colour at all, so color-mix is set only where it is supported. */
+    --abp-tint-8: rgba(128, 128, 128, 0.16);
+    --abp-tint-16: rgba(128, 128, 128, 0.3);
+    --abp-tint-23: rgba(128, 128, 128, 0.4);
+    --abp-tint-30: rgba(128, 128, 128, 0.5);
+}
+
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+    :root {
+        --abp-tint-8: color-mix(in srgb, currentColor 8%, transparent);
+        --abp-tint-16: color-mix(in srgb, currentColor 16%, transparent);
+        --abp-tint-23: color-mix(in srgb, currentColor 23%, transparent);
+        --abp-tint-30: color-mix(in srgb, currentColor 30%, transparent);
+    }
 }
 
 /* ---- plugin pages: shown in Jellyfin's content area in place of its current page */
@@ -171,7 +187,7 @@ button.abp-card {
 
 .abp-view-button:hover,
 .abp-tool:hover {
-    background: color-mix(in srgb, currentColor 8%, transparent);
+    background: var(--abp-tint-8);
 }
 
 .abp-view-title {
@@ -187,7 +203,7 @@ button.abp-card {
     padding: 0 12px;
     border-radius: 16px;
     font-size: 0.8125rem;
-    background: color-mix(in srgb, currentColor 16%, transparent);
+    background: var(--abp-tint-16);
 }
 
 .abp-toolbar-spacer {
@@ -208,7 +224,7 @@ button.abp-card {
     padding: 6px 8px;
     background: none;
     border: 0;
-    border-right: 1px solid color-mix(in srgb, currentColor 23%, transparent);
+    border-right: 1px solid var(--abp-tint-23);
     color: inherit;
     cursor: pointer;
 }
@@ -365,7 +381,7 @@ button.abp-card {
     margin: 0;
     background: transparent;
     cursor: pointer;
-    --abp-track: color-mix(in srgb, currentColor 30%, transparent);
+    --abp-track: var(--abp-tint-30);
 }
 
 .abp-range::-webkit-slider-runnable-track {
@@ -493,14 +509,15 @@ button.abp-card {
 /* Jellyfin's Now Playing fills the screen on phones (cover centred, controls at the bottom); its page is a full-height
    box, so ours is given the same height for that layout's percentages to work. */
 @media all and (orientation: portrait) and (max-width: 43em) {
-    .abp-player {
+    .layout-mobile .abp-player {
         box-sizing: border-box;
+        height: 100vh; /* old engines: no dvh */
         height: 100dvh; /* the script takes off the header above the page */
         padding-bottom: 0;
         overflow: hidden;
     }
 
-    .abp-player .nowPlayingPageImage {
+    .layout-mobile .abp-player .nowPlayingPageImage {
         max-height: 100%;
         width: auto;
         max-width: 100%;
@@ -524,7 +541,7 @@ button.abp-card {
     display: flex;
     align-items: center;
     justify-content: center;
-    background: color-mix(in srgb, currentColor 8%, transparent);
+    background: var(--abp-tint-8);
 }
 
 .abp-edit-cover-fields {
