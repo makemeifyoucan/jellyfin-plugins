@@ -75,6 +75,7 @@ var allItems = new List<BaseItem> { phm }.Concat(ch).ToList();
 
 var findByPathCalls = new HashSet<string>();
 var userData = new Dictionary<(Guid, Guid), UserItemData>();
+Action? onReadUserData = null; // run once at the next GetUserData: something landing between a check and a save
 var sentPlay = new List<PlayRequest>();
 var sentState = new List<PlaystateRequest>();
 var sentLock = new object(); // what the monitor sends from its own thread is added under it (Record)
@@ -223,8 +224,19 @@ var staleCopies = false;
 var userDataMgr = Fake<IUserDataManager>.Create((m, a) =>
 {
     if (m.Name == "GetUserData" && staleCopies && a![1] is BaseItem copy && !ReferenceEquals(RowOf(copy.Id), copy)) { return new UserItemData { Key = copy.Id.ToString() }; }
-    if (m.Name == "GetUserData") { var u = (User)a![0]!; var i = (BaseItem)a[1]!; return userData.TryGetValue((u.Id, i.Id), out var d) ? d : userData[(u.Id, i.Id)] = new UserItemData { Key = i.Id.ToString() }; }
-    if (m.Name == "SaveUserData" && a!.Length == 5) { userData[(((User)a[0]!).Id, ((BaseItem)a[1]!).Id)] = (UserItemData)a[2]!; return null; }
+    if (m.Name == "GetUserData") { var hook = onReadUserData; onReadUserData = null; hook?.Invoke(); var u = (User)a![0]!; var i = (BaseItem)a[1]!; return userData.TryGetValue((u.Id, i.Id), out var d) ? d : userData[(u.Id, i.Id)] = new UserItemData { Key = i.Id.ToString() }; }
+    if (m.Name == "SaveUserData" && a!.Length == 5)
+    {
+        var (u, i, d) = ((User)a[0]!, (BaseItem)a[1]!, (UserItemData)a[2]!);
+        userData[(u.Id, i.Id)] = d;
+        // Jellyfin raises UserDataSaved for every save (UserDataManager.cs 12.4 lines 50-108), once a handler is on.
+        if (events.TryGetValue("UserDataSaved", out var saved))
+        {
+            saved.DynamicInvoke(null, new UserDataSaveEventArgs { UserId = u.Id, Item = i, UserData = d, SaveReason = (UserDataSaveReason)a[3]!, Keys = new List<string>() });
+        }
+
+        return null;
+    }
     return Common(m, a);
 });
 var chapterReads = 0;
@@ -1445,14 +1457,23 @@ Check("a cover from an address is downloaded with Jellyfin's own client, which f
 // dogear-sources-ipv6: the sources' lookups too, with the plugin's timeout, its own User-Agent and JSON alone.
 var lookupAsked = imageHosts.Requested.Count;
 imageHosts.Hanging = "api.audnex.us";
-var lookedUp = await new AudibleSource(imageHttp, NullLogger<AudibleSource>.Instance).GetAsync("B0IPV6TEST", default);
+var lookupFailed = false; // Audnexus hangs and Audible answers an image: neither could be asked
+try
+{
+    await new AudibleSource(imageHttp, NullLogger<AudibleSource>.Instance).GetAsync("B0IPV6TEST", default);
+}
+catch (SourceUnavailableException)
+{
+    lookupFailed = true;
+}
+
 imageHosts.Hanging = null;
 var lookupVersion = typeof(SourceBase).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"; // as SourceBase names itself
 Check("a source's lookup goes through Jellyfin's own client, which follows its network settings, with the plugin's 15 s timeout, its own User-Agent and an Accept of JSON alone",
-    lookedUp is null && imageHosts.Requested.Count > lookupAsked && imageHosts.TimedOut.LastOrDefault().Seconds == 15
+    lookupFailed && imageHosts.Requested.Count > lookupAsked && imageHosts.TimedOut.LastOrDefault().Seconds == 15
     && Enumerable.Range(lookupAsked, imageHosts.Requested.Count - lookupAsked).All(i => imageHosts.Clients[i] == MediaBrowser.Common.Net.NamedClient.Default
         && imageHosts.UserAgents[i] == "Jellyfin-DogEar-Plugin/" + lookupVersion && imageHosts.Accepts[i] == "application/json"),
-    string.Join(" | ", Enumerable.Range(lookupAsked, imageHosts.Requested.Count - lookupAsked).Select(i => $"{imageHosts.Requested[i]} {imageHosts.Clients[i]} [{imageHosts.UserAgents[i]}] [{imageHosts.Accepts[i]}]")) + $" {imageHosts.TimedOut.LastOrDefault().Seconds} s {lookedUp is null}");
+    string.Join(" | ", Enumerable.Range(lookupAsked, imageHosts.Requested.Count - lookupAsked).Select(i => $"{imageHosts.Requested[i]} {imageHosts.Clients[i]} [{imageHosts.UserAgents[i]}] [{imageHosts.Accepts[i]}]")) + $" {imageHosts.TimedOut.LastOrDefault().Seconds} s {lookupFailed}");
 
 // ---------- 1.2: fingerprints
 Check("file keys", mist.Keys.Count == 3 && mist.Keys[1]!.Size == 27_300_002 && mist.Keys[1]!.Name == "02 chapter one.mp3");
@@ -2934,6 +2955,12 @@ Check("listening again: on to part 3", svc.GetResume(relisten, user) is { IsFini
 await Task.Delay(20);
 Raise("PlaybackStopped", Stop(againFiles[2], 30, completed: true));
 Check("listening again: the last part's end finishes the book again", svc.GetResume(relisten, user).IsFinished);
+// A client reporting a failed start (Failed: no position, not a completion; SessionManager.cs v12.4 lines 1176-1181) has no
+// place to record: the finished book stays finished (dogear-failed-stop-reopens-book).
+await Task.Delay(20);
+Raise("PlaybackStopped", Stop(againFiles[1], null));
+rp = svc.GetResume(relisten, user);
+Check("a failed start's Stop, with no position, leaves a finished book finished", rp.IsFinished && !Home(50, true).ContinueListening.Any(b => b.Id == relisten.Id), $"{rp.IsFinished} {rp.FileIndex} {rp.PositionTicks}");
 
 // a book finished on one listen and picked up again in the middle (a chapter of part 2): from there on
 svc.MarkFinished(relisten, user);
@@ -2981,17 +3008,27 @@ Check("start over: cleared once the book starts", !svc.GetResume(relisten, user)
 
 // The play before it on the same device was transcoded: its Stop is recorded 1.5 s or more late (PlaystateController.cs
 // 12.4 lines 251-258), after the new start. That Stop doesn't bring the old place back, in another file or in the one
-// that starts over; the new play's own Stop is its place (dogear-play-from-beginning-late-stop).
+// that starts over; the new play's own Stop is its place (dogear-play-from-beginning-late-stop). Jellyfin saves a Stop's
+// or a report's position (past MinAudiobookResume, dated now) before it raises the event (SessionManager.cs 12.4 lines
+// 934, 981-984, 1187-1199): JellyfinSaves.
+void JellyfinSaves(BaseItem file, double minutes)
+{
+    userData[(user.Id, file.Id)] = new UserItemData { Key = file.Id.ToString("N"), PlaybackPositionTicks = TimeSpan.FromMinutes(minutes).Ticks, PlayCount = 1, LastPlayedDate = DateTime.UtcNow };
+    Saved(file, UserDataSaveReason.PlaybackProgress);
+}
+
 svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
 Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-transcode"));
 Started(againFiles[0]);
+JellyfinSaves(againFiles[1], 10);
 Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-transcode"));
 var lateOtherFile = svc.GetResume(relisten, user).IsStarted;
 svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
 svc.AwaitStartOver(relisten, user, "dev1");
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-transcode"));
 Started(againFiles[0]);
+JellyfinSaves(againFiles[0], 9);
 Raise("PlaybackStopped", StopOf(againFiles[0], 9 * 60, "old-transcode"));
 var lateSameFile = svc.GetResume(relisten, user).IsStarted;
 Raise("PlaybackStopped", Stop(againFiles[0], 4.0 / 60));
@@ -3021,11 +3058,11 @@ Check("start over: the new play's own Stop after a seek changed its transcode's 
 // The new play's first report handled before its start's event (Jellyfin raises a start on the thread pool after its
 // consumers, a report at once: SessionManager.cs 12.4 lines 826-834, 961): the play before's late Stop is still its own.
 svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
-Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-transcode"));
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-before-early-start"));
 svc.AwaitStartOver(relisten, user, "dev1");
 Raise("PlaybackProgress", Prog(againFiles[0], 0.01, playSessionId: "new-early"));
 Started(againFiles[0], playId: "new-early");
-Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-transcode"));
+Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-before-early-start"));
 var lateAfterEarlyReport = svc.GetResume(relisten, user).IsStarted;
 Raise("PlaybackStopped", StopOf(againFiles[0], 30, "new-early"));
 Check("start over: the new play's report before its start: the play before's late Stop still isn't the place, the new one's is",
@@ -3061,10 +3098,129 @@ svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).T
 Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-straggler"));
 svc.AwaitStartOver(relisten, user, "dev1");
 Started(againFiles[0], playId: "new-after-straggler");
-Raise("PlaybackProgress", Prog(againFiles[1], 9.5, playSessionId: "old-straggler")); // written itself: dogear-start-over-late-report-of-play-before
+JellyfinSaves(againFiles[1], 9.5);
+Raise("PlaybackProgress", Prog(againFiles[1], 9.5, playSessionId: "old-straggler"));
+var afterStraggler = svc.GetResume(relisten, user).IsStarted;
 Raise("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-straggler"));
-Check("start over: the play before's report after the new start: its late Stop still isn't the place",
-    store.Get(user.Id, againFiles[1].Id)?.P != TimeSpan.FromMinutes(10).Ticks, $"{store.Get(user.Id, againFiles[1].Id)?.P}");
+Check("start over: the play before's report after the new start: neither it nor its late Stop is the place",
+    !afterStraggler && !svc.GetResume(relisten, user).IsStarted, $"{afterStraggler} {store.Get(user.Id, againFiles[1].Id)?.P}");
+
+// The same report of the play before in the file that starts over (dogear-start-over-late-report-of-play-before).
+svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-same-file"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-same-file");
+JellyfinSaves(againFiles[0], 9.1);
+Raise("PlaybackProgress", Prog(againFiles[0], 9.1, playSessionId: "old-same-file"));
+Check("start over: the play before's report in the same file after the new start isn't the place",
+    !svc.GetResume(relisten, user).IsStarted, $"{store.Get(user.Id, againFiles[0].Id)?.P}");
+Raise("PlaybackProgress", Prog(againFiles[0], 0.5, playSessionId: "new-same-file"));
+Raise("PlaybackStopped", StopOf(againFiles[0], 45, "new-same-file"));
+Check("start over: ...and the new play's own Stop after it is the place",
+    store.Get(user.Id, againFiles[0].Id)?.P == TimeSpan.FromSeconds(45).Ticks, $"{store.Get(user.Id, againFiles[0].Id)?.P}");
+
+// The play before's late Stop in the file that starts over, after the new play's report made a record there: Jellyfin
+// saved the Stop's position (SessionManager.cs 12.4 lines 1187-1199) over the new play's; DogEar's record is put back in
+// Jellyfin's copy, so its pages and other apps don't show the old place.
+svc.SetFileProgress(relisten, user, againFiles[0].Id, TimeSpan.FromMinutes(9).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "old-near-end"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-near-end");
+Raise("PlaybackProgress", Prog(againFiles[0], 0.5, playSessionId: "new-near-end"));
+JellyfinSaves(againFiles[0], 9.2);
+Raise("PlaybackStopped", StopOf(againFiles[0], 9.2 * 60, "old-near-end"));
+var keptCopy = userData[(user.Id, againFiles[0].Id)];
+Check("start over: the play before's late Stop in the same file after the new play's report: Jellyfin's copy is DogEar's record",
+    store.Get(user.Id, againFiles[0].Id) is { } nearEnd && keptCopy.PlaybackPositionTicks == nearEnd.P && !keptCopy.Played
+    && nearEnd.P == TimeSpan.FromSeconds(30).Ticks, $"{keptCopy.PlaybackPositionTicks} {keptCopy.Played} {store.Get(user.Id, againFiles[0].Id)?.P}");
+
+// The new play's first report handled before its start's event (SessionManager.cs 12.4 lines 826-834, 961), then the play
+// before's report and late Stop: neither is the place.
+svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-before-early"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Raise("PlaybackProgress", Prog(againFiles[0], 0.01, playSessionId: "new-early-2"));
+Started(againFiles[0], playId: "new-early-2");
+JellyfinSaves(againFiles[1], 10.1);
+Raise("PlaybackProgress", Prog(againFiles[1], 10.1, playSessionId: "old-before-early"));
+var stragglerAfterEarly = svc.GetResume(relisten, user).IsStarted;
+JellyfinSaves(againFiles[1], 10.2);
+Raise("PlaybackStopped", StopOf(againFiles[1], 10.2 * 60, "old-before-early"));
+Check("start over: the new play's report before its start, then the play before's report and late Stop: neither is the place",
+    !stragglerAfterEarly && !svc.GetResume(relisten, user).IsStarted, $"{stragglerAfterEarly} {svc.GetResume(relisten, user).FileIndex}");
+
+// A place set (BooksController's SetPosition, outside the playback lock) between the check for a record and the save
+// that puts Jellyfin's copy back: the save isn't the listener's "Mark unplayed", so the new record stays.
+svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(10).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-before-set"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-before-set");
+JellyfinSaves(againFiles[1], 10.1);
+onReadUserData = () => svc.SetFileProgress(relisten, user, againFiles[1].Id, TimeSpan.FromMinutes(3).Ticks, false);
+Raise("PlaybackProgress", Prog(againFiles[1], 10.1, playSessionId: "old-before-set"));
+onReadUserData = null;
+Check("start over: a place set while the play before's report puts Jellyfin's copy back stays",
+    store.Get(user.Id, againFiles[1].Id)?.P == TimeSpan.FromMinutes(3).Ticks, $"{store.Get(user.Id, againFiles[1].Id)?.P}");
+Raise("PlaybackStopped", Stop(againFiles[0], 0.1));
+
+// Jellyfin's copy put back from a finished record (its P is the file's length) or an undated one (ResumeCalculator's
+// sentinel dates): as WatchSync.Push writes a record, played at 0, and a time not known dates nothing, not year 1.
+store.Set(user.Id, againFiles[1].Id, againFiles[1].RunTimeTicks ?? 0, true, heardUtc: ResumeCalculator.PlayedWithoutDate);
+svc.PutBackJellyfinCopy(user, againFiles[1]);
+var finishedCopy = userData[(user.Id, againFiles[1].Id)];
+var finishedOk = finishedCopy is { Played: true, PlaybackPositionTicks: 0, LastPlayedDate: null };
+store.Set(user.Id, againFiles[1].Id, TimeSpan.FromMinutes(2).Ticks, false, heardUtc: ResumeCalculator.StartedWithoutDate);
+svc.PutBackJellyfinCopy(user, againFiles[1]);
+var undatedCopy = userData[(user.Id, againFiles[1].Id)];
+Check("start over: Jellyfin's copy put back from a finished or undated record is played at 0, and undated",
+    finishedOk && undatedCopy is { Played: false, LastPlayedDate: null } && undatedCopy.PlaybackPositionTicks == TimeSpan.FromMinutes(2).Ticks,
+    $"{finishedOk} {undatedCopy.PlaybackPositionTicks} {undatedCopy.LastPlayedDate}");
+store.Remove(user.Id, new[] { againFiles[1].Id });
+
+// The listener's "Mark unplayed" (WatchState drops the record) landing as the copy is put back: the record read before
+// it isn't written over the mark, so neither Jellyfin nor DogEar comes back to its place.
+store.Set(user.Id, againFiles[1].Id, TimeSpan.FromSeconds(40).Ticks, false, heardUtc: DateTime.UtcNow.AddMinutes(-1));
+onReadUserData = () => store.Remove(user.Id, new[] { againFiles[1].Id });
+svc.PutBackJellyfinCopy(user, againFiles[1]);
+onReadUserData = null;
+var afterMark = userData[(user.Id, againFiles[1].Id)];
+Check("start over: a Mark unplayed while Jellyfin's copy is put back isn't undone",
+    afterMark is { Played: false, PlaybackPositionTicks: 0, LastPlayedDate: null } && store.Get(user.Id, againFiles[1].Id) is null,
+    $"{afterMark.PlaybackPositionTicks} {afterMark.LastPlayedDate}");
+
+// The play before's id not known (none seen for 12 h, or DogEar restarted): the new play's Stop with an id not reported yet
+// can't be told from the play before's late one, so it is skipped, but Jellyfin's copy, maybe the listener's real place,
+// stays and is the place. In the file that started over: a seek in a transcode, stopped before the new stream's first
+// report. In another file: a chapter picked there, stopped as the file loads, which reports a Stop with no start
+// (playbackmanager.js 12.4 lines 2768-2770, 3571).
+foreach (var (label, file) in new[] { ("the file that started over", againFiles[0]), ("another file, never started", againFiles[1]) })
+{
+    ResetLateStop();
+    svc.AwaitStartOver(relisten, user, "dev1");
+    Started(againFiles[0], playId: "new-unknown-before");
+    JellyfinSaves(file, 20);
+    Raise("PlaybackStopped", StopOf(file, 20 * 60, "new-unknown-unreported"));
+    Check($"start over: a Stop that may be the new play's own, the play before's id not known, leaves Jellyfin's copy ({label})",
+        userData[(user.Id, file.Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(20).Ticks && svc.GetResume(relisten, user).IsStarted,
+        $"{userData[(user.Id, file.Id)].PlaybackPositionTicks} {svc.GetResume(relisten, user).IsStarted}");
+}
+
+// Jellyfin's database busy as its copy is put back: the report or Stop is handled to its end all the same (a report's
+// exception would fail the client's request: SessionManager.cs 12.4 line 961).
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-busy"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-busy");
+var busyThrew = "";
+foreach (var (evt, late) in new (string, object)[] { ("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-busy")), ("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-busy")) })
+{
+    var read = false;
+    onReadUserData = () => { read = true; throw new InvalidOperationException("database is locked"); };
+    try { Raise(evt, late); }
+    catch (Exception ex) { busyThrew += $"{evt}: {ex.GetBaseException().Message}; "; }
+    if (!read) { busyThrew += $"{evt}: copy not put back; "; }
+    onReadUserData = null;
+}
+Check("start over: a failed put-back of Jellyfin's copy doesn't stop the report or Stop from being handled", busyThrew.Length == 0, busyThrew);
 
 // A client that keeps one play session id for consecutive plays: the new play's Stop is its own place.
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "same-id"));
@@ -3587,10 +3743,10 @@ index.Invalidate();
 
 // ---------- Identify: the picked match replaces the previous one's leftovers; automatic runs keep an admin's cover
 System.Net.Http.IHttpClientFactory Http(System.Net.Http.HttpMessageHandler h) => Fake<System.Net.Http.IHttpClientFactory>.Create((m, a) => new System.Net.Http.HttpClient(h, disposeHandler: false)); // as Jellyfin's factory: lookups dispose their client
-BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary)
+BookMetadataService MetaWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null)
 {
     var none = Http(new NotFoundHandler());
-    return new BookMetadataService(new AudibleSource(none, NullLogger<AudibleSource>.Instance), new ITunesSource(none, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(Http(openLibrary), NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(none, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance);
+    return new BookMetadataService(new AudibleSource(audible is null ? none : Http(audible), NullLogger<AudibleSource>.Instance), new ITunesSource(none, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(Http(openLibrary), NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(none, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance);
 }
 
 var olHttp = new RouteHandler(new Dictionary<string, string>
@@ -4019,6 +4175,181 @@ Check("a server error isn't remembered: Audnexus is asked again once it's back",
 ResponseCache.Clear();
 await missAudible.GetAsync("B0UNKNOWN1", default);
 Check("not found: forgotten with the cache", audnexus.Calls("api.audnex.us") == 4);
+
+// ---------- a lookup that failed isn't one that found nothing (dogear-metadata-failed-lookup)
+// The identified book's record can't be asked (503) while a search answers another edition: the match stays the admin's.
+var (lookupMatchBefore, lookupOverviewBefore) = (againFolder.GetProviderId(ProviderKeys.Match), againFolder.Overview);
+againFolder.SetProviderId(ProviderKeys.Match, "OpenLibrary:OL42W");
+againFolder.Overview = "Identified by hand.";
+index.Invalidate();
+var lookupDir = Directory.CreateTempSubdirectory().FullName;
+var lookupState = new ScanState(PathsAt(lookupDir), NullLogger<ScanState>.Instance);
+var recordDown = true;
+var lookupHttp = new AnswerHandler(u => u.AbsolutePath switch
+{
+    "/works/OL42W.json" => recordDown ? (System.Net.HttpStatusCode.ServiceUnavailable, string.Empty) : (System.Net.HttpStatusCode.OK, """{"title":"Ancillary Justice","description":"The right edition."}"""),
+    "/works/OL7W.json" => (System.Net.HttpStatusCode.OK, """{"title":"Ancillary Justice","description":"Another edition."}"""),
+    "/search.json" => (System.Net.HttpStatusCode.OK, """{"docs":[{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":77}]}"""),
+    _ => (System.Net.HttpStatusCode.NotFound, string.Empty)
+});
+ResponseCache.Clear();
+var lookupMeta = MetaWith(lookupHttp);
+var lookupProc = new BookProcessor(lookupMeta, overrides, chapterMgr, lookupState, NullLogger<BookProcessor>.Instance);
+await lookupProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
+Check("a stored match that can't be asked: the book keeps it, not the best of a search",
+    againFolder.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL42W" && againFolder.Overview == "Identified by hand.", $"{againFolder.GetProviderId(ProviderKeys.Match)} {againFolder.Overview}");
+// The same for a one-file book, through Jellyfin's refresh: the provider throws, as Jellyfin then keeps what the book
+// has, where an empty answer to "replace all metadata" erases it (MetadataService.cs v12.4 lines 902-906).
+var lookupProvider = new AudioBookProvider(lookupMeta, index, covers, NullLogger<AudioBookProvider>.Instance);
+async Task<string> Asked<T>(Func<Task<T>> ask, Func<T, string> say)
+{
+    try { return say(await ask()); } catch (Exception ex) { return "threw " + ex.GetType().Name; }
+}
+AudioBookProvider ProviderWith(System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null) =>
+    new(MetaWith(openLibrary, audible), index, covers, NullLogger<AudioBookProvider>.Instance);
+// The covers the provider offers the book, by address.
+Task<string> CoversOffered(Dictionary<string, string> ids, System.Net.Http.HttpMessageHandler openLibrary, System.Net.Http.HttpMessageHandler? audible = null)
+{
+    ResponseCache.Clear();
+    var item = new AudioBook { Id = Guid.NewGuid(), Path = againFolder.Path + "/01 Part 1.mp3", Name = "Ancillary Justice", ProviderIds = ids };
+    return Asked(() => ProviderWith(openLibrary, audible).GetImages(item, default), r => string.Join(",", r.Select(i => i.Url)));
+}
+
+var lookupIds = new Dictionary<string, string> { [ProviderKeys.Match] = "OpenLibrary:OL42W" };
+var lookupInfo = new SongInfo { Path = againFolder.Path + "/01 Part 1.mp3", Name = "Ancillary Justice", ProviderIds = lookupIds };
+var lookupAnswer = await Asked(() => lookupProvider.GetMetadata(lookupInfo, default), r => r.Item?.GetProviderId(ProviderKeys.Match) ?? "empty");
+var lookupImages = await CoversOffered(lookupIds, lookupHttp);
+Check("a stored match that can't be asked: Jellyfin's refresh is told so, and offered no other edition's fields or cover",
+    lookupAnswer.StartsWith("threw", StringComparison.Ordinal) && lookupImages.Length == 0, $"{lookupAnswer} | {lookupImages}");
+// The search found the match itself: its cover is the book's own, and is offered (alone).
+var ownHttp = new AnswerHandler(u => u.AbsolutePath == "/search.json"
+    ? (System.Net.HttpStatusCode.OK, """{"docs":[{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":77},{"key":"/works/OL8W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":88}]}""")
+    : (System.Net.HttpStatusCode.ServiceUnavailable, string.Empty));
+var ownImages = await CoversOffered(new() { [ProviderKeys.Match] = "OpenLibrary:OL8W" }, ownHttp);
+Check("a stored match that can't be asked, but that the search found: its own cover is offered, and no other", ownImages == "https://covers.openlibrary.org/b/id/88-L.jpg", ownImages);
+
+// Not its fields: the search's copy can lack some, which the refresh would erase.
+var thinAudible = new AnswerHandler(u => u.AbsolutePath == "/1.0/catalog/products"
+    ? (System.Net.HttpStatusCode.OK, """{"products":[{"asin":"B0PICKED01","title":"Ancillary Justice","authors":[{"name":"Ann Leckie"}],"publisher_summary":"No publisher."}]}""")
+    : (System.Net.HttpStatusCode.ServiceUnavailable, string.Empty));
+ResponseCache.Clear();
+var thinInfo = new SongInfo { Path = lookupInfo.Path, Name = lookupInfo.Name, ProviderIds = new() { [ProviderKeys.Match] = "Audible:B0PICKED01" } };
+var thinAnswer = await Asked(() => ProviderWith(ownHttp, thinAudible).GetMetadata(thinInfo, default), r => $"{r.Item?.GetProviderId(ProviderKeys.Match)} {r.Item?.Overview}");
+Check("...but not its fields: the refresh is told the match couldn't be asked, and keeps what the book has", thinAnswer == "threw SourceUnavailableException", thinAnswer);
+
+// The book's ASIN is another edition's (an earlier match's), and only that one is in the search: no cover is offered.
+var oldAudible = new RouteHandler(new Dictionary<string, string>
+{
+    ["/1.0/catalog/products"] = """{"products":[{"asin":"B0OLD00001","title":"Ancillary Justice","authors":[{"name":"Ann Leckie"}],"product_images":{"500":"https://m.media-amazon.com/images/I/old.jpg"}}]}"""
+});
+var oldImages = await CoversOffered(new() { [ProviderKeys.Match] = "OpenLibrary:OL9W", [ProviderKeys.Audible] = "B0OLD00001" }, ownHttp, oldAudible);
+Check("a stored match that can't be asked, and a search that found only the book's older ASIN: no cover is offered", oldImages.Length == 0, oldImages);
+
+// A match in a source the admin took out of the settings is still the book's match: down, the book is left as it is too.
+var sourcesWere = Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources;
+Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources = new[] { "OpenLibrary" };
+var offIds = new Dictionary<string, string> { [ProviderKeys.Match] = "Audible:B0OFF00001", [ProviderKeys.Audible] = "B0OFF00001" };
+Task<string> OffMatch(StatusHandler audible)
+{
+    ResponseCache.Clear();
+    return Asked(() => MetaWith(lookupHttp, audible).FindBestAsync("Ancillary Justice", "Ann Leckie", offIds, default), r => r.Match?.MatchId ?? "none");
+}
+
+var offDown = await OffMatch(new StatusHandler(_ => System.Net.HttpStatusCode.TooManyRequests, string.Empty));
+Check("a stored match whose source is switched off and down: the book is left as it is", offDown == "threw SourceUnavailableException", offDown);
+// Its source answers that it has no such record: the book is searched for, once the record was asked for.
+var goneAudible = new StatusHandler(_ => System.Net.HttpStatusCode.Gone, string.Empty);
+var offGone = await OffMatch(goneAudible);
+Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources = sourcesWere;
+Check("...and once its source answers that it has no such record, the book is searched for", offGone == "OpenLibrary:OL7W", offGone);
+Check("...the record asked for once, not again by the ASIN that names it", goneAudible.Calls("api.audnex.us") == 1, goneAudible.Calls("api.audnex.us").ToString());
+
+// A field that can't be read (half a surrogate pair, which JsonElement.GetString refuses) costs the record that field alone.
+ResponseCache.Clear();
+var brokenHttp = new AnswerHandler(u => (System.Net.HttpStatusCode.OK, u.AbsolutePath == "/search.json" ? """{"docs":[]}""" : """{"title":"Ancillary Justice","description":"\ud83d"}"""));
+var brokenMatch = await Asked(() => MetaWith(brokenHttp).FindBestAsync("Ancillary Justice", "Ann Leckie", lookupIds, default), r => $"{r.Match?.MatchId} '{r.Match?.Title}' '{r.Match?.Description}'");
+Check("a stored match with a field that can't be read: matched, without that field", brokenMatch == "OpenLibrary:OL42W 'Ancillary Justice' ''", brokenMatch);
+// An answer in a character set .NET doesn't know can't be read at all: the match couldn't be asked.
+ResponseCache.Clear();
+var charsetMatch = await Asked(() => MetaWith(new AnswerHandler(_ => (System.Net.HttpStatusCode.OK, "{}"), "application/json; charset=no-such-set")).FindBestAsync("Ancillary Justice", "Ann Leckie", lookupIds, default), r => r.Match?.MatchId ?? "none");
+Check("a stored match answered in an unknown character set: as one that couldn't be asked", charsetMatch == "threw SourceUnavailableException", charsetMatch);
+ResponseCache.Clear();
+// The same in one result of a search: the others are still offered.
+var brokenSearch = await Asked(() => MetaWith(new AnswerHandler(_ => (System.Net.HttpStatusCode.OK, """{"docs":[{"key":"/works/OL9W","title":"\ud83d"},{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie","\ud83d"]}]}"""))).SearchAsync("Ancillary Justice", "Ann Leckie", default),
+    r => string.Join(",", r.Select(c => c.MatchId + " " + string.Join("+", c.Authors))));
+Check("a search with a result that can't be read: the others are offered", brokenSearch == "OpenLibrary:OL7W Ann Leckie", brokenSearch);
+
+ResponseCache.Clear();
+recordDown = false;
+await lookupProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
+Check("...and once it answers, the book gets its own match's record", againFolder.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL42W" && againFolder.Overview == "The right edition.", $"{againFolder.GetProviderId(ProviderKeys.Match)} {againFolder.Overview}");
+
+// A search a source failed in is held back for a while, in memory; one every source answered, for the 7 days ScanState
+// keeps. Told apart by a processor made anew on the same state, as after a restart.
+againFolder.ProviderIds.Remove(ProviderKeys.Match);
+againFolder.ProviderIds.Remove(ProviderKeys.Audible);
+againFolder.Overview = null;
+index.Invalidate();
+var lookupBook = index.GetBook(relisten.Id)!;
+async Task<(int Once, int Twice, int Restarted)> Searches(System.Net.HttpStatusCode status)
+{
+    using var state = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance);
+    var http = new StatusHandler(u => u.AbsolutePath == "/search.json" ? status : System.Net.HttpStatusCode.NotFound, string.Empty);
+    BookProcessor Made() => new(MetaWith(http), overrides, chapterMgr, state, NullLogger<BookProcessor>.Instance);
+    async Task<int> After(BookProcessor by)
+    {
+        ResponseCache.Clear();
+        await by.FillMetadataAsync(lookupBook, false, default);
+        return http.Calls("openlibrary.org");
+    }
+
+    var first = Made();
+    return (await After(first), await After(first), await After(Made()));
+}
+
+var (searchFailed, searchEmpty) = (await Searches(System.Net.HttpStatusCode.TooManyRequests), await Searches(System.Net.HttpStatusCode.NotFound));
+Check("a search that failed is held back for a while, not stored as one that found nothing", searchFailed == (1, 1, 2) && searchEmpty == (1, 1, 1), $"{searchFailed} {searchEmpty}");
+
+// Audible's chapters: a failed read isn't stored as "checked"; it is asked again after a while (or a restart). "Not
+// found" is an answer, and is stored.
+var chapterItem = Ab($"{Root}/Chapter Author/Chapter Book/chapter.m4b", 60, mixed: false, name: "Chapter Book");
+chapterItem.Size = 88_000_008;
+chapterItem.SetProviderId(ProviderKeys.Audible, "B0CHAPTER1");
+allItems.Add(chapterItem);
+index.Invalidate();
+var chapterBook = index.FindByAnyId(chapterItem.Id)!;
+var chaptersWere = Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters;
+Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = true;
+var chapterStatus = System.Net.HttpStatusCode.ServiceUnavailable;
+var chapterHttp = new StatusHandler(_ => chapterStatus, string.Empty);
+int ChapterCalls() => chapterHttp.Calls("api.audnex.us");
+BookProcessor ChapterProc() => new(MetaWith(new NotFoundHandler(), chapterHttp), overrides, chapterMgr, lookupState, NullLogger<BookProcessor>.Instance);
+
+ResponseCache.Clear();
+var chapterProc = ChapterProc();
+await chapterProc.FillChaptersAsync(chapterBook, default);
+await chapterProc.FillChaptersAsync(chapterBook, default);
+var chapterCallsDown = ChapterCalls(); // the next scan, moments later, doesn't ask a service that is down
+await ChapterProc().FillChaptersAsync(chapterBook, default);
+var chapterCallsLater = ChapterCalls();
+chapterStatus = System.Net.HttpStatusCode.NotFound;
+await ChapterProc().FillChaptersAsync(chapterBook, default);
+ResponseCache.Clear();
+await ChapterProc().FillChaptersAsync(chapterBook, default);
+Check("Audible chapters: a failed read is asked again later, a \"not found\" isn't", (chapterCallsDown, chapterCallsLater, ChapterCalls()) == (1, 2, 3), $"{chapterCallsDown} {chapterCallsLater} {ChapterCalls()}");
+Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = chaptersWere;
+allItems.Remove(chapterItem);
+againFolder.Overview = lookupOverviewBefore;
+if (lookupMatchBefore is not null)
+{
+    againFolder.SetProviderId(ProviderKeys.Match, lookupMatchBefore);
+}
+
+index.Invalidate();
+ResponseCache.Clear();
+lookupState.Dispose();
+Directory.Delete(lookupDir, true);
+
 var swept = new Jellyfin.Plugin.DogEar.Storage.ExpiringCache<string, string>(TimeSpan.FromMilliseconds(50), 10);
 swept.Set("a", "x");
 await Task.Delay(400);
@@ -5253,6 +5584,28 @@ var slowScanDir = Directory.CreateTempSubdirectory().FullName;
 var slowState = new ScanState(Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? slowScanDir : Common(m, a)), NullLogger<ScanState>.Instance);
 var slowIndex = new BookIndex(slowLibrary, overrides, NullLogger<BookIndex>.Instance);
 var slowScan = new AudiobookScanTask(slowIndex, new BookProcessor(MetaWith(slowOpenLibrary), overrides, chapterMgr, slowState, NullLogger<BookProcessor>.Instance), slowState, NullLogger<AudiobookScanTask>.Instance);
+
+// A source that is down: the books it couldn't be asked for are left alone by the scans that follow Jellyfin's library
+// scans, and asked for again by the scheduled run, whenever that is.
+var downSearch = new StatusHandler(u => u.AbsolutePath == "/search.json" ? System.Net.HttpStatusCode.TooManyRequests : System.Net.HttpStatusCode.NotFound, string.Empty);
+using (var downState = new ScanState(PathsAt(Directory.CreateTempSubdirectory().FullName), NullLogger<ScanState>.Instance))
+{
+    var downScan = new AudiobookScanTask(slowIndex, new BookProcessor(MetaWith(downSearch), overrides, chapterMgr, downState, NullLogger<BookProcessor>.Instance), downState, NullLogger<AudiobookScanTask>.Instance);
+    var afterScanWas = Jellyfin.Plugin.DogEar.Plugin.Config.FetchMetadataAfterScan;
+    Jellyfin.Plugin.DogEar.Plugin.Config.FetchMetadataAfterScan = true;
+    var downCalls = new List<int>();
+    foreach (var run in new Func<IProgress<double>, CancellationToken, Task>[] { downScan.Run, downScan.Run, downScan.ExecuteAsync, downScan.Run })
+    {
+        ResponseCache.Clear();
+        await run(new Progress<double>(), default);
+        downCalls.Add(downSearch.Calls("openlibrary.org"));
+    }
+
+    Jellyfin.Plugin.DogEar.Plugin.Config.FetchMetadataAfterScan = afterScanWas;
+    var perScan = slowBooks.Count;
+    Check("a source that is down: not asked again by the next library scan's run, asked again by the scheduled one", downCalls.SequenceEqual(new[] { perScan, perScan, 2 * perScan, 2 * perScan }), string.Join(" ", downCalls));
+}
+
 var slowScanBefore = slowBooks.Select(b => SavesOf(b.Folder.Id)).ToList();
 var slowScanWaits = imageHosts.TimedOut.Count;
 ResponseCache.Clear();
@@ -6692,6 +7045,57 @@ Check("visibility: a book whose check fails answers 503, and so does Locate; a l
     Code(checkFailsBook) == 503 && Code(checkFailsLocate) == 503 && listedWithout == listedWithIt - 1 && listLines.Any(l => l.StartsWith("Warning: DogEar couldn't check whether", StringComparison.Ordinal)),
     $"{Code(checkFailsBook)} {Code(checkFailsLocate)} {listedWithIt} {listedWithout} {string.Join(" | ", listLines)}");
 
+// A book hidden from the user (library access, parental rating): Locate names nothing of it from the index, neither for
+// the book nor for the series and author folders above it, where an edit's names would otherwise show
+// (dogear-locate-ignores-access). Seen first, while the book is visible: the edit's names are what the folders answer.
+var hiddenBook = new FailingVisibility { Id = Guid.NewGuid(), Path = $"{Root}/Hidden Author/Hidden Saga/Hidden Title/hidden.m4b", RunTimeTicks = TimeSpan.FromMinutes(20).Ticks, Name = "Hidden Title", Size = 88_000_007 };
+var hiddenSeries = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Hidden Author/Hidden Saga", Name = "Hidden Saga" };
+var hiddenAuthor = new Folder { Id = Guid.NewGuid(), Path = $"{Root}/Hidden Author", Name = "Hidden Author" };
+allItems.Add(hiddenBook);
+folders.AddRange(new[] { hiddenSeries, hiddenAuthor });
+index.Invalidate();
+var hiddenKey = index.GetBooks().First(b => b.Id == hiddenBook.Id).Key;
+overrides.Set(hiddenKey, new BookOverride { Series = "Secret Series", Author = "Secret Name" });
+index.Invalidate();
+LocateDto? Located(Guid id) => (listBooks.Locate(id).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as LocateDto;
+var seenSeries = Located(hiddenSeries.Id);
+var seenAuthor = Located(hiddenAuthor.Id);
+FailingVisibility.Hidden.Add(hiddenBook.Id);
+var hiddenBookCode = Code(listBooks.Locate(hiddenBook.Id));
+var hiddenSeriesDto = Located(hiddenSeries.Id);
+var hiddenAuthorDto = Located(hiddenAuthor.Id);
+FailingVisibility.Hidden.Remove(hiddenBook.Id);
+// A hidden book of several files is a folder itself: 404 too, not the names of its path.
+var hiddenMulti = new HidableFolder { Id = Guid.NewGuid(), Path = $"{Root}/Hidden Author/Hidden Parts", Name = "Hidden Parts" };
+var hiddenParts = Enumerable.Range(1, 2).Select(n => { var x = Ab($"{hiddenMulti.Path}/0{n}.mp3", 20, name: "Part " + n); x.Size = 88_000_010 + n; return x; }).ToList();
+folders.Add(hiddenMulti);
+allItems.AddRange(hiddenParts);
+index.Invalidate();
+var multiSeen = Code(listBooks.Locate(hiddenMulti.Id));
+FailingVisibility.Hidden.Add(hiddenMulti.Id);
+var multiHidden = (Code(listBooks.GetBook(hiddenMulti.Id)), Code(listBooks.Locate(hiddenMulti.Id)));
+// A book the user may see in a folder under it: the folder is a series to them, by its own name.
+var besideHidden = Ab($"{hiddenMulti.Path}/Seen Title/seen.m4b", 20, mixed: false, name: "Seen Title");
+besideHidden.Size = 88_000_020;
+allItems.Add(besideHidden);
+index.Invalidate();
+var multiAbove = Located(hiddenMulti.Id);
+allItems.Remove(besideHidden);
+FailingVisibility.Hidden.Remove(hiddenMulti.Id);
+folders.Remove(hiddenMulti);
+hiddenParts.ForEach(x => allItems.Remove(x));
+Check("visibility: a hidden book's folder with a book the user may see under it: their series, not a 404", multiAbove is { BookId: null, Series: "Hidden Parts", Author: "Hidden Author" }, $"{multiAbove?.BookId} {multiAbove?.Series}/{multiAbove?.Author}");
+Check("visibility: Locate answers 404 for a hidden book of several files too", multiSeen == 200 && multiHidden == (404, 404), $"{multiSeen} {multiHidden}");
+overrides.Set(hiddenKey, new BookOverride()); // an empty edit is removed
+allItems.Remove(hiddenBook);
+folders.Remove(hiddenSeries);
+folders.Remove(hiddenAuthor);
+index.Invalidate();
+Check("visibility: Locate names nothing from the index of a book hidden from the user: the book is 404, its folders answer their own names",
+    seenSeries is { Series: "Secret Series", Author: "Secret Name" } && seenAuthor is { Author: "Secret Name" } && hiddenBookCode == 404
+        && hiddenSeriesDto is { Series: "Hidden Saga", Author: "Hidden Author", BookId: null } && hiddenAuthorDto is { Author: "Hidden Author", Series: null },
+    $"{seenSeries?.Series}/{seenSeries?.Author} {seenAuthor?.Author} {hiddenBookCode} {hiddenSeriesDto?.Series}/{hiddenSeriesDto?.Author} {hiddenAuthorDto?.Author}");
+
 // The library list fails with none read before: the provider answers nothing, the path of a book added counts as
 // managed, a book and a book list answer 503 while no build has worked, and Recently Added's pass is tried again.
 SetStatic("Jellyfin.Plugin.DogEar.Library.LibraryIntegration", "RetryAfter", TimeSpan.FromMilliseconds(300));
@@ -7062,6 +7466,25 @@ public class RouteHandler : System.Net.Http.HttpMessageHandler
     }
 }
 
+// Answers each address with the status and body chosen from it.
+public class AnswerHandler : System.Net.Http.HttpMessageHandler
+{
+    private readonly Func<Uri, (System.Net.HttpStatusCode Status, string Body)> _answer;
+    private readonly string? _contentType;
+    public AnswerHandler(Func<Uri, (System.Net.HttpStatusCode Status, string Body)> answer, string? contentType = null) { _answer = answer; _contentType = contentType; }
+    protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var (status, body) = _answer(request.RequestUri!);
+        var content = new System.Net.Http.StringContent(body);
+        if (_contentType is not null)
+        {
+            content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(_contentType);
+        }
+
+        return Task.FromResult(new System.Net.Http.HttpResponseMessage(status) { Content = content });
+    }
+}
+
 // Answers each address with a status chosen from it (a body for 200s), counting the calls per host.
 public class StatusHandler : System.Net.Http.HttpMessageHandler
 {
@@ -7230,12 +7653,22 @@ public class FailingStream : MemoryStream
     public override int Read(Span<byte> buffer) => Position < Length ? base.Read(buffer) : throw new IOException("test: the read fails part-way");
 }
 
-// An audiobook whose visibility check can be made to fail (Jellyfin's IsVisible throwing: a broken parental rating, say).
+// An audiobook whose visibility check can be made to fail (Jellyfin's IsVisible throwing: a broken parental rating, say),
+// or to say no.
 // By id: the index holds copies of the items (Stored.Read).
 public class FailingVisibility : AudioBook
 {
     public static readonly HashSet<Guid> Failing = new();
 
+    // Hidden from every user, as a parental rating over the user's limit would hide it.
+    public static readonly HashSet<Guid> Hidden = new();
+
     public override bool IsVisible(User user, bool skipAllowedTagsCheck = false) =>
-        Failing.Contains(Id) ? throw new InvalidOperationException("test: the visibility check fails") : base.IsVisible(user, skipAllowedTagsCheck);
+        Failing.Contains(Id) ? throw new InvalidOperationException("test: the visibility check fails") : !Hidden.Contains(Id) && base.IsVisible(user, skipAllowedTagsCheck);
+}
+
+// A folder hidden by the same list, as a hidden book of several files is.
+public class HidableFolder : Folder
+{
+    public override bool IsVisible(User user, bool skipAllowedTagsCheck = false) => !FailingVisibility.Hidden.Contains(Id) && base.IsVisible(user, skipAllowedTagsCheck);
 }

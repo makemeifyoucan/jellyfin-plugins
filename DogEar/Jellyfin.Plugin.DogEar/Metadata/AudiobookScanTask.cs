@@ -51,7 +51,13 @@ public sealed class AudiobookScanTask : IScheduledTask, IConfigurableScheduledTa
 
     public Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        return Plugin.StandsAside || Held() ? Task.CompletedTask : RunAsync(progress, Plugin.Config.OverwriteExistingMetadata, cancellationToken);
+        if (Plugin.StandsAside || Held())
+        {
+            return Task.CompletedTask;
+        }
+
+        _processor.AskFailedAgain();
+        return RunAsync(progress, Plugin.Config.OverwriteExistingMetadata, cancellationToken);
     }
 
     public Task Run(IProgress<double> progress, CancellationToken cancellationToken)

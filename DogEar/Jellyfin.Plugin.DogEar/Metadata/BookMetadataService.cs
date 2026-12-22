@@ -50,8 +50,13 @@ public sealed class BookMetadataService
     /// <summary>
     /// Searches all enabled sources and returns candidates ranked best first.
     /// </summary>
-    public async Task<List<BookCandidate>> SearchAsync(string title, string? author, CancellationToken ct)
+    public async Task<List<BookCandidate>> SearchAsync(string title, string? author, CancellationToken ct) =>
+        (await SearchAllAsync(title, author, ct).ConfigureAwait(false)).Ranked;
+
+    // As SearchAsync, with whether every source answered.
+    private async Task<(List<BookCandidate> Ranked, bool Answered)> SearchAllAsync(string title, string? author, CancellationToken ct)
     {
+        var answered = true;
         // The sources are independent, so ask them all at once: the wait is the slowest source, not the sum.
         var sources = Enabled.ToList();
         var results = await Task.WhenAll(sources.Select(async source =>
@@ -63,6 +68,7 @@ public sealed class BookMetadataService
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogDebug(ex, "{Source} search failed", source.Name);
+                answered = false;
                 return Array.Empty<BookCandidate>();
             }
         })).ConfigureAwait(false);
@@ -78,53 +84,54 @@ public sealed class BookMetadataService
             }
         }
 
-        return all.OrderByDescending(c => c.Score).ToList();
+        return (all.OrderByDescending(c => c.Score).ToList(), answered);
     }
 
     /// <summary>
     /// Finds the best automatic match, or null when nothing scores above the threshold. <paramref name="ranked"/> is
     /// the results of a search the caller already ran for the same title and author.
     /// </summary>
-    public async Task<BookCandidate?> FindBestAsync(string title, string? author, IReadOnlyDictionary<string, string>? providerIds, CancellationToken ct, IReadOnlyList<BookCandidate>? ranked = null)
+    /// <returns>The match, and whether every source asked answered: when not, a later try may find more.</returns>
+    /// <exception cref="SourceUnavailableException">
+    /// The book's stored match or its ASIN couldn't be asked. A search would put another edition in the place of the one an
+    /// admin chose, so the book is to be left as it is. So for a source switched off in the settings too, and for a book
+    /// with an ASIN alone: a choice, as nothing tells an outage of a minute from a source blocked for good, and a book left
+    /// as it is can be matched in Identify, while a match replaced is lost.
+    /// </exception>
+    public async Task<(BookCandidate? Match, bool Answered)> FindBestAsync(string title, string? author, IReadOnlyDictionary<string, string>? providerIds, CancellationToken ct, IReadOnlyList<BookCandidate>? ranked = null)
     {
-        if (providerIds is not null)
+        foreach (var (source, id) in StoredIn(providerIds))
         {
-            if (providerIds.TryGetValue(ProviderKeys.Match, out var match) && await GetByMatchIdAsync(match, ct).ConfigureAwait(false) is { } byMatch)
+            if (await source.GetAsync(id, ct).ConfigureAwait(false) is { } stored)
             {
-                return byMatch;
-            }
-
-            if (providerIds.TryGetValue(ProviderKeys.Audible, out var asin) && !string.IsNullOrWhiteSpace(asin)
-                && await Audible.GetAsync(asin, ct).ConfigureAwait(false) is { } byAsin)
-            {
-                return byAsin;
+                return (stored, true);
             }
         }
 
-        ranked ??= await SearchAsync(title, author, ct).ConfigureAwait(false);
+        var answered = true;
+        if (ranked is null)
+        {
+            (ranked, answered) = await SearchAllAsync(title, author, ct).ConfigureAwait(false);
+        }
+
         var best = ranked.FirstOrDefault();
         if (best is null || best.Score < Plugin.Config.MatchThreshold)
         {
             _logger.LogDebug("No confident match for '{Title}' by '{Author}' (best {Score:0.00})", title, author, best?.Score ?? 0);
-            return null;
+            return (null, answered);
         }
 
         // Search results can be thin; fetch the full record and keep any fields the detail lacks.
-        var detail = await GetDetailAsync(best, ct).ConfigureAwait(false);
-        return detail;
+        var (detail, detailAnswered) = await GetDetailAsync(best, ct).ConfigureAwait(false);
+        return (detail, answered && detailAnswered);
     }
 
+    /// <summary>The record of a match picked in Identify; null when there is none or it couldn't be asked.</summary>
     public async Task<BookCandidate?> GetByMatchIdAsync(string matchId, CancellationToken ct)
     {
-        var idx = matchId.IndexOf(':', StringComparison.Ordinal);
-        if (idx <= 0 || !_sources.TryGetValue(matchId[..idx], out var source))
-        {
-            return null;
-        }
-
         try
         {
-            return await source.GetAsync(matchId[(idx + 1)..], ct).ConfigureAwait(false);
+            return Split(matchId) is var (source, id) ? await source.GetAsync(id, ct).ConfigureAwait(false) : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -133,14 +140,49 @@ public sealed class BookMetadataService
         }
     }
 
-    public async Task<BookCandidate> GetDetailAsync(BookCandidate c, CancellationToken ct)
+    /// <summary>
+    /// The search result that is the book's stored match (its ASIN's record only when it has no match: an earlier match's
+    /// ASIN can stay on a book, naming another edition); null when the search didn't find it.
+    /// </summary>
+    public BookCandidate? StoredAmong(IReadOnlyList<BookCandidate> ranked, IReadOnlyDictionary<string, string>? providerIds)
+    {
+        var (source, id) = StoredIn(providerIds).FirstOrDefault();
+        return source is null ? null : ranked.FirstOrDefault(c => c.Source == source.Name && string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // The records a book's ids name: its stored match, then its ASIN unless the match is that same record. The ASIN is for
+    // a match whose source answers that it has no such record any more: closer than a search by title.
+    private IEnumerable<(IBookMetadataSource Source, string Id)> StoredIn(IReadOnlyDictionary<string, string>? providerIds)
+    {
+        var match = providerIds is not null && providerIds.TryGetValue(ProviderKeys.Match, out var matchId) ? Split(matchId) : null;
+        if (match is { } stored)
+        {
+            yield return stored;
+        }
+
+        if (providerIds is not null && providerIds.TryGetValue(ProviderKeys.Audible, out var asin) && !string.IsNullOrWhiteSpace(asin)
+            && !(match?.Source == Audible && string.Equals(match?.Id, asin, StringComparison.OrdinalIgnoreCase)))
+        {
+            yield return (Audible, asin);
+        }
+    }
+
+    // "Audible:B0…" as the source and the id in it; null when it names none of the sources.
+    private (IBookMetadataSource Source, string Id)? Split(string matchId)
+    {
+        var idx = matchId.IndexOf(':', StringComparison.Ordinal);
+        return idx > 0 && _sources.TryGetValue(matchId[..idx], out var source) ? (source, matchId[(idx + 1)..]) : null;
+    }
+
+    // A search result's full record, or the result itself without one, and whether its source answered.
+    private async Task<(BookCandidate Detail, bool Answered)> GetDetailAsync(BookCandidate c, CancellationToken ct)
     {
         if (!_sources.TryGetValue(c.Source, out var source))
         {
-            return c;
+            return (c, true);
         }
 
-        BookCandidate? d = null;
+        BookCandidate? d;
         try
         {
             d = await source.GetAsync(c.Id, ct).ConfigureAwait(false);
@@ -148,16 +190,17 @@ public sealed class BookMetadataService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogDebug(ex, "Detail lookup failed for {Match}", c.MatchId);
+            return (c, false);
         }
 
         if (d is null)
         {
-            return c;
+            return (c, true);
         }
 
         d.Score = c.Score;
         d.FillFrom(c);
-        return d;
+        return (d, true);
     }
 
     /// <summary>

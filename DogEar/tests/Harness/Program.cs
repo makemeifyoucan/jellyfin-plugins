@@ -100,6 +100,25 @@ Check("a half-step number before a dash is still an index", novella.Title == "No
 Eq("a year before a title is still a year", 2004, BookPathParser.Parse(R, $"{R}/Author/2004 - Some Book/x.mp3").Year);
 var odyssey = BookPathParser.Parse(R, $"{R}/Arthur C. Clarke/Space Odyssey/Book 2 - 2010/x.m4b");
 Check("a book number before a title that is a number: both kept", odyssey.Title == "2010" && odyssey.SeriesIndex == 2m, $"{odyssey.Title} {odyssey.SeriesIndex}");
+// .NET's \d takes any Unicode digit, but int.Parse and decimal.Parse with InvariantCulture take ASCII ones alone: a
+// folder named with full-width or Arabic-Indic digits threw, and the whole book index failed to build
+// (dogear-unicode-digits-break-index).
+T? Tried<T>(Func<T> parse) where T : class
+{
+    try { return parse(); } catch (Exception ex) { Console.WriteLine($"  threw {ex.GetType().Name}"); return null; }
+}
+var wide = Tried(() => BookPathParser.Parse(R, $"{R}/作者/シリーズ/３ - タイトル/x.m4b"));
+Check("a full-width digit leading a title doesn't throw, and isn't read as an index", wide is { Title: "３ - タイトル", SeriesIndex: null }, $"{wide?.Title} {wide?.SeriesIndex}");
+var arabic = Tried(() => BookPathParser.Parse(R, $"{R}/Author/Series/Title, Book ٣/x.m4b"));
+Check("an Arabic-Indic book number doesn't throw", arabic is { SeriesIndex: null }, $"{arabic?.Title} {arabic?.SeriesIndex}");
+var wideYear = Tried(() => BookPathParser.Parse(R, $"{R}/Author/A Book (２０２０)/x.m4b"));
+Check("a year in full-width digits doesn't throw, and isn't a year", wideYear is { Year: null }, $"{wideYear?.Title} {wideYear?.Year}");
+var wideLead = Tried(() => BookPathParser.Parse(R, $"{R}/Author/２０２０ - A Book/x.m4b"));
+Check("a full-width year leading a title doesn't throw", wideLead is { Year: null }, $"{wideLead?.Title} {wideLead?.Year}");
+// A number only matched, never parsed, may be of any digits: a disc folder folds into its book, a cue's track is one.
+var wideDisc = Tried(() => BookPathParser.Parse(R, $"{R}/Author/Book/CD１/01.mp3"));
+Check("a disc folder numbered in full-width digits folds into its book", wideDisc is { Title: "Book", Series: null }, $"{wideDisc?.Title} {wideDisc?.Series}");
+Check("an ASIN of Unicode digits that aren't ASCII isn't an ASIN", !AudibleSource.AsinRegex().IsMatch("١٢٣٤٥٦٧٨٩X") && AudibleSource.AsinRegex().IsMatch("123456789X"));
 
 // ---------------- Natural sort + file ordering
 var names = new[] { "Chapter 10.mp3", "Chapter 2.mp3", "Chapter 1.mp3", "chapter 11.mp3", "Chapter 02b.mp3" };
@@ -190,6 +209,17 @@ var ogm = "CHAPTER01=00:00:00.000\nCHAPTER01NAME=Start\nCHAPTER02=00:10:00.000\n
 var oc = ChapterFileParser.ParseText(ogm);
 Eq("ogm count", 2, oc.Count);
 Eq("ogm name", "Middle", oc[1].Title);
+// The same for side-car chapter files, and a number too long for a long or an int: no throw, the line isn't a chapter.
+var wideCue = Tried(() => ChapterFileParser.ParseCue("FILE \"b.m4b\" MP4\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 ０５:００:００\n  TRACK 03 AUDIO\n    INDEX 01 10:00:00\n"));
+Eq("a cue index in full-width digits is left out", 2, wideCue?.Count ?? -1);
+var wideTrack = Tried(() => ChapterFileParser.ParseCue("FILE \"b.m4b\" MP4\n  TRACK ０１ AUDIO\n    INDEX 01 00:00:00\n  TRACK ０２ AUDIO\n    INDEX 01 05:00:00\n"));
+Eq("a cue track numbered in full-width digits keeps its index", 2, wideTrack?.Count ?? -1);
+var longCue = Tried(() => ChapterFileParser.ParseCue("FILE \"b.m4b\" MP4\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 99999999999999999999:00:00\n  TRACK 03 AUDIO\n    INDEX 01 10:00:00\n"));
+Eq("a cue index too long for a number is left out", 2, longCue?.Count ?? -1);
+var wideTxt = Tried(() => ChapterFileParser.ParseText("00:00:00 Intro\n٠٠:٠٥:٠٠ Arabic-Indic\n00:10:00 Two\n"));
+Eq("a text line in Arabic-Indic digits is left out", 2, wideTxt?.Count ?? -1);
+var wideOgm = Tried(() => ChapterFileParser.ParseText("CHAPTER01=00:00:00.000\nCHAPTER０２=00:10:00.000\nCHAPTER99999999999=00:20:00.000\nCHAPTER03=00:30:00.000\nCHAPTER03NAME=Third\nCHAPTER99999999999NAME=Long\n"));
+Check("OGM lines in full-width digits or too long a number are left out", wideOgm is { Count: 2 } && wideOgm[1].Title == "Third", wideOgm is null ? "threw" : string.Join(",", wideOgm.Select(c => c.Title)));
 
 // ---------------- TextMatch
 Check("sim exact", TextMatch.Similarity("Project Hail Mary", "project hail mary") == 1);
