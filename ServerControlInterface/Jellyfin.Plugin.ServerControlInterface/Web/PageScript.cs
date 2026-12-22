@@ -9,7 +9,7 @@ namespace Jellyfin.Plugin.ServerControlInterface.Web;
 
 /// <summary>
 /// sci.js as devices get it: read from the plugin's resources once, at the first request, as the build left it (stripped
-/// of its comments and indentation by tools/strip.js, Strip="true" in the project: a third of its size), and compressed
+/// of its comments and indentation by tools/strip.js, as every script a plugin embeds: a third of its size), and compressed
 /// once, Brotli and gzip at their smallest.
 /// Every device then gets the fewest bytes (the size budget is on the Brotli ones), and nothing is compressed per request:
 /// Jellyfin's response compression leaves a response that has a Content-Encoding alone.

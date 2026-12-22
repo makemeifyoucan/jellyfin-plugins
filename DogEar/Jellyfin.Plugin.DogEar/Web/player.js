@@ -105,7 +105,7 @@
     hub.rate = function () {
         return 1;
     };
-    hub.seek = hub.setRate = hub.setGain = hub.watch = noop;
+    hub.seek = hub.setRate = hub.setGain = hub.watch = hub.letGo = noop;
     hub.boost = hub.boostOn = hub.wake = hub.changing = hub.seeking = hub.moving = function () {
         return false;
     };
@@ -1056,10 +1056,9 @@
         // Jellyfin's own player, stopped for a book after a song, stays current with nothing loaded until the book's
         // start is reported (`playbackmanager.js` 12.4 lines 3627-3635, 3366). A play refused here, or stopped as its
         // file loads, never is, and every later play then throws there (3617): that player is let go, as
-        // removeCurrentPlayer would (945-950). That gets the player out of the way without acting on it (root
-        // CLAUDE.md, One plugin per conversation; DogEar/CLAUDE.md). Only Jellyfin's own audio player, local and
-        // holding nothing: jellyfin-web's (htmlaudioplayer) or the desktop app's mpv one (jellyfin-desktop
-        // native/mpvAudioPlayer.js v2.0.0 line 43); its video player and readers are local players too.
+        // removeCurrentPlayer would (945-950), out of the way without acting on it (root CLAUDE.md, One plugin per
+        // conversation). Only Jellyfin's own audio player, local and holding nothing: htmlaudioplayer, or the desktop
+        // app's (native/mpvAudioPlayer.js v2.0.0 line 43); its video player and readers are local players too.
         function leftBehind(pm) {
             try {
                 var cur = pm && pm._currentPlayer, audio = cur && (cur.id === 'htmlaudioplayer' || cur.id === 'mpvaudioplayer');
@@ -1776,12 +1775,10 @@
         }
 
         // Whether a change a Stop ended (in stopEnded, each forgotten after PLAY_SETTLES) named the item a play() brings:
-        // the item itself, or, until a play is asked of playbackManager after that Stop (old), one with its Id.
-        // jellyfin-web may hand play() a copy of the item it named (getItemOfMediaSource, for an item with alternate
-        // versions: playbackmanager.js 12.4 lines 2988-3008; a book has one version on Jellyfin's own server,
-        // Audio.cs 150-151 at 12.4, so only a media source another plugin adds makes one). A book started again after
-        // the Stop comes as items fetched anew, with the same Ids: that play, and its moves on to its next files, play.
-        // take: its play has come, and the change is forgotten.
+        // the item itself, or, until a play is asked of playbackManager after that Stop (old), one with its Id: play()
+        // may get a copy of the item named (getItemOfMediaSource, playbackmanager.js 12.4 lines 2988-3008, for alternate
+        // versions, which only another plugin's media source gives a book: Audio.cs 150-151). A book started again after
+        // the Stop has the same Ids: it, and its moves on to its next files, play. take: its play has come: forgotten.
         function endedFor(item, take) {
             var now = Date.now();
             stopEnded = stopEnded.filter(function (s) { return now - s.at < PLAY_SETTLES; });
@@ -1812,20 +1809,16 @@
             if (streamInfo.fullscreen && deps.loading && typeof deps.loading.hide === 'function') {
                 deps.loading.hide();
             }
-            // No start will be reported to replace that player, unless a newer change of item is past its stop
-            // (changeAt: jellyfin-web's onPlaybackChanging has stopped that player and named another item): for a
-            // server item, that change's start replaces it (a start is reported even for a failed play(),
-            // `playbackmanager.js` 12.4 lines 2775-2778), or cancelPlayback removes it (lines 2419-2425). Dropped now,
-            // it would go while a play past its onPlaybackChanging is on its way to it (root CLAUDE.md, One plugin per
-            // conversation). A newer play not yet at its onPlaybackChanging doesn't hold the drop back: it would throw
-            // there on the empty player (currentItem(activePlayer).ServerId, line 3617), and every later play. Limits:
-            // a newer change to the same book isn't told apart from the refused play's own; a Stop has already
-            // forgotten a change past its stop that goes on all the same (Jellyfin's stop finds nothing to stop on the
-            // emptied player, line 4066): the player is dropped then, and that change's start makes it current again;
-            // and a newer change to a reader's item or a URL that fails reports nothing (lines 2659-2672): the player
-            // stays current with nothing loaded, as with no plugin (Jellyfin's bug, Web Client Fixes').
-            if (!way && !changePastStop()) {
-                letGoOther(watchedPm);
+            // No start will be reported to replace that player: it is let go, unless a newer change of item is past its
+            // stop (changeAt), whose start replaces it (one is reported even for a failed play(), `playbackmanager.js`
+            // 12.4 lines 2775-2778), or cancelPlayback removes it (2419-2425): it would go from under that play. A newer
+            // play not yet at its onPlaybackChanging doesn't hold it back: that would throw there on the empty player
+            // (3617), and every later play. Limits: a newer change to the same book isn't told from the refused play's
+            // own; a Stop has forgotten a change past its stop that goes on all the same (4066: nothing to stop on the
+            // emptied player), whose start makes the player dropped current again; and one to a reader's item or a URL
+            // that fails reports nothing (2659-2672), so the player stays, as with no plugin (Web Client Fixes' bug).
+            if (!way) {
+                hub.letGo();
             }
             return new Promise(noop);
         }
@@ -2281,6 +2274,13 @@
 
         // Until when jellyfin-web may still be changing items (see "changes of item"), 0 when it isn't.
         hub.changing = changeUnderWay;
+
+        // DogEar takes its start as lost: Jellyfin's player it left with nothing loaded goes, as for a play refused.
+        hub.letGo = function () {
+            if (!changePastStop()) {
+                letGoOther(watchedPm);
+            }
+        };
 
         // When playbackManager was last asked to stop what plays (Date.now's ms), 0 if not since it is watched: for DogEar's
         // waits at a book's end (a start of its own goes by hub.picks).

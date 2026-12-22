@@ -2351,6 +2351,9 @@
             return;
         }
         diag('not started', { ms: Date.now() - w.plan.pressedAt, retry: w.retry.tried });
+        // After a song, jellyfin-web stopped its player for this start, which never came: left current with nothing
+        // loaded, it would have the start sent again, and every later play, throw (playbackmanager.js 12.4 line 3617).
+        hub.letGo();
         if (!w.retry.tried) {
             w.retry.tried = true;
             w.retry.run().then(function () {
@@ -4205,15 +4208,9 @@
     }
 
     // Books of the series that aren't in the library (from Audible; needs one book matched to Audible).
-    function missingBooks(box, series, author) {
-        if (!box) {
-            return;
-        }
-        api.get('Series/Missing', seriesQuery(series, author)).then(function (list) {
-            if (!list || !list.length || !box.isConnected) {
-                return;
-            }
-            box.innerHTML = listSection('Not in your library', list.map(function (m) {
+    function missingBooks(s, series, author) {
+        laterPart(s, 'Series/Missing', seriesQuery(series, author), '.abp-missing', function (box, list) {
+            box.innerHTML = !list.length ? '' : listSection('Not in your library', list.map(function (m) {
                 return listRowHtml({
                     cls: 'abp-missing-row',
                     lead: esc(m.Sequence),
@@ -4222,7 +4219,34 @@
                     aside: m.Year || ''
                 });
             }).join(''), 'abp-missing-list');
-        }, function () { /* no Audible match or offline: show nothing */ });
+        }); // no Audible match or offline: nothing shown
+    }
+
+    // A part of a page (selector) filled by a request of its own, asked for at each draw of the page. What it last showed
+    // (s.later) is drawn with the page: drawn again, or reopened by Back (openScreen), the page is as long as it was, and
+    // its place still fits. An answer is drawn when it differs, in the page's latest draw, while that asks the same and
+    // no newer answer has come (newestLoad), and for the user who asked (forgetUser gives the page a new s.later).
+    function laterPart(s, path, query, selector, draw) {
+        var later = s.later, key = path + JSON.stringify(query), box = s.el.querySelector(selector), shown;
+        var part = s.parts[path] = s.parts[path] || {}; // counts its loads, apart from the page's own
+        part.key = key;
+        part.show = function (answer) {
+            if (box.isConnected && answer !== shown) {
+                shown = later[key] = answer;
+                var fresh = box.cloneNode(false); // draw adds listeners to it
+                box.replaceWith(fresh);
+                box = fresh;
+                draw(box, JSON.parse(answer));
+            }
+        };
+        if (later[key]) {
+            part.show(later[key]);
+        }
+        newestLoad(part, api.get(path, query)).then(function (answer) {
+            if (later === s.later && part.key === key) {
+                part.show(JSON.stringify(answer || []));
+            }
+        }, function () {});
     }
 
     function detailButton(act, iconName, title, cls, iconCls) {
@@ -4292,7 +4316,8 @@
     var closedKeys = {};    // pages closed while their history entry stayed behind: never reopened by Back/Forward
     var itemSeq = 0;
     var pageHref = location.href;   // the page the open plugin pages belong to
-    var nativeScroll = 0;
+    var nativeScroll = 0;   // where Jellyfin's page under them was
+    var places = {};        // where a closed page was, by its key: {y, under (nativeScroll then), later (laterPart)}, for Back/Forward
     var nativePushState = window.history.pushState;
 
     function newKey(prefix) {
@@ -4344,8 +4369,8 @@
         }
     }
 
-    // After Back/Forward: close what this entry doesn't have, reopen what it has.
-    function syncHistory() {
+    // After Back/Forward: close what this entry doesn't have, reopen what it has. moved: it came from another address.
+    function syncHistory(moved) {
         var chain = historyChain();
         var has = {};
         chain.forEach(function (c) { has[c.key] = true; });
@@ -4363,7 +4388,7 @@
         });
         chain.forEach(function (c) {
             if (c.kind !== 'dialog' && SCREENS[c.kind] && !closedKeys[c.key] && !screens.some(function (s) { return s.key === c.key; })) {
-                safely('page change', function () { openScreen(c.kind, c.arg, { key: c.key, replay: true }); });
+                safely('page change', function () { openScreen(c.kind, c.arg, { key: c.key, replay: true, moved: moved }); });
             }
         });
     }
@@ -4430,9 +4455,23 @@
         opts = opts || {};
         var s = { key: opts.key || newKey('p'), kind: kind, arg: arg || null, bound: !!opts.bound };
         s.el = el('<div class="abp-page abp-ui ' + SCREEN_CLASSES[kind] + '" data-abp-key="' + s.key + '"></div>');
-        var top = topScreen();
+        var top = topScreen(), was = opts.replay && places[s.key];
+        s.place = was ? was.y : 0; // gone to once it has drawn (toPlace)
+        s.later = was ? was.later : {}; // see laterPart
+        s.parts = {};
         if (!top) {
-            nativeScroll = window.scrollY || 0;
+            // Reopened from another address, Jellyfin's page under it is built anew or shown again: back to where it was
+            // then. By Forward from that page, it is where it is now.
+            nativeScroll = was && opts.moved ? was.under : window.scrollY || 0;
+        }
+        if (opts.replay) {
+            // Opened again by Forward (syncHistory): the history has its entry, so closing it goes back there. Without
+            // this a close dropped the page with the entry left behind, and the next Back landed on the same page.
+            s.entry = true;
+        } else if (!s.bound) {
+            // Before the page changes: the browser notes where the entry left was, and goes there itself on Back, after
+            // the pages here have closed. Noted at the top, that undid what dropScreen restores.
+            pushEntry(s);
         }
         if (s.bound && top) {
             // The route's page goes underneath anything opened on top of it.
@@ -4440,7 +4479,7 @@
             screens.unshift(s);
         } else {
             if (top) {
-                top.scroll = window.scrollY || 0;
+                top.scroll = top.place || window.scrollY || 0;
                 top.el.classList.add('hide');
             }
             screens.push(s);
@@ -4450,21 +4489,26 @@
         if (topScreen() === s) {
             window.scrollTo(0, 0);
         }
-        if (!s.bound && !opts.replay) {
-            pushEntry(s);
-        } else if (opts.replay) {
-            // Opened again by Forward (syncHistory): the history has its entry, so closing it goes back there. Without
-            // this a close dropped the page with the entry left behind, and the next Back landed on the same page.
-            s.entry = true;
-        }
         SCREENS[kind](s);
         return s;
+    }
+
+    // A page reopened by Back/Forward goes back to where it was at its first draw, its later parts drawn with it
+    // (laterPart): before, it is too short to scroll.
+    function toPlace(s) {
+        if (s.place && topScreen() === s) {
+            window.scrollTo(0, s.place);
+        }
+        s.place = 0;
     }
 
     function dropScreen(s, restore) {
         var i = screens.indexOf(s);
         if (i < 0) {
             return;
+        }
+        if (!s.bound) { // a route's page isn't reopened under its key
+            places[s.key] = { y: s.place || (topScreen() === s ? window.scrollY : s.scroll) || 0, under: nativeScroll, later: s.later };
         }
         screens.splice(i, 1);
         s.closed = true;
@@ -4576,6 +4620,7 @@
             spinner(false);
             if (!s.closed) {
                 draw(s, data);
+                toPlace(s);
             }
         }, function (err) {
             spinner(false);
@@ -6059,23 +6104,17 @@
 
     // "More from <series>": the other books of the series as a card row, then the ones not in the library.
     function seriesRow(s, b) {
-        // The page is drawn again after each change: of two answers on their way, the newer one stays.
-        s.seriesLoads = s.seriesLoads || {}; // counted apart from the page's own
-        newestLoad(s.seriesLoads, api.get('Books', seriesQuery(b.Series, b.Author))).then(function (books) {
-            var box = s.el.querySelector('.abp-series-row');
-            if (!box || s.closed) {
-                return;
-            }
+        laterPart(s, 'Books', seriesQuery(b.Series, b.Author), '.abp-series-row', function (box, books) {
             sortSeries(books);
             books.forEach(function (x) { s.books[x.Id] = x; });
             var others = books.filter(function (x) { return x.Id !== b.Id; });
+            box.className = others.length ? 'verticalSection detailVerticalSection emby-scroller-container abp-series-row' : 'abp-series-row';
+            box.innerHTML = others.length ? rowHtml('More from ' + b.Series, others.map(function (x) { return cardHtml(x); }).join(''), { inPage: true, link: 'series' }) : '';
             if (others.length) {
-                box.className = 'verticalSection detailVerticalSection emby-scroller-container abp-series-row';
-                box.innerHTML = rowHtml('More from ' + b.Series, others.map(function (x) { return cardHtml(x); }).join(''), { inPage: true, link: 'series' });
                 wireRow(box);
             }
-        }, function () {});
-        missingBooks(s.el.querySelector('.abp-missing'), b.Series, b.Author);
+        });
+        missingBooks(s, b.Series, b.Author);
     }
 
     function bookPageClick(s, e) {
@@ -6318,7 +6357,7 @@
                 '<div class="itemsContainer vertical-wrap padded-right abp-grid">' + gridCards(books) + '</div></div>' +
                 '<div class="abp-missing padded-right"></div>'
         });
-        missingBooks(s.el.querySelector('.abp-missing'), name, author);
+        missingBooks(s, name, author);
     }
 
     // ------------------------------------------------------------------ the library page
@@ -6482,6 +6521,7 @@
             st.narrators = !!people; // what is shown has them; withPeople: they are there or asked for
             st.withPeople = st.withPeople || st.narrators;
             drawBrowser(s);
+            toPlace(s);
         }, function (err) {
             if (s.closed) {
                 return;
@@ -7631,7 +7671,7 @@
                     return choiceRow('data-format', f.id, format === f.id, f.name, f.text, allIn(f.id) ? 'Current' : '', !usable(f.id));
                 }).join('') + '</div>';
             var f = formatOf(format);
-            html += '<p class="fieldDescription">' + (oneFile ? 'Files all in that format already are joined without re-encoding. ' : '') +
+            html += '<p class="fieldDescription">' + (oneFile ? 'Files that are all in that format, with the same settings, are joined without re-encoding. ' : '') +
                 (many ? 'The originals are kept in a hidden folder until you delete them, and everyone\'s progress, bookmarks, speed and voice boost move to the new ' + (oneFile ? 'file.' : 'files.')
                     : 'The original is kept in a hidden folder until you delete it, and everyone\'s progress, bookmarks, speed and voice boost move to the new file.') + '</p>' +
                 '<button type="button" class="raised button-submit block emby-button" data-act="combine"' + (f ? '' : ' disabled') + '>' +
@@ -8117,6 +8157,8 @@
         detailPending = {};
         locateCache = {};
         shelfBooks = {};
+        places = {};
+        screens.forEach(function (s) { s.later = {}; });
         if (cfg) {
             // Their own settings go too (admin entries, libraries); the rest, the same for all, stays for open pages.
             cfg.IsAdmin = false;
@@ -8319,10 +8361,11 @@
             }
         }, 50);
         window.addEventListener('popstate', function () {
-            if (onLocation()) {
+            var moved = onLocation();
+            if (moved) {
                 setTimeout(onRoute, 50);
             }
-            syncHistory();
+            syncHistory(moved);
         });
         window.addEventListener('hashchange', function () {
             startOrRetry(); // one that throws leaves the page change below: some browsers send no popstate
