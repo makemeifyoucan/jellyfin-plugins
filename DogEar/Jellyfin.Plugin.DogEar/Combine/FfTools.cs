@@ -133,11 +133,22 @@ public static class FfTools
         return sb.ToString();
     }
 
-    /// <summary>Runs a tool; <paramref name="onLine"/> gets each stdout line as it arrives.</summary>
-    public static async Task<(int Code, string Stdout, string Stderr)> RunAsync(string exe, IEnumerable<string> args, Action<string>? onLine, CancellationToken ct)
+    /// <summary>
+    /// Runs a tool; <paramref name="onLine"/> gets each stdout line as it arrives. <paramref name="read"/> takes stdout as
+    /// it is instead, for audio (Stdout is then empty). <paramref name="feed"/> writes the tool's stdin, closed when it
+    /// returns; a tool that ends before it has taken it all is told by its code and errors, as any other failure.
+    /// </summary>
+    public static async Task<(int Code, string Stdout, string Stderr)> RunAsync(
+        string exe,
+        IEnumerable<string> args,
+        Action<string>? onLine,
+        CancellationToken ct,
+        Func<Stream, CancellationToken, Task>? read = null,
+        Func<Stream, CancellationToken, Task>? feed = null)
     {
         var psi = new ProcessStartInfo(exe)
         {
+            RedirectStandardInput = feed is not null,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -180,26 +191,64 @@ public static class FfTools
             }
         };
         p.Start();
-        p.BeginOutputReadLine();
+        if (read is null)
+        {
+            p.BeginOutputReadLine();
+        }
+
         p.BeginErrorReadLine();
         try
         {
-            await p.WaitForExitAsync(ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            try
+            var unfed = feed is null ? null : await FeedAsync(p, feed, ct).ConfigureAwait(false);
+            if (read is not null)
             {
-                p.Kill(true);
-            }
-            catch (InvalidOperationException)
-            {
+                await read(p.StandardOutput.BaseStream, ct).ConfigureAwait(false);
             }
 
+            await p.WaitForExitAsync(ct).ConfigureAwait(false);
+            if (unfed is not null && p.ExitCode == 0)
+            {
+                throw new IOException("The tool ended well without all of its input.", unfed);
+            }
+        }
+        catch
+        {
+            await KillAsync(p).ConfigureAwait(false);
             throw;
         }
 
         return (p.ExitCode, stdout.ToString(), stderr.ToString());
+    }
+
+    // Writes the tool's stdin and closes it. Returns why it couldn't all be written (null when it was): most likely the
+    // tool ended, and its own code and errors say why.
+    private static async Task<IOException?> FeedAsync(Process p, Func<Stream, CancellationToken, Task> feed, CancellationToken ct)
+    {
+        try
+        {
+            await using var stdin = p.StandardInput.BaseStream;
+            await feed(stdin, ct).ConfigureAwait(false);
+            return null;
+        }
+        catch (IOException ex)
+        {
+            return ex;
+        }
+    }
+
+    // Kills a tool that isn't wanted any more, and gives it a moment to end: until then it may hold its new file open.
+    private static async Task KillAsync(Process p)
+    {
+        try
+        {
+            p.Kill(true);
+            using var moment = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await p.WaitForExitAsync(moment.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException)
+        {
+            // it had ended already, or it takes longer than that
+        }
     }
 
     /// <summary>

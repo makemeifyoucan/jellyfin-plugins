@@ -340,6 +340,57 @@ Check("stats: an offset out of range is UTC, the smallest number too", ZoneOf(in
 var (warnedCode, _, warnedErr) = await Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", "i=0; while [ $i -lt 2000 ]; do echo \"warning $i: a timestamp isn't right\" >&2; i=$((i+1)); done; echo 'the reason' >&2; exit 3" }, null, default);
 Check("tools' errors: the last of them is kept, where the reason is", warnedCode == 3 && warnedErr.TrimEnd().EndsWith("the reason", StringComparison.Ordinal) && warnedErr.Length < 40_000, $"{warnedCode} {warnedErr.Length} {warnedErr.TrimEnd().Split('\n')[^1]}");
 
+// ---------------- tools fed and read through pipes (Combine, a book in mixed formats)
+// The bytes of a tool's output as they are, into another tool's input: more than a pipe holds, and no text.
+{
+    async Task Copy(string exe, string[] args, Stream to, CancellationToken token)
+    {
+        var (code, text, _) = await Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync(exe, args, null, token, read: (from, t) => from.CopyToAsync(to, t));
+        if (code != 0 || text.Length > 0) { throw new InvalidOperationException($"{code} {text}"); }
+    }
+
+    var bytes = Enumerable.Range(0, 1_000_000).Select(i => (byte)(i * 31 >> 3)).ToArray();
+    var source = Path.GetTempFileName();
+    var copy = Path.GetTempFileName();
+    File.WriteAllBytes(source, bytes);
+    var (fedCode, _, _) = await Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", "cat > \"$0\"", copy }, null, default, feed: async (to, t) =>
+    {
+        await Copy("cat", new[] { source }, to, t);
+        await Copy("cat", new[] { source }, to, t);
+    });
+    Check("tools by pipe: one tool's output into another's input, twice, byte for byte", fedCode == 0 && File.ReadAllBytes(copy).SequenceEqual(bytes.Concat(bytes)), $"{fedCode} {new FileInfo(copy).Length}");
+
+    // Within a time that says it wasn't waited for: an answer, or what it threw.
+    async Task<string> Outcome(Func<CancellationToken, Task<(int Code, string Stdout, string Stderr)>> run, CancellationToken token = default)
+    {
+        var task = run(token);
+        if (await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(10))) != task) { return "still running"; }
+        try { var (code, _, err) = await task; return $"{code} {err.Trim()}"; }
+        catch (Exception ex) { return ex is OperationCanceledException ? "cancelled" : ex.GetType().Name + " " + ex.Message; }
+    }
+
+    Eq("tools by pipe: one that ends before it has taken its input gives its own code and error", "7 no space",
+        await Outcome(token => Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", "echo 'no space' >&2; exit 7" }, null, token, feed: (to, t) => Copy("cat", new[] { source }, to, t))));
+    var short0 = await Outcome(token => Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("true", Array.Empty<string>(), null, token, feed: (to, t) => Copy("cat", new[] { source }, to, t)));
+    Check("tools by pipe: one that ends well without its input isn't taken for done", short0.StartsWith("IOException", StringComparison.Ordinal), short0);
+    var pid = Path.GetTempFileName();
+    var failed = await Outcome(token => Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", "echo $$ > \"$0\"; trap '' TERM; cat > /dev/null; sleep 60", pid }, null, token, feed: async (to, t) =>
+    {
+        for (var w = 0; w < 100 && new FileInfo(pid).Length == 0; w++) { await Task.Delay(20, t); }
+        throw new InvalidOperationException("the feed's own");
+    }));
+    Check("tools by pipe: a feed that fails stops the tool, and its reason is kept", failed == "InvalidOperationException the feed's own" && !Directory.Exists("/proc/" + File.ReadAllText(pid).Trim()), failed);
+    foreach (var (kind, script, reads) in new[] { ("read that gives nothing", "sleep 60", true), ("fed that takes nothing", "sleep 60", false) })
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+        Eq("tools by pipe: cancelled, one " + kind, "cancelled", await Outcome(token => reads
+            ? Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", script }, null, token, read: (from, t) => from.CopyToAsync(Stream.Null, t))
+            : Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", script }, null, token, feed: async (to, t) => await to.WriteAsync(bytes, t)), stop.Token));
+    }
+
+    foreach (var file in new[] { source, copy, pid }) { File.Delete(file); }
+}
+
 // ---------------- Plugin DLL references
 using (var fs = File.OpenRead("../../Jellyfin.Plugin.DogEar/bin/Release/net10.0/Jellyfin.Plugin.DogEar.dll"))
 using (var pe = new PEReader(fs))
