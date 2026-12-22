@@ -4208,7 +4208,8 @@
     }
 
     // Books of the series that aren't in the library (from Audible; needs one book matched to Audible).
-    function missingBooks(box, series, author) {
+    function missingBooks(s, series, author) {
+        var box = s.el.querySelector('.abp-missing');
         if (!box) {
             return;
         }
@@ -4216,7 +4217,7 @@
             if (!list || !list.length || !box.isConnected) {
                 return;
             }
-            box.innerHTML = listSection('Not in your library', list.map(function (m) {
+            var html = listSection('Not in your library', list.map(function (m) {
                 return listRowHtml({
                     cls: 'abp-missing-row',
                     lead: esc(m.Sequence),
@@ -4225,6 +4226,7 @@
                     aside: m.Year || ''
                 });
             }).join(''), 'abp-missing-list');
+            drawLater(s, function () { box.innerHTML = html; });
         }, function () { /* no Audible match or offline: show nothing */ });
     }
 
@@ -4473,9 +4475,27 @@
     // A page reopened by Back/Forward goes back to where it was at its first draw: before, it is too short to scroll.
     function toPlace(s) {
         if (s.place && topScreen() === s) {
-            window.scrollTo(0, s.place);
+            s.back = { y: s.place };
+            scrollBack(s);
         }
         s.place = 0;
+    }
+
+    function scrollBack(s) {
+        window.scrollTo(0, s.back.y);
+        s.back.at = window.scrollY; // short of it while the page is shorter
+    }
+
+    // Draws a part of a page that comes after its first draw: a page put back to where it was goes there again, as the
+    // part moves what is below it, unless it was scrolled meanwhile.
+    function drawLater(s, draw) {
+        var still = s.back && topScreen() === s && window.scrollY === s.back.at;
+        draw();
+        if (still) {
+            scrollBack(s);
+        } else {
+            s.back = null;
+        }
     }
 
     function dropScreen(s, restore) {
@@ -6091,12 +6111,14 @@
             books.forEach(function (x) { s.books[x.Id] = x; });
             var others = books.filter(function (x) { return x.Id !== b.Id; });
             if (others.length) {
-                box.className = 'verticalSection detailVerticalSection emby-scroller-container abp-series-row';
-                box.innerHTML = rowHtml('More from ' + b.Series, others.map(function (x) { return cardHtml(x); }).join(''), { inPage: true, link: 'series' });
-                wireRow(box);
+                drawLater(s, function () {
+                    box.className = 'verticalSection detailVerticalSection emby-scroller-container abp-series-row';
+                    box.innerHTML = rowHtml('More from ' + b.Series, others.map(function (x) { return cardHtml(x); }).join(''), { inPage: true, link: 'series' });
+                    wireRow(box);
+                });
             }
         }, function () {});
-        missingBooks(s.el.querySelector('.abp-missing'), b.Series, b.Author);
+        missingBooks(s, b.Series, b.Author);
     }
 
     function bookPageClick(s, e) {
@@ -6339,7 +6361,7 @@
                 '<div class="itemsContainer vertical-wrap padded-right abp-grid">' + gridCards(books) + '</div></div>' +
                 '<div class="abp-missing padded-right"></div>'
         });
-        missingBooks(s.el.querySelector('.abp-missing'), name, author);
+        missingBooks(s, name, author);
     }
 
     // ------------------------------------------------------------------ the library page

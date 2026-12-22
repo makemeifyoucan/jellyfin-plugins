@@ -10047,6 +10047,35 @@ run(async () => {
         check('...: Jellyfin\'s page scrolled on, then Forward and Back: where it was last', shown() === '' && y === 900, { shown: shown(), y });
         w.close();
     }
+    for (const scrolled of [false, true]) {
+        // The same, near the bottom of a book's page whose later parts (the books missing from its series) come after its
+        // first draw: until then the page is too short to go there.
+        const { w, doc } = await setup('#/home', { 'Audiobooks/Series/Missing': [{ Sequence: '2', Title: 'The Well of Ascension', Year: 2009 }] });
+        const getJSON = w.ApiClient.getJSON;
+        w.ApiClient.getJSON = url => (/Series\/Missing/.test(url) ? wait(1500) : Promise.resolve()).then(() => getJSON(url));
+        let y = 0;
+        const bottom = () => (doc.querySelector('.abp-book .abp-missing-row') ? 900 : 300);
+        Object.defineProperty(w, 'scrollY', { configurable: true, get: () => y });
+        w.scrollTo = (x, to) => { y = Math.min(to, bottom()); };
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(300);
+        doc.querySelector('.abp-browser [data-book="book2"] .cardImageContainer').click();
+        await waitFor(() => bottom() === 900, 5000);
+        y = 700;
+        w.history.pushState({ usr: null, key: 'elsewhere' }, '', '#/movies');
+        await wait(300);
+        w.history.back();
+        await wait(800);
+        const first = y;
+        if (scrolled) {
+            y = 100;
+        }
+        await waitFor(() => bottom() === 900, 5000);
+        check('Back to a book\'s page near its bottom, its later parts still to come: ' + (scrolled ? 'scrolled meanwhile, it stays' : 'there once they are drawn'),
+            first === 300 && y === (scrolled ? 100 : 700), { first, y });
+        w.close();
+    }
     // The start watch rebuilt (dogear-start-lost-same-file's four gaps): what counts is a stream of the start's file asked
     // for since, and whether anything else was asked of playbackManager since.
     {
