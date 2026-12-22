@@ -35,7 +35,7 @@ public sealed record FixInfo(string Id, string Name, string Logged, Func<PluginC
 /// Every fix, in the order the device script and the settings page list them (Android, phones, TVs, computers, every
 /// device). Adding one: a switch in
 /// <see cref="PluginConfiguration"/>, an entry here, its code in Web/fixes.js (or, made on the server alone, OnServer and a class in
-/// Web/, as playing-favorite's and app-script-cache's) and a checkbox in configPage.html.
+/// Web/, as playing-favorite's, late-stop's and app-script-cache's) and a checkbox in configPage.html.
 /// </summary>
 public static class FixCatalog
 {
@@ -92,6 +92,7 @@ public static class FixCatalog
         new FixInfo("next-stop", "Stop ignored as the next song or episode starts", "carried out a Stop pressed while jellyfin-web moved on to the next item in the queue, instead of playing that item", c => c.FixNextStop, Evidence),
         new FixInfo("early-tracks", "Wrong audio or subtitles after a change as an item opens", "kept a change made as an item opened from asking for the previous item's audio and subtitle tracks", c => c.FixEarlyTracks, Evidence),
         new FixInfo("playing-favorite", "Favourite undone while playing", "put back a favourite that the server's playback report undid (jellyfin #14981)", c => c.FixPlayingFavorite, Evidence, OnServer: true),
+        new FixInfo("late-stop", "Next item shown as not playing after a transcode", "handled a transcoded item's Stop before the next item's Start, instead of letting it clear that item from the session", c => c.FixLateStop, Evidence, OnServer: true),
         new FixInfo("audio-fade", "Music or book time stuck after picking another track quickly", "let Jellyfin's audio player report its time again (and put its volume back) after a stop cut its fade-out short", c => c.FixAudioFade, Evidence),
         new FixInfo("still-watching", "\"Are you still watching?\" after choosing the next episode", "started Still Watching's count over at an episode the user chose, instead of asking \"Are you still watching?\" (jellyfin-web #8492)", c => c.FixStillWatching, None),
         new FixInfo("server-name", "Server name gone after signing in again", "marked stale the empty answer jellyfin-web keeps for a request refused while signing out, so the server name is fetched again (jellyfin-web #8753)", c => c.FixServerName, Evidence),

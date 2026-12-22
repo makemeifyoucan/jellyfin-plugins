@@ -52,7 +52,7 @@ void CheckEqual(string name, string actual, string expected) => Check(name, actu
 // ---------------- Settings -> fixes in the script URL
 var cfg = Plugin.Config;
 // Every fix's id in catalogue order (the order the script runs them in), and that list without the ones switched off.
-const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,shuffle-order,repeat-mode,library-flash,back-place,random-sort,stream-position,stream-speed,stream-stop,stream-early,next-stop,early-tracks,playing-favorite,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
+const string AllIds = "stale-player,wake-audio,audio-route,bitrate-cap,home-refresh,app-fullscreen,app-links,app-autoplay,app-bitrate,cast-rejoin,app-script-cache,app-notification,nowplaying-stop,mouse-cursor,home-empty,pause-key,tv-header,tv-guide-scroll,native-subtitles,letter-bar,card-overlay,kde-media-keys,episode-end,queue-space,subtitle-offset,dashboard-pages,sidebar-links,user-policy,dashboard-live,sessions-hardware,library-add-scan,library-options,home-rows,shuffle-order,repeat-mode,library-flash,back-place,random-sort,stream-position,stream-speed,stream-stop,stream-early,next-stop,early-tracks,playing-favorite,late-stop,audio-fade,still-watching,server-name,ui-language,movie-posters,cast-repair,parental-refusal,keep-sign-in";
 string Enabled() => string.Join(",", cfg.EnabledFixes());
 Check("config: all on by default, in catalogue order", Enabled() == AllIds && string.Join(",", FixCatalog.All.Select(f => f.Id)) == AllIds, Enabled());
 // Every switch turns off one fix, its own, and every fix has one (each release from 0.10 on added some).
@@ -72,11 +72,11 @@ foreach (var p in typeof(PluginConfiguration).GetProperties().Where(p => p.Prope
 }
 
 Check("config: every fix has its own switch", fixesSwitched.Count == FixCatalog.All.Count && Enabled() == AllIds, string.Join(",", fixesSwitched));
-// Every fix is named and logged with the issue it works around (seventeen were never reported to Jellyfin), and checked for
+// Every fix is named and logged with the issue it works around (eighteen were never reported to Jellyfin), and checked for
 // evidence before it retires but for those with nothing to watch without letting the bug happen (app-links,
 // app-notification, dashboard-pages, sidebar-links, still-watching, keep-sign-in); native-subtitles' check is settled by one look,
 // which its Waiting says it waits for.
-var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "next-stop", "early-tracks", "queue-space", "sessions-hardware", "library-add-scan" };
+var unreported = new[] { "wake-audio", "audio-route", "nowplaying-stop", "sidebar-links", "user-policy", "app-script-cache", "home-empty", "app-notification", "stream-speed", "stream-stop", "audio-fade", "stream-early", "next-stop", "early-tracks", "queue-space", "sessions-hardware", "library-add-scan", "late-stop" };
 Check("catalogue: every fix named, logged with its issue", FixCatalog.All.All(f => f.Name.Length > 0 && (unreported.Contains(f.Id) ? f.Logged.Length > 0 : f.Logged.Contains('#'))) && FixCatalog.All.Select(f => f.Name).Distinct().Count() == FixCatalog.All.Count);
 CheckEqual("catalogue: evidence-checked but app-links, app-script-cache, app-notification, dashboard-pages, sidebar-links, library-options, still-watching and keep-sign-in (none)", string.Join(",", FixCatalog.All.Where(f => f.Checks != FixCatalog.Evidence).Select(f => f.Id + ":" + f.Checks)), "app-links:none,app-script-cache:none,app-notification:none,dashboard-pages:none,sidebar-links:none,library-options:none,still-watching:none,keep-sign-in:none");
 Check("0.17.1 catalogue: only native-subtitles is settled by one look, and says what it waits for", string.Join(",", FixCatalog.All.Where(f => f.Waiting is not null).Select(f => f.Id + ":" + f.Waiting)) == "native-subtitles:a video with subtitles in a Chromium browser on a computer");
@@ -734,7 +734,7 @@ var configPage = Resource("Jellyfin.Plugin.WebClientFixes.Configuration.configPa
 
 // A new fix goes in four lists: the catalogue, the settings, fixes.js and the settings page. The settings check above;
 // these the other two, in the same order. A fix that works on the server alone has no section in fixes.js.
-var serverOnly = new[] { "playing-favorite", "app-script-cache", "sessions-hardware", "library-add-scan" };
+var serverOnly = new[] { "playing-favorite", "late-stop", "app-script-cache", "sessions-hardware", "library-add-scan" };
 Check("catalogue: the fixes made on the server alone are those marked OnServer", string.Join(",", FixCatalog.All.Where(f => f.OnServer).Select(f => f.Id).Order(StringComparer.Ordinal)) == string.Join(",", serverOnly.Order(StringComparer.Ordinal)));
 // A fix checked by clean passes whose section in fixes.js sends none has them recorded by the server (CleanOnServer),
 // and only such a fix: a device's clean of it is refused, so one marked by mistake could never be switched off.
@@ -1749,6 +1749,374 @@ using (var libHttp = new HttpClient())
 
 await libApp.StopAsync();
 
+// ---------------- late-stop on the server: a transcoded item's Stop, handled late, clears the next item's Start
+// Jellyfin 12.4's PlaystateController.ReportPlaybackStopped (254 and 258), as PlaystateController below does it: the
+// Stop's transcode is ended first (unlisted at once, its files deleted DeleteMs later: TranscodeManager.cs 226 to 258),
+// then the Stop is handled: it clears what the device plays and Jellyfin's stop handlers hear it (SessionManager.cs
+// 1137 and 1171). StopFirst: a Jellyfin that handles the Stop before it ends the transcode. hold=<gate>: the handling
+// waits for the test; slow=<ms>: it takes that long; fail: it throws. A play is named by its play session id.
+var lsWorld = new LsWorld();
+var lsTranscodes = Fake<MediaBrowser.Controller.MediaEncoding.ITranscodeManager>.Of((m, a) => m.Name switch
+{
+    "KillTranscodingJobs" => lsWorld.Kill((string)a![0]!, (string?)a[1]),
+    "GetTranscodingJob" when a!.Length == 1 => lsWorld.Job((string?)a[0]),
+    _ => null
+});
+var lsLog = new FixLog(new ListLogger());
+var (lsApp, lsBase) = await TestHost(
+    services =>
+    {
+        services.AddSingleton(lsLog);
+        services.AddSingleton(lsWorld);
+        services.AddSingleton(lsTranscodes);
+        // As PluginServiceRegistrator registers them, with a shorter limit to a wait.
+        services.AddSingleton(sp => new LateStopFilter(lsTranscodes, lsLog, NullLogger<LateStopFilter>.Instance, TimeSpan.FromMilliseconds(600)));
+        services.Configure<MvcOptions>(LateStopFilter.Register);
+        services.AddSingleton<MediaBrowser.Controller.Events.IEventConsumer<PlaybackStopEventArgs>, LateStopCheck>();
+        services.AddControllers(o => o.Filters.Add(new LsArrival(lsWorld)));
+        services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestSignIn>("Test", null);
+    },
+    ls =>
+    {
+        ls.UseRouting();
+        ls.UseAuthentication();
+        ls.MapControllers();
+    });
+var lsRetire = Retirement("late-stop");
+lsRetire.OnStartup(new Version(12, 4, 0), cfg);
+cfg.FixLateStop = true;
+using (var lsHttp = new HttpClient())
+{
+    var lsUser = Guid.NewGuid().ToString("N");
+    int LsStepped() => lsLog.Status().Single(x => x.Id == "late-stop").Count;
+
+    // A Start or a Stop of the play. It returns once the request has reached late-stop's filter and taken its place
+    // there (LsArrival), so that requests arrive in the order sent. Its answer is noted as answered:<play> (status when not 204).
+    async Task<Task> LsSend(string what, string? play, string query = "", string device = "tv", string? user = null, string? client = null, CancellationToken hangUp = default)
+    {
+        var arrived = lsWorld.Arrived;
+        var req = new HttpRequestMessage(HttpMethod.Post, lsBase + (what == "start" ? "/Sessions/Playing" : what == "stop" ? "/Sessions/Playing/Stopped" : "/Other/Stop") + query)
+        {
+            Content = new StringContent(play is null ? "{}" : $"{{\"PlaySessionId\":\"{play}\"}}", Encoding.UTF8, "application/json")
+        };
+        req.Headers.Add("X-Test-User", user ?? lsUser);
+        req.Headers.Add("X-Test-Device", device);
+        if (client is not null)
+        {
+            req.Headers.Add("X-Test-Client", client);
+        }
+
+        var answered = Answered();
+        if (!await LsUntil(() => lsWorld.Arrived != arrived))
+        {
+            lsWorld.Note($"never-arrived:{play}");
+        }
+
+        return answered;
+
+        async Task Answered()
+        {
+            try
+            {
+                using var resp = await lsHttp.SendAsync(req, hangUp);
+                lsWorld.Note($"answered:{play}" + (resp.StatusCode == HttpStatusCode.NoContent ? string.Empty : ":" + (int)resp.StatusCode));
+            }
+            catch (OperationCanceledException)
+            {
+                lsWorld.Note($"hungup:{play}");
+            }
+        }
+    }
+
+    // Waits until it holds (2 s at most).
+    async Task<bool> LsUntil(Func<bool> holds)
+    {
+        for (var i = 0; i < 400 && !holds(); i++)
+        {
+            await Task.Delay(5);
+        }
+
+        return holds();
+    }
+
+    // What the server noted, without the answers (an answer reaches the test a moment after what follows it there).
+    string LsHandled(string? log = null) => string.Join(" ", (log ?? lsWorld.Log()).Split(' ').Where(e => !e.StartsWith("answered", StringComparison.Ordinal)));
+
+    // The bug's situation: a transcoded play's Stop, then the next play's Start while the transcode is still being ended.
+    async Task<string> LsStopThenStart(string stopped, string started, string device = "tv")
+    {
+        lsWorld.Clear();
+        lsWorld.Transcode(stopped);
+        var stop = await LsSend("stop", stopped, device: device);
+        var start = await LsSend("start", started, device: device);
+        await Task.WhenAll(stop, start);
+        return lsWorld.Log();
+    }
+
+    var lsStepped = LsStepped();
+    var lsInOrder = await LsStopThenStart("a", "b");
+    Check("late-stop: a Start during a Stop whose transcode is still being ended is handled after that Stop, which is handled before its files are deleted and answered after", LsHandled(lsInOrder) == "stop:a start:b deleted:a" && lsInOrder.EndsWith("deleted:a answered:a", StringComparison.Ordinal), lsInOrder);
+    Check("late-stop: the next item stays shown; Jellyfin's own call found nothing left to end; counted once", lsWorld.Playing("tv") == "b" && lsWorld.Kills == 2 && LsStepped() == lsStepped + 1, $"playing {lsWorld.Playing("tv")} kills {lsWorld.Kills} stepped {LsStepped() - lsStepped}");
+
+    // jellyfin-web's two Stops when an item runs out: the second finds nothing to end, the first still counts.
+    lsStepped = LsStepped();
+    lsWorld.Clear();
+    lsWorld.Transcode("run-out");
+    var lsRunOut = new[] { await LsSend("stop", "run-out"), await LsSend("stop", "run-out") };
+    await Task.Delay(100);
+    await await LsSend("start", "next");
+    await Task.WhenAll(lsRunOut);
+    Check("late-stop: two Stops of one play, then the Start while the files are still there: in order, counted once", LsHandled() == "stop:run-out stop:run-out start:next deleted:run-out" && LsStepped() == lsStepped + 1, $"{lsWorld.Log()} stepped {LsStepped() - lsStepped}");
+
+    // What the filter keeps for a sign-in: only the Stops whose transcode is still being ended, however many it sends.
+    int LsKept()
+    {
+        var filter = lsApp.Services.GetRequiredService<LateStopFilter>();
+        var turns = (System.Collections.IDictionary)typeof(LateStopFilter).GetField("_turns", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(filter)!;
+        return turns.Values.Cast<object>().Sum(order => (order.GetType().GetProperty("Stops")!.GetValue(order) as System.Collections.ICollection)?.Count ?? 0);
+    }
+
+    lsWorld.Clear();
+    lsWorld.Transcode("kept");
+    var lsMany = new List<Task> { await LsSend("stop", "kept") };
+    for (var i = 0; i < 5; i++)
+    {
+        lsMany.Add(await LsSend("stop", "nothing-" + i));
+    }
+
+    var lsKeptDuring = LsKept();
+    await Task.WhenAll(lsMany);
+    Check("late-stop: Stops with nothing to end aren't kept, and none is once its files are gone", lsKeptDuring == 1 && LsKept() == 0, $"kept {lsKeptDuring}, then {LsKept()}");
+
+    // What isn't counted: a Stop the Start didn't wait out (it clears the Start when it is handled at last), with its
+    // files still there or gone; and a Stop that came after the Start.
+    foreach (var (lsFiles, lsDeleteMs) in new[] { ("still there", 3000), ("gone", 250) })
+    {
+        lsStepped = LsStepped();
+        lsWorld.Clear();
+        lsWorld.DeleteMs = lsDeleteMs;
+        lsWorld.Transcode("held");
+        var lsHeld = await LsSend("stop", "held", "?hold=uncounted-" + lsDeleteMs);
+        await await LsSend("start", "passed");
+        Check($"late-stop: a Start that went on at the limit, the Stop before it not handled and its files {lsFiles}: not counted", lsWorld.Log().Contains("start:passed", StringComparison.Ordinal) && !lsWorld.Log().Contains("stop:held", StringComparison.Ordinal) && LsStepped() == lsStepped, $"{lsWorld.Log()} stepped {LsStepped() - lsStepped}");
+        lsWorld.Gate("uncounted-" + lsDeleteMs).SetResult();
+        await lsHeld;
+        lsWorld.DeleteMs = 250;
+    }
+
+    // A Stop that Jellyfin failed to handle cleared nothing, and wouldn't have without the fix: not counted either.
+    lsStepped = LsStepped();
+    lsWorld.Clear();
+    lsWorld.Transcode("unhandled");
+    var lsUnhandled = await LsSend("stop", "unhandled", "?fail=1");
+    await await LsSend("start", "after");
+    await lsUnhandled;
+    Check("late-stop: a Stop that ended in an error, its files still there at the next Start: not counted", LsHandled().StartsWith("failed:unhandled start:after", StringComparison.Ordinal) && LsStepped() == lsStepped, $"{lsWorld.Log()} stepped {LsStepped() - lsStepped}");
+
+    lsStepped = LsStepped();
+    lsWorld.Clear();
+    lsWorld.Transcode("a");
+    lsWorld.Transcode("b");
+    var lsAhead = await LsSend("stop", "a", "?slow=100");
+    var lsBetween = await LsSend("start", "b");
+    var lsBehind = await LsSend("stop", "b");
+    await Task.WhenAll(lsAhead, lsBetween, lsBehind);
+    Check("late-stop: a Start counts the Stop ahead of it, not the one that came after it", LsHandled().StartsWith("stop:a start:b stop:b", StringComparison.Ordinal) && LsStepped() == lsStepped + 1, $"{lsWorld.Log()} stepped {LsStepped() - lsStepped}");
+
+    // A Start after a Stop whose files are gone, and after a Stop played directly: nothing to count.
+    lsStepped = LsStepped();
+    lsWorld.Clear();
+    await await LsSend("stop", "direct");
+    await await LsSend("start", "c");
+    Check("late-stop: a Start after a Stop with no transcode isn't counted", LsHandled() == "stop:direct start:c" && LsStepped() == lsStepped, lsWorld.Log());
+
+    lsWorld.Clear();
+    lsWorld.Transcode("a");
+    var lsFirst = await LsSend("stop", "a", "?slow=150");
+    var lsSecond = await LsSend("start", "b");
+    var lsThird = await LsSend("stop", "b");
+    await Task.WhenAll(lsFirst, lsSecond, lsThird);
+    var lsTogether = LsHandled().Replace(" deleted:a", string.Empty, StringComparison.Ordinal);
+    Check("late-stop: Stop, Start, Stop sent together are handled in that order", lsTogether == "stop:a start:b stop:b" && lsWorld.Playing("tv") is null, lsWorld.Log());
+
+    // The limit (600 ms here): a Start goes on when the Stop before it doesn't end.
+    lsWorld.Clear();
+    var lsClock = System.Diagnostics.Stopwatch.StartNew();
+    var lsStuck = await LsSend("stop", "a", "?hold=stuck");
+    var lsLate = await LsSend("start", "b");
+    await lsLate;
+    var lsWaited = lsClock.ElapsedMilliseconds;
+    var lsBeforeRelease = lsWorld.Log();
+    lsWorld.Gate("stuck").SetResult();
+    await lsStuck;
+    Check("late-stop: a Start goes on after the limit when the Stop before it doesn't end", lsBeforeRelease == "start:b answered:b" && lsWaited is >= 500 and < 2500, $"{lsBeforeRelease} after {lsWaited} ms");
+
+    // A Stop that ends long after the limit: by then the requests after it have an order of their own, which stays.
+    lsWorld.Clear();
+    var lsOld = await LsSend("stop", "a", "?hold=old");
+    await await LsSend("start", "b");
+    var lsNewer = await LsSend("start", "c", "?hold=newer");
+    lsWorld.Gate("old").SetResult();
+    await lsOld;
+    var lsLast = await LsSend("stop", "d");
+    await Task.Delay(100);
+    var lsOrderKept = !lsWorld.Log().Contains("stop:d", StringComparison.Ordinal);
+    lsWorld.Gate("newer").SetResult();
+    await Task.WhenAll(lsNewer, lsLast);
+    Check("late-stop: a Stop that ends after the limit leaves the requests after it in their order", lsOrderKept && LsHandled() == "start:b stop:a start:c stop:d", lsWorld.Log());
+
+    lsWorld.Clear();
+    var lsFailing = await LsSend("stop", "a", "?fail=1&slow=100");
+    var lsAfterFailure = await LsSend("start", "b");
+    await Task.WhenAll(lsFailing, lsAfterFailure);
+    Check("late-stop: a Start goes on, in its turn, when the Stop before it ends in an error", LsHandled() == "failed:a start:b" && lsWorld.Log().Contains("answered:a:500", StringComparison.Ordinal) && lsWorld.Log().Split(' ').Contains("answered:b"), lsWorld.Log());
+
+    lsWorld.Clear();
+    using (var hangUp = new CancellationTokenSource())
+    {
+        var lsHeld = await LsSend("stop", "a", "?hold=hangup");
+        var lsGone = await LsSend("start", "b", hangUp: hangUp.Token);
+        hangUp.Cancel();
+        await lsGone;
+        await Task.Delay(50);
+        var lsWhileWaiting = lsWorld.Log();
+        lsWorld.Gate("hangup").SetResult();
+        await lsHeld;
+        var lsHandled = await LsUntil(() => lsWorld.Log().Split(' ').Contains("start:b"));
+        Check("late-stop: a request whose app hangs up while it waits is still handled, in its turn", lsWhileWaiting == "hungup:b" && lsHandled && LsHandled() == "hungup:b stop:a start:b" && lsWorld.Playing("tv") == "b", $"{lsWhileWaiting} | {lsWorld.Log()}");
+    }
+
+    foreach (var (how, set) in new (string, Action<bool>)[] { ("throws", on => lsWorld.KillThrows = on), ("fails while the files are deleted", on => lsWorld.KillFaults = on) })
+    {
+        set(true);
+        var lsFailedEnd = await LsStopThenStart("a", "b");
+        set(false);
+        Check($"late-stop: a Stop is handled when ending its transcode {how}", LsHandled(lsFailedEnd) == "stop:a start:b" && lsFailedEnd.Contains("answered:a", StringComparison.Ordinal) && !lsFailedEnd.Contains("answered:a:", StringComparison.Ordinal) && lsWorld.Playing("tv") == "b", lsFailedEnd);
+    }
+
+    // Another user, device or app doesn't wait; the same sign-in in other letter case does.
+    lsWorld.Clear();
+    var lsBusy = await LsSend("stop", "a", "?hold=others");
+    await await LsSend("start", "other-user", user: Guid.NewGuid().ToString("N"));
+    await await LsSend("start", "other-device", device: "phone");
+    await await LsSend("start", "other-app", client: "Jellyfin Android");
+    var lsOthers = lsWorld.Log();
+    var lsSameInCapitals = await LsSend("start", "same", device: "TV", user: lsUser.ToUpperInvariant(), client: "JELLYFIN WEB");
+    await Task.Delay(100);
+    var lsSameWaits = !lsWorld.Log().Contains("start:same", StringComparison.Ordinal);
+    lsWorld.Gate("others").SetResult();
+    await Task.WhenAll(lsBusy, lsSameInCapitals);
+    CheckEqual("late-stop: nothing waits for another user, device or app", LsHandled(lsOthers), "start:other-user start:other-device start:other-app");
+    Check("late-stop: sign-ins that differ only in upper and lower case share one order", lsSameWaits && LsHandled().EndsWith("stop:a start:same", StringComparison.Ordinal), lsWorld.Log());
+
+    // A Stop without a play session id: Jellyfin ends no transcode for it, and neither does the fix.
+    lsWorld.Clear();
+    var lsUnnamed = lsWorld.Transcode(null);
+    var lsKills = lsWorld.Kills;
+    await await LsSend("stop", null);
+    await await LsSend("stop", string.Empty);
+    await await LsSend("stop", " ");
+    Check("late-stop: a Stop without a play session id (none, empty, blank) ends no transcode", lsWorld.Kills == lsKills && lsWorld.Job(null) == lsUnnamed, $"kills {lsWorld.Kills - lsKills}");
+    lsWorld.Drop(lsUnnamed);
+
+    cfg.FixLateStop = false;
+    lsStepped = LsStepped();
+    lsKills = lsWorld.Kills;
+    var lsOff = await LsStopThenStart("a", "b");
+    var lsOffState = $"{lsOff} | playing {lsWorld.Playing("tv") ?? "nothing"}, kills {lsWorld.Kills - lsKills}, stepped {LsStepped() - lsStepped}";
+    cfg.FixLateStop = true;
+    var lsOnAgain = await LsStopThenStart("a", "b");
+    CheckEqual("late-stop: switched off, the bug: the Start is handled first and the late Stop clears it", LsHandled(lsOffState), "start:b deleted:a stop:a | playing nothing, kills 1, stepped 0");
+    Check("late-stop: switched on again, no restart: in order", LsHandled(lsOnAgain) == "stop:a start:b deleted:a" && lsWorld.Playing("tv") == "b", lsOnAgain);
+
+    // Checking, after a Jellyfin upgrade. What tells nothing: a Stop with no transcode listed, a stop that reaches
+    // Jellyfin another way, and a Stop without a play session id, also while a transcode without one is listed.
+    lsRetire.OnStartup(new Version(12, 5, 0), cfg);
+    var lsChecking = lsRetire.Modes(cfg).Check.Contains("late-stop");
+    lsStepped = LsStepped();
+    lsWorld.StopFirst = true;
+    lsWorld.Clear();
+    await await LsSend("stop", "nothing-listed");
+    lsWorld.Transcode("elsewhere");
+    await await LsSend("other", "elsewhere");
+    lsUnnamed = lsWorld.Transcode(null);
+    await await LsSend("stop", null);
+    await await LsSend("stop", " ");
+    lsWorld.Drop(lsUnnamed);
+    var lsSilent = S(lsRetire, "late-stop");
+    Check("late-stop: checking, a Stop with no transcode listed, a stop outside these requests and a Stop without a play session id record nothing", lsChecking && lsSilent.Mode == FixMode.Checking && lsSilent.Clean == 0 && lsWorld.Log().Contains("stop:elsewhere", StringComparison.Ordinal), $"{lsChecking} {lsSilent.Mode} {lsSilent.Clean} {lsWorld.Log()}");
+
+    // A Jellyfin that handles the Stop first: the transcode still listed as its handlers hear the stop.
+    lsWorld.Clear();
+    lsWorld.Transcode("run-out");
+    lsKills = lsWorld.Kills;
+    var lsTwice = new[] { await LsSend("stop", "run-out"), await LsSend("stop", "run-out") };
+    await Task.WhenAll(lsTwice);
+    var lsOnce = S(lsRetire, "late-stop");
+    Check("late-stop: checking, on a Jellyfin that handles the Stop first: two Stops of one play record one clean pass and no bug, and the fix ends no transcode", lsOnce.Mode == FixMode.Checking && lsOnce.Clean == 1 && lsWorld.Kills == lsKills + 2 && LsHandled() == "stop:run-out deleted:run-out stop:run-out", $"{lsOnce.Mode} {lsOnce.Clean} kills {lsWorld.Kills - lsKills} {lsWorld.Log()}");
+    lsWorld.Transcode("exited", exited: true);
+    await await LsSend("stop", "exited", device: "phone");
+    Check("late-stop: checking, a transcode whose ffmpeg has ended, still listed: a clean pass too", S(lsRetire, "late-stop").Clean == 2, S(lsRetire, "late-stop").Clean.ToString());
+
+    // Jellyfin 12.4's order: the transcode is no longer listed when the Stop is handled. The order still holds.
+    lsWorld.StopFirst = false;
+    lsKills = lsWorld.Kills;
+    var lsCheckedBug = await LsStopThenStart("a", "b");
+    var lsBug = S(lsRetire, "late-stop");
+    CheckEqual("late-stop: checking, the fix doesn't end the Stop's transcode and the order still holds", $"{LsHandled(lsCheckedBug)} | playing {lsWorld.Playing("tv")}, kills {lsWorld.Kills - lsKills}", "deleted:a stop:a start:b | playing b, kills 1");
+    Check("late-stop: checking, the transcode no longer listed when Jellyfin handles the Stop: the bug (on until the next upgrade); nothing counted as stepped in while checked", lsBug.Mode == FixMode.Active && lsBug.Reason!.Contains("on tv: Jellyfin ended a play's transcode before it handled its Stop", StringComparison.Ordinal) && LsStepped() == lsStepped, $"{lsBug.Mode} {lsBug.Reason} stepped {LsStepped() - lsStepped}");
+
+    // Watching (off, after clean passes on a Jellyfin that handles the Stop first).
+    lsRetire.OnStartup(new Version(12, 6, 0), cfg);
+    lsWorld.StopFirst = true;
+    foreach (var device in new[] { "d1", "d2", "d3", "d4", "d1" })
+    {
+        if (S(lsRetire, "late-stop").Clean == 4)
+        {
+            now = now.AddDays(1);
+        }
+
+        lsWorld.Transcode("clean-" + device);
+        await await LsSend("stop", "clean-" + device, device: device);
+    }
+
+    var lsWatched = S(lsRetire, "late-stop").Mode == FixMode.Watching && lsRetire.Modes(cfg).Watch.Contains("late-stop");
+    lsStepped = LsStepped();
+
+    // jellyfin-web's two Stops of one play, side by side: the one that noted the transcode second ends it before the
+    // first reaches Jellyfin's handlers. The first there judged it, so the other says nothing.
+    lsWorld.Clear();
+    lsWorld.Transcode("run-out");
+    var lsNoted = await LsSend("stop", "run-out", "?hold=side");
+    await await LsSend("stop", "run-out");
+    lsWorld.Gate("side").SetResult();
+    await lsNoted;
+    Check("late-stop: watched, on a Jellyfin that handles the Stop first: two Stops side by side, the second ending the transcode before the first is handled, leave the fix off", lsWatched && S(lsRetire, "late-stop").Mode == FixMode.Watching && LsHandled() == "stop:run-out deleted:run-out stop:run-out", $"{lsWatched} {S(lsRetire, "late-stop").Mode} {lsWorld.Log()}");
+
+    lsWorld.Clear();
+    var lsWatchedHeld = await LsSend("stop", "a", "?hold=watched");
+    await await LsSend("start", "b");
+    var lsWatchedLog = lsWorld.Log();
+    lsWorld.Gate("watched").SetResult();
+    await lsWatchedHeld;
+    lsWorld.StopFirst = false;
+    lsKills = lsWorld.Kills;
+    var lsWatchedBug = await LsStopThenStart("a", "b");
+    var lsBack = S(lsRetire, "late-stop");
+    var lsBackOn = await LsStopThenStart("c", "d");
+    Check("late-stop: watched, nothing waits and the fix ends no transcode", lsWatchedLog == "start:b answered:b" && LsHandled(lsWatchedBug) == "start:b deleted:a stop:a" && lsWorld.Kills == lsKills + 3, $"{lsWatchedLog} | {lsWatchedBug} | kills {lsWorld.Kills - lsKills}");
+    Check("late-stop: watched, the bug brings the fix back on: the change after it keeps its item; nothing counted as stepped in while watched", lsBack.Mode == FixMode.Active && lsBack.Reason!.Contains("came back", StringComparison.Ordinal) && LsHandled(lsBackOn) == "stop:c start:d deleted:c" && lsWorld.Playing("tv") == "d" && LsStepped() == lsStepped + 1, $"{lsBack.Mode} {lsBack.Reason} | {lsBackOn} | stepped {LsStepped() - lsStepped}");
+
+    // Retired (a Jellyfin listed as having fixed it): left alone, and the handler says nothing.
+    var lsRetired = RetiredByJellyfin("late-stop");
+    lsStepped = LsStepped();
+    lsKills = lsWorld.Kills;
+    var lsPassed = await LsStopThenStart("a", "b");
+    Check("late-stop: retired: everything passes and nothing is recorded", S(lsRetired, "late-stop").Mode == FixMode.Retired && LsHandled(lsPassed) == "start:b deleted:a stop:a" && lsWorld.Kills == lsKills + 1 && LsStepped() == lsStepped, lsPassed);
+}
+
+await lsApp.StopAsync();
+
 // ---------------- app-script-cache on the server: the Android app's main script request with a new URL at every start
 // jellyfin-android's injectionScript.js asks for <index.html's src>?deferred=true&ts=<Date.now()>; index.html's src
 // carries the build hash (main.jellyfin.bundle.js?<hash>). Only that shape is sent to the same URL without ts.
@@ -2384,7 +2752,7 @@ using (var registeredServices = registered.BuildServiceProvider())
 {
     var onActions = string.Join(",", registeredServices.GetRequiredService<IOptions<MvcOptions>>().Value.Conventions.Select(c => c.GetType())
         .Where(t => t.Name.StartsWith("OnAction", StringComparison.Ordinal)).Select(t => t.GetGenericArguments()[0].Name).Order(StringComparer.Ordinal));
-    Check("server fixes: the plugin's registration puts sessions-hardware's and library-add-scan's filters on their actions", onActions == "LibraryAddScanFilter,SessionsHardwareFilter", onActions);
+    Check("server fixes: the plugin's registration puts sessions-hardware's, library-add-scan's and late-stop's filters on their actions, and late-stop's check among Jellyfin's stop handlers", onActions == "LateStopFilter,LateStopFilter,LibraryAddScanFilter,SessionsHardwareFilter" && registered.Any(d => d.ServiceType == typeof(MediaBrowser.Controller.Events.IEventConsumer<MediaBrowser.Controller.Library.PlaybackStopEventArgs>) && d.ImplementationType == typeof(LateStopCheck)), onActions);
 }
 var jellyfinSerializer = new JellyfinXmlSerializer(); // one for the server, as Jellyfin has
 Type In(System.Reflection.Assembly copy, Type type) => copy.GetType(type.FullName!, true)!;
@@ -2763,7 +3131,7 @@ sealed class TestSignIn : AuthenticationHandler<AuthenticationSchemeOptions>
             new Claim(ClaimTypes.Role, Request.Headers.ContainsKey("X-Test-Admin") ? "Administrator" : "User"),
             new Claim("Jellyfin-DeviceId", "id-" + device),
             new Claim("Jellyfin-Device", device),
-            new Claim("Jellyfin-Client", "Jellyfin Web")
+            new Claim("Jellyfin-Client", Request.Headers["X-Test-Client"] is { Count: > 0 } client ? client.ToString() : "Jellyfin Web")
         };
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name)), Scheme.Name)));
     }
@@ -3227,6 +3595,228 @@ sealed class LibAnswersFirst : Microsoft.AspNetCore.Mvc.Filters.ActionFilterAttr
         if (context.HttpContext.Request.Query.ContainsKey("short"))
         {
             context.Result = new StatusCodeResult(StatusCodes.Status202Accepted);
+        }
+    }
+}
+
+// late-stop's test world: the transcodes Jellyfin lists, what each device plays, and what happened, in order.
+public sealed class LsWorld
+{
+    private readonly List<string> _log = new();
+    private readonly List<MediaBrowser.Controller.MediaEncoding.TranscodingJob> _jobs = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> _playing = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource> _gates = new();
+    private int _arrived;
+    private int _kills;
+
+    // A Jellyfin that handles a Stop before it ends the Stop's transcode.
+    public bool StopFirst { get; set; }
+
+    // Ending a transcode fails: at once (as ffmpeg's stop might), or while its files are deleted.
+    public bool KillThrows { get; set; }
+
+    public bool KillFaults { get; set; }
+
+    // Jellyfin's 1.5 seconds before a transcode's files are deleted, shortened.
+    public int DeleteMs { get; set; } = 250;
+
+    public int Arrived => _arrived;
+
+    public int Kills => _kills;
+
+    public void Arrive() => Interlocked.Increment(ref _arrived);
+
+    public TaskCompletionSource Gate(string name) => _gates.GetOrAdd(name, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
+    public void Note(string what)
+    {
+        lock (_log)
+        {
+            _log.Add(what);
+        }
+    }
+
+    public string Log()
+    {
+        lock (_log)
+        {
+            return string.Join(" ", _log);
+        }
+    }
+
+    public void Clear()
+    {
+        lock (_log)
+        {
+            _log.Clear();
+        }
+    }
+
+    public string? Playing(string device) => _playing.GetValueOrDefault("id-" + device);
+
+    public void Started(string deviceId, string? play)
+    {
+        _playing[deviceId] = play;
+        Note("start:" + play);
+    }
+
+    // As SessionManager.OnPlaybackStopped: whatever the device plays is cleared.
+    public void Stopped(string deviceId, string? play)
+    {
+        _playing[deviceId] = null;
+        Note("stop:" + play);
+    }
+
+    public MediaBrowser.Controller.MediaEncoding.TranscodingJob Transcode(string? play, bool exited = false)
+    {
+        var job = new MediaBrowser.Controller.MediaEncoding.TranscodingJob(NullLogger<MediaBrowser.Controller.MediaEncoding.TranscodingJob>.Instance) { PlaySessionId = play, DeviceId = "id-tv", HasExited = exited };
+        lock (_jobs)
+        {
+            _jobs.Add(job);
+        }
+
+        return job;
+    }
+
+    public void Drop(MediaBrowser.Controller.MediaEncoding.TranscodingJob job)
+    {
+        lock (_jobs)
+        {
+            _jobs.Remove(job);
+        }
+    }
+
+    // As TranscodeManager.GetTranscodingJob (100-106): a null id matches a transcode without one.
+    public MediaBrowser.Controller.MediaEncoding.TranscodingJob? Job(string? play)
+    {
+        lock (_jobs)
+        {
+            return _jobs.FirstOrDefault(j => string.Equals(j.PlaySessionId, play, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    // As TranscodeManager.KillTranscodingJobs: the transcodes unlisted at once, their files deleted later.
+    public Task Kill(string deviceId, string? play)
+    {
+        Interlocked.Increment(ref _kills);
+        List<MediaBrowser.Controller.MediaEncoding.TranscodingJob> jobs;
+        lock (_jobs)
+        {
+            jobs = _jobs.Where(j => string.IsNullOrWhiteSpace(play) ? string.Equals(deviceId, j.DeviceId, StringComparison.OrdinalIgnoreCase) : string.Equals(play, j.PlaySessionId, StringComparison.OrdinalIgnoreCase)).ToList();
+            _jobs.RemoveAll(jobs.Contains);
+        }
+
+        if (KillThrows && jobs.Count > 0)
+        {
+            throw new InvalidOperationException("ffmpeg would not stop");
+        }
+
+        return Task.WhenAll(jobs.Select(async job =>
+        {
+            await Task.Delay(DeleteMs);
+            if (KillFaults)
+            {
+                throw new IOException("the files would not go");
+            }
+
+            Note("deleted:" + job.PlaySessionId);
+        }));
+    }
+}
+
+// Counts the requests once they have reached late-stop's filter (a filter on every action wraps an action's own).
+public sealed class LsArrival : Microsoft.AspNetCore.Mvc.Filters.IAsyncActionFilter
+{
+    private readonly LsWorld _world;
+
+    public LsArrival(LsWorld world) => _world = world;
+
+    public Task OnActionExecutionAsync(Microsoft.AspNetCore.Mvc.Filters.ActionExecutingContext context, Microsoft.AspNetCore.Mvc.Filters.ActionExecutionDelegate next)
+    {
+        var rest = next(); // late-stop's filter has run up to its first wait: the request has its place
+        _world.Arrive();
+        return rest;
+    }
+}
+
+// As Jellyfin 12.4's PlaystateController (ReportPlaybackStart, and ReportPlaybackStopped 250-259) with
+// SessionManager.OnPlaybackStopped, which clears what the device plays and publishes the stop to its handlers (1137,
+// 1171). Named as Jellyfin's, which the filter's convention (Web/OnAction.cs) goes by. OtherStop: a stop that reaches
+// Jellyfin another way than these requests.
+public sealed class PlaystateController : ControllerBase
+{
+    private readonly LsWorld _world;
+    private readonly MediaBrowser.Controller.MediaEncoding.ITranscodeManager _transcodes;
+
+    public PlaystateController(LsWorld world, MediaBrowser.Controller.MediaEncoding.ITranscodeManager transcodes)
+    {
+        _world = world;
+        _transcodes = transcodes;
+    }
+
+    private string DeviceId => User.FindFirstValue("Jellyfin-DeviceId")!;
+
+    [HttpPost("Sessions/Playing")]
+    public async Task<ActionResult> ReportPlaybackStart([FromBody] MediaBrowser.Model.Session.PlaybackStartInfo info)
+    {
+        await Wait();
+        _world.Started(DeviceId, info.PlaySessionId);
+        return NoContent();
+    }
+
+    [HttpPost("Sessions/Playing/Stopped")]
+    public async Task<ActionResult> ReportPlaybackStopped([FromBody] MediaBrowser.Model.Session.PlaybackStopInfo info)
+    {
+        Task End() => string.IsNullOrWhiteSpace(info.PlaySessionId) ? Task.CompletedTask : _transcodes.KillTranscodingJobs(DeviceId, info.PlaySessionId, _ => true);
+        if (!_world.StopFirst)
+        {
+            await End();
+        }
+
+        await Wait();
+        if (Request.Query.ContainsKey("fail"))
+        {
+            _world.Note("failed:" + info.PlaySessionId);
+            throw new InvalidOperationException("the Stop could not be handled");
+        }
+
+        await Handle(info);
+        if (_world.StopFirst)
+        {
+            await End();
+        }
+
+        return NoContent();
+    }
+
+    [HttpPost("Other/Stop")]
+    public async Task<ActionResult> OtherStop([FromBody] MediaBrowser.Model.Session.PlaybackStopInfo info)
+    {
+        await Handle(info);
+        return NoContent();
+    }
+
+    private async Task Wait()
+    {
+        if (Request.Query.TryGetValue("hold", out var gate))
+        {
+            await _world.Gate(gate.ToString()).Task;
+        }
+
+        if (Request.Query.TryGetValue("slow", out var ms))
+        {
+            await Task.Delay(int.Parse(ms.ToString(), System.Globalization.CultureInfo.InvariantCulture));
+        }
+    }
+
+    // As EventManager.PublishInternal: the handlers come from a scope of their own.
+    private async Task Handle(MediaBrowser.Model.Session.PlaybackStopInfo info)
+    {
+        _world.Stopped(DeviceId, info.PlaySessionId);
+        using var scope = HttpContext.RequestServices.GetRequiredService<IServiceScopeFactory>().CreateScope();
+        foreach (var handler in scope.ServiceProvider.GetServices<MediaBrowser.Controller.Events.IEventConsumer<PlaybackStopEventArgs>>())
+        {
+            await handler.OnEvent(new PlaybackStopEventArgs { PlaySessionId = info.PlaySessionId });
         }
     }
 }
