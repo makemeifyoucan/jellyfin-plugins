@@ -39,6 +39,10 @@ void Check(string name, bool ok, string? detail = null)
     if (ok) { pass++; } else { fail++; Console.WriteLine($"FAIL {name} {detail}"); }
 }
 
+// Every folder the suite makes is in this one, deleted at the end.
+var tempRoot = Directory.CreateTempSubdirectory("hlp-tests-");
+string TempFolder() => tempRoot.CreateSubdirectory(Path.GetRandomFileName()).FullName;
+
 // A body as the device reads it: Brotli, gzip or plain, by its Content-Encoding.
 string Decode(byte[] raw, string coding)
 {
@@ -65,7 +69,7 @@ Check("inject: no head at all -> before </body>", ProbeInjectionStartupFilter.In
 Check("inject: no markup -> appended", ProbeInjectionStartupFilter.Inject("plain", "2").StartsWith("plain<script", StringComparison.Ordinal));
 
 // ---------------- SampleStore
-var dir = Directory.CreateTempSubdirectory().FullName;
+var dir = TempFolder();
 var store = new SampleStore(dir, NullLogger<SampleStore>.Instance);
 for (var i = 0; i < 7; i++)
 {
@@ -81,7 +85,7 @@ reloaded.Clear();
 Check("store: clear empties the file", new SampleStore(dir, NullLogger<SampleStore>.Instance).Count == 0 && File.ReadAllText(store.FilePath) == "[]");
 File.WriteAllText(store.FilePath, "{not json");
 Check("store: unreadable file starts fresh", new SampleStore(dir, NullLogger<SampleStore>.Instance).Count == 0);
-var timed = new SampleStore(Directory.CreateTempSubdirectory().FullName, NullLogger<SampleStore>.Instance);
+var timed = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
 timed.Add(new JsonObject { ["x"] = 1 }, 10);
 Check("store: writes batched (not yet on disk)", !File.Exists(timed.FilePath));
 await Task.Delay(2600);
@@ -106,7 +110,7 @@ ProbeController Controller(SampleStore s, string? body, long? length = null)
     return new ProbeController(s) { ControllerContext = new ControllerContext { HttpContext = ctx } };
 }
 
-var cs = new SampleStore(Directory.CreateTempSubdirectory().FullName, NullLogger<SampleStore>.Instance);
+var cs = new SampleStore(TempFolder(), NullLogger<SampleStore>.Instance);
 Plugin.Config.Enabled = false;
 var r0 = await Controller(cs, "{\"t\":{\"homeDone\":1500}}").AddSample();
 Check("api: switched off -> nothing kept", r0 is NoContentResult && cs.Count == 0);
@@ -203,7 +207,7 @@ string SettingsIn(string root)
     return file;
 }
 
-var copiesDir = Directory.CreateTempSubdirectory().FullName;
+var copiesDir = TempFolder();
 var copyPaths = PathsIn(copiesDir);
 var settingsFile = SettingsIn(copiesDir);
 var settingsSaved = File.ReadAllText(settingsFile);
@@ -249,7 +253,7 @@ Check("copies: only the copy that acts offers its settings page (the dashboard l
 // oldest first (PluginManager.cs:208 and :810), so the acting copy A registers first and its page edit is outermost;
 // the other order too, with the copy standing aside outermost. Only the plugins' own controllers, not the tests' copy's.
 // Every request is signed in as an administrator.
-var copiesWeb = Directory.CreateTempSubdirectory().FullName;
+var copiesWeb = TempFolder();
 File.WriteAllText(Path.Combine(copiesWeb, "index.html"), Page);
 async Task<(WebApplication App, string Url)> CopiesHost(IApplicationPaths paths, params Assembly[] copies)
 {
@@ -315,7 +319,7 @@ using (var copiesHttp = new HttpClient())
     }
 
     // The copy that stands aside alone in a server (its own folders): nothing it does shows.
-    var asideDir = Directory.CreateTempSubdirectory().FullName;
+    var asideDir = TempFolder();
     var (asideApp, asideBase) = await CopiesHost(PathsIn(asideDir), copyB);
     var asidePage = await copiesHttp.GetStringAsync(asideBase + "/web/index.html");
     Check("copies: standing aside, the page goes out as Jellyfin's", asidePage == Page, asidePage);
@@ -353,13 +357,13 @@ var linesC = new List<string>();
 IPlugin? runningC = null;
 var serializerC = new JellyfinXmlSerializer();
 IPlugin NewC(string root) => runningC = NewPlugin(copyC, PathsIn(root), serializerC, Manager(() => runningC), linesC);
-var readableDir = Directory.CreateTempSubdirectory().FullName;
+var readableDir = TempFolder();
 SettingsIn(readableDir);
 NewC(readableDir);
 Check("copies: a copy alone acts; the file read with its own serializer, nothing logged",
     !StandsAsideIn(copyC) && ConfigIn(copyC) == "True,50" && linesC.Count == 0 && serializerC.Uses == 0, string.Join(" | ", linesC));
 
-var unreadableDir = Directory.CreateTempSubdirectory().FullName;
+var unreadableDir = TempFolder();
 var unreadableFile = SettingsIn(unreadableDir);
 File.WriteAllText(unreadableFile, "<PluginConfiguration><Enabled>");
 NewC(unreadableDir);
@@ -371,7 +375,7 @@ Check("copies: a settings file that can't be read: the defaults (the probe off),
 // Saves at the same moment (two admin tabs) take turns, as Jellyfin's own SaveConfiguration does
 // (MediaBrowser.Common/Plugins/BasePluginOfT.cs:143-150, under _configurationSaveLock): the file ends as one of them,
 // never one written over the other's longer tail.
-var savesDir = Directory.CreateTempSubdirectory().FullName;
+var savesDir = TempFolder();
 var savesFile = SettingsIn(savesDir);
 var pluginSaves = (IHasPluginConfiguration)NewC(savesDir);
 var savesType = In(copyC, typeof(PluginConfiguration));
@@ -427,9 +431,9 @@ Check("copies: after saves at the same moment, the settings running are the ones
 
 // The settings file is written in place, as Jellyfin writes it: a file kept elsewhere through a link (or mounted on its own
 // into a container, where a rename over it fails) stays where it is, and nothing is left beside it.
-var linkedDir = Directory.CreateTempSubdirectory().FullName;
+var linkedDir = TempFolder();
 var linkedFile = SettingsIn(linkedDir);
-var linkTarget = Path.Combine(Directory.CreateTempSubdirectory().FullName, "settings.xml");
+var linkTarget = Path.Combine(TempFolder(), "settings.xml");
 File.Move(linkedFile, linkTarget);
 File.CreateSymbolicLink(linkedFile, linkTarget);
 var pluginLinked = (IHasPluginConfiguration)NewC(linkedDir);
@@ -438,7 +442,7 @@ Check("copies: a save writes through a linked settings file, and leaves nothing 
     new FileInfo(linkedFile).LinkTarget == linkTarget && File.ReadAllText(linkTarget).Contains("<MaxSamples>42</MaxSamples>", StringComparison.Ordinal)
     && Directory.GetFiles(Path.GetDirectoryName(linkedFile)!).Length == 1, new FileInfo(linkedFile).LinkTarget + " " + string.Join(",", Directory.GetFiles(Path.GetDirectoryName(linkedFile)!)));
 
-var noFileDir = Directory.CreateTempSubdirectory().FullName;
+var noFileDir = TempFolder();
 linesC.Clear();
 NewC(noFileDir);
 Check("copies: no settings file yet: the defaults, nothing logged or written",
@@ -461,7 +465,7 @@ Check("plugin: own id, not DogEar's", Plugin.PluginGuid != Jellyfin.Plugin.DogEa
 #endif
 
 // ---------------- Live: both plugins' page injection on one server (Kestrel, gzip, a BaseUrl)
-var webRoot = Directory.CreateTempSubdirectory().FullName;
+var webRoot = TempFolder();
 File.WriteAllText(Path.Combine(webRoot, "index.html"), Page.Replace("</head>", new string(' ', 4000) + "</head>", StringComparison.Ordinal));
 File.WriteAllText(Path.Combine(webRoot, "config.json"), "{\"plugins\":[]}");
 var builder = WebApplication.CreateBuilder();
@@ -532,7 +536,7 @@ Check("page: If-None-Match parsed with care: tabs, a comma inside a tag, a leadi
     && !ProbeInjectionStartupFilter.NoneMatchHas(string.Empty, someTag) && ProbeInjectionStartupFilter.NoneMatchHas(" " + someTag, someTag) && ProbeInjectionStartupFilter.NoneMatchHas(someStrong, someTag)
     && ProbeInjectionStartupFilter.NoneMatchHas("*", someTag));
 var bigPage = Page.Replace("</head>", string.Concat(Enumerable.Repeat("<link rel=\"preload\" href=\"chunk.js\" as=\"script\">", 60)) + "</head>", StringComparison.Ordinal);
-var pageRoot = Directory.CreateTempSubdirectory().FullName;
+var pageRoot = TempFolder();
 File.WriteAllText(Path.Combine(pageRoot, "index.html"), bigPage);
 var pageBuilder = WebApplication.CreateBuilder();
 pageBuilder.Logging.ClearProviders();
@@ -695,6 +699,15 @@ using (var pageHttp = new HttpClient(new HttpClientHandler { AutomaticDecompress
 }
 
 await pageApp.StopAsync();
+
+try
+{
+    tempRoot.Delete(true);
+}
+catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+{
+    Console.WriteLine($"Left behind: {tempRoot.FullName} ({ex.Message})"); // no failure of the plugin's
+}
 
 Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
