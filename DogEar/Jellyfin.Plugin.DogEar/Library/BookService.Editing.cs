@@ -53,13 +53,12 @@ public sealed partial class BookService
     /// </summary>
     public async Task EditAsync(Book book, EditRequest req, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested(); // a request cut off before anything is saved changes nothing
         try
         {
             // The edit is recorded in its write, before the item is saved (ItemWrites): an Identify writing meanwhile
             // forgets the edits made before it, not this one, which is written after it; and a save Jellyfin fails
-            // still leaves the edit recorded.
-            await ItemWrites.RunAsync(_library, book.Representative, item => ApplyItemEditsAsync(item, book, req.Title, RecordEdit(book, req))).ConfigureAwait(false);
+            // still leaves the edit recorded. A request cut off before its write starts saves nothing (ItemWrites).
+            await ItemWrites.RunAsync(_library, book.Representative, item => ApplyItemEditsAsync(item, book, book.FolderTitle, RecordEdit(book, req)), ct).ConfigureAwait(false);
         }
         finally
         {
@@ -115,7 +114,7 @@ public sealed partial class BookService
         if (o.HasItemEdits)
         {
             await ItemWrites.RunAsync(_library, book.Representative, item => _overrides.Get(book.Key) is { HasItemEdits: true } now
-                ? ApplyItemEditsAsync(item, book, now.Title ?? book.Title, now)
+                ? ApplyItemEditsAsync(item, book, book.Title, now)
                 : Task.CompletedTask).ConfigureAwait(false);
         }
 
@@ -137,9 +136,11 @@ public sealed partial class BookService
     // whose save honours the token (`Emby.Server.Implementations/Library/LibraryManager.cs:3747`), with the item changed
     // in memory only and nothing locked.
     // The author and the series the edit keeps only where they differ from the folders' (Edited) are written as the book
-    // shows them: the folders' (or the files' tags') when not kept, so the item keeps them.
-    private async Task ApplyItemEditsAsync(BaseItem item, Book book, string? title, BookOverride o)
+    // shows them: the folders' (or the files' tags') when not kept, so the item keeps them. A title it doesn't keep is
+    // unedited: left alone, the item, and Jellyfin's own pages, would go on showing one an edit has emptied.
+    private async Task ApplyItemEditsAsync(BaseItem item, Book book, string unedited, BookOverride o)
     {
+        var title = o.Title ?? unedited;
         var author = string.IsNullOrWhiteSpace(o.Author) ? book.FolderAuthor : o.Author;
         var series = o.Series ?? book.FolderSeries;
         var locked = new HashSet<MetadataField>(item.LockedFields ?? Array.Empty<MetadataField>());
@@ -256,7 +257,7 @@ public sealed partial class BookService
     }
 
     private static string ChapterTitle(ChapterEditDto c, int number) =>
-        string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : c.Title.Trim()[..Math.Min(200, c.Title.Trim().Length)];
+        string.IsNullOrWhiteSpace(c.Title) ? "Chapter " + number.ToString(CultureInfo.InvariantCulture) : TextCut.Chars(c.Title.Trim(), 200);
 
     // A book whose chapters are its files: only their titles change. Returns why the list can't be saved, or null.
     private static string? EditFileTitles(Book book, IReadOnlyList<ChapterEditDto> chapters, ChapterEdit edit, IReadOnlyList<ChapterDto> current)
