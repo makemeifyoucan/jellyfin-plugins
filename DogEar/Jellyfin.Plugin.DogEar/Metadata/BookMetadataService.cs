@@ -94,8 +94,9 @@ public sealed class BookMetadataService
     /// <returns>The match, and whether every source asked answered: when not, a later try may find more.</returns>
     /// <exception cref="SourceUnavailableException">
     /// The book's stored match or its ASIN couldn't be asked. A search would put another edition in the place of the one an
-    /// admin chose, so the book is to be left as it is. So for a source switched off in the settings too: one that stays
-    /// down keeps the book's metadata as it is until an admin picks another match in Identify.
+    /// admin chose, so the book is to be left as it is. So for a source switched off in the settings too, and for a book
+    /// with an ASIN alone: a choice, as nothing tells an outage of a minute from a source blocked for good, and a book left
+    /// as it is can be matched in Identify, while a match replaced is lost.
     /// </exception>
     public async Task<(BookCandidate? Match, bool Answered)> FindBestAsync(string title, string? author, IReadOnlyDictionary<string, string>? providerIds, CancellationToken ct, IReadOnlyList<BookCandidate>? ranked = null)
     {

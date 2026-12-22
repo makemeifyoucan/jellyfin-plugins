@@ -118,7 +118,7 @@ If Jellyfin runs as its own user, give that user the new folder (`chown -R`).
 ## Set up
 
 1. **Library:** open Dashboard › Libraries › (your audiobook library). Its content type must be **Books**. Under the **AudioBook** metadata and image fetchers, tick **DogEar** and move it to the top. Save, then scan.
-2. **Plugin settings** (Dashboard side panel › **DogEar**): pick the Books libraries to use. Set the skip lengths, rewind on resume, the home rows and the metadata sources and region.
+2. **Plugin settings** (Dashboard side panel › **DogEar**): pick the Books libraries to use. Set the skip lengths, rewind on resume, the home rows and the metadata sources and region. A book keeps its match when you switch that match's source off: while the source can't be reached, the book gets no new details or covers, until you pick another match in Identify.
 3. **Recommended:** turn on **Real-time monitoring** in the library's settings. DogEar's settings page shows whether it's on for each audiobook library. It works reliably on a local disk, including Docker bind mounts, and for files copied onto the server over NFS or Samba.
 4. **Optional but recommended:** in Dashboard › Playback › Resume, lower **Minimum audiobook resume** to 1. Jellyfin's own resume (which other apps use) then keeps short listens too.
 5. **Optional:** DogEar hides Jellyfin's own *Continue Listening* row by default, since DogEar's row replaces it (Jellyfin's lists chapter files). If you turn off **Hide Jellyfin's own "Continue Listening" row** in DogEar's settings, each user can hide that row in Settings › Home instead, to avoid a duplicate.

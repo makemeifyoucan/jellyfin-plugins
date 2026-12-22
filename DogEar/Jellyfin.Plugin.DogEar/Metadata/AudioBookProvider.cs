@@ -148,7 +148,8 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         catch (SourceUnavailableException ex)
         {
             // The stored match couldn't be asked. Its own cover, when the search found it, and no other: Jellyfin's automatic
-            // refresh saves the first one offered, which would be another edition's.
+            // refresh saves the first one offered, which would be another edition's. The "search for images" dialog gets the
+            // same: nothing here tells the two apart, not even a cover already there (a refresh that replaces images has one).
             _logger.LogDebug(ex, "The match of '{Title}' couldn't be asked; no other edition's cover is offered", title);
             best = _metadata.StoredAmong(ranked, ids);
             ranked.Clear();
