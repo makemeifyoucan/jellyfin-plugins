@@ -20,8 +20,8 @@ namespace Jellyfin.Plugin.DogEar.Combine;
 // decoder (its extradata), as an .m4a's AAC does and a .aac file doesn't. StatedSeconds: the
 // sound's own length as the file states it (another track can be longer), null when it states none (a .aac file, an mp3
 // with no Xing header): DurationSeconds and BitRate are then guesses from its first seconds, which can be many times off
-// (M4bCombiner.MeasureAsync).
-public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, string Profile, int Bits, string Codebooks, bool HasHeader, double? StatedSeconds);
+// (M4bCombiner.MeasureAsync). Layout: the names of its channels, "mono" or "stereo" but for the odd file.
+public sealed record ProbeInfo(string Codec, int SampleRate, int Channels, long BitRate, double DurationSeconds, int ChapterCount, string Profile, int Bits, string Codebooks, bool HasHeader, double? StatedSeconds, string Layout);
 
 /// <summary>One chapter of a new file, in milliseconds from its start.</summary>
 public sealed record OutChapter(string Title, long StartMs, long EndMs);
@@ -39,7 +39,7 @@ public static class FfTools
         // At "warning", ffprobe says when it guesses the length (libavformat demux.c, estimate_timings_from_bit_rate).
         var (code, stdout, warnings) = await RunAsync(
             ffprobe,
-            new[] { "-v", "warning", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,duration,bit_rate,bits_per_raw_sample,extradata:format=duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
+            new[] { "-v", "warning", "-show_entries", "stream=codec_type,codec_name,profile,sample_rate,channels,channel_layout,duration,bit_rate,bits_per_raw_sample,extradata:format=duration,bit_rate", "-show_data", "-show_chapters", "-of", "json", file },
             null,
             ct).ConfigureAwait(false);
         if (code != 0 || string.IsNullOrWhiteSpace(stdout))
@@ -75,15 +75,21 @@ public static class FfTools
             audio.Str("codec_name") == "vorbis" ? VorbisCodebooks(extradata) : string.Empty,
             !string.IsNullOrWhiteSpace(extradata),
             warnings.Contains("Estimating duration from bitrate", StringComparison.Ordinal) ? null
-                : audio.Num("duration") is > 0 and var own ? own : format.Num("duration"));
+                : audio.Num("duration") is > 0 and var own ? own : format.Num("duration"),
+            audio.Str("channel_layout") ?? string.Empty);
     }
 
     /// <summary>The bytes of a file's sound, read through: its tags and covers left out.</summary>
     public static async Task<long> SoundBytesAsync(string ffprobe, string file, string codec, CancellationToken ct)
     {
-        // Tags in the middle of an mp3 (files joined end to end) come as packets too, most of them bigger than any frame.
-        const int BiggestMp3Frame = (144 * 320_000 / 32_000) + 1; // bytes: 320 kbps at 32 kHz, with its padding
-        var most = codec == "mp3" ? BiggestMp3Frame : long.MaxValue;
+        // Tags in the middle of an mp3 or mp2 (files joined end to end) come as packets too, most of them bigger than any
+        // frame of its kind: 144 x bit rate / sample rate, and a byte of padding.
+        var most = codec switch
+        {
+            "mp3" => (144 * 320_000 / 32_000) + 1,
+            "mp2" => (144 * 384_000 / 32_000) + 1,
+            _ => long.MaxValue
+        };
         var bytes = 0L;
         await RunAsync(
             ffprobe,

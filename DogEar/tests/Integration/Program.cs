@@ -2124,16 +2124,19 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
         Remade(f, new[] { "-f", "lavfi", "-i", "color=size=640x480:rate=1:duration=1" }, "-map", "1", "-map", "0", "-c:a", "copy", "-c:v", "bmp", "-write_xing", "0"));
     Check("combine: mixed, the cover in an mp3 that states no length isn't in its bit rate", covered.State == "done" && covered.Made is { BitRate: < 45_000 }, $"{covered.State} {covered.Said} {covered.Made}");
 
-    var joined = await Changed("Mixed with plain mp3s joined end to end", new[] { (".mp3", plainMp3), aac32 }, 30, async f =>
+    foreach (var (ext, encode) in new[] { (".mp3", plainMp3), (".mp2", new[] { "-c:a", "mp2", "-b:a", "64k" }) })
     {
-        var tag = new byte[300_000]; // the second's tags: "ID3", version 2.3, and the size of the rest, 7 bits a byte
-        new Random(5).NextBytes(tag); // as a PNG cover is
-        "ID3\u0003\0\0"u8.CopyTo(tag);
-        for (var (i, left) = (9, tag.Length - 10); i > 5; i--, left >>= 7) { tag[i] = (byte)(left & 127); }
-        var bytes = await File.ReadAllBytesAsync(f);
-        await File.WriteAllBytesAsync(f, bytes.Concat(tag).Concat(bytes).ToArray());
-    });
-    Check("combine: mixed, an mp3 joined from two, the second's tags in the middle: whole, at its bit rate", joined.State == "done" && joined.Made is { DurationSeconds: > 89.8 and < 90.2, BitRate: < 75_000 }, $"{joined.State} {joined.Said} {joined.Made}");
+        var joined = await Changed("Mixed with files joined end to end " + ext[1..], new[] { (ext, encode), aac32 }, 30, async f =>
+        {
+            var tag = new byte[300_000]; // the second's tags: "ID3", version 2.3, and the size of the rest, 7 bits a byte
+            new Random(5).NextBytes(tag); // as a PNG cover is
+            "ID3\u0003\0\0"u8.CopyTo(tag);
+            for (var (i, left) = (9, tag.Length - 10); i > 5; i--, left >>= 7) { tag[i] = (byte)(left & 127); }
+            var bytes = await File.ReadAllBytesAsync(f);
+            await File.WriteAllBytesAsync(f, bytes.Concat(tag).Concat(bytes).ToArray());
+        });
+        Check($"combine: mixed, an {ext[1..]} joined from two, the second's tags in the middle: whole, at its bit rate", joined.State == "done" && joined.Made is { DurationSeconds: > 89.8 and < 90.2, BitRate: < 75_000 }, $"{joined.State} {joined.Said} {joined.Made}");
+    }
 
     var linked = await Changed("Mixed with a link to a plain mp3", new[] { (".mp3", plainMp3), aac32 }, 30, f =>
     {
@@ -2144,14 +2147,17 @@ foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
     });
     Check("combine: mixed, a link to an mp3 that states no length has that file's bit rate", linked.State == "done" && linked.Made is { BitRate: > 50_000 }, $"{linked.State} {linked.Said} {linked.Made}");
 
-    var turns = await Changed("Mixed with an mp3 that turns stereo", new[] { (".mp3", plainMp3), (".m4a", new[] { "-ac", "2", "-c:a", "aac" }) }, 3, async f =>
+    foreach (var (ext, encode) in new[] { (".mp3", plainMp3), (".ogg", new[] { "-c:a", "libvorbis" }) })
     {
-        var right = Path.Combine(work, "right.mp3");
-        await Make(right, $"sine=frequency={ToneHz(0)}:duration=3", "-af", "pan=stereo|c1=c0", "-c:a", "libmp3lame", "-b:a", "64k", "-write_xing", "0");
-        await File.WriteAllBytesAsync(f, (await File.ReadAllBytesAsync(f)).Concat(await File.ReadAllBytesAsync(right)).ToArray());
-    });
-    var rightSide = (await Tones(turns.Out, 1, channel: 1))[0];
-    Check("combine: mixed, an mp3 that turns stereo part way keeps its right side", rightSide.Length is > 5.8 and < 6.3, $"{turns.State} {turns.Said} {turns.Made} {rightSide}");
+        var turns = await Changed($"Mixed with an {ext[1..]} that turns stereo", new[] { (ext, encode), (".m4a", new[] { "-ac", "2", "-c:a", "aac" }) }, 3, async f =>
+        {
+            var right = Path.Combine(work, "right" + ext);
+            await Make(right, $"sine=frequency={ToneHz(0)}:duration=3", encode.Concat(new[] { "-af", "pan=stereo|c1=c0" }).ToArray());
+            await File.WriteAllBytesAsync(f, (await File.ReadAllBytesAsync(f)).Concat(await File.ReadAllBytesAsync(right)).ToArray());
+        });
+        var rightSide = (await Tones(turns.Out, 1, channel: 1))[0];
+        Check($"combine: mixed, an {ext[1..]} that turns stereo part way keeps its right side", rightSide.Length is > 5.8 and < 6.3, $"{turns.State} {turns.Said} {turns.Made} {rightSide}");
+    }
 
     var left = await Changed("Mixed with one channel named left", new[] { (".flac", new[] { "-af", "pan=FL|FL=c0" }), (".m4a", new[] { "-ac", "2", "-c:a", "aac" }) }, 3, _ => Task.CompletedTask);
     var leftOnRight = (await Tones(left.Out, 1, channel: 1))[0];

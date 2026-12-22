@@ -72,9 +72,9 @@ public sealed partial class M4bCombiner
     private async Task<double> DecodeAsync(string file, ProbeInfo probe, int rate, int channels, Stream to, CancellationToken ct)
     {
         var args = new List<string> { "-hide_banner", "-nostdin", "-v", "error", "-i", file, "-map", "0:a:0" };
-        if (channels == 2 && SidesOf(probe) is { } sides)
+        if (channels == 2)
         {
-            args.AddRange(new[] { "-af", sides });
+            args.AddRange(new[] { "-af", SidesOf(probe) });
         }
 
         args.AddRange(RawArgs(rate, channels));
@@ -97,17 +97,12 @@ public sealed partial class M4bCombiner
     }
 
     // The filter that puts one channel on both sides as loud as it was: "-ac 2" alone makes it 3 dB quieter than the stereo
-    // beside it (libswresample rematrix.c, M_SQRT1_2). Null where that alone will do.
-    private static string? SidesOf(ProbeInfo probe)
-    {
-        if (probe.Codec is "mp3" or "aac")
-        {
-            // It can go from mono (FC) to stereo (FL, FR) or back part way, so by name. Any other layout is made stereo first.
-            return "aformat=channel_layouts=mono|stereo,pan=stereo|FL=FL+FC|FR=FR+FC";
-        }
-
-        return probe.Channels == 1 ? "pan=stereo|c0=c0|c1=c0" : null; // by its place: the one channel can have any name
-    }
+    // beside it (libswresample rematrix.c, M_SQRT1_2). By the channels' names, as a file joined from others can go from
+    // mono (FC) to stereo (FL, FR) or back part way; any other layout is made stereo first. A file's one channel with
+    // another name (left, say) goes by its place.
+    private static string SidesOf(ProbeInfo probe) => probe.Channels == 1 && probe.Layout != "mono"
+        ? "pan=stereo|c0=c0|c1=c0"
+        : "aformat=channel_layouts=mono|stereo,pan=stereo|FL=FL+FC|FR=FR+FC";
 
     // The raw audio, as ffmpeg's arguments before the decoders' output and the encoder's input.
     private static string[] RawArgs(int rate, int channels) => new[]
