@@ -23,10 +23,11 @@ public sealed partial class M4bCombiner
 
     // What a file must share with the others for ffmpeg to join them itself. Its concat demuxer decodes every file with the
     // first one's decoder and header (libavformat concatdec.c, copy_stream_props): files that differ in what that header
-    // holds would lose audio or play garbled, at their full length.
+    // holds would lose audio or play garbled, at their full length. A .aac file has no such header, so beside an .m4a the
+    // copy is broken too (ffmpeg fails, or gives the new file a wrong length).
     private static string JoinKind(ProbeInfo p) => p.Codec == "mp3"
         ? p.Codec // each frame carries its own header
-        : string.Join('|', p.Codec, p.Profile, p.SampleRate, p.Channels, p.Bits, p.Codebooks);
+        : string.Join('|', p.Codec, p.Profile, p.SampleRate, p.Channels, p.Bits, p.Codebooks, p.Codec == "aac" && p.Container == "aac");
 
     /// <summary>The probes with each file's length as it decodes, not as it says: an mp3's is a little off, or a guess.</summary>
     private async Task<List<ProbeInfo>> MeasureAsync(Book book, IReadOnlyList<ProbeInfo> probes, int rate, int channels, CancellationToken ct)
