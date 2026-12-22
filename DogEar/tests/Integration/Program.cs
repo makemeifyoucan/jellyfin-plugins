@@ -5051,6 +5051,7 @@ Check("chapter editor: a save during a scan's put-back is what Jellyfin keeps", 
 // Whole-plugin review before 0.10.0.0: a side-car corrected after DogEar imported its chapters (its folder changed) is
 // read again; Jellyfin's own chapters still win. Found, the imported chapters counted as the file's own, and the
 // corrected side-car was never read.
+string ChapterNames(Guid fileId) => string.Join(",", chapters[fileId].Select(c => c.Name));
 var carDir = Directory.CreateTempSubdirectory("abp-sidecar").FullName;
 var carFile = new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(carDir, "car.m4b"), Name = "Car", RunTimeTicks = Min(60) };
 var carBook = new Book { Key = "sidecar-test", Id = carFile.Id, LibraryId = libId, Representative = carFile, Files = new BaseItem[] { carFile }, Title = "Car" };
@@ -5060,14 +5061,14 @@ var carFirst = string.Join(",", chapters.TryGetValue(carFile.Id, out var carRead
 File.WriteAllText(Path.Combine(carDir, "car.chapters.txt"), "00:00:00 One\n00:12:00 Two, corrected\n00:30:00 Three\n");
 Directory.SetLastWriteTimeUtc(carDir, DateTime.UtcNow.AddMinutes(1));
 await processor.FillChaptersAsync(carBook, default);
-var carCorrected = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+var carCorrected = ChapterNames(carFile.Id);
 // Corrected again and saved in place, as most editors do: the folder's own time doesn't move.
 var carFolderTime = Directory.GetLastWriteTimeUtc(carDir);
 File.WriteAllText(Path.Combine(carDir, "car.chapters.txt"), "00:00:00 One\n00:14:00 Two, in place\n");
 File.SetLastWriteTimeUtc(Path.Combine(carDir, "car.chapters.txt"), DateTime.UtcNow.AddMinutes(1));
 var carFolderStill = Directory.GetLastWriteTimeUtc(carDir) == carFolderTime;
 await processor.FillChaptersAsync(carBook, default);
-var carInPlace = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+var carInPlace = ChapterNames(carFile.Id);
 // The side-car a link to a file elsewhere, which is corrected there: neither the folder's time nor the link's moves.
 var carTarget = Path.Combine(Directory.CreateTempSubdirectory("abp-sidecar-target").FullName, "master.txt");
 File.WriteAllText(carTarget, "00:00:00 One\n00:15:00 Two, linked\n");
@@ -5075,11 +5076,11 @@ File.Delete(Path.Combine(carDir, "car.chapters.txt"));
 File.CreateSymbolicLink(Path.Combine(carDir, "car.chapters.txt"), carTarget);
 Directory.SetLastWriteTimeUtc(carDir, DateTime.UtcNow.AddMinutes(1.5));
 await processor.FillChaptersAsync(carBook, default);
-var carLinked = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+var carLinked = ChapterNames(carFile.Id);
 File.WriteAllText(carTarget, "00:00:00 One\n00:16:00 Two, at the link's target\n");
 File.SetLastWriteTimeUtc(carTarget, DateTime.UtcNow.AddMinutes(1));
 await processor.FillChaptersAsync(carBook, default);
-var carAtTarget = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+var carAtTarget = ChapterNames(carFile.Id);
 // The target out of reach for a while (a mount that is down), with Audible's chapters on and there: the imported chapters
 // stay, and the side-car is read again once it is back.
 carFile.SetProviderId(ProviderKeys.Audible, "B0SIDECAR1");
@@ -5094,27 +5095,27 @@ var carProc = new BookProcessor(MetaWith(new NotFoundHandler(), carAudible), ove
 await carProc.FillChaptersAsync(carBook, default);
 File.Delete(carTarget);
 await carProc.FillChaptersAsync(carBook, default);
-var carAway = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+var carAway = ChapterNames(carFile.Id);
 File.WriteAllText(carTarget, "00:00:00 One\n00:17:00 Two, back\n");
 await carProc.FillChaptersAsync(carBook, default);
-var carBack = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+var carBack = ChapterNames(carFile.Id);
 // Out of reach as the book is identified as another edition: that edition's chapters come, as with no side-car.
 File.Delete(carTarget);
 carFile.SetProviderId(ProviderKeys.Audible, "B0SIDECAR2");
 await carProc.FillChaptersAsync(carBook, default);
-var carOther = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+var carOther = ChapterNames(carFile.Id);
 carFile.SetProviderId(ProviderKeys.Audible, "B0SIDECAR1");
 // Taken away for good, it gives way to Audible's.
 File.Delete(Path.Combine(carDir, "car.chapters.txt"));
 Directory.SetLastWriteTimeUtc(carDir, DateTime.UtcNow.AddMinutes(1.8));
 await carProc.FillChaptersAsync(carBook, default);
-var carGone = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+var carGone = ChapterNames(carFile.Id);
 Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = carAudibleWas;
 Directory.Delete(Path.GetDirectoryName(carTarget)!, true);
 chapters[carFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Own 1" }, new ChapterInfo { StartPositionTicks = Min(5), Name = "Own 2" } };
 Directory.SetLastWriteTimeUtc(carDir, DateTime.UtcNow.AddMinutes(2));
 await processor.FillChaptersAsync(carBook, default);
-var carOwn = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+var carOwn = ChapterNames(carFile.Id);
 chapters.Remove(carFile.Id);
 Directory.Delete(carDir, true);
 // Side-cars that are links or can't be read, each corrected in place with Audible's chapters on and there: a relative link
@@ -5140,25 +5141,23 @@ async Task<string> Corrected(string kind)
     var file = new AudioBook { Id = Guid.NewGuid(), Path = Path.Combine(dir, "book.m4b"), Name = "Book", RunTimeTicks = Min(60) };
     file.SetProviderId(ProviderKeys.Audible, "B0SIDECAR1");
     var book = new Book { Key = "sidecar-" + kind, Id = file.Id, LibraryId = libId, Representative = file, Files = new BaseItem[] { file }, Title = "Book" };
-    var by = new BookProcessor(MetaWith(new NotFoundHandler(), carAudible), overrides, chapterMgr, scanState, NullLogger<BookProcessor>.Instance);
-    string Names() => string.Join(",", chapters[file.Id].Select(c => c.Name));
     var was = Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters;
     Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = true;
-    await by.FillChaptersAsync(book, default);
-    var seen = Names();
+    await carProc.FillChaptersAsync(book, default);
+    var seen = ChapterNames(file.Id);
     File.WriteAllText(holds, "00:00:00 One\n00:20:00 Two, corrected\n");
     File.SetLastWriteTimeUtc(holds, DateTime.UtcNow.AddMinutes(1));
     if (kind == "held")
     {
         using (new FileStream(holds, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            await by.FillChaptersAsync(book, default);
-            seen += " | " + Names();
+            await carProc.FillChaptersAsync(book, default);
+            seen += " | " + ChapterNames(file.Id);
         }
     }
 
-    await by.FillChaptersAsync(book, default);
-    seen += " | " + Names();
+    await carProc.FillChaptersAsync(book, default);
+    seen += " | " + ChapterNames(file.Id);
     Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = was;
     chapters.Remove(file.Id);
     Directory.Delete(root, true);

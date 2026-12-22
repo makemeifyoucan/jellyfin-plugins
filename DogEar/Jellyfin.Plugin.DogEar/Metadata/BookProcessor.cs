@@ -316,7 +316,7 @@ public sealed class BookProcessor
     // leaves the folder's own time as it was. Empty when it has none, so the stamps kept from before side-cars counted
     // stand, and those files aren't looked at (nor Audible asked) again.
     // Each is opened for its time, as reading it would: that follows links, and one that can't be read now (a link to a
-    // mount that is down, a file being saved) is Unknown. It says nothing then, and the rest decides whether to look.
+    // mount that is down, a file being saved) is Unknown.
     private string SidecarTimes(string audioPath, bool onlyFileInBook)
     {
         var times = string.Empty;
