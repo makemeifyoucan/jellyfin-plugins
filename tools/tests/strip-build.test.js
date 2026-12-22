@@ -2,14 +2,14 @@
 // folder in a temp folder (outside the repository, so none of its Directory.Build files apply) imports temp copies of
 // both, embeds two scripts beside a style sheet, and prints its own resources.
 // - Each script is embedded as strip() gives it (a byte order mark left out first), under its usual name; the style
-//   sheet byte for byte. In a project that isn't a plugin's, so are the scripts.
+//   sheet byte for byte.
 // - An edit to a script, or to strip.js, strips again; a build with nothing changed doesn't, and keeps the
 //   stripped files and the stripped resources; dotnet clean removes the stripped files.
 // - A warning node would print on stderr while stripping neither fails the build nor shows in it.
 // - From a clean obj/, without node on the path, the build fails with MSB3073 for the node command (exit code 127)
 //   rather than embed a script with its comments.
-// - A script named .JS or outside the project's folder, or two that share a manifest name, stop the build, and so do a
-//   script in UTF-16 and one tools/check-served.js doesn't check, with strip.js's reason at build.sh's verbosity.
+// - A script outside the project's folder, or two that share a manifest name, stop the build, and so do one named .JS,
+//   in UTF-16 or that tools/check-served.js doesn't check, with strip.js's reason at build.sh's verbosity.
 // - strip.js alone stops on a Node.js without buffer.isUtf8, naming the version it needs.
 // - strip.js alone refuses each script check-served doesn't check (in bin/, obj/ or node_modules/, named .JS, outside a
 //   plugin's Jellyfin.Plugin.*/ folder or one without a build.yaml, a link or under one) and strips a listed one, also
@@ -49,12 +49,8 @@ const tools = path.join(scratch, 'tools');
 fs.mkdirSync(tools);
 for (const file of ['strip.js', 'strip-scripts.targets']) fs.copyFileSync(path.join(__dirname, '..', file), path.join(tools, file));
 fs.writeFileSync(path.join(scratch, 'Directory.Build.props'), '<Project />\n');
-// The repository's own says by the project's name whether it is a plugin's (the last checks here).
-fs.writeFileSync(path.join(scratch, 'Directory.Build.targets'), `<Project>
-  <PropertyGroup><_JellyfinPluginProject Condition="'$(_JellyfinPluginProject)' == ''">true</_JellyfinPluginProject></PropertyGroup>
-  <Import Project="$(MSBuildThisFileDirectory)tools/strip-scripts.targets" />
-</Project>
-`);
+fs.writeFileSync(path.join(scratch, 'Directory.Build.targets'),
+    '<Project><Import Project="$(MSBuildThisFileDirectory)tools/strip-scripts.targets" /></Project>\n');
 // A plugin's folder (a build.yaml in it, beside tools/) holding its project, as tools/strip.js strips only the scripts
 // tools/check-served.js checks.
 const pluginDir = path.join(scratch, 'Plug');
@@ -237,11 +233,6 @@ for (const [what, file] of [['as written', path.join(web, 'b.js')],
     fs.rmSync(path.join(scratch, 'run.out'), { force: true });
 }
 
-// A project that isn't a plugin's: its scripts are embedded as written.
-r = build({ ...process.env, _JellyfinPluginProject: 'false' });
-got = resources();
-check('a project that isn\'t a plugin\'s: its scripts embedded byte for byte', r.status === 0 && got[NAME_B] === B, { output: r.output.slice(-2000), got });
-
 r = dotnet(['clean', '-c', 'Release', '-nologo', '-v', 'quiet', '-o', out]);
 check('dotnet clean: the stripped files go', r.status === 0 && (!fs.existsSync(stripped) || fs.readdirSync(stripped).length === 0),
     fs.existsSync(stripped) ? fs.readdirSync(stripped) : 'no folder');
@@ -259,9 +250,8 @@ check('without node: the build fails with MSB3073 for the node command, which ex
     && r.output.split('\n').some((l) => l.includes('MSB3073') && l.includes('node ') && l.includes('exited with code 127'))
     && !fs.existsSync(path.join(out, 'P.dll')), r.output.slice(-2000));
 
-// What a plugin may not embed: a script tools/check-served.js doesn't check (a name not ending in .js, as written; a file
-// outside the project's folder: one build, whose error names each), and two resources of one manifest name (a
-// language's copy is named as the script it translates).
+// What a plugin may not embed: a script outside the project's folder, two resources of one manifest name (a language's
+// copy is named as the script it translates), each in one build whose error names every one, and what strip.js refuses.
 const asItWas = fs.readFileSync(csproj, 'utf8');
 // A sibling folder whose name is the project's and a zero-width space, which a comparison by culture can ignore.
 const sibling = `${project}\u200b`;
@@ -271,17 +261,17 @@ for (const [file, text] of [[path.join(web, 'a.de.js'), A], [path.join(web, 'd.J
     fs.writeFileSync(file, text);
 }
 for (const [what, items, says] of [
-    ['a script named .JS and two outside the project\'s folder', ['Web\\d.JS', '..\\outside.js', `..\\${path.basename(sibling)}\\e.js`]
+    ['two scripts outside the project\'s folder', ['..\\outside.js', `..\\${path.basename(sibling)}\\e.js`]
         .map((file) => `<EmbeddedResource Include="${file}" />`),
-        // Each, in any order (MSBuild's batches set it).
-        new RegExp(`^${['Web.d\\.JS', '\\.\\..outside\\.js', '\\.\\..Jellyfin\\.Plugin\\.P\u200b.e\\.js'].map((name) => `(?=.*embeds .*${name})`).join('')}`
-            + '.*, which isn\'t a \\.js file in the project\'s folder', 'm')],
-    ['a language\'s copy beside its script', ['<EmbeddedResource Include="Web\\a.de.js" />'],
-        /embeds more than one script named Jellyfin\.Plugin\.P\.Web\.a\.js \(names compared ignoring case\):/],
-    ['one script twice, once under a name of its own', ['<EmbeddedResource Include="Web\\b.js" LogicalName="b.again.js" />'],
-        /embeds more than one script named Jellyfin\.Plugin\.P\.Web\.b\.js \(names compared ignoring case\):/],
+        // Both, in any order (MSBuild's batches set it).
+        /^(?=.*embeds .*\.\..outside\.js)(?=.*embeds .*\.\..Jellyfin\.Plugin\.P\u200b.e\.js).* from outside its folder/m],
+    ['a language\'s copy beside its script, and one script twice, once under a name of its own',
+        ['<EmbeddedResource Include="Web\\a.de.js" />', '<EmbeddedResource Include="Web\\b.js" LogicalName="b.again.js" />'],
+        /^(?=.*embeds .*Jellyfin\.Plugin\.P\.Web\.a\.js)(?=.*embeds .*Jellyfin\.Plugin\.P\.Web\.b\.js).* \(names compared ignoring case\):/m],
     // What strip.js says shows at build.sh's verbosity (quiet), which hides what a command prints but its errors.
     ['a script in UTF-16', ['<EmbeddedResource Include="Web\\u.js" />'], /strip\.js : error : \S*Web.u\.js isn't UTF-8/],
+    ['a script named .JS', ['<EmbeddedResource Include="Web\\d.JS" />'],
+        /strip\.js : error : \S*Web.d\.JS isn't a script tools\/check-served\.js checks/],
     ['a script tools/check-served.js doesn\'t check', ['<EmbeddedResource Include="Web\\node_modules\\x.js" />'],
         /strip\.js : error : \S*Web.node_modules.x\.js isn't a script tools\/check-served\.js checks/],
 ]) {
@@ -292,8 +282,9 @@ for (const [what, items, says] of [
 fs.writeFileSync(csproj, asItWas);
 
 // The repository's own Directory.Build.targets: in scratch folders under its obj/ (ignored by git), where its
-// Directory.Build files apply, a plugin's project and another's run the step alone (no build; a target it lacks is
-// MSB4057). strip.js is given the plugin's script, and refuses it for being under obj/.
+// Directory.Build files apply, a plugin's project and another's run the step alone, the resources named first (no
+// build; a target it lacks is MSB4057, as the other project does). strip.js is given the plugin's script, and refuses
+// it for being under obj/.
 const rootObj = path.join(__dirname, '..', '..', 'obj');
 const madeRootObj = !fs.existsSync(rootObj);
 fs.mkdirSync(rootObj, { recursive: true });
@@ -309,9 +300,9 @@ for (const [name, strips] of [['Jellyfin.Plugin.Strip', true], ['Tests', false]]
     fs.writeFileSync(path.join(path.dirname(file), 'x.js'), B);
     fs.writeFileSync(file, '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>'
         + '<ItemGroup><EmbeddedResource Include="x.js" /></ItemGroup></Project>\n');
-    r = dotnet(['msbuild', file, '-nologo', '-v:q', '-t:_ScriptsToStrip']);
-    check(`the repository's Directory.Build.targets, a project named ${name}: ${strips ? 'its script goes to strip.js' : 'nothing to strip'}`,
-        strips ? /strip\.js : error : \S*x\.js isn't a script tools\/check-served\.js checks/.test(r.output) : r.status === 0, r.output);
+    r = dotnet(['msbuild', file, '-nologo', '-v:q', '-t:PrepareResourceNames;_ScriptsToStrip']);
+    check(`the repository's Directory.Build.targets, a project named ${name}: ${strips ? 'its script goes to strip.js' : 'without the step'}`,
+        (strips ? /strip\.js : error : \S*x\.js isn't a script tools\/check-served\.js checks/ : /MSB4057/).test(r.output), r.output);
 }
 
 console.log(`strip-build: ${pass} passed, ${fail} failed`);

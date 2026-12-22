@@ -1,41 +1,37 @@
 <Project>
   <!-- Every script a plugin's project embeds (<EmbeddedResource Include="Web\x.js" />) is embedded as tools/strip.js
        leaves it: without the /* */ block it opens with, its whole-line // comments, its blank lines and the white space
-       around each line (tools/check-served.js holds every plugin's scripts to that rule). Nothing else is touched: any
-       other resource is embedded as it is, and so is a script in a project that isn't a plugin's
-       (_JellyfinPluginProject). Imported by the root Directory.Build.targets, which sets that, so every build strips,
-       build.sh's or a plain dotnet build; one that has to strip needs Node.js, and fails without it (MSB3073; on Linux,
-       the node command's exit code 127) rather than embed a script with its comments.
+       around each line (tools/check-served.js holds every plugin's scripts to that rule). Any other resource is
+       embedded as it is. The root Directory.Build.targets imports this for the plugins' own projects, so every build
+       strips, build.sh's or a plain dotnet build; one that has to strip needs Node.js, and fails without it (MSB3073;
+       on Linux, the node command's exit code 127) rather than embed a script with its comments.
 
        After the SDK's CreateManifestResourceNames has named each resource (ManifestResourceName and LogicalName),
        _ScriptsToStrip lists the scripts, each with its stripped file: $(IntermediateOutputPath)stripped/<its manifest
-       name>. It stops the build when a script isn't a .js file in the project's folder (tools/check-served.js checks no
-       other; strip.js then refuses, one script at a time, the rest it doesn't check: README says where a script
-       belongs) or when two share a manifest name, which the compiler doesn't forbid (a language's copy, x.de.js, is
-       named as x.js is, and LogicalName may differ): their stripped file would be one. _StripScripts writes the files,
-       again only when a script, strip.js, this file or the project file changes. _StrippedScripts then swaps each
-       script for its stripped file, keeping every metadata value (a CopyToOutputDirectory too, which then copies the
-       stripped file), so the DLL holds it under its usual name (last in its list of resources);
-       _GenerateCompileInputs passes the swapped items to the compiler, which takes the stripped files as inputs. -->
-  <Target Name="_ScriptsToStrip" AfterTargets="CreateManifestResourceNames"
-          Condition="'$(_JellyfinPluginProject)' == 'true'">
+       name>. It stops the build when a script is outside the project's folder (strip.js then refuses, one script at a
+       time, the rest that tools/check-served.js doesn't check: README says where a script belongs) or when two share a
+       manifest name, which the compiler doesn't forbid (a language's copy, x.de.js, is named as x.js is, and
+       LogicalName may differ): their stripped file would be one. _StripScripts writes the files, again only when a
+       script, strip.js, this file or the project file changes. _StrippedScripts then swaps each script for its stripped
+       file, keeping every metadata value (a CopyToOutputDirectory too, which then copies the stripped file), so the DLL
+       holds it under its usual name (last in its list of resources); _GenerateCompileInputs passes the swapped items to
+       the compiler, which takes the stripped files as inputs. -->
+  <Target Name="_ScriptsToStrip" AfterTargets="CreateManifestResourceNames">
     <PropertyGroup>
       <_StrippedDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'stripped'))</_StrippedDir>
     </PropertyGroup>
     <ItemGroup>
-      <!-- Ignoring case, so x.JS is one too, which the next item refuses. -->
-      <_ScriptToStrip Include="@(EmbeddedResource)" Condition="'%(EmbeddedResource.Extension)' == '.js'"
-                      Stripped="$(_StrippedDir)%(EmbeddedResource.ManifestResourceName)" />
-      <!-- What tools/check-served.js doesn't check: a name not ending in .js (case and all), or a file outside the
-           project's folder (compared by ordinal: by culture, a folder named as the project's and a zero-width space
-           would count as in it). One condition, so the items batch by FullPath: by Extension alone, x.JS would batch
-           with x.js, as batches ignore case, and be read as .js. -->
-      <_StripUnchecked Include="@(_ScriptToStrip)"
-                       Condition="!$([System.String]::Equals('%(Extension)', '.js')) Or !$([System.String]::Copy('%(FullPath)').StartsWith($([MSBuild]::EnsureTrailingSlash('$(MSBuildProjectDirectory)')), System.StringComparison.Ordinal))" />
+      <!-- Ignoring case: x.JS is one too, which strip.js refuses. -->
+      <_ScriptToStrip Include="@(EmbeddedResource->WithMetadataValue('Extension', '.js'))"
+                      Stripped="$(_StrippedDir)%(ManifestResourceName)" />
+      <!-- Compared by ordinal: by culture, a folder named as the project's and a zero-width space would count as in
+           it. -->
+      <_StripOutside Include="@(_ScriptToStrip)"
+                     Condition="!$([System.String]::Copy('%(FullPath)').StartsWith($([MSBuild]::EnsureTrailingSlash('$(MSBuildProjectDirectory)')), System.StringComparison.Ordinal))" />
       <_StripShared Include="%(_ScriptToStrip.ManifestResourceName)" Condition="'@(_ScriptToStrip->Count())' &gt; 1" />
     </ItemGroup>
-    <Error Condition="'@(_StripUnchecked)' != ''"
-           Text="The project embeds @(_StripUnchecked, ', '), which isn't a .js file in the project's folder: every script a plugin embeds is stripped, and tools/check-served.js checks no other" />
+    <Error Condition="'@(_StripOutside)' != ''"
+           Text="The project embeds @(_StripOutside, ', ') from outside its folder: tools/check-served.js checks no such script" />
     <Error Condition="'@(_StripShared)' != ''"
            Text="The project embeds more than one script named @(_StripShared, ', ') (names compared ignoring case): their stripped file would be one" />
   </Target>

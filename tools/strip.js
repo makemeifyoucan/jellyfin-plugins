@@ -10,7 +10,7 @@ const path = require('path');
 // ---------------------------------------------------------------- the rule
 
 // .NET's string.Trim() set (char.IsWhiteSpace): JavaScript's \s, less U+FEFF, plus U+0085. The rule began in the
-// plugins' C#, and a plugin that strips in its own code still trims with it.
+// plugins' C#.
 const WHITE = '[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
 const LEADING = new RegExp(`^${WHITE}+`);
 const TRAILING = new RegExp(`${WHITE}+$`);

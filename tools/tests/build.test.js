@@ -52,11 +52,11 @@ function repo(suites) {
         `require('fs').appendFileSync(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'served\\n');\n`
         + 'if (process.env.FAKE_SERVED_FAIL) {\n'
         + '    console.log("x.js:2: a template literal over lines");\n    process.exit(1);\n}\n');
-    // The embedded check fails with FAKE_EMBEDDED_FAIL set, as on a script left unmarked.
+    // The embedded check fails with FAKE_EMBEDDED_FAIL set, as on a DLL older than its script.
     write(path.join(dir, 'tools', 'check-embedded.js'),
         `require('fs').appendFileSync(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'embedded\\n');\n`
         + 'if (process.env.FAKE_EMBEDDED_FAIL) {\n'
-        + '    console.log("x.js: embedded with its comments");\n    process.exit(1);\n}\n');
+        + '    console.log("x.js: the DLL holds other bytes");\n    process.exit(1);\n}\n');
     write(path.join(dir, 'tools', 'package.py'),
         `open(${JSON.stringify(path.join(scratch, 'calls.log'))}, 'a').write('package\\n')\n`);
     write(path.join(dir, 'Fake', 'Jellyfin.Plugin.Fake', 'Fake.csproj'), '');
@@ -198,7 +198,7 @@ check('a failing served check: its finding shown, and the build stops before bui
 
 r = build(repo({ 'Fake/tests/js/a.test.js': suite('js-a', []) }), { FAKE_EMBEDDED_FAIL: '1' });
 check('a failing embedded check: its finding shown, and the build stops before testing or packaging',
-    r.status !== 0 && r.out.includes('== embedded: Fake') && r.out.includes('x.js: embedded with its comments') &&
+    r.status !== 0 && r.out.includes('== embedded: Fake') && r.out.includes('x.js: the DLL holds other bytes') &&
     !r.calls.includes('suite js-a') && !r.calls.includes('package'), r);
 
 // ---- a build that fails (set -e stops it) leaves no log behind ----

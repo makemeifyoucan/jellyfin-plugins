@@ -107,8 +107,8 @@ as its last line, and exits non-zero on a failure.
   - from Web Client Fixes, a `dogear-` item only when it also hits books in DogEar's player or pages;
   - for a patch every plugin needs, an item for each, plus an `all-` item.
   The other conversation adapts the copy rather than pasting it, or takes from it what its own fix missed.
-- The build's own steps in `tools/` aren't shipped code. The build strips the comments of every device script a plugin
-  embeds (`tools/strip-scripts.targets`): a plugin never writes its own copy of the rule.
+- The build's own steps in `tools/` (the strip of the device scripts' comments, say) aren't shipped code: a plugin never
+  writes its own copy of one.
 - When your plugin conflicts with Web Client Fixes, Web Client Fixes changes: add a `wcf-` item.
 
 ## Each plugin alone

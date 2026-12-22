@@ -49,11 +49,8 @@ function wrong(held, name, source) {
         return `the DLL holds no resource ${name}`;
     }
     const stripped = Buffer.from(strip(withoutBom(source.toString('utf8'))));
-    if (held.equals(stripped)) {
-        return null;
-    }
-    return held.equals(source) ? 'embedded with its comments: tools/strip-scripts.targets didn\'t strip it'
-        : `the DLL holds ${held.length} bytes that aren't the ${stripped.length} tools/strip.js leaves of it (a DLL older than the script?)`;
+    return held.equals(stripped) ? null : `the DLL holds ${held.length} bytes that aren't the ${stripped.length} `
+        + 'tools/strip.js leaves of it (a DLL older than the script, or a build that didn\'t strip it?)';
 }
 
 function main(args) {

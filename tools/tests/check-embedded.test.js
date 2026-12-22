@@ -91,13 +91,8 @@ found('a folder an old project left, with no .csproj in it: passed over, as buil
 
 write(a, A.replace('var a', 'var x'));
 found('a script edited since the build: a finding', 1, ['Plug/Jellyfin.Plugin.P/Web/a.js: the DLL holds 34 bytes that aren\'t the 34 '
-    + 'tools/strip.js leaves of it (a DLL older than the script?)', 'embedded: 1 found']);
+    + 'tools/strip.js leaves of it (a DLL older than the script, or a build that didn\'t strip it?)', 'embedded: 1 found']);
 write(a, A);
-
-write(b, B_STRIPPED);
-found('a script embedded whole: a finding naming the step that should have stripped it', 1, ['Plug/Jellyfin.Plugin.P/Web/sub/b.js: embedded with its '
-    + 'comments: tools/strip-scripts.targets didn\'t strip it', 'embedded: 1 found']);
-write(b, B);
 
 write(path.join(project, 'Web', 'd.js'), 'var d;\n');
 found('a script the DLL doesn\'t hold: a finding', 1, ['Plug/Jellyfin.Plugin.P/Web/d.js: the DLL holds no resource '

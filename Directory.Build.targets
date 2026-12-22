@@ -87,7 +87,7 @@
     </ItemGroup>
   </Target>
   <!-- The scripts a plugin's project embeds are embedded without their comments, by tools/strip.js. -->
-  <Import Project="$(MSBuildThisFileDirectory)tools/strip-scripts.targets" />
+  <Import Condition="'$(_JellyfinPluginProject)' == 'true'" Project="$(MSBuildThisFileDirectory)tools/strip-scripts.targets" />
   <!-- Every project: the SDK writes bin/…/<project>.deps.json again only when the project files or the NuGet assets
        change (GenerateBuildDependencyFile's Inputs), not when a Reference comes or goes, and .NET loads only what
        deps.json lists. A test suite that references a sibling plugin only when its DLL exists (-p:DogEarDll=none with
