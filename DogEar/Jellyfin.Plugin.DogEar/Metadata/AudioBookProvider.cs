@@ -150,8 +150,8 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             // The stored match couldn't be asked. Its own cover, when the search found it, and no other: Jellyfin's automatic
             // refresh saves the first one offered, which would be another edition's.
             _logger.LogDebug(ex, "The match of '{Title}' couldn't be asked; no other edition's cover is offered", title);
-            best = ranked.FirstOrDefault(c => c.MatchId == ids.GetValueOrDefault(ProviderKeys.Match) || (c.Asin is not null && c.Asin == ids.GetValueOrDefault(ProviderKeys.Audible)));
-            ranked = new List<BookCandidate>();
+            best = _metadata.StoredAmong(ranked, ids);
+            ranked.Clear();
         }
 
         if (best?.CoverUrl is { } url)

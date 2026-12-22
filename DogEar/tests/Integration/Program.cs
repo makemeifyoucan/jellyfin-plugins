@@ -4089,12 +4089,18 @@ var offAudible = new StatusHandler(_ => System.Net.HttpStatusCode.TooManyRequest
 var offMatch = await Asked(() => MetaWith(lookupHttp, offAudible).FindBestAsync("Ancillary Justice", "Ann Leckie", offIds, default), r => r.Match?.MatchId ?? "none");
 Jellyfin.Plugin.DogEar.Plugin.Config.MetadataSources = sourcesWere;
 Check("a stored match whose source is switched off and down: the book is searched for in the sources that are on", offMatch == "OpenLibrary:OL7W", offMatch);
+Check("...asked for once, not again by the ASIN that names the same record", offAudible.Calls("api.audnex.us") == 1, offAudible.Calls("api.audnex.us").ToString());
 
 // A field that can't be read (half a surrogate pair, which JsonElement.GetString refuses) costs the record that field alone.
 ResponseCache.Clear();
 var brokenHttp = new AnswerHandler(u => (System.Net.HttpStatusCode.OK, u.AbsolutePath == "/search.json" ? """{"docs":[]}""" : """{"title":"Ancillary Justice","description":"\ud83d"}"""));
 var brokenMatch = await Asked(() => MetaWith(brokenHttp).FindBestAsync("Ancillary Justice", "Ann Leckie", lookupIds, default), r => $"{r.Match?.MatchId} '{r.Match?.Title}' '{r.Match?.Description}'");
 Check("a stored match with a field that can't be read: matched, without that field", brokenMatch == "OpenLibrary:OL42W 'Ancillary Justice' ''", brokenMatch);
+// An answer in a character set .NET doesn't know can't be read at all: the match couldn't be asked.
+ResponseCache.Clear();
+var charsetMatch = await Asked(() => MetaWith(new AnswerHandler(_ => (System.Net.HttpStatusCode.OK, "{}"), "application/json; charset=no-such-set")).FindBestAsync("Ancillary Justice", "Ann Leckie", lookupIds, default), r => r.Match?.MatchId ?? "none");
+Check("a stored match answered in an unknown character set: as one that couldn't be asked", charsetMatch == "threw SourceUnavailableException", charsetMatch);
+ResponseCache.Clear();
 // The same in one result of a search: the others are still offered.
 var brokenSearch = await Asked(() => MetaWith(new AnswerHandler(_ => (System.Net.HttpStatusCode.OK, """{"docs":[{"key":"/works/OL9W","title":"\ud83d"},{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie","\ud83d"]}]}"""))).SearchAsync("Ancillary Justice", "Ann Leckie", default),
     r => string.Join(",", r.Select(c => c.MatchId + " " + string.Join("+", c.Authors))));
@@ -7283,11 +7289,18 @@ public class RouteHandler : System.Net.Http.HttpMessageHandler
 public class AnswerHandler : System.Net.Http.HttpMessageHandler
 {
     private readonly Func<Uri, (System.Net.HttpStatusCode Status, string Body)> _answer;
-    public AnswerHandler(Func<Uri, (System.Net.HttpStatusCode Status, string Body)> answer) { _answer = answer; }
+    private readonly string? _contentType;
+    public AnswerHandler(Func<Uri, (System.Net.HttpStatusCode Status, string Body)> answer, string? contentType = null) { _answer = answer; _contentType = contentType; }
     protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var (status, body) = _answer(request.RequestUri!);
-        return Task.FromResult(new System.Net.Http.HttpResponseMessage(status) { Content = new System.Net.Http.StringContent(body) });
+        var content = new System.Net.Http.StringContent(body);
+        if (_contentType is not null)
+        {
+            content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(_contentType);
+        }
+
+        return Task.FromResult(new System.Net.Http.HttpResponseMessage(status) { Content = content });
     }
 }
 

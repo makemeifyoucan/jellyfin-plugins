@@ -99,17 +99,11 @@ public sealed class BookMetadataService
     /// </exception>
     public async Task<(BookCandidate? Match, bool Answered)> FindBestAsync(string title, string? author, IReadOnlyDictionary<string, string>? providerIds, CancellationToken ct, IReadOnlyList<BookCandidate>? ranked = null)
     {
-        if (providerIds is not null)
+        foreach (var (source, id) in StoredIn(providerIds))
         {
-            if (providerIds.TryGetValue(ProviderKeys.Match, out var match) && await AskStoredAsync(match, ct).ConfigureAwait(false) is { } byMatch)
+            if (await AskStoredAsync(source, id, ct).ConfigureAwait(false) is { } stored)
             {
-                return (byMatch, true);
-            }
-
-            if (providerIds.TryGetValue(ProviderKeys.Audible, out var asin) && !string.IsNullOrWhiteSpace(asin)
-                && await AskStoredAsync(Audible.Name + ":" + asin, ct).ConfigureAwait(false) is { } byAsin)
-            {
-                return (byAsin, true);
+                return (stored, true);
             }
         }
 
@@ -136,7 +130,7 @@ public sealed class BookMetadataService
     {
         try
         {
-            return await AskMatchAsync(matchId, ct).ConfigureAwait(false);
+            return Split(matchId) is var (source, id) ? await source.GetAsync(id, ct).ConfigureAwait(false) : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -145,31 +139,47 @@ public sealed class BookMetadataService
         }
     }
 
-    // The record of a book's stored match or ASIN, as FindBestAsync asks for it.
-    private async Task<BookCandidate?> AskStoredAsync(string matchId, CancellationToken ct)
+    /// <summary>The search result that is the book's stored match, or its ASIN's; null when the search found neither.</summary>
+    public BookCandidate? StoredAmong(IReadOnlyList<BookCandidate> ranked, IReadOnlyDictionary<string, string>? providerIds) =>
+        StoredIn(providerIds)
+            .Select(s => ranked.FirstOrDefault(c => c.Source == s.Source.Name && string.Equals(c.Id, s.Id, StringComparison.OrdinalIgnoreCase)))
+            .FirstOrDefault(c => c is not null);
+
+    // The records a book's ids name: its stored match, then its ASIN unless the match is that same record.
+    private IEnumerable<(IBookMetadataSource Source, string Id)> StoredIn(IReadOnlyDictionary<string, string>? providerIds)
     {
-        try
+        var match = providerIds is not null && providerIds.TryGetValue(ProviderKeys.Match, out var matchId) ? Split(matchId) : null;
+        if (match is { } stored)
         {
-            return await AskMatchAsync(matchId, ct).ConfigureAwait(false);
+            yield return stored;
         }
-        catch (SourceUnavailableException ex) when (!Enabled.Any(s => matchId.StartsWith(s.Name + ":", StringComparison.OrdinalIgnoreCase)))
+
+        if (providerIds is not null && providerIds.TryGetValue(ProviderKeys.Audible, out var asin) && !string.IsNullOrWhiteSpace(asin)
+            && !(match?.Source == Audible && string.Equals(match?.Id, asin, StringComparison.OrdinalIgnoreCase)))
         {
-            _logger.LogDebug(ex, "Lookup {Match} failed, in a source that is switched off", matchId);
-            return null;
+            yield return (Audible, asin);
         }
     }
 
-    // The match's record; null when its source answers that it has none. Throws SourceUnavailableException when it couldn't
-    // be asked.
-    private async Task<BookCandidate?> AskMatchAsync(string matchId, CancellationToken ct)
+    // "Audible:B0…" as the source and the id in it; null when it names none of the sources.
+    private (IBookMetadataSource Source, string Id)? Split(string matchId)
     {
         var idx = matchId.IndexOf(':', StringComparison.Ordinal);
-        if (idx <= 0 || !_sources.TryGetValue(matchId[..idx], out var source))
+        return idx > 0 && _sources.TryGetValue(matchId[..idx], out var source) ? (source, matchId[(idx + 1)..]) : null;
+    }
+
+    // A stored record, as FindBestAsync asks for it: null when its source answers that it has none.
+    private async Task<BookCandidate?> AskStoredAsync(IBookMetadataSource source, string id, CancellationToken ct)
+    {
+        try
         {
+            return await source.GetAsync(id, ct).ConfigureAwait(false);
+        }
+        catch (SourceUnavailableException ex) when (!Enabled.Contains(source))
+        {
+            _logger.LogDebug(ex, "Lookup {Source}:{Id} failed, in a source that is switched off", source.Name, id);
             return null;
         }
-
-        return await source.GetAsync(matchId[(idx + 1)..], ct).ConfigureAwait(false);
     }
 
     // A search result's full record, or the result itself without one, and whether its source answered.
