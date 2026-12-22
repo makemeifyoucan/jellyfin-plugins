@@ -60,7 +60,7 @@
     var query = (src || location.href).split('#')[0];
     function param(name) {
         var m = new RegExp('[?&]' + name + '=([^&]*)').exec(query);
-        return m && m[1];
+        return m && decodeURIComponent(m[1]);
     }
     var OPT = {
         replace: param('replace') !== '0',
@@ -68,7 +68,7 @@
         reload: param('reload') !== '0',
         alerts: param('alerts') === '1',
         maint: param('m') === '1',
-        server: decodeURIComponent(param('s') || '').toLowerCase() // this server's id
+        server: (param('s') || '').toLowerCase() // this server's id
     };
     // Timings, in milliseconds; tests shorten them.
     var T = { poll: 1000, reloadIn: 4000, reportFor: 20000, statusEvery: 30000, alertsEvery: 300000, forgetAfter: 86400000, noRestartAfter: 45000, lostCheck: 3000, maintPoll: 10000, answerIn: 10000 };
@@ -1065,7 +1065,7 @@
                     // jellyfin-web goes there itself only for its ApiClient's refusals (12.4's
                     // src/components/router/appRouter.js:206); a refused @jellyfin/sdk request leaves it where it was.
                     if (!onSignInPage()) {
-                        var c = client(), to = 'login?serverid=' + (c && c.serverId ? c.serverId() : '');
+                        var c = client(), to = 'login?serverid=' + (c && c.serverId ? encodeURIComponent(c.serverId()) : '');
                         if (window.Dashboard && Dashboard.navigate) {
                             Dashboard.navigate(to);
                         } else {

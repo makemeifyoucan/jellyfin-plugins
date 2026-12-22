@@ -478,7 +478,7 @@ public sealed class HealthService : IHostedService, IDisposable
         read.Groups = HealthRules.ScanLog(LogLines(chosen, nowUtc.AddHours(-24), read), nowUtc.AddHours(-24));
         read.Cut = read.WholeFiles < all.Count;
         read.Unread = !read.AnyEntry && (files.Count == 0 || read.EmptyFiles < all.Count);
-        read.Quiet = !read.AnyEntry && !read.Unread;
+        read.Quiet = !read.AnyRecent && !read.Unread && !read.Cut;
         return read;
     }
 
@@ -496,7 +496,7 @@ public sealed class HealthService : IHostedService, IDisposable
             }
 
             var empty = !cut;
-            DateTime? first = null; // the time of its first entry: from then on, no line is matched here
+            DateTime? first = null; // the time of its first entry
             while (true)
             {
                 string? line;
@@ -512,14 +512,22 @@ public sealed class HealthService : IHostedService, IDisposable
 
                 if (line is null)
                 {
-                    read.WholeFiles += !cut || first <= sinceUtc ? 1 : 0;
+                    // With no entry: an empty file, or another program's (a day's log is Jellyfin's, in another format).
+                    var whole = first is null ? empty || (!cut && LogReader.DayLog(name) is null) : !cut || first <= sinceUtc;
+                    read.WholeFiles += whole ? 1 : 0;
                     read.EmptyFiles += empty ? 1 : 0;
                     break;
                 }
 
                 empty &= line.Length == 0;
-                first ??= LogReader.TimeOf(line);
-                read.AnyEntry |= first is not null;
+                if (first is null || !read.AnyRecent) // no longer matched here once both are known
+                {
+                    var at = LogReader.TimeOf(line);
+                    first ??= at;
+                    read.AnyRecent |= at >= sinceUtc;
+                    read.AnyEntry |= at is not null;
+                }
+
                 yield return line;
             }
         }
@@ -566,6 +574,8 @@ public sealed class HealthService : IHostedService, IDisposable
         public List<LogGroup> Groups { get; set; } = new();
 
         public bool AnyEntry { get; set; }
+
+        public bool AnyRecent { get; set; }
 
         // Files read as far back as those hours go, and files with nothing in them.
         public int WholeFiles { get; set; }

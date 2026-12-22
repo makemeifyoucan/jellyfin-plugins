@@ -1676,6 +1676,7 @@ run(async () => {
         // A refusal jellyfin-web doesn't act on (its @jellyfin/sdk requests, such as the search page's): it stays on the
         // page. Sign in as an administrator goes to the sign-in page itself, where that sign-in's refusals leave it be.
         const server = makeServer();
+        server.id = 'srv1\n'; // as a line end left in data/device.txt makes it
         server.admin = false;
         server.maint = maintOn;
         const t = await open({ server, hash: '#/search' });
@@ -1686,7 +1687,7 @@ run(async () => {
         await t.w.fetch('http://srv/Items?searchTerm=ab');
         await wait(30);
         check('maintenance: Sign in as an administrator from a page jellyfin-web stayed on: to the sign-in page, and the next refusal leaves it be',
-            t.w.location.hash === '#/login?serverid=srv1' && !t.doc.getElementById('sciMaintenance'), t.w.location.hash + ' ' + !!t.doc.getElementById('sciMaintenance'));
+            t.w.location.hash === '#/login?serverid=srv1%0A' && !t.doc.getElementById('sciMaintenance'), t.w.location.hash + ' ' + !!t.doc.getElementById('sciMaintenance'));
         await shut(t);
     }
     {

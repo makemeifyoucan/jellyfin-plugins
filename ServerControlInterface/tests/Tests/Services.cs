@@ -408,6 +408,19 @@ static class Services
         var hourlyErrors = string.Join(",", hourly.LogErrors.Select(g => $"{g.Message} x{g.Count}"));
         check("health: of many logs, the newest are read, and that some weren't is said", hourly.LogCut && hourlyErrors.StartsWith("Lately x12,Between x", StringComparison.Ordinal) && !hourlyErrors.Contains("Long since", StringComparison.Ordinal),
             hourly.LogCut + " " + hourlyErrors);
+        // Logging moved elsewhere early yesterday: the day's log is there, with entries all older than 24 hours.
+        var yesterday = TimeZoneInfo.ConvertTimeFromUtc(now.AddHours(-24), TimeZoneInfo.Local).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        var moved = await WithLog("log-moved", $"log_{yesterday}.log", Error(now.AddHours(-25), "INF", "The last here"), now.AddHours(-25));
+        check("health: only entries older than 24 hours in the day's log: nothing was written since, not \"no errors\"", moved.LogEmpty && !moved.LogUnread && !moved.LogCut, $"{moved.LogEmpty} {moved.LogUnread} {moved.LogCut}");
+
+        // Changed to JSON today, yesterday's as it was: today's wasn't read, so errors may be missing.
+        await WithLog("log-changed", $"log_{yesterday}.log", Error(now.AddHours(-23), "INF", "Still text"), now.AddHours(-23));
+        var changed = await WithLog("log-changed", $"log_{day}_001.log", "{\"@t\":\"2026-12-07T08:00:00Z\",\"@l\":\"Error\",\"@m\":\"Failed\"}\n");
+        var beside = await WithLog("log-beside", $"log_{day}.log", Error(now.AddHours(-1), "INF", "Jellyfin's"));
+        beside = await WithLog("log-beside", "tool.log", "a line of another program's\n");
+        check("health: a day's log in another format beside one that is read: said not to be read whole; another program's log isn't counted",
+            changed.LogCut && !changed.LogEmpty && !beside.LogCut && !beside.LogUnread && !beside.LogEmpty, $"{changed.LogCut} {changed.LogEmpty} / {beside.LogCut} {beside.LogUnread} {beside.LogEmpty}");
+
         // Four files that leave a few bytes of the 16 MB for a fifth: what is read of that one holds no whole line.
         HealthReport barely = new();
         for (var i = 4; i >= 0; i--)
