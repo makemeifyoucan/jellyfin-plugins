@@ -4087,22 +4087,14 @@ var ownHttp = new AnswerHandler(u => u.AbsolutePath == "/search.json"
 var ownImages = await CoversOffered(new() { [ProviderKeys.Match] = "OpenLibrary:OL8W" }, ownHttp);
 Check("a stored match that can't be asked, but that the search found: its own cover is offered, and no other", ownImages == "https://covers.openlibrary.org/b/id/88-L.jpg", ownImages);
 
-// Its fields too, when the search has its description: a match just picked in Jellyfin's Identify, whose ids are saved
-// before this refresh, takes the old match's details with it. Without one the refresh would erase the book's: it throws.
-var pickedAudible = new AnswerHandler(u => u.AbsolutePath == "/1.0/catalog/products"
-    ? (System.Net.HttpStatusCode.OK, """{"products":[{"asin":"B0OTHER001","title":"Ancillary Justice","authors":[{"name":"Ann Leckie"}],"publisher_summary":"Another."},{"asin":"B0PICKED01","title":"Ancillary Justice","authors":[{"name":"Ann Leckie"}],"publisher_summary":"The one picked."}]}""")
+// Not its fields: the search's copy can lack some, which the refresh would erase.
+var thinAudible = new AnswerHandler(u => u.AbsolutePath == "/1.0/catalog/products"
+    ? (System.Net.HttpStatusCode.OK, """{"products":[{"asin":"B0PICKED01","title":"Ancillary Justice","authors":[{"name":"Ann Leckie"}],"publisher_summary":"No publisher."}]}""")
     : (System.Net.HttpStatusCode.ServiceUnavailable, string.Empty));
-Task<string> Refreshed(string match)
-{
-    ResponseCache.Clear();
-    var info = new SongInfo { Path = lookupInfo.Path, Name = lookupInfo.Name, ProviderIds = new() { [ProviderKeys.Match] = match } };
-    return Asked(() => ProviderWith(ownHttp, pickedAudible).GetMetadata(info, default), r => $"{r.Item?.GetProviderId(ProviderKeys.Match)} {r.Item?.Overview}");
-}
-
-var refreshedPick = await Refreshed("Audible:B0PICKED01");
-Check("a stored match that can't be asked, but that the search found with its description: the refresh takes it", refreshedPick == "Audible:B0PICKED01 The one picked.", refreshedPick);
-var refreshedThin = await Refreshed("OpenLibrary:OL8W");
-Check("...found without a description: the refresh is told it couldn't be asked, and keeps what the book has", refreshedThin == "threw SourceUnavailableException", refreshedThin);
+ResponseCache.Clear();
+var thinInfo = new SongInfo { Path = lookupInfo.Path, Name = lookupInfo.Name, ProviderIds = new() { [ProviderKeys.Match] = "Audible:B0PICKED01" } };
+var thinAnswer = await Asked(() => ProviderWith(ownHttp, thinAudible).GetMetadata(thinInfo, default), r => $"{r.Item?.GetProviderId(ProviderKeys.Match)} {r.Item?.Overview}");
+Check("...but not its fields: the refresh is told the match couldn't be asked, and keeps what the book has", thinAnswer == "threw SourceUnavailableException", thinAnswer);
 
 // The book's ASIN is another edition's (an earlier match's), and only that one is in the search: no cover is offered.
 var oldAudible = new RouteHandler(new Dictionary<string, string>
