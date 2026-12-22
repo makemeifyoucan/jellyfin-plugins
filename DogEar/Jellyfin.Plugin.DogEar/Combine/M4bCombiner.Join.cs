@@ -33,41 +33,40 @@ public sealed partial class M4bCombiner
         : string.Join('|', p.Codec, p.Profile, p.SampleRate, p.Channels, p.Bits, p.Codebooks, p.HasHeader);
 
     /// <summary>
-    /// The probes with each file's length as it decodes, not as it says: an mp3's is a little off, and one ffprobe guessed
-    /// can be anything. A guess tells nothing about damage, and its bit rate is worked out again from the real length.
+    /// The probes with each file's length as it decodes, not as it says. A guessed one (ProbeInfo.Guessed) tells nothing
+    /// about damage, and the bit rate guessed with it is worked out again.
     /// </summary>
     private async Task<List<ProbeInfo>> MeasureAsync(Book book, IReadOnlyList<ProbeInfo> probes, int rate, int channels, CancellationToken ct)
     {
-        var measured = await EachAsync(book.Files.Zip(probes).ToList(), async (file, token) =>
+        var all = await EachAsync(book.Files.Zip(probes).ToList(), async (file, token) =>
         {
             var (path, probe, stated) = (file.First.Path, file.Second, file.Second.DurationSeconds);
-            var seconds = await DecodeAsync(path, probe.Channels, rate, channels, Stream.Null, token).ConfigureAwait(false);
-            if (probe.Guessed)
+            var seconds = await DecodeAsync(path, probe, rate, channels, Stream.Null, token).ConfigureAwait(false);
+            if (!probe.Guessed && stated - seconds > MeasuredSlack)
             {
-                return probe with { DurationSeconds = seconds, BitRate = seconds > 0 ? (long)(new FileInfo(path).Length * 8 / seconds) : 0 };
+                throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {seconds:0} of its {stated:0} seconds: it may be cut short or damaged. Nothing was changed.");
             }
 
-            return stated - seconds <= MeasuredSlack
-                ? probe with { DurationSeconds = seconds }
-                : throw new InvalidOperationException($"{Path.GetFileName(path)} plays only {seconds:0} of its {stated:0} seconds: it may be cut short or damaged. Nothing was changed.");
+            var measured = probe with { DurationSeconds = seconds };
+            return probe.Guessed && seconds > 0 ? measured with { BitRate = (long)(new FileInfo(path).Length * 8 / seconds) } : measured;
         }, ct).ConfigureAwait(false);
-        return measured.ToList();
+        return all.ToList();
     }
 
-    /// <summary>The book's files, decoded one after the other into the encoder's input.</summary>
-    private async Task DecodeAllAsync(Book book, MeasuredFiles files, int channels, Stream to, CancellationToken ct)
+    /// <summary>The new file's sources, decoded one after the other into the encoder's input.</summary>
+    private async Task DecodeAllAsync(Book book, Output o, MeasuredFiles files, Stream to, CancellationToken ct)
     {
-        foreach (var (file, probe) in book.Files.Zip(files.Probes))
+        foreach (var (i, probe) in o.Inputs.Zip(files.Probes))
         {
-            await DecodeAsync(file.Path, probe.Channels, files.Rate, channels, to, ct).ConfigureAwait(false);
+            await DecodeAsync(book.Files[i].Path, probe, files.Rate, o.Channels, to, ct).ConfigureAwait(false);
         }
     }
 
     /// <summary>Decodes one file into <paramref name="to"/> as raw audio, and returns its length in seconds.</summary>
-    private async Task<double> DecodeAsync(string file, int fileChannels, int rate, int channels, Stream to, CancellationToken ct)
+    private async Task<double> DecodeAsync(string file, ProbeInfo probe, int rate, int channels, Stream to, CancellationToken ct)
     {
         var args = new List<string> { "-hide_banner", "-nostdin", "-v", "error", "-i", file, "-map", "0:a:0" };
-        if (fileChannels == 1 && channels == 2)
+        if (probe.Channels == 1 && channels == 2)
         {
             // One voice on both sides as loud as it was: "-ac 2" alone makes it 3 dB quieter than the stereo files beside
             // it (libswresample rematrix.c, M_SQRT1_2).
@@ -99,7 +98,7 @@ public sealed partial class M4bCombiner
         "-f", RawFormat, "-ar", rate.ToString(CultureInfo.InvariantCulture), "-ac", channels.ToString(CultureInfo.InvariantCulture)
     };
 
-    /// <summary>A book's files to decode each on its own: the raw audio's sample rate, and their probes (MeasureAsync's).</summary>
+    /// <summary>A new file's sources, to decode each on its own: the raw audio's sample rate, and their probes (MeasureAsync's).</summary>
     private sealed record MeasuredFiles(int Rate, IReadOnlyList<ProbeInfo> Probes)
     {
         /// <summary>Where a file starts in the new file.</summary>

@@ -93,19 +93,18 @@ public sealed partial class M4bCombiner
         }
 
         var probes = found.Select(p => p!).ToList(); // CannotRead refused any null
-        MeasuredFiles? measured = null;
+        int? decodeRate = null;
         if (oneFile && probes.Select(JoinKind).Distinct(StringComparer.Ordinal).Count() > 1)
         {
             NeedsEncoder(format);
             status.Message = "Measuring the files";
             // The most any file has, but no more than 48 kHz: one 96 kHz file would have the whole book encoded at it, taking
             // over twice as long for nothing at these bitrates.
-            var rate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
-            probes = await MeasureAsync(book, probes, rate, ChannelsOf(probes), ct).ConfigureAwait(false);
-            measured = new MeasuredFiles(rate, probes);
+            decodeRate = format.SampleRate ?? Math.Min(48_000, probes.Max(p => p.SampleRate));
+            probes = await MeasureAsync(book, probes, decodeRate.Value, ChannelsOf(probes), ct).ConfigureAwait(false);
         }
 
-        var outputs = Plan(book, oneFile, format, probes, measured);
+        var outputs = Plan(book, oneFile, format, probes, decodeRate);
         if (outputs.Count == 0)
         {
             throw new InvalidOperationException(AlreadyIn(book, format));
@@ -226,8 +225,8 @@ public sealed partial class M4bCombiner
 
     // What the job writes: one file of every source (combining), or one of each source not yet in the format, which
     // keeps the book's files (converting). Names are chosen here, so each partial file sits beside its new file.
-    // measured: the files to decode each on its own, for different formats made into one.
-    private List<Output> Plan(Book book, bool oneFile, AudioFormat format, IReadOnlyList<ProbeInfo> probes, MeasuredFiles? measured)
+    // decodeRate: the sample rate to decode each file at on its own, for files in different formats made into one.
+    private List<Output> Plan(Book book, bool oneFile, AudioFormat format, IReadOnlyList<ProbeInfo> probes, int? decodeRate)
     {
         var chapters = _books.GetChapters(book, out _);
         // The sources too: on a file system that ignores case, "Book.M4B" is where "Book.m4b" would go.
@@ -269,7 +268,7 @@ public sealed partial class M4bCombiner
         {
             var first = probes[inputs[0]];
             // Files that needn't be decoded on their own are of one JoinKind, in which only mp3s can differ in these two.
-            var copy = measured is null && first.Codec == format.Codec && inputs.All(i => probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
+            var copy = decodeRate is null && first.Codec == format.Codec && inputs.All(i => probes[i].SampleRate == first.SampleRate && probes[i].Channels == first.Channels);
             var channels = ChannelsOf(inputs.Select(i => probes[i]));
             return new Output(
                 inputs,
@@ -281,7 +280,7 @@ public sealed partial class M4bCombiner
                 format.Kbps(inputs.Max(i => probes[i].BitRate), channels),
                 channels,
                 inputs.Sum(i => probes[i].DurationSeconds),
-                measured);
+                decodeRate is { } rate ? new MeasuredFiles(rate, inputs.Select(i => probes[i]).ToList()) : null);
         }
     }
 
@@ -395,7 +394,7 @@ public sealed partial class M4bCombiner
         if (o.Measured is { } files)
         {
             args.AddRange(RawArgs(files.Rate, o.Channels).Append("-i").Append("pipe:0"));
-            feed = (to, token) => DecodeAllAsync(book, files, o.Channels, to, token);
+            feed = (to, token) => DecodeAllAsync(book, o, files, to, token);
         }
         else
         {
@@ -585,7 +584,7 @@ public sealed partial class M4bCombiner
         }
     }
 
-    /// <summary>One new file: the source files it is made of (by index in the book), where it is written and goes, and how. DecodeRate: see <see cref="Plan"/>.</summary>
+    /// <summary>One new file: the source files it is made of (by index in the book), where it is written and goes, and how. Measured: set when its files are decoded each on its own.</summary>
     private sealed record Output(
         IReadOnlyList<int> Inputs,
         string Partial,

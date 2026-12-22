@@ -27,8 +27,8 @@ public sealed partial class M4bCombiner
     // The earlier migrations of the same files that this one replaces go with it (Replaced), saved in the same write:
     // an undo, by the job or at the next start, puts them back (ForgetMigration). <paramref name="id"/> is on the job's
     // record before this: an undo forgets that migration only, never an earlier one with the same new files.
-    // <paramref name="startOf"/> says where each old file starts in the new ones: as the book has it, or as measured, where
-    // the lengths Jellyfin has can be ffprobe's guesses (MeasureAsync).
+    // <paramref name="startOf"/> says where each old file starts in the new ones: by the book's lengths or the measured
+    // ones (MeasuredFiles).
     private void RecordMigration(Book book, IReadOnlyList<string> newPaths, Guid id, Func<int, long> startOf)
     {
         var m = new PendingMigration

@@ -2065,10 +2065,10 @@ bool Untouched(Book b, string[] files) => Directory.EnumerateFileSystemEntries(b
 // A file that doesn't state its length: ffprobe guesses it, and the bit rate, from its start (a .aac file of 30 s that opens
 // quiet is 480 s at 4 kbps to it, one that opens loud 3 s). It isn't damaged, the new file is as good as it was, and
 // everyone's place and bookmarks, kept by the guess until now, go to the same moment of the new file.
-foreach (var (kind, opening, rest, stated) in new[] { ("long", 0, 1, 400), ("short", 1, 0, 4) })
+foreach (var (kind, opening) in new[] { ("long", 0), ("short", 1) })
 {
     var (guessBook, guessFiles) = await MixedBook("Mixed guessed " + kind, new[] { (".aac", aac), (".m4a", new[] { "-c:a", "aac", "-b:a", "32k" }) }, 30);
-    await Make(guessFiles[0], $"anoisesrc=duration=30:sample_rate=44100,volume='if(lt(t,2),{opening},{rest})':eval=frame", "-c:a", "aac", "-b:a", "64k");
+    await Make(guessFiles[0], $"anoisesrc=duration=30:sample_rate=44100,volume='if(lt(t,2),{opening},{1 - opening})':eval=frame", "-c:a", "aac", "-b:a", "64k");
     var guess = await FfTools.ProbeAsync("ffprobe", guessFiles[0], default);
     guessBook.Files[0].RunTimeTicks = TimeSpan.FromSeconds(guess!.DurationSeconds).Ticks;
     store.Set(user.Id, guessBook.Files[1].Id, TimeSpan.FromSeconds(10).Ticks, false);
@@ -2078,18 +2078,21 @@ foreach (var (kind, opening, rest, stated) in new[] { ("long", 0, 1, 400), ("sho
     var guessOut = Path.Combine(guessBook.FolderPath!, guessBook.Title + ".m4b");
     var guessMade = File.Exists(guessOut) ? await FfTools.ProbeAsync("ffprobe", guessOut, default) : null;
     Check($"combine: mixed, a file whose length ffprobe guesses {kind}: combined in full, at its own bit rate",
-        (kind == "long" ? guess.DurationSeconds > stated : guess.DurationSeconds < stated) && guessRefused is null && guessStatus.State == "done" && guessMade is not null && Math.Abs(guessMade.DurationSeconds - 60) < 0.2 && (kind == "short" || guessMade.BitRate > 40_000),
+        (kind == "long" ? guess.DurationSeconds > 400 : guess.DurationSeconds < 4) && guessRefused is null && guessStatus.State == "done" && guessMade is not null && Math.Abs(guessMade.DurationSeconds - 60) < 0.2 && (kind == "short" || guessMade.BitRate > 40_000),
         $"{guess.DurationSeconds} {guessRefused} {guessStatus.State} {guessStatus.Message} {guessMade}");
     var guessItem = FileItem(guessOut, 60);
-    var guessNew = new Book { Key = guessBook.Key, Id = guessItem.Id, LibraryId = libId, Representative = guessItem, Files = new[] { guessItem }, Title = guessBook.Title, FolderTitle = guessBook.Title, FolderPath = guessBook.FolderPath, DateAdded = DateTime.UtcNow };
-    var guessMoved = guessStatus.State == "done" ? await combiner.ApplyPendingAsync(new[] { guessNew }) : 0;
+    var guessMoved = guessStatus.State == "done" ? await combiner.ApplyPendingAsync(new[] { OneFileBook(guessItem, guessBook.FolderPath!, guessBook.Title) }) : 0;
     var (guessPlace, guessMark) = (store.Get(user.Id, guessItem.Id)?.P / 1e7, store.GetBookmarks(user.Id, guessItem.Id).FirstOrDefault()?.PositionTicks / 1e7);
     Check($"combine: mixed, a file whose length ffprobe guesses {kind}: the place and the bookmark at the same moment", guessMoved == 1 && Math.Abs(guessPlace - 40 ?? 9) < 0.1 && Math.Abs(guessMark - 35 ?? 9) < 0.1, $"{guessMoved} {guessPlace} {guessMark}");
 }
 
-// 14 s missing from the middle of a file of an hour: too much to leave out unsaid (0.5% of an hour, 18 s, was let by).
+// 15 s missing from the middle of a file of an hour (its 3 s over and over): too much to leave out unsaid (0.5%
+// of an hour, 18 s, was let by).
 {
-    var (holeBook, holeFiles) = await MixedBook("Mixed with a hole", new[] { (".m4a", new[] { "-ar", "8000", "-c:a", "aac", "-b:a", "16k" }), (".mp3", mp3Tone) }, 3600);
+    var (holeBook, holeFiles) = await MixedBook("Mixed with a hole", new[] { (".m4a", new[] { "-ar", "8000", "-c:a", "aac", "-b:a", "16k" }), (".mp3", mp3Tone) });
+    var hour = Path.Combine(work, "hour.m4a");
+    await FfTools.RunAsync("ffmpeg", new[] { "-v", "error", "-y", "-stream_loop", "1199", "-i", holeFiles[0], "-c", "copy", hour }, null, default);
+    File.Move(hour, holeFiles[0], true);
     var holed = File.ReadAllBytes(holeFiles[0]);
     Array.Clear(holed, holed.Length / 3, holed.Length / 250);
     File.WriteAllBytes(holeFiles[0], holed);
