@@ -1445,14 +1445,23 @@ Check("a cover from an address is downloaded with Jellyfin's own client, which f
 // dogear-sources-ipv6: the sources' lookups too, with the plugin's timeout, its own User-Agent and JSON alone.
 var lookupAsked = imageHosts.Requested.Count;
 imageHosts.Hanging = "api.audnex.us";
-var lookedUp = await new AudibleSource(imageHttp, NullLogger<AudibleSource>.Instance).GetAsync("B0IPV6TEST", default);
+var lookupFailed = false; // Audnexus hangs and Audible answers an image: neither could be asked
+try
+{
+    await new AudibleSource(imageHttp, NullLogger<AudibleSource>.Instance).GetAsync("B0IPV6TEST", default);
+}
+catch (SourceUnavailableException)
+{
+    lookupFailed = true;
+}
+
 imageHosts.Hanging = null;
 var lookupVersion = typeof(SourceBase).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"; // as SourceBase names itself
 Check("a source's lookup goes through Jellyfin's own client, which follows its network settings, with the plugin's 15 s timeout, its own User-Agent and an Accept of JSON alone",
-    lookedUp is null && imageHosts.Requested.Count > lookupAsked && imageHosts.TimedOut.LastOrDefault().Seconds == 15
+    lookupFailed && imageHosts.Requested.Count > lookupAsked && imageHosts.TimedOut.LastOrDefault().Seconds == 15
     && Enumerable.Range(lookupAsked, imageHosts.Requested.Count - lookupAsked).All(i => imageHosts.Clients[i] == MediaBrowser.Common.Net.NamedClient.Default
         && imageHosts.UserAgents[i] == "Jellyfin-DogEar-Plugin/" + lookupVersion && imageHosts.Accepts[i] == "application/json"),
-    string.Join(" | ", Enumerable.Range(lookupAsked, imageHosts.Requested.Count - lookupAsked).Select(i => $"{imageHosts.Requested[i]} {imageHosts.Clients[i]} [{imageHosts.UserAgents[i]}] [{imageHosts.Accepts[i]}]")) + $" {imageHosts.TimedOut.LastOrDefault().Seconds} s {lookedUp is null}");
+    string.Join(" | ", Enumerable.Range(lookupAsked, imageHosts.Requested.Count - lookupAsked).Select(i => $"{imageHosts.Requested[i]} {imageHosts.Clients[i]} [{imageHosts.UserAgents[i]}] [{imageHosts.Accepts[i]}]")) + $" {imageHosts.TimedOut.LastOrDefault().Seconds} s {lookupFailed}");
 
 // ---------- 1.2: fingerprints
 Check("file keys", mist.Keys.Count == 3 && mist.Keys[1]!.Size == 27_300_002 && mist.Keys[1]!.Name == "02 chapter one.mp3");
@@ -4025,6 +4034,119 @@ Check("a server error isn't remembered: Audnexus is asked again once it's back",
 ResponseCache.Clear();
 await missAudible.GetAsync("B0UNKNOWN1", default);
 Check("not found: forgotten with the cache", audnexus.Calls("api.audnex.us") == 4);
+
+// ---------- a lookup that failed isn't one that found nothing (dogear-metadata-failed-lookup)
+// The identified book's record can't be asked (503) while a search answers another edition: the match stays the admin's.
+var (lookupMatchBefore, lookupOverviewBefore) = (againFolder.GetProviderId(ProviderKeys.Match), againFolder.Overview);
+againFolder.SetProviderId(ProviderKeys.Match, "OpenLibrary:OL42W");
+againFolder.Overview = "Identified by hand.";
+index.Invalidate();
+ScanState StateIn(string dir) => new(Fake<IApplicationPaths>.Create((m, a) => m.Name == "get_PluginConfigurationsPath" ? dir : Common(m, a)), NullLogger<ScanState>.Instance);
+var lookupDir = Directory.CreateTempSubdirectory().FullName;
+var lookupState = StateIn(lookupDir);
+var recordDown = true;
+var lookupHttp = new AnswerHandler(u => u.AbsolutePath switch
+{
+    "/works/OL42W.json" => recordDown ? (System.Net.HttpStatusCode.ServiceUnavailable, string.Empty) : (System.Net.HttpStatusCode.OK, """{"title":"Ancillary Justice","description":"The right edition."}"""),
+    "/works/OL7W.json" => (System.Net.HttpStatusCode.OK, """{"title":"Ancillary Justice","description":"Another edition."}"""),
+    "/search.json" => (System.Net.HttpStatusCode.OK, """{"docs":[{"key":"/works/OL7W","title":"Ancillary Justice","author_name":["Ann Leckie"],"cover_i":77}]}"""),
+    _ => (System.Net.HttpStatusCode.NotFound, string.Empty)
+});
+ResponseCache.Clear();
+var lookupMeta = MetaWith(lookupHttp);
+var lookupProc = new BookProcessor(lookupMeta, overrides, chapterMgr, lookupState, NullLogger<BookProcessor>.Instance);
+await lookupProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
+Check("a stored match that can't be asked: the book keeps it, not the best of a search",
+    againFolder.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL42W" && againFolder.Overview == "Identified by hand.", $"{againFolder.GetProviderId(ProviderKeys.Match)} {againFolder.Overview}");
+// The same for a one-file book, through Jellyfin's refresh: the provider throws, as Jellyfin then keeps what the book
+// has, where an empty answer to "replace all metadata" erases it (MetadataService.cs v12.4 lines 902-906).
+var lookupProvider = new AudioBookProvider(lookupMeta, index, covers, NullLogger<AudioBookProvider>.Instance);
+async Task<string> Asked<T>(Func<Task<T>> ask, Func<T, string> say)
+{
+    try { return say(await ask()); } catch (Exception ex) { return "threw " + ex.GetType().Name; }
+}
+var lookupIds = new Dictionary<string, string> { [ProviderKeys.Match] = "OpenLibrary:OL42W" };
+var lookupInfo = new SongInfo { Path = againFolder.Path + "/01 Part 1.mp3", Name = "Ancillary Justice", ProviderIds = lookupIds };
+var lookupAnswer = await Asked(() => lookupProvider.GetMetadata(lookupInfo, default), r => r.Item?.GetProviderId(ProviderKeys.Match) ?? "empty");
+var lookupImageItem = new AudioBook { Id = Guid.NewGuid(), Path = lookupInfo.Path, Name = lookupInfo.Name, ProviderIds = lookupIds };
+var lookupImages = await Asked(() => lookupProvider.GetImages(lookupImageItem, default), r => string.Join(",", r.Select(i => i.Url)));
+Check("a stored match that can't be asked: Jellyfin's refresh is told so, and offered no other edition's fields or cover",
+    lookupAnswer.StartsWith("threw", StringComparison.Ordinal) && lookupImages.StartsWith("threw", StringComparison.Ordinal), $"{lookupAnswer} | {lookupImages}");
+recordDown = false;
+await lookupProc.FillMetadataAsync(index.GetBook(relisten.Id)!, true, default);
+Check("...and once it answers, the book gets its own match's record", againFolder.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL42W" && againFolder.Overview == "The right edition.", $"{againFolder.GetProviderId(ProviderKeys.Match)} {againFolder.Overview}");
+
+// A search a source failed in is tried again within a day; one every source answered waits its 7 days. Told apart by
+// asking with a retry period of 6 days: tried just now, the second is recent and the first isn't.
+againFolder.ProviderIds.Remove(ProviderKeys.Match);
+againFolder.ProviderIds.Remove(ProviderKeys.Audible);
+againFolder.Overview = null;
+index.Invalidate();
+var lookupBook = index.GetBook(relisten.Id)!;
+var lookupAttempt = lookupBook.Key + "|" + lookupBook.Title + "|" + lookupBook.Author;
+async Task<(bool Now, bool InADay)> TriedAfter(System.Net.HttpStatusCode search)
+{
+    ResponseCache.Clear();
+    var dir = Directory.CreateTempSubdirectory().FullName;
+    using var state = StateIn(dir);
+    var http = new AnswerHandler(u => (u.AbsolutePath == "/search.json" ? search : System.Net.HttpStatusCode.NotFound, string.Empty));
+    await new BookProcessor(MetaWith(http), overrides, chapterMgr, state, NullLogger<BookProcessor>.Instance).FillMetadataAsync(lookupBook, false, default);
+    var now = state.TriedRecently(lookupAttempt);
+    var period = ScanState.RetryAfter;
+    ScanState.RetryAfter = period - TimeSpan.FromDays(1);
+    var inADay = !state.TriedRecently(lookupAttempt);
+    ScanState.RetryAfter = period;
+    return (now, inADay);
+}
+
+var (searchFailed, searchEmpty) = (await TriedAfter(System.Net.HttpStatusCode.TooManyRequests), await TriedAfter(System.Net.HttpStatusCode.NotFound));
+Check("a search that failed is held back for hours, one that found nothing for 7 days", searchFailed == (true, true) && searchEmpty == (true, false), $"{searchFailed} {searchEmpty}");
+
+// Audible's chapters: a failed read isn't stored as "checked"; it is asked again after a while (or a restart). "Not
+// found" is an answer, and is stored.
+var chapterItem = Ab($"{Root}/Chapter Author/Chapter Book/chapter.m4b", 60, mixed: false, name: "Chapter Book");
+chapterItem.Size = 88_000_008;
+chapterItem.SetProviderId(ProviderKeys.Audible, "B0CHAPTER1");
+allItems.Add(chapterItem);
+index.Invalidate();
+var chapterBook = index.FindByAnyId(chapterItem.Id)!;
+var chaptersWere = Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters;
+Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = true;
+var chapterStatus = System.Net.HttpStatusCode.ServiceUnavailable;
+var chapterCalls = 0;
+var chapterHttp = new AnswerHandler(u => { chapterCalls += u.AbsolutePath.EndsWith("/chapters", StringComparison.Ordinal) ? 1 : 0; return (chapterStatus, string.Empty); });
+BookProcessor ChapterProc()
+{
+    var none = Http(new NotFoundHandler());
+    return new BookProcessor(new BookMetadataService(new AudibleSource(Http(chapterHttp), NullLogger<AudibleSource>.Instance), new ITunesSource(none, NullLogger<ITunesSource>.Instance), new OpenLibrarySource(none, NullLogger<OpenLibrarySource>.Instance), new GoogleBooksSource(none, NullLogger<GoogleBooksSource>.Instance), library, covers, NullLogger<BookMetadataService>.Instance),
+        overrides, chapterMgr, lookupState, NullLogger<BookProcessor>.Instance);
+}
+
+ResponseCache.Clear();
+var chapterProc = ChapterProc();
+await chapterProc.FillChaptersAsync(chapterBook, default);
+await chapterProc.FillChaptersAsync(chapterBook, default);
+var chapterCallsDown = chapterCalls; // the next scan, moments later, doesn't ask a service that is down
+await ChapterProc().FillChaptersAsync(chapterBook, default);
+var chapterCallsLater = chapterCalls;
+chapterStatus = System.Net.HttpStatusCode.NotFound;
+await ChapterProc().FillChaptersAsync(chapterBook, default);
+ResponseCache.Clear();
+await ChapterProc().FillChaptersAsync(chapterBook, default);
+Check("Audible chapters: a failed read is asked again later, a \"not found\" isn't", (chapterCallsDown, chapterCallsLater, chapterCalls) == (1, 2, 3), $"{chapterCallsDown} {chapterCallsLater} {chapterCalls}");
+Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = chaptersWere;
+allItems.Remove(chapterItem);
+againFolder.Overview = lookupOverviewBefore;
+if (lookupMatchBefore is not null)
+{
+    againFolder.SetProviderId(ProviderKeys.Match, lookupMatchBefore);
+}
+
+index.Invalidate();
+ResponseCache.Clear();
+lookupState.Dispose();
+Directory.Delete(lookupDir, true);
+
 var swept = new Jellyfin.Plugin.DogEar.Storage.ExpiringCache<string, string>(TimeSpan.FromMilliseconds(50), 10);
 swept.Set("a", "x");
 await Task.Delay(400);
@@ -7095,6 +7217,18 @@ public class RouteHandler : System.Net.Http.HttpMessageHandler
         return Task.FromResult(_routes.TryGetValue(request.RequestUri!.AbsolutePath, out var body)
             ? new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StringContent(body) }
             : new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+    }
+}
+
+// Answers each address with the status and body chosen from it.
+public class AnswerHandler : System.Net.Http.HttpMessageHandler
+{
+    private readonly Func<Uri, (System.Net.HttpStatusCode Status, string Body)> _answer;
+    public AnswerHandler(Func<Uri, (System.Net.HttpStatusCode Status, string Body)> answer) { _answer = answer; }
+    protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var (status, body) = _answer(request.RequestUri!);
+        return Task.FromResult(new System.Net.Http.HttpResponseMessage(status) { Content = new System.Net.Http.StringContent(body) });
     }
 }
 

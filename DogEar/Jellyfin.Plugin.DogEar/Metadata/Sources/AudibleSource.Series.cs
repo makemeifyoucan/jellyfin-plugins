@@ -84,8 +84,8 @@ public sealed partial class AudibleSource
             using var doc = await GetJsonAsync($"{host}?asins={string.Join(',', batch.Select(Q))}&response_groups=product_attrs,media&image_sizes=500", ct).ConfigureAwait(false);
             if (doc is null)
             {
-                // Not answered (a timeout, a 5xx): no listing rather than its books as released and titled "Book N", which
-                // the news check would take for back catalogue (and SeriesLookup would keep); it asks again next time.
+                // No titles: no listing rather than its books as released and titled "Book N", which the news check would
+                // take for back catalogue (and SeriesLookup would keep); it asks again next time, as when the call fails.
                 return Array.Empty<SeriesEntry>();
             }
 

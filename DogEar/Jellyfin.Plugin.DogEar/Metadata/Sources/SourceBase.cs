@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -70,6 +71,8 @@ public abstract class SourceBase : IBookMetadataSource
     /// A "not found" is kept longer (an ASIN Audnexus doesn't know stays unknown for a while); a timeout or a server
     /// error isn't kept at all, so a service that was down is asked again.
     /// </summary>
+    /// <returns>The answer, or null when the source answered that it has none (<see cref="IsAnswer"/>).</returns>
+    /// <exception cref="SourceUnavailableException">The source couldn't be asked: a timeout, a 429, a 5xx, a broken answer.</exception>
     protected async Task<JsonDocument?> GetJsonAsync(string url, CancellationToken ct)
     {
         if (ResponseCache.TryGet(url) is { } cached)
@@ -92,8 +95,13 @@ public abstract class SourceBase : IBookMetadataSource
             using var resp = await client.SendAsync(request, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
+                if (!IsAnswer(resp.StatusCode))
+                {
+                    throw new SourceUnavailableException($"{Name} returned {(int)resp.StatusCode} for {url}");
+                }
+
                 Logger.LogDebug("{Source} returned {Status} for {Url}", Name, (int)resp.StatusCode, url);
-                if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+                if (resp.StatusCode == HttpStatusCode.NotFound)
                 {
                     ResponseCache.SetMissing(url);
                 }
@@ -106,17 +114,19 @@ public abstract class SourceBase : IBookMetadataSource
             ResponseCache.Set(url, text);
             return doc;
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
-            Logger.LogDebug("{Source} timed out for {Url}", Name, url);
-            return null;
+            throw new SourceUnavailableException($"{Name} timed out for {url}", ex);
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException)
         {
-            Logger.LogDebug(ex, "{Source} request failed for {Url}", Name, url);
-            return null;
+            throw new SourceUnavailableException($"{Name} request failed for {url}", ex);
         }
     }
+
+    // Whether a refusal says there is no such record, now or later: "not found", or an id the source doesn't take
+    // (Audnexus and iTunes answer those 400). Any other (a 403 or 429 for too many requests, a 5xx) may pass.
+    private static bool IsAnswer(HttpStatusCode status) => status is HttpStatusCode.NotFound or HttpStatusCode.Gone or HttpStatusCode.BadRequest;
 
     protected static string Q(string s) => Uri.EscapeDataString(s);
 }

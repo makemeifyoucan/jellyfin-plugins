@@ -87,7 +87,10 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
             return result;
         }
 
-        var c = await _metadata.FindBestAsync(title, author, info.ProviderIds, cancellationToken).ConfigureAwait(false);
+        // A stored match that couldn't be asked throws, on to Jellyfin: it then keeps what the item has, and tries again at
+        // its next refresh, where an empty answer to "replace all metadata" erases it (MetadataService.cs v12.4 lines
+        // 188-191 and 902-906).
+        var (c, _) = await _metadata.FindBestAsync(title, author, info.ProviderIds, cancellationToken).ConfigureAwait(false);
         if (c is null)
         {
             return result;
@@ -135,9 +138,11 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         var (title, author) = Describe(item.Path, item.Name, null);
         var ids = item.ProviderIds ?? new Dictionary<string, string>();
 
-        // One search serves both the best match and the alternatives.
+        // One search serves both the best match and the alternatives. A stored match that couldn't be asked throws, and
+        // Jellyfin takes that for no images (ProviderManager.cs v12.4 lines 371-375): its automatic refresh would save the
+        // first alternative, another edition's cover.
         var ranked = await _metadata.SearchAsync(title, author, cancellationToken).ConfigureAwait(false);
-        var best = await _metadata.FindBestAsync(title, author, ids, cancellationToken, ranked).ConfigureAwait(false);
+        var (best, _) = await _metadata.FindBestAsync(title, author, ids, cancellationToken, ranked).ConfigureAwait(false);
         if (best?.CoverUrl is { } url)
         {
             list.Add(new RemoteImageInfo { ProviderName = Name, Url = url, Type = ImageType.Primary });

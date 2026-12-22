@@ -19,6 +19,12 @@ public sealed class ScanState : IDisposable
 {
     public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromDays(7);
 
+    /// <summary>
+    /// How long work whose source couldn't be asked is left alone: short, as it says nothing of the book, but not nothing:
+    /// a source that is down or out of quota for days isn't asked for every book on every library scan.
+    /// </summary>
+    public static readonly TimeSpan FailedRetryAfter = TimeSpan.FromHours(6);
+
     private readonly object _lock = new();
     private readonly Storage.BatchedSave _save;
     private Data _data;
@@ -40,7 +46,11 @@ public sealed class ScanState : IDisposable
         }
     }
 
-    public void MarkTried(string bookKey, bool complete)
+    /// <summary>
+    /// Records a try. <paramref name="complete"/>: it left nothing to look for. <paramref name="answered"/>: every source
+    /// asked gave an answer; when not, the book is tried again after <see cref="FailedRetryAfter"/>.
+    /// </summary>
+    public void MarkTried(string bookKey, bool complete, bool answered = true)
     {
         lock (_lock)
         {
@@ -53,7 +63,8 @@ public sealed class ScanState : IDisposable
             }
             else
             {
-                _data.Tried[bookKey] = DateTime.UtcNow;
+                // A failed try is dated back, so that its shorter wait ends as the others' does.
+                _data.Tried[bookKey] = DateTime.UtcNow - (answered ? TimeSpan.Zero : RetryAfter - FailedRetryAfter);
                 MarkDirty();
             }
         }

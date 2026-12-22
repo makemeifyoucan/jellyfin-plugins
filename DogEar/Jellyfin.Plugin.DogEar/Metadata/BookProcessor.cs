@@ -26,6 +26,9 @@ public sealed class BookProcessor
     private readonly ILogger<BookProcessor> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    // The files whose Audible chapters couldn't be asked, with their stamp then: asked again after a while, or a restart.
+    private readonly Storage.ExpiringCache<Guid, string> _chaptersFailed = new(ScanState.FailedRetryAfter, 5000);
+
     public BookProcessor(BookMetadataService metadata, BookOverrides overrides, IChapterManager chapters, ScanState state, ILogger<BookProcessor> logger)
     {
         _metadata = metadata;
@@ -86,8 +89,20 @@ public sealed class BookProcessor
             return false;
         }
 
-        var c = await _metadata.FindBestAsync(book.Title, book.Author, folder.ProviderIds, ct).ConfigureAwait(false);
         var complete = Complete(folder);
+        BookCandidate? c;
+        bool answered;
+        try
+        {
+            (c, answered) = await _metadata.FindBestAsync(book.Title, book.Author, folder.ProviderIds, ct).ConfigureAwait(false);
+        }
+        catch (SourceUnavailableException ex)
+        {
+            _logger.LogDebug(ex, "The match of '{Title}' couldn't be asked; left as it is", book.Title);
+            _state.MarkTried(attempt, complete, answered: false);
+            return false;
+        }
+
         if (c is not null)
         {
             // A cover an admin uploaded or set from a URL stays, even with "overwrite" on, and so does an ASIN an admin
@@ -107,7 +122,7 @@ public sealed class BookProcessor
                 saved: (item, _) => complete = Complete(item)).ConfigureAwait(false);
         }
 
-        _state.MarkTried(attempt, complete);
+        _state.MarkTried(attempt, complete, answered);
         return c is not null;
     }
 
@@ -149,7 +164,7 @@ public sealed class BookProcessor
 
             // Already looked, and neither the file, its folder (a side-car added) nor the ASIN changed since.
             var stamp = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin);
-            if (_state.ChaptersChecked(file.Id, stamp))
+            if (_state.ChaptersChecked(file.Id, stamp) || (_chaptersFailed.TryGet(file.Id, out var failed) && failed == stamp))
             {
                 continue;
             }
@@ -158,12 +173,19 @@ public sealed class BookProcessor
             {
                 await FillFileChaptersAsync(book, fi, bookAsin, ct).ConfigureAwait(false);
             }
+            catch (SourceUnavailableException ex)
+            {
+                _logger.LogDebug(ex, "Audible's chapters couldn't be asked for {Name}", file.Name);
+                _chaptersFailed.Set(file.Id, stamp);
+                continue;
+            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogDebug(ex, "Could not read chapters for {Name}", file.Name);
             }
 
-            // Marked once the look is over (a cancelled one is retried next time, a failed one isn't repeated).
+            // Marked once the look is over (a cancelled one, or one Audible couldn't be asked in, is retried; any other
+            // failed one isn't repeated).
             _state.MarkChaptersChecked(file.Id, stamp);
         }
     }

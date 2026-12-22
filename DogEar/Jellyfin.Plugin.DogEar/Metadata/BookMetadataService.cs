@@ -50,8 +50,13 @@ public sealed class BookMetadataService
     /// <summary>
     /// Searches all enabled sources and returns candidates ranked best first.
     /// </summary>
-    public async Task<List<BookCandidate>> SearchAsync(string title, string? author, CancellationToken ct)
+    public async Task<List<BookCandidate>> SearchAsync(string title, string? author, CancellationToken ct) =>
+        (await SearchAllAsync(title, author, ct).ConfigureAwait(false)).Ranked;
+
+    // As SearchAsync, with whether every source answered.
+    private async Task<(List<BookCandidate> Ranked, bool Answered)> SearchAllAsync(string title, string? author, CancellationToken ct)
     {
+        var answered = true;
         // The sources are independent, so ask them all at once: the wait is the slowest source, not the sum.
         var sources = Enabled.ToList();
         var results = await Task.WhenAll(sources.Select(async source =>
@@ -63,6 +68,7 @@ public sealed class BookMetadataService
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogDebug(ex, "{Source} search failed", source.Name);
+                answered = false;
                 return Array.Empty<BookCandidate>();
             }
         })).ConfigureAwait(false);
@@ -78,53 +84,58 @@ public sealed class BookMetadataService
             }
         }
 
-        return all.OrderByDescending(c => c.Score).ToList();
+        return (all.OrderByDescending(c => c.Score).ToList(), answered);
     }
 
     /// <summary>
     /// Finds the best automatic match, or null when nothing scores above the threshold. <paramref name="ranked"/> is
     /// the results of a search the caller already ran for the same title and author.
     /// </summary>
-    public async Task<BookCandidate?> FindBestAsync(string title, string? author, IReadOnlyDictionary<string, string>? providerIds, CancellationToken ct, IReadOnlyList<BookCandidate>? ranked = null)
+    /// <returns>The match, and whether every source asked answered: when not, a later try may find more.</returns>
+    /// <exception cref="SourceUnavailableException">
+    /// The book's stored match or its ASIN couldn't be asked. A search would put another edition in the place of the one an
+    /// admin chose, so the book is to be left as it is.
+    /// </exception>
+    public async Task<(BookCandidate? Match, bool Answered)> FindBestAsync(string title, string? author, IReadOnlyDictionary<string, string>? providerIds, CancellationToken ct, IReadOnlyList<BookCandidate>? ranked = null)
     {
         if (providerIds is not null)
         {
-            if (providerIds.TryGetValue(ProviderKeys.Match, out var match) && await GetByMatchIdAsync(match, ct).ConfigureAwait(false) is { } byMatch)
+            if (providerIds.TryGetValue(ProviderKeys.Match, out var match) && await AskMatchAsync(match, ct).ConfigureAwait(false) is { } byMatch)
             {
-                return byMatch;
+                return (byMatch, true);
             }
 
             if (providerIds.TryGetValue(ProviderKeys.Audible, out var asin) && !string.IsNullOrWhiteSpace(asin)
                 && await Audible.GetAsync(asin, ct).ConfigureAwait(false) is { } byAsin)
             {
-                return byAsin;
+                return (byAsin, true);
             }
         }
 
-        ranked ??= await SearchAsync(title, author, ct).ConfigureAwait(false);
+        var answered = true;
+        if (ranked is null)
+        {
+            (ranked, answered) = await SearchAllAsync(title, author, ct).ConfigureAwait(false);
+        }
+
         var best = ranked.FirstOrDefault();
         if (best is null || best.Score < Plugin.Config.MatchThreshold)
         {
             _logger.LogDebug("No confident match for '{Title}' by '{Author}' (best {Score:0.00})", title, author, best?.Score ?? 0);
-            return null;
+            return (null, answered);
         }
 
         // Search results can be thin; fetch the full record and keep any fields the detail lacks.
-        var detail = await GetDetailAsync(best, ct).ConfigureAwait(false);
-        return detail;
+        var (detail, detailAnswered) = await GetDetailAsync(best, ct).ConfigureAwait(false);
+        return (detail, answered && detailAnswered);
     }
 
+    /// <summary>The record of a match picked in Identify; null when there is none or it couldn't be asked.</summary>
     public async Task<BookCandidate?> GetByMatchIdAsync(string matchId, CancellationToken ct)
     {
-        var idx = matchId.IndexOf(':', StringComparison.Ordinal);
-        if (idx <= 0 || !_sources.TryGetValue(matchId[..idx], out var source))
-        {
-            return null;
-        }
-
         try
         {
-            return await source.GetAsync(matchId[(idx + 1)..], ct).ConfigureAwait(false);
+            return await AskMatchAsync(matchId, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -133,11 +144,21 @@ public sealed class BookMetadataService
         }
     }
 
-    public async Task<BookCandidate> GetDetailAsync(BookCandidate c, CancellationToken ct)
+    // The match's record; null when its source answers that it has none. Throws when it couldn't be asked.
+    private async Task<BookCandidate?> AskMatchAsync(string matchId, CancellationToken ct)
+    {
+        var idx = matchId.IndexOf(':', StringComparison.Ordinal);
+        return idx > 0 && _sources.TryGetValue(matchId[..idx], out var source)
+            ? await source.GetAsync(matchId[(idx + 1)..], ct).ConfigureAwait(false)
+            : null;
+    }
+
+    // A search result's full record, or the result itself without one, and whether its source answered.
+    private async Task<(BookCandidate Detail, bool Answered)> GetDetailAsync(BookCandidate c, CancellationToken ct)
     {
         if (!_sources.TryGetValue(c.Source, out var source))
         {
-            return c;
+            return (c, true);
         }
 
         BookCandidate? d = null;
@@ -148,16 +169,17 @@ public sealed class BookMetadataService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogDebug(ex, "Detail lookup failed for {Match}", c.MatchId);
+            return (c, false);
         }
 
         if (d is null)
         {
-            return c;
+            return (c, true);
         }
 
         d.Score = c.Score;
         d.FillFrom(c);
-        return d;
+        return (d, true);
     }
 
     /// <summary>
