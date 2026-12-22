@@ -1,5 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json.Serialization;
+using MediaBrowser.Common.Plugins;
 
 namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 
@@ -18,12 +22,15 @@ public sealed class SettingsBackupManifest
     /// <summary>Made by the scheduled task.</summary>
     public const string Daily = "daily";
 
+    /// <summary>Made as Jellyfin begins to stop, before settings are put back.</summary>
+    public const string PutBack = "putback";
+
     /// <summary>Made by an administrator, on the page: kept until deleted there.</summary>
     public const string Hand = "hand";
 
     public DateTime CreatedUtc { get; set; }
 
-    /// <summary>Gets or sets why it was made: <see cref="Install"/>, <see cref="Stop"/>, <see cref="Daily"/> or <see cref="Hand"/>.</summary>
+    /// <summary>Gets or sets why it was made: <see cref="Install"/>, <see cref="Stop"/>, <see cref="Daily"/>, <see cref="PutBack"/> or <see cref="Hand"/>.</summary>
     public string Kind { get; set; } = string.Empty;
 
     /// <summary>Gets or sets what was about to be installed ("DogEar 0.10.1.0"), or null.</summary>
@@ -55,6 +62,26 @@ public sealed class SettingsBackupPlugin
 
     /// <summary>Gets or sets its settings file's name in plugins/configurations, or null when it has none.</summary>
     public string? File { get; set; }
+
+    /// <summary>
+    /// Gets or sets the names its settings file can have when it doesn't run, and so doesn't say: named after its assembly,
+    /// one of these, unless the plugin says otherwise.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Guesses { get; set; } = Array.Empty<string>();
+
+    public static SettingsBackupPlugin Of(LocalPlugin plugin) => new()
+    {
+        Id = plugin.Id,
+        Name = plugin.Name,
+        Version = plugin.Version.ToString(),
+        File = plugin.Instance?.GetPluginInfo().ConfigurationFileName,
+        Guesses = plugin.Instance is null ? plugin.DllFiles.Select(d => Path.GetFileNameWithoutExtension(d) + ".xml").ToList() : Array.Empty<string>()
+    };
+
+    /// <summary>Whether a file in plugins/configurations is its settings file, as far as it is known.</summary>
+    public bool Reads(string file)
+        => string.Equals(File, file, StringComparison.OrdinalIgnoreCase) || Guesses.Contains(file, StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>A file in the copy.</summary>

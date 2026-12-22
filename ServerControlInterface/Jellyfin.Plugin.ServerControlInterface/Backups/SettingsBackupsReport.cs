@@ -11,6 +11,9 @@ public sealed class SettingsBackupsReport
 
     /// <summary>Gets or sets the copies, newest first.</summary>
     public List<SettingsBackupLine> Copies { get; set; } = new();
+
+    /// <summary>Gets or sets what waits to be put back, or was at the last stop that did, or null.</summary>
+    public SettingsPutBackRequest? PutBack { get; set; }
 }
 
 /// <summary>One copy of the settings.</summary>

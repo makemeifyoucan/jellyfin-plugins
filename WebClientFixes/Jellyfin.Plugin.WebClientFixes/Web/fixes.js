@@ -13,9 +13,9 @@
  * Layout: set-up; shared helpers (modes and the console, telling the server, the page, requests, waiting for
  * jellyfin-web's objects, playback, the query cache, the Chromecast player, Web Audio); then one section per fix, in
  * the settings page's order (Android, phones, TVs, computers, every device), each ending with FIXES['<id>'], the
- * function that installs its hooks. playing-favorite, app-script-cache, sessions-hardware and library-add-scan have no
- * section: they work on the server alone (Web/PlayingFavorite.cs, Web/AppScriptCache.cs, Web/SessionsHardware.cs,
- * Web/LibraryAddScan.cs). The sections over 300 lines are split into sub-sections
+ * function that installs its hooks. playing-favorite, late-stop, app-script-cache, sessions-hardware and
+ * library-add-scan have no section: they work on the server alone (Web/PlayingFavorite.cs, Web/LateStop.cs,
+ * Web/AppScriptCache.cs, Web/SessionsHardware.cs, Web/LibraryAddScan.cs). The sections over 300 lines are split into sub-sections
  * (// ---): shared: playback (playbackManager and its events; Jellyfin's players and media elements; hooks into plays
  * and events), dashboard-live (the Devices list; the Activity and Alerts lists; the hooks), home-rows (rows marked stale
  * and their fetches; watch-status changes; the hooks) and next-stop (the gap, the move and the players; a Stop in a gap

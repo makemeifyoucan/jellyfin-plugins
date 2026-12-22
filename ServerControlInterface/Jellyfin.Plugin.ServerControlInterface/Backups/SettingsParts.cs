@@ -9,22 +9,21 @@ namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 public static class SettingsParts
 {
     // As the dashboard names its pages, in its order.
-    private static readonly (string File, string Name)[] ServerFiles =
+    private static readonly (string Name, string[] Files)[] ServerParts =
     {
-        ("system.xml", "General"),
-        ("branding.xml", "Branding"),
-        ("encoding.xml", "Transcoding"),
-        ("network.xml", "Networking"),
-        ("metadata.xml", "Metadata"),
-        ("xbmcmetadata.xml", "NFO"),
-        ("livetv.xml", "Live TV"),
-        ("database.xml", "Database engine"),
-        ("logging.json", "Logging"),
-        ("logging.default.json", "Logging")
+        ("General", ["system.xml"]),
+        ("Branding", ["branding.xml"]),
+        ("Transcoding", ["encoding.xml"]),
+        ("Networking", ["network.xml"]),
+        ("Metadata", ["metadata.xml"]),
+        ("NFO", ["xbmcmetadata.xml"]),
+        ("Live TV", ["livetv.xml"]),
+        ("Database engine", ["database.xml"]),
+        ("Logging", ["logging.json", "logging.default.json"])
     };
 
     /// <summary>The name of the part a file belongs to, and where it goes in a list: Jellyfin's settings, tasks, libraries, plugins.</summary>
-    private static (int Order, string Name) Of(string path, List<SettingsBackupPlugin> plugins)
+    internal static (int Order, string Name) Of(string path, List<SettingsBackupPlugin> plugins)
     {
         var file = path[(path.LastIndexOf('/') + 1)..];
         if (path.StartsWith(SettingsFiles.TasksPrefix, StringComparison.Ordinal))
@@ -34,8 +33,8 @@ public static class SettingsParts
 
         if (path.StartsWith(SettingsFiles.ConfigPrefix, StringComparison.Ordinal))
         {
-            var known = Array.FindIndex(ServerFiles, f => string.Equals(f.File, file, StringComparison.OrdinalIgnoreCase));
-            return known >= 0 ? (known, ServerFiles[known].Name) : (100, file);
+            var known = Array.FindIndex(ServerParts, p => p.Files.Contains(file, StringComparer.OrdinalIgnoreCase));
+            return known >= 0 ? (known, ServerParts[known].Name) : (100, file);
         }
 
         if (path.StartsWith(SettingsFiles.LibrariesPrefix, StringComparison.Ordinal))
@@ -43,7 +42,7 @@ public static class SettingsParts
             return (300, "Library " + path[SettingsFiles.LibrariesPrefix.Length..].Split('/')[0]);
         }
 
-        var plugin = plugins.Find(p => string.Equals(p.File, file, StringComparison.OrdinalIgnoreCase));
+        var plugin = plugins.Find(p => p.Reads(file));
         if (plugin is not null)
         {
             return (400, plugin.Name);
