@@ -48,7 +48,7 @@ async function open(answers, opts = {}) {
         },
         ajax: o => {
             shown.ajax.push(o);
-            const answer = () => opts.ajaxFails ? Promise.reject(new Error('404')) : Promise.resolve(opts.ajaxAnswer);
+            const answer = () => opts.ajaxFails ? Promise.reject(opts.ajaxFails === true ? { status: 404 } : opts.ajaxFails) : Promise.resolve(opts.ajaxAnswer);
             return opts.ajaxDelay ? wait(opts.ajaxDelay).then(answer) : answer();
         }
     };
@@ -151,6 +151,18 @@ run(async () => {
         doc.querySelector('#sciMessageForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
         await wait(20);
         check('message failed: says so', /wasn't sent/.test(doc.querySelector('#sciMessageResult').textContent));
+        close();
+    }
+    for (const [how, answer] of [['no answer', new TypeError('Failed to fetch')], ['a proxy\'s 504', { status: 504 }]]) {
+        // The server may have done it all the same: a message sent again would show twice on every device.
+        const { w, doc, shown, close } = await open(full, { ajaxFails: answer });
+        doc.querySelector('[data-stop="s1"]').click();
+        doc.querySelector('[data-stopform]').dispatchEvent(new w.Event('submit', { cancelable: true, bubbles: true }));
+        doc.querySelector('#sciMessageText').value = 'x';
+        doc.querySelector('#sciMessageForm').dispatchEvent(new w.Event('submit', { cancelable: true }));
+        await wait(20);
+        check('stop and message, ' + how + ': says it may have been done', /may or may not have stopped/.test(shown.alerts[0]) && /may or may not have been sent/.test(doc.querySelector('#sciMessageResult').textContent),
+            shown.alerts[0] + ' / ' + doc.querySelector('#sciMessageResult').textContent);
         close();
     }
     {

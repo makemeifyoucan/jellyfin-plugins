@@ -491,6 +491,12 @@ run(async () => {
             errors.length === 0, shown.alerts.join(' | ') + ' / ' + errors.join(' | '));
     }
     {
+        const { doc, shown } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: 502 });
+        doc.querySelector('#sciRestart').click();
+        await wait(20);
+        check('Restart… without the page script, a proxy answering for a server gone (502): it may be restarting', shown.alerts.length === 1 && /may be restarting/.test(shown.alerts[0]), shown.alerts.join(' | '));
+    }
+    {
         // A restart already under way, or Jellyfin shutting down: the server's 409 is said as that, not as a failure.
         const { doc, shown } = await open({ History: [], Plan: null }, { confirm: true, ajaxFails: 409 });
         doc.querySelector('#sciRestart').click();

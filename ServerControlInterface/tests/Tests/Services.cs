@@ -170,6 +170,17 @@ static class Services
         var report = await health.CheckAsync(false);
         var alerted = health.Alerts?.Any(a => a.Problem && a.Text == off.Unsaved) == true;
         Directory.Delete(file);
+        var tick = Private(maintenance, "Tick");
+        tick(); // each try that fails is an error in the log: not again at once
+        var waits = maintenance.Line().Unsaved is not null;
+        typeof(MaintenanceService).GetField("_saveTriedUtc", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(maintenance, DateTime.UtcNow.AddMinutes(-2));
+        tick();
+        check("maint: a change that couldn't be saved is saved a minute or so later, once it can be, with maintenance mode off too",
+            waits && maintenance.Line().Unsaved is null && File.Exists(file) && !Maintenance(paths).IsOn, $"{waits} {maintenance.Line().Unsaved} {File.Exists(file)}");
+        File.Delete(file);
+        Directory.CreateDirectory(file);
+        await maintenance.TurnOnAsync("admin", Guid.Empty, "Old", "now", null);
+        Directory.Delete(file);
         var on = await maintenance.TurnOnAsync("admin", Guid.Empty, "New", "now", null);
         check("maint: a change that couldn't be saved says what a restart undoes, on the settings page and in the health alerts; once saved, nothing",
             asSaved is null && changed.Unsaved?.Contains("brings back its message", StringComparison.Ordinal) == true && off is { On: false } && off.Unsaved?.Contains("a restart turns it on again", StringComparison.Ordinal) == true
@@ -371,6 +382,16 @@ static class Services
         var older = Error(now.AddHours(-30), "INF", new string('x', 1000));
         var cut = await WithLog("log-cut", $"log_{day}.log", filler);
         var whole = await WithLog("log-whole", $"log_{day}.log", string.Concat(Enumerable.Repeat(older, (HealthService.LogTailBytes / older.Length) + 10)) + line);
+        // Rolled hourly by a logging.json of one's own: 24 files, of which no more is read together than of two days' logs.
+        for (var i = 0; i < 24; i++)
+        {
+            await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(root, "log-hourly", "log")).FullName, $"jellyfin-{i:00}.log"),
+                Error(now.AddHours(-2), "ERR", "Before what is read") + string.Concat(Enumerable.Repeat(line, 1000)) + Error(now.AddHours(-1), "ERR", "At the end"));
+        }
+
+        var hourly = await Health(TwoCopies.PathsIn(Path.Combine(root, "log-hourly")), NoPlugins, NoStorage).CheckAsync();
+        check("health: of many logs, the end of each is read", hourly.LogCut && string.Join(",", hourly.LogErrors.Select(g => $"{g.Message} x{g.Count}")) == "At the end x24",
+            hourly.LogCut + " " + string.Join(",", hourly.LogErrors.Select(g => $"{g.Message} x{g.Count}")));
         check("health: a log read only from part-way through the last 24 hours is said to be; one whose part left out is older isn't", cut.LogCut && !whole.LogCut && !rolled.LogCut, $"{cut.LogCut} {whole.LogCut}");
 
         // A noisy day: a fatal error in the morning, then more distinct errors than the page lists. The fatal error is

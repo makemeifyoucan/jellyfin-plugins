@@ -251,6 +251,11 @@ run(async () => {
         shown.release();
         await wait(20);
         check('a restart already under way is said', /already restarting/.test(shown.alerts[0]));
+        shown.post = null;
+        doc.querySelector('#sciRestart').click();
+        shown.release();
+        await wait(20);
+        check('a restart whose answer is lost: it may be restarting', /may be restarting/.test(shown.alerts[1]), shown.alerts[1]);
         close();
     }
 });

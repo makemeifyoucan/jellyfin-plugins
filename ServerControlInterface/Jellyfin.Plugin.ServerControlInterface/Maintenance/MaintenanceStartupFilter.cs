@@ -122,7 +122,7 @@ public sealed class MaintenanceStartupFilter : IStartupFilter
 
         var key = TokenKey(request.Headers, request.Query);
         var who = key is null ? null : await WhoAsync(context, key).ConfigureAwait(false);
-        return _maintenance.Passes(who is not null, who?.Privileged == true, who?.DeviceId, who?.UserId ?? Guid.Empty, MaintenanceRules.IsStream(request.Method, path)) ? Answer.Pass : Answer.Refuse;
+        return _maintenance.Passes(who is not null, who?.Privileged == true, who?.DeviceId, who?.UserId ?? Guid.Empty, MaintenanceRules.StreamItem(request.Method, path)) ? Answer.Pass : Answer.Refuse;
     }
 
     private async Task<Who?> WhoAsync(HttpContext context, string key)

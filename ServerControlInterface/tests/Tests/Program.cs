@@ -514,17 +514,19 @@ foreach (var named in new[] { "Microsoft.Data.Sqlite.SqliteException (0x80004005
     Check("log: the exception from the next line, one that names its error code: " + named.Split(':')[0], coded[0].Exception == named, coded[0].Exception);
 }
 var logFolder = new[] { "log_20261206.log", "log_20261206_001.log", "log_20261207.log", "log_20261207_001.log", "log_20261207_002.log", "log_20261208.log", "log_20261205_003.log", "log_20261207_x.log", "FFmpeg.Transcode-1.log" };
-List<string> FilesIn(string[] names, DateTime now, TimeZoneInfo zone) => HealthRules.LogFiles(names.Select(n => LogReader.FileLine(n, 1, t0)).ToList(), now, zone);
+List<string> FilesIn(string[] names, DateTime now, TimeZoneInfo zone) => HealthRules.LogFiles(names.Select(n => LogReader.FileLine(n, 1, t0.AddHours(-30))).ToList(), now, zone);
 Check("log: files, today and yesterday, each day's newest part and the one before (Jellyfin goes on in log_yyyyMMdd_001.log once a day's file reaches 100 MB: right after, the errors just written are in the part before)",
     string.Join(",", FilesIn(logFolder, t0, TimeZoneInfo.Utc)) == "log_20261207_002.log,log_20261207_001.log,log_20261206_001.log,log_20261206.log" && FilesIn([], t0, TimeZoneInfo.Utc).Count == 0,
     string.Join(",", FilesIn(logFolder, t0, TimeZoneInfo.Utc)));
-// A logging.json of one's own names the log otherwise, or rolls it hourly: with no day's log for these days, the server's
-// files written in them, newest first. An older one, a conversion's log and an app's upload aren't read.
+// A logging.json of one's own names the log otherwise, or rolls it hourly: the server's files written in the last 24
+// hours, newest first, after the days' logs (there for a day after the change). An older one, a conversion's log and an
+// app's upload aren't read; nor is a day's log beyond its two newest parts.
 LogFileLine Written(string name, int hoursAgo) => LogReader.FileLine(name, 1, t0.AddHours(-hoursAgo));
 var ownNames = new[] { Written("jellyfin.log", 30), Written("log_2026120711.log", 1), Written("log_2026120712.log", 0), Written("FFmpeg.Transcode-1.log", 0), Written("upload_x.log", 0), Written("log_20261101.log", 0) };
-Check("log: files under another name than a day's log: the server's written in the last 24 hours, newest first; a day's log of these days goes first",
+Check("log: files under another name than a day's log: the server's written in the last 24 hours, newest first, a day's log of these days before them",
     string.Join(",", HealthRules.LogFiles(ownNames, t0, TimeZoneInfo.Utc)) == "log_2026120712.log,log_20261101.log,log_2026120711.log"
-    && string.Join(",", HealthRules.LogFiles(ownNames.Append(Written("log_20261207.log", 0)).ToList(), t0, TimeZoneInfo.Utc)) == "log_20261207.log",
+    && string.Join(",", HealthRules.LogFiles(ownNames.Concat([Written("log_20261207.log", 2), Written("log_20261207_001.log", 1), Written("log_20261207_002.log", 1)]).ToList(), t0, TimeZoneInfo.Utc))
+        == "log_20261207_002.log,log_20261207_001.log,log_2026120712.log,log_20261101.log,log_2026120711.log",
     string.Join(",", HealthRules.LogFiles(ownNames, t0, TimeZoneInfo.Utc)));
 // The files are named by the server's date: ahead of UTC, its today is UTC's tomorrow; behind it, until its midnight, its
 // yesterday is UTC's day before yesterday.
@@ -628,11 +630,13 @@ Check("maint: a sign-in by id (Jellyfin 12.4's old Users/{id}/Authenticate, any 
     && !MaintenanceRules.IsSignIn("POST", "/Users/AuthenticateByName//") && !MaintenanceRules.IsSignIn("POST", "/Users//Authenticate"));
 Check("maint: the user a sign-in by id names", MaintenanceRules.SignInUserId($"/Users/{someUser}/Authenticate") == someUser && MaintenanceRules.SignInUserId("/Users/AuthenticateByName") is null);
 var finishing = new List<FinishingDevice> { new() { DeviceId = "tv", ItemId = "pilot", LastSeenUtc = t0 } };
-bool Lets(bool signedIn, bool privileged, string? device) => MaintenanceRules.Passes(signedIn, privileged, device, Guid.Empty, false, finishing);
+bool Lets(bool signedIn, bool privileged, string? device) => MaintenanceRules.Passes(signedIn, privileged, device, Guid.Empty, null, finishing);
 Check("maint: anonymous, administrators and finishing devices pass", Lets(false, false, null) && Lets(true, true, "x") && Lets(true, false, "tv"));
 Check("maint: other viewers don't", !Lets(true, false, "phone") && !Lets(true, false, null) && !Lets(true, false, ""));
-Check("maint: a stream is a read under /Videos/ or /Audio/, nothing else", MaintenanceRules.IsStream("GET", "/videos/1/hls1/main/0.ts") && MaintenanceRules.IsStream("HEAD", "/Audio/1/universal")
-    && !MaintenanceRules.IsStream("POST", "/Videos/MergeVersions") && !MaintenanceRules.IsStream("GET", "/Items/1/PlaybackInfo") && !MaintenanceRules.IsStream("GET", "/Videos"));
+Check("maint: the item of a stream: a read under /Videos/{id}/ or /Audio/{id}/, any form of id, nothing else",
+    MaintenanceRules.StreamItem("GET", $"/videos/{someUser}/hls1/main/0.ts") == someUser && MaintenanceRules.StreamItem("HEAD", $"/Audio/{someUser:N}/universal") == someUser
+    && MaintenanceRules.StreamItem("POST", $"/Videos/{someUser}/AlternateSources") is null && MaintenanceRules.StreamItem("GET", $"/Items/{someUser}/PlaybackInfo") is null && MaintenanceRules.StreamItem("GET", "/Videos") is null
+    && MaintenanceRules.StreamItem("GET", "/Videos/x/stream") is null);
 var playing = new Dictionary<string, string?> { ["tv"] = "pilot" };
 Check("maint: still on its item, kept and seen", MaintenanceRules.Prune(finishing, playing, t0.AddMinutes(30)).Count == 0 && finishing[0].LastSeenUtc == t0.AddMinutes(30));
 Check("maint: paused or between, kept within the grace", MaintenanceRules.Prune(finishing, new Dictionary<string, string?>(), t0.AddMinutes(31)).Count == 0 && finishing.Count == 1);
@@ -747,8 +751,8 @@ var newestWithDay = LogReader.Newest(new[] { LogReader.FileLine("log_20261207.lo
 var newestOwnName = LogReader.Newest(new[] { LogReader.FileLine("jellyfin_20261207.log", 1, t0), LogReader.FileLine("jellyfin_20261206.log", 1, t0.AddDays(-1)) });
 Check("log: the newest is a day's log whenever there is one, else the newest of the others", newestWithDay == "log_20261207.log" && newestOwnName == "jellyfin_20261207.log",
     $"{newestWithDay} / {newestOwnName}");
-Check("log: names rolled by another interval are Jellyfin's own, with no day to word them by; Health reads them, with no day's log to read",
-    intervalKinds == "server,server,server,server,server,server" && hourLine is { Kind: "server", Day: null } && FilesIn(otherIntervals, t0, TimeZoneInfo.Utc).Count == otherIntervals.Length,
+Check("log: names rolled by another interval are Jellyfin's own, with no day to word them by; Health reads them",
+    intervalKinds == "server,server,server,server,server,server" && hourLine is { Kind: "server", Day: null } && HealthRules.LogFiles(otherIntervals.Select(n => LogReader.FileLine(n, 1, t0)).ToList(), t0, TimeZoneInfo.Utc).Count == otherIntervals.Length,
     $"{intervalKinds} / {hourLine.Kind} {hourLine.Day} {hourLine.Part}");
 var partLine = LogReader.FileLine("log_20261207_002.log", 1, t0);
 var otherLine = LogReader.FileLine("log_20261207_x.log", 1, t0);

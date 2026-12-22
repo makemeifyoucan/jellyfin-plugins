@@ -89,7 +89,7 @@ static class MaintenanceGate
         {
             var maintenance = app.Services.GetRequiredService<MaintenanceService>();
             using var http = new HttpClient();
-            await GateChecks(check, maintenance, baseUrl, () => lookups);
+            await GateChecks(check, maintenance, baseUrl, playing.NowPlayingItem.Id, () => lookups);
             await maintenance.TurnOnAsync("admin", Guid.Empty, "Back soon", "now", null);
             await MoreGateChecks(check, http, baseUrl, () => lookups, thrown, caught);
             await SignInChecks(check, http, baseUrl, viewer.Id, admin.Id, () => blankLookups);
@@ -103,7 +103,7 @@ static class MaintenanceGate
         }
     }
 
-    private static async Task GateChecks(Action<string, bool, string?> check, MaintenanceService maintenance, string baseUrl, Func<int> lookups)
+    private static async Task GateChecks(Action<string, bool, string?> check, MaintenanceService maintenance, string baseUrl, Guid finishingItem, Func<int> lookups)
     {
         using var http = new HttpClient();
         async Task<HttpResponseMessage> Send(string path, string? token = null, string? signIn = null)
@@ -161,11 +161,12 @@ static class MaintenanceGate
         check("gate: off, a request forgets the sign-ins it remembered: on again, the viewer's is looked up afresh",
             LetBy(between) && stillRefused.StatusCode == HttpStatusCode.Forbidden && lookups() == before + 2, $"{Seen(between)} {Seen(stillRefused)} lookups {before} -> {lookups()}");
         check("gate: \"finish\": the device finishing its item goes by", LetBy(finishing), Seen(finishing));
-        var castStream = await Send("/Videos/1/hls1/main/0.ts", "cast");
+        var castStream = await Send($"/Videos/{finishingItem}/hls1/main/0.ts", "cast");
+        var castNew = await Send($"/Audio/{Guid.NewGuid()}/universal", "cast");
         var castElse = await Send("/UserViews", "cast");
-        var otherStream = await Send("/Videos/1/hls1/main/0.ts", "viewer");
-        check("gate: \"finish\": a stream asked for with the finishing viewer's token alone (a Chromecast's) goes by; anything else with it, or another viewer's stream, doesn't",
-            LetBy(castStream) && Refused(castElse) && Refused(otherStream), $"{Seen(castStream)} {Seen(castElse)} {Seen(otherStream)}");
+        var otherStream = await Send($"/Videos/{finishingItem}/hls1/main/0.ts", "viewer");
+        check("gate: \"finish\": the stream of the item finishing, asked for with its viewer's token alone (a Chromecast's), goes by; another item's, anything else with that token, or another viewer's, doesn't",
+            LetBy(castStream) && Refused(castNew) && Refused(castElse) && Refused(otherStream), $"{Seen(castStream)} {Seen(castNew)} {Seen(castElse)} {Seen(otherStream)}");
         await maintenance.TurnOffAsync("admin", Guid.Empty);
         var after = await Send("/UserViews", "viewer");
         check("gate: off again, the viewer's request goes by", LetBy(after), Seen(after));

@@ -140,9 +140,9 @@ public static partial class HealthRules
     /// Of the log folder's files, Jellyfin's own days' logs (<see cref="LogReader.DayLog"/>) that cover the last 24 hours,
     /// newest first: for each day, the newest part of its log and the one before it. Once a day's log is full (at 100 MB,
     /// Jellyfin.Server/Resources/Configuration/logging.json:30 in 12.4) the newest part holds the day's latest entries;
-    /// right after a roll it holds almost none, and the part before holds the errors written just before. With no such
-    /// file, those of Jellyfin's own logs under another name (a logging.json of one's own: <see cref="LogReader.KindOf"/>)
-    /// written in the last 24 hours, newest first: a day's worth of hourly ones at most.
+    /// right after a roll it holds almost none, and the part before holds the errors written just before. Then those
+    /// of Jellyfin's own logs under another name (a logging.json of one's own: <see cref="LogReader.KindOf"/>) written in the
+    /// last 24 hours, newest first: also beside a day's log, which is there for a day after the log is given another name.
     /// </summary>
     public static List<string> LogFiles(IReadOnlyCollection<LogFileLine> files, DateTime nowUtc, TimeZoneInfo zone)
     {
@@ -156,8 +156,9 @@ public static partial class HealthRules
         }
 
         var parts = files.Where(f => f.Day is not null).ToLookup(f => f.Day);
-        var logs = days.SelectMany(day => parts[day].OrderByDescending(f => f.Part).Take(2)).ToList();
-        return (logs.Count > 0 ? logs : LogReader.Ordered(files.Where(f => f.Kind == "server" && f.ModifiedUtc >= nowUtc.AddHours(-24))).Take(24)).Select(f => f.Name).ToList();
+        var others = files.Where(f => f.Kind == "server" && f.ModifiedUtc >= nowUtc.AddHours(-24) && (f.Day is null || !days.Contains(f.Day)));
+        return days.SelectMany(day => parts[day].OrderByDescending(f => f.Part).Take(2)).Concat(LogReader.Ordered(others))
+            .Take(24).Select(f => f.Name).ToList(); // a day's worth of hourly ones
     }
 
     internal static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";

@@ -335,8 +335,9 @@
                     ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('ServerControlInterface/Restart'), data: JSON.stringify({ Mode: 'now' }), contentType: 'application/json' }).then(function () {
                         say('Restarting now.');
                     }, function (r) {
-                        // 409: a restart already under way, or Jellyfin shutting down.
-                        Dashboard.alert(r && r.status === 409 ? 'Jellyfin is already restarting or shutting down.' : 'Jellyfin didn\'t restart. Try again.');
+                        // 409: a restart already under way, or Jellyfin shutting down. No status, or a proxy's: no answer came, perhaps as it went.
+                        Dashboard.alert(!(r && r.status) || r.status > 500 ? 'The server didn\'t answer: it may be restarting. If it isn\'t, try again.'
+                            : r.status === 409 ? 'Jellyfin is already restarting or shutting down.' : 'Jellyfin didn\'t restart. Try again.');
                     });
                 }
             });

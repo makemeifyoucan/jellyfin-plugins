@@ -183,10 +183,10 @@
         }
     }
 
-    // A request that carries no sign-in: answered whatever became of the page's. Given up after a while: a connection
-    // nothing answers on (a server gone without closing it, a network that drops everything) fails only after minutes, or
-    // never, and what waits for it (the card, the maintenance screen) would stand still.
-    function get(path) {
+    // A read. Given up after a while: a connection nothing answers on (a server gone without closing it, a network that
+    // drops everything) fails only after minutes, or never, and what waits for it (the card, the maintenance screen)
+    // would stand still.
+    function ask(path, init) {
         return new Promise(function (resolve, reject) {
             var stop = window.AbortController ? new AbortController() : null;
             var late = setTimeout(function () {
@@ -195,28 +195,36 @@
                     stop.abort(); // or each such look would hold one of the browser's few connections to the server
                 }
             }, T.answerIn);
-            nativeFetch(base + path, { cache: 'no-store', signal: stop ? stop.signal : undefined }).then(resolve, reject).then(function () {
+            init.signal = stop ? stop.signal : undefined;
+            nativeFetch(base + path, init).then(resolve, reject).then(function () {
                 clearTimeout(late);
             });
         });
     }
 
+    // One that carries no sign-in: answered whatever became of the page's.
+    function get(path) {
+        return ask(path, { cache: 'no-store' });
+    }
+
     function api(path, options) {
         options = options || {};
         var headers = { Accept: 'application/json' };
-        var t = token();
+        var t = elsewhere() ? null : token();
         if (t) {
             headers.Authorization = 'MediaBrowser Token="' + t + '"';
         }
         if (options.body !== undefined) {
             headers['Content-Type'] = 'application/json';
         }
-        return nativeFetch(base + path, {
+        var init = {
             method: options.method || 'GET',
             headers: headers,
             cache: 'no-store',
             body: options.body === undefined ? undefined : JSON.stringify(options.body)
-        });
+        };
+        // A change is waited for: given up on, it might be made all the same.
+        return init.method === 'GET' ? ask(path, init) : nativeFetch(base + path, init);
     }
 
     function json(response) {
@@ -888,11 +896,13 @@
     // A page loaded during the restart has jellyfin-web's sign-in only some time after this script: waited for, not for
     // ever (signed out, or jellyfin-web gave up on the server that was gone; the page's reload may then have it).
     function whenSignedIn() {
-        return new Promise(function (resolve) {
+        return new Promise(function (resolve, reject) {
             var left = 20;
             (function wait() {
-                if (token() || !left--) {
+                if (token() && !elsewhere()) {
                     resolve();
+                } else if (!left--) {
+                    reject(new Error('not signed in'));
                 } else {
                     setTimeout(wait, T.poll);
                 }
@@ -1070,6 +1080,16 @@
         maint = null;
     }
 
+    // What the server says of maintenance mode to anyone. Off when it is up without this plugin (removed, or it failed to
+    // load); rejects when it says neither (a restart during maintenance): asked again later.
+    function maintenanceNow() {
+        return get('ServerControlInterface/Maintenance').then(function (r) {
+            return r.status !== 404 ? json(r) : look().then(function (answer) {
+                return answer && answer.without ? { On: false } : json(r);
+            });
+        });
+    }
+
     // Not while the page is hidden: a viewer's tab left on the screen would ask every 10 seconds for days. Shown again,
     // it looks at once (below). But the first look goes even then: it alone puts the administrator's message on the
     // screen, there when it is shown. Only the latest look goes on: one sent on showing makes one still on its way stale.
@@ -1098,7 +1118,7 @@
             until.textContent = untilWords(m.UntilUtc);
             until.hidden = !until.textContent;
         };
-        get('ServerControlInterface/Maintenance').then(json).then(function (m) {
+        maintenanceNow().then(function (m) {
             var on = m && m.On;
             if (stale()) {
                 // A newer look may yet fail: this one still fills a screen none has filled, and goes no further.
@@ -1113,16 +1133,7 @@
             } else {
                 endMaintenance();
             }
-        }, function (e) {
-            // A restart during maintenance: keep waiting. Back without this plugin (removed, or it failed to load): over.
-            (e && e.status === 404 ? get('System/Info/Public') : Promise.reject()).then(function (p) {
-                if (p.ok && !stale()) {
-                    endMaintenance();
-                } else {
-                    again();
-                }
-            }).catch(again);
-        });
+        }, again);
     }
 
     // Hidden: its timer stops. Shown: a look at once.
@@ -1169,7 +1180,7 @@
             clearTimeout(noticeTimer); // two looks out at once leave one timer
             noticeTimer = setTimeout(signInNotice, T.maintPoll);
         };
-        get('ServerControlInterface/Maintenance').then(json).then(function (m) {
+        maintenanceNow().then(function (m) {
             if (!m || !m.On) {
                 OPT.maint = false;
                 removeNotice();
@@ -1414,6 +1425,14 @@
             return;
         }
         var what = b.getAttribute('data-sci');
+        // The button says so, and the server is asked: it may have done it with only its answer lost, and the card then goes.
+        var failed = function (words) {
+            return function () {
+                b.disabled = false;
+                b.textContent = words;
+                loadStatus().catch(function () { /* the next look */ });
+            };
+        };
         if (what === 'reload') {
             reloadNow();
         } else if (what === 'stay') {
@@ -1445,10 +1464,7 @@
                 renderPlan();
                 keepFocus(b);
                 loadStatus().catch(function () { /* the next look */ });
-            }).catch(function () {
-                b.disabled = false;
-                b.textContent = 'Didn\'t cancel. Try again';
-            });
+            }).catch(failed('Didn\'t cancel. Try again'));
         } else if (what === 'planNow') {
             tryOpenDialog('now');
         } else if (what === 'alertsOpen') {
@@ -1471,9 +1487,7 @@
                 renderPlan();
                 keepFocus(b);
                 loadStatus().catch(function () { /* the next look */ });
-            }, function () {
-                b.disabled = false;
-            });
+            }, failed('Didn\'t turn off. Try again'));
         }
         keepFocus(b);
     }
@@ -2051,8 +2065,8 @@
             if (code === 404) {
                 OPT.replace = false; // the plugin is gone: Jellyfin's own button and requests are its own again
                 dialogFail(d, 'Server Control Interface isn\'t loaded on the server. ' + verb + ' from Jellyfin\'s own button instead.');
-            } else if (!code || code === 502 || code === 504) {
-                // No answer, or a proxy's that had none: the server may have taken it all the same. What it says now is
+            } else if (!code || code > 500) {
+                // No answer, or a proxy's that had none (502, 504, Cloudflare's 520 and on): the server may have taken it all the same. What it says now is
                 // asked for, and shown above (a restart scheduled after all, say).
                 dialogFail(d, 'No answer came back, so the server may or may not have taken it. See above what it says now.');
                 if (dialog === d) {

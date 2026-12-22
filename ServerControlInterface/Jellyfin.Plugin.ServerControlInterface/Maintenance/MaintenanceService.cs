@@ -33,6 +33,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     private readonly string _path;
     private MaintenanceState _state;
     private (bool On, string Message, DateTime? UntilUtc) _saved; // Kept() as maintenance.json holds it
+    private DateTime _saveTriedUtc;
     private volatile bool _on;
     private long _refused;
     private Timer? _timer;
@@ -85,11 +86,11 @@ public sealed class MaintenanceService : IHostedService, IDisposable
     public void CountRefused() => Interlocked.Increment(ref _refused);
 
     /// <summary>Whether a request passes while maintenance mode is on: <see cref="MaintenanceRules.Passes"/>, with the devices finishing now.</summary>
-    public bool Passes(bool signedIn, bool privileged, string? deviceId, Guid userId, bool stream)
+    public bool Passes(bool signedIn, bool privileged, string? deviceId, Guid userId, Guid? streamItem)
     {
         lock (_lock)
         {
-            return MaintenanceRules.Passes(signedIn, privileged, deviceId, userId, stream, _state.Finishing);
+            return MaintenanceRules.Passes(signedIn, privileged, deviceId, userId, streamItem, _state.Finishing);
         }
     }
 
@@ -232,6 +233,15 @@ public sealed class MaintenanceService : IHostedService, IDisposable
                 return;
             }
 
+            lock (_lock)
+            {
+                // A change that couldn't be saved (a full disk, say), once it can be: each try that fails is an error in the log.
+                if (Unsaved() is not null && DateTime.UtcNow - _saveTriedUtc >= TimeSpan.FromMinutes(1))
+                {
+                    Save();
+                }
+            }
+
             if (!_on)
             {
                 return;
@@ -303,6 +313,7 @@ public sealed class MaintenanceService : IHostedService, IDisposable
 
     private void Save()
     {
+        _saveTriedUtc = DateTime.UtcNow;
         if (JsonStateFile.Write(_path, _state, _logger))
         {
             _saved = Kept();

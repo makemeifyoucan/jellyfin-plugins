@@ -215,8 +215,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 
 - **What's playing** either stops at once, with the message on the viewer's screen, or **can finish**: each device
   playing keeps going until that item ends (a pause is fine), told it can finish; the next item is refused. A Chromecast
-  finishes too: its streams come with the sign-in of the phone that started it, so while a viewer's device finishes, any
-  stream that viewer's sign-in asks for goes by.
+  finishes too: its streams come with the sign-in of the phone that started it, so the item being finished can be
+  streamed on any device with that viewer's sign-in.
 - **While it's on**, only administrators can use Jellyfin. Everyone else's apps get Jellyfin's own "access is
   restricted" answer (the one a parental access schedule gives), and signing in says "You are not authorized to access
   the server at this time". Nobody is signed out.
@@ -228,7 +228,7 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
 - **It stays on through restarts**: turn it on, restart and work, then turn it off. While it's on, a card in the corner
   of the dashboard's pages says so, with **Turn off**; the Restart dialog says it stays on; Server health lists it; and
   Dashboard › Activity records when it went on and off, and who did it. When a change to it couldn't be saved (a full
-  disk, say), the settings page and the health alerts say what a restart would undo.
+  disk, say), the settings page and the health alerts say what a restart would undo, and it is tried again every minute.
 
 ## How it works
 
@@ -241,8 +241,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   only; `GET Maintenance` (on, the message, until when) is anonymous, for the maintenance screen.
 - Maintenance mode is a check in front of Jellyfin's own request handling. With it off, that check is one flag. With it
   on, a request with a sign-in is refused (403, `X-Application-Error-Code: ParentalControl`, marked
-  `X-Sci-Maintenance`) unless it is an administrator's, an API key's, from a device finishing its item, or for a stream
-  (`/Videos/`, `/Audio/`) with the sign-in of a viewer whose device is finishing. Always let
+  `X-Sci-Maintenance`) unless it is an administrator's, an API key's, from a device finishing its item, or for that
+  item's stream (`/Videos/{id}/`, `/Audio/{id}/`) with the sign-in of the viewer finishing it. Always let
   through: the web client's files, the plugin's own endpoints, the public server info and branding, signing out, and
   `System/Info` and `Users/Me` (jellyfin-web checks its stored sign-in with them as it loads, and would forget the
   sign-in if refused). The state is kept in `plugins/configurations/ServerControlInterface/maintenance.json`.
@@ -250,7 +250,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   time since the last look (half a second the first time) and memory from `/proc` and the container's cgroup (less the
   file cache the kernel can take back, as Docker counts it). Health
   uses Jellyfin's own storage report, its scheduled tasks and plugin list, and reads the end (4 MB) of each of the last 24
-  hours' log files: the days' logs, or Jellyfin's under another name (a `logging.json` of your own) when there are none. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
+  hours' log files: the days' logs, and Jellyfin's under another name (a `logging.json` of your own); of more than four, less
+  of each, 16 MB in all. The health alerts' findings, each with a key that changes only when the finding does, go to the dashboard's
   pages in `Status`, which they ask for every 5 minutes; a device keeps the keys it dismissed in its local storage.
 - Updates has Jellyfin read each repository that is turned on (`IInstallationManager.GetPackages`), and reads the list of
   stable releases on `repo.jellyfin.org`, only when the page asks and for 15 seconds at most. Jellyfin 12.4 has no check

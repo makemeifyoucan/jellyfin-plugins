@@ -34,6 +34,9 @@ public sealed class HealthService : IHostedService, IDisposable
     /// <summary>The most of each log file read, from its end.</summary>
     public const int LogTailBytes = 4 * 1024 * 1024;
 
+    /// <summary>The most read of all of them together: the two newest parts of two days' logs in full, or a little of each of many.</summary>
+    public const int LogTotalBytes = 4 * LogTailBytes;
+
     /// <summary>How often the alerts' check runs; the first is a minute after Jellyfin starts.</summary>
     public static readonly TimeSpan AlertsEvery = TimeSpan.FromMinutes(5);
 
@@ -458,10 +461,11 @@ public sealed class HealthService : IHostedService, IDisposable
     // Noted in read: whether any line was an entry, and whether a file read from the middle began within the time asked for.
     private IEnumerable<string> LogLines(List<string> names, DateTime sinceUtc, LogRead read)
     {
+        var most = Math.Min(LogTailBytes, LogTotalBytes / Math.Max(1, names.Count));
         foreach (var name in Enumerable.Reverse(names))
         {
             var path = Path.Combine(_paths.LogDirectoryPath, name);
-            using var reader = OpenTail(path, out var cut);
+            using var reader = OpenTail(path, most, out var cut);
             if (reader is null)
             {
                 continue;
@@ -499,9 +503,9 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // Jellyfin keeps writing the file: read it shared, from its last few megabytes (cut: it holds more). Null when it's
+    // Jellyfin keeps writing the file: read it shared, only its end (cut: it holds more). Null when it's
     // gone or can't be read.
-    private StreamReader? OpenTail(string path, out bool cut)
+    private StreamReader? OpenTail(string path, int most, out bool cut)
     {
         cut = false;
         FileStream? stream = null;
@@ -514,7 +518,7 @@ public sealed class HealthService : IHostedService, IDisposable
             }
 
             stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.SequentialScan);
-            var skip = Math.Max(0, stream.Length - LogTailBytes);
+            var skip = Math.Max(0, stream.Length - most);
             stream.Seek(skip, SeekOrigin.Begin);
             cut = skip > 0;
             reader = new StreamReader(stream, Encoding.UTF8, true, 65536);
