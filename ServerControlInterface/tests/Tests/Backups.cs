@@ -456,18 +456,21 @@ static class Backups
         public Server(string root, CancellationToken stopping = default)
         {
             var running = Fake<IPlugin>.Of((m, _) => m.Name == nameof(IPlugin.GetPluginInfo) ? new PluginInfo("DogEar", new Version(0, 1), string.Empty, DogEarId, true) { ConfigurationFileName = "Jellyfin.Plugin.DogEar.xml" } : null);
-            LocalPlugin Local(Guid id, string name, string version, IPlugin? instance) => new("/plugins/" + name, true, new PluginManifest { Id = id, Name = name, Version = version }) { Instance = instance };
+            LocalPlugin Local(Guid id, string name, string version, IPlugin? instance, params string[] dlls) => new("/plugins/" + name, true, new PluginManifest { Id = id, Name = name, Version = version }) { Instance = instance, DllFiles = dlls.Select(d => "/plugins/" + name + "/" + d).ToList() };
             var plugins = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins"
-                ? new[] { Local(OffId, "Off", "1.0.0.0", null) }.Concat(DogEar() is { Length: > 0 } version ? [Local(DogEarId, "DogEar", version, running)] : Array.Empty<LocalPlugin>()).ToArray()
+                ? new[] { Local(OffId, "Off", "1.0.0.0", null, "Lib.dll", "Jellyfin.Plugin.Off.dll") }.Concat(DogEar() is { Length: > 0 } version ? [Local(DogEarId, "DogEar", version, running)] : Array.Empty<LocalPlugin>()).ToArray()
                 : null);
             var host = Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersionString" ? Jellyfin : null);
             stopping.Register(_stopping.Cancel);
             var lifetime = Fake<IHostApplicationLifetime>.Of((m, _) => m.Name == "get_ApplicationStopping" ? _stopping.Token : m.Name == "get_ApplicationStopped" ? _stopped.Token : null);
-            PutBack = new SettingsPutBackService(TwoCopies.PathsIn(root), host, plugins, new Lines<SettingsPutBackService>(Lines));
+            PutBack = new SettingsPutBackService(TwoCopies.PathsIn(root), host, plugins, new Lines<SettingsPutBackService>(Lines, l => OnLine?.Invoke(l)));
             Backups = new SettingsBackupService(TwoCopies.PathsIn(root), host, plugins, PutBack, lifetime, new Lines<SettingsBackupService>(Lines));
         }
 
         public List<string> Lines { get; } = new();
+
+        /// <summary>What a line putting back logs sets off.</summary>
+        public Action<string>? OnLine { get; set; }
 
         public string Jellyfin { get; set; } = "12.4.0";
 

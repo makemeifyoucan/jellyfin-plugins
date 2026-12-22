@@ -15,6 +15,9 @@ public sealed class SettingsPutBackRequest
     /// <summary>The last stop ended before everything was back (the server killed, or a drive that didn't answer).</summary>
     public const string CutShort = "cut";
 
+    /// <summary>Gets or sets which request this is: a page that shows another can't cancel it.</summary>
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
     /// <summary>Gets or sets the copy's id.</summary>
     public string Backup { get; set; } = string.Empty;
 
@@ -48,6 +51,9 @@ public sealed class SettingsPutBackFile
 
     /// <summary>Gets or sets what became of it: <see cref="Waiting"/>, <see cref="Back"/> or <see cref="Failed"/>.</summary>
     public string State { get; set; } = Waiting;
+
+    /// <summary>Gets or sets a value indicating whether what was there is kept in the copies' folder, under "replaced": the copy made first doesn't have it.</summary>
+    public bool SetAside { get; set; }
 
     /// <summary>Gets or sets why it failed: <see cref="NotWritten"/>, or why it can't be put back any more (<see cref="SettingsBackupChoice.Blocked"/>).</summary>
     public string? Why { get; set; }

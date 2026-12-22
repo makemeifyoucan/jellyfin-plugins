@@ -206,7 +206,7 @@
                 q('sciWaiting').classList.toggle('hide', !p);
                 if (!p) { return; }
                 var from = ', from the copy made ' + time(p.CopyUtc) + '.', by = byReason(list(p.Files), 'State', 'Part');
-                var whys = byReason(list(p.Files).filter(function (f) { return f.State === 'failed'; }), 'Why', 'Part');
+                var whys = byReason(list(p.Files).filter(function (f) { return f.State === 'failed'; }), 'Why', 'Part'), aside = byReason(list(p.Files), 'SetAside', 'Part');
                 if (waiting) {
                     said.push('<p><span class="sciDot"></span>' + esc('Waiting for a restart: ' + by.waiting + from) + '</p>');
                     if (p.Missed === 'copy') { said.push('<p>The last stop didn\'t put it back: the settings as they were couldn\'t be copied first. The server\'s log says why. The next stop tries again.</p>'); }
@@ -215,6 +215,7 @@
                 } else if (by.back) {
                     said.push('<p>' + esc('Put back ' + time(p.DoneUtc) + ': ' + by.back + from) + '</p>');
                 }
+                if (aside.true) { said.push('<p>' + esc('What was there of ' + aside.true + ' isn\'t in the copy made first, so it was set aside, in ' + report.Folder + ' under “replaced”.') + '</p>'); }
                 Object.keys(whys).forEach(function (why) {
                     said.push('<p class="sciError">' + esc('Not put back: ' + whys[why] + ' (' + failed(why) + ').') + '</p>');
                 });
@@ -388,11 +389,13 @@
 
             q('sciForget').addEventListener('click', function () {
                 var done = busy(q('sciForget')), waiting = waits();
-                ApiClient.ajax({ type: 'DELETE', url: url('PutBack') }).then(function () {
+                ApiClient.ajax({ type: 'DELETE', url: url('PutBack', '/' + report.PutBack.Id + '?done=' + !waiting) }).then(function () {
                     say(waiting ? 'Cancelled. Nothing more is put back.' : '');
                     return load();
-                }, function () {
-                    say('The server didn\'t take that. Try again.', true);
+                }, function (e) {
+                    var old = e && (e.status === 409 || e.status === 404); // this page's: Jellyfin restarted, or another administrator was first
+                    say(old ? 'That had changed on the server. This is how it is now.' : 'The server didn\'t take that. Try again.', true);
+                    if (old) { return load(); }
                 }).then(function () {
                     done();
                     if (q('sciWaiting').classList.contains('hide')) { q('sciResult').focus({ preventScroll: true }); }

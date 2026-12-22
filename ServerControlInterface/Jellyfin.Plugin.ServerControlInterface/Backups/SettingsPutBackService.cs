@@ -96,15 +96,28 @@ public sealed class SettingsPutBackService
         }
     }
 
-    /// <summary>Forgets what waits, or what the last one came to. What is back already stays.</summary>
-    public void Forget()
+    /// <summary>
+    /// Forgets a request, waiting or done; what is back already stays. False when another is there now, or it isn't as whoever
+    /// asks last saw it (a page left open): nothing is forgotten then. Null when there is none.
+    /// </summary>
+    /// <param name="id">Which request.</param>
+    /// <param name="done">Whether it was done when last seen.</param>
+    public bool? Forget(string id, bool done)
     {
         lock (_lock)
         {
-            if (File.Exists(_file)) // its folder is made with the first copy
+            if (Current() is not { } request)
             {
-                File.Delete(_file);
+                return null;
             }
+
+            if (request.Id != id || request.DoneUtc is not null != done)
+            {
+                return false;
+            }
+
+            File.Delete(_file);
+            return true;
         }
     }
 
@@ -112,14 +125,16 @@ public sealed class SettingsPutBackService
     /// As Jellyfin begins to stop: whether something waits. Noted as cut short from here on, for a stop that is killed at any
     /// point before <see cref="Stopped"/> has done it.
     /// </summary>
-    public bool Stopping()
+    public bool Stopping(CancellationToken cancellationToken)
     {
         lock (_lock)
         {
-            if (Plugin.StandsAside || Current() is not { DoneUtc: null } request)
+            if (Current() is not { DoneUtc: null } request)
             {
                 return false;
             }
+
+            cancellationToken.ThrowIfCancellationRequested(); // read too late: the stop has gone on
 
             request.Missed = SettingsPutBackRequest.CutShort;
             JsonStateFile.Write(_file, request, _logger);
@@ -171,26 +186,26 @@ public sealed class SettingsPutBackService
             return;
         }
 
+        if (!Save(request))
+        {
+            return; // nor could what becomes of the files be: the next stop would write them again, over newer changes
+        }
+
         var now = await NowAsync(cancellationToken).ConfigureAwait(false);
         var copy = _store.Open(request.Backup);
-        try
+        var saved = _store.List().FirstOrDefault() is { } newest ? _store.Read(newest) : null; // the settings as they were: the copy just made, or the same
+        foreach (var file in request.Files.Where(f => f.State == SettingsPutBackFile.Waiting))
         {
-            foreach (var file in request.Files.Where(f => f.State == SettingsPutBackFile.Waiting))
+            cancellationToken.ThrowIfCancellationRequested();
+            // Asked again: a request a stop missed can wait across an update of Jellyfin, or a plugin's removal.
+            file.Why = copy is null ? SettingsBackupChoice.Damaged : SettingsPutBackRules.Blocked(file.Path, copy.Manifest, copy.Files, now) ?? Write(file, copy.Files[file.Path], now, saved);
+            file.State = file.Why is null ? SettingsPutBackFile.Back : SettingsPutBackFile.Failed;
+            if (!Save(request)) // each as it is done: a stop killed here goes on after it at the next
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                // Asked again: a request a stop missed can wait across an update of Jellyfin, or a plugin's removal.
-                file.Why = copy is null ? SettingsBackupChoice.Damaged
-                    : SettingsPutBackRules.Blocked(file.Path, copy.Manifest, copy.Files, now)
-                    ?? (Write(file.Path, SettingsPutBackRules.Content(file.Path, copy.Files[file.Path], now)) ? null : SettingsPutBackFile.NotWritten);
-                file.State = file.Why is null ? SettingsPutBackFile.Back : SettingsPutBackFile.Failed;
-                Save(request); // each as it is done: a stop killed here goes on after it at the next
+                File.Delete(_file);
+                _logger.LogError("Server Control Interface: stopped putting settings back after {Path}, as what is done can't be saved", file.Path);
+                return;
             }
-        }
-        finally
-        {
-            // Jellyfin keeps every library's options in a static, which its own restart doesn't clear (12.4's
-            // CollectionFolder.cs:35): it would go on with the old ones, and write them back.
-            CollectionFolder.OnCollectionFolderChange();
         }
 
         (request.DoneUtc, request.Missed) = (DateTime.UtcNow, null);
@@ -198,38 +213,65 @@ public sealed class SettingsPutBackService
         _logger.LogInformation("Server Control Interface: put back {Back} of {Count} settings files from {Backup}", request.Files.Count(f => f.State == SettingsPutBackFile.Back), request.Files.Count, request.Backup);
     }
 
-    private bool Write(string path, byte[] bytes)
+    // Writes a file where it goes; why not, or null when it is there.
+    private string? Write(SettingsPutBackFile file, byte[] then, SettingsNow now, SettingsBackupManifest? saved)
     {
         try
         {
-            AtomicFile.WriteSettings(SettingsFiles.FileOf(_paths, path), bytes);
-            return true;
+            var to = SettingsFiles.FileOf(_paths, file.Path);
+            if (File.Exists(to) && !(now.Files.TryGetValue(file.Path, out var bytes) && saved?.Files.Find(f => f.Path == file.Path)?.Sha256 == SettingsBackupStore.Checksum(bytes)))
+            {
+                // The copy made first left it out (over 5 MB, or not whole), or it was saved since: writing over it would lose it.
+                var aside = Path.Combine(_store.Folder, "replaced", file.Path);
+                Directory.CreateDirectory(Path.GetDirectoryName(aside)!); // under the copies' folder, which only this account can read
+                File.Copy(to, aside, true);
+                file.SetAside = true;
+            }
+
+            AtomicFile.WriteSettings(to, SettingsPutBackRules.Content(file.Path, then, now));
+            if (file.Path.StartsWith(SettingsFiles.LibrariesPrefix, StringComparison.Ordinal))
+            {
+                // Jellyfin keeps every library's options in a static, which its own restart doesn't clear (12.4's
+                // CollectionFolder.cs:35): it would go on with the old ones, and write them back. Here and not at the end,
+                // which a later file on a drive that doesn't answer can keep from coming.
+                CollectionFolder.OnCollectionFolderChange();
+            }
+
+            return null;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Server Control Interface: couldn't put back {Path}", path);
-            return false;
+            _logger.LogError(ex, "Server Control Interface: couldn't put back {Path}", file.Path);
+            return SettingsPutBackFile.NotWritten;
         }
     }
 
-    private void Save(SettingsPutBackRequest request)
+    private bool Save(SettingsPutBackRequest request)
     {
         lock (_lock)
         {
-            JsonStateFile.Write(_file, request, _logger);
+            return JsonStateFile.Write(_file, request, _logger);
         }
     }
 
     private async Task<SettingsNow> NowAsync(CancellationToken cancellationToken)
     {
-        // Of a plugin with several versions on the disk, the one that runs.
+        // Of a plugin with several versions on the disk, the one that runs. One that doesn't run doesn't say which its settings
+        // file is: also known by its assemblies, as the file is named after its own unless the plugin says otherwise.
         var plugins = (Plugin.Installed(_plugins) ?? throw new InvalidOperationException("Jellyfin's list of plugins keeps changing"))
             .Where(p => p.Manifest.Status != PluginStatus.Deleted)
             .OrderByDescending(p => p.Instance is not null).ThenByDescending(p => p.Version)
             .DistinctBy(p => p.Id)
-            .Select(SettingsBackupPlugin.Of)
+            .SelectMany(p => p.Instance is not null ? new[] { SettingsBackupPlugin.Of(p) } : p.DllFiles.Select(d => Off(p, d)).Prepend(SettingsBackupPlugin.Of(p)))
             .ToList();
         var (files, _) = await SettingsFiles.ReadAsync(_paths, cancellationToken).ConfigureAwait(false);
         return new SettingsNow(_host.ApplicationVersionString, plugins, SettingsFiles.Libraries(_paths).ToHashSet(StringComparer.Ordinal), files.ToDictionary(f => f.Path, f => f.Bytes, StringComparer.Ordinal));
+    }
+
+    private static SettingsBackupPlugin Off(LocalPlugin plugin, string dll)
+    {
+        var off = SettingsBackupPlugin.Of(plugin);
+        off.File = Path.ChangeExtension(Path.GetFileName(dll), ".xml");
+        return off;
     }
 }

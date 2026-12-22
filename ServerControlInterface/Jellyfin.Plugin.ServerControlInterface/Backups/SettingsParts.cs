@@ -35,7 +35,8 @@ public static class SettingsParts
         if (path.StartsWith(SettingsFiles.ConfigPrefix, StringComparison.Ordinal))
         {
             var known = Array.FindIndex(ServerFiles, f => string.Equals(f.File, file, StringComparison.OrdinalIgnoreCase));
-            return known >= 0 ? (known, ServerFiles[known].Name) : (100, file);
+            // Placed by its name: two files can be one part.
+            return known >= 0 ? (Array.FindIndex(ServerFiles, f => f.Name == ServerFiles[known].Name), ServerFiles[known].Name) : (100, file);
         }
 
         if (path.StartsWith(SettingsFiles.LibrariesPrefix, StringComparison.Ordinal))

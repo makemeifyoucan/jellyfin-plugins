@@ -41,8 +41,8 @@ const PARTS = {
 };
 // What waits, or came of it: each file's state and why, or two waiting.
 const request = (more, ...states) => Object.assign({
-    Backup: 'f', CopyUtc: '2026-12-22T12:30:00Z', DoneUtc: null, Missed: null,
-    Files: (states.length ? states : [['waiting'], ['waiting']]).map(([State, Why], i) => ({ Path: 'p' + i, Part: ['General', 'DogEar', 'Old <b>', 'Film'][i], State, Why: Why || null }))
+    Id: 'r1', Backup: 'f', CopyUtc: '2026-12-22T12:30:00Z', DoneUtc: null, Missed: null,
+    Files: (states.length ? states : [['waiting'], ['waiting']]).map(([State, Why], i) => ({ Path: 'p' + i, Part: ['General', 'DogEar', 'Old <b>', 'Film'][i], State, Why: Why || null, SetAside: Why === 'aside' }))
 }, more);
 const clone = x => JSON.parse(JSON.stringify(x));
 
@@ -260,7 +260,7 @@ run(async () => {
         doc.querySelector('#sciForget').click();
         await until(() => waiting.classList.contains('hide'));
         await wait(5);
-        check('Cancel: gone, and said', shown.calls.join() === 'DELETE Backups/PutBack,DELETE Backups/PutBack' && /^Cancelled/.test(text('sciResult')), shown.calls.join());
+        check('Cancel: gone, and said', shown.calls.join() === 'DELETE Backups/PutBack/r1?done=false,DELETE Backups/PutBack/r1?done=false' && /^Cancelled/.test(text('sciResult')), shown.calls.join());
         for (const [status, words] of [[409, /waits to be put back already/], [404, /gone, or damaged/], [400, /changed meanwhile/], [500, /Try again/], [0, /Try again/]]) {
             button('putback', 'f').click();
             await until(form);
@@ -293,11 +293,22 @@ run(async () => {
         check('after the restart: what was put back, when and from which copy, and what wasn\'t, with why', lines().length === 3 && /^Put back .*23.*2026.*: General, Film, from the copy made .*22.*2026.*\.$/.test(lines()[0]) &&
             lines()[1] === '!Not put back: DogEar (it couldn\'t be written: the server\'s log says why).' && lines()[2] === '!Not put back: Old <b> (no longer on this server).' && !doc.querySelector('#sciWaitingText b'), lines().join('\n'));
         check('...nothing to restart for, and it can be dismissed', doc.querySelector('#sciRestart').classList.contains('hide') && text('sciForget').trim() === 'Dismiss');
+        shown.refuse = 409; // another administrator asked for something meanwhile
+        shown.list = Object.assign({}, some, { PutBack: request() });
+        doc.querySelector('#sciForget').click();
+        await until(() => /^Waiting for a restart/.test(text('sciWaitingText')));
+        await wait(5);
+        check('Dismiss on a page that is out of date: which request it showed is sent, and what is there now is shown', shown.calls.join() === 'DELETE Backups/PutBack/r1?done=true' && /had changed on the server/.test(text('sciResult')) && text('sciForget').trim() === 'Cancel', shown.calls.join() + text('sciResult'));
+        shown.refuse = null;
+        shown.calls.length = 0;
         const again = async more => { shown.list = Object.assign({}, some, { PutBack: more }); doc.querySelector('#SciBackupsPage').dispatchEvent(new w.Event('pageshow')); await wait(10); };
         await again(request({ Missed: 'copy' }));
         check('a stop that couldn\'t copy the settings first: said, still waiting', lines().length === 2 && /^Waiting for a restart/.test(lines()[0]) && /couldn't be copied first/.test(lines()[1]) && !doc.querySelector('#sciRestart').classList.contains('hide'), lines().join('\n'));
         await again(request({ Missed: 'cut' }, ['back'], ['waiting']));
         check('a stop cut short part of the way: what is back already, and what waits', /^Waiting for a restart: DogEar,/.test(lines()[0]) && /ended before it was done/.test(lines()[1]) && lines()[2] === 'Back already: General.', lines().join('\n'));
+        await again(request({ DoneUtc: '2026-12-23T10:00:00Z' }, ['back', 'aside'], ['back']));
+        check('what the copy made first doesn\'t have: where it was set aside', lines().length === 2 && lines()[1] === `What was there of General isn't in the copy made first, so it was set aside, in ${FOLDER} under “replaced”.`, lines().join('\n'));
+        await again(request());
         // Restart…: the plugin's dialog; without it (turned off, or its script missing), a plain question.
         let dialog = 0, questions = 0;
         w.ServerControlInterface = { openRestartDialog: () => { dialog++; } };

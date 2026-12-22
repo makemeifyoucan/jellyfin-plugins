@@ -79,15 +79,7 @@ public sealed class SettingsBackupStore
             var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             foreach (var file in manifest.Files.Where(f => f.Size <= SettingsFiles.MaxSize))
             {
-                if (zip.GetEntry(file.Path) is not { } packed || packed.Length != file.Size)
-                {
-                    continue;
-                }
-
-                using var stream = packed.Open();
-                var bytes = new byte[file.Size];
-                stream.ReadExactly(bytes);
-                if (Checksum(bytes) == file.Sha256)
+                if (Unpack(zip, file) is { } bytes)
                 {
                     files[file.Path] = bytes;
                 }
@@ -164,7 +156,28 @@ public sealed class SettingsBackupStore
         return automatic.Skip(KeepNewest).Except(monthly).ToList();
     }
 
-    private static string Checksum(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+    // A file of a copy, or null when it isn't what was copied: damage to it leaves the others.
+    private static byte[]? Unpack(ZipArchive zip, SettingsBackupFile file)
+    {
+        try
+        {
+            if (zip.GetEntry(file.Path) is not { } packed || packed.Length != file.Size)
+            {
+                return null;
+            }
+
+            using var stream = packed.Open();
+            var bytes = new byte[file.Size];
+            stream.ReadExactly(bytes);
+            return Checksum(bytes) == file.Sha256 ? bytes : null;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    internal static string Checksum(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
     private static void Add(ZipArchive zip, string name, byte[] bytes)
     {

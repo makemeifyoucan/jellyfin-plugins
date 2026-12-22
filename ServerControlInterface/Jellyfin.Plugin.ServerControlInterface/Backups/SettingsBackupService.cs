@@ -61,7 +61,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     {
         // Begun with the stop, and waited for in StopAsync: waiting here would hold back everything else that hears of the
         // stop (Jellyfin's word to its clients, RestartService's note of when it was).
-        _lifetime.ApplicationStopping.Register(() => _stopCopy = Task.Run(() => TryAsync(_putBack.Stopping() ? SettingsBackupManifest.PutBack : SettingsBackupManifest.Stop, null)));
+        _lifetime.ApplicationStopping.Register(() => _stopCopy = TryAsync(SettingsBackupManifest.Stop, null));
 
         // Every service has stopped by then, and the next start hasn't begun, also in Jellyfin's own restart (12.4's
         // Program.cs:145-163): what is written here is what it reads. StopAsync has waited for the copy.
@@ -99,7 +99,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
         var wait = kind switch
         {
             SettingsBackupManifest.Install => InstallWait,
-            SettingsBackupManifest.Stop or SettingsBackupManifest.PutBack => StopWait,
+            SettingsBackupManifest.Stop => StopWait,
             _ => AskedWait
         };
         using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -119,6 +119,11 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
         await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (kind == SettingsBackupManifest.Stop && _putBack.Stopping(cancellationToken))
+            {
+                kind = SettingsBackupManifest.PutBack;
+            }
+
             var (files, leftOut) = await SettingsFiles.ReadAsync(_paths, cancellationToken).ConfigureAwait(false);
             if (files.Count == 0)
             {

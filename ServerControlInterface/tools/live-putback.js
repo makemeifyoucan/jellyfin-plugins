@@ -40,6 +40,10 @@ async function write(to) {
 }
 const all = words => ({ name: words, tmdb: words, library: words });
 const report = () => api('GET', '/ServerControlInterface/Backups', { token });
+async function forget() {
+    const p = (await report()).PutBack;
+    if (p) { await api('DELETE', `/ServerControlInterface/Backups/PutBack/${p.Id}?done=${!!p.DoneUtc}`, { token }); }
+}
 const told = p => (p ? `${p.DoneUtc ? 'done' : 'waits'} ${p.Missed}: ${p.Files.map(f => `${f.Part} ${f.State} ${f.Why || ''}`).join(', ')}` : 'none');
 
 // Asks for the three parts of a copy, without the page.
@@ -97,12 +101,12 @@ async function restartFromThePage(page, form) {
 }
 
 async function first() {
-    for (const [method, url] of [['GET', '/x/Parts'], ['POST', '/x/PutBack'], ['DELETE', '/PutBack']]) {
+    for (const [method, url] of [['GET', '/x/Parts'], ['POST', '/x/PutBack'], ['DELETE', '/PutBack/x?done=true']]) {
         const r = await raw(method, '/ServerControlInterface/Backups' + url);
         check(`${method} Backups${url} without signing in is refused`, r.status === 401, r.status);
     }
     liveMovies();
-    await api('DELETE', '/ServerControlInterface/Backups/PutBack', { token }); // what an earlier run left
+    await forget(); // what an earlier run left
     const kept = await read();
     fs.writeFileSync(path.join(out, 'putback.json'), JSON.stringify(kept));
     await write(all(WAS));
@@ -128,7 +132,7 @@ async function first() {
             const file = path.join(out, 'putback.json');
             await write(JSON.parse(fs.readFileSync(file, 'utf8')));
             fs.unlinkSync(file);
-            await api('DELETE', '/ServerControlInterface/Backups/PutBack', { token });
+            await forget();
         } else {
             await first();
         }

@@ -97,13 +97,12 @@ public sealed class SettingsBackupsController : ControllerBase
         };
 
     /// <summary>Cancels what waits to be put back, or forgets what the last one came to.</summary>
-    [HttpDelete("Backups/PutBack")]
-    public ActionResult Forget()
+    [HttpDelete("Backups/PutBack/{id}")]
+    public ActionResult Forget([FromRoute] string id, [FromQuery] bool done)
     {
         try
         {
-            _putBack.Forget();
-            return NoContent();
+            return _putBack.Forget(id, done) switch { true => NoContent(), false => Conflict(), _ => NotFound() };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -248,6 +248,9 @@ isn't, with why.
   cleaned up, and can't be deleted.
 - When the settings as they are can't be copied first, or the stop is cut short (Docker kills Jellyfin 10 seconds after
   asking it to stop, unless told otherwise), it keeps waiting, says so, and the next stop goes on with it.
+- What is there now and isn't in the copy made first (a file over 5 MB, or one that isn't whole) is set aside before it is
+  written over, in the copies' folder under `replaced`; the page says so. The next one set aside from the same place
+  replaces it.
 - **By hand**, when Jellyfin doesn't start: stop it, and unzip what you need from a copy into Jellyfin's data folder. A
   copy's folders (`config`, `root/default`, `plugins/configurations`) are named as in a data folder laid out by default;
   Docker's `/config` is one; a server that keeps its configuration elsewhere (a Debian or Ubuntu package in
@@ -333,7 +336,8 @@ and whether it turns off by itself (in 1, 2, 4 or 8 hours, or a day). Then **Tur
   (`settings-backup.json`). A file Jellyfin is writing as it is read is read again; an automatic copy is compared with the
   newest by those checksums and versions. The copies aren't kept beside the plugins' settings because Jellyfin 12.4 can
   delete that whole folder as it starts, when the path of its data folder has an underscore (`jellyfin #17699`).
-- What waits to be put back is in `data/ServerControlInterface/put-back.json`, saved again after each file. The files are
+- What waits to be put back is in `data/ServerControlInterface/put-back.json`, saved again after each file; when it
+  can't be, no more is written. The files are
   written when the host says every service has stopped, before Jellyfin's own restart starts it again in the same
   process. That restart keeps each library's options in memory (12.4's `CollectionFolder.cs:35`), so the plugin clears them.
 - The side panel: Jellyfin 12.4 lists every plugin's pages under Plugins, whatever section they ask for. The page script
