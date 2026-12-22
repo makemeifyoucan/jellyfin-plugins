@@ -7278,8 +7278,11 @@
     // own code has run, or null for one that doesn't count.
     function earlyPauseCommand(pm, name, player) {
         var current = pm.getCurrentPlayer();
-        if (pm.syncPlayEnabled || (current ? !pausePlayer(current) || (player && player !== current) : player && !pausePlayer(player))) {
+        if (pm.syncPlayEnabled) {
             return null;
+        }
+        if (current ? !pausePlayer(current) || (player && player !== current) : player && !pausePlayer(player)) {
+            return null; // another player current, or named
         }
         if (name !== 'playPause') {
             return name === 'pause';
@@ -7321,9 +7324,14 @@
         ['pause', 'unpause', 'playPause'].forEach(function (name) {
             chainMethod(pm, name, function (method) {
                 return function (player) {
-                    var next = attempt('playbackManager.' + name, earlyPauseCommand, [pm, name, player]);
+                    var next = null;
+                    try { // not attempt(): one less call at each command
+                        next = earlyPauseCommand(pm, name, player);
+                    } catch (e) {
+                        hookFailed('playbackManager.' + name, e); // the command goes on all the same
+                    }
                     var result = method.apply(this, arguments);
-                    if (next === true || next === false) {
+                    if (next !== null) {
                         pauseWanted = pausedBefore = next;
                     }
                     return result;
