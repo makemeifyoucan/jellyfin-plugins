@@ -5800,7 +5800,69 @@ Check("bookmark note: cut without splitting a character", cappedMarks.Any(b => b
 Check("chapter title: cut without splitting a character",
     svc.EditChapters(edBook, new[] { Ce(0, 0, new string('b', 199) + "😀") }) is null && svc.GetChapters(edBook, out _)[0].Title == new string('b', 199), svc.GetChapters(edBook, out _)[0].Title.Length.ToString());
 
-foreach (var made in copyFiles.Concat(noLength).Concat(firstUnmeasured).Concat(lastUnmeasured))
+// An edit that empties the title: the plugin shows the folder's again, and so does Jellyfin. Found, Jellyfin's own pages
+// went on showing the edited one.
+var emptiedFile = Ab($"{Root}/Nghi Vo/Sleep/sleep.m4b", 60, mixed: false, name: "Sleep"); emptiedFile.Size = 93_200_001;
+allItems.Add(emptiedFile);
+index.Invalidate();
+await svc.EditAsync(index.FindByAnyId(emptiedFile.Id)!, new EditRequest { Title = "Don't Sleep", Author = "Nghi Vo" }, default);
+index.Invalidate();
+var emptiedEdited = (emptiedFile.Name, index.FindByAnyId(emptiedFile.Id)!.Title);
+await svc.EditAsync(index.FindByAnyId(emptiedFile.Id)!, new EditRequest { Title = "", Author = "Nghi Vo" }, default);
+index.Invalidate();
+Check("edit that empties the title: the folder's again, in Jellyfin too",
+    emptiedEdited == ("Don't Sleep", "Don't Sleep") && (emptiedFile.Name, index.FindByAnyId(emptiedFile.Id)!.Title) == ("Sleep", "Sleep"),
+    $"{emptiedEdited} {emptiedFile.Name} {index.FindByAnyId(emptiedFile.Id)!.Title}");
+// An edit whose request ended while it waited for another write. Found, it was saved all the same.
+var endedSaves = SavesOf(emptiedFile.Id);
+var endedKey = index.FindByAnyId(emptiedFile.Id)!.Key;
+string endedEdit;
+using (var ended = new CancellationTokenSource())
+{
+    var otherHeld = HoldPeople(cutFile.Id);
+    var otherWrite = svc.EditAsync(index.FindByAnyId(cutFile.Id)!, new EditRequest { Title = "Dawn", Author = "Octavia E. Butler" }, default);
+    await otherHeld.Reached.Task;
+    var waitingEdit = svc.EditAsync(index.FindByAnyId(emptiedFile.Id)!, new EditRequest { Title = "Too Late", Author = "Nghi Vo" }, ended.Token);
+    endedEdit = waitingEdit.IsCompleted ? "didn't wait, " : string.Empty;
+    ended.Cancel();
+    otherHeld.Gate.SetResult();
+    await otherWrite;
+    try
+    {
+        await waitingEdit;
+        endedEdit += "ran";
+    }
+    catch (OperationCanceledException)
+    {
+        endedEdit += "stopped";
+    }
+}
+
+Check("edit whose request ended as it waited for another write: nothing saved, nor recorded", endedEdit == "stopped" && SavesOf(emptiedFile.Id) == endedSaves && overrides.Get(endedKey) is { Title: null },
+    $"{endedEdit} {SavesOf(emptiedFile.Id) - endedSaves}");
+
+// A cover from an address that gives no image, or doesn't answer in time: refused with a reason the page shows. Found,
+// the exception went on to Jellyfin, which answers 500 with no reason.
+async Task<string> FromUrl(string url)
+{
+    try
+    {
+        return await abandonEdits.ImageFromUrl(cutBook.Id, new ImageUrlRequest { Url = url }, default) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult { Value: string why } ? why : "no reason";
+    }
+    catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException)
+    {
+        return "threw " + ex.GetType().Name;
+    }
+}
+
+var hugeWhy = await FromUrl($"https://{ImageHosts.Huge}/c.jpg");
+imageHosts.Hanging = "slow.example.org";
+var slowWhy = await FromUrl("https://slow.example.org/c.jpg");
+imageHosts.Hanging = null;
+Check("cover from an address that can't be read, or doesn't answer in time: 400 with the reason",
+    hugeWhy.StartsWith("No image could be read from that address: ", StringComparison.Ordinal) && slowWhy == "That address didn't answer in time", $"{hugeWhy} | {slowWhy}");
+
+foreach (var made in copyFiles.Concat(noLength).Concat(firstUnmeasured).Concat(lastUnmeasured).Append(emptiedFile))
 {
     allItems.Remove(made);
 }

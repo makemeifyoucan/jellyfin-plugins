@@ -58,8 +58,11 @@ public sealed partial class BookService
         {
             // The edit is recorded in its write, before the item is saved (ItemWrites): an Identify writing meanwhile
             // forgets the edits made before it, not this one, which is written after it; and a save Jellyfin fails
-            // still leaves the edit recorded.
-            await ItemWrites.RunAsync(_library, book.Representative, item => ApplyItemEditsAsync(item, book, req.Title, RecordEdit(book, req))).ConfigureAwait(false);
+            // still leaves the edit recorded. A request cut off while another write runs saves nothing either (ItemWrites).
+            // A title emptied is the folder's again (Edited), so the item gets that one: left alone, Jellyfin's own pages
+            // would go on showing the edited title.
+            var title = string.IsNullOrWhiteSpace(req.Title) ? book.FolderTitle : req.Title;
+            await ItemWrites.RunAsync(_library, book.Representative, item => ApplyItemEditsAsync(item, book, title, RecordEdit(book, req)), ct).ConfigureAwait(false);
         }
         finally
         {
