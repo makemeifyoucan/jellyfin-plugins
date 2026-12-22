@@ -88,8 +88,16 @@ public sealed partial class PlaybackMonitor
             if (_startedOver.Count > 0 && e.Session is { } session && (book ??= _books.Index.FindByAnyId(e.Item.Id)) is { } stoppedBook
                 && _startedOver.TryGet((user.Id, session.Id, stoppedBook.Id), out var startOver) && startOver.OfPlayBefore(e.PlaySessionId))
             {
-                _books.PutBackJellyfinCopy(user, e.Item);
-                continue; // the play before a "Play from beginning" here, stopped late: its place was cleared
+                // The play before a "Play from beginning" here, stopped late: its place was cleared. With that play's id
+                // not known, this may be the new play's own Stop, after a stream change no report told of: Jellyfin's copy
+                // is left then, as it may be the listener's place. Known limit: if it was the play before's, its place is
+                // back where the plugin has no record of the file.
+                if (startOver.Before is not null)
+                {
+                    _books.PutBackJellyfinCopy(user, e.Item);
+                }
+
+                continue;
             }
 
             var prior = _store.Get(user.Id, e.Item.Id);

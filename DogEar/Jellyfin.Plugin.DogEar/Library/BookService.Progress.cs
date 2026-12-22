@@ -235,21 +235,30 @@ public sealed partial class BookService
     /// (a sentinel of ResumeCalculator's) dating nothing. Saved as a progress: a toggle to unplayed would make WatchState
     /// drop a record set since. The record is read last, after Jellyfin's copy, so a Mark played or unplayed, or a place
     /// set, while that copy is read isn't written over. Known limit: one landing between the record's read and the save
-    /// (no I/O there) is, until the next save.
+    /// (no I/O there) is, until the next save. A failure (Jellyfin's database busy) is logged and ends here: an exception
+    /// would leave the other listeners' share of the event undone, and fail a report's request (SessionManager.cs v12.4
+    /// line 961).
     /// </summary>
     public void PutBackJellyfinCopy(User user, BaseItem file)
     {
-        var ud = LiveUserData(user, file, out var live);
-        if (ud is null)
+        try
         {
-            return;
-        }
+            var ud = LiveUserData(user, file, out var live);
+            if (ud is null)
+            {
+                return;
+            }
 
-        var record = _store.Get(user.Id, file.Id);
-        ud.Played = record?.F ?? false;
-        ud.PlaybackPositionTicks = ud.Played ? 0 : record?.P ?? 0;
-        ud.LastPlayedDate = ResumeCalculator.Known(record?.T);
-        _userData.SaveUserData(user, live, ud, UserDataSaveReason.PlaybackProgress, CancellationToken.None);
+            var record = _store.Get(user.Id, file.Id);
+            ud.Played = record?.F ?? false;
+            ud.PlaybackPositionTicks = ud.Played ? 0 : record?.P ?? 0;
+            ud.LastPlayedDate = ResumeCalculator.Known(record?.T);
+            _userData.SaveUserData(user, live, ud, UserDataSaveReason.PlaybackProgress, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "DogEar couldn't put back Jellyfin's place in {Item}", file.Id);
+        }
     }
 
     // Clears Jellyfin's played flag, position and last played date, when there is something to clear.

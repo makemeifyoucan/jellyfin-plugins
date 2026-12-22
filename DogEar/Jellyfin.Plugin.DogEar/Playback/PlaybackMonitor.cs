@@ -228,8 +228,8 @@ public sealed partial class PlaybackMonitor : IHostedService
         Book? book = null; // looked up only when needed: listening to count, or a file finished
         var jumpPending = released || (jump is not null && Covers(jump, e.Item.Id, pos)); // the jump as it was before this report
         // Under the lock a Stop is handled under, and a start clears the place for a "Play from beginning" under: one
-        // handled at the same moment (each event on a task of its own, EventHelper.cs v12.4 line 24) comes wholly before
-        // this report's checks or wholly after its write.
+        // handled at the same moment (each on a task of its own, EventHelper.cs v12.4 line 24) comes wholly before this
+        // report's checks or wholly after its write.
         lock (_lateStop)
         {
             foreach (var user in e.Users)

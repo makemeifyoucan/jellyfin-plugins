@@ -3173,6 +3173,35 @@ Check("start over: a Mark unplayed while Jellyfin's copy is put back isn't undon
     afterMark is { Played: false, PlaybackPositionTicks: 0, LastPlayedDate: null } && store.Get(user.Id, againFiles[1].Id) is null,
     $"{afterMark.PlaybackPositionTicks} {afterMark.LastPlayedDate}");
 
+// The play before's id not known (none seen for 12 h, or DogEar restarted): the new play's Stop with an id not reported yet
+// (a seek in a transcode, stopped before the new stream's first report) can't be told from the play before's late one, so
+// it is skipped, but Jellyfin's copy, maybe the listener's real place, stays and is the place.
+ResetLateStop();
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-unknown-before");
+JellyfinSaves(againFiles[0], 20);
+Raise("PlaybackStopped", StopOf(againFiles[0], 20 * 60, "new-unknown-unreported"));
+Check("start over: a Stop that may be the new play's own, the play before's id not known, leaves Jellyfin's copy",
+    userData[(user.Id, againFiles[0].Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(20).Ticks && svc.GetResume(relisten, user).IsStarted,
+    $"{userData[(user.Id, againFiles[0].Id)].PlaybackPositionTicks} {svc.GetResume(relisten, user).IsStarted}");
+
+// Jellyfin's database busy as its copy is put back: the report or Stop is handled to its end all the same (a report's
+// exception would fail the client's request: SessionManager.cs 12.4 line 961).
+Raise("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-busy"));
+svc.AwaitStartOver(relisten, user, "dev1");
+Started(againFiles[0], playId: "new-busy");
+var busyThrew = "";
+foreach (var (evt, late) in new (string, object)[] { ("PlaybackProgress", Prog(againFiles[1], 10, playSessionId: "old-busy")), ("PlaybackStopped", StopOf(againFiles[1], 10 * 60, "old-busy")) })
+{
+    var read = false;
+    onReadUserData = () => { read = true; throw new InvalidOperationException("database is locked"); };
+    try { Raise(evt, late); }
+    catch (Exception ex) { busyThrew += $"{evt}: {ex.GetBaseException().Message}; "; }
+    if (!read) { busyThrew += $"{evt}: copy not put back; "; }
+    onReadUserData = null;
+}
+Check("start over: a failed put-back of Jellyfin's copy doesn't stop the report or Stop from being handled", busyThrew.Length == 0, busyThrew);
+
 // A client that keeps one play session id for consecutive plays: the new play's Stop is its own place.
 Raise("PlaybackProgress", Prog(againFiles[0], 9, playSessionId: "same-id"));
 svc.AwaitStartOver(relisten, user, "dev1");
