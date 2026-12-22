@@ -31,7 +31,7 @@ public sealed class FixRetirement
     /// <summary>Clean passes must come from this many devices: one device alone can't retire a fix for everyone.</summary>
     public const int DevicesNeeded = 2;
 
-    /// <summary>Without an administrator's report, this many users must say Jellyfin handled the bug.</summary>
+    /// <summary>Without an administrator's report, this many users must say Jellyfin handled the bug (<see cref="OneUser"/> and the settings page say "a second user").</summary>
     public const int UsersNeeded = 2;
 
     /// <summary>The most devices a check keeps track of; clean passes from further new devices are ignored.</summary>
@@ -41,7 +41,7 @@ public sealed class FixRetirement
     public static readonly TimeSpan WatchFor = TimeSpan.FromDays(30);
     public static readonly TimeSpan CleanSpacing = TimeSpan.FromHours(1);
 
-    // Why a check with enough evidence can still wait (FixState.NeedsAgreement).
+    // What a check with FixState.NeedsAgreement lacks, for its reason and the log (the settings page has its own words).
     private const string OneUser = "without an administrator's report or a second user's";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
@@ -193,9 +193,18 @@ public sealed class FixRetirement
     /// <param name="deviceId">The device's id, as Jellyfin's claims give it for the request (its Authorization header's, else its sign-in's): one device counts once an hour at most.</param>
     /// <param name="deviceName">The device's name, from the same claims, for the reason shown.</param>
     /// <param name="detail">What the device saw.</param>
-    /// <param name="by">Whose report it is; null for what the server saw by itself, which needs nobody to agree.</param>
+    /// <param name="by">Whose report it is.</param>
     /// <returns>False for an unknown fix or result.</returns>
-    public bool Record(string fix, string result, string? deviceId, string? deviceName, string? detail, Reporter? by = null)
+    public bool Report(string fix, string result, string? deviceId, string? deviceName, string? detail, Reporter by) =>
+        Take(fix, result, deviceId, deviceName, detail, by);
+
+    /// <summary>What the server saw by itself as it served a device: as <see cref="Report"/>, but nobody needs to agree.</summary>
+    /// <returns>False for an unknown fix or result.</returns>
+    public bool Record(string fix, string result, string? deviceId, string? deviceName, string? detail) =>
+        Take(fix, result, deviceId, deviceName, detail, null);
+
+    // by: whose report it is, null for the server's own.
+    private bool Take(string fix, string result, string? deviceId, string? deviceName, string? detail, Reporter? by)
     {
         var info = Find(fix);
         var read = CheckResult.Read(result);
@@ -227,14 +236,12 @@ public sealed class FixRetirement
                     // Only from a fix one look settles: one device alone can't retire a fix checked by clean passes.
                     case CheckResult.Fixed when info.Waiting is not null:
                         changed = Hear(s, by);
-                        if (!s.Agreed)
+                        if (s.Agreed)
                         {
-                            break;
+                            s.FixedOn = version;
+                            SetMode(info, s, FixMode.Retired, now, null, $"Jellyfin {version} handled it by itself{where}: retired");
                         }
 
-                        s.FixedOn = version;
-                        SetMode(info, s, FixMode.Retired, now, null, $"Jellyfin {version} handled it by itself{where}: retired");
-                        changed = true;
                         break;
                     case CheckResult.Clean when info.Waiting is null:
                         changed = CountClean(info, s, Key(deviceId ?? deviceName), by, version, now);
@@ -398,14 +405,7 @@ public sealed class FixRetirement
             return true;
         }
 
-        var user = Key(by.UserId);
-        if (s.Users.Contains(user))
-        {
-            return false;
-        }
-
-        s.Users.Add(user);
-        return true;
+        return s.Users.Add(Key(by.UserId));
     }
 
     private bool CountClean(FixInfo info, FixState s, string key, Reporter? by, string version, DateTime now)

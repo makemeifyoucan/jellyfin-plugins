@@ -197,7 +197,7 @@ public sealed class FixesController : ControllerBase
         }
 
         var by = new Reporter(User.FindFirstValue(Claims.UserId), User.IsInRole(Claims.Administrator));
-        var ok = _retirement.Record(fix, result, User.FindFirstValue(Claims.DeviceId), User.FindFirstValue(Claims.Device), report.Detail, by);
+        var ok = _retirement.Report(fix, result, User.FindFirstValue(Claims.DeviceId), User.FindFirstValue(Claims.Device), report.Detail, by);
         return ok ? NoContent() : BadRequest();
     }
 

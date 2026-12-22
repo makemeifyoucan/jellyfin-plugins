@@ -98,14 +98,14 @@ starts on a newer Jellyfin version than last time, each fix that is switched on 
 
 | Mode | The fix | What devices do | Ends |
 |---|---|---|---|
-| **Checking** | still on | report when the situation behind the bug comes up and Jellyfin handles it by itself (a *clean pass*), or when the bug happens | **5 clean passes on 2 different days, from at least 2 devices**, with no bug: *Watching*. **An administrator or two users** must say so (below). **The bug**: back *on* until the next upgrade. **Jellyfin fixed it**, where one look settles that (`fixed`, the subtitle fix's check): *Retired* once an administrator's device or two users' say so. **30 days** without enough clean passes: back *on*, checks end |
+| **Checking** | still on | report when the situation behind the bug comes up and Jellyfin handles it by itself (a *clean pass*), or when the bug happens | **5 clean passes on 2 different days, from at least 2 devices**, with no bug: *Watching* (whose word it takes: below). **The bug**: back *on* until the next upgrade. **Jellyfin fixed it**, where one look settles that (`fixed`, the subtitle fix's check): *Retired*, on the same word. **30 days** without enough clean passes: back *on*, checks end |
 | **Watching** | off | Jellyfin runs as it is; when the bug shows up anyway, the device reports it and switches the fix back on at once | **The bug**: back *on* for every device. **30 days** without it: *Retired* |
 | **Retired** | off | nothing: the script leaves it out | an admin turns it back on (*Turn back on*, or its switch off and on), or Jellyfin is downgraded below the version that handled the bug |
 
 Every check and watch has a fixed end, and nothing is checked between upgrades. A device counts once an hour at most
 (and sends a clean pass no more often; a check keeps track of 32 devices at most), and one device alone can't retire a
 fix checked by clean passes for everyone: with a single affected device (one LG TV, say) the check simply ends after 30
-days and the fix stays on. Only a fix one look settles (`native-subtitles`) can retire on one device's word, an administrator's.
+days and the fix stays on. Only a fix one look settles (`native-subtitles`) can retire on one device's word.
 
 Any signed-in user can post a report by hand, and name any device in the request's `Authorization` header. So reports
 that Jellyfin handled a bug (a clean pass, `fixed`) turn a fix off only when one of the check's came from an
@@ -217,9 +217,9 @@ What counts, for each fix:
 - `native-subtitles`: clean passes don't apply. Instead, once a page, one video reads subtitle styling as Jellyfin's own
   "Auto", to see what Jellyfin picks by itself in a Chromium browser on a computer. The browser's text track is the
   bug: the fix stays on, and is back from the next subtitle track on (that one video shows subtitles the browser's
-  way). Jellyfin's own subtitle element means Jellyfin fixed it (`fixed`): the fix is retired at once. It looks only
-  outside fullscreen, and three times a page at most. Meanwhile its *State* on the settings page shows what the check
-  waits for (the fix's `Waiting` in `Fixes.cs`) instead of a count.
+  way). Jellyfin's own subtitle element means Jellyfin fixed it (`fixed`): the fix is retired, on an administrator's
+  word or two users'. It looks only outside fullscreen, and three times a page at most. Meanwhile its *State* on the
+  settings page shows what the check waits for (the fix's `Waiting` in `Fixes.cs`) instead of a count.
 - `letter-bar`: a library's letter bar appearing with more letters than fit beside the library. Jellyfin keeping them
   inside (within the space, or scrolling) is a clean pass; running past it is the bug. It is measured without the
   fix's rule, so the check sees what Jellyfin does by itself.
@@ -482,7 +482,7 @@ helpers, then one section per fix in the same order, each ending with `FIXES['<i
 hooks; the comment that opens it maps the sections. `evidence` sends what a check saw: a clean pass at most once an hour
 per fix (the server counts no more), anything else once a page; the bug also brings a watched fix back on this device
 (`comeBack`), so its hooks repair from then on, and `fixed` (one look settled that Jellyfin handles the bug) has the fix
-stand down on this page as the server retires it. Comments are for people: the build drops whole-line ones from the
+stand down on this page (the server retires it once enough people say so). Comments are for people: the build drops whole-line ones from the
 script devices get, so they cost devices nothing. `Retirement/` holds the checks after upgrades, `Api/` the endpoints
 and the counts, `Web/` the page injection and the fixes' parts on the server.
 
@@ -620,7 +620,7 @@ counts the libraries whose scan was asked for, each for the device that added it
      `bug('<id>', detail)` when it happened, which tells it and returns whether to repair it; in watch mode
      (`watching('<id>')`) let Jellyfin's own code run until then (the bug brings the fix back on, so `repairing('<id>')`
      is true from then on); where one look leaves no doubt (as `native-subtitles`' does), `fixed('<id>', detail)` when
-     Jellyfin handled it by itself, which retires the fix at once on one device's word: such a fix has a `Waiting` in
+     Jellyfin handled it by itself, which retires the fix with no count or watch: such a fix has a `Waiting` in
      `Fixes.cs` (what the look waits for, shown in its *State*), and the server takes `fixed` only from a fix with one,
      and counts no clean passes for it; a fix that can't be checked without letting the bug happen isn't checked
      (`FixCatalog.None`)

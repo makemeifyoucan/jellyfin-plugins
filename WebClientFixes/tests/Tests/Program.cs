@@ -589,7 +589,8 @@ Check("api: parental-refusal's step-in and its bug are still a device's to repor
 var staleBefore = Count3("stale-player");
 Check("api: a step-ins report naming a fix made on the server alone and a device's: 400, the device's still counted", Controller(log3).AppliedAll(new List<AppliedReport> { new() { Fix = "sessions-hardware" }, new() { Fix = "stale-player" } }) is BadRequestResult && Count3("stale-player") == staleBefore + 1 && Count3("sessions-hardware") == 0, $"{Count3("stale-player") - staleBefore}");
 Check("0.10 api: the device's name from its sign-in", S(apiRetirement, "wake-audio").Reason!.Contains("on Test Phone: the audio output was still suspended", StringComparison.Ordinal), S(apiRetirement, "wake-audio").Reason);
-var status = (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2).Status().Result!).Value!;
+IReadOnlyList<FixStatus> Statuses(FixRetirement? x = null) => (IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2, x).Status().Result!).Value!;
+var status = Statuses();
 var spStatus = status.Single(x => x.Id == "stale-player");
 Check("0.10 api: status carries mode, end date, clean passes and the Jellyfin version", spStatus.Mode == "Checking" && spStatus.Until == now + FixRetirement.CheckFor && spStatus.Clean == 1 && spStatus.CleanDays == 1 && spStatus.CleanDevices == 1 && spStatus.JellyfinVersion == "12.5.0" && spStatus.AutoRetire && status.Single(x => x.Id == "wake-audio").Mode == "Active", $"{spStatus.Mode} {spStatus.Until} {spStatus.Clean} {spStatus.JellyfinVersion}");
 Check("0.17.1 api: status says what a one-look check waits for, and what a check needs (the page reads them)", status.Single(x => x.Id == "native-subtitles").Waiting == "a video with subtitles in a Chromium browser on a computer" && spStatus.Waiting is null && status.All(x => x.CleanNeeded == FixRetirement.CleanNeeded && x.DaysNeeded == FixRetirement.DaysNeeded && x.DevicesNeeded == FixRetirement.DevicesNeeded));
@@ -623,16 +624,13 @@ void SaysClean(FixRetirement x, string user, bool admin = false)
     Says(x, user, "wake-audio", "clean", "a", admin);
 }
 
-FixStatus Shown(FixRetirement x, string id) => ((IReadOnlyList<FixStatus>)((OkObjectResult)Controller(log2, x).Status().Result!).Value!).Single(f => f.Id == id);
+FixStatus Shown(FixRetirement x, string id) => Statuses(x).Single(f => f.Id == id);
 
 var look = Said("look");
 Check("said: one user's 'fixed' (taken, 204), again under another device's name: still checking", Says(look, "kid", "native-subtitles", "fixed") && Says(look, "kid", "native-subtitles", "fixed", "tablet") && S(look, "native-subtitles").Mode == FixMode.Checking, S(look, "native-subtitles").Mode.ToString());
 look = Retirement("said-look", clock: () => saidNow, logger: NullLogger.Instance);
 Says(look, "parent", "native-subtitles", "fixed");
 Check("said: ...a second user's, after a restart: retired", S(look, "native-subtitles").Mode == FixMode.Retired, S(look, "native-subtitles").Mode.ToString());
-var lookOld = Said("look-old");
-Says(lookOld, "kid", "native-subtitles", "jellyfin-own");
-Check("said: an older script's 'fixed' (jellyfin-own) from one user: still checking", S(lookOld, "native-subtitles").Mode == FixMode.Checking, S(lookOld, "native-subtitles").Mode.ToString());
 var lookAdmin = Said("look-admin");
 Says(lookAdmin, "admin", "native-subtitles", "fixed", admin: true);
 Check("said: an administrator's 'fixed': retired at once", S(lookAdmin, "native-subtitles").Mode == FixMode.Retired, S(lookAdmin, "native-subtitles").Mode.ToString());
@@ -649,16 +647,18 @@ Check("said: ...and a second user's: watched", S(kidOnly, "wake-audio").Mode == 
 var kidAndAdmin = Said("kid-admin");
 SaysClean(kidAndAdmin, "kid");
 Says(kidAndAdmin, "admin", "wake-audio", "clean", "tv", admin: true);
-Check("said: a check an administrator agreed with needs no one else", !Shown(kidAndAdmin, "wake-audio").NeedsAgreement);
 Check("said: ...or an administrator's: watched", S(kidAndAdmin, "wake-audio").Mode == FixMode.Watching, S(kidAndAdmin, "wake-audio").Mode.ToString());
 var adminOnly = Said("admin");
+Says(adminOnly, "kid", "native-subtitles", "fixed");
+Says(adminOnly, "admin", "stale-player", "clean", admin: true);
+Says(adminOnly, "kid", "stale-player", "clean", "tablet");
+Check("said: the status asks for no one else once an administrator has reported", Shown(adminOnly, "native-subtitles").NeedsAgreement && Shown(adminOnly, "stale-player") is { Mode: "Checking", Clean: 2, NeedsAgreement: false });
 SaysClean(adminOnly, "admin", admin: true);
 Check("said: an administrator's own five, on two days and more than one device: watched", S(adminOnly, "wake-audio").Mode == FixMode.Watching, S(adminOnly, "wake-audio").Mode.ToString());
 Check("said: the bug from one user brings a watched fix back", Says(adminOnly, "kid", "wake-audio", "bug") && S(adminOnly, "wake-audio").Mode == FixMode.Active);
 adminOnly.OnStartup(new Version(12, 7, 0), pconf);
 SaysClean(adminOnly, "kid");
 Check("said: an administrator's word is for its own check: the next upgrade's asks again", S(adminOnly, "wake-audio").Mode == FixMode.Checking, S(adminOnly, "wake-audio").Mode.ToString());
-
 
 var ranOut = Said("ran-out");
 SaysClean(ranOut, "kid");
@@ -671,8 +671,8 @@ Check("said: ...and one nobody reported in doesn't say that", S(ranOut, "stale-p
 // A check under way as the plugin updates: its file has no users (or, edited by hand, a null).
 foreach (var (name, users) in new[] { ("before", string.Empty), ("null", ", \"Users\": null") })
 {
-    Directory.CreateDirectory(Path.Combine(dir, "said-" + name));
-    File.WriteAllText(Path.Combine(dir, "said-" + name, "retirement.json"), "{\"LastJellyfinVersion\": \"12.6.0\", \"Fixes\": {\"wake-audio\": {\"Mode\": \"Checking\", \"Until\": \"2099-12-31T10:00:00Z\", \"Clean\": 4, \"CleanDays\": [\"2027-01-01\"], \"LastCleanByDevice\": {\"A\": \"2027-01-01T10:00:00Z\"}" + users + "}}}");
+    var saidDir = Directory.CreateDirectory(Path.Combine(dir, "said-" + name)).FullName;
+    File.WriteAllText(Path.Combine(saidDir, "retirement.json"), "{\"LastJellyfinVersion\": \"12.6.0\", \"Fixes\": {\"wake-audio\": {\"Mode\": \"Checking\", \"Until\": \"2099-12-31T10:00:00Z\", \"Clean\": 4, \"CleanDays\": [\"2027-01-01\"], \"LastCleanByDevice\": {\"A\": \"2027-01-01T10:00:00Z\"}" + users + "}}}");
     var before = Retirement("said-" + name, clock: () => saidNow, logger: NullLogger.Instance);
     Says(before, "kid", "wake-audio", "clean");
     var asked = S(before, "wake-audio").Mode;

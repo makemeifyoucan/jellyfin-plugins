@@ -259,8 +259,8 @@
         return repairing(fix);
     }
 
-    // Checking, one look settled that Jellyfin handles the bug by itself: reported (the server retires the fix at once,
-    // for a fix with a Waiting in Fixes.cs), and the fix stands down on this page from now on.
+    // Checking, one look settled that Jellyfin handles the bug by itself: reported (the server retires the fix,
+    // for one with a Waiting in Fixes.cs, on an administrator's word or two users'), and the fix stands down on this page from now on.
     function fixed(fix, detail) {
         if (checking(fix)) {
             evidence(fix, 'fixed', detail);

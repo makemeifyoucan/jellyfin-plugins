@@ -52,15 +52,15 @@ public sealed class FixState
     public bool Trusted { get; set; }
 
     /// <summary>Gets or sets the other users whose devices said so during the current check (hashes of their ids; no more are added once <see cref="Agreed"/>).</summary>
-    public List<string> Users { get; set; } = new();
+    public HashSet<string> Users { get; set; } = new();
 
     /// <summary>Gets a value indicating whether enough people say Jellyfin handled the bug: an administrator, or two users.</summary>
     [JsonIgnore]
     public bool Agreed => Trusted || Users.Count >= FixRetirement.UsersNeeded;
 
-    /// <summary>Gets a value indicating whether the current check has reports that Jellyfin handled the bug, but not from enough people.</summary>
+    /// <summary>Gets a value indicating whether someone's device said Jellyfin handled the bug, and an administrator's or a second user's must still agree.</summary>
     [JsonIgnore]
-    public bool NeedsAgreement => Mode == FixMode.Checking && !Agreed && (Clean > 0 || Users.Count > 0);
+    public bool NeedsAgreement => Users.Count > 0 && !Agreed;
 
     /// <summary>Gets or sets why the fix is in its mode, in words for the settings page and log.</summary>
     public string? Reason { get; set; }
@@ -77,13 +77,10 @@ public sealed class FixState
         CleanDays = new List<string>(CleanDays),
         LastCleanByDevice = new Dictionary<string, DateTime>(LastCleanByDevice),
         Trusted = Trusted,
-        Users = new List<string>(Users),
+        Users = new HashSet<string>(Users),
         Reason = Reason
     };
 }
-
-/// <summary>Whose check report it is, from claims Jellyfin takes from the sign-in's token: unlike the device's, a request's header can't set them.</summary>
-public sealed record Reporter(string? UserId, bool IsAdministrator);
 
 /// <summary>retirement.json.</summary>
 public sealed class RetirementData
