@@ -5284,10 +5284,13 @@ run(async () => {
         doc.querySelector('.abp-shelf .abp-card .cardText-first').click();
         await wait(300);
         doc.querySelector('.abp-book [data-chapter="2"]').click();
+        doc.querySelector('.abp-book [data-chapter="1"]').focus(); // a TV remote or the keyboard, moving on
         await wait(14700);
         const sent = castSent(calls, 'sessB').some(m => m.op === 'play'), gets = () => calls.filter(c => c.path === 'Audiobooks/Books/book1').length, before = gets();
         await wait(600);
         check('cast: a chapter sent there that starts nothing: the book is loaded again here', sent && gets() > before, { sent, before, after: gets() });
+        const on = doc.activeElement;
+        check('cast: ... and the page drawn again keeps the focus on the chapter it was on', on.getAttribute('data-chapter') === '1' && !!on.closest('.abp-book'), on.outerHTML.slice(0, 100));
         w.close();
     }
 

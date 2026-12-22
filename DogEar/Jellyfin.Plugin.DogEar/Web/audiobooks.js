@@ -4761,7 +4761,8 @@
 
     // The focus back on what opened a closing dialog (TV layout: takeFocus); when that was drawn again meanwhile, on
     // the same thing in the nearest of its containers still on the page.
-    function giveFocusBack(d) {
+    // still: without scrolling to it.
+    function giveFocusBack(d, still) {
         var to = d.opener;
         if (to && !to.isConnected) {
             // What it is: its key, inside its card or row's (the removed markup still holds both).
@@ -4771,7 +4772,7 @@
             to = key && host && host.querySelector(key);
         }
         if (to && to !== document.body) {
-            to.focus();
+            to.focus({ preventScroll: !!still });
         }
         d.opener = d.openerIn = null;
     }
@@ -6100,6 +6101,8 @@
             ]) +
             listSection('Chapters', chapterRowsHtml(d), 'abp-chapters') +
             (d.Bookmarks.length ? listSection('Bookmarks', bookmarkRowsHtml(d), 'abp-bookmarks') : '');
+        // Drawn again, the page keeps the focus where it was: a TV remote or the keyboard goes on from there.
+        var had = document.activeElement, focus = { opener: s.el.contains(had) ? had : null, openerIn: [s.el] };
         s.el.innerHTML = detailTopHtml({
             backdrop: imageUrl(b, 800),
             image: detailImageHtml(b),
@@ -6116,6 +6119,7 @@
                 (people.length ? '<div class="verticalSection detailVerticalSection emby-scroller-container abp-people">' +
                     rowHtml(L('People', 'People'), people.map(personCardHtml).join(''), { inPage: true }) + '</div>' : '')
         });
+        giveFocusBack(focus, true);
         var peopleRow = s.el.querySelector('.abp-people');
         if (peopleRow) {
             wireRow(peopleRow);
