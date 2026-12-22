@@ -36,7 +36,7 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
         _index = index;
         _processor = processor;
         _logger = logger;
-        _timer = new Timer(_ => _ = FlushAsync(), null, Timeout.Infinite, Timeout.Infinite);
+        _timer = new Timer(_ => _ = FlushLoggedAsync(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -132,13 +132,13 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
         }
 
         var books = found.DistinctBy(b => b.Id).ToList();
-        var processed = 0;
+        var processed = new List<string>();
         foreach (var book in books)
         {
             try
             {
                 await _processor.ProcessAsync(book, false, CancellationToken.None).ConfigureAwait(false);
-                processed++;
+                processed.Add(book.Title);
             }
             catch (Exception ex)
             {
@@ -146,13 +146,26 @@ public sealed class NewBookWatcher : IHostedService, IDisposable
             }
         }
 
-        if (processed > 0)
+        if (processed.Count > 0)
         {
             _index.Invalidate();
-            _logger.LogInformation("DogEar: processed {Count} new or moved book(s): {Titles}", processed, string.Join(", ", books.Select(b => b.Title)));
+            _logger.LogInformation("DogEar: processed {Count} new or moved book(s): {Titles}", processed.Count, string.Join(", ", processed));
         }
 
-        return processed;
+        return processed.Count;
+    }
+
+    // The timer's flush, which nothing waits for: its failure is logged here.
+    private async Task FlushLoggedAsync()
+    {
+        try
+        {
+            await FlushAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "DogEar: could not process the new books");
+        }
     }
 
     // The hold's end, or settings saved or read again: books queued meanwhile (a flush held back keeps them) are

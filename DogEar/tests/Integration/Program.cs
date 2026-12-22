@@ -5960,6 +5960,70 @@ Check("log: a Mark played just before a rename can still be taken back after it"
 Check("log: the part of a second heard before a rename counts after it", partSeconds == 1, partSeconds.ToString());
 movedLog.Dispose();
 
+// New books processed: the log names those that were. Found, it named one whose processing failed among them.
+var namedLines = new List<string>();
+var namedState = new ScanState(PathsAt(DataDirWith()), NullLogger<ScanState>.Instance);
+var namedChapters = Fake<IChapterManager>.Create((m, a) => m.Name == "GetChapters" && (Guid)a![0]! == emptiedFile.Id ? throw new OperationCanceledException("a file that fails") : Common(m, a) ?? Array.Empty<ChapterInfo>());
+var namedWatcher = new NewBookWatcher(library, index, new BookProcessor(MetaWith(new NotFoundHandler()), overrides, namedChapters, namedState, NullLogger<BookProcessor>.Instance), new Lines<NewBookWatcher>(namedLines));
+await namedWatcher.StartAsync(default);
+Raise("ItemAdded", new ItemChangeEventArgs { Item = emptiedFile });
+Raise("ItemAdded", new ItemChangeEventArgs { Item = copyFiles[2] });
+var namedCount = await namedWatcher.FlushAsync();
+await namedWatcher.StopAsync(default);
+Release(namedWatcher, namedState);
+var namedLine = namedLines.SingleOrDefault(l => l.Contains("processed", StringComparison.Ordinal) && l.StartsWith("Information", StringComparison.Ordinal));
+Check("new books: the log names the ones processed, not one that failed", namedCount == 1 && namedLine?.EndsWith(": Tiger", StringComparison.Ordinal) == true,
+    $"{namedCount} {string.Join(" | ", namedLines)}");
+
+// The daily check for new books in series, cut off at its second series (a Restart): the first's is kept. Found, nothing
+// was saved until every series was looked at, so the first look was made again and what came out meanwhile never showed.
+foreach (var (copy, asin) in new[] { (copyFiles[0], "B0CHILLS01"), (hp[1], "B0CSAGA002") })
+{
+    copy.SetProviderId(ProviderKeys.Audible, asin);
+}
+
+index.Invalidate();
+var cutNewsDir = DataDirWith();
+using (var cutNews = new CancellationTokenSource())
+{
+    var cutSeries = new HashSet<string>();
+    var cutAudible = new AnswerHandler(u =>
+    {
+        // Each series is asked for by its own book, whatever order they come in: the second one asked for cuts it off.
+        if (u.AbsolutePath.Split('/')[^1] is var asked && asked.StartsWith("B0C", StringComparison.Ordinal) && !asked.EndsWith("SERIES", StringComparison.Ordinal) && cutSeries.Add(asked) && cutSeries.Count == 2)
+        {
+            cutNews.Cancel();
+            throw new OperationCanceledException(cutNews.Token);
+        }
+
+        var name = asked == "B0CTIME001" ? "Children of Time" : asked == "B0CHILLS01" ? "Singing Hills" : "Saga";
+        return (System.Net.HttpStatusCode.OK, asked == "products" ? "{\"products\":[" + Product("B0CTIME001", "Book One", "2016-06-02") + "]}"
+            : asked.EndsWith("SERIES", StringComparison.Ordinal) ? "{\"product\":{\"relationships\":[" + Child("B0CTIME001", "1", "BK_A", 1) + "]}}"
+            : $$$"""{"product":{"asin":"{{{asked}}}","series":[{"asin":"B0CXSERIES","sequence":"1","title":"{{{name}}}"}]}}""");
+    });
+    ResponseCache.Clear();
+    var cutLookup = new SeriesLookup(new AudibleSource(Http(cutAudible), NullLogger<AudibleSource>.Instance), svc, NullLogger<SeriesLookup>.Instance);
+    var cutCheck = new NewInSeries(cutLookup, svc, everyone, PathsAt(cutNewsDir), NullLogger<NewInSeries>.Instance);
+    string cutEnd;
+    try
+    {
+        await cutCheck.CheckAsync(cutNews.Token);
+        cutEnd = "ran";
+    }
+    catch (OperationCanceledException)
+    {
+        cutEnd = "cut off";
+    }
+
+    var cutFileJson = Path.Combine(cutNewsDir, "Audiobooks", "new-in-series.json");
+    Check("new in series: cut off at the second series, the first is kept", cutEnd == "cut off" && File.Exists(cutFileJson) && File.ReadAllText(cutFileJson).Contains("\"Released\":[\"1\"]", StringComparison.Ordinal),
+        $"{cutEnd} {string.Join(",", cutSeries)} {(File.Exists(cutFileJson) ? File.ReadAllText(cutFileJson) : "no file")}");
+    Release(cutCheck);
+}
+
+hp[1].ProviderIds.Remove(ProviderKeys.Audible);
+ResponseCache.Clear();
+
 foreach (var made in copyFiles.Concat(noLength).Concat(firstUnmeasured).Concat(lastUnmeasured).Append(emptiedFile))
 {
     allItems.Remove(made);
