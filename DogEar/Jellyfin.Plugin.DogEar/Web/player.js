@@ -81,9 +81,8 @@
     var hub = window.__dogearPlayer = window.__dogearPlayer || {};
     hub.speeds = SPEEDS;
 
-    // The page's clock for the times both scripts compare (dogear-clock-deadlines): Date.now() plus how far the device's
-    // clock went back so far, so a set back stretches no wait. Never back (the time from the last reading to a set back
-    // is lost); a jump forward passes. Not performance.now(), which stops while a phone suspends the page.
+    // The page's clock for the times both scripts compare: Date.now() plus how far the device's clock went back so far,
+    // so a set back stretches no wait; a jump forward passes. Not performance.now(), which stops with a suspended page.
     var clockBack = 0, clockLast = 0;
     hub.clock = function () {
         var now = Date.now() + clockBack;
@@ -93,9 +92,8 @@
         }
         return (clockLast = now);
     };
-    // What DogEar (audiobooks.js) asks of the player, answered as for a player with nothing loaded until jellyfin-web
-    // has made it: no item, no element, plain speed, no sound path. The player puts its own in when it is made (and
-    // sets hub.player).
+    // What DogEar (audiobooks.js) asks of the player, answered as for one with nothing loaded until jellyfin-web has
+    // made it: the player then puts its own in (and sets hub.player).
     hub.item = hub.element = hub.position = function () {
         return null;
     };
@@ -124,17 +122,13 @@
     };
     hub.boostAvailable = boostAvailable;
 
-    // jellyfin-web's Events.trigger runs for every event on the page. player.js wraps it once, for good, with one
-    // wrapper that holds a job per event type, each switched on and off as its part needs it: the watch on plugin
-    // registrations (see "when jellyfin-web leaves it out") and the guard on this player's 'playbackstop' events (see
-    // "a failing 'playbackstop' listener"). A job's handler(obj, args) returns true when it has called the event's
-    // listeners itself; otherwise, and for every other event, the call goes on at once to the trigger the wrapper
-    // found. The wrapper is never taken off: something may have wrapped it since (Web Client Fixes does), and then
-    // putting back the trigger found does nothing, leaving the wrapper in the chain for a second one to go on top. So
-    // an Events object gets one wrapper: one this script has wrapped is known here, whatever wraps it since, and one
-    // whose trigger already carries the mark (__dogearStop, which Web Client Fixes' wrappers keep from the function
-    // they wrap) has this script's wrapper in its chain, reached through another object (a second copy of the script
-    // stops at its start). The jobs are this script's, whichever of its wrappers a call goes through.
+    // jellyfin-web's Events.trigger runs for every event on the page. player.js wraps it once, for good, with a job per
+    // event type, switched on and off as its part needs it: the watch on plugin registrations (see "when jellyfin-web
+    // leaves it out") and the guard on this player's 'playbackstop' (see "a failing 'playbackstop' listener"). A job's
+    // handler(obj, args) returns true when it has called the event's listeners itself; otherwise the call goes on to
+    // the trigger found. The wrapper is never taken off: with another on top of it (Web Client Fixes'), putting back
+    // the trigger found does nothing. So an Events object gets one: an object wrapped here is known, and a trigger with
+    // the mark (__dogearStop, which Web Client Fixes' wrappers keep) has it in its chain, reached another way.
     var triggerJobs = Object.create(null); // event type → handler
     var triggersWrapped = []; // the Events objects whose trigger this script has wrapped
 
@@ -195,7 +189,7 @@
         var heard = false;        // the file has played (kept from one of its streams to the next)
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
-        var cutShort = null;      // {id, ms}: where the last stream cut short ended (see ended)
+        var cutShort = null;      // {id, ms, at}: where the last stream cut short ended, and when (see ended)
         var rate = 1;
         var userVolume = 1;       // the listener's volume (0-1, on the element's scale)
         var gain = 1;             // DogEar's fade (the sleep timer), on top of it; never saved, never reported
@@ -356,9 +350,8 @@
 
         // ---- smart rewind
 
-        // Smart rewind: on resuming after a pause, back a little, more the longer the break (DogEar's settings). Here, at
-        // the element's play, every way of resuming gets it (the player, the now-playing bar, the lock screen, a headset).
-        // Back from where the player is (placeMs); none after a seek asked while paused (seeking).
+        // Smart rewind: on resuming after a pause, back a little, more the longer the break (DogEar's settings). At the
+        // element's play, so every way of resuming gets it; none after a seek asked while paused (seeking).
         function rewindAfterPause() {
             var away = pausedAt ? Date.now() - pausedAt : 0;
             pausedAt = 0;
@@ -396,10 +389,8 @@
                 ? el.currentTime >= el.duration - 1
                 : !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (retryPlayed < 2000 ? 2 : 5));
             if (!full && retryPlayed >= 10000) {
-                // Cut short: an error, which jellyfin-web answers with a new stream from here (or stops, reporting here).
-                cutShort = { id: item.Id, ms: at };
                 log('stream cut short', { at: Math.round(at), runtime: Math.round(rt) });
-                fire('error', [{ type: 'NETWORK_ERROR' }]);
+                failCutShort(item.Id, at);
                 return;
             }
             cutShort = null;
@@ -407,6 +398,12 @@
             var endMs = full && rt > 0 ? rt : at;
             tellDogEar('ended', { itemId: item.Id, full: full, ticks: endMs * TICKS_PER_MS });
             stopped(endMs);
+        }
+
+        // An error, which jellyfin-web answers with a new stream from here (or stops, reporting here).
+        function failCutShort(id, ms) {
+            cutShort = { id: id, ms: ms, at: Date.now() };
+            fire('error', [{ type: 'NETWORK_ERROR' }]);
         }
 
         // An end skipped for a stream change is heard once a seek would be late, should no new stream have come: one
@@ -436,8 +433,7 @@
             try {
                 fire('stopped', [{ src: src }]);
             } finally {
-                // a listener failing in there (it goes on to the console) mustn't leave this player half stopped
-                opts = null;
+                opts = null; // a listener failing in there mustn't leave this player half stopped
                 stopping = false;
             }
         }
@@ -556,17 +552,16 @@
             }
         }
 
-        // A seek asked, to ms in the file (own: the element's own), from where the player is (where the seek before
-        // it goes, if one is on its way). One asked while paused is the place the listener picked: no smart rewind from
-        // it (the element's 'seeking' says so too, but a new stream fires none).
+        // A seek asked, to ms in the file (own: the element's own), from where the player is (where the seek before it
+        // goes, if one is on its way). One asked while paused is the place the listener picked: no smart rewind from it.
         function seeking(ms, own) {
             var s = seekOnItsWay();
             seekTo = { ms: Math.max(0, ms), from: s ? s.from : fileMs(), at: Date.now(), element: !!own, n: ++seeksMade };
             pausedAt = 0;
         }
 
-        // Where the player is, in ms (null when nothing plays): where a seek on its way goes while jellyfin-web gets a
-        // new stream from there, otherwise where the stream is (the element's own seek puts the element there at once).
+        // Where the player is, in ms (null when nothing plays): where a seek on its way for a new stream goes, otherwise
+        // where the stream is (the element's own seek puts the element there at once).
         function placeMs() {
             var s = seekOnItsWay();
             return s && !s.element ? s.ms : fileMs();
@@ -595,13 +590,11 @@
         }
 
         // Whether the old stream's end or error (what) waits for a seek's new stream. jellyfin-web sets isChangingStream
-        // only once the server has answered for the new stream, so the old one can run out or fail before that (a seek
-        // back from near the end, a slow server, the old transcode stopped), at the file's end or cut short: none of
-        // it is the file's end, nor an error to retry from the old place (jellyfin-web's retry would start where the old
-        // stream is, and could replace the seek). The new stream follows, and its play() lands the seek. Should none
-        // come before the seek is late (no answer, or one jellyfin-web only shows as an error), again() looks at the
-        // element then, as the old stream left it; a stream coming after that finds the file stopped (staleChange). A
-        // Stop meanwhile is heard as ever. The element's own seek brings no new stream: run past the end, it is the end.
+        // only once the server has answered for the new stream, so the old one can run out or fail before that: neither is
+        // the file's end, nor an error to retry from the old place (the retry could replace the seek). The new stream's
+        // play() lands the seek. Should none come before the seek is late, again() looks at the element then, as the old
+        // stream left it; a stream coming after that finds the file stopped (staleChange). A Stop meanwhile is heard as
+        // ever. The element's own seek brings no new stream: run past the end, it is the end.
         function waitsForSeek(what, again) {
             var s = seekOnItsWay(), held = opts;
             if (!s || s.element) {
@@ -893,17 +886,27 @@
             }
         };
 
+        // At a stream's end: whether a new one comes, for a seek (waitsForSeek; late too, until its timer has run: a
+        // hidden page's come late), a change of stream or one cut short (ended). Its retry late: asked for again here.
+        function awaitsStream() {
+            var s = seekTo;
+            if (self.isChangingStream || (s && !s.element && (seekOnItsWay() || s.held === opts))) {
+                return true;
+            }
+            if (cutShort && Date.now() - cutShort.at >= SEEK_LANDS_MS) {
+                failCutShort(cutShort.id, cutShort.ms);
+            }
+            return !!cutShort;
+        }
+
         self.unpause = function () {
             betweenFiles(false);
             pauseNext = startPaused = false;
             if (!el || !opts) {
                 return;
             }
-            var s = seekTo;
-            if (el.ended && s && !s.element && (seekOnItsWay() || s.held === opts)) {
-                // Ran out while a seek's new stream comes (waitsForSeek), or late with waitsForSeek's timer not run yet (a
-                // hidden page's timers come late): play would replay it from its start.
-                log('play before a seek\'s stream', { toS: Math.round(s.ms / 1000) });
+            if (el.ended && awaitsStream()) {
+                log('play before the new stream'); // play would replay the old one from its start
                 return;
             }
             var p = el.play();
@@ -912,10 +915,7 @@
             }
         };
 
-        // A retry after an error.
-        self.resume = function () {
-            self.unpause();
-        };
+        self.resume = self.unpause; // a retry after an error
 
         self.paused = function () {
             return el && opts ? el.paused : pausedBetween();

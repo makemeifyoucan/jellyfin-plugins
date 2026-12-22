@@ -911,7 +911,7 @@ run(async () => {
         }
         await turns();
         check(`${how} while a run-out stream waits for a seek's new one: the old stream isn't replayed`, before > 0 && el.currentTime === before && el.paused === true
-            && t.hub.position() === 20 * MIN && t.hub.seeking() === true && t.rec.ended.length === 0 && logged(t, 'play before a seek\'s stream').length === 1,
+            && t.hub.position() === 20 * MIN && t.hub.seeking() === true && t.rec.ended.length === 0 && logged(t, 'play before the new stream').length === 1,
         { before, now: el.currentTime, paused: el.paused, pos: t.hub.position() });
         g.release();
         await turns();
@@ -933,7 +933,7 @@ run(async () => {
         await turns();
         t.w.Date.now = now;
         check('play once the seek is late, its timer not run yet: the old stream isn\'t replayed', before > 0 && el.currentTime === before
-            && el.ended === true && t.rec.ended.length === 0 && logged(t, 'play before a seek\'s stream').length === 1,
+            && el.ended === true && t.rec.ended.length === 0 && logged(t, 'play before the new stream').length === 1,
         { before, now: el.currentTime, ended: t.rec.ended });
         t.clock(15300);
         await turns();
@@ -1185,6 +1185,68 @@ run(async () => {
         await turns();
         check('cut short again: the next file plays', last(t.pm.streamInfos).item === B);
         done(t, 'cut short');
+    }
+    // A transcode cut 10 minutes short, its retry held back before the server answers for it.
+    async function cutShortWithRetryHeld() {
+        const A = book('a1', 30), g = gatedProfile();
+        const t = await setup({ items: { a1: A }, profile: g.profile, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 1199.5);
+        t.media.finish(el);
+        await turns();
+        return { t, el, g };
+    }
+    {
+        // Play while the retry is on its way (the button shows Play: an element at its end is paused): the old stream
+        // isn't played again from its start; the retry plays on from there.
+        const { t, el, g } = await cutShortWithRetryHeld();
+        const at = el.currentTime;
+        t.pm.unpause();
+        await turns();
+        check('cut short, Play before the retry\'s stream: the old stream isn\'t replayed', el.ended === true && el.currentTime === at && t.hub.position() === 20 * MIN
+            && t.pm.errors.length === 1, { ended: el.ended, at: el.currentTime, errors: t.pm.errors.length });
+        g.release();
+        await turns();
+        check('cut short, Play before the retry\'s stream: it then plays from 20:00', t.pm.streamInfos.length === 2 && t.player.currentSrc() === t.pm.streamInfos[1].url
+            && t.hub.position() === 20 * MIN && t.player.paused() === false && t.rec.ended.length === 0, { pos: t.hub.position(), paused: t.player.paused() });
+        done(t, 'cut short, play before the retry');
+    }
+    {
+        // Play while jellyfin-web changes the stream, the old one at its end: the same.
+        const { t, el, g } = await cutShortWithRetryHeld();
+        const at = el.currentTime;
+        t.clock(16000);
+        t.player.isChangingStream = true;
+        t.pm.unpause();
+        await turns();
+        check('cut short, Play during the change of stream: the old stream isn\'t replayed, nor retried again', el.ended === true && el.currentTime === at
+            && t.pm.errors.length === 1, { ended: el.ended, errors: t.pm.errors.length });
+        t.player.isChangingStream = false;
+        g.release();
+        await turns();
+        done(t, 'cut short, play during the change');
+    }
+    {
+        // No retry comes (the server never answers): Play, once it is late, asks for one again.
+        const { t, el, g } = await cutShortWithRetryHeld();
+        t.clock(14000);
+        t.pm.unpause();
+        await turns();
+        check('cut short, no retry comes: Play in its first 15 s asks for no other', t.pm.errors.length === 1 && el.ended === true, t.pm.errors.length);
+        t.clock(1000);
+        t.pm.unpause();
+        t.pm.unpause();
+        await turns();
+        check('cut short, no retry comes: then Play asks again, once, from 20:00', t.pm.errors.length === 2 && t.pm.errors[1].retried === true
+            && t.pm.errors[1].ticks === 20 * MIN && el.ended === true && t.rec.ended.length === 0, t.pm.errors);
+        g.release();
+        await turns();
+        check('cut short, no retry comes: once the server answers, one of the two plays from 20:00', t.player.currentSrc() === t.pm.streamInfos[1].url && t.hub.position() === 20 * MIN
+            && t.player.paused() === false && t.rec.ended.length === 0, { pos: t.hub.position() });
+        done(t, 'cut short, no retry');
     }
     {
         // A short file (its opening, its credits): two minutes short is more than the whole of it, so a fifth counts.
