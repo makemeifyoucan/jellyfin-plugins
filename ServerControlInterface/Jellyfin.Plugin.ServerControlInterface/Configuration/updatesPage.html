@@ -108,6 +108,7 @@
             function second(text) { return '<p class="secondaryText">' + esc(text) + '</p>'; }
             function dot(html) { return '<span class="sciDot"></span>' + html; }
             function name(repository) { return repository.Name || repository.Url; }
+            function at(repository) { return ' <span class="secondaryText sciPath">' + esc(repository.Url) + '</span>'; }
             function plugin(id) { return list(report && report.Plugins).filter(function (p) { return p.Id === id; })[0] || null; }
 
             // A detailTable; on phones each row becomes a block, the column names beside the values (an empty cell hidden there).
@@ -133,8 +134,7 @@
                 if (server && server.Newer) { findings.push(dot(esc('Jellyfin ' + server.Version + ' is out: this server runs ' + report.ServerVersion + '.'))); }
                 if (!server) { findings.push(dot('Jellyfin\'s newest version couldn\'t be read from repo.jellyfin.org.')); }
                 unread.forEach(function (r) {
-                    findings.push(dot(esc('The plugin repository "' + name(r) + '" couldn\'t be read, or lists no plugins. The server\'s log says which.') +
-                        ' <span class="secondaryText sciPath">' + esc(r.Url) + '</span>'));
+                    findings.push(dot(esc('The plugin repository "' + name(r) + '" couldn\'t be read, or lists no plugins. The server\'s log says which.') + at(r)));
                 });
                 if (unlisted && !unread.length) {
                     findings.push(dot(plural(unlisted, 'plugin is', 'plugins are') + ' in none of your repositories, so ' + (unlisted === 1 ? 'its' : 'their') + ' updates can\'t be seen here.'));
@@ -192,14 +192,14 @@
             function form(p) {
                 // Jellyfin chooses among the repositories that list the version (UpdatesReport.cs, Repositories), one that didn't
                 // answer this time included.
-                var u = p.Update, from = list(u.Repositories), unread = list(report.Unread);
-                function at(r) { return ' <span class="secondaryText sciPath">' + esc(r.Url) + '</span>'; }
+                var u = p.Update, from = list(u.Repositories), unread = list(report.Unread), all = from.concat(unread);
+                var own = all.every(function (r) { return /^https:\/\/repo\.jellyfin\.org\//.test(r.Url); });
                 return '<form data-updateform="' + esc(p.Id) + '"><p>' + esc('Install ' + p.Name + ' ' + u.Version + ' from ' + name(from[0]) + '?') + at(from[0]) + '</p>' +
                     from.slice(1).map(function (r) { return '<p>' + esc(name(r)) + at(r) + ' lists it too, and Jellyfin chooses which one it installs from.</p>'; }).join('') +
                     unread.map(function (r) { return '<p>' + esc(name(r)) + at(r) + ' couldn\'t be read. If it lists this version too, Jellyfin may install it from there.</p>'; }).join('') +
                     '<p>It takes effect at Jellyfin\'s next restart.' + (p.Disabled ? ' This plugin is turned off: the update turns it on again.' : '') + '</p>' +
                     // As Jellyfin's own plugin page warns before it installs from any other repository.
-                    (from.concat(unread).every(function (r) { return /^https:\/\/repo\.jellyfin\.org\//.test(r.Url); }) ? '' : '<p>' + (from.length + unread.length > 1 ? 'These aren\'t all Jellyfin\'s own repositories.' : 'This isn\'t Jellyfin\'s own repository.') + ' A plugin can do anything the server can: install it only if you trust who made it.</p>') +
+                    (own ? '' : '<p>' + (all.length > 1 ? 'These aren\'t all Jellyfin\'s own repositories.' : 'This isn\'t Jellyfin\'s own repository.') + ' A plugin can do anything the server can: install it only if you trust who made it.</p>') +
                     '<div class="sciButtons"><button is="emby-button" type="submit" class="raised button-submit"><span>Install update</span></button>' +
                     '<button is="emby-button" type="button" class="raised" data-keep><span>' + esc('Keep ' + p.Version) + '</span></button></div></form>';
             }

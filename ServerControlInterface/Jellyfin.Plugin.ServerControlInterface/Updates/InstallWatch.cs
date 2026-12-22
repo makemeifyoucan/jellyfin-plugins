@@ -12,7 +12,8 @@ namespace Jellyfin.Plugin.ServerControlInterface.Updates;
 /// <summary>
 /// The plugins Jellyfin is installing now, whoever asked: its installer says when each begins and how it ends (12.4's
 /// Emby.Server.Implementations/Updates/InstallationManager.cs, InstallPackage). A second install of the same version
-/// would write into the folder the first is unpacking, and the installer doesn't stop one.
+/// would write into the folder the first is unpacking, and the installer doesn't stop one. The page shows what this said at
+/// its last check, so an install begun elsewhere since isn't stopped either.
 /// </summary>
 public sealed class InstallWatch :
     IEventConsumer<PluginInstallingEventArgs>,
@@ -22,14 +23,14 @@ public sealed class InstallWatch :
     IEventConsumer<InstallationFailedEventArgs>
 {
     private readonly object _lock = new();
-    private readonly Dictionary<Guid, int> _running = new();
+    private readonly List<Guid> _running = new(); // one entry for each install under way
 
-    /// <summary>Whether Jellyfin is installing a version of this plugin.</summary>
-    public bool IsInstalling(Guid plugin)
+    /// <summary>The plugins Jellyfin is installing a version of.</summary>
+    public HashSet<Guid> Running()
     {
         lock (_lock)
         {
-            return _running.ContainsKey(plugin);
+            return new HashSet<Guid>(_running);
         }
     }
 
@@ -37,7 +38,7 @@ public sealed class InstallWatch :
     {
         lock (_lock)
         {
-            _running[eventArgs.Argument.Id] = _running.GetValueOrDefault(eventArgs.Argument.Id) + 1;
+            _running.Add(eventArgs.Argument.Id);
         }
 
         return Task.CompletedTask;
@@ -57,15 +58,7 @@ public sealed class InstallWatch :
     {
         lock (_lock)
         {
-            var left = _running.GetValueOrDefault(plugin) - 1;
-            if (left > 0)
-            {
-                _running[plugin] = left;
-            }
-            else
-            {
-                _running.Remove(plugin);
-            }
+            _running.Remove(plugin); // one of them
         }
 
         return Task.CompletedTask;

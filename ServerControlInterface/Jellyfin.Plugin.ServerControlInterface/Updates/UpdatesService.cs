@@ -68,10 +68,12 @@ public sealed class UpdatesService
         var newest = await NewestServerAsync(limit.Token).ConfigureAwait(false);
         var packages = await reads.ConfigureAwait(false);
 
-        // After the repositories, which can take a while: the list as it is now.
+        // After the repositories, which can take a while: the list as it is now. What is being installed first: Jellyfin
+        // lists the new version before it says the install has ended, so one that ends in between is seen installed.
+        var installing = _installs.Running();
         var installed = Plugin.Installed(_plugins);
         var lines = installed is null ? null : UpdateRules.Lines(installed, packages.SelectMany(p => p).ToList(), _host.ApplicationVersion);
-        lines?.ForEach(l => l.Installing = _installs.IsInstalling(l.Id));
+        lines?.ForEach(l => l.Installing = installing.Contains(l.Id));
         return new UpdatesReport
         {
             CheckedUtc = DateTime.UtcNow,

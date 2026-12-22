@@ -59,8 +59,7 @@ const out = path.resolve(process.argv[2] || 'live-restart');
             await page.goto(BASE + '#/dashboard', { waitUntil: 'networkidle' });
             // Not an empty corner: a health alert may take the plan's place.
             await page.waitForFunction(() => !/Restart scheduled/.test((document.querySelector('#sciCard') || {}).textContent), null, { timeout: 5000 }).catch(() => null);
-            const corner = page.locator('#sciCard');
-            const left = await corner.count() ? await corner.textContent() : '';
+            const left = await page.evaluate(() => (document.querySelector('#sciCard') || {}).textContent || '');
             check('desktop: the scheduled restart is gone from the corner', !/Restart scheduled/.test(left), left);
             await button.click();
             await dialog.waitFor({ timeout: 5000 });

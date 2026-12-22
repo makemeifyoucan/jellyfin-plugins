@@ -49,18 +49,18 @@ static class Updates
         foreach (var end in ends)
         {
             await watch.OnEvent(new PluginInstallingEventArgs(x));
-            seen.Add(watch.IsInstalling(x.Id) && !watch.IsInstalling(Guid.NewGuid()));
+            seen.Add(watch.Running().Contains(x.Id));
             await end();
-            seen.Add(!watch.IsInstalling(x.Id));
+            seen.Add(!watch.Running().Contains(x.Id));
         }
 
         check("updates: a plugin is installing from its beginning to its end, however it ends", seen.All(s => s), string.Join(",", seen));
         await watch.OnEvent(new PluginInstallingEventArgs(x));
         await watch.OnEvent(new PluginInstallingEventArgs(x));
         await ends[3]();
-        check("updates: two installs of one plugin: installing until both end", watch.IsInstalling(x.Id), null);
+        check("updates: two installs of one plugin: installing until both end", watch.Running().Contains(x.Id), null);
         await ends[0]();
-        check("updates: both ended", !watch.IsInstalling(x.Id), null);
+        check("updates: both ended", !watch.Running().Contains(x.Id), null);
     }
 
     private static void PluginRules(Action<string, bool, string?> check)

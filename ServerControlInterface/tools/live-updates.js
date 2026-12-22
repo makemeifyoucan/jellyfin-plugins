@@ -43,6 +43,11 @@ async function checked(page) {
     await page.waitForFunction(() => { const v = document.querySelector('#SciUpdatesPage #sciVerdict'); return v && v.textContent !== 'Checking…'; }, null, { timeout: 30000 });
 }
 
+async function openUpdates(page) {
+    await page.goto(BASE + '#/configurationpage?name=ServerControlUpdates', { waitUntil: 'networkidle' });
+    await checked(page);
+}
+
 async function sidebarChecks(page, device) {
     await page.goto(BASE + '#/dashboard', { waitUntil: 'networkidle' });
     const opener = page.locator('.dashboard-appBar button').first();
@@ -70,8 +75,7 @@ async function sidebarChecks(page, device) {
 }
 
 async function updateChecks(page, device) {
-    await page.goto(BASE + '#/configurationpage?name=ServerControlUpdates', { waitUntil: 'networkidle' });
-    await checked(page);
+    await openUpdates(page);
     const facts = await page.locator('#sciJellyfin').textContent();
     check(`${device}: Jellyfin's version and the newest`, /Running12\.\d/.test(facts) && /Newest\d+\.\d+/.test(facts), facts);
     const findings = await page.locator('#SciUpdatesPage #sciFindings').textContent();
@@ -102,25 +106,26 @@ async function updateChecks(page, device) {
 }
 
 // A version whose download waits until it is let go, and is then no zip: installing until Jellyfin gives up on it.
-async function slowChecks(page, token, packages) {
-    let letGo;
+async function slowChecks(page, token, probe) {
+    let letGo, asked, own;
     const held = new Promise(r => { letGo = r; });
+    const downloading = new Promise(r => { asked = r; });
     const server = http.createServer(async (req, res) => {
-        if (/zip$/.test(req.url)) { await held; res.end('not a zip'); return; }
-        const own = packages.find(p => p.name === PROBE);
-        const slow = { version: '99.0.0.0', changelog: 'Slow', targetAbi: '12.0.0.0', sourceUrl: `http://127.0.0.1:${server.address().port}/slow.zip`, checksum: '0'.repeat(32), timestamp: '2026-12-22T00:00:00Z' };
+        if (/zip$/.test(req.url)) { asked(); await held; res.end('not a zip'); return; }
+        const slow = { version: '99.0.0.0', changelog: 'Slow', targetAbi: '12.0.0.0', sourceUrl: own + '/slow.zip', checksum: '0'.repeat(32), timestamp: '2026-12-22T00:00:00Z' };
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify([{ ...own, versions: [slow] }]));
+        res.end(JSON.stringify([{ ...probe, versions: [slow] }]));
     });
     await new Promise(r => { server.listen(0, '127.0.0.1', r); });
+    own = 'http://127.0.0.1:' + server.address().port;
     try {
-        await api('POST', '/Repositories', { token, body: [{ Name: 'Slow', Url: `http://127.0.0.1:${server.address().port}/manifest.json`, Enabled: true }] });
+        await api('POST', '/Repositories', { token, body: [{ Name: 'Slow', Url: own + '/manifest.json', Enabled: true }] });
         const button = page.locator('#sciPlugins tbody tr', { hasText: PROBE }).first().locator('[data-update]');
         await page.click('#sciCheck');
         await checked(page);
         await button.click();
         await page.click('[data-updateform] button[type=submit]');
-        await page.waitForTimeout(1000);
+        await Promise.race([downloading, page.waitForTimeout(20000)]);
         await page.reload({ waitUntil: 'domcontentloaded' });
         await checked(page);
         check('desktop: opened again while Jellyfin installs, the page still says so', await button.textContent() === 'Installing…' && await button.isDisabled(), await button.textContent());
@@ -142,9 +147,8 @@ async function slowChecks(page, token, packages) {
     let browser;
     try {
         await api('POST', '/Repositories', { token, body: [{ Name: 'Will', Url: MANIFEST, Enabled: true }, { Name: 'No such repository', Url: GONE, Enabled: true }] });
-        const packages = await api('GET', '/Packages', { token });
-        const versions = packages.find(p => p.name === PROBE).versions.map(v => v.version);
-        await api('POST', `/Packages/Installed/${encodeURIComponent(PROBE)}?version=${versions[1]}`, { token });
+        const probe = (await api('GET', '/Packages', { token })).find(p => p.name === PROBE);
+        await api('POST', `/Packages/Installed/${encodeURIComponent(PROBE)}?version=${probe.versions[1].version}`, { token });
         browser = await chromium.launch();
         for (const [device, options] of DEVICES) {
             const context = await browser.newContext({ ...options, deviceScaleFactor: 2 });
@@ -159,9 +163,8 @@ async function slowChecks(page, token, packages) {
         }
         const page = await (await browser.newContext(DEVICES[0][1])).newPage();
         await signIn(page);
-        await page.goto(BASE + '#/configurationpage?name=ServerControlUpdates', { waitUntil: 'networkidle' });
-        await checked(page);
-        await slowChecks(page, token, packages);
+        await openUpdates(page);
+        await slowChecks(page, token, probe);
     } catch (e) {
         check('ran to its end', false, e.stack);
     } finally {
