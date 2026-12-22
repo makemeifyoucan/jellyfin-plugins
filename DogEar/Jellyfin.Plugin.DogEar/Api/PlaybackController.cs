@@ -91,7 +91,7 @@ public sealed class PlaybackController : DogEarControllerBase
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "DogEar: could not start '{Title}' on {Device}", book!.Title, LogText.Clean(session!.DeviceName, 100));
-            plan.Error = ex.Message;
+            plan.Error = "the server log says why."; // any user sees it: not the exception's own words
         }
         finally
         {
@@ -116,7 +116,8 @@ public sealed class PlaybackController : DogEarControllerBase
             return Unauthorized();
         }
 
-        if (!Enum.TryParse<PlaystateCommand>(request.Command, true, out var cmd))
+        // By name: TryParse also takes a number, and names joined by commas.
+        if (!Enum.TryParse<PlaystateCommand>(request.Command, true, out var cmd) || !string.Equals(cmd.ToString(), request.Command, StringComparison.OrdinalIgnoreCase))
         {
             return BadRequest("Unknown command");
         }
@@ -139,10 +140,11 @@ public sealed class PlaybackController : DogEarControllerBase
     /// <summary>
     /// A device's recent playback events, written to Jellyfin's log so intermittent problems can be traced.
     /// Sent by the player when a book fails to start or the audio element reports an error. At most one report per
-    /// device a minute. The user agent and each event go on lines of their own that start with a mark, and their control
-    /// characters are blanked, so the device's text can't start a line that reads as the server's own. The body is capped
-    /// near what is kept (150 events of 300 characters), as Jellyfin caps a client's log (ClientLogController.cs v12.4
-    /// line 50), so a device can't make the server read megabytes to throw them away.
+    /// device a minute, and ten per user (<see cref="RateGate"/>). The user agent and each event go on lines of their own
+    /// that start with a mark, and their control characters are blanked, so the device's text can't start a line that
+    /// reads as the server's own. The body is capped near what is kept (150 events of 300 characters), as Jellyfin caps a
+    /// client's log (ClientLogController.cs v12.4 line 50), so a device can't make the server read megabytes to throw
+    /// them away.
     /// </summary>
     [HttpPost("Diagnostics")]
     [RequestSizeLimit(DiagnosticsBodyLimit)]
@@ -155,7 +157,7 @@ public sealed class PlaybackController : DogEarControllerBase
         }
 
         var deviceId = DeviceId;
-        if (!DiagnosticsGate.TryPass(user.Id + "|" + deviceId, DateTime.UtcNow))
+        if (!DiagnosticsGate.TryPass(user.Id, deviceId ?? string.Empty, DateTime.UtcNow))
         {
             return StatusCode(StatusCodes.Status429TooManyRequests);
         }

@@ -308,8 +308,12 @@ Check("1.8.2 home order: nothing stored = Jellyfin's defaults", string.Join(",",
 Check("1.8.2 home order: stored slots win, lower case; out-of-range slots ignored", string.Join(",", Jellyfin.Plugin.DogEar.Library.HomeLayout.Resolve(new[] { (2, "None"), (5, "ResumeAudio"), (12, "LatestMedia"), (-1, "Resume") })) == "smalllibrarytiles,resume,none,resumebook,livetv,resumeaudio,latestmedia,none,none,none");
 var gate = new Jellyfin.Plugin.DogEar.Api.RateGate(TimeSpan.FromMinutes(1));
 var t0 = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+var (gateUser, gateOther) = (Guid.NewGuid(), Guid.NewGuid());
 Check("diagnostics: one report per device a minute",
-    gate.TryPass("u|phone", t0) && !gate.TryPass("u|phone", t0.AddSeconds(30)) && gate.TryPass("u|tablet", t0.AddSeconds(30)) && gate.TryPass("u|phone", t0.AddSeconds(61)));
+    gate.TryPass(gateUser, "phone", t0) && !gate.TryPass(gateUser, "phone", t0.AddSeconds(30)) && gate.TryPass(gateUser, "tablet", t0.AddSeconds(30)) && gate.TryPass(gateUser, "phone", t0.AddSeconds(61)));
+var gateNamed = Enumerable.Range(0, 20).Count(n => gate.TryPass(gateUser, "named " + n, t0.AddSeconds(200)));
+Check("diagnostics: ten of a user's devices a minute, whatever a client calls itself; another user's still pass, and the user's a minute later",
+    gateNamed == Jellyfin.Plugin.DogEar.Api.RateGate.DevicesPerUser && gate.TryPass(gateOther, "named 1", t0.AddSeconds(200)) && gate.TryPass(gateUser, "named 19", t0.AddSeconds(261)), gateNamed.ToString());
 Eq("log text: control characters blanked (no forged log lines)", "a b  c x", Jellyfin.Plugin.DogEar.Api.LogText.Clean("a\nb\r\tc\u0007x", 100));
 Eq("log text: capped", "abc", Jellyfin.Plugin.DogEar.Api.LogText.Clean("abcdef", 3));
 Check("log text: capped without splitting a character (half of one isn't text)", Jellyfin.Plugin.DogEar.Api.LogText.Clean("ab😀c", 3) == "ab" && Jellyfin.Plugin.DogEar.Api.LogText.Clean("ab😀c", 4) == "ab😀");

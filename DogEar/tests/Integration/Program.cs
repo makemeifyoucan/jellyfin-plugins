@@ -5862,6 +5862,39 @@ imageHosts.Hanging = null;
 Check("cover from an address that can't be read, or doesn't answer in time: 400 with the reason",
     hugeWhy.StartsWith("No image could be read from that address: ", StringComparison.Ordinal) && slowWhy == "That address didn't answer in time", $"{hugeWhy} | {slowWhy}");
 
+// A play the device fails: what the page shows doesn't carry the exception's own words, which any user would see.
+sessionList.Add(diagSession);
+var failedPlay = ((await diagPlayback.Play(cutBook.Id, null, null, sessionId: "s-diag")).Result as Microsoft.AspNetCore.Mvc.OkObjectResult)?.Value as PlayPlanDto;
+Check("a play the device fails: the page is told where the reason is, not the exception's words", failedPlay is { Sent: false, Error: "the server log says why." }, failedPlay?.Error);
+// Control takes a command by its name. Found, a number, or two names joined by a comma, passed too.
+var controls = new List<string>();
+foreach (var command in new[] { "3", "Stop,Pause", " Stop", "nothing", "stop" })
+{
+    try
+    {
+        controls.Add(await diagPlayback.Control(new ControlRequest { Command = command }, default) is Microsoft.AspNetCore.Mvc.BadRequestObjectResult ? "refused" : "taken");
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        controls.Add("taken"); // sent, to the session that fails
+    }
+}
+
+Check("control: a command by its name alone", controls.SequenceEqual(new[] { "refused", "refused", "refused", "refused", "taken" }), string.Join(",", controls));
+sessionList.Remove(diagSession);
+// Diagnostics: a client names its device itself, so one with a new name each time wrote to the log without end.
+int? DiagnosticsFrom(string device)
+{
+    diagPlayback.ControllerContext.HttpContext.User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(new[]
+    {
+        new System.Security.Claims.Claim("Jellyfin-UserId", user.Id.ToString("N")), new System.Security.Claims.Claim("Jellyfin-DeviceId", device)
+    }, "test"));
+    return (diagPlayback.Diagnostics(new DiagnosticsRequest { Reason = "r" }) as Microsoft.AspNetCore.Mvc.StatusCodeResult)?.StatusCode;
+}
+
+var diagAnswers = Enumerable.Range(1, 12).Select(n => DiagnosticsFrom("named-" + n)).ToList();
+Check("diagnostics: a user's reports under ever new device names stop at ten a minute", diagAnswers[0] == 204 && diagAnswers[^1] == 429, string.Join(",", diagAnswers));
+
 foreach (var made in copyFiles.Concat(noLength).Concat(firstUnmeasured).Concat(lastUnmeasured).Append(emptiedFile))
 {
     allItems.Remove(made);
