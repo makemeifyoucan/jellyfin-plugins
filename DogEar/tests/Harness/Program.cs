@@ -308,11 +308,32 @@ Check("1.8.2 home order: nothing stored = Jellyfin's defaults", string.Join(",",
 Check("1.8.2 home order: stored slots win, lower case; out-of-range slots ignored", string.Join(",", Jellyfin.Plugin.DogEar.Library.HomeLayout.Resolve(new[] { (2, "None"), (5, "ResumeAudio"), (12, "LatestMedia"), (-1, "Resume") })) == "smalllibrarytiles,resume,none,resumebook,livetv,resumeaudio,latestmedia,none,none,none");
 var gate = new Jellyfin.Plugin.DogEar.Api.RateGate(TimeSpan.FromMinutes(1));
 var t0 = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+var (gateUser, gateOther) = (Guid.NewGuid(), Guid.NewGuid());
 Check("diagnostics: one report per device a minute",
-    gate.TryPass("u|phone", t0) && !gate.TryPass("u|phone", t0.AddSeconds(30)) && gate.TryPass("u|tablet", t0.AddSeconds(30)) && gate.TryPass("u|phone", t0.AddSeconds(61)));
+    gate.TryPass(gateUser, "phone", t0) && !gate.TryPass(gateUser, "phone", t0.AddSeconds(30)) && gate.TryPass(gateUser, "tablet", t0.AddSeconds(30)) && gate.TryPass(gateUser, "phone", t0.AddSeconds(61)));
+var gateNamed = Enumerable.Range(0, 20).Count(n => gate.TryPass(gateUser, "named " + n, t0.AddSeconds(200)));
+Check("diagnostics: ten of a user's devices a minute, whatever a client calls itself; another user's still pass, and the user's a minute later",
+    gateNamed == Jellyfin.Plugin.DogEar.Api.RateGate.DevicesPerUser && gate.TryPass(gateOther, "named 1", t0.AddSeconds(200)) && gate.TryPass(gateUser, "named 19", t0.AddSeconds(261)), gateNamed.ToString());
 Eq("log text: control characters blanked (no forged log lines)", "a b  c x", Jellyfin.Plugin.DogEar.Api.LogText.Clean("a\nb\r\tc\u0007x", 100));
 Eq("log text: capped", "abc", Jellyfin.Plugin.DogEar.Api.LogText.Clean("abcdef", 3));
+Check("log text: capped without splitting a character (half of one isn't text)", Jellyfin.Plugin.DogEar.Api.LogText.Clean("ab😀c", 3) == "ab" && Jellyfin.Plugin.DogEar.Api.LogText.Clean("ab😀c", 4) == "ab😀");
 Check("log text: null stays null", Jellyfin.Plugin.DogEar.Api.LogText.Clean(null, 3) is null);
+
+// ---------------- the low findings of the server reviews (dogear-server-review-low, -0-9-8-low)
+// A one-file book named by a title in Chinese: Linux takes 255 bytes a name, and 150 characters came to 450.
+var longName = Jellyfin.Plugin.DogEar.Combine.FfTools.SafeFileName(string.Concat(Enumerable.Repeat("三体", 100)));
+Check("safe file name: short enough in bytes too, whole characters", System.Text.Encoding.UTF8.GetByteCount(longName) is > 190 and <= 200 && longName.All(c => c is '三' or '体'), longName.Length.ToString());
+var cutName = Jellyfin.Plugin.DogEar.Combine.FfTools.SafeFileName(new string('a', 149) + "😀 and more");
+Check("safe file name: cut without splitting a character", cutName == new string('a', 149), cutName.Length.ToString());
+Eq("safe file name: a short one as it is", "Dune_ Messiah", Jellyfin.Plugin.DogEar.Combine.FfTools.SafeFileName("Dune: Messiah"));
+// The page's player takes at most 120 s of a fixed rewind; the server's own plans took whatever was typed.
+Check("fixed rewind: at most what the page's player takes", SmartRewind.Seconds(TimeSpan.FromHours(1), false, 600) == 120 && SmartRewind.Seconds(TimeSpan.FromHours(1), false, 120) == 120 && SmartRewind.Seconds(TimeSpan.FromHours(1), false, -5) == 0);
+// Math.Abs(int.MinValue) throws, and the offset is a query's.
+string ZoneOf(int offset) { try { return ListeningStats.Zone(null, offset).Id; } catch (OverflowException) { return "threw"; } }
+Check("stats: an offset out of range is UTC, the smallest number too", ZoneOf(int.MinValue) == "UTC" && ZoneOf(int.MaxValue) == "UTC" && ZoneOf(-840) != "UTC", ZoneOf(int.MinValue));
+// A tool that warns a lot before it fails: the first 16,000 characters were kept, and its reason was lost.
+var (warnedCode, _, warnedErr) = await Jellyfin.Plugin.DogEar.Combine.FfTools.RunAsync("sh", new[] { "-c", "i=0; while [ $i -lt 2000 ]; do echo \"warning $i: a timestamp isn't right\" >&2; i=$((i+1)); done; echo 'the reason' >&2; exit 3" }, null, default);
+Check("tools' errors: the last of them is kept, where the reason is", warnedCode == 3 && warnedErr.TrimEnd().EndsWith("the reason", StringComparison.Ordinal) && warnedErr.Length < 40_000, $"{warnedCode} {warnedErr.Length} {warnedErr.TrimEnd().Split('\n')[^1]}");
 
 // ---------------- Plugin DLL references
 using (var fs = File.OpenRead("../../Jellyfin.Plugin.DogEar/bin/Release/net10.0/Jellyfin.Plugin.DogEar.dll"))
@@ -602,11 +623,12 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
     bool VariesOnce(HttpResponseMessage resp) => resp.Headers.Vary.Count(v => v.Equals("Accept-Encoding", StringComparison.OrdinalIgnoreCase)) == 1;
     string CacheOf(HttpResponseMessage resp) => resp.Headers.TryGetValues("Cache-Control", out var values) ? string.Join(", ", values) : string.Empty;
 
+    var thisVersion = "?v=" + Jellyfin.Plugin.DogEar.Plugin.AssemblyVersion; // as the page asks for them
     var sent = new Dictionary<string, (int Plain, int Brotli, int Gzip)>(); // each file's size, and as DogEar sends it
     foreach (var (name, type) in new[] { ("player.js", "application/javascript"), ("audiobooks.js", "application/javascript"), ("audiobooks.css", "text/css"), ("jellyfin-fallback.css", "text/css") })
     {
         var asSent = AsSent(name);
-        var path = $"/Audiobooks/Client/{name}?v=0.9.5.0";
+        var path = $"/Audiobooks/Client/{name}{thisVersion}";
         var asBrotli = await Served(path, "gzip, deflate, br, zstd");
         var asGzip = await Served(path, "gzip, deflate");
         var asIs = await Served(path, null);
@@ -637,12 +659,27 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
         $"[{Coding(refusedBr.Resp)}] [{Coding(gzipFirst.Resp)}] [{Coding(refusedBoth.Resp)}] [{Coding(star.Resp)}]");
     var unversioned = await Served("/Audiobooks/Client/player.js", "br");
     Check("Cache-Control as before: an hour without ?v=", CacheOf(unversioned.Resp) == "public, max-age=3600" && Coding(unversioned.Resp) == "br", CacheOf(unversioned.Resp));
+    // A page still open from before an update asks for its own version and gets today's file: kept for good, the device
+    // would run it as that version's once the plugin is put back to it.
+    var otherVersion = await Served("/Audiobooks/Client/player.js?v=0.9.5.0", "br");
+    Check("Cache-Control: an hour for another version's ?v=", CacheOf(otherVersion.Resp) == "public, max-age=3600", CacheOf(otherVersion.Resp));
+
+    // A file that couldn't be read once (out of memory while compressing it, say): the next request reads it anew. A
+    // Lazy keeps its failure, so every request failed until the server restarted.
+    var clientFiles = typeof(ClientController).GetField("Files", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+    var lazyFile = clientFiles.GetType().GetGenericArguments()[1];
+    var failingLoad = System.Linq.Expressions.Expression.Lambda(typeof(Func<>).MakeGenericType(lazyFile.GetGenericArguments()[0]),
+        System.Linq.Expressions.Expression.Throw(System.Linq.Expressions.Expression.Constant(new IOException("once")), lazyFile.GetGenericArguments()[0])).Compile();
+    clientFiles.GetType().GetProperty("Item")!.SetValue(clientFiles, Activator.CreateInstance(lazyFile, failingLoad), new object[] { "player.js" });
+    var failedLoad = await Served("/Audiobooks/Client/player.js", "br");
+    var loadedAnew = await Served("/Audiobooks/Client/player.js", "br");
+    Check("a file that couldn't be read once is read again by the next request", (int)failedLoad.Resp.StatusCode == 500 && Decoded(loadedAnew.Resp, loadedAnew.Raw).SequenceEqual(player), $"{(int)failedLoad.Resp.StatusCode} {(int)loadedAnew.Resp.StatusCode}");
 
     var jellyfinsOwn = await Served("/web/main.js", "gzip, deflate, br");
     var jellyfinsOwnHttps = await Served("/web/main.js", "gzip, deflate, br", https: true);
     var apiAnswer = await Served("/Own/answer.js", "gzip, deflate, br");
     var apiAnswerHttps = await Served("/Own/answer.js", "gzip, deflate, br", https: true);
-    var overHttps = await Served("/Audiobooks/Client/audiobooks.js?v=0.9.5.0", "gzip, deflate, br", https: true);
+    var overHttps = await Served($"/Audiobooks/Client/audiobooks.js{thisVersion}", "gzip, deflate, br", https: true);
     Check("over HTTPS Jellyfin's compression sends an API answer whole (its web files it compresses: StaticFileOptions' default), and DogEar's scripts still go out with Brotli",
         Coding(apiAnswer.Resp) == "br" && Coding(apiAnswerHttps.Resp) == string.Empty && apiAnswerHttps.Raw.SequenceEqual(player)
         && Coding(jellyfinsOwn.Resp) == "br" && Coding(jellyfinsOwnHttps.Resp) == "br"
@@ -650,7 +687,7 @@ using (var clientHttp = new HttpClient(new HttpClientHandler { AutomaticDecompre
         $"an API answer [{Coding(apiAnswer.Resp)}] then over HTTPS [{Coding(apiAnswerHttps.Resp)}]; a web file [{Coding(jellyfinsOwn.Resp)}] then [{Coding(jellyfinsOwnHttps.Resp)}]; DogEar's over HTTPS [{Coding(overHttps.Resp)}] {overHttps.Raw.Length} B");
     Check("DogEar's Brotli of the player is at least a fifth smaller than Jellyfin's of the same bytes",
         sent["player.js"].Brotli * 5 < jellyfinsOwn.Raw.Length * 4, $"{sent["player.js"].Brotli} B vs Jellyfin's {jellyfinsOwn.Raw.Length} B");
-    var head = await Served("/Audiobooks/Client/player.js?v=0.9.5.0", "br", method: HttpMethod.Head);
+    var head = await Served($"/Audiobooks/Client/player.js{thisVersion}", "br", method: HttpMethod.Head);
     Check("HEAD as before: the routes take GET only", head.Resp.StatusCode == HttpStatusCode.MethodNotAllowed && head.Raw.Length == 0, $"{(int)head.Resp.StatusCode} {head.Raw.Length} B");
 
     // The size budget (root CLAUDE.md, "Scripts every device loads"): every device downloads both scripts once a

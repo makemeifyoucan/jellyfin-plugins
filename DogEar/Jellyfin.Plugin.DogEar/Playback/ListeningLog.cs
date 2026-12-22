@@ -255,6 +255,19 @@ public sealed class ListeningLog : IDisposable
                 }
             }
 
+            // What is only in memory follows too: a part of a second, and a Mark played that Mark unplayed can still undo.
+            foreach (var key in _carry.Keys.Where(k => k.Book == fromBook).ToList())
+            {
+                _carry.Remove(key, out var part);
+                _carry[(key.User, toBook)] = _carry.GetValueOrDefault((key.User, toBook)) + part;
+            }
+
+            foreach (var key in _undoable.Keys.Where(k => k.Book == fromBook).ToList())
+            {
+                _undoable.Remove(key, out var mark);
+                _undoable.TryAdd((key.User, toBook), mark);
+            }
+
             if (moved)
             {
                 MarkDirty();

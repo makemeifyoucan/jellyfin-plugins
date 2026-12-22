@@ -141,6 +141,12 @@ for plugin in "${PLUGINS[@]}"; do
 done
 
 if [ "$TESTS" = 1 ]; then
+    # Each DLL holds its plugin's scripts as tools/strip.js leaves them (tools/check-embedded.js), before the suites that
+    # check what the plugin sends.
+    for plugin in "${PLUGINS[@]}"; do
+        echo "== embedded: $plugin"
+        node tools/check-embedded.js "$plugin"
+    done
     # Each test program prints a failing check as a line starting with FAIL, ends with "N passed, M failed", and exits
     # non-zero on a failure. Some open the built DLL by a relative path, so every C# suite runs from its own folder.
     for plugin in "${PLUGINS[@]}"; do

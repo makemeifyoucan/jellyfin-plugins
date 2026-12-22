@@ -137,25 +137,9 @@ public sealed partial class BookService
 
         var siblings = GetSeriesBooks(user, book.Series, book.Author ?? string.Empty, libraries);
         var at = siblings.FindIndex(b => b.Id == book.Id);
-        if (at < 0)
-        {
-            return null;
-        }
-
-        foreach (var next in siblings.Skip(at + 1))
-        {
-            if (next.SeriesIndex is not null && book.SeriesIndex is not null && next.SeriesIndex == book.SeriesIndex)
-            {
-                continue; // another edition of the same number
-            }
-
-            if (!GetResume(next, user).IsFinished)
-            {
-                return new NextBookDto { Id = next.Id, Title = next.Title, SeriesIndex = next.SeriesIndex };
-            }
-        }
-
-        return null;
+        return at >= 0 && Book.NextInSeries(siblings, at, b => b, b => GetResume(b, user).IsFinished) is { } next
+            ? new NextBookDto { Id = next.Id, Title = next.Title, SeriesIndex = next.SeriesIndex }
+            : null;
     }
 
     public string[] NarratorsOf(Book book) =>
