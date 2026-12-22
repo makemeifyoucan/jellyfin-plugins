@@ -14,7 +14,7 @@ const G = 1073741824;
 const now = Date.now();
 
 const sick = {
-    CheckedUtc: iso(now),
+    CheckedUtc: iso(now), LogFromUtc: iso(now - 864e5), LogToUtc: iso(now - 6e4),
     Findings: [
         { Level: 'Error', Area: 'Libraries', Text: 'Shows: /media/shows isn\'t there.' },
         { Level: 2, Area: 'Storage', Text: 'The disk with Transcodes has 1.0 GB free.' },
@@ -139,10 +139,10 @@ run(async () => {
         // A folder whose free space the system doesn't give; no entry found in the log, or only its end read.
         const some = Object.assign({}, fine, { Disks: [], Unmeasured: [{ Label: 'Shows', Path: '/media/shows' }], LogFromUtc: null, LogToUtc: null });
         const cut = Object.assign({}, fine, { LogCut: true });
-        const { doc, errors, close } = await open([some, cut, Object.assign({}, sick, { LogFromUtc: cut.LogFromUtc, LogToUtc: cut.LogToUtc, LogCut: true })]);
+        const { doc, errors, close } = await open([some, cut, Object.assign({}, sick, { LogCut: true })]);
         const text = id => doc.querySelector(id).textContent;
         check('storage: a folder whose free space isn\'t known is named, not "No disks reported"', /Free space not known:Shows \/media\/shows/.test(text('#sciStorage')) && !/No disks reported/.test(text('#sciStorage')), text('#sciStorage'));
-        check('log: no entry found: says its errors couldn\'t be checked, not that there are none', /No entry of the last 24 hours was found.*couldn't be checked.*log only errors/.test(text('#sciLog')) && !/No errors/.test(text('#sciLog')), text('#sciLog'));
+        check('log: no entry found: says its errors couldn\'t be checked, not that there are none', text('#sciVerdict') === 'Everything checked looks fine' && /No entry of the last 24 hours was found.*couldn't be checked.*log only errors/.test(text('#sciLog')) && !/No errors/.test(text('#sciLog')), text('#sciLog'));
         doc.querySelector('#sciCheck').click();
         await wait(20);
         const none = text('#sciLog');

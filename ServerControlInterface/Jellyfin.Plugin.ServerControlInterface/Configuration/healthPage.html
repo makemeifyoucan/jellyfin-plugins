@@ -135,7 +135,7 @@
                 var findings = list(report.Findings);
                 var errors = findings.filter(function (f) { return level(f.Level) === 2; }).length;
                 var warnings = findings.filter(function (f) { return level(f.Level) === 1; }).length;
-                q('sciVerdict').textContent = !findings.length ? 'Everything looks fine'
+                q('sciVerdict').textContent = !findings.length ? (report.LogToUtc ? 'Everything looks fine' : 'Everything checked looks fine')
                     : [errors ? plural(errors, 'problem', 'problems') : null, warnings ? plural(warnings, 'thing', 'things') + ' to look at' : null].filter(Boolean).join(' and ');
                 q('sciFindings').innerHTML = findings.map(function (f) {
                     return '<li>' + marked(level(f.Level), esc(f.Text)) + '</li>';
@@ -198,7 +198,7 @@
                     (report.LogCut ? ' Not all of them (at most the last 4 MB of a file, 16 MB in all): errors may be missing.' : '') + '</div>' : '';
                 if (!groups.length && !read) {
                     q('sciLog').innerHTML = '<p class="sciNothing">No entry of the last 24 hours was found in the server\'s log, so its errors couldn\'t be checked.</p>' +
-                        '<div class="fieldDescription">That is usual on a server set to log only errors. Otherwise it may log somewhere else, or in a format this page doesn\'t know.</div>';
+                        '<div class="fieldDescription">That is usual on a server set to log only errors. Otherwise it may log somewhere else, in a format this page doesn\'t know, or to files that can\'t be read.</div>';
                     return;
                 }
                 q('sciLog').innerHTML = (groups.length
@@ -206,7 +206,7 @@
                         return [esc(when(g.LastUtc)), esc(String(g.Count)), esc(g.Source),
                             (g.Fatal ? '<span class="sciError">Fatal: </span>' : '') + esc(g.Message) +
                             (g.Exception ? '<p class="secondaryText">' + esc(g.Exception) + '</p>' : '')];
-                    })) + '<div class="fieldDescription">The last 24 hours, alike errors together. Many come and go, a metadata site not answering for one; ' +
+                    })) + '<div class="fieldDescription">Alike errors together. Many come and go, a metadata site not answering for one; ' +
                         'one that repeats is worth a look. Server log (in the side panel) has the whole log, to search and follow.</div>'
                     : '<p class="sciNothing">No errors found.</p>') + read;
             }

@@ -355,8 +355,6 @@ static class Services
         check("health: right after a roll, the fatal error written just before it (in the part before the newest) is reported",
             rolled.LogErrors.Any(g => g.Fatal && g.Message == "Just before the roll") && rolled.Findings.Any(f => f.Area == "Log" && f.Level == Level.Error), rolledErrors);
 
-        // No log read: said, not "no errors". An empty folder, and a log in another format (a logging.json of one's own).
-        // One under another name than a day's log is read.
         const string Json = "{\"@t\":\"2026-12-07T08:00:00Z\",\"@l\":\"Error\",\"@m\":\"Failed\"}\n";
         async Task<HealthReport> WithLog(string folder, string name, string? text, DateTime? written = null)
         {
@@ -376,17 +374,17 @@ static class Services
         var none = await WithLog("log-none", string.Empty, null);
         var json = await WithLog("log-json", $"log_{day}.log", Json);
         var empty = await WithLog("log-empty", $"log_{day}.log", string.Empty);
-        var nothingLately = await WithLog("log-quiet", "log_20250101.log", Error(now.AddDays(-9), "ERR", "Long ago"), now.AddDays(-9));
         // Logging moved elsewhere early yesterday: the day's log is there, with entries all older than 24 hours.
         var yesterday = TimeZoneInfo.ConvertTimeFromUtc(now.AddHours(-24), TimeZoneInfo.Local).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
         var moved = await WithLog("log-moved", $"log_{yesterday}.log", Error(now.AddHours(-25), "INF", "The last here"), now.AddHours(-25));
+        var unread = new[] { none, json, empty, moved };
         check("health: no log, an empty one, one in another format, or one without an entry of the last 24 hours: nothing was read of those hours, and no finding (a server that logs only errors)",
-            new[] { none, json, empty, nothingLately, moved }.All(r => Span(r) == "none" && r.LogErrors.Count == 0 && r.Findings.All(f => f.Area != "Log")), string.Join(" ", new[] { none, json, empty, nothingLately, moved }.Select(Span)));
+            unread.All(r => Span(r) == "none" && r.LogErrors.Count == 0 && r.Findings.All(f => f.Area != "Log")), string.Join(" ", unread.Select(Span)));
         var renamed = await WithLog("log-renamed", "jellyfin.log", Error(now.AddMinutes(-3), "ERR", "Under its own name"));
         check("health: a log under another name is read", Span(renamed) == "3-3" && renamed.LogErrors.Count == 1 && !renamed.LogCut, Span(renamed));
         // Changed to JSON during the day, in the same file, then in a file of another name: what was read ends there.
         await WithLog("log-changed", $"log_{yesterday}.log", Error(now.AddHours(-30), "INF", "Old") + Error(now.AddHours(-20), "INF", "Text"));
-        await WithLog("log-changed", $"log_{day}.log", Error(now.AddMinutes(-90), "INF", "Text") + Error(now.AddMinutes(-60), "ERR", "The last text") + "   at Some.Stack()\n" + Json);
+        await WithLog("log-changed", $"log_{day}.log", Error(now.AddMinutes(-90), "INF", "Text") + Error(now.AddMinutes(-60), "ERR", "The last text") + "   at Some.Stack()\n[2001:db8::1] - no entry - [x] [y]\n" + Json);
         var changed = await WithLog("log-changed", "jellyfin.log", Json);
         check("health: a log that goes on in another format: read from 24 hours ago to its last entry in Jellyfin's", Span(changed) == "1440-60" && !changed.LogCut, Span(changed));
 

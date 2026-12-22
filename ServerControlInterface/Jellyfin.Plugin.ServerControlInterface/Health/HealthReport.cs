@@ -34,10 +34,10 @@ public sealed class HealthReport
     /// <summary>Gets or sets the fatal entries in the log's last 24 hours, all of them: LogErrors holds only the latest groups.</summary>
     public int LogFatal { get; set; }
 
-    /// <summary>Gets or sets when the first entry read of the last 24 hours' log was written, or null: none was found (a server that logs only errors, one that logs somewhere else or in another format, or no log).</summary>
+    /// <summary>Gets or sets from when the log was read, 24 hours back at most, or null: no entry of those hours was found.</summary>
     public DateTime? LogFromUtc { get; set; }
 
-    /// <summary>Gets or sets when the last one was written, or null with <see cref="LogFromUtc"/>.</summary>
+    /// <summary>Gets or sets when the last entry read was written, or null with <see cref="LogFromUtc"/>.</summary>
     public DateTime? LogToUtc { get; set; }
 
     /// <summary>Gets or sets a value indicating whether some of the last 24 hours' log wasn't read: only the end of a long file is, and of many files the newest.</summary>

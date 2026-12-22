@@ -489,7 +489,7 @@ public sealed class HealthService : IHostedService, IDisposable
             }
 
             DateTime? first = null;
-            string? last = null; // the last line that looks like an entry's first: read for its time at the end alone
+            var last = string.Empty; // the last line that looks like an entry's: read for its time at the end alone
             while (true)
             {
                 string? line;
@@ -505,11 +505,11 @@ public sealed class HealthService : IHostedService, IDisposable
 
                 if (line is null)
                 {
-                    read.Note(cut, first, last is null ? null : LogReader.TimeOf(last), sinceUtc);
+                    read.Note(cut, first, LogReader.TimeOf(last), sinceUtc);
                     break;
                 }
 
-                if (line.StartsWith("[2", StringComparison.Ordinal))
+                if (LogReader.LooksLikeEntry(line))
                 {
                     first ??= LogReader.TimeOf(line);
                     last = line;
@@ -555,8 +555,8 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // The log's errors of the last 24 hours, the latest group first, and what was read: the times of the first and the last
-    // entry, and whether there was more.
+    // The log's errors of the last 24 hours, the latest group first, and what was read of it: from when
+    // (24 hours ago at most) to when, and whether there was more.
     private sealed class LogRead
     {
         public List<LogGroup> Groups { get; set; } = new();
