@@ -55,7 +55,7 @@
     var SPEEDS = [0.75, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.5, 1.75, 2, 2.5, 3];
     // A natural end further than this from the file's length, or than a fifth of a short file, is a stream cut short (a
     // transcode stopped, the server restarting), not the end of the file: as on the server (PlaybackMonitor's
-    // LastFileEndTicks, and its fifth at a Stop).
+    // LastFileEndTicks, and its fifth at a Stop). See ended for a second one at the same place.
     var FILE_END_SLACK_MS = 2 * 60 * 1000;
     var IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
     // Safari ignores an element's volume once it is routed into Web Audio: the volume goes on the sound path too.
@@ -388,11 +388,13 @@
                 return; // nor before that, while a seek's new stream is on its way (see "where a seek lands")
             }
             var at = fileMs(), rt = runtimeMs(), item = opts.item || {};
-            // Direct play knows the file's real length: a VBR file's can fall short of the one Jellyfin measured.
+            var again = !!cutShort && cutShort.id === item.Id && Math.abs(cutShort.ms - at) < 10000;
+            // Direct play knows the file's real length: a VBR file's can fall short of the one Jellyfin measured. So can a
+            // transcode's: one that ends twice at a place in the file's second half may be that much shorter.
             var full = direct() && elementSeconds()
                 ? el.currentTime >= el.duration - 1
-                : !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / 5);
-            if (!full && !(cutShort && cutShort.id === item.Id && Math.abs(cutShort.ms - at) < 10000)) {
+                : !(rt > 0) || at >= rt - Math.min(FILE_END_SLACK_MS, rt / (again ? 2 : 5));
+            if (!full && !again) {
                 // Cut short: an error, which jellyfin-web answers with a new stream from here (or stops, reporting here).
                 cutShort = { id: item.Id, ms: at };
                 log('stream cut short', { at: Math.round(at), runtime: Math.round(rt) });
@@ -1097,13 +1099,19 @@
         // through those wakes is told to DogEar (tellStart: 'asleep').
         var WAKES_WHILE_PLAYING = 2;
         var lastWake = 0, sleepTimer = null, sleepWakes = 0, wakeOnTap = null;
+        var wakeTook = false; // the context has run since the first of those wakes
         var startAsleep = null; // a stream starting, until its sound path is seen awake or it stops (see fellAsleep)
 
         // The element's 'play' (see "the element"): the sound path woken, and watched while asleep (fellAsleep).
         function elementPlayed() {
             wake('play');
-            sleepWakes = 0; // played again: a fresh round of wakes, should its sound path stay asleep
-            fellAsleep();
+            freshWakes(); // played again: a fresh pair, should its sound path stay asleep
+            watchSleep();
+        }
+
+        function freshWakes() {
+            sleepWakes = 0;
+            wakeTook = false;
         }
 
         // A stream starting (play): a new file's hasn't been heard; and DogEar is told should it start into a sound path
@@ -1146,24 +1154,31 @@
             });
         }
 
-        // The element plays into a sleeping context: its context fell asleep (it says so), or the element started or went
+        // The context fell asleep, or runs again (its 'statechange').
+        function fellAsleep() {
+            if (!elementPlays() || Date.now() - lastWake > 10000) {
+                freshWakes();
+            }
+            watchSleep();
+        }
+
+        // The element plays into a sleeping context: its context fell asleep (fellAsleep), or the element started or went
         // on in one ('play': the element's clock may not move then, nor its play() settle). Woken, then again 3 s on while
         // it stays asleep (Android can say yes and leave it asleep), twice in all, and never sooner than 3 s after the last
-        // wake. A context that wakes and is taken again has the same two, so one the system keeps taking makes no loop:
-        // a fresh pair comes with a new play, or once the last wake is 10 s old. After them, the next tap tries.
-        function fellAsleep() {
+        // wake. After those the next tap tries; and where one of them took (the system took the context again: a call, a
+        // notification's sound), a fresh pair does, 10 s after the last wake: the page hears nothing when the system is
+        // done with it.
+        function watchSleep() {
             clearTimeout(sleepTimer);
             sleepTimer = null;
-            if (!elementPlays() || Date.now() - lastWake > 10000) {
-                sleepWakes = 0;
-            }
+            wakeTook = wakeTook || !asleep();
             if (!asleep() || !elementPlays()) {
                 startAsleep = null;
                 return;
             }
             var wait = lastWake + 3000 - Date.now();
             if (wait > 0) {
-                sleepTimer = setTimeout(fellAsleep, wait);
+                sleepTimer = setTimeout(watchSleep, wait);
                 return;
             }
             if (sleepWakes >= WAKES_WHILE_PLAYING) {
@@ -1173,10 +1188,16 @@
                 }
                 startAsleep = null;
                 wakeAtTap();
+                if (wakeTook) {
+                    sleepTimer = setTimeout(function () {
+                        freshWakes();
+                        watchSleep();
+                    }, lastWake + 10000 - Date.now());
+                }
                 return;
             }
             sleepWakes++;
-            sleepTimer = setTimeout(fellAsleep, 3000); // again, should this one not take
+            sleepTimer = setTimeout(watchSleep, 3000); // again, should this one not take
             wake('asleep while playing');
         }
 

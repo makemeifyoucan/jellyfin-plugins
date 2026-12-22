@@ -1205,6 +1205,24 @@ run(async () => {
         check('end (a 90 s file, 15 s short): the whole file', t.rec.ended.length === 1 && t.rec.ended[0].full === true && t.rec.ended[0].ticks === 90 * S, t.rec.ended);
         done(t, 'cut short, a short file');
     }
+    {
+        // A last file measured too long (a VBR MP3, 5:00 measured as 6:30): a transcode ends twice at the same place,
+        // and the book is over, as on the server.
+        const A = book('a1', 6.5);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 299.5);
+        t.media.finish(el);
+        check('end (measured 90 s too long): retried once', t.rec.ended.length === 0 && t.pm.errors.length === 1, t.rec.ended);
+        await turns();
+        t.media.advance(el, 0.5);
+        t.media.finish(el);
+        check('end (measured 90 s too long): there again, the whole file', t.rec.ended.length === 1 && t.rec.ended[0].full === true && t.rec.ended[0].ticks === 390 * S, t.rec.ended);
+        done(t, 'measured too long');
+    }
     // ---------------------------------------------------------------- stop
     {
         // jellyfin-web's cancelPlayback destroys the player with no stop first (`playbackmanager.js` 12.4 lines 2419-2428):
@@ -2065,21 +2083,38 @@ run(async () => {
             t.clock(3000);
             await turns();
         }
-        check('sleep: a context taken again after each wake: two wakes, then no more', t.audio.resumes === r0 + 2 && ctx.state === 'suspended', t.audio.resumes - r0);
-        click(t.w); // spends the tap the last wake waited for
+        // Taken at 0, 3 (woken at 3 and, its pair spent, not until 10 s later) and so on for 24 s: 0, 3, 13, 16.
+        check('sleep: a context taken again after each wake: two wakes, then a fresh pair 10 s after the last', t.audio.resumes === r0 + 4, t.audio.resumes - r0);
+        done(t, 'sleep taken again and again');
+    }
+    {
+        // Three short sounds of another app, 4 s apart, the phone locked: woken after the third too.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
         await turns();
+        t.hub.boost(true, true);
+        t.clock(60000);
+        const ctx = t.audio.contexts[0];
+        for (let i = 0; i < 3; i++) {
+            t.audio.sleep(ctx);
+            await turns();
+            t.clock(4000);
+            await turns();
+        }
+        const third = ctx.state;
+        click(t.w); // the next tap wakes it before then
+        await turns();
+        const tapped = ctx.state;
         t.audio.sleep(ctx);
         await turns();
-        t.clock(3000);
+        t.clock(10000);
         await turns();
-        const spent = ctx.state;
-        click(t.w);
-        await turns();
-        check('sleep: ...the next tap wakes it, each time', spent === 'suspended' && ctx.state === 'running', { spent, now: ctx.state });
+        check('sleep: taken three times in 10 s: the next tap wakes it, or else 10 s after the last wake', third === 'suspended' && tapped === 'running' && ctx.state === 'running', { third, tapped, now: ctx.state });
         t.clock(11000);
         t.audio.sleep(ctx);
         await turns();
-        check('sleep: ...and awake for a while, it is woken again by itself', ctx.state === 'running');
+        check('sleep: ...and awake for a while, it is woken again at once', ctx.state === 'running');
         done(t, 'sleep taken again');
     }
     {
@@ -2189,6 +2224,25 @@ run(async () => {
         t.clock(9000);
         check('asleep start, play() pending: told it stayed asleep once the wakes are spent', starts.slice(1).join() === 'b2 asleep', starts);
         done(t, 'asleep start pending');
+    }
+    {
+        // Timers that run late (a phone asleep): still two wakes, then DogEar is told.
+        const A = book('a1', 30), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B } });
+        const starts = await callWhilePaused(t, A);
+        await t.pm.play({ items: [B] });
+        await turns();
+        const r0 = t.audio.resumes, now = t.w.Date.now;
+        let late = 0;
+        t.w.Date.now = () => now.call(t.w.Date) + late;
+        for (let i = 0; i < 6; i++) {
+            late += 12000;
+            t.clock(3000);
+            await turns();
+        }
+        check('asleep start, its timers 12 s late: told it stayed asleep, after two more wakes', starts.slice(1).join() === 'b2 started,b2 asleep' && t.audio.resumes === r0 + 2, { starts, wakes: t.audio.resumes - r0 });
+        t.w.Date.now = now;
+        done(t, 'asleep start late');
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: the Android app's audio output
