@@ -1,8 +1,16 @@
 # CLAUDE.md
 
 Guidance for Claude Code in this repository of Jellyfin plugins. This file says what a Claude session must do.
-`README.md` has the detail: read the sections the task needs, before you start on it, not the whole file. *Build* has the
-commands, the live checks and `tools/`; then *Releasing*, *Adding a plugin* and *Settings pages*.
+
+`README.md` has the detail. Before a task, read the sections it needs, not the whole file:
+- *Build*: what a build checks, and stripping. *Checking the plugins in a real Jellyfin*: the live checks and their
+  tools.
+- *Checking against Jellyfin's next version*: for a release candidate, before releasing a plugin that starts using a
+  jellyfin-web function or server interface, and before retiring a fix.
+- *Releasing*.
+- *Adding a plugin*: also for the shared helpers of the JS tests.
+- *Settings pages*: also for anything a plugin shows in jellyfin-web.
+- *What the plugins send where*: when a plugin sends something new.
 
 ## Project overview and tech stack
 
@@ -305,10 +313,10 @@ repository's code, or a probe before anything builds on it. Correct a wrong one 
 
 ## Settings pages
 
-Every settings page follows README *Settings pages* and the user's design system
-(https://claude.ai/artifact/9LLEitRcwWuhbUuxMfvJcE; read its `project/README.md`). Read both before you build or change
-a page. Give each page a jsdom test in `tests/js/page.test.js`. When the design lacks something, tell the user and add
-it to both.
+Every settings page, and anything a plugin shows in jellyfin-web, follows README *Settings pages* and the user's design
+system (https://claude.ai/artifact/9LLEitRcwWuhbUuxMfvJcE; read its `project/README.md`). Read both before you build or
+change a page. Give each page a jsdom test in `tests/js/page.test.js`. When the design lacks something, tell the user
+and add it to both.
 
 ## The bug ledger
 

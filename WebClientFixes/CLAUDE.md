@@ -51,7 +51,7 @@ joining a chain, in the recorded list raises that budget: only on purpose, and s
   `tools/live-pages.js`, and when `fixes.js` changed the start-up check, `node tools/live-start.js --plugin
   WebClientFixes --script WebClientFixes/fixes.js --budget 80,25 --android --init-module
   WebClientFixes/tools/live-start-init.js`.
-- **Before a release:** README *Releasing*, every step. The final check runs the new fixes' live scripts,
+- **Before a release:** root README *Releasing*, every step. The final check runs the new fixes' live scripts,
   `tools/live-pages.js`, the start-up check (with `--together`) and DogEar's `live-player.js` with every plugin
   installed.
 - **Upstream items** (Plugin TODOs of kind `upstream`): once checked against a new Jellyfin release, not again for
@@ -71,7 +71,7 @@ joining a chain, in the recorded list raises that budget: only on purpose, and s
   twice, a second and then two apart, as jellyfin-web's client does. Where the retries aren't the point, give the
   query `retry: false`.
 - DogEar's live check (`DogEar/tools/live-player.js`) needs Long Book, Live Book and Multi Book in the live server's
-  library: `./tools/live-media.py --sets books` makes them (README at the repository root).
+  library: `./tools/live-media.py --sets books` makes them (root README *Checking the plugins in a real Jellyfin*).
 
 ## Agents
 
