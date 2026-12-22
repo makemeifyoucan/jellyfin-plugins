@@ -88,26 +88,26 @@ public static partial class UpdateRules
             return line;
         }
 
-        // Newer versions already here: turned off, failed, or replaced by this older one (Jellyfin turns that one on again at
-        // the next start, and at the one after deletes this one: PluginManager.cs:679-695 and 815-863). No version older than an installed one is offered: whether it
-        // would run, or cost the copy that does, depends on what Jellyfin makes of the newer one at the next start (12.4's
-        // PluginManager.cs:815-863, and InstallationManager.cs:197, which can mark a failed one as good). It is told instead.
+        // Newer versions already here: turned off, failed, or replaced by this older one, which Jellyfin turns on again at the
+        // next start, deleting this one at the start after. Nothing up to an installed version is offered, only told: what
+        // would run, or be deleted, depends on what Jellyfin makes of the newer copy (12.4's PluginManager.cs:679-695 and
+        // 815-863, and InstallationManager.cs:197, which can mark a failed one as good).
         var beside = copies.Where(p => p.Version > kept.Version && p.Manifest.Status != PluginStatus.Deleted)
             .OrderByDescending(p => p.Version).ToList();
         line.Beside = beside.Select(PluginLine.From).ToList();
 
         var newer = listed.Where(v => v.Number > Whole(kept.Version)).ToList();
         var runs = newer.Where(v => RunsOn(v.Version.TargetAbi, server)).ToList();
-        if (beside.Count > 0 && (runs.Count == 0 || runs[0].Number <= Whole(beside[0].Version)))
-        {
-            line.Held = runs.FirstOrDefault(v => !beside.Any(p => Whole(p.Version).Equals(v.Number))).Version?.Version;
-        }
-        else if (runs.Count > 0)
+        if (runs.Count > 0 && runs[0].Number > Whole((beside.FirstOrDefault() ?? kept).Version))
         {
             line.Update = Told(runs[0].Package, runs[0].Version);
             line.Update.Repositories = runs.Where(v => v.Number.Equals(runs[0].Number)).Select(v => new RepositoryLine { Name = v.Version.RepositoryName, Url = v.Version.RepositoryUrl })
                 .DistinctBy(r => r.Url).ToList();
             line.Notes = runs.DistinctBy(v => v.Number).Take(MaxNotes).Select(v => Changes(v.Version)).ToList();
+        }
+        else
+        {
+            line.Held = runs.FirstOrDefault(v => !beside.Any(p => Whole(p.Version).Equals(v.Number))).Version?.Version;
         }
 
         // Jellyfin's installer fails on a needed version it can't read (InstallationManager.cs, GetCompatibleVersions):

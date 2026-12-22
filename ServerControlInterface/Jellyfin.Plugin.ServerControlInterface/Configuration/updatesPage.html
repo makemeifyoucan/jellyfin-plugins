@@ -178,7 +178,7 @@
                 if (p.Held) {
                     html += second(p.Held + ' isn\'t offered: a newer version, ' + p.Beside[0].Version + ', is installed.');
                 }
-                // Whatever is said above: the task may install a version held back or failed here too.
+                // Said even with no update offered: the task may install a version held back or failed here.
                 if (p.AutoUpdate) {
                     html += second('Jellyfin\'s Update Plugins task updates this plugin by itself.');
                 }
