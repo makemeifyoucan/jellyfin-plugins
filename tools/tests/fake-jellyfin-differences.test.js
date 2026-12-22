@@ -23,6 +23,8 @@
 //   player named
 //   The play path (all-fake-jellyfin-book-path): a Book plays by its address; a picked version: the player is given a
 //   copy of the item
+//   The items' wait (all-fake-jellyfin-items-gate-given-items): only where 12.4 asks the server before the start
+//   Another device made current (all-fake-jellyfin-remote-autoplay): what plays here goes on there
 //   the run
 // First, before jsdom: the run's timers on the virtual clock (tools/virtual-clock.js), as in the suites that use the fake.
 const virtualClock = require('../virtual-clock');
@@ -49,6 +51,13 @@ function thrown(f) {
 }
 const book = id => ({ Id: id, Name: 'Book ' + id, Type: 'AudioBook', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 36000000000, Container: 'm4b', AudioCodec: 'aac' });
 const song = id => ({ Id: id, Name: 'Song ' + id, Type: 'Audio', MediaType: 'Audio', ServerId: 'srv1', RunTimeTicks: 1800000000, Container: 'mp3', AudioCodec: 'mp3' });
+
+// Another device's player, keeping the options of each play it is asked for, and its target.
+function remoteOf(t) {
+    const asked = [];
+    return { name: 'Remote', id: 'remote', isLocalPlayer: false, asked, play: o => { asked.push(o); return t.window.Promise.resolve('sent'); } };
+}
+const target = { id: 'sessB', deviceName: 'B', supportedCommands: [] };
 
 // DogEar's player, as far as playbackManager sees it: it plays books (AudioBook items) only, so a song goes to the
 // fake's Jellyfin player (options.jellyfinPlayer). Its stop reports 'stopped', as an HTML player's does.
@@ -452,9 +461,8 @@ async function destroyedReportsNoEnd() {
 async function playWithARemotePlayer() {
     const name = "a play, another device's player current: ";
     const t = setup();
-    const asked = [];
-    const remote = { name: 'Remote', id: 'remote', isLocalPlayer: false, play: o => { asked.push(o); return t.window.Promise.resolve('sent'); } };
-    t.pm.setActivePlayer(remote, { id: 'sessB', deviceName: 'B', supportedCommands: [] });
+    const remote = remoteOf(t), asked = remote.asked;
+    t.pm.setActivePlayer(remote, target);
     const o = { items: [book('b1')] };
     const answer = await t.pm.play(o);
     await turns();
@@ -864,6 +872,98 @@ async function aPickedVersionIsACopy() {
     check(name + 'no version picked: the item itself', plays[2].item === b2 && plays[2].mediaSource.Id === 'b2' && !plays[2].mediaSource.hasAlternateVersions);
 }
 
+// ---- the items' wait: only where 12.4 asks the server before the start
+
+// play() (playbackmanager.js 2115-2160) fetches only a play's ids. Of items given, it asks for more only for some:
+// translateItemsForPlayback (1824-1986), getAdditionalParts (2301-2326) and getIntros (265-279). Any other play goes on
+// at once: with 'items' held, it reaches 'precheck'.
+async function theItemsWait() {
+    const movie = more => Object.assign({ Id: 'm1', Name: 'Movie', Type: 'Movie', MediaType: 'Video', ServerId: 'srv1' }, more);
+    const episode = (id, more) => Object.assign(movie({ Id: id, Type: 'Episode', SeriesId: 'sr1' }), more);
+    const from = 600000000; // a start past the beginning asks for no intros
+    const cases = [
+        ['a book given', { items: [book('b1')] }, false],
+        ['two songs given', { items: [song('s1'), song('s2')] }, false],
+        ['no items given (nothing to play)', { items: [] }, false],
+        ['ids', { ids: ['b1'] }, true],
+        ['a playlist given', { items: [{ Id: 'p1', Type: 'Playlist', MediaType: 'Audio', IsFolder: true, ServerId: 'srv1' }] }, true],
+        ['a folder given', { items: [{ Id: 'f1', Type: 'Folder', IsFolder: true, ServerId: 'srv1' }] }, true],
+        ['a photo given', { items: [{ Id: 'ph1', Type: 'Photo', MediaType: 'Photo', ServerId: 'srv1' }] }, true],
+        ['a lone episode, not from its start', { items: [episode('e1')], startPositionTicks: from }, true],
+        ['two episodes, not from their start', { items: [episode('e1'), episode('e2')], startPositionTicks: from }, false],
+        ['a lone episode of no series, not from its start', { items: [episode('e1', { SeriesId: undefined })], startPositionTicks: from }, false],
+        ['a movie from its start (its intros)', { items: [movie()] }, true],
+        ['a movie not from its start', { items: [movie()], startPositionTicks: from }, false],
+        ['a movie from its start, not full screen', { items: [movie()], fullscreen: false }, false],
+        ['a channel', { items: [movie({ Type: 'TvChannel' })] }, false],
+        ['a movie of two parts, not from its start', { items: [movie({ PartCount: 2 })], startPositionTicks: from }, true]
+    ];
+    for (const [what, o, waits] of cases) {
+        const t = setup({ hold: ['items', 'precheck'], library: { b1: book('b1') } });
+        t.pm.play(o).catch(() => {}); // a play of nothing rejects
+        await turns();
+        const at = [t.pm.held('items'), t.pm.held('precheck')];
+        check(`the items' wait, ${what}: ${waits ? 'the play waits for the server' : 'the play goes on at once'}`,
+            at.join() === (waits ? '1,0' : `0,${o.items.length ? 1 : 0}`), at);
+    }
+}
+
+// ---- another device made current: what plays here goes on there
+
+// remotecontrolautoplay.js (5-46): on a 'playerchange' from a local player to a remote one, the local one stopped and
+// the queue's ids played on the new one, from the item and the place it was at.
+async function playbackMovesToTheRemotePlayer() {
+    const name = 'another device made current: ';
+    for (const by of ['setActivePlayer', 'trySetActivePlayer']) {
+        const t = setup(), remote = remoteOf(t);
+        await t.pm.play({ items: [book('b1'), book('b2')], startIndex: 1 });
+        await turns();
+        t.player.currentTime = () => 90000;
+        t.pm[by](remote, target);
+        await turns();
+        const o = remote.asked[0] || {};
+        check(`${name}${by}, a book playing here: it is stopped, and that device asked to play the queue from the book and its place`,
+            t.player.stops === 1 && t.pm.stops.length === 1 && remote.asked.length === 1 && o.ids.join() === 'b1,b2' && o.startIndex === 1
+            && o.startPositionTicks === 900000000 && o.serverId === 'srv1' && t.pm.getCurrentPlayer() === remote, { stops: t.player.stops, o });
+    }
+    {
+        const t = setup(), remote = remoteOf(t);
+        t.pm.setActivePlayer(remote, target);
+        await turns();
+        const fromNone = remote.asked.length;
+        t.pm.setActivePlayer(t.player);
+        t.pm.setActivePlayer(remote, target);
+        await turns();
+        check(name + 'no player current before, or one with nothing loaded: nothing stopped, nothing played', fromNone === 0 && remote.asked.length === 0
+            && t.player.stops === 0, { fromNone, asked: remote.asked.length, stops: t.player.stops });
+    }
+    {
+        const t = setup(), first = remoteOf(t), second = Object.assign(remoteOf(t), { id: 'remote2' });
+        t.pm.setActivePlayer(first, target);
+        t.pm.setActivePlayer(second, { id: 'sessC', deviceName: 'C', supportedCommands: [] });
+        await turns();
+        check(name + 'from another remote player: nothing moves', !first.asked.length && !second.asked.length);
+    }
+    {
+        const t = setup(), remote = remoteOf(t);
+        delete remote.play;
+        await t.pm.play({ items: [book('b1')] });
+        await turns();
+        t.pm.setActivePlayer(remote, target);
+        await turns();
+        check(name + 'a remote stand-in without play(): the book stopped', t.player.stops === 1 && t.pm.getCurrentPlayer() === remote, t.player.stops);
+    }
+    {
+        const t = setup({ jellyfinPlayer: true }), remote = remoteOf(t);
+        await t.pm.play({ items: [song('s1')] });
+        await turns();
+        t.pm.setActivePlayer(remote, target);
+        await turns();
+        check(name + "a song in Jellyfin's own player: stopped, and played there", t.pm.jellyfinPlayer.currentSrc() === null && remote.asked.length === 1
+            && remote.asked[0].ids.join() === 's1' && remote.asked[0].startPositionTicks === 0, remote.asked);
+    }
+}
+
 // ---- the run
 
 const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stopRemovesOnlyTheCurrentPlayer, jellyfinPlayerPauses,
@@ -871,7 +971,7 @@ const SECTIONS = [currentItemOfThePlayerGiven, changingReadsTheCurrentItem, stop
     failingPlayGivesUp, hlsTranscodeUrl, jellyfinPlayerPausedWhenOver, destroyedReportsNoEnd, playWithARemotePlayer,
     changingReadsTheStateFirst, mediaSourceOfThePlayerGiven, isPlayingWithJellyfinsPlayer, neverPlayedPausesNothing,
     leavingDestroysJellyfinsPlayer, stopAfterDestroyIsReported, playUnpausesATurnLater, stopWithNothingNextDestroys,
-    skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy];
+    skipsAndSpeeds, aBookPlaysByItsAddress, aPickedVersionIsACopy, theItemsWait, playbackMovesToTheRemotePlayer];
 
 run(async () => {
     for (const section of SECTIONS) {

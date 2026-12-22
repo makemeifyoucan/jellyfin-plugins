@@ -2,14 +2,12 @@
 // node tools/check-served.js <Folder>. build.sh runs it for each plugin it builds and tests, after
 // tools/check-organization.js.
 //
-// A plugin's device scripts may reach devices without the /* */ block each opens with, whole-line // comments, blank
-// lines, and the white space around each line, by the rule of strip() in tools/strip.js: a script marked
-// Strip="true" in its project is stripped by the build (tools/strip-scripts.targets); any other is sent as its
-// plugin's server sends it, which may strip it in its own code by the same rule (a test of the plugin's holds that
-// code to strip(), byte for byte) or send it whole. Every plugin's scripts are held to the rule either way. Every other
-// line break stays, so automatic semicolons fall as written. That is safe only while nothing else in the script spans
-// lines: a string continued with a \ at a line's end, a template literal over lines, or another /* */ comment over
-// lines would come out changed, or broken.
+// A plugin's device scripts reach devices without the /* */ block each opens with, whole-line // comments, blank
+// lines, and the white space around each line, by the rule of strip() in tools/strip.js: each is marked Strip="true" in
+// its project, and stripped by the build (tools/strip-scripts.targets; tools/check-embedded.js checks the DLL). Every
+// other line break stays, so automatic semicolons fall as written. That is safe only while nothing else in the script
+// spans lines: a string continued with a \ at a line's end, a template literal over lines, or another /* */ comment
+// over lines would come out changed, or broken.
 //
 // For every .js under <Folder>/Jellyfin.Plugin.*/ but its build output (as check-organization.js finds them), a byte
 // order mark it starts with left out first (as the build's strip does, and a plugin reading the script as text):
