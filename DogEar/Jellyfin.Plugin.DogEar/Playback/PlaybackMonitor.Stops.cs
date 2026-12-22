@@ -118,7 +118,8 @@ public sealed partial class PlaybackMonitor
                 || (runtime > 0 && (ticks >= runtime - Math.Min(StopAtEndTicks, runtime / 5) || (e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id))));
             if (!finished && _books.JustFinished(user.Id, e.Item.Id))
             {
-                continue; // the stop that follows the player's finish (at skipped end credits, or Start now in Up next)
+                _books.PutBackJellyfinCopy(user, e.Item);
+                continue; // the stop that follows Mark played or the player's finish (at skipped end credits, or Start now in Up next)
             }
 
             if (!finished && e.PlayedToCompletion)

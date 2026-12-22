@@ -282,6 +282,7 @@ public sealed partial class PlaybackMonitor : IHostedService
         var finished = ResumeCalculator.AtEnd(pos, runtime);
         if (!finished && _books.JustFinished(user.Id, itemId))
         {
+            _books.PutBackJellyfinCopy(user, e.Item);
             return; // a report from before the book was marked finished
         }
 

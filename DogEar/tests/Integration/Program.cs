@@ -3701,6 +3701,16 @@ Raise("PlaybackProgress", Prog(ecFile, 57 - SecMin(0.4)));
 Raise("PlaybackStopped", Stop(ecFile, 57 + SecMin(0.2)));
 rp = svc.GetResume(ecBook, user);
 Check("end credits skipped: Jellyfin's reports after the player's finish leave the book finished", rp.IsFinished && store.Get(user.Id, ecFile.Id) is { F: true }, $"{rp.IsFinished} {rp.PositionTicks}");
+// Jellyfin saves a playing file's report and Stop on the session's copy of it, whose data is from before the finish.
+var staleKept = new List<bool>();
+foreach (var stale in new Action[] { () => Raise("PlaybackProgress", Prog(ecFile, 41)), () => Raise("PlaybackStopped", Stop(ecFile, 41)) })
+{
+    JellyfinSaves(ecFile, 41);
+    stale();
+    staleKept.Add(userData[(user.Id, ecFile.Id)] is { Played: true, PlaybackPositionTicks: 0 });
+}
+
+Check("after a finish: Jellyfin's own played mark, which its save of a report or a Stop took off, is put back", staleKept.TrueForAll(k => k), string.Join(' ', staleKept));
 Check("end credits skipped: ...off Continue Listening, finished once", !Home(50, true).ContinueListening.Any(b => b.Id == ecBook.Id) && listening.TimesFinished(user.Id, ecBook.Id) == 1);
 // Start now in Up next, 8 s before the end credits: Finished, then the next book replaces it (Jellyfin's stop there).
 svc.ResetProgress(ecBook, user);
