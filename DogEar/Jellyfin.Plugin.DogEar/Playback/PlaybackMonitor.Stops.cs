@@ -87,7 +87,7 @@ public sealed partial class PlaybackMonitor
             {
                 if (e.Session is { } ending && !NoteStop((user.Id, ending.Id, e.Item.Id), stoppedAt, e.PlaySessionId))
                 {
-                    PutBackPlace(user, e.Item);
+                    _books.PutBackJellyfinCopy(user, e.Item, ifOnRecord: true);
                     continue; // Jellyfin's idle Stop after a late report (_plays)
                 }
 
@@ -119,7 +119,7 @@ public sealed partial class PlaybackMonitor
                 || (runtime > 0 && (ticks >= runtime - Math.Min(StopAtEndTicks, runtime / 5) || (e.PlayedToCompletion && ticks >= runtime - LastFileEndTicks && IsLastFile(book ??= _books.Index.FindByAnyId(e.Item.Id), e.Item.Id))));
             if (!finished && _books.JustFinished(user.Id, e.Item.Id))
             {
-                _books.PutBackJellyfinCopy(user, e.Item);
+                _books.PutBackJellyfinCopy(user, e.Item, ifOnRecord: true);
                 continue; // the stop that follows Mark played or the player's finish (skipped end credits, Start now in Up next)
             }
 

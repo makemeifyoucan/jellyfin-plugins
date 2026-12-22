@@ -1974,12 +1974,15 @@ pruneState.MarkTried("/books/gone|T|A", false);
 pruneState.MarkTried("/books/Title | Part One|Title | Part One|A", false); // '|' in the folder name too
 pruneState.MarkChaptersChecked(keepFile, "s");
 pruneState.MarkChaptersChecked(goneFile, "s");
-pruneState.MarkSearch("/books/keep", failed: true);
-pruneState.MarkSearch("/books/gone", failed: true);
-var pruned = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/Title | Part One" }, new HashSet<Guid> { keepFile });
+pruneState.MarkSearchFailed("/books/keep");
+pruneState.MarkSearchFailed("/books/gone");
+await Task.Delay(5);
+var listedAt = DateTime.UtcNow;
+pruneState.MarkSearchFailed("/books/added since");
+var pruned = pruneState.Prune(new HashSet<string> { "/books/keep", "/books/Title | Part One" }, new HashSet<Guid> { keepFile }, listedAt);
 Check("scan state: forgets books and files that are gone", pruned >= 2 && pruneState.TriedRecently("/books/keep|T|A") && !pruneState.TriedRecently("/books/gone|T|A")
     && pruneState.ChaptersChecked(keepFile, "s") && !pruneState.ChaptersChecked(goneFile, "s")
-    && pruneState.SearchFailed("/books/keep") && !pruneState.SearchFailed("/books/gone"), pruned.ToString());
+    && pruneState.SearchFailed("/books/keep") && !pruneState.SearchFailed("/books/gone") && pruneState.SearchFailed("/books/added since"), pruned.ToString());
 Check("scan state: a book with '|' in its folder name is kept", pruneState.TriedRecently("/books/Title | Part One|Title | Part One|A"));
 pruneState.Dispose();
 
@@ -3333,10 +3336,12 @@ stoppedNow += TimeSpan.FromMinutes(2);
 Raise("PlaybackProgress", Prog(againFiles[0], 1, playSessionId: "p"));
 Raise("PlaybackStopped", Stop(againFiles[0], 2, playSessionId: "p"));
 JellyfinSaves(againFiles[0], 1.5);
+userData[(user.Id, againFiles[0].Id)].Played = true; // an earlier listen's mark, which Jellyfin keeps
 Raise("PlaybackProgress", Prog(againFiles[0], 1.5, playSessionId: "p")); // sent before the Stop, handled after it
 Check("stopped play: its report handled after its Stop isn't the place", PlaceOfFirst() == TimeSpan.FromMinutes(2).Ticks, PlaceOfFirst()?.ToString());
 long JellyfinsOfFirst() => userData[(user.Id, againFiles[0].Id)].PlaybackPositionTicks;
 var afterLateReport = JellyfinsOfFirst();
+Check("stopped play: ...nor does it take off the played mark Jellyfin keeps from an earlier listen", userData[(user.Id, againFiles[0].Id)].Played);
 Started(againFiles[0], phone);
 await Task.Delay(100);
 stoppedNow += TimeSpan.FromMinutes(2);
@@ -3720,6 +3725,13 @@ foreach (var stale in new Action[] { () => Raise("PlaybackProgress", Prog(ecFile
 }
 
 Check("after a finish: Jellyfin's own played mark, which its save of a report or a Stop took off, is put back", staleKept.TrueForAll(k => k), string.Join(' ', staleKept));
+// The finish undone with Jellyfin's own button, which removes DogEar's record: Jellyfin's place is the only one left.
+store.Remove(user.Id, new[] { ecFile.Id });
+JellyfinSaves(ecFile, 42);
+Raise("PlaybackStopped", Stop(ecFile, 42));
+Check("...but with the finish undone in Jellyfin, its place is left as it is", userData[(user.Id, ecFile.Id)].PlaybackPositionTicks == TimeSpan.FromMinutes(42).Ticks,
+    userData[(user.Id, ecFile.Id)].PlaybackPositionTicks.ToString());
+svc.MarkFinished(ecBook, user);
 Check("end credits skipped: ...off Continue Listening, finished once", !Home(50, true).ContinueListening.Any(b => b.Id == ecBook.Id) && listening.TimesFinished(user.Id, ecBook.Id) == 1);
 // Start now in Up next, 8 s before the end credits: Finished, then the next book replaces it (Jellyfin's stop there).
 svc.ResetProgress(ecBook, user);
@@ -4384,7 +4396,7 @@ var newOne = Ab($"{Root}/Ann Leckie/Provenance/Provenance.m4b", 500, mixed: fals
 newOne.Size = 88_000_009;
 allItems.Add(newOne);
 index.Invalidate();
-async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked = false)
+async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked = false, bool cover = false)
 {
     var stateDir = PathsAt(Directory.CreateTempSubdirectory().FullName);
     var state = new ScanState(stateDir, NullLogger<ScanState>.Instance);
@@ -4396,18 +4408,31 @@ async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked =
         return u.AbsolutePath switch
         {
             "/search.json" => (search, search == System.Net.HttpStatusCode.OK ? """{"docs":[{"key":"/works/OL11W","title":"Provenance","author_name":["Ann Leckie"],"cover_i":111}]}""" : string.Empty),
-            "/works/OL11W.json" => (System.Net.HttpStatusCode.OK, """{"title":"Provenance","description":"Ingray frees a thief.","covers":[111]}"""),
+            "/works/OL11W.json" => (System.Net.HttpStatusCode.OK, """{"title":"Provenance","description":"Ingray frees a thief.","subjects":["Space opera"],"covers":[111]}"""),
             _ => (System.Net.HttpStatusCode.NotFound, string.Empty)
         };
     });
     var service = MetaWith(http);
     newOne.ProviderIds = new Dictionary<string, string>();
     newOne.Overview = null;
-    newOne.ImageInfos = Array.Empty<ItemImageInfo>();
+    newOne.ImageInfos = cover ? new[] { new ItemImageInfo { Path = "/embedded.jpg", Type = ImageType.Primary } } : Array.Empty<ItemImageInfo>();
     newOne.IsLocked = false;
+    newOne.Genres = new[] { "Audiobook" }; // from the file's tags, as Jellyfin reads them
+    peopleOf[newOne.Id] = new List<PersonInfo> { new() { Name = "Leckie, Ann", Type = Jellyfin.Data.Enums.PersonKind.Author } };
+    keepPeople.Add(newOne.Id);
     ResponseCache.Clear();
     var refreshed = await new AudioBookProvider(service, index, covers, state, NullLogger<AudioBookProvider>.Instance)
         .GetMetadata(new SongInfo { Path = newOne.Path, Name = newOne.Name, ProviderIds = new() }, default);
+    if (duringRefresh != System.Net.HttpStatusCode.NotFound)
+    {
+        // Refreshed by hand once the source answers, a refresh that then fails before Jellyfin saves: still to be asked for.
+        search = System.Net.HttpStatusCode.OK;
+        ResponseCache.Clear();
+        await new AudioBookProvider(service, index, covers, state, NullLogger<AudioBookProvider>.Instance).GetMetadata(new SongInfo { Path = newOne.Path, Name = newOne.Name, ProviderIds = new() }, default);
+        search = duringRefresh;
+        asked = 1;
+    }
+
     state.Dispose(); // saved, and read again: a restart between the refresh and the scans
     using var restarted = new ScanState(stateDir, NullLogger<ScanState>.Instance);
     var processor = new BookProcessor(service, overrides, chapterMgr, restarted, NullLogger<BookProcessor>.Instance);
@@ -4431,12 +4456,17 @@ async Task<string> NewOne(System.Net.HttpStatusCode duringRefresh, bool locked =
     }
 
     newOne.IsLocked = false;
+    keepPeople.Remove(newOne.Id);
     return string.Join(' ', steps);
 }
 
 var newDown = await NewOne(System.Net.HttpStatusCode.TooManyRequests);
 Check("a new one-file book whose search failed: searched for again by the scans, held back between daily runs, and filled in once the source answers",
     newDown == "empty 2 2 2 4+ 4+" && newOne.GetProviderId(ProviderKeys.Match) == "OpenLibrary:OL11W" && newOne.HasImage(ImageType.Primary, 0), newDown);
+Check("...with the match's author and genre in place of the tags', as Jellyfin's first refresh would have it",
+    string.Join(",", newOne.Genres) == "Space opera" && string.Join(",", peopleOf[newOne.Id].Select(p => p.Name)) == "Ann Leckie", $"{string.Join(",", newOne.Genres)} {string.Join(",", peopleOf[newOne.Id].Select(p => p.Name))}");
+var newCovered = await NewOne(System.Net.HttpStatusCode.TooManyRequests, cover: true);
+Check("...and the file's own cover kept", newCovered == newDown && newOne.GetImagePath(ImageType.Primary, 0) == "/embedded.jpg", $"{newCovered} {newOne.GetImagePath(ImageType.Primary, 0)}");
 var newUnknown = await NewOne(System.Net.HttpStatusCode.NotFound);
 Check("...one every source answered for isn't searched for again", newUnknown == "empty 1 1 1 1 1", newUnknown);
 var newLocked = await NewOne(System.Net.HttpStatusCode.TooManyRequests, locked: true);
@@ -5929,6 +5959,30 @@ using (var downState = new ScanState(PathsAt(Directory.CreateTempSubdirectory().
     var afterAnswer = await WaitsOf(Search, 3);
     Check("a source that times out: asked twice, then not for a while, but again by the scheduled run, for an admin's search and once it has answered",
         (perScan, scheduled, byAdmin, slowOnce, afterAnswer) == (2, 2, 1, 1, 2), $"{perScan} {scheduled} {byAdmin} {slowOnce} {afterAnswer}");
+    DownHosts.AskAgain();
+    // Two requests sent at once wait out one silence.
+    var sentTogether = System.Diagnostics.Stopwatch.GetTimestamp();
+    DownHosts.AddTimeout("openlibrary.org", sentTogether);
+    DownHosts.AddTimeout("openlibrary.org", sentTogether);
+    var afterOne = DownHosts.Has("openlibrary.org");
+    DownHosts.AddTimeout("openlibrary.org", System.Diagnostics.Stopwatch.GetTimestamp());
+    Check("a source that times out: two requests sent at once count once", !afterOne && DownHosts.Has("openlibrary.org"), $"{afterOne}");
+    // Jellyfin's image refresh, which a timeout ends with nothing saved, and a cover put back once after a rename: asked all the same.
+    DownHosts.AddTimeout("example.org", System.Diagnostics.Stopwatch.GetTimestamp());
+    DownHosts.AddTimeout("example.org", System.Diagnostics.Stopwatch.GetTimestamp());
+    var downHost = DownHosts.Has("example.org");
+    imageHosts.Hanging = null;
+    var evenDown = await Asked(async () =>
+    {
+        using var image = await lookupProvider.GetImageResponse("https://example.org/refresh-down.jpg", default);
+        var byRefresh = image.IsSuccessStatusCode;
+        DownHosts.AddTimeout("example.org", System.Diagnostics.Stopwatch.GetTimestamp());
+        DownHosts.AddTimeout("example.org", System.Diagnostics.Stopwatch.GetTimestamp());
+        await svc.ReapplyAsync(cutBook, new BookOverride { CoverUrl = "https://example.org/reapply-down.jpg" });
+        return byRefresh && imageHosts.Requested.Contains("https://example.org/reapply-down.jpg");
+    }, asked => asked.ToString());
+    imageHosts.Hanging = "covers.openlibrary.org";
+    Check("a cover host that has just timed out: asked all the same by Jellyfin's image refresh and for a cover put back after a rename", downHost && evenDown == "True", $"{downHost} {evenDown}");
     DownHosts.AskAgain();
 }
 

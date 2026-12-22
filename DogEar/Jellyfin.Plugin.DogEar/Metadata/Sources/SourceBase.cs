@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
@@ -53,17 +54,19 @@ public abstract class SourceBase : IBookMetadataSource
 
     /// <summary>
     /// Sends one lookup or cover request with <see cref="Client"/>, and reads its answer whole. A host that has just timed
-    /// out twice (<see cref="DownHosts"/>) isn't asked: the request ends at once, as one past the timeout does.
+    /// out twice (<see cref="DownHosts"/>) isn't asked, unless <paramref name="evenIfDown"/>: the request ends at once, as one
+    /// past the timeout does.
     /// </summary>
-    internal static async Task<HttpResponseMessage> SendAsync(IHttpClientFactory http, HttpRequestMessage request, CancellationToken ct)
+    internal static async Task<HttpResponseMessage> SendAsync(IHttpClientFactory http, HttpRequestMessage request, bool evenIfDown, CancellationToken ct)
     {
         var host = request.RequestUri!.Host; // set by both callers
-        if (DownHosts.Has(host))
+        if (!evenIfDown && DownHosts.Has(host))
         {
             throw new TaskCanceledException($"{host} isn't asked: it has just timed out twice", new TimeoutException());
         }
 
         using var client = Client(http);
+        var sentAt = Stopwatch.GetTimestamp();
         try
         {
             var response = await client.SendAsync(request, ct).ConfigureAwait(false);
@@ -72,7 +75,7 @@ public abstract class SourceBase : IBookMetadataSource
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            DownHosts.AddTimeout(host);
+            DownHosts.AddTimeout(host, sentAt);
             throw;
         }
     }
@@ -117,7 +120,7 @@ public abstract class SourceBase : IBookMetadataSource
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(url));
             request.Headers.UserAgent.ParseAdd(UserAgent);
             request.Headers.Accept.ParseAdd("application/json");
-            using var resp = await SendAsync(_http, request, ct).ConfigureAwait(false);
+            using var resp = await SendAsync(_http, request, evenIfDown: false, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 if (!IsAnswer(resp.StatusCode))

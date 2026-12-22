@@ -97,12 +97,14 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
         // details until the next "replace all metadata" (dogear-identify-outage-old-details).
         var (c, answered) = await _metadata.FindBestAsync(title, author, info.ProviderIds, cancellationToken).ConfigureAwait(false);
 
-        // Nothing found, or a match without its description, with a source that couldn't be asked: Jellyfin takes the book
-        // as looked up all the same, so BookProcessor asks again. Not thrown, which would have Jellyfin log an error and
-        // ask for every unmatched book at each of its scans while a source is down.
-        if (key is not null)
+        // Nothing found, or a match whose own record couldn't be asked, with a source that didn't answer: Jellyfin takes the
+        // book as looked up all the same, so BookProcessor asks again (for a match, its record: no better match is looked
+        // for), and takes the mark off, once the item has what was found: this refresh may still fail before Jellyfin saves.
+        // Not thrown, which would have Jellyfin log an error and ask for every unmatched book at each of its scans while a
+        // source is down.
+        if (key is not null && !answered && string.IsNullOrWhiteSpace(c?.Description))
         {
-            _state.MarkSearch(key, failed: !answered && string.IsNullOrWhiteSpace(c?.Description));
+            _state.MarkSearchFailed(key);
         }
 
         if (c is null)
@@ -191,11 +193,12 @@ public sealed class AudioBookProvider : IRemoteMetadataProvider<AudioBook, SongI
     /// Jellyfin's own image refresh downloads a cover offered above through this: as the plugin's other cover downloads,
     /// as an image, with Jellyfin's client and the sources' timeout (<see cref="CoverDownloader"/>). A timeout reaches
     /// Jellyfin as a TaskCanceledException, which its ItemImageProvider rethrows (`ItemImageProvider.cs:336-338`), as it
-    /// does for every remote image provider's.
+    /// does for every remote image provider's: the refresh then saves nothing, so a host that has just timed out twice is
+    /// asked all the same.
     /// </summary>
     public Task<HttpResponseMessage> GetImageResponse(string url, CancellationToken cancellationToken)
     {
-        return _covers.GetImageAsync(url, cancellationToken);
+        return _covers.GetImageAsync(url, evenIfDown: true, cancellationToken);
     }
 
     private (string Title, string? Author, string? Key) Describe(SongInfo info)

@@ -446,7 +446,6 @@ public sealed partial class BookService
     public async Task SaveCoverFromUrlAsync(Book book, string url, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        Metadata.DownHosts.AskAgain(); // an admin waits for this one
         await SetCoverFromUrlAsync(book, url, ct, record: () => RememberCover(book, null, url)).ConfigureAwait(false);
         _index.Invalidate();
     }
@@ -483,11 +482,12 @@ public sealed partial class BookService
     /// Makes the image at the address the book's cover in Jellyfin. The download stops with <paramref name="ct"/>; once
     /// it is in, the image is written and the item saved whatever happens to the request, as with an upload
     /// (<see cref="SetCoverAsync"/>, <see cref="Metadata.CoverDownloader"/>), <paramref name="record"/> with them, and
-    /// <paramref name="wanted"/> asked first, as there.
+    /// <paramref name="wanted"/> asked first, as there. Its host is asked even if it has just timed out: an admin waits, or
+    /// it is the one try after a rename (<see cref="ReapplyAsync"/>).
     /// </summary>
     private async Task SetCoverFromUrlAsync(Book book, string url, CancellationToken ct, Action? record = null, Func<bool>? wanted = null)
     {
-        var cover = await _covers.DownloadAsync(url, ct).ConfigureAwait(false);
+        var cover = await _covers.DownloadAsync(url, evenIfDown: true, ct).ConfigureAwait(false);
         await ItemWrites.RunAsync(_library, book.Representative, async item =>
         {
             if (wanted?.Invoke() == false)

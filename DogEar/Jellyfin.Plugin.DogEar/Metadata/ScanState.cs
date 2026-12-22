@@ -72,15 +72,24 @@ public sealed class ScanState : IDisposable
     {
         lock (_lock)
         {
-            return _data.SearchFailed.Contains(bookKey);
+            return _data.SearchFailed.ContainsKey(bookKey);
         }
     }
 
-    public void MarkSearch(string bookKey, bool failed)
+    public void MarkSearchFailed(string bookKey)
     {
         lock (_lock)
         {
-            if (failed ? _data.SearchFailed.Add(bookKey) : _data.SearchFailed.Remove(bookKey))
+            _data.SearchFailed[bookKey] = DateTime.UtcNow;
+            MarkDirty();
+        }
+    }
+
+    public void ClearSearchFailed(string bookKey)
+    {
+        lock (_lock)
+        {
+            if (_data.SearchFailed.Remove(bookKey))
             {
                 MarkDirty();
             }
@@ -167,13 +176,19 @@ public sealed class ScanState : IDisposable
 
     /// <summary>
     /// Forgets books and files that are no longer in the library, so the file doesn't grow forever. Run after a full
-    /// pass over the library.
+    /// pass over the library. A search that failed since <paramref name="listedAt"/>, when these books were listed, may be a
+    /// newer book's, and is kept.
     /// </summary>
-    public int Prune(ICollection<string> bookKeys, ICollection<Guid> fileIds)
+    public int Prune(ICollection<string> bookKeys, ICollection<Guid> fileIds, DateTime listedAt)
     {
         lock (_lock)
         {
-            var removed = _data.SearchFailed.RemoveWhere(key => !bookKeys.Contains(key));
+            var removed = 0;
+            foreach (var key in _data.SearchFailed.Where(f => f.Value < listedAt && !bookKeys.Contains(f.Key)).Select(f => f.Key).ToList())
+            {
+                removed += _data.SearchFailed.Remove(key) ? 1 : 0;
+            }
+
             foreach (var key in _data.Tried.Keys.Where(k => !OfBook(k, bookKeys)).ToList())
             {
                 removed += _data.Tried.Remove(key) ? 1 : 0;
@@ -241,7 +256,7 @@ public sealed class ScanState : IDisposable
         // The chapters likely imported before Imported was kept, in the same form (ChaptersLikeSidecar).
         public Dictionary<Guid, string> LikeSidecar { get; set; } = new();
 
-        // The keys of the books a search failed for (SearchFailed).
-        public HashSet<string> SearchFailed { get; set; } = new();
+        // The keys of the books a search failed for, and when (SearchFailed).
+        public Dictionary<string, DateTime> SearchFailed { get; set; } = new();
     }
 }

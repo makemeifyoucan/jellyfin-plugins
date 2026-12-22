@@ -261,7 +261,7 @@ public sealed partial class PlaybackMonitor : IHostedService
 
         if (e.Session is { } reporting && LateReport((user.Id, reporting.Id, itemId), pos, e.PlaySessionId))
         {
-            PutBackPlace(user, e.Item);
+            _books.PutBackJellyfinCopy(user, e.Item, ifOnRecord: true);
             return; // a report of a play that stopped, sent before its Stop and handled after it (_plays)
         }
 
@@ -283,21 +283,11 @@ public sealed partial class PlaybackMonitor : IHostedService
         var finished = ResumeCalculator.AtEnd(pos, runtime);
         if (!finished && _books.JustFinished(user.Id, itemId))
         {
-            _books.PutBackJellyfinCopy(user, e.Item);
+            _books.PutBackJellyfinCopy(user, e.Item, ifOnRecord: true);
             return; // a report from before the book was marked finished
         }
 
         SetProgress(user, itemId, ref book, pos, finished);
-    }
-
-    // After a late report, or the idle Stop it brings: Jellyfin saved its place, or a finished file as not played, on its own
-    // copy. With no record of the file, that copy may be the only place there is, and is left.
-    private void PutBackPlace(User user, BaseItem file)
-    {
-        if (_store.Get(user.Id, file.Id) is not null)
-        {
-            _books.PutBackJellyfinCopy(user, file);
-        }
     }
 
     // The time since the session's last report counts as listened when the position moved on with the clock; a stop

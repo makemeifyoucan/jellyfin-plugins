@@ -326,7 +326,7 @@ public sealed class BookMetadataService
         var downloadCt = coverCt ?? ct;
         try
         {
-            return await _covers.DownloadAsync(url, downloadCt).ConfigureAwait(false);
+            return await _covers.DownloadAsync(url, evenIfDown: false, downloadCt).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (downloadCt.IsCancellationRequested && !ct.IsCancellationRequested)
         {

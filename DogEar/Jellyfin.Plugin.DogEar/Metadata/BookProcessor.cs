@@ -76,8 +76,7 @@ public sealed class BookProcessor
     /// <summary>
     /// Multi-file books are plain folders, which Jellyfin's AudioBook providers never see. Single-file books are left
     /// to the normal pipeline (enable the "DogEar" fetcher on the library), but for one whose search there failed because a
-    /// source couldn't be asked (<see cref="ScanState.SearchFailed"/>): it is looked up again here until the sources answer,
-    /// and only what it lacks is filled in.
+    /// source couldn't be asked (<see cref="ScanState.SearchFailed"/>): it is looked up again here until the sources answer.
     /// </summary>
     public async Task<bool> FillMetadataAsync(Book book, bool overwrite, CancellationToken ct)
     {
@@ -99,7 +98,7 @@ public sealed class BookProcessor
         static bool Complete(BaseItem i) => i.HasProviderId(ProviderKeys.Match) && !string.IsNullOrWhiteSpace(i.Overview) && i.HasImage(ImageType.Primary, 0);
         if (!overwrite && Complete(item))
         {
-            _state.MarkSearch(book.Key, failed: false);
+            _state.ClearSearchFailed(book.Key);
             return false;
         }
 
@@ -132,12 +131,18 @@ public sealed class BookProcessor
             // was chosen from the book's match as the lookup began, so not when an Identify has chosen another since,
             // nor, in Fill mode, once the book is complete.
             var lookedUp = item.GetProviderId(ProviderKeys.Match);
-            await _metadata.ApplyAsync(item, c, overwrite ? ApplyMode.Overwrite : ApplyMode.Fill, ct,
-                keepCover: () => _overrides.Get(book.Key) is { HasOwnCover: true }, keepAsin: () => _overrides.Get(book.Key) is { HasItemEdits: true },
+            // A one-file book's first match replaces what the file's tags gave (its genre, an author alone), but for a cover,
+            // as Jellyfin's first refresh would have had it (MetadataService.cs v12.4 lines 893-897). Known limit: so it does
+            // what was edited by hand in Jellyfin meanwhile and not locked.
+            var first = item is not Folder && lookedUp is null;
+            var hasCover = item.HasImage(ImageType.Primary, 0); // asked again as the match is written
+            await _metadata.ApplyAsync(item, c, overwrite || first ? ApplyMode.Overwrite : ApplyMode.Fill, ct,
+                keepCover: () => (first && hasCover) || _overrides.Get(book.Key) is { HasOwnCover: true }, keepAsin: () => _overrides.Get(book.Key) is { HasItemEdits: true },
                 keepYear: () => _overrides.Get(book.Key) is { Year: not null },
                 stillWanted: current =>
                 {
                     complete = Complete(current);
+                    hasCover = current.HasImage(ImageType.Primary, 0);
                     return current.GetProviderId(ProviderKeys.Match) == lookedUp && (overwrite || !complete) && (current is Folder || !current.IsLocked);
                 },
                 saved: (current, _) => complete = Complete(current),
@@ -148,7 +153,7 @@ public sealed class BookProcessor
         if (answered || complete)
         {
             _state.MarkTried(attempt, complete);
-            _state.MarkSearch(book.Key, failed: false);
+            _state.ClearSearchFailed(book.Key);
         }
         else
         {
