@@ -525,10 +525,11 @@
         hub.seeked = onSeeked;
         hub.log = diag;
         hub.ready = function (player) {
-            hookPlayer();
-            safely('sign-in hook', hookSignIn); // called as jellyfin-web makes DogEar's player: a throw would undo it
-            watchQueue(player);
-            watchPauseBetween(player);
+            // each on its own: one that fails keeps no other from being hooked
+            safely('player hook', hookPlayer);
+            safely('sign-in hook', hookSignIn);
+            safely('queue watch', function () { watchQueue(player); });
+            safely('pause watch', function () { watchPauseBetween(player); });
             tickSoon();
         };
         if (hub.player) {
@@ -1073,14 +1074,15 @@
         ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
             events.on(pm, type, tickSoon);
         });
-        events.on(pm, 'playbackstart', stopDropped);
+        // jellyfin-web calls each handler without a catch (utils/events.ts 12.4 line 41), a stop's before it goes on to the
+        // next item or lets the player go (playbackmanager.js 12.4 lines 3581-3608), a device's from inside its own start
+        // of playback, before it reports the start (setCurrentPlayerInternal, 953-981): an error stays out of it.
         events.on(pm, 'playbackstart', function () {
             upNextQueue = null; // a play can replace Jellyfin's queue without a word to the player (see upNextFree)
+            safely('playback start', stopDropped);
         });
         // Jellyfin's choice of device (its cast menu, autocast.js at sign-in, the device controlled from here gone): the
-        // device controlled from here follows at once, hidden page or not. jellyfin-web announces it from inside its own
-        // start of playback, before it reports the start, and calls each handler without a catch (playbackmanager.js 12.4,
-        // setCurrentPlayerInternal 953-981; utils/events.ts): an error stays out of it, reported a turn later.
+        // device controlled from here follows at once, hidden page or not.
         events.on(pm, 'playerchange', function () {
             if (cfg) {
                 safely('device change', watchRemote);
@@ -1091,16 +1093,18 @@
             if (player && info && info.player && info.player !== player) {
                 return; // another player's (a video, music, a cast)
             }
-            var queued = queuedAfter(info && info.nextItem);
-            if (!nextHere(info)) {
-                fileEnded = false;
-                onStopped(queued);
-            } else {
-                state.creditsRest = null; // Jellyfin goes on to another item here: the book no longer rests at its credits
-                if (queued && bookOver()) {
-                    bookEnded(true); // it plays here (another book's file): the book that ended is only marked finished
+            safely('playback stop', function () {
+                var queued = queuedAfter(info && info.nextItem);
+                if (!nextHere(info)) {
+                    fileEnded = false;
+                    onStopped(queued);
+                } else {
+                    state.creditsRest = null; // Jellyfin goes on to another item here: the book no longer rests at its credits
+                    if (queued && bookOver()) {
+                        bookEnded(true); // it plays here (another book's file): the book that ended is only marked finished
+                    }
                 }
-            }
+            });
             state.endedBook = null; // the end the player told of belongs to this stop
             tickSoon();
         });
@@ -2006,9 +2010,11 @@
         return answer.then(function (plan) {
             return planAnswered(start, plan);
         }, function () {
+            if (!overtaken()) {
+                toast('Could not start playback'); // else the listener has gone on to something else
+            }
             planned.at = 0;
             tickSoon();
-            toast('Could not start playback');
             return false;
         });
     }
@@ -2834,11 +2840,11 @@
     }
 
     // Jellyfin's own speed controls (its menu, the speed keys, a remote's command), through the player: kept for the
-    // book, as DogEar's own.
+    // book, and the default for new books, as DogEar's own (setRate).
     function onRateChosen(r) {
         var d = state.detail;
         if (d && !state.resolving && fileIndexOf(playingId()) >= 0 && Math.abs(((d.Settings || {}).Speed || 0) - r) > 0.001) {
-            saveSettings(d, { Speed: r });
+            saveSettings(d, { Speed: r, DefaultSpeed: r });
         }
         tickSoon();
     }

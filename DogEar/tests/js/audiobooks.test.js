@@ -1882,6 +1882,59 @@ run(async () => {
         w.close();
     }
 
+    // ---------------- an error in what DogEar does as jellyfin-web makes its player or starts a play stays out of jellyfin-web,
+    // which calls its listeners without a catch
+    {
+        let t = null, refused = null;
+        try {
+            t = await setup('#/home', { __before: refusingListener('playlistitemadd') });
+        } catch (e) {
+            refused = e.message;
+        }
+        const errors = [];
+        if (t) {
+            t.w.addEventListener('error', e => errors.push(e.message));
+            await addAudio(t.w, multiFiles[0].ItemId, 10);
+            await waitFor(() => /audiobook player/.test(t.doc.querySelector('.nowPlayingBarInfoContainer').title), 1500);
+        }
+        const between = t && (t.player._callbacks || {}).unpause;
+        check('one of DogEar\'s listeners refused as its player is made: the player is made, the others set', refused === null && !!between && between.length > 0
+            && /audiobook player/.test(t.doc.querySelector('.nowPlayingBarInfoContainer').title), { refused, unpause: between && between.length });
+        if (t) {
+            t.w.close();
+        }
+    }
+    {
+        // the start a Stop had dropped, landing all the same (the book's end, above): stopping it fails
+        const { w, doc, pm, pmOptions, calls } = await setup('#/home');
+        const errors = [];
+        w.addEventListener('error', e => errors.push(e.message));
+        const a = await addAudio(w, multiFiles[2].ItemId, 4 * 60 + 50);
+        await wait(1300);
+        await openQueue(w);
+        pmOptions.delay = 400;
+        doc.querySelector('.abp-player .abp-chapter-list [data-chapter="0"]').click();
+        await waitFor(() => pm.streamInfos.length === 1 && calls.some(c => c.path === 'Audiobooks/Books/book2/Play'));
+        await wait(50);
+        w.__t.media.finish(a);
+        await turns();
+        let after = 0, threw = 0;
+        w.Events.on(pm, 'playbackstart', () => { after++; });
+        const now = w.performance.now;
+        w.performance.now = function () {
+            if (!threw && /stopDropped/.test(new Error().stack)) {
+                threw++;
+                throw new Error('a wrapper failed');
+            }
+            return now.apply(w.performance, arguments);
+        };
+        await waitFor(() => threw && after, 2000);
+        await wait(50);
+        check('an error as a play starts: jellyfin-web\'s other listeners still hear the start, and it is reported', threw === 1 && after === 1
+            && errors.some(m => /a wrapper failed/.test(m)), { threw, after, errors });
+        w.close();
+    }
+
     // ---------------- a request that throws before it goes out (ApiClient's getUrl with no server address yet, another
     // script's wrapper): what waits for its answer isn't left waiting. The settings are asked for again, and the rows come
     {
@@ -6136,7 +6189,8 @@ run(async () => {
         pm.setPlaybackRate(1.75);
         await wait(300);
         check('Jellyfin\'s speed menu: plays at the speed picked there', a.playbackRate === 1.75, String(a.playbackRate));
-        check('Jellyfin\'s speed menu: saved as the book\'s speed (not the default)', settingsPosts(calls).join() === '{"Speed":1.75}', settingsPosts(calls).join());
+        check('Jellyfin\'s speed menu: saved as the book\'s speed, and as the default for books with none, as DogEar\'s own menu does',
+            settingsPosts(calls).join() === '{"Speed":1.75,"DefaultSpeed":1.75}', settingsPosts(calls).join());
         await openQueue(w);
         const label = doc.querySelector('.abp-player .abp-speed-label').textContent;
         check('Jellyfin\'s speed menu: DogEar\'s player shows it', /1\.75/.test(label), label);
@@ -6958,6 +7012,31 @@ run(async () => {
         await waitFor(() => !!hub.item() && hub.item().Id === credB, 4000);
         check('...tried again 10 s after it failed, and on to chapter 1 once Play answers', before === 1 && asked() === 2 && failed() === 1 && !!hub.item() && hub.item().Id === credB,
             { before, asked: asked(), toasts: failed(), item: hub.item() && hub.item().Id });
+        w.close();
+    }
+
+    // ---------------- a start whose request fails once the listener has gone on to another: no word of it (the newer one
+    // plays), where one nothing replaced says so
+    for (const replaced of [true, false]) {
+        const toasts = [];
+        let refuse;
+        const { w, doc, calls, hub, pm } = await setup('#/list?parentId=abc00000000000000000000000000001', {
+            __deps: { toast: text => toasts.push(text) },
+            __play: plan => (plan.BookId === 'book1' ? new Promise((r, reject) => { refuse = reject; }) : plan)
+        });
+        const playCard = id => doc.querySelector(`.abp-browser .abp-card[data-book="${id}"] [data-card-act="play"]`).click();
+        await waitFor(() => !!doc.querySelector('.abp-browser .abp-card'));
+        playCard('book1');
+        await waitFor(() => !!refuse);
+        if (replaced) {
+            playCard('book2');
+            await waitFor(() => !!hub.item());
+        }
+        refuse(new TypeError('Failed to fetch'));
+        await wait(300);
+        const said = toasts.filter(x => /Could not start playback/.test(x)).length;
+        check(replaced ? 'a start replaced by a newer one, its request then failing: no word of it' : '... with nothing newer: told',
+            posted(calls, 'Audiobooks/Books/book1/Play').length === 1 && said === (replaced ? 0 : 1) && pm.streamInfos.length === (replaced ? 1 : 0), { said, plays: pm.streamInfos.length });
         w.close();
     }
 
@@ -8965,6 +9044,26 @@ run(async () => {
         await wait(300);
         await openQueue(w);
         check('...the server answers again: that book is picked up while it plays', /The Final Empire/.test(shown()) && bar.title === 'Open the audiobook player', shown().slice(0, 60));
+        w.close();
+    }
+
+    // ---------------- an error in what DogEar does as a book stops stays out of jellyfin-web's stop, and is in DogEar's own
+    // diagnostics (here, the report of a start refused next)
+    {
+        const { w, doc, hub, pm, calls } = await setup('#/home', { __play: plan => Object.assign(plan, { Error: 'busy' }) });
+        await addAudio(w, multiFiles[1].ItemId, 10);
+        await wait(1300);
+        const setGain = hub.setGain, heard = [];
+        let threw = 0;
+        w.Events.on(pm, 'playbackstop', () => { heard.push('stop'); });
+        hub.setGain = () => { threw++; hub.setGain = setGain; throw new Error('a wrapper failed'); };
+        await pm.stop();
+        await wait(200);
+        await playFromLibrary(doc, 'book2');
+        await waitFor(() => calls.some(c => c.path === 'Audiobooks/Diagnostics'));
+        const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
+        check('an error as a book stops: jellyfin-web goes on with the stop, and the error is in the diagnostics', threw === 1 && heard.length === 1 && pm.getCurrentPlayer() === null
+            && !!report && /playback stop.*a wrapper failed/.test(JSON.stringify(report.body.Events)), { threw, heard, report: report && report.body.Events.slice(-6) });
         w.close();
     }
 
