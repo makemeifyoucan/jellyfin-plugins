@@ -5624,10 +5624,10 @@ run(async () => {
         pmOptions.delay = 400;
         doc.querySelector('.abp-player [data-act="back"]').click(); // a start in part 1
         await wait(50);
-        const t0 = Date.now() - 1000;
-        hub.started({ itemId: multiFiles[1].ItemId, outcome: 'started', asked: Date.now() }); // part 2's new stream
-        hub.started({ itemId: multiFiles[0].ItemId, outcome: 'interrupted', asked: t0 }); // an older stream of part 1 (a start it replaced)
-        hub.started({ itemId: multiFiles[0].ItemId, outcome: 'asleep', asked: Date.now() }); // then part 1's start, into a sound path kept asleep
+        const older = hub.starts(), own = older + 1;
+        hub.started({ itemId: multiFiles[1].ItemId, outcome: 'started', start: older }); // part 2's new stream
+        hub.started({ itemId: multiFiles[0].ItemId, outcome: 'interrupted', start: older }); // an older stream of part 1 (a start it replaced)
+        hub.started({ itemId: multiFiles[0].ItemId, outcome: 'asleep', start: own }); // then part 1's start, into a sound path kept asleep
         await wait(50);
         check('start watch: another file\'s stream isn\'t the start\'s, the start file\'s outcome is', /stuck/.test(doc.body.textContent));
         await wait(800);
@@ -5643,7 +5643,7 @@ run(async () => {
         await openQueue(w);
         doc.querySelector('.abp-player [data-act="back"]').click(); // a start in part 1
         await wait(after);
-        hub.started({ itemId: multiFiles[0].ItemId, outcome: 'asleep', asked: Date.now() });
+        hub.started({ itemId: multiFiles[0].ItemId, outcome: 'asleep', start: hub.starts() });
         await wait(50);
         const told = /stuck/.test(doc.body.textContent);
         check(`start watch: the start file's outcome ${after / 1000} s after Play ${after < 60000 ? 'counts' : 'no longer counts'}`, told === after < 60000, told);
@@ -9812,7 +9812,7 @@ run(async () => {
     }
     {
         // 2: the clock set back between the start being sent and its play(): the book playing isn't sent again.
-        const { w, doc, hub, pm, pmOptions } = await setup('#/home', { __play: placedPlay });
+        const { w, doc, hub, pm, pmOptions, calls } = await setup('#/home', { __play: placedPlay });
         await addAudio(w, multiFiles[1].ItemId, 60);
         await wait(1300);
         await openQueue(w);
@@ -9824,9 +9824,88 @@ run(async () => {
         w.Date.now = () => now.call(w.Date) - 60000;
         await wait(100000);
         w.Date.now = now;
-        check('start watch: the device\'s clock set back as a start is on its way: it plays, and isn\'t sent again',
-            plays.length === 1 && !!hub.item() && hub.item().Id === multiFiles[0].ItemId, { plays: plays.length, item: hub.item() && hub.item().Id });
+        const told = posted(calls, 'Audiobooks/Diagnostics').map(c => c.body.Reason).filter(x => /not started|did not start/.test(x));
+        check('start watch: the device\'s clock set back as a start is on its way: it plays, isn\'t sent again, nor reported as not started',
+            plays.length === 1 && !!hub.item() && hub.item().Id === multiFiles[0].ItemId && told.length === 0, { plays: plays.length, item: hub.item() && hub.item().Id, told });
         w.close();
+    }
+    {
+        // Round 2: the same, a start that plays on into the book's next file within its 8 s: it isn't sent again.
+        const { w, doc, hub, pm, pmOptions } = await setup('#/home', { __play: placedPlay });
+        await addAudio(w, multiFiles[1].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const plays = recordPlays(pm);
+        pmOptions.delay = 400;
+        doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await waitFor(() => plays.length === 1, 4000);
+        const now = w.Date.now;
+        w.Date.now = () => now.call(w.Date) - 60000;
+        await waitFor(() => !!hub.item() && hub.item().Id === multiFiles[0].ItemId, 4000);
+        await wait(1000);
+        await playToEnd(w, hub.element());
+        await wait(100000);
+        w.Date.now = now;
+        check('start watch: the clock set back, then the start played on into the next file within 8 s: it isn\'t sent again',
+            plays.length === 1 && !!hub.item() && hub.item().Id === multiFiles[1].ItemId, { plays: plays.length, item: hub.item() && hub.item().Id });
+        w.close();
+    }
+    {
+        // Round 2: a file that ends with the queue unreadable: jellyfin-web's own move on to the next isn't a pick, so the
+        // chapter whose play never came is still sent again.
+        const { w, doc, hub, pm } = await setup('#/home', { __play: placedPlay });
+        const a = await addAudio(w, multiFiles[1].ItemId, 290);
+        await wait(1300);
+        await openQueue(w);
+        const plays = recordPlays(pm);
+        pm.hold('items');
+        doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await waitFor(() => pm.held('items') === 1, 4000);
+        pm.unhold('items');
+        pm.getPlaylist = () => { throw new Error('a wrapper failed'); };
+        await wait(500);
+        await playToEnd(w, a);
+        await waitFor(() => plays.length === 2, 60000);
+        await wait(3000);
+        check('start watch: jellyfin-web\'s own move to the next file, its queue unreadable, over a start whose play never came: it is sent again, and plays',
+            plays.length === 2 && !!hub.item() && hub.item().Id === multiFiles[0].ItemId, { plays: plays.length, item: hub.item() && hub.item().Id });
+        w.close();
+    }
+    {
+        // Round 2: in a SyncPlay group, a Stop while the server answers ends the start, the clock set back or not.
+        const { w, doc, hub, pm } = await setup('#/home', { __play: placedPlay });
+        await addAudio(w, multiFiles[1].ItemId, 60);
+        await wait(1300);
+        await openQueue(w);
+        const plays = recordPlays(pm);
+        pm.syncPlayEnabled = true;
+        doc.querySelector('.abp-player [data-chapter="0"]').click();
+        await wait(300);
+        const now = w.Date.now;
+        w.Date.now = () => now.call(w.Date) - 60000;
+        pm.stop();
+        await wait(20000);
+        w.Date.now = now;
+        check('start watch, a SyncPlay group: the clock set back, then a Stop while the server answers: nothing plays',
+            plays.length === 0 && !hub.item(), { plays: plays.length, item: hub.item() && hub.item().Id });
+        w.close();
+    }
+    {
+        // Round 2: a song picked over a book whose play never came, then a SyncPlay group joined: the book isn't sent to it.
+        const t = await setup('#/home', { __pm: { jellyfinPlayer: true } });
+        await wait(900);
+        const plays = recordPlays(t.pm);
+        t.pm.hold('items');
+        await playFromLibrary(t.doc, 'book1');
+        await waitFor(() => t.pm.held('items') === 1, 3000);
+        t.pm.unhold('items');
+        await wait(500);
+        await t.pm.play({ items: [t.itemFor(SONG)] });
+        t.pm.syncPlayEnabled = true;
+        await wait(40000);
+        check('start watch: a song picked over a lost start, then a SyncPlay group joined: the book isn\'t sent to the group',
+            plays.length === 2, { plays: plays.length });
+        t.w.close();
     }
     {
         // 3: the queue can't be read (another plugin's getPlaylist throws): a move is taken to go somewhere.

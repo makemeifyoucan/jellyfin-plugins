@@ -475,13 +475,13 @@
         // 'refused' (it waits for a tap, see "a book started without a tap"), 'interrupted' (paused, stopped or replaced
         // first) or 'failed' (jellyfin-web tries a transcode or gives up). And 'asleep', whether or not its play() has
         // settled, when it started into a sound path Android kept asleep through every wake (see "the sound path's
-        // sleep"): silent, stuck. With when its play() was called (asked), so DogEar can tell an older stream's from its
+        // sleep"): silent, stuck. With the start its stream belongs to (its number), so DogEar can tell an older one's from its
         // own start's (jellyfin-web stops the old stream as it changes items, which interrupts a start still pending).
-        var playAskedAt = 0, startAskedAt = 0; // the latest play()'s, and start's (not a stream change)
-        var startsAsked = 0; // how many of those starts (hub.starts)
+        var startAskedAt = 0; // the latest start's (its play(), not a stream change)
+        var startsAsked = 0; // how many starts (hub.starts): the latest's number
 
-        function tellStart(streamInfo, outcome, asked) {
-            tellDogEar('started', { itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome, asked: asked });
+        function tellStart(streamInfo, outcome, start) {
+            tellDogEar('started', { itemId: streamInfo.item && streamInfo.item.Id, outcome: outcome, start: start });
         }
 
         // ---- speed and volume
@@ -711,7 +711,7 @@
             pausedAt = streamChange(streamInfo) && startPaused ? pausedAt : 0; // kept paused: its break goes on
             errorsLive = false;
             streamStarting(streamInfo);
-            var asked = playAskedAt = Date.now();
+            var start = startsAsked;
             if (cutShort && (!streamInfo.item || cutShort.id !== streamInfo.item.Id)) {
                 cutShort = null;
             }
@@ -757,7 +757,7 @@
             }
             return Promise.race([p && p.then ? p : Promise.resolve(), failed]).then(function () {
                 started();
-                return emptied(streamInfo) ? (tellStart(streamInfo, 'interrupted', asked), unanswered(streamInfo)) : tellStart(streamInfo, 'started', asked);
+                return emptied(streamInfo) ? (tellStart(streamInfo, 'interrupted', start), unanswered(streamInfo)) : tellStart(streamInfo, 'started', start);
             }, function (e) {
                 var name = ((e && e.name) || '').toLowerCase();
                 if (name === 'notallowederror' || name === 'aborterror') {
@@ -765,7 +765,7 @@
                     if (name === 'notallowederror' && opts === streamInfo) {
                         startAtTap(streamInfo);
                     }
-                    tellStart(streamInfo, name === 'notallowederror' ? 'refused' : 'interrupted', asked);
+                    tellStart(streamInfo, name === 'notallowederror' ? 'refused' : 'interrupted', start);
                     if (name === 'aborterror' && emptied(streamInfo)) {
                         return unanswered(streamInfo); // a Stop overtook it as it loaded ("a stop between two items")
                     }
@@ -774,7 +774,7 @@
                 if (opts === streamInfo) {
                     failStart = null;
                 }
-                tellStart(streamInfo, 'failed', asked);
+                tellStart(streamInfo, 'failed', start);
                 throw e;
             });
         };
@@ -1152,7 +1152,7 @@
             if (sleepWakes >= WAKES_WHILE_PLAYING) {
                 log('sound path still asleep', { state: graph.ctx.state });
                 if (startAsleep && startAsleep === opts) {
-                    tellStart(startAsleep, 'asleep', playAskedAt);
+                    tellStart(startAsleep, 'asleep', startsAsked);
                 }
                 startAsleep = null;
                 return;
@@ -1394,7 +1394,7 @@
         // What was asked of playbackManager, in order (hub.picks counts it, hub.picksSince lists it, the last 20 kept): each
         // Stop of what plays, each play, and each move in Jellyfin's queue that goes to an item (DogEar's hooks tell those:
         // hub.picked). DogEar's own start is overtaken once anything but its own play was asked since. ids: the items it
-        // goes to, as asked (a folder's id, not its files'), none for a Stop.
+        // goes to, as asked (a folder's id, not its files'); null for a Stop.
         function picked(ids) {
             picksMade++;
             picks.push(ids);
@@ -1605,7 +1605,7 @@
             }
             log('another player plays as the file comes: not played', { item: streamInfo.item && streamInfo.item.Id });
             gaveWayFor(streamInfo, Date.now());
-            tellStart(streamInfo, 'interrupted', Date.now()); // untold, DogEar would send its own start again
+            tellStart(streamInfo, 'interrupted', ++startsAsked); // untold, DogEar would send its own start again
             return true;
         }
 
@@ -1680,7 +1680,7 @@
         function endChange() {
             var m = moveUnderWay();
             lastStop = Date.now();
-            picked([]);
+            picked(null);
             pauseNext = false;
             if (!changeUnderWay() && !m) {
                 return false;
@@ -2243,7 +2243,7 @@
         };
 
         // How many picks playbackManager was asked for since it is watched, and those after the nth, each the ids of its
-        // items (see picked). hub.picked: DogEar's hooks tell a move in Jellyfin's queue that they pass on.
+        // items, null for a Stop (see picked). hub.picked: DogEar's hooks tell a move in Jellyfin's queue that they pass on.
         hub.picks = function () {
             return picksMade;
         };

@@ -1778,16 +1778,16 @@ run(async () => {
         await t.pm.stop();
         await turns();
         check('started: interrupted by a stop before it played', starts.slice(5).join() === 'q1 interrupted', starts);
-        const asked = [];
-        t.hub.started = info => { starts.push(info.itemId + ' ' + info.outcome); asked.push(info.asked); };
-        const before = t.w.Date.now();
+        const of = [];
+        t.hub.started = info => { starts.push(info.itemId + ' ' + info.outcome); of.push(info.start); };
+        const before = t.hub.starts();
         t.pm.play({ items: [P] }); // its metadata not in yet
         await turns();
         t.clock(5);
         await t.pm.play({ items: [A] }); // replaced before it played: jellyfin-web stops it first
         await turns();
-        check('started: each told with when its play() was asked (a replaced one with its own, older time)', starts.slice(6).join() === 'p1 interrupted,a1 started'
-            && asked[0] === before && asked[1] === before + 5, { starts: starts.slice(6), asked, before });
+        check('started: each told with its start\'s number (a replaced one with its own, older one)', starts.slice(6).join() === 'p1 interrupted,a1 started'
+            && of[0] === before + 1 && of[1] === before + 2, { starts: starts.slice(6), of, before });
         done(t, 'started');
     }
     {

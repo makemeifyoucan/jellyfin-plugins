@@ -895,16 +895,16 @@
         }
     }
 
-    // What was asked of playbackManager since the start's own play was about to be (planned.sent): how many picks (all), and
-    // how many naming the start's file (ofFile). The first of those is the start's own play: as it is asked, or later in
-    // a SyncPlay group (its request runs jellyfin-web's play once the group's queue comes back:
-    // syncPlay/ui/players/NoActivePlayer.js lines 46 and 64, core/QueueCore.js line 233, at 12.4).
+    // What was asked of playbackManager since the start's own play was about to be (planned.sent): how many picks (all), how
+    // many of them Stops (stops), and how many naming the start's file (ofFile). The first naming it is the start's own
+    // play: as it is asked, or later in a SyncPlay group (its request runs jellyfin-web's play once the group's queue
+    // comes back: syncPlay/ui/players/NoActivePlayer.js lines 46 and 64, core/QueueCore.js line 233, at 12.4).
     function picksOver(p) {
         var picks = hub.picksSince(p.sent || 0); // none counted before the page's first start
         var ofFile = picks.filter(function (ids) {
-            return ids.some(function (id) { return normId(id) === p.file; });
+            return ids && ids.some(function (id) { return normId(id) === p.file; });
         });
-        return { all: picks.length, ofFile: ofFile.length };
+        return { all: picks.length, stops: picks.filter(function (ids) { return !ids; }).length, ofFile: ofFile.length };
     }
 
     // Whether another play naming the start's file was asked since its own. A play of something else doesn't count: the
@@ -915,15 +915,12 @@
 
     // Whether the listener asked for anything since the start (a Stop, a play, a pick in Jellyfin's queue, or, once the
     // server has answered, a Next or Previous that goes somewhere: hookPlayer), Jellyfin's own controls and pages
-    // included: the start is over then, neither played nor sent again. In a SyncPlay group only a Stop: a play is counted
-    // there once the group's queue comes back (picksOver), an earlier start's too.
+    // included: the start is over then, neither played nor sent again. For a start asked in a SyncPlay group only a Stop
+    // counts: a play is counted there once the group's queue comes back (picksOver), so one counted since may be an
+    // earlier start's. Limit: something else picked in the group doesn't end such a start.
     function overtakenBy(p) {
-        var pm = localPlayer();
-        if (pm && pm.syncPlayEnabled) {
-            return hub.lastStop() > p.at; // what else is counted then may have been asked before this start
-        }
         var picks = picksOver(p);
-        return picks.all > Math.min(picks.ofFile, 1);
+        return p.group ? picks.stops > 0 : picks.all > Math.min(picks.ofFile, 1);
     }
 
     // The start's own play is about to be asked (or the server asked where it starts): what is asked from now on counts.
@@ -931,6 +928,7 @@
         hub.watch(); // from the page's first start on
         p.sent = hub.picks();
         p.starts = hub.starts();
+        p.group = !!(localPlayer() || {}).syncPlayEnabled;
     }
 
     // Whether jellyfin-web is changing items, as player.js tells (hub.changing: from playbackManager.play until it
@@ -2153,7 +2151,7 @@
     // ---- watching the start until it plays: sent again once, or reported
 
     // A start playBook asked for is watched (its record's watch, state.planned.watch) from its plan until the player
-    // has told how it went (onStarted), a minute at most: {plan, retry, file (the one it starts in), at,
+    // has told how it went (onStarted), a minute at most: {plan, retry, file (the one it starts in),
     // until, loaded, told, started}. One the listener stopped, paused or left for something else meanwhile
     // (overtakenBy) isn't watched, nor one a newer start replaced (the newer start has a record of its own).
     var START_MS = 8000, START_WATCH_MS = 60000;
@@ -2184,7 +2182,7 @@
             diag('DogEar added its player', hub.added);
             sendDiagnostics('DogEar added its player: ' + hub.added);
         }
-        var w = state.planned.watch = { plan: plan, retry: retry, file: normId(plan.ItemIds[plan.StartIndex || 0]), at: Date.now(), until: Date.now() + START_WATCH_MS, loaded: false, told: false, started: false };
+        var w = state.planned.watch = { plan: plan, retry: retry, file: normId(plan.ItemIds[plan.StartIndex || 0]), until: Date.now() + START_WATCH_MS, loaded: false, told: false, started: false };
         setTimeout(function () { startTimedOut(w); }, START_MS);
     }
 
@@ -2247,7 +2245,7 @@
     // change of the file still playing while this start waits for the server.
     function onStarted(info) {
         var w = state.planned.watch, id = info && normId(info.itemId);
-        if (!w || id !== w.file || !(info.asked >= w.at) || Date.now() > w.until) {
+        if (!w || id !== w.file || !(info.start > state.planned.starts) || Date.now() > w.until) {
             return;
         }
         var ms = Date.now() - w.plan.pressedAt;
@@ -3134,8 +3132,10 @@
         }
         queueOf(pm).then(function (q) {
             var entry = q && to(q);
-            if (!q || (entry && normId(entry.Id) !== stoppedFor)) {
-                hub.picked(entry ? [entry.Id] : []); // a queue that can't be read: taken to go somewhere
+            // With a queue that can't be read, a move is taken to go somewhere, and a Next with a change past its stop to
+            // be jellyfin-web's own.
+            if (q ? entry && normId(entry.Id) !== stoppedFor : !stoppedFor) {
+                hub.picked(entry ? [entry.Id] : []);
             }
         });
     }
