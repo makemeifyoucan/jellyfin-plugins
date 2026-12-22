@@ -156,19 +156,11 @@ Check("api: versioned probe.js is immutable", scriptCtl.Response.Headers.CacheCo
 var plainCtl = Controller(cs, null);
 (plainCtl.GetScript() as FileStreamResult)?.FileStream.Dispose();
 Check("api: unversioned probe.js revalidates", plainCtl.Response.Headers.CacheControl.ToString() == "no-cache");
-// Devices get node tools/strip.js's output on Web/probe.js, byte for byte: the build strips it (Strip="true" in the
-// project) and GetScript sends the resource as it is. Every script the plugin holds is checked, not only probe.js (as
-// GetScript sends it; any other as it is embedded): a new script left unmarked would reach devices with its comments.
-const string WebPrefix = "Jellyfin.Plugin.HomeLoadProbe.Web.";
-var scriptNames = typeof(Plugin).Assembly.GetManifestResourceNames().Where(n => n.StartsWith(WebPrefix, StringComparison.Ordinal) && n.EndsWith(".js", StringComparison.OrdinalIgnoreCase))
-    .Select(n => n[WebPrefix.Length..]).Order(StringComparer.Ordinal).ToArray();
-foreach (var name in scriptNames)
-{
-    var sent = name == "probe.js" ? scriptBytes : Embedded(WebPrefix + name);
-    var (fromTool, why) = StrippedByTool(name);
-    Check($"api: {name} is sent as tools/strip.js leaves it, byte for byte", fromTool is not null && sent.AsSpan().SequenceEqual(fromTool),
-        fromTool is null ? why : $"{sent.Length} bytes sent, {fromTool.Length} from tools/strip.js (an old plugin DLL? ./build.sh --plugin HomeLoadProbe builds it)");
-}
+// That the embedded script is tools/strip.js's output is tools/check-embedded.js's to check, in every build.
+using var embedded = typeof(Plugin).Assembly.GetManifestResourceStream("Jellyfin.Plugin.HomeLoadProbe.Web.probe.js");
+using var embeddedCopy = new MemoryStream();
+embedded?.CopyTo(embeddedCopy);
+Check("api: probe.js is sent as it is embedded, byte for byte", scriptBytes.AsSpan().SequenceEqual(embeddedCopy.ToArray()), $"{scriptBytes.Length} bytes sent, {embeddedCopy.Length} embedded");
 
 // ---------------- Two copies of the plugin in one server
 // Jellyfin 12.4 loads plugins only as it starts. After an older version is installed over a newer one it loads both at
@@ -708,125 +700,6 @@ Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
 // ---------------- Helpers
-
-// Web/<name> as node tools/strip.js leaves it, from the repository's files; or why it couldn't run.
-static (byte[]? Bytes, string Why) StrippedByTool(string name)
-{
-    var repo = RepoRoot();
-    if (repo is null)
-    {
-        return (null, "no repository holding the suite");
-    }
-
-    string? dir = null;
-    try
-    {
-        dir = Directory.CreateTempSubdirectory("hlp-strip-").FullName;
-        var output = Path.Combine(dir, name);
-        var source = Path.Combine(repo, "HomeLoadProbe", "Jellyfin.Plugin.HomeLoadProbe", "Web", name);
-        if (!File.Exists(source))
-        {
-            // A resource's name joins its folders with dots: Web/sub/x.js is Web.sub.x.js.
-            return (null, $"no Web/{name} in the repository: a script in a folder under Web/, or under another name, needs its own source path here");
-        }
-
-        var (exit, errors) = RunNode([Path.Combine(repo, "tools", "strip.js")], new() { ["STRIP_IN"] = source, ["STRIP_OUT"] = output });
-        return exit == 0 ? (File.ReadAllBytes(output), string.Empty)
-            : (null, exit is null ? $"tools/strip.js: {errors}" : $"tools/strip.js: exit {exit}, {errors}");
-    }
-    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-    {
-        return (null, "tools/strip.js's files didn't write or read: " + ex.Message);
-    }
-    finally
-    {
-        DeleteTemp(dir);
-    }
-}
-
-// A resource of the plugin's DLL, as it is embedded.
-static byte[] Embedded(string resource)
-{
-    using var stream = typeof(Plugin).Assembly.GetManifestResourceStream(resource)!; // listed by GetManifestResourceNames
-    using var copy = new MemoryStream();
-    stream.CopyTo(copy);
-    return copy.ToArray();
-}
-
-// Deletes a temp folder, if one was made; one left behind fails no check.
-static void DeleteTemp(string? dir)
-{
-    try
-    {
-        if (dir is null)
-        {
-            return;
-        }
-
-        Directory.Delete(dir, true);
-    }
-    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-    {
-        // Left behind.
-    }
-}
-
-// The repository holding the suite's build folder: the first folder up with a build.sh (the build maps source paths, so
-// CallerFilePath can't; and a worktree inside another checkout must not reach that checkout's copy). Null when none.
-static string? RepoRoot()
-{
-    var up = new DirectoryInfo(AppContext.BaseDirectory);
-    while (up is not null && !File.Exists(Path.Combine(up.FullName, "build.sh")))
-    {
-        up = up.Parent;
-    }
-
-    return up?.FullName;
-}
-
-// node with these arguments and environment: its exit code (null when it didn't run, or it or a process it started kept
-// its output open past a minute) and what it printed on stderr, or why.
-static (int? Exit, string Errors) RunNode(string[] args, Dictionary<string, string> env)
-{
-    var start = new System.Diagnostics.ProcessStartInfo("node", args) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-    foreach (var (name, value) in env)
-    {
-        start.Environment[name] = value;
-    }
-
-    try
-    {
-        using var run = System.Diagnostics.Process.Start(start)!; // Start returns null only for UseShellExecute
-        // Both read asynchronously, so the timeout below holds while node hangs with its streams open, and the reads
-        // share it: a process node started can hold them open after node ends.
-        var errors = run.StandardError.ReadToEndAsync();
-        var output = run.StandardOutput.ReadToEndAsync();
-        if (!Task.WaitAll([run.WaitForExitAsync(), output, errors], TimeSpan.FromMinutes(1)))
-        {
-            // Kill reaches node and what it started while node runs; a process node left behind once it ended isn't
-            // node's any more, and goes on until it ends by itself. What node wrote on stderr says why, when its end
-            // closed it.
-            run.Kill(true);
-            var said = errors.Wait(TimeSpan.FromSeconds(1)) ? OneLine(errors.Result) : string.Empty;
-            return (null, "node, or a process it started, didn't end within a minute" + (said.Length > 0 ? ": " + said : string.Empty));
-        }
-
-        return (run.ExitCode, OneLine(errors.Result));
-    }
-    catch (System.ComponentModel.Win32Exception ex)
-    {
-        return (null, "node didn't run: " + ex.Message);
-    }
-    catch (AggregateException ex)
-    {
-        // Task.WaitAll when a read failed, or Kill when part of node's tree couldn't be stopped.
-        return (null, "node's run failed: " + ex.InnerException?.Message);
-    }
-}
-
-// Text on one line, its lines joined by " | ": build.sh shows a failed suite's FAIL lines, so the whole cause has to be
-// on the FAIL line.
-static string OneLine(string text) => string.Join(" | ", text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
 
 // A fake of one of Jellyfin's interfaces: each call answered by a function of the method and its arguments.
 class Fake<T> : DispatchProxy
