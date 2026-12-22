@@ -45,9 +45,6 @@ public sealed class SessionsHardwareFilter : IAsyncActionFilter
 {
     public const string FixId = "sessions-hardware";
 
-    // Jellyfin.Api's UserRoles.Administrator, the role its authentication gives administrators and API keys.
-    private const string Administrator = "Administrator";
-
     // Stepped in: a device's listings count once in this long (its cast menu opened again and again).
     private static readonly TimeSpan CountEvery = TimeSpan.FromMinutes(1);
 
@@ -74,7 +71,7 @@ public sealed class SessionsHardwareFilter : IAsyncActionFilter
     public Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
         return Plugin.Config.FixSessionsHardware
-            && !context.HttpContext.User.IsInRole(Administrator)
+            && !context.HttpContext.User.IsInRole(Claims.Administrator)
             ? Listing(context, next)
             : next();
     }
