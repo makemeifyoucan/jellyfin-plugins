@@ -715,7 +715,6 @@
             finalAt = null;
             pausedAt = streamChange(streamInfo) && startPaused ? pausedAt : 0; // kept paused: its break goes on
             errorsLive = false;
-            heard = heard && streamChange(streamInfo);
             streamStarting(streamInfo);
             var start = startsAsked;
             if (cutShort && (!streamInfo.item || cutShort.id !== streamInfo.item.Id)) {
@@ -1107,8 +1106,10 @@
             fellAsleep();
         }
 
-        // A stream starting (play): DogEar is told should it start into a sound path that stays asleep.
+        // A stream starting (play): a new file's hasn't been heard; and DogEar is told should it start into a sound path
+        // that stays asleep.
         function streamStarting(streamInfo) {
+            heard = heard && streamChange(streamInfo);
             startAsleep = streamInfo;
         }
 

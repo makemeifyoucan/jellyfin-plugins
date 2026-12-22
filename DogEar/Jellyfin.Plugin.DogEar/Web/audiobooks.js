@@ -2838,17 +2838,21 @@
         }
         hub.setRate(r);
         if (state.detail && !silent) {
-            saveSettings(state.detail, { Speed: r, DefaultSpeed: r }); // the last speed picked is the default for new books
+            keepSpeed(state.detail, r);
         }
         render();
     }
 
-    // Jellyfin's own speed controls (its menu, the speed keys, a remote's command), through the player: kept for the
-    // book, and the default for new books, as DogEar's own (setRate).
+    // The speed picked, for the book and as the default for books with none.
+    function keepSpeed(d, r) {
+        saveSettings(d, { Speed: r, DefaultSpeed: r });
+    }
+
+    // Jellyfin's own speed controls (its menu, the speed keys, a remote's command), through the player: kept as DogEar's own.
     function onRateChosen(r) {
         var d = state.detail;
         if (d && !state.resolving && fileIndexOf(playingId()) >= 0 && Math.abs(((d.Settings || {}).Speed || 0) - r) > 0.001) {
-            saveSettings(d, { Speed: r, DefaultSpeed: r });
+            keepSpeed(d, r);
         }
         tickSoon();
     }
@@ -6056,7 +6060,8 @@
     // "More from <series>": the other books of the series as a card row, then the ones not in the library.
     function seriesRow(s, b) {
         // The page is drawn again after each change: of two answers on their way, the newer one stays.
-        newestLoad(s.series = s.series || {}, api.get('Books', seriesQuery(b.Series, b.Author))).then(function (books) {
+        s.seriesLoads = s.seriesLoads || {}; // counted apart from the page's own
+        newestLoad(s.seriesLoads, api.get('Books', seriesQuery(b.Series, b.Author))).then(function (books) {
             var box = s.el.querySelector('.abp-series-row');
             if (!box || s.closed) {
                 return;
@@ -6327,15 +6332,18 @@
         }
     }
 
-    // The groups shown collapsed: the ones remembered or, while searching (every match shows then), those collapsed since
-    // the search was typed.
     function searchText(st) {
         return st.search.trim().toLowerCase();
     }
 
+    // The groups shown collapsed: the ones remembered or, while searching (every match shows then), those collapsed since
+    // the search was typed.
     function collapsedNow(st) {
         var text = searchText(st), shut = st.searchShut;
-        return !text ? collapsedSet(st.group) : shut && shut.text === text && shut.group === st.group ? shut.list : [];
+        if (!text) {
+            return collapsedSet(st.group);
+        }
+        return shut && shut.text === text && shut.group === st.group ? shut.list : [];
     }
 
     // Collapses (or expands) these groups, for later too.
@@ -6343,7 +6351,9 @@
         var change = function (list) {
             return list.filter(function (x) { return keys.indexOf(x) < 0; }).concat(shut ? keys : []);
         };
-        st.searchShut = { text: searchText(st), group: st.group, list: change(collapsedNow(st)) };
+        if (searchText(st)) {
+            st.searchShut = { text: searchText(st), group: st.group, list: change(collapsedNow(st)) };
+        }
         var kept = change(collapsedSet(st.group));
         store('browser.collapsed.' + st.group, kept.length ? JSON.stringify(kept) : null);
     }
@@ -6985,9 +6995,13 @@
         if (parts.boost) {
             parts.boost.classList.toggle('buttonActive', boostOn());
         }
-        for (var i = 0; i < parts.favs.length; i++) {
-            parts.favs[i].classList.toggle('ratingbutton-icon-withrating', !!d.Book.IsFavorite);
-            setTitle(parts.favs[i].closest('button'), favoriteLabel(d.Book.IsFavorite));
+        var fav = !!d.Book.IsFavorite;
+        if (parts.fav !== fav) {
+            parts.fav = fav;
+            parts.favs.forEach(function (f) {
+                f.classList.toggle('ratingbutton-icon-withrating', fav);
+                f.closest('button').title = favoriteLabel(fav);
+            });
         }
         markNowPlaying(parts.list, d, c, pos);
     }
@@ -7181,9 +7195,9 @@
             return;
         }
         var book = !!(state.playing && state.detail);
-        if (book && info.title !== 'Open the audiobook player') {
-            info.title = 'Open the audiobook player';
-        } else if (!book && info.title === 'Open the audiobook player') {
+        if (book) {
+            setTitle(info, 'Open the audiobook player');
+        } else if (info.title === 'Open the audiobook player') {
             info.removeAttribute('title');
         }
     }
@@ -7741,8 +7755,8 @@
     // With "Open audiobooks in the plugin" off, Jellyfin's own pages stay; a book's page gets two more of its round
     // buttons: listen (resume) and chapters. Called on each route and DOM change (and each second, for a page shown
     // again by a class change), so they go in once the page's button bar is there, and again if it is drawn anew.
-    // detailAsk: {id, bar, book, at, stale}: the page last asked about, and when; book undefined while asking, null when
-    // not a book; stale once the listener's progress has changed since (hookLiveUpdates), for "Listen" to become "Resume".
+    // detailAsk: {id, bar, book, at, stale}: the page last asked about, and when; no book while asking, or when it isn't
+    // one's page; stale once the listener's progress has changed since (hookLiveUpdates), for "Listen" to become "Resume".
     var detailAsk = null;
 
     function detailButtons() {
@@ -7764,8 +7778,8 @@
         }
         var ask = detailAsk, same = ask && ask.id === id && ask.bar === bar;
         if (same && !(ask.stale && elapsed(ask.at) >= LIVE_GAP)) {
-            if (ask.book) {
-                addDetailButtons(bar, id, ask.book); // nothing when they are there
+            if (ask.book && !bar.querySelector('.abp-detail-primary')) {
+                addDetailButtons(bar, id, ask.book); // the bar drawn anew
             }
             return;
         }
@@ -7775,7 +7789,9 @@
         ask = detailAsk = { id: id, bar: bar, book: same ? ask.book : undefined, at: Date.now() };
         // The book's card carries its progress, which is all the buttons need (no chapter list).
         resolveBook(normId(id)).then(function (book) {
-            ask.book = book || (book === null && ask.book) || null; // no answer: what the buttons show stays
+            if (book !== null) { // no answer: what the buttons show stays
+                ask.book = book;
+            }
             if (book && detailAsk === ask) {
                 addDetailButtons(bar, id, book);
             }
@@ -7788,15 +7804,13 @@
             return;
         }
         var label = isStarted(book) ? L('ButtonResume', 'Resume') + ' · ' + leftLabel(book) : 'Listen';
-        var there = bar.querySelector('.abp-detail-primary[data-for="' + id + '"]');
+        var there = bar.querySelector('.abp-detail-primary');
         if (there) {
             setTitle(there, label);
             return;
         }
         var listen = el(detailButton('listen', 'headphones', label, 'abp-detail-btn abp-detail-primary'));
         var chap = el(detailButton('chapters', 'list', 'Chapters and bookmarks', 'abp-detail-btn'));
-        listen.setAttribute('data-for', id);
-        chap.setAttribute('data-for', id);
         listen.addEventListener('click', function () { playOrOpen(bookId); });
         chap.addEventListener('click', function () { openBook(bookId); });
         bar.insertBefore(chap, bar.firstChild);

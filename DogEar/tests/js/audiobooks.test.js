@@ -4054,7 +4054,7 @@ run(async () => {
         await wait(50);
         doc.querySelector('.abp-confirm [data-id="ok"]').click();
         await wait(300);
-        check('Original files deleted, the dialog\'s refresh failing: no longer offered', had && !button() && !!box.querySelector('[data-act="combine"]'), box.textContent.slice(0, 200));
+        check('Original files deleted, the dialog\'s refresh failing: no longer offered', had && !button() && !!combineButton(box), box.textContent.slice(0, 200));
         w.close();
     }
     {

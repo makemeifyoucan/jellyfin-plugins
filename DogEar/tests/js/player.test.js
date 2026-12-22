@@ -2090,18 +2090,14 @@ run(async () => {
         await turns();
         t.hub.boost(true, true);
         t.hub.boost(false, true);
-        const ctx = t.audio.contexts[0], unhandled = [];
-        const note = e => unhandled.push(String(e));
+        const ctx = t.audio.contexts[0];
         ctx.resume = () => t.w.Promise.reject(new Error('resume refused'));
         t.player.pause();
         await turns();
         t.audio.sleep(ctx);
-        process.on('unhandledRejection', note);
         const on = t.hub.boost(true, true);
         await turns();
-        await new Promise(r => setTimeout(r, 0));
-        process.off('unhandledRejection', note);
-        check('boost: a refused resume is no unhandled rejection', on === true && t.hub.boostOn() === true && unhandled.length === 0, unhandled);
+        check('boost: on, its resume refused', on === true && t.hub.boostOn() === true); // an unhandled rejection is a FAIL of its own (tools/checks.js)
         done(t, 'boost resume refused');
     }
     {

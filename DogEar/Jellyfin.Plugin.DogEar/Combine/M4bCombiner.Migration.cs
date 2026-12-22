@@ -154,7 +154,10 @@ public sealed partial class M4bCombiner
             if (byPath.TryGetValue(paths[0], out var book) && book.Files.Count == paths.Count
                 && paths.All(p => byPath.TryGetValue(p, out var other) && other == book) && book.Files.All(f => (f.RunTimeTicks ?? 0) > 0))
             {
-                applied += await ApplyAsync(m, book).ConfigureAwait(false) ? 1 : 0;
+                if (await ApplyAsync(m, book).ConfigureAwait(false))
+                {
+                    applied++;
+                }
             }
         }
 
