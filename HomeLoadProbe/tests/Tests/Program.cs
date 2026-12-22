@@ -150,10 +150,7 @@ Check("1.0.1: saving again after a clear writes nothing older", File.ReadAllText
 var scriptCtl = Controller(cs, null);
 scriptCtl.HttpContext.Request.QueryString = new QueryString("?v=1.0.0.0&show=1");
 var script = scriptCtl.GetScript() as FileStreamResult;
-using var scriptServed = script?.FileStream;
-using var scriptCopy = new MemoryStream();
-scriptServed?.CopyTo(scriptCopy);
-var scriptBytes = scriptCopy.ToArray();
+var scriptBytes = ReadAll(script?.FileStream);
 var scriptText = Encoding.UTF8.GetString(scriptBytes);
 Check("api: probe.js served", script is not null && script.ContentType.StartsWith("application/javascript", StringComparison.Ordinal) && scriptText.Contains("__homeLoadProbe", StringComparison.Ordinal));
 Check("api: versioned probe.js is immutable", scriptCtl.Response.Headers.CacheControl.ToString().Contains("immutable", StringComparison.Ordinal));
@@ -161,10 +158,8 @@ var plainCtl = Controller(cs, null);
 (plainCtl.GetScript() as FileStreamResult)?.FileStream.Dispose();
 Check("api: unversioned probe.js revalidates", plainCtl.Response.Headers.CacheControl.ToString() == "no-cache");
 // That the embedded script is tools/strip.js's output is tools/check-embedded.js's to check, in every build.
-using var embedded = typeof(Plugin).Assembly.GetManifestResourceStream("Jellyfin.Plugin.HomeLoadProbe.Web.probe.js");
-using var embeddedCopy = new MemoryStream();
-embedded?.CopyTo(embeddedCopy);
-Check("api: probe.js is sent as it is embedded, byte for byte", scriptBytes.AsSpan().SequenceEqual(embeddedCopy.ToArray()), $"{scriptBytes.Length} bytes sent, {embeddedCopy.Length} embedded");
+var embedded = ReadAll(typeof(Plugin).Assembly.GetManifestResourceStream("Jellyfin.Plugin.HomeLoadProbe.Web.probe.js"));
+Check("api: probe.js is sent as it is embedded, byte for byte", scriptBytes.AsSpan().SequenceEqual(embedded), $"{scriptBytes.Length} bytes sent, {embedded.Length} embedded");
 
 // ---------------- Two copies of the plugin in one server
 // Jellyfin 12.4 loads plugins only as it starts. After an older version is installed over a newer one it loads both at
@@ -713,6 +708,15 @@ Console.WriteLine($"\n{pass} passed, {fail} failed");
 return fail == 0 ? 0 : 1;
 
 // ---------------- Helpers
+
+// A stream's bytes; none when there is no stream.
+static byte[] ReadAll(Stream? stream)
+{
+    using var read = stream;
+    using var copy = new MemoryStream();
+    read?.CopyTo(copy);
+    return copy.ToArray();
+}
 
 // A fake of one of Jellyfin's interfaces: each call answered by a function of the method and its arguments.
 class Fake<T> : DispatchProxy
