@@ -7,9 +7,10 @@ plugin such as DogEar.
 
 ## Install
 
-1. In Jellyfin, Dashboard › Plugins › Repositories, add the plugin repository (`https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`),
-   then install **Home Load Probe** from the Catalog. By hand instead: unzip `homeloadprobe_<version>.zip` from the
-   Releases page into a new folder `HomeLoadProbe_<version>` in Jellyfin's `plugins` folder.
+1. In Jellyfin, open Dashboard › Plugins › Manage Repositories and add the plugin repository (`https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json`),
+   then install **Home Load Probe** on the Plugins page (under *Available*). By hand instead: unzip
+   `homeloadprobe_<version>.zip` from the Releases page into a new folder `HomeLoadProbe_<version>` in Jellyfin's
+   `plugins` folder.
 2. Restart Jellyfin.
 3. Open Dashboard › Home Load Probe (in the side panel), tick **Measure home screen loading on every device**, then Save.
 4. Reload the web client. In the Android app, close it from the recent apps screen and open it again.
@@ -73,6 +74,5 @@ Jellyfin 12.4's web client, its numbers matched an outside measurement of the sa
     node tests/js/page.test.js
 
 A build needs Node.js (18.14 or later): it strips `probe.js`'s comments as it embeds it (the repository's
-`tools/strip.js`), and the tests in `tests/Tests` run that script to check what the plugin sends. A compiler or analyzer
-warning, an unused using included, fails the build (the repository's `Directory.Build.targets`). While you fix one,
-`-p:TreatWarningsAsErrors=false` builds past it.
+`tools/strip.js`). A compiler or analyzer warning, an unused using included, fails the build (the repository's
+`Directory.Build.targets`). While you fix one, `-p:TreatWarningsAsErrors=false` builds past it.
