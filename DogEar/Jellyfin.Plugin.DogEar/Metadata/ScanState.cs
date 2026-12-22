@@ -81,6 +81,15 @@ public sealed class ScanState : IDisposable
         return then.Length <= now.Length && now.Select((part, i) => part == Unknown || (i < then.Length && part == then[i])).All(same => same);
     }
 
+    /// <summary>True when the file was last checked for chapters in exactly this state.</summary>
+    public bool ChapterStampIs(Guid fileId, string stamp)
+    {
+        lock (_lock)
+        {
+            return _data.Chapters.TryGetValue(fileId, out var s) && s == stamp;
+        }
+    }
+
     public void MarkChaptersChecked(Guid fileId, string stamp)
     {
         lock (_lock)
@@ -114,6 +123,27 @@ public sealed class ScanState : IDisposable
         }
     }
 
+    /// <summary>
+    /// Whether the chapters Jellyfin has for the file are those that equalled its side-car when a version before 0.10.0.0
+    /// may have imported them: DogEar's import or the file's own, nobody can tell.
+    /// </summary>
+    public bool ChaptersLikeSidecar(Guid fileId, IReadOnlyList<ChapterInfo> stored)
+    {
+        lock (_lock)
+        {
+            return _data.LikeSidecar.TryGetValue(fileId, out var s) && s == Signature(stored);
+        }
+    }
+
+    public void MarkChaptersLikeSidecar(Guid fileId, IReadOnlyList<ChapterInfo> stored)
+    {
+        lock (_lock)
+        {
+            _data.LikeSidecar[fileId] = Signature(stored);
+            MarkDirty();
+        }
+    }
+
     public static bool SameChapters(IReadOnlyList<ChapterInfo> a, IReadOnlyList<ChapterInfo> b) => Signature(a) == Signature(b);
 
     private static string Signature(IReadOnlyList<ChapterInfo> chapters) =>
@@ -133,7 +163,7 @@ public sealed class ScanState : IDisposable
                 removed += _data.Tried.Remove(key) ? 1 : 0;
             }
 
-            foreach (var byFile in new[] { _data.Chapters, _data.Imported })
+            foreach (var byFile in new[] { _data.Chapters, _data.Imported, _data.LikeSidecar })
             {
                 foreach (var id in byFile.Keys.Where(id => !fileIds.Contains(id)).ToList())
                 {
@@ -178,6 +208,7 @@ public sealed class ScanState : IDisposable
         data.Tried = new Dictionary<string, DateTime>(data.Tried ?? new(), StringComparer.Ordinal);
         data.Chapters ??= new();
         data.Imported ??= new();
+        data.LikeSidecar ??= new();
         return data;
     }
 
@@ -189,5 +220,8 @@ public sealed class ScanState : IDisposable
 
         // The chapters DogEar last saved into Jellyfin for a file, as starts and names (ChaptersImported).
         public Dictionary<Guid, string> Imported { get; set; } = new();
+
+        // The chapters likely imported before Imported was kept, in the same form (ChaptersLikeSidecar).
+        public Dictionary<Guid, string> LikeSidecar { get; set; } = new();
     }
 }

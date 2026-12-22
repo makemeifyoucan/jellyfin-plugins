@@ -178,16 +178,21 @@ public sealed class BookProcessor
             }
 
             // Already looked, and neither the file, its folder (a side-car added), its side-cars nor the ASIN changed since.
-            var stamp = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin) + SidecarTimes(file.Path, book.Files.Count == 1);
+            var withoutSidecars = ChapterStamp(file, FolderTime(folderTimes, file.Path), bookAsin);
+            var sidecars = SidecarTimes(file.Path, book.Files.Count == 1);
+            var stamp = withoutSidecars + sidecars;
             var look = file.Id + "|" + stamp;
             if (_state.ChaptersChecked(file.Id, stamp) || _unasked.TryGet(look, out _))
             {
                 continue;
             }
 
+            // A version up to 0.10.0.0 read the side-car as it is now, or as it was before a correction saved in place: its
+            // stamps don't name side-cars, and one added since would have moved the folder's time.
+            var readByEarlier = sidecars.Length > 0 && _state.ChapterStampIs(file.Id, withoutSidecars);
             try
             {
-                await FillFileChaptersAsync(book, fi, bookAsin, ct).ConfigureAwait(false);
+                await FillFileChaptersAsync(book, fi, bookAsin, readByEarlier, ct).ConfigureAwait(false);
             }
             catch (SourceUnavailableException ex)
             {
@@ -231,7 +236,7 @@ public sealed class BookProcessor
         }
     }
 
-    private async Task FillFileChaptersAsync(Book book, int fi, string? bookAsin, CancellationToken ct)
+    private async Task FillFileChaptersAsync(Book book, int fi, string? bookAsin, bool readByEarlier, CancellationToken ct)
     {
         var file = book.Files[fi];
         IReadOnlyList<ParsedChapter> parsed = Array.Empty<ParsedChapter>();
@@ -240,21 +245,22 @@ public sealed class BookProcessor
             parsed = ReadSidecar(file.Path, book.Files.Count == 1);
         }
 
+        var fromSidecar = parsed.Count > 1;
         var stored = _chapters.GetChapters(file.Id);
-        if (!Replaceable(file, stored))
+        if (!Replaceable(file, stored, fromSidecar))
         {
-            // Imports are on record only since 0.10.0.0. Chapters that are the side-car's are taken for an import from
-            // before (the first scan after the update looks at each side-car), so that one corrected later is read. The
-            // file's own markers, when they equal its side-car, can't be told apart and are taken for one too.
-            if (ScanState.SameChapters(stored, ToInfos(parsed, file)))
+            // Imports are on record only since 0.10.0.0. Chapters an earlier version saw beside a side-car that equals
+            // them are likely its import, so a correction of the side-car is read. They may also be the file's own
+            // markers, so nothing else replaces them.
+            if (readByEarlier && ScanState.SameChapters(stored, ToInfos(parsed, file)))
             {
-                _state.MarkChaptersImported(file.Id, stored);
+                _state.MarkChaptersLikeSidecar(file.Id, stored);
             }
 
             return;
         }
 
-        if (parsed.Count < 2 && Plugin.Config.UseAudibleChapters && book.Files.Count == 1 && !string.IsNullOrWhiteSpace(bookAsin))
+        if (!fromSidecar && Plugin.Config.UseAudibleChapters && book.Files.Count == 1 && !string.IsNullOrWhiteSpace(bookAsin))
         {
             parsed = await FromAudibleAsync(bookAsin, file.RunTimeTicks ?? 0, ct).ConfigureAwait(false);
         }
@@ -269,7 +275,7 @@ public sealed class BookProcessor
         // since the read: an editor's save landing during the side-car's or Audible's read isn't overwritten.
         lock (_overrides.ChapterSaves)
         {
-            if (EditedMarks(book)?.ContainsKey(fi) == true || !Replaceable(file, _chapters.GetChapters(file.Id)))
+            if (EditedMarks(book)?.ContainsKey(fi) == true || !Replaceable(file, _chapters.GetChapters(file.Id), fromSidecar))
             {
                 return;
             }
@@ -291,9 +297,10 @@ public sealed class BookProcessor
     }
 
     // Whether the file's chapters in Jellyfin may be replaced by imported ones: none of its own (embedded chapters win),
-    // or those DogEar imported itself, which give way to a side-car corrected since.
-    private bool Replaceable(BaseItem file, IReadOnlyList<ChapterInfo> stored) =>
-        stored.Count < 2 || _state.ChaptersImported(file.Id, stored);
+    // or those DogEar imported itself, which give way to a side-car corrected since. Those it likely imported give way to a
+    // side-car only.
+    private bool Replaceable(BaseItem file, IReadOnlyList<ChapterInfo> stored, bool bySidecar) =>
+        stored.Count < 2 || _state.ChaptersImported(file.Id, stored) || (bySidecar && _state.ChaptersLikeSidecar(file.Id, stored));
 
     private static string ChapterStamp(BaseItem file, long folderTicks, string? asin) =>
         string.Join(':', folderTicks, file.DateModified.Ticks, file.RunTimeTicks ?? 0, asin ?? string.Empty, Plugin.Config.ReadSidecarChapters, Plugin.Config.UseAudibleChapters);
