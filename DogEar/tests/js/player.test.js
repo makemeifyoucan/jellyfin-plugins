@@ -1186,7 +1186,40 @@ run(async () => {
         check('cut short again: the next file plays', last(t.pm.streamInfos).item === B);
         done(t, 'cut short');
     }
+    {
+        // A short file (its opening, its credits): two minutes short is more than the whole of it, so a fifth counts.
+        const A = book('a1', 1.5), B = book('b2', 20);
+        const t = await setup({ items: { a1: A, b2: B }, pm: { answer: () => 'Transcode' } });
+        await t.pm.play({ items: [A, B] });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 9.5);
+        t.media.finish(el);
+        check('cut short (a 90 s file, at 0:10): not an end, retried from there', t.rec.ended.length === 0 && t.pm.errors.length === 1
+            && t.pm.errors[0].retried === true && t.pm.errors[0].ticks === 10 * S, { ended: t.rec.ended, errors: t.pm.errors });
+        await turns();
+        t.media.advance(el, 0.5);
+        t.media.advance(el, 64.5);
+        t.media.finish(el);
+        check('end (a 90 s file, 15 s short): the whole file', t.rec.ended.length === 1 && t.rec.ended[0].full === true && t.rec.ended[0].ticks === 90 * S, t.rec.ended);
+        done(t, 'cut short, a short file');
+    }
     // ---------------------------------------------------------------- stop
+    {
+        // jellyfin-web's cancelPlayback destroys the player with no stop first (`playbackmanager.js` 12.4 lines 2419-2428):
+        // the progress it goes on reporting says where the book was.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        t.media.advance(t.el(), 5);
+        t.player.destroy();
+        check('destroyed while playing: its place stays where it was', t.player.currentTime() === 605000, t.player.currentTime());
+        await turns();
+        check('destroyed while playing: ...and once the element is empty', t.player.currentTime() === 605000 && t.hub.item() === null, t.player.currentTime());
+        done(t, 'destroyed while playing');
+    }
     {
         const A = book('a1', 30), B = book('b2', 20);
         const t = await setup({ items: { a1: A, b2: B } });
@@ -1446,8 +1479,7 @@ run(async () => {
         done(t, 'rewind direct');
     }
     {
-        // Paused before the element knows the file's length: its own seek to the start, once it does, is no seek of the
-        // listener's, so the pause still counts.
+        // Paused as the file loads: nothing was heard, and the server's plan has stepped the start back already.
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A }, durationOf: (url, id) => (id === 'a1' && isStatic(url) ? null : undefined) });
         t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
@@ -1461,8 +1493,75 @@ run(async () => {
         t.clock(120000);
         t.player.unpause();
         await turns();
-        check('rewind (paused before the start): the pause still counts', JSON.stringify(t.rec.rewindAsked) === '[120000]' && el.currentTime === 590, { asked: t.rec.rewindAsked, t: el.currentTime });
+        check('rewind (paused before the start): Play starts where asked, no rewind from a place never heard', t.rec.rewindAsked.length === 0
+            && el.currentTime === 600 && el.paused === false, { asked: t.rec.rewindAsked, t: el.currentTime });
+        t.pm.pause();
+        await turns();
+        t.clock(120000);
+        t.pm.unpause();
+        await turns();
+        check('rewind (paused before the start): a pause once it has played counts', JSON.stringify(t.rec.rewindAsked) === '[120000]' && el.currentTime === 590, { asked: t.rec.rewindAsked, t: el.currentTime });
         done(t, 'rewind paused before the start');
+    }
+    {
+        // Paused, its stream fails and jellyfin-web sets another, a direct one this time: the element's own seek to the
+        // start is no seek of the listener's, so the break since the pause still counts.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, pm: { answer: () => (A.SupportsTranscoding === false ? 'DirectPlay' : 'Transcode') } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el();
+        t.media.advance(el, 0.5);
+        t.pm.pause();
+        await turns();
+        t.clock(60000);
+        A.SupportsTranscoding = false; // the server's answer from now on
+        t.media.fail(el, 2);
+        await turns();
+        const change = last(t.pm.streamInfos), at = t.hub.position();
+        t.clock(60000);
+        t.pm.unpause();
+        await turns();
+        check('rewind (a new direct stream while paused): the break counts from the pause', t.pm.streamInfos.length === 2 && change.playMethod === 'DirectPlay'
+            && near(at, 10 * MIN + 0.5 * S) && JSON.stringify(t.rec.rewindAsked) === '[120000]' && near(t.hub.position(), at - 10 * S),
+        { asked: t.rec.rewindAsked, method: change.playMethod, at: at / S, now: t.hub.position() / S });
+        done(t, 'rewind direct stream while paused');
+    }
+    {
+        // A failure in DogEar's own answers stays out of the player: Play is still told, the speed still set.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        t.hub.rewindSeconds = () => { throw new Error('rewind broke'); };
+        t.hub.rateChosen = () => { throw new Error('rate broke'); };
+        t.pm.pause();
+        await turns();
+        t.clock(120000);
+        t.pm.unpause();
+        await turns();
+        check('a failing hub.rewindSeconds: plays on, and Play is told to jellyfin-web', t.el().paused === false && t.hub.position() === 10 * MIN
+            && lastProgress(t).event === 'unpause' && lastProgress(t).IsPaused === false, lastProgress(t));
+        let threw = null;
+        try {
+            t.player.setPlaybackRate(1.5);
+        } catch (e) {
+            threw = e.message;
+        }
+        await turns();
+        check('a failing hub.rateChosen: the speed set, nothing thrown into jellyfin-web', threw === null && t.el().playbackRate === 1.5, threw);
+        t.hub.ready = () => { throw new Error('ready broke'); };
+        t.hub.player = threw = null; // made once a page: as if not yet
+        try {
+            void new t.Player(t.deps);
+        } catch (e) {
+            threw = e.message;
+        }
+        await turns();
+        check('a failing hub.ready: the player is made all the same', threw === null, threw);
+        const broke = ['rewind', 'rate', 'ready'].filter(n => t.errors.some(e => e.includes(n + ' broke')));
+        check('...each failure told to the console', broke.length === 3 && t.errors.length === 3, t.errors.map(e => e.slice(0, 60)));
+        t.close();
     }
     {
         const A = book('a1', 30);
@@ -1934,6 +2033,60 @@ run(async () => {
         done(t, 'sleep');
     }
     {
+        // A context that wakes each time and is taken again (another app holds the audio).
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.hub.boost(true, true);
+        t.clock(60000);
+        const ctx = t.audio.contexts[0], r0 = t.audio.resumes;
+        for (let i = 0; i < 8; i++) {
+            t.audio.sleep(ctx);
+            await turns();
+            t.clock(3000);
+            await turns();
+        }
+        check('sleep: a context taken again after each wake: two wakes, then no more', t.audio.resumes === r0 + 2 && ctx.state === 'suspended', t.audio.resumes - r0);
+        click(t.w); // spends the tap the last wake waited for
+        await turns();
+        t.audio.sleep(ctx);
+        await turns();
+        t.clock(3000);
+        await turns();
+        const spent = ctx.state;
+        click(t.w);
+        await turns();
+        check('sleep: ...the next tap wakes it, each time', spent === 'suspended' && ctx.state === 'running', { spent, now: ctx.state });
+        t.clock(11000);
+        t.audio.sleep(ctx);
+        await turns();
+        check('sleep: ...and awake for a while, it is woken again by itself', ctx.state === 'running');
+        done(t, 'sleep taken again');
+    }
+    {
+        // The boost turned on in a context the browser won't run: no unhandled rejection.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        t.hub.boost(true, true);
+        t.hub.boost(false, true);
+        const ctx = t.audio.contexts[0], unhandled = [];
+        const note = e => unhandled.push(String(e));
+        ctx.resume = () => t.w.Promise.reject(new Error('resume refused'));
+        t.player.pause();
+        await turns();
+        t.audio.sleep(ctx);
+        process.on('unhandledRejection', note);
+        const on = t.hub.boost(true, true);
+        await turns();
+        await new Promise(r => setTimeout(r, 0));
+        process.off('unhandledRejection', note);
+        check('boost: a refused resume is no unhandled rejection', on === true && t.hub.boostOn() === true && unhandled.length === 0, unhandled);
+        done(t, 'boost resume refused');
+    }
+    {
         const A = book('a1', 30);
         const t = await setup({ items: { a1: A } });
         await t.pm.play({ items: [A] });
@@ -2315,6 +2468,21 @@ run(async () => {
         check('leftover: ...and the next book plays, its player change announced (the bar comes back)', t.hub.item() === B
             && t.el().paused === false && t.pm.getCurrentPlayer() === t.player && changes.length === 2 && JSON.stringify(changes[1]) === JSON.stringify(['dogear', null, null]), changes);
         done(t, 'leftover refused video');
+    }
+    {
+        // ... with a 'playerchange' listener that throws: 'playbackcancelled' still reaches the listeners after this
+        // player's, as jellyfin-web's trigger has no catch (`utils/events.ts` 12.4 line 41).
+        const A = book('a1', 30), V = Object.assign(video('v1'), { refused: true });
+        const t = await setup({ items: { a1: A }, pm: { jellyfinPlayer: true } });
+        await t.pm.play({ items: [A] });
+        await turns();
+        let threw = 0, cancelled = 0;
+        t.deps.events.on(t.pm, 'playerchange', () => { threw++; throw new Error('listener broke'); });
+        t.deps.events.on(t.pm, 'playbackcancelled', () => { cancelled++; });
+        await t.pm.play({ items: [V] });
+        await turns();
+        check('leftover: a listener that throws on that player change keeps no other from the cancelled play', threw === 1 && cancelled === 1, { threw, cancelled });
+        done(t, 'leftover refused video, a listener throws');
     }
 
     // ---------------------------------------------------------------- Jellyfin's bugs: a stop between two items
