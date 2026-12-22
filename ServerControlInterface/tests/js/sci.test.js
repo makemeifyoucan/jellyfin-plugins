@@ -93,7 +93,7 @@ function statusReads(server) {
 
 function statusOf(server) {
     return {
-        BootId: server.boot, InContainer: true, PendingRestart: server.waiting.length > 0,
+        BootId: server.boot, InContainer: server.inContainer !== false, PendingRestart: 'pendingRestart' in server ? server.pendingRestart : server.waiting.length > 0,
         WaitingPlugins: server.waiting, FailedPlugins: server.failed, Streams: server.streams, Tasks: server.tasks,
         Plan: server.plan, TypicalSeconds: server.typical, History: server.history,
         CountdownMinutes: 7, ViewerMessage: 'Back soon.', Maintenance: server.maint, Alerts: server.alerts
@@ -203,6 +203,18 @@ function fakeFetch(server) {
             };
             return server.deleteDelay ? wait(server.deleteDelay).then(answer) : answer();
         }
+        if (/\/ServerControlInterface\/Shutdown/.test(url) && method === 'POST') {
+            const answer = () => {
+                if (server.shutdownStatus) {
+                    return respond(server.shutdownStatus, {});
+                }
+                server.shutdownRequests = (server.shutdownRequests || 0) + 1;
+                return respond(204, null);
+            };
+            const delay = server.shutdownDelay;
+            server.shutdownDelay = 0;
+            return delay ? wait(delay).then(answer) : answer();
+        }
         if (/\/System\/Restart/.test(url) && method === 'POST') {
             server.restartRequests++;
             return 'restartAnswer' in server ? Promise.resolve(server.restartAnswer) : respond(204, null);
@@ -226,6 +238,7 @@ async function open(opts = {}) {
     const query = opts.query || 'v=0.1.0.0&replace=1&card=1&reload=1';
     const html = `<!DOCTYPE html><html><head><title>Dashboard</title><script defer src="http://srv/ServerControlInterface/sci.js?${query}"></script></head>
         <body><div id="reactRoot"><div id="dashboardPage"><button id="restart" type="button"><svg data-testid="RestartAltIcon"></svg>Restart</button>
+        <button id="shutdown" type="button"><svg data-testid="PowerSettingsNewIcon"></svg>Shut down</button>
         <button id="scan" type="button">Scan</button></div></div></body></html>`;
     const xhrSent = [];
     const dom = new JSDOM(html, {
@@ -377,7 +390,25 @@ run(async () => {
         // A GET goes straight through, its answer untouched.
         const r = await t.w.fetch('http://srv/System/Info/Public');
         check('wraps: fetch passes other requests through, with their answer', r.status === 200 && (await r.json()).Id === 'x' && !t.dialog());
-        // A shutdown sent with XMLHttpRequest goes at once, and is followed once it succeeds.
+        // A shutdown sent with XMLHttpRequest is held for the dialog's shut-down form; let go, it is sent, and followed
+        // once it succeeds.
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Shutdown');
+        xhr.send();
+        const heldFirst = t.xhrSent.length === 0 && !!t.dialog() && /Shut down Jellyfin/.test(t.dialog().textContent);
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        const sent = t.xhrSent.length === 1 && !t.dialog();
+        Object.defineProperty(xhr, 'status', { value: 204 });
+        xhr.getResponseHeader = () => null;
+        xhr.dispatchEvent(new t.w.Event('load'));
+        await until(() => t.card());
+        check('wraps: a shutdown sent with XMLHttpRequest is held for the shut-down form, sent once let go, and followed once it succeeds',
+            heldFirst && sent && !!t.card() && /shutting down/.test(t.card().textContent) && !t.server.shutdownRequests, heldFirst + ' ' + sent + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+    }
+    {
+        // With the dialog off, a shutdown goes at once, and is still followed.
+        const t = await open({ query: 'v=1&replace=0&card=1&reload=1' });
         const xhr = new t.w.XMLHttpRequest();
         xhr.open('POST', 'http://srv/System/Shutdown');
         xhr.send();
@@ -386,7 +417,7 @@ run(async () => {
         xhr.getResponseHeader = () => null;
         xhr.dispatchEvent(new t.w.Event('load'));
         await until(() => t.card());
-        check('wraps: a shutdown sent with XMLHttpRequest goes at once, and is followed once it succeeds', atOnce && !!t.card() && /shutting down/.test(t.card().textContent), t.card() && t.card().textContent);
+        check('wraps: dialog off: a shutdown sent with XMLHttpRequest goes at once, and is followed once it succeeds', atOnce && !!t.card() && /shutting down/.test(t.card().textContent), t.card() && t.card().textContent);
         await shut(t);
     }
     {
@@ -744,7 +775,8 @@ run(async () => {
         await shut(t);
     }
     {
-        // ...and so does one another of the page's requests asked for, once the server accepts it (a shutdown, here).
+        // ...and so does a shutdown the server says is under way. A shutdown the page asks for meanwhile is cancelled:
+        // the dialog already open decides, as for a second restart request.
         const t = await open({ query: 'v=1&replace=1&card=0&reload=1' });
         const xhr = new t.w.XMLHttpRequest();
         xhr.open('POST', 'http://srv/System/Restart');
@@ -753,13 +785,14 @@ run(async () => {
         const held = !!t.dialog();
         const off = new t.w.XMLHttpRequest();
         off.open('POST', 'http://srv/System/Shutdown');
+        off.abort = () => { off.aborted = true; };
         off.send();
-        Object.defineProperty(off, 'status', { value: 204 });
-        off.getResponseHeader = () => null;
-        off.dispatchEvent(new t.w.Event('load'));
+        const second = !!off.aborted && !!t.dialog() && /Restart Jellyfin/.test(t.dialog().textContent) && t.xhrSent.length === 0;
+        announce(t, 'ServerShuttingDown');
         await wait(30);
-        check('card off: a shutdown the page sent, once accepted, closes the dialog, cancelling its request', held && !t.dialog() && !!xhr.aborted && !t.card() &&
-            t.xhrSent.length === 1, held + ' ' + !!t.dialog() + ' ' + xhr.aborted + ' ' + t.xhrSent.length);
+        check('card off: a shutdown asked while the Restart dialog is open is cancelled, and the dialog stays', held && second, held + ' ' + second);
+        check('card off: a shutdown announced closes the dialog, cancelling its request', !t.dialog() && !!xhr.aborted && !t.card() &&
+            t.xhrSent.length === 0, !!t.dialog() + ' ' + xhr.aborted + ' ' + t.xhrSent.length);
         await shut(t);
     }
     {
@@ -2484,6 +2517,230 @@ run(async () => {
         await until(() => /Couldn't ask/.test(part('now').textContent));
         check('dialog: no answer about the server: says so, and Now is picked', /Couldn't ask the server what is happening \(HTTP 500\)\./.test(part('now').textContent) && picked() === 'now', part('now').textContent);
         check('no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+
+    {
+        // The Restart dialog's own words, pinned before a shut-down form shares its code: the title, what waits for the
+        // restart (a removed plugin too, and Jellyfin's own "restart needed" alone), the notification choice, and the
+        // notification once the server is back.
+        const server = makeServer();
+        server.waiting.push({ Name: 'Old', Version: '1.0.0.0', Status: 'Deleted' });
+        const t = await open({ server });
+        const { w, doc } = t;
+        t.click(doc.querySelector('#restart svg'));
+        await until(() => /Waiting for this restart/.test(t.dialog().textContent));
+        const text = t.dialog().textContent;
+        check('restart words: the title', t.dialog().querySelector('#sciDialogTitle').textContent === 'Restart Jellyfin');
+        check('restart words: the plugins waiting, a removed one marked', /Waiting for this restart: DogEar 0\.9\.2\.0, Old 1\.0\.0\.0 \(removed\)\./.test(text), text);
+        check('restart words: the notification choice', /Tell me when it's back, with a notification and a sound, if this tab is in the background/.test(text), text);
+        check('restart words: Now has the focus', doc.activeElement === t.dialog().querySelector('[data-mode="now"]'), doc.activeElement.outerHTML.slice(0, 80));
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        server.waiting = [];
+        server.pendingRestart = true;
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && !/Checking what is happening/.test(t.dialog().textContent));
+        check('restart words: Jellyfin\'s own "restart needed", with no plugin waiting', /Jellyfin says a restart is needed to apply changes\./.test(t.dialog().textContent), t.dialog().textContent);
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        delete server.pendingRestart;
+        // Back in the background, with notifications chosen and allowed: what the notification says.
+        w.localStorage.setItem('sci-prefs', JSON.stringify({ notify: true }));
+        const shown = [];
+        w.Notification = function (title, options) { shown.push(title + ' | ' + options.body); };
+        w.Notification.permission = 'granted';
+        Object.defineProperty(doc, 'hidden', { configurable: true, get: () => true });
+        announce(t);
+        await until(() => t.card());
+        server.state = 'down';
+        await wait(60);
+        server.boot = 'boot-2';
+        server.state = 'up';
+        await until(() => shown.length > 0, 1000);
+        delete doc.hidden;
+        delete w.Notification;
+        check('restart words: the notification once back', shown.join() === 'Jellyfin is back | The restart has finished.', shown.join());
+        check('no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+
+    // ---------------- the shut-down form
+    {
+        // The dashboard's Shut down button opens the dialog's shut-down form, never Jellyfin's confirm: what a shutdown
+        // stops, what follows it (in a container), Cancel first; Shut down asks the plugin, which notes who asked.
+        const server = makeServer();
+        server.streams = [{ User: 'Sam', Device: 'Living room TV', Title: 'Film', Transcoding: false }];
+        server.plan = { Mode: 'idle', By: 'admin' };
+        server.maint = { On: true, Message: 'Work', UntilUtc: new Date(Date.now() + 3600e3).toISOString() };
+        server.waiting.push({ Name: 'Old', Version: '1.0.0.0', Status: 'Deleted' });
+        const t = await open({ server });
+        const { doc, click, reactClicks } = t;
+        click(doc.querySelector('#shutdown svg'));
+        check('shutdown: the button opens the shut-down form, and Jellyfin\'s own handler doesn\'t run',
+            !!t.dialog() && t.dialog().querySelector('#sciDialogTitle').textContent === 'Shut down Jellyfin' && reactClicks.length === 0, reactClicks.join());
+        check('shutdown: before the server answers, it says nothing of what follows', /Whether something starts it again depends on how it is run/.test(t.dialog().textContent), t.dialog().textContent);
+        check('shutdown: Cancel has the focus', doc.activeElement === t.dialog().querySelector('[data-act="cancel"]'), doc.activeElement.outerHTML.slice(0, 80));
+        await until(() => /Sam/.test(t.dialog().textContent));
+        const text = t.dialog().textContent;
+        check('shutdown: in a container, says Docker often starts it again, and how to keep it stopped',
+            /Docker or Podman, or the image's own supervisor, often starts Jellyfin again at once/.test(text) && /docker stop or podman stop/.test(text), text);
+        check('shutdown: the plugins waiting load (or go) at the next start', /Waiting for Jellyfin's next start: DogEar 0\.9\.2\.0, Old 1\.0\.0\.0 \(removed\)\. They load, or a removed one goes, when it next starts\./.test(text), text);
+        check('shutdown: the scheduled restart is dropped', /Already scheduled: .*\. Shutting down drops it\./.test(text), text);
+        check('shutdown: maintenance mode stays on until its end', /Maintenance mode stays on until .*: only administrators get back in\./.test(text), text);
+        check('shutdown: no choices of when, and the button says what it stops',
+            !t.dialog().querySelector('.sciOption') && t.dialog().querySelector('[data-act="go"]').textContent === 'Shut down, stopping 1 stream', t.dialog().querySelector('[data-act="go"]').textContent);
+        check('shutdown: the notification choice speaks of a start', /Tell me if it starts again, with a notification and a sound/.test(text), text);
+
+        // Tab keeps focus in the form.
+        const offsetParent = Object.getOwnPropertyDescriptor(t.w.HTMLElement.prototype, 'offsetParent');
+        Object.defineProperty(t.w.HTMLElement.prototype, 'offsetParent', { configurable: true, get() { return this.ownerDocument.body; } });
+        t.dialog().querySelector('[data-act="go"]').focus();
+        doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+        const wrapped = doc.activeElement === t.dialog().querySelector('[data-part="notify"]') || doc.activeElement === t.dialog().querySelector('[data-act="cancel"]');
+        Object.defineProperty(t.w.HTMLElement.prototype, 'offsetParent', offsetParent);
+        check('shutdown: Tab goes round inside the form', wrapped, doc.activeElement.outerHTML.slice(0, 80));
+
+        // While its request is on its way, nothing in it can be pressed.
+        server.shutdownDelay = 100;
+        click(t.dialog().querySelector('[data-act="go"]'));
+        const busy = ['go', 'cancel', 'restart'].every(a => t.dialog().querySelector('[data-act="' + a + '"]').disabled);
+        await until(() => !t.dialog());
+        await until(() => t.card());
+        const post = server.requests.find(r => r.method === 'POST' && /Shutdown/.test(r.url));
+        check('shutdown: while its request is on its way, Cancel, Restart instead and Shut down are disabled', busy);
+        check('shutdown: Shut down asks the plugin, signed in, and the card follows a shutdown',
+            server.shutdownRequests === 1 && post && /ServerControlInterface\/Shutdown$/.test(post.url) && post.auth === 'MediaBrowser Token="tok"' &&
+            /shutting down/.test(t.card().textContent), JSON.stringify(post) + ' ' + (t.card() && t.card().textContent));
+        check('no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // Not in a container: it says Jellyfin stays stopped unless a service manager starts it. The server's look
+        // failing: it says so, and the neutral words stay.
+        const server = makeServer();
+        server.inContainer = false;
+        const t = await open({ server });
+        t.click(t.doc.querySelector('#shutdown svg'));
+        await until(() => /service manager/.test(t.dialog().textContent));
+        check('shutdown: not in a container: stays stopped unless a service manager starts it',
+            /Jellyfin stops\. Unless a service manager starts it again, it stays stopped until it is started on the computer it runs on: nothing in the web client can start it\./.test(t.dialog().textContent),
+            t.dialog().textContent);
+        check('shutdown: nobody watching: the button just says Shut down', t.dialog().querySelector('[data-act="go"]').textContent === 'Shut down');
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        server.statusStatus = 500;
+        t.click(t.doc.querySelector('#shutdown svg'));
+        await until(() => /Couldn't ask/.test(t.dialog().textContent));
+        check('shutdown: no answer about the server: says so, and nothing of what follows', /Whether something starts it again depends on how it is run/.test(t.dialog().textContent) &&
+            !t.dialog().querySelector('[data-act="go"]').disabled, t.dialog().textContent);
+        server.statusStatus = 0;
+        // Refused (a restart already under way): says so, and nothing was changed.
+        server.shutdownStatus = 409;
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => !t.dialog().querySelector('[data-part="error"]').hidden);
+        check('shutdown: refused: says so, and it can be tried again', /didn't accept it \(HTTP 409\)\. Nothing was changed\./.test(t.dialog().textContent) &&
+            !t.dialog().querySelector('[data-act="go"]').disabled, t.dialog().textContent);
+        // The plugin gone from the server: Jellyfin's own button takes over.
+        server.shutdownStatus = 404;
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => /isn't loaded/.test(t.dialog().textContent));
+        check('shutdown: the plugin missing on the server: says to use Jellyfin\'s own button', /Shut down from Jellyfin's own button instead/.test(t.dialog().textContent));
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        t.click(t.doc.querySelector('#shutdown svg'));
+        check('shutdown: ...which then reaches Jellyfin\'s own confirm', !t.dialog() && t.reactClicks.length === 1, t.reactClicks.join());
+        check('no errors', t.errors.length === 0, t.errors.join(' | '));
+        await shut(t);
+    }
+    {
+        // A shutdown asked for elsewhere in the web client (fetch here) waits for the form: Cancel and Escape cancel it
+        // (an AbortError naming the shutdown), Shut down lets it go as it was.
+        const t = await open();
+        let settled = null;
+        t.w.fetch('http://srv/System/Shutdown', { method: 'POST' }).then(r => { settled = 'sent ' + r.status; }, e => { settled = e.name + ': ' + e.message; });
+        await wait(10);
+        const heldForm = !!t.dialog() && /Shut down Jellyfin/.test(t.dialog().textContent) && settled === null;
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
+        await until(() => settled);
+        check('shutdown: a request held for the form, cancelled: an AbortError naming the shutdown, nothing sent',
+            heldForm && settled === 'AbortError: Shutdown cancelled' && !t.server.requests.some(r => /System\/Shutdown/.test(r.url)), heldForm + ' ' + settled);
+        settled = null;
+        t.w.fetch('http://srv/System/Shutdown', { method: 'POST' }).then(r => { settled = 'sent ' + r.status; }, e => { settled = e.name; });
+        await wait(10);
+        t.doc.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await until(() => settled);
+        check('shutdown: Escape cancels it too', settled === 'AbortError' && !t.dialog(), settled);
+        settled = null;
+        t.w.fetch('http://srv/System/Shutdown', { method: 'POST' }).then(r => { settled = 'sent ' + r.status; }, e => { settled = e.name; });
+        await wait(10);
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => settled);
+        check('shutdown: Shut down lets Jellyfin\'s own request go, and the plugin\'s isn\'t asked',
+            /^sent/.test(settled) && t.server.requests.some(r => /System\/Shutdown/.test(r.url)) && !t.server.shutdownRequests && !t.dialog(), settled);
+        await shut(t);
+    }
+    {
+        // Restart instead: the held shutdown is cancelled, and the Restart dialog opens as its button opens it, with
+        // Now focused; its Now restarts, and the shutdown is never sent.
+        const t = await open();
+        const xhr = new t.w.XMLHttpRequest();
+        xhr.open('POST', 'http://srv/System/Shutdown');
+        xhr.abort = () => { xhr.aborted = true; };
+        xhr.send();
+        await until(() => t.dialog() && !/Checking what is happening/.test(t.dialog().textContent));
+        t.click(t.dialog().querySelector('[data-act="restart"]'));
+        check('shutdown: Restart instead cancels the held shutdown and opens the Restart dialog, Now focused',
+            !!xhr.aborted && !!t.dialog() && t.dialog().querySelector('#sciDialogTitle').textContent === 'Restart Jellyfin' &&
+            t.doc.activeElement === t.dialog().querySelector('[data-mode="now"]'), !!xhr.aborted + ' ' + (t.dialog() && t.dialog().textContent.slice(0, 80)));
+        await until(() => /Waiting for this restart/.test(t.dialog().textContent));
+        t.click(t.dialog().querySelector('[data-mode="now"]'));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => t.server.restartRequests === 1);
+        check('shutdown: ...whose Now asks the plugin to restart, and the shutdown is never sent',
+            t.server.requests.some(r => r.method === 'POST' && /ServerControlInterface\/Restart$/.test(r.url)) && t.xhrSent.length === 0, t.xhrSent.length);
+        await shut(t);
+    }
+    {
+        // The dialog off, or someone not an administrator: the button is Jellyfin's own.
+        const off = await open({ query: 'v=1&replace=0&card=1&reload=1' });
+        off.click(off.doc.querySelector('#shutdown svg'));
+        const server = makeServer();
+        server.admin = false;
+        const viewer = await open({ server });
+        viewer.click(viewer.doc.querySelector('#shutdown svg'));
+        check('shutdown: the dialog off, or not an administrator: Jellyfin\'s own handler has the click',
+            !off.dialog() && off.reactClicks.length === 1 && !viewer.dialog() && viewer.reactClicks.length === 1, off.reactClicks.join() + ' / ' + viewer.reactClicks.join());
+        await shut(off);
+        await shut(viewer);
+    }
+    {
+        // Started again in the background, with notifications chosen: the notification says it started again.
+        const t = await open({ query: 'v=1&replace=1&card=1&reload=0' });
+        const { w, doc } = t;
+        w.localStorage.setItem('sci-prefs', JSON.stringify({ notify: true }));
+        const shown = [];
+        w.Notification = function (title, options) { shown.push(title + ' | ' + options.body); };
+        w.Notification.permission = 'granted';
+        Object.defineProperty(doc, 'hidden', { configurable: true, get: () => true });
+        announce(t, 'ServerShuttingDown');
+        await until(() => t.card());
+        t.server.state = 'down';
+        await wait(60);
+        t.server.boot = 'boot-2';
+        t.server.state = 'up';
+        await until(() => shown.length > 0, 1000);
+        delete doc.hidden;
+        delete w.Notification;
+        check('shutdown: the notification once it started again', shown.join() === 'Jellyfin started again | It started again after shutting down.', shown.join());
+        await shut(t);
+    }
+    {
+        // Jellyfin's own "restart needed" alone, in the form: it applies at the next start.
+        const server = makeServer();
+        server.waiting = [];
+        server.pendingRestart = true;
+        const t = await open({ server });
+        t.click(t.doc.querySelector('#shutdown svg'));
+        await until(() => /restart is needed/.test(t.dialog().textContent));
+        check('shutdown: Jellyfin\'s own "restart needed": it applies when it next starts', /Jellyfin says a restart is needed to apply changes: they apply when it next starts\./.test(t.dialog().textContent), t.dialog().textContent);
+        t.click(t.dialog().querySelector('[data-act="cancel"]'));
         await shut(t);
     }
 

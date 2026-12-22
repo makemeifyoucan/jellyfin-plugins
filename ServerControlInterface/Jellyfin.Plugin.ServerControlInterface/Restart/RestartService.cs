@@ -35,7 +35,7 @@ public sealed class RestartService : IHostedService, IDisposable
     private Timer? _timer;
     private DateTime _lastPlanCheck;
     private RestartPlan? _plan;
-    private StopRecord? _asked;
+    private StopRecord? _asked; // set once its call is made: until then a stop is someone else's (sci-restart-skip-asked)
     private RestartEntry? _unnoted;
     private bool _restarting;
     private bool _stopping;
@@ -114,22 +114,30 @@ public sealed class RestartService : IHostedService, IDisposable
     /// Restarts the server in a moment (after the answer to the request that asked has gone out); false, restarting
     /// nothing more, once Jellyfin restarts or stops.
     /// </summary>
-    public bool RestartSoon(string? by, string how)
+    public bool RestartSoon(string? by, string how) => StopSoon(by, how, shutdown: false);
+
+    /// <summary>
+    /// Shuts the server down in a moment (after the answer to the request that asked has gone out); false, stopping
+    /// nothing, once Jellyfin restarts or stops.
+    /// </summary>
+    public bool ShutdownSoon(string? by) => StopSoon(by, "now", shutdown: true);
+
+    private bool StopSoon(string? by, string how, bool shutdown)
     {
         lock (_lock)
         {
-            if (!TakeRestart(by, how))
+            if (!TakeRestart())
             {
                 return false;
             }
         }
 
-        BeginRestart(by, how);
+        BeginRestart(by, how, shutdown);
         return true;
     }
 
-    // Under the lock: the first to ask restarts, and the plan is done with.
-    private bool TakeRestart(string? by, string how)
+    // Under the lock: the first to ask restarts (or shuts down), and the plan is done with.
+    private bool TakeRestart()
     {
         if (_restarting)
         {
@@ -137,28 +145,39 @@ public sealed class RestartService : IHostedService, IDisposable
         }
 
         _restarting = true;
-        _asked = new StopRecord { Kind = "restart", By = by, How = how };
         _plan = null;
         return true;
     }
 
-    private void BeginRestart(string? by, string how)
+    private void BeginRestart(string? by, string how, bool shutdown = false)
     {
-        _logger.LogInformation("Server Control Interface: restarting ({How}, asked by {By})", how, by ?? "an administrator"); // null: an API key
+        _logger.LogInformation("Server Control Interface: {What} ({How}, asked by {By})", shutdown ? "shutting down" : "restarting", how, by ?? "an administrator"); // null: an API key
         _ = Task.Run(async () =>
         {
             await Task.Delay(500).ConfigureAwait(false);
             lock (_lock)
             {
-                if (_stopping)
+                if (_stopping || _host.ShouldRestart)
                 {
-                    // Jellyfin stopping meanwhile another way: a shutdown, which a Restart now would undo (it sets
-                    // ShouldRestart, read once the host has stopped: SystemManager.cs:131-138, Program.cs:267).
+                    // A stop under way is left as it is: ours would undo it, as the last to set ShouldRestart decides
+                    // (SystemManager.cs v12.4:131-139, read at Program.cs:267). Seen: Jellyfin stopping, or set to
+                    // restart (a backup restore sets it 500 ms before it stops: BackupService.cs v12.4:75-84). Not
+                    // seen: Jellyfin's own Restart or Shutdown in its first 100 ms, before it sets either (the plan's
+                    // accepted window, sci-shutdown-dialog).
                     return;
                 }
+
+                _asked = new StopRecord { By = by, How = how }; // its Kind is written as it stops
             }
 
-            _system.Restart();
+            if (shutdown)
+            {
+                _system.Shutdown();
+            }
+            else
+            {
+                _system.Restart();
+            }
         });
     }
 
@@ -284,7 +303,7 @@ public sealed class RestartService : IHostedService, IDisposable
                 }
 
                 step = plan.Next(now, anyonePlaying, taskRunning);
-                if (step == PlanStep.Restart && !TakeRestart(plan.By, how))
+                if (step == PlanStep.Restart && !TakeRestart())
                 {
                     return;
                 }
@@ -361,6 +380,8 @@ public sealed class RestartService : IHostedService, IDisposable
                 _restarting = true;
                 _stopping = true;
                 _plan = null;
+                // The asker's only once its call is made: a stop that comes first (Jellyfin's own, within the 500 ms
+                // before it) is written as nobody's here.
                 record = _asked ?? new StopRecord();
             }
 
