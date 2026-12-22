@@ -12856,6 +12856,126 @@ run(async () => {
         t.w.close();
     }
 
+    // ---------------- the book's end (dogear-book-end-after-stop)
+    {
+        // 1. a Stop in the last 3 s: finished (nothing left to hear), but the listener stopped: no next book
+        const t = await credBook(30 * 60 - 2, { SkipCredits: false });
+        t.pm.stop();
+        await wait(1000);
+        check('a Stop in the book\'s last seconds: finished, and the next book doesn\'t start', finished(t.calls) === 1 && !nextStarted(t.calls), atEnd(t));
+        t.w.close();
+    }
+    {
+        // 2. a song picked in Jellyfin while the server marks the book finished: not replaced by the next book
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, { __pm: { jellyfinPlayer: true }, __cfg: Object.assign({}, CFG16, { SkipCredits: false }) }));
+        const a = await addAudio(t.w, CRED, 30 * 60 - 5);
+        await wait(300);
+        const ajax = t.w.ApiClient.ajax;
+        t.w.ApiClient.ajax = req => (/\/Finished/.test(req.url) ? wait(1500).then(() => ajax(req)) : ajax(req));
+        await playToEnd(t.w, a, 30 * 60);
+        t.pm.play({ items: [t.itemFor(SONG)] });
+        await wait(3000);
+        check('a song picked while the book is being marked finished: the song plays on, no next book', t.pm.jellyfinPlays.length === 1 && !nextStarted(t.calls), atEnd(t));
+        t.w.close();
+    }
+    {
+        // 3. at skipped end credits nothing of them is heard while the server is asked (Finished, then Play); the next
+        // book then plays
+        const t = await credBook(28 * 60 - 5);
+        const ajax = t.w.ApiClient.ajax;
+        t.w.ApiClient.ajax = req => (/\/(Finished|Play)\b/.test(req.url) ? wait(1500).then(() => ajax(req)) : ajax(req));
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        const quiet = t.a.paused;
+        await wait(5000);
+        const el = t.hub.element();
+        check('skipped end credits with a next book: paused while the server is asked', quiet, { quiet });
+        check('...and the next book then plays', t.hub.item() && t.hub.item().Id === A1 && !!el && !el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // ... and when the server's answer comes at once, before any look at the pause: not taken as the listener's
+        const t = await credBook(28 * 60 - 5);
+        await seekTo(t.w, t.a, 28 * 60 - 0.3);
+        await wait(1500);
+        const el = t.hub.element();
+        check('...the next book also plays when the server answers at once', t.hub.item() && t.hub.item().Id === A1 && !!el && !el.paused, Object.assign({ paused: el && el.paused }, atEnd(t)));
+        t.w.close();
+    }
+    {
+        // 4. "End of chapter" on the last chapter before skipped end credits: the timer pauses the book there
+        const t = await credBook(28 * 60 - 20);
+        await openQueue(t.w);
+        await setSleep(t.doc, 'chapter');
+        playTo(t.w, t.a, 28 * 60 - 0.4); // by listening
+        await wait(1500);
+        check('"End of chapter" at skipped end credits: paused there, not finished, no next book', t.a.paused && !finished(t.calls) && !nextStarted(t.calls), atEnd(t));
+        t.pm.unpause();
+        await wait(1500);
+        check('...and Play ends the book there, the next one starting', finished(t.calls) === 1 && nextStarted(t.calls) === 1, atEnd(t));
+        t.w.close();
+    }
+    {
+        // ... and at the end of a last file shorter than Jellyfin measured, which the chapter's end is past
+        const t = await credBook(28 * 60, { SkipCredits: false }, 29 * 60);
+        await openQueue(t.w);
+        await setSleep(t.doc, 'chapter');
+        await playToEnd(t.w, t.a, 29 * 60);
+        await wait(1000);
+        check('"End of chapter" and a last file shorter than measured: finished at its end, no next book', finished(t.calls) === 1 && !nextStarted(t.calls), atEnd(t));
+        t.w.close();
+    }
+    for (const refused of [false, true]) {
+        // 5. an N-minutes timer goes on into the next book started by itself, as it does from skipped end credits; it goes
+        // when that book doesn't start
+        const t = await credBook(30 * 60 - 20, { SkipCredits: false });
+        await openQueue(t.w);
+        await setSleep(t.doc, '30');
+        if (refused) {
+            const ajax = t.w.ApiClient.ajax;
+            t.w.ApiClient.ajax = req => (/book6\/Play/.test(req.url) ? REFUSED() : ajax(req));
+        }
+        await playToEnd(t.w, t.a, 30 * 60);
+        await wait(1500);
+        await openQueue(t.w);
+        const label = (t.doc.querySelector('.abp-player .abp-sleep-label') || {}).textContent || '';
+        check(refused ? '...it goes when the next book doesn\'t start' : 'a 30-minute timer goes on into the next book', refused ? label === ''
+            : t.hub.item() && t.hub.item().Id === A1 && /^29:/.test(label), { label, item: t.hub.item() && t.hub.item().Id });
+        t.w.close();
+    }
+    {
+        // 6. a timer ending just after Next, in a book whose chapters are its files (jellyfin-web's own move): the file
+        // that comes stays paused too
+        const t = await setup('#/home');
+        const a = await addAudio(t.w, B1, 60);
+        await wait(1300);
+        await openQueue(t.w);
+        await setSleep(t.doc, '15');
+        await wait(15 * MIN / TICKS * 1000 - 1000);
+        playTo(t.w, a, 100);
+        t.pm.hold('precheck');
+        t.pm.nextTrack();
+        await wait(2500); // the timer ends, the old file still playing
+        t.pm.unhold('precheck');
+        t.pm.release('precheck');
+        await wait(1500);
+        const el = t.hub.element();
+        check('a sleep timer ending just after Next: the next file stays paused', !!el && el.paused, { item: t.hub.item() && t.hub.item().Id, paused: el && el.paused });
+        t.w.close();
+    }
+    for (const mode of ['RepeatOne', 'RepeatAll']) {
+        // 7. at the end of its last file jellyfin-web plays the book again (playqueuemanager.js 12.4 lines 236-270): no
+        // countdown to a next book that doesn't come
+        const t = await credBook(30 * 60 - 30, { SkipCredits: false });
+        t.pm.setRepeatMode(mode);
+        await seekTo(t.w, t.a, 30 * 60 - 5);
+        await wait(500);
+        const shown = !!upNextShown(t.doc);
+        t.pm.setRepeatMode('RepeatNone');
+        await waitFor(() => !!upNextShown(t.doc), 1000);
+        check(`${mode}, the book's last seconds: no Up next; repeat off, it counts down`, !shown && !!upNextShown(t.doc), { shown, after: !!upNextShown(t.doc) });
+        t.w.close();
+    }
+
     // ================================================================ budgets: what every device loads
     // Root CLAUDE.md, "Scripts every device loads": every device that opens Jellyfin downloads both scripts once a
     // version and runs them on every page load, whether or not it ever plays a book. Their size as DogEar sends them
