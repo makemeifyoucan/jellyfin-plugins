@@ -191,7 +191,7 @@ public sealed class BookProcessor
             }
             catch (SourceUnavailableException ex)
             {
-                _logger.LogDebug(ex, "Audible's chapters couldn't be asked for {Name}", file.Name);
+                _logger.LogDebug(ex, "The chapters of {Name} couldn't be read or asked for", file.Name);
                 _unasked.Set(look, true);
                 continue;
             }
@@ -200,8 +200,8 @@ public sealed class BookProcessor
                 _logger.LogDebug(ex, "Could not read chapters for {Name}", file.Name);
             }
 
-            // Marked once the look is over (a cancelled one, or one Audible couldn't be asked in, is retried; any other
-            // failed one isn't repeated).
+            // Marked once the look is over (a cancelled one, or one that couldn't read a side-car or ask Audible, is
+            // retried; any other failed one isn't repeated).
             _state.MarkChaptersChecked(file.Id, stamp);
         }
     }
@@ -242,7 +242,13 @@ public sealed class BookProcessor
         IReadOnlyList<ParsedChapter> parsed = Array.Empty<ParsedChapter>();
         if (Plugin.Config.ReadSidecarChapters)
         {
-            parsed = ReadSidecar(file.Path, book.Files.Count == 1);
+            parsed = ReadSidecar(file.Path, book.Files.Count == 1, out var unread);
+            if (parsed.Count < 2 && unread && _chapters.GetChapters(file.Id).Count > 1)
+            {
+                // Out of reach for now (a link to a mount that is down): Audible's don't replace the chapters imported
+                // from it, and it is read once it can be.
+                throw new SourceUnavailableException("A side-car of " + file.Name + " can't be read");
+            }
         }
 
         if (parsed.Count < 2 && Plugin.Config.UseAudibleChapters && book.Files.Count == 1 && !string.IsNullOrWhiteSpace(bookAsin))
@@ -396,8 +402,10 @@ public sealed class BookProcessor
         return candidates.Distinct().Where(File.Exists);
     }
 
-    private IReadOnlyList<ParsedChapter> ReadSidecar(string audioPath, bool onlyFileInBook)
+    // unread: one of its side-cars couldn't be read.
+    private IReadOnlyList<ParsedChapter> ReadSidecar(string audioPath, bool onlyFileInBook, out bool unread)
     {
+        unread = false;
         foreach (var path in SidecarPaths(audioPath, onlyFileInBook))
         {
             try
@@ -418,6 +426,7 @@ public sealed class BookProcessor
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                unread = true;
                 _logger.LogDebug(ex, "Could not read {Path}", path);
             }
         }

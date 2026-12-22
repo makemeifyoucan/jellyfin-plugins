@@ -5080,6 +5080,28 @@ File.WriteAllText(carTarget, "00:00:00 One\n00:16:00 Two, at the link's target\n
 File.SetLastWriteTimeUtc(carTarget, DateTime.UtcNow.AddMinutes(1));
 await processor.FillChaptersAsync(carBook, default);
 var carAtTarget = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+// The target out of reach for a while (a mount that is down), with Audible's chapters on and there: the imported chapters
+// stay, and the side-car is read again once it is back.
+File.Delete(carTarget);
+carFile.SetProviderId(ProviderKeys.Audible, "B0SIDECAR1");
+var carAudibleWas = Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters;
+Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = true;
+var carAudible = new RouteHandler(new Dictionary<string, string>
+{
+    ["/books/B0SIDECAR1/chapters"] = """{"chapters":[{"startOffsetMs":0,"title":"Audible 1"},{"startOffsetMs":3300000,"title":"Audible 2"}]}"""
+});
+var carProc = new BookProcessor(MetaWith(new NotFoundHandler(), carAudible), overrides, chapterMgr, scanState, NullLogger<BookProcessor>.Instance);
+await carProc.FillChaptersAsync(carBook, default);
+var carAway = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+File.WriteAllText(carTarget, "00:00:00 One\n00:17:00 Two, back\n");
+await carProc.FillChaptersAsync(carBook, default);
+var carBack = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+// Taken away for good, it gives way to Audible's.
+File.Delete(Path.Combine(carDir, "car.chapters.txt"));
+Directory.SetLastWriteTimeUtc(carDir, DateTime.UtcNow.AddMinutes(1.8));
+await carProc.FillChaptersAsync(carBook, default);
+var carGone = string.Join(",", chapters[carFile.Id].Select(c => c.Name));
+Jellyfin.Plugin.DogEar.Plugin.Config.UseAudibleChapters = carAudibleWas;
 Directory.Delete(Path.GetDirectoryName(carTarget)!, true);
 chapters[carFile.Id] = new[] { new ChapterInfo { StartPositionTicks = 0, Name = "Own 1" }, new ChapterInfo { StartPositionTicks = Min(5), Name = "Own 2" } };
 Directory.SetLastWriteTimeUtc(carDir, DateTime.UtcNow.AddMinutes(2));
@@ -5103,6 +5125,8 @@ Check("side-car: corrected after its import, it is read again; the file's own ch
     (carFirst, carCorrected, carOwn) == ("One,Two", "One,Two, corrected,Three", "Own 1,Own 2"), $"{carFirst} | {carCorrected} | {carOwn}");
 Check("side-car: corrected and saved in place (its folder's time unmoved), it is read again", carFolderStill && carInPlace == "One,Two, in place", $"{carFolderStill} {carInPlace}");
 Check("side-car: a link, its target corrected in place, is read again", (carLinked, carAtTarget) == ("One,Two, linked", "One,Two, at the link's target"), $"{carLinked} | {carAtTarget}");
+Check("side-car: one that can't be read for a while keeps its chapters from Audible's, and is read again once it can", (carAway, carBack, carGone) == ("One,Two, at the link's target", "One,Two, back", "Audible 1,Audible 2"),
+    $"{carAway} | {carBack} | {carGone}");
 
 // A chapter save landing while another is built on the record as it was (another admin's, or a convert's migration moving
 // the chapters to the new files: dogear-chapter-save-races): the later save is refused and writes nothing, so the one
