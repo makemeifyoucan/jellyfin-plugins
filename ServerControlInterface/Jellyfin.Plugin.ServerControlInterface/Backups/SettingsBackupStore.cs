@@ -65,6 +65,38 @@ public sealed class SettingsBackupStore
         }
     }
 
+    /// <summary>The files in a copy, by path, but for those that aren't what was copied; null when it can't be read.</summary>
+    public Dictionary<string, byte[]>? ReadFiles(Entry entry, SettingsBackupManifest copy)
+    {
+        try
+        {
+            using var zip = ZipFile.OpenRead(entry.File);
+            var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            foreach (var file in copy.Files.Where(f => f.Size <= SettingsFiles.MaxSize))
+            {
+                if (zip.GetEntry(file.Path) is not { } packed || packed.Length != file.Size)
+                {
+                    continue;
+                }
+
+                using var stream = packed.Open();
+                var bytes = new byte[file.Size];
+                stream.ReadExactly(bytes);
+                if (Checksum(bytes) == file.Sha256)
+                {
+                    files[file.Path] = bytes;
+                }
+            }
+
+            return files;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            _logger.LogWarning(ex, "Server Control Interface: couldn't read {File}", entry.File);
+            return null;
+        }
+    }
+
     /// <summary>
     /// Writes a copy: the manifest and the files it lists. It can hold passwords and API keys, so only the account Jellyfin
     /// runs as can read it (Windows: whoever can read Jellyfin's data folder). Returns its path.
@@ -93,15 +125,16 @@ public sealed class SettingsBackupStore
     }
 
     public static List<SettingsBackupFile> Describe(IEnumerable<(string Path, byte[] Bytes)> files)
-        => files.Select(f => new SettingsBackupFile { Path = f.Path, Size = f.Bytes.Length, Sha256 = Convert.ToHexString(SHA256.HashData(f.Bytes)) }).ToList();
+        => files.Select(f => new SettingsBackupFile { Path = f.Path, Size = f.Bytes.Length, Sha256 = Checksum(f.Bytes) }).ToList();
 
     public void Delete(Entry entry) => File.Delete(entry.File);
 
     /// <summary>Deletes the automatic copies <see cref="Expired"/> names. One that can't be is tried again after the next copy.</summary>
-    public void Prune()
+    /// <param name="waiting">The copy something waits to be put back from, or null: it is kept.</param>
+    public void Prune(string? waiting)
     {
         AtomicFile.RemoveLeftovers(Folder, Prefix + "*"); // each copy has a name of its own, so no later write finds them
-        foreach (var entry in Expired(List()))
+        foreach (var entry in Expired(List()).Where(e => e.Id != waiting))
         {
             try
             {
@@ -125,6 +158,8 @@ public sealed class SettingsBackupStore
         var monthly = automatic.OrderByDescending(c => c.CreatedUtc).DistinctBy(c => (c.CreatedUtc.Year, c.CreatedUtc.Month)).Take(KeepMonths);
         return automatic.Skip(KeepNewest).Except(monthly).ToList();
     }
+
+    private static string Checksum(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
     private static void Add(ZipArchive zip, string name, byte[] bytes)
     {

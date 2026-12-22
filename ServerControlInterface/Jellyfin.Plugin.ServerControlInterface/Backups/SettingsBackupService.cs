@@ -16,7 +16,8 @@ namespace Jellyfin.Plugin.ServerControlInterface.Backups;
 /// <summary>
 /// Copies Jellyfin's settings: before each plugin install, as Jellyfin begins to stop, once a day
 /// (<see cref="SettingsBackupTask"/>) and when an administrator asks. An automatic copy that would hold the same as the
-/// newest one isn't made. A copy that fails holds up neither an install nor a stop.
+/// newest one isn't made. A copy that fails holds up neither an install nor a stop. It also has <see cref="SettingsPutBackService"/>
+/// put settings back, after the copy made as Jellyfin stops.
 /// </summary>
 public sealed class SettingsBackupService : IHostedService, IEventConsumer<PluginInstallingEventArgs>, IDisposable
 {
@@ -27,13 +28,15 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     private readonly ILogger<SettingsBackupService> _logger;
     private readonly SettingsBackupStore _store;
     private readonly SemaphoreSlim _turn = new(1, 1); // one copy at a time: each is compared with the one before
-    private Task _stopCopy = Task.CompletedTask;
+    private readonly SettingsPutBackService _putBack;
+    private Task<bool> _stopCopy = Task.FromResult(false);
 
-    public SettingsBackupService(IServerApplicationPaths paths, IServerApplicationHost host, IPluginManager plugins, IHostApplicationLifetime lifetime, ILogger<SettingsBackupService> logger)
+    public SettingsBackupService(IServerApplicationPaths paths, IServerApplicationHost host, IPluginManager plugins, SettingsPutBackService putBack, IHostApplicationLifetime lifetime, ILogger<SettingsBackupService> logger)
     {
         _paths = paths;
         _host = host;
         _plugins = plugins;
+        _putBack = putBack;
         _lifetime = lifetime;
         _logger = logger;
         _store = new SettingsBackupStore(FolderIn(paths), logger);
@@ -58,7 +61,11 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     {
         // Begun with the stop, and waited for in StopAsync: waiting here would hold back everything else that hears of the
         // stop (Jellyfin's word to its clients, RestartService's note of when it was).
-        _lifetime.ApplicationStopping.Register(() => _stopCopy = TryAsync(SettingsBackupManifest.Stop, null));
+        _lifetime.ApplicationStopping.Register(() => _stopCopy = TryAsync(_putBack.Stopping() ? SettingsBackupManifest.PutBack : SettingsBackupManifest.Stop, null));
+
+        // Every service has stopped by then, and the next start hasn't begun, also in Jellyfin's own restart (12.4's
+        // Program.cs:145-163): what is written here is what it reads. StopAsync has waited for the copy.
+        _lifetime.ApplicationStopped.Register(() => _putBack.Stopped(_stopCopy is { IsCompletedSuccessfully: true, Result: true }));
         return Task.CompletedTask;
     }
 
@@ -92,7 +99,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
         var wait = kind switch
         {
             SettingsBackupManifest.Install => InstallWait,
-            SettingsBackupManifest.Stop => StopWait,
+            SettingsBackupManifest.Stop or SettingsBackupManifest.PutBack => StopWait,
             _ => AskedWait
         };
         using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -137,7 +144,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
             cancellationToken.ThrowIfCancellationRequested();
             var made = _store.Write(manifest, files);
             _logger.LogInformation("Server Control Interface: copied the settings ({Count} files) to {File}", files.Count, made);
-            _store.Prune();
+            _store.Prune(_putBack.WaitsFor());
             return true;
         }
         finally
@@ -152,7 +159,7 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
     /// </summary>
     public SettingsBackupsReport Report()
     {
-        var report = new SettingsBackupsReport { Folder = _store.Folder };
+        var report = new SettingsBackupsReport { Folder = _store.Folder, PutBack = _putBack.Current() };
         SettingsBackupManifest? before = null;
         foreach (var entry in Enumerable.Reverse(_store.List()))
         {
@@ -198,16 +205,18 @@ public sealed class SettingsBackupService : IHostedService, IEventConsumer<Plugi
         return true;
     }
 
-    // For what must go on without it: a failure is only logged.
-    private async Task TryAsync(string kind, string? what)
+    // For what must go on without it: a failure is only logged. Whether the settings are copied (now, or by the newest copy).
+    private async Task<bool> TryAsync(string kind, string? what)
     {
         try
         {
             await MakeAsync(kind, what, null, CancellationToken.None).ConfigureAwait(false);
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Server Control Interface: couldn't copy the settings ({Kind})", kind);
+            return false;
         }
     }
 

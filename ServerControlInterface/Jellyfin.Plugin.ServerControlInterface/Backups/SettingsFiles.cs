@@ -28,6 +28,12 @@ public static class SettingsFiles
     public const string LibrariesPrefix = "root/default/";
     public const string PluginsPrefix = "plugins/configurations/";
 
+    /// <summary>
+    /// How a settings file's XML is read. Without the character check: a control character saved in a setting is a reference
+    /// XML 1.0 doesn't allow, and the file is whole all the same (Plugin.LoadSettings reads its own so).
+    /// </summary>
+    public static readonly XmlReaderSettings Xml = new() { CheckCharacters = false, DtdProcessing = DtdProcessing.Ignore, XmlResolver = null };
+
     /// <summary>A file being written as it is read is read again after this.</summary>
     private static readonly TimeSpan Again = TimeSpan.FromMilliseconds(200);
 
@@ -110,6 +116,23 @@ public static class SettingsFiles
         }
     }
 
+    /// <summary>Where a copy's file goes on this server. Throws for a name no copy gives a file.</summary>
+    public static string FileOf(IServerApplicationPaths paths, string name)
+    {
+        var (prefix, folder, depth) = name.StartsWith(TasksPrefix, StringComparison.Ordinal) ? (TasksPrefix, Path.Combine(paths.ConfigurationDirectoryPath, "ScheduledTasks"), 1)
+            : name.StartsWith(ConfigPrefix, StringComparison.Ordinal) ? (ConfigPrefix, paths.ConfigurationDirectoryPath, 1)
+            : name.StartsWith(LibrariesPrefix, StringComparison.Ordinal) ? (LibrariesPrefix, paths.DefaultUserViewsPath, 2)
+            : name.StartsWith(PluginsPrefix, StringComparison.Ordinal) ? (PluginsPrefix, paths.PluginConfigurationsPath, 1)
+            : throw new ArgumentException("Not a settings file: " + name, nameof(name));
+        var rest = name[prefix.Length..].Split('/');
+        if (rest.Length != depth || rest.Any(r => r is "" or "." or ".." || Path.GetFileName(r) != r))
+        {
+            throw new ArgumentException("Not a settings file: " + name, nameof(name));
+        }
+
+        return Path.Combine(rest.Prepend(folder).ToArray());
+    }
+
     private static IEnumerable<string> FilesIn(string folder, params string[] extensions)
         => Directory.Exists(folder)
             ? Directory.GetFiles(folder).Where(f => extensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
@@ -148,9 +171,7 @@ public static class SettingsFiles
         {
             if (string.Equals(extension, ".xml", StringComparison.OrdinalIgnoreCase))
             {
-                // Without the character check: a control character saved in a setting is a reference XML 1.0 doesn't allow,
-                // and the file is whole all the same (Plugin.LoadSettings reads its own so).
-                using var reader = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings { CheckCharacters = false, DtdProcessing = DtdProcessing.Ignore, XmlResolver = null });
+                using var reader = XmlReader.Create(new MemoryStream(bytes), Xml);
                 while (reader.Read())
                 {
                 }
@@ -161,7 +182,6 @@ public static class SettingsFiles
                 var start = bytes.AsSpan().StartsWith("\uFEFF"u8) ? 3 : 0;
                 using var json = JsonDocument.Parse(bytes.AsMemory(start), Json);
             }
-
             else if (string.Equals(extension, ".mblink", StringComparison.OrdinalIgnoreCase))
             {
                 return bytes.Length > 0; // the path of a library's folder, made empty and then written

@@ -18,12 +18,15 @@ public sealed class SettingsBackupManifest
     /// <summary>Made by the scheduled task.</summary>
     public const string Daily = "daily";
 
+    /// <summary>Made as Jellyfin begins to stop, before settings are put back.</summary>
+    public const string PutBack = "putback";
+
     /// <summary>Made by an administrator, on the page: kept until deleted there.</summary>
     public const string Hand = "hand";
 
     public DateTime CreatedUtc { get; set; }
 
-    /// <summary>Gets or sets why it was made: <see cref="Install"/>, <see cref="Stop"/>, <see cref="Daily"/> or <see cref="Hand"/>.</summary>
+    /// <summary>Gets or sets why it was made: <see cref="Install"/>, <see cref="Stop"/>, <see cref="Daily"/>, <see cref="PutBack"/> or <see cref="Hand"/>.</summary>
     public string Kind { get; set; } = string.Empty;
 
     /// <summary>Gets or sets what was about to be installed ("DogEar 0.10.1.0"), or null.</summary>

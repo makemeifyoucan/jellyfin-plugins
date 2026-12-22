@@ -34,6 +34,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<IEventConsumer<PluginUpdatedEventArgs>>(sp => sp.GetRequiredService<InstallWatch>());
         serviceCollection.AddSingleton<IEventConsumer<PluginInstallationCancelledEventArgs>>(sp => sp.GetRequiredService<InstallWatch>());
         serviceCollection.AddSingleton<IEventConsumer<InstallationFailedEventArgs>>(sp => sp.GetRequiredService<InstallWatch>());
+        serviceCollection.AddSingleton<SettingsPutBackService>();
         serviceCollection.AddSingleton<SettingsBackupService>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<SettingsBackupService>()); // the copy as Jellyfin stops
         serviceCollection.AddSingleton<IEventConsumer<PluginInstallingEventArgs>>(sp => sp.GetRequiredService<SettingsBackupService>());

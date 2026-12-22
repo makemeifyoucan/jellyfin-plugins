@@ -20,11 +20,13 @@ namespace Jellyfin.Plugin.ServerControlInterface.Api;
 public sealed class SettingsBackupsController : ControllerBase
 {
     private readonly SettingsBackupService _backups;
+    private readonly SettingsPutBackService _putBack;
     private readonly ILogger<SettingsBackupsController> _logger;
 
-    public SettingsBackupsController(SettingsBackupService backups, ILogger<SettingsBackupsController> logger)
+    public SettingsBackupsController(SettingsBackupService backups, SettingsPutBackService putBack, ILogger<SettingsBackupsController> logger)
     {
         _backups = backups;
+        _putBack = putBack;
         _logger = logger;
     }
 
@@ -74,10 +76,51 @@ public sealed class SettingsBackupsController : ControllerBase
         }
     }
 
-    /// <summary>Deletes a copy.</summary>
+    /// <summary>What of a copy can be put back now.</summary>
+    [HttpGet("Backups/{id}/Parts")]
+    public async Task<ActionResult<SettingsBackupChoices>> Parts([FromRoute] string id)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return await _putBack.ChoicesAsync(id, HttpContext.RequestAborted).ConfigureAwait(false) is { } choices ? choices : NotFound();
+    }
+
+    /// <summary>Has files of a copy put back at Jellyfin's next stop, and answers with the copies and what waits.</summary>
+    [HttpPost("Backups/{id}/PutBack")]
+    public async Task<ActionResult<SettingsBackupsReport>> PutBack([FromRoute] string id, [FromBody] string[] files)
+        => await _putBack.AskAsync(id, files, Requester.NameOf(User), HttpContext.RequestAborted).ConfigureAwait(false) switch
+        {
+            SettingsPutBackAnswer.Waits => List(),
+            SettingsPutBackAnswer.NoCopy => NotFound(),
+            SettingsPutBackAnswer.AnotherWaits => Conflict(),
+            SettingsPutBackAnswer.Refused => BadRequest(),
+            _ => Problem("The request couldn't be saved.", statusCode: 500)
+        };
+
+    /// <summary>Cancels what waits to be put back, or forgets what the last one came to.</summary>
+    [HttpDelete("Backups/PutBack")]
+    public ActionResult Forget()
+    {
+        try
+        {
+            _putBack.Forget();
+            return NoContent();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError(ex, "Server Control Interface: couldn't cancel putting settings back");
+            return Problem("It couldn't be cancelled.", statusCode: 500);
+        }
+    }
+
+    /// <summary>Deletes a copy, unless something waits to be put back from it.</summary>
     [HttpDelete("Backups/{id}")]
     public ActionResult Delete([FromRoute] string id)
     {
+        if (_putBack.WaitsFor() == id)
+        {
+            return Conflict();
+        }
+
         try
         {
             return _backups.Delete(id) ? NoContent() : NotFound();

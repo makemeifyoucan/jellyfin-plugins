@@ -1,0 +1,230 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Model.Plugins;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.ServerControlInterface.Backups;
+
+/// <summary>
+/// Puts settings back from a copy. Asked for on the page, done once Jellyfin has stopped (<see cref="SettingsBackupService"/>
+/// calls this): while it runs it holds its settings in memory, and would write over them. Until then nothing changes.
+/// </summary>
+public sealed class SettingsPutBackService
+{
+    private readonly IServerApplicationPaths _paths;
+    private readonly IServerApplicationHost _host;
+    private readonly IPluginManager _plugins;
+    private readonly ILogger<SettingsPutBackService> _logger;
+    private readonly SettingsBackupStore _store;
+    private readonly string _file;
+    private readonly object _lock = new(); // the request's file: read and written in one turn
+
+    public SettingsPutBackService(IServerApplicationPaths paths, IServerApplicationHost host, IPluginManager plugins, ILogger<SettingsPutBackService> logger)
+    {
+        _paths = paths;
+        _host = host;
+        _plugins = plugins;
+        _logger = logger;
+        var folder = SettingsBackupService.FolderIn(paths);
+        _store = new SettingsBackupStore(folder, logger);
+        _file = Path.Combine(Path.GetDirectoryName(folder)!, "put-back.json"); // the folder has one above it
+    }
+
+    /// <summary>Gets or sets how long a stop gives it, once the services have stopped. Set by tests alone.</summary>
+    public TimeSpan Limit { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>What waits to be put back, or what was at the last stop that did; null for neither.</summary>
+    public SettingsPutBackRequest? Current()
+    {
+        lock (_lock)
+        {
+            return JsonStateFile.Read<SettingsPutBackRequest>(_file, _logger, "nothing is put back") is { Files: not null, Backup: not null } request ? request : null;
+        }
+    }
+
+    /// <summary>The copy something waits to be put back from, or null.</summary>
+    public string? WaitsFor() => Current() is { DoneUtc: null } request ? request.Backup : null;
+
+    /// <summary>What of a copy can be put back now, or null when there is no such copy or it can't be read.</summary>
+    public async Task<SettingsBackupChoices?> ChoicesAsync(string id, CancellationToken cancellationToken)
+    {
+        if (_store.Find(id) is not { } entry || _store.Read(entry) is not { } copy || _store.ReadFiles(entry, copy) is not { } then)
+        {
+            return null;
+        }
+
+        var now = await NowAsync(cancellationToken).ConfigureAwait(false);
+        return new SettingsBackupChoices { Id = id, ServerVersion = copy.ServerVersion, ServerVersionNow = now.ServerVersion, Parts = SettingsPutBackRules.Choices(copy, then, now) };
+    }
+
+    /// <summary>Has these files of a copy put back at the next stop. All of them or none: one that can't be refuses the rest.</summary>
+    public async Task<SettingsPutBackAnswer> AskAsync(string id, IReadOnlyCollection<string> files, string? by, CancellationToken cancellationToken)
+    {
+        if (await ChoicesAsync(id, cancellationToken).ConfigureAwait(false) is not { } choices || _store.Find(id) is not { } entry)
+        {
+            return SettingsPutBackAnswer.NoCopy;
+        }
+
+        var parts = choices.Parts.Where(p => p.Blocked is null).SelectMany(p => p.Files.Select(f => new SettingsPutBackFile { Path = f, Part = p.Name })).ToList();
+        if (files.Count == 0 || !files.All(f => parts.Exists(p => p.Path == f)))
+        {
+            return SettingsPutBackAnswer.Refused;
+        }
+
+        lock (_lock)
+        {
+            if (WaitsFor() is not null)
+            {
+                return SettingsPutBackAnswer.AnotherWaits;
+            }
+
+            var request = new SettingsPutBackRequest { Backup = id, CopyUtc = entry.CreatedUtc, AskedUtc = DateTime.UtcNow, By = by, Files = parts.Where(p => files.Contains(p.Path)).ToList() };
+            return JsonStateFile.Write(_file, request, _logger) ? SettingsPutBackAnswer.Waits : SettingsPutBackAnswer.NotSaved;
+        }
+    }
+
+    /// <summary>Forgets what waits, or what the last one came to. What is back already stays.</summary>
+    public void Forget()
+    {
+        lock (_lock)
+        {
+            if (File.Exists(_file)) // its folder is made with the first copy
+            {
+                File.Delete(_file);
+            }
+        }
+    }
+
+    /// <summary>
+    /// As Jellyfin begins to stop: whether something waits. Noted as cut short from here on, for a stop that is killed at any
+    /// point before <see cref="Stopped"/> has done it.
+    /// </summary>
+    public bool Stopping()
+    {
+        lock (_lock)
+        {
+            if (Plugin.StandsAside || Current() is not { DoneUtc: null } request)
+            {
+                return false;
+            }
+
+            request.Missed = SettingsPutBackRequest.CutShort;
+            JsonStateFile.Write(_file, request, _logger);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Once Jellyfin's services have stopped: puts back what waits, unless the settings as they are couldn't be copied
+    /// first. What isn't done in time waits for the next stop.
+    /// </summary>
+    public void Stopped(bool copied)
+    {
+        if (Plugin.StandsAside)
+        {
+            return;
+        }
+
+        using var giveUp = new CancellationTokenSource();
+        try
+        {
+            // On a thread of its own, which a file on a drive that doesn't answer can hold for good.
+            if (!Task.Run(() => PutBackAsync(copied, giveUp.Token)).Wait(Limit))
+            {
+                _logger.LogError("Server Control Interface: putting settings back took too long; the next stop goes on with it");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Server Control Interface: couldn't put settings back; the next stop tries again");
+        }
+        finally
+        {
+            giveUp.Cancel();
+        }
+    }
+
+    private async Task PutBackAsync(bool copied, CancellationToken cancellationToken)
+    {
+        if (Current() is not { DoneUtc: null } request)
+        {
+            return;
+        }
+
+        if (!copied)
+        {
+            request.Missed = SettingsPutBackRequest.NotCopied;
+            Save(request);
+            return;
+        }
+
+        var now = await NowAsync(cancellationToken).ConfigureAwait(false);
+        var copy = _store.Find(request.Backup) is { } entry && _store.Read(entry) is { } manifest && _store.ReadFiles(entry, manifest) is { } files ? (Manifest: manifest, Files: files) : default;
+        // Asked again: a request a stop missed can wait across an update of Jellyfin, or a plugin's removal.
+        var choices = copy.Files is null ? new() : SettingsPutBackRules.Choices(copy.Manifest, copy.Files, now);
+        try
+        {
+            foreach (var file in request.Files.Where(f => f.State == SettingsPutBackFile.Waiting))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var part = choices.Find(c => c.Files.Contains(file.Path));
+                file.Why = part is null ? SettingsBackupChoice.Damaged : part.Blocked ?? (Write(file.Path, SettingsPutBackRules.Content(file.Path, copy.Files![file.Path], now)) ? null : SettingsPutBackFile.NotWritten); // a part is the copy's
+                file.State = file.Why is null ? SettingsPutBackFile.Back : SettingsPutBackFile.Failed;
+                Save(request); // each as it is done: a stop killed here goes on after it at the next
+            }
+        }
+        finally
+        {
+            // Jellyfin keeps every library's options in a static, which its own restart doesn't clear (12.4's
+            // CollectionFolder.cs:35): it would go on with the old ones, and write them back.
+            CollectionFolder.OnCollectionFolderChange();
+        }
+
+        (request.DoneUtc, request.Missed) = (DateTime.UtcNow, null);
+        Save(request);
+        _logger.LogInformation("Server Control Interface: put back {Back} of {Count} settings files from {Backup}", request.Files.Count(f => f.State == SettingsPutBackFile.Back), request.Files.Count, request.Backup);
+    }
+
+    private bool Write(string path, byte[] bytes)
+    {
+        try
+        {
+            AtomicFile.WriteSettings(SettingsFiles.FileOf(_paths, path), bytes);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Server Control Interface: couldn't put back {Path}", path);
+            return false;
+        }
+    }
+
+    private void Save(SettingsPutBackRequest request)
+    {
+        lock (_lock)
+        {
+            JsonStateFile.Write(_file, request, _logger);
+        }
+    }
+
+    private async Task<SettingsNow> NowAsync(CancellationToken cancellationToken)
+    {
+        // Of a plugin with several versions on the disk, the one that runs.
+        var plugins = (Plugin.Installed(_plugins) ?? throw new InvalidOperationException("Jellyfin's list of plugins keeps changing"))
+            .Where(p => p.Manifest.Status != PluginStatus.Deleted)
+            .OrderByDescending(p => p.Instance is not null).ThenByDescending(p => p.Version)
+            .DistinctBy(p => p.Id)
+            .Select(p => new SettingsBackupPlugin { Id = p.Id, Name = p.Name, Version = p.Version.ToString(), File = p.Instance?.GetPluginInfo().ConfigurationFileName })
+            .ToList();
+        var (files, _) = await SettingsFiles.ReadAsync(_paths, cancellationToken).ConfigureAwait(false);
+        var libraries = Directory.Exists(_paths.DefaultUserViewsPath) ? Directory.GetDirectories(_paths.DefaultUserViewsPath).Select(d => Path.GetFileName(d)) : Array.Empty<string>();
+        return new SettingsNow(_host.ApplicationVersionString, plugins, libraries.ToHashSet(StringComparer.Ordinal), files.ToDictionary(f => f.Path, f => f.Bytes, StringComparer.Ordinal));
+    }
+}

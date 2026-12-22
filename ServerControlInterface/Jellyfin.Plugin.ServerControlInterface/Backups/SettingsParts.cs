@@ -24,7 +24,7 @@ public static class SettingsParts
     };
 
     /// <summary>The name of the part a file belongs to, and where it goes in a list: Jellyfin's settings, tasks, libraries, plugins.</summary>
-    private static (int Order, string Name) Of(string path, List<SettingsBackupPlugin> plugins)
+    internal static (int Order, string Name) Of(string path, List<SettingsBackupPlugin> plugins)
     {
         var file = path[(path.LastIndexOf('/') + 1)..];
         if (path.StartsWith(SettingsFiles.TasksPrefix, StringComparison.Ordinal))

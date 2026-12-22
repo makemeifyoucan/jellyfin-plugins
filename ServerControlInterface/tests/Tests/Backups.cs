@@ -20,7 +20,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 static class Backups
 {
-    private const string System12 = "<ServerConfiguration><ServerName>Home</ServerName></ServerConfiguration>";
+    internal const string System12 = "<ServerConfiguration><IsStartupWizardCompleted>true</IsStartupWizardCompleted><ServerName>Home</ServerName></ServerConfiguration>";
 
     public static async Task Run(Action<string, bool, string?> check)
     {
@@ -387,8 +387,9 @@ static class Backups
     private static async Task Endpoints(Action<string, bool, string?> check, string root)
     {
         DataFolder(root);
+        var server = new Server(root);
         var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "Admin")], "test")) };
-        var api = new SettingsBackupsController(Service(root, out _), NullLogger<SettingsBackupsController>.Instance) { ControllerContext = new ControllerContext { HttpContext = http } };
+        var api = new SettingsBackupsController(server.Backups, server.PutBack, NullLogger<SettingsBackupsController>.Instance) { ControllerContext = new ControllerContext { HttpContext = http } };
         var report = (await api.Make()).Value;
         check("backup api: Back up now makes a copy, named after who asked, and answers with the list", report?.Copies is [{ Kind: "hand", By: "Admin" }] && http.Response.Headers.CacheControl == "no-store", null);
         var id = report!.Copies[0].Id;
@@ -407,7 +408,7 @@ static class Backups
     // ---- helpers
 
     // A data folder as Jellyfin lays it out, with a settings file of each sort.
-    private static void DataFolder(string root)
+    internal static void DataFolder(string root)
     {
         Put(root, "config/system.xml", System12);
         Put(root, "config/logging.json", "{}");
@@ -426,7 +427,7 @@ static class Backups
         await mkfifo.WaitForExitAsync();
     }
 
-    private static void Put(string root, string path, string text)
+    internal static void Put(string root, string path, string text)
     {
         var file = Path.Combine(root, path);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
@@ -435,19 +436,58 @@ static class Backups
 
     private static PluginInstallingEventArgs Installing(string name, string version) => new(new InstallationInfo { Id = Guid.NewGuid(), Name = name, Version = Version.Parse(version) });
 
-    private static SettingsBackupStore Store(string root) => new(SettingsBackupService.FolderIn(TwoCopies.PathsIn(root)), NullLogger.Instance);
+    internal static SettingsBackupStore Store(string root) => new(SettingsBackupService.FolderIn(TwoCopies.PathsIn(root)), NullLogger.Instance);
 
-    private static SettingsBackupManifest Newest(string root) => Store(root).Read(Store(root).List()[0])!;
+    internal static SettingsBackupManifest Newest(string root) => Store(root).Read(Store(root).List()[0])!;
 
-    // The service, with DogEar running and a plugin that isn't (turned off).
     private static SettingsBackupService Service(string root, out List<string> lines, Func<string>? dogEar = null, CancellationToken stopping = default)
     {
-        var id = Guid.NewGuid();
-        var running = Fake<IPlugin>.Of((m, _) => m.Name == nameof(IPlugin.GetPluginInfo) ? new PluginInfo("DogEar", new Version(0, 1), string.Empty, id, true) { ConfigurationFileName = "Jellyfin.Plugin.DogEar.xml" } : null);
-        LocalPlugin Local(string name, string version, IPlugin? instance) => new("/plugins/" + name, true, new PluginManifest { Id = id, Name = name, Version = version }) { Instance = instance };
-        var plugins = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { Local("DogEar", dogEar?.Invoke() ?? "0.10.0.0", running), Local("Off", "1.0.0.0", null) } : null);
-        var host = Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersionString" ? "12.4.0" : null);
-        lines = new List<string>();
-        return new SettingsBackupService(TwoCopies.PathsIn(root), host, plugins, Fake<IHostApplicationLifetime>.Of((m, _) => m.Name == "get_ApplicationStopping" ? stopping : null), new Lines<SettingsBackupService>(lines));
+        var server = new Server(root, stopping) { DogEar = dogEar ?? (() => "0.10.0.0") };
+        lines = server.Lines;
+        return server.Backups;
+    }
+
+    /// <summary>A server with its settings in a folder: DogEar running, a plugin turned off, and the services over them.</summary>
+    internal sealed class Server
+    {
+        public static readonly Guid DogEarId = Guid.NewGuid();
+        public static readonly Guid OffId = Guid.NewGuid();
+        private readonly CancellationTokenSource _stopped = new();
+        private readonly CancellationTokenSource _stopping = new();
+
+        public Server(string root, CancellationToken stopping = default)
+        {
+            var running = Fake<IPlugin>.Of((m, _) => m.Name == nameof(IPlugin.GetPluginInfo) ? new PluginInfo("DogEar", new Version(0, 1), string.Empty, DogEarId, true) { ConfigurationFileName = "Jellyfin.Plugin.DogEar.xml" } : null);
+            LocalPlugin Local(Guid id, string name, string version, IPlugin? instance) => new("/plugins/" + name, true, new PluginManifest { Id = id, Name = name, Version = version }) { Instance = instance };
+            var plugins = Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins"
+                ? new[] { Local(OffId, "Off", "1.0.0.0", null) }.Concat(DogEar() is { Length: > 0 } version ? [Local(DogEarId, "DogEar", version, running)] : Array.Empty<LocalPlugin>()).ToArray()
+                : null);
+            var host = Fake<IServerApplicationHost>.Of((m, _) => m.Name == "get_ApplicationVersionString" ? Jellyfin : null);
+            stopping.Register(_stopping.Cancel);
+            var lifetime = Fake<IHostApplicationLifetime>.Of((m, _) => m.Name == "get_ApplicationStopping" ? _stopping.Token : m.Name == "get_ApplicationStopped" ? _stopped.Token : null);
+            PutBack = new SettingsPutBackService(TwoCopies.PathsIn(root), host, plugins, new Lines<SettingsPutBackService>(Lines));
+            Backups = new SettingsBackupService(TwoCopies.PathsIn(root), host, plugins, PutBack, lifetime, new Lines<SettingsBackupService>(Lines));
+        }
+
+        public List<string> Lines { get; } = new();
+
+        public string Jellyfin { get; set; } = "12.4.0";
+
+        /// <summary>DogEar's version; empty when it isn't installed.</summary>
+        public Func<string> DogEar { get; init; } = () => "0.10.0.0";
+
+        public SettingsPutBackService PutBack { get; }
+
+        public SettingsBackupService Backups { get; }
+
+        /// <summary>Stops as Jellyfin's host does; before the services have stopped, <paramref name="between"/>.</summary>
+        public async Task Stop(Action? between = null)
+        {
+            await Backups.StartAsync(default);
+            await _stopping.CancelAsync();
+            await Backups.StopAsync(default);
+            between?.Invoke();
+            await _stopped.CancelAsync();
+        }
     }
 }
