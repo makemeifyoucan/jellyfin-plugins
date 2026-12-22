@@ -68,9 +68,8 @@ public static partial class HealthRules
 
     /// <summary>
     /// The tasks whose last run failed, the latest first, each with when it began to fail, so its alert is the same one
-    /// until the task succeeds. Jellyfin keeps only a task's last run: <paramref name="failingSince"/> (by the task's id)
-    /// remembers the rest from one check to the next, and is brought up to date here. A run that was cancelled or cut
-    /// short says nothing either way: the task isn't listed for it, and a failure after it is still the same run of failures.
+    /// until the task succeeds. Jellyfin keeps only a task's last run, so <paramref name="failingSince"/> (by the task's
+    /// id, brought up to date here) remembers it from one check to the next. A cancelled or aborted run ends no run of failures.
     /// </summary>
     public static List<TaskFailure> FailedTasks(IEnumerable<(string Id, string Name, TaskResult? Last)> tasks, Dictionary<string, DateTime> failingSince)
     {

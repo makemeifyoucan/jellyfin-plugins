@@ -573,9 +573,11 @@ string[] TaskKeys(params TaskCompletionStatus[] runs)
 }
 
 const TaskCompletionStatus Failed = TaskCompletionStatus.Failed, Completed = TaskCompletionStatus.Completed;
-Check("alerts: a task that keeps failing is told once", TaskKeys(Failed, Failed, Failed).Distinct().Count() == 1, string.Join(" ", TaskKeys(Failed, Failed, Failed)));
+var stillFailing = TaskKeys(Failed, Failed, Failed);
+Check("alerts: a task that keeps failing is told once", stillFailing.Distinct().Count() == 1 && stillFailing[0] != "-", string.Join(" ", stillFailing));
+var failingAgain = TaskKeys(Failed, Completed, Failed);
 Check("alerts: a task that fails again after it succeeded is told again",
-    TaskKeys(Failed, Completed, Failed) is [var firstFailure, "-", var laterFailure] && firstFailure != laterFailure, string.Join(" ", TaskKeys(Failed, Completed, Failed)));
+    failingAgain is [var firstFailure, "-", var laterFailure] && firstFailure != laterFailure, string.Join(" ", failingAgain));
 Check("alerts: a run cancelled or cut short between two failures doesn't make the second a new alert",
     TaskKeys(Failed, TaskCompletionStatus.Cancelled, TaskCompletionStatus.Aborted, Failed) is [var before, "-", "-", var after] && before == after && before != "-");
 var twoFailed = HealthRules.FailedTasks([("a", "Same name", new TaskResult { Status = Failed, EndTimeUtc = t0 }), ("b", "Same name", new TaskResult { Status = Failed, EndTimeUtc = t0.AddHours(1), ErrorMessage = "why" })], []);
