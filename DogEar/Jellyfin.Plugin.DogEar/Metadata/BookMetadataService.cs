@@ -143,12 +143,14 @@ public sealed class BookMetadataService
     /// The search result that is the book's stored match (its ASIN's record only when it has no match: an earlier match's
     /// ASIN can stay on a book, naming another edition); null when the search didn't find it.
     /// </summary>
-    public BookCandidate? StoredAmong(IReadOnlyList<BookCandidate> ranked, IReadOnlyDictionary<string, string>? providerIds) =>
-        StoredIn(providerIds).Take(1)
-            .Select(s => ranked.FirstOrDefault(c => c.Source == s.Source.Name && string.Equals(c.Id, s.Id, StringComparison.OrdinalIgnoreCase)))
-            .FirstOrDefault();
+    public BookCandidate? StoredAmong(IReadOnlyList<BookCandidate> ranked, IReadOnlyDictionary<string, string>? providerIds)
+    {
+        var (source, id) = StoredIn(providerIds).FirstOrDefault();
+        return source is null ? null : ranked.FirstOrDefault(c => c.Source == source.Name && string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
+    }
 
-    // The records a book's ids name: its stored match, then its ASIN unless the match is that same record.
+    // The records a book's ids name: its stored match, then its ASIN unless the match is that same record. The ASIN is for
+    // a match whose source answers that it has no such record any more: closer than a search by title.
     private IEnumerable<(IBookMetadataSource Source, string Id)> StoredIn(IReadOnlyDictionary<string, string>? providerIds)
     {
         var match = providerIds is not null && providerIds.TryGetValue(ProviderKeys.Match, out var matchId) ? Split(matchId) : null;
