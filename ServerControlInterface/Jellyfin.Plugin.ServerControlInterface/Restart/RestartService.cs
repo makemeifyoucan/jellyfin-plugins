@@ -307,6 +307,11 @@ public sealed class RestartService : IHostedService, IDisposable
                 {
                     return;
                 }
+
+                if (step == PlanStep.Missed)
+                {
+                    _plan = null;
+                }
             }
 
             if (step == PlanStep.Warn && plan.AtUtc is { } at)
@@ -316,6 +321,10 @@ public sealed class RestartService : IHostedService, IDisposable
             else if (step == PlanStep.Restart)
             {
                 BeginRestart(plan.By, how);
+            }
+            else if (step == PlanStep.Missed)
+            {
+                _logger.LogWarning("Server Control Interface: the restart set for {At} didn't happen: the server slept, or its clock was changed, and that time has passed", plan.AtUtc);
             }
         }
         catch (Exception ex)
@@ -329,9 +338,12 @@ public sealed class RestartService : IHostedService, IDisposable
     {
         ReadyUtc = DateTime.UtcNow;
         var stop = History.TakeStopping();
-        if (stop is null && !History.Existed)
+        // A restart's stop from long before this start isn't this start's: the plugin was turned off by that restart, and
+        // Jellyfin ran without it since. (A shutdown can be as old: the server was off.)
+        var older = stop is { Kind: "restart" } && StartedUtc - stop.AtUtc > RestartHistory.LongestRestart;
+        if (older || (stop is null && !History.Existed))
         {
-            // The plugin's first start on this server: nothing of its own to compare with.
+            // The plugin's first start on this server, or since it was turned on again: nothing of its own to compare with.
             History.Add(new RestartEntry { StartedUtc = StartedUtc, ReadyUtc = ReadyUtc.Value, Kind = "first" });
             return;
         }

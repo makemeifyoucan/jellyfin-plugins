@@ -100,7 +100,13 @@ public static partial class UpdateRules
 
         var newer = listed.Where(v => v.Number > Whole(kept.Version)).ToList();
         var runs = newer.Where(v => RunsOn(v.Version.TargetAbi, server)).ToList();
-        if (runs.Count > 0 && runs[0].Number > Whole((beside.FirstOrDefault() ?? kept).Version))
+        var unreadable = listed.FirstOrDefault(v => Unreadable(v.Version)).Version;
+        if (unreadable is not null)
+        {
+            line.Blocked = newer.FirstOrDefault(v => Unreadable(v.Version) || RunsOn(v.Version.TargetAbi, server)).Version?.Version;
+            line.BlockedBy = unreadable.Version;
+        }
+        else if (runs.Count > 0 && runs[0].Number > Whole((beside.FirstOrDefault() ?? kept).Version))
         {
             line.Update = Told(runs[0].Package, runs[0].Version);
             line.Update.Repositories = runs.Where(v => v.Number.Equals(runs[0].Number)).Select(v => new RepositoryLine { Name = v.Version.RepositoryName, Url = v.Version.RepositoryUrl })
@@ -112,8 +118,7 @@ public static partial class UpdateRules
             line.Held = runs.FirstOrDefault(v => !beside.Any(p => Whole(p.Version).Equals(v.Number))).Version?.Version;
         }
 
-        // Jellyfin's installer fails on a needed version it can't read (InstallationManager.cs, GetCompatibleVersions):
-        // such a version is neither offered nor said to need a newer Jellyfin.
+        // One whose needed version can't be read isn't said to need a newer Jellyfin.
         var later = newer.FirstOrDefault(v => Version.TryParse(v.Version.TargetAbi, out var needs) && needs > server);
         if (later.Version is not null && (runs.Count == 0 || later.Number > runs[0].Number))
         {
@@ -122,6 +127,8 @@ public static partial class UpdateRules
 
         return line;
     }
+
+    private static bool Unreadable(VersionInfo version) => !string.IsNullOrEmpty(version.TargetAbi) && !Version.TryParse(version.TargetAbi, out _);
 
     private static bool RunsOn(string? needs, Version server)
         => string.IsNullOrEmpty(needs) || (Version.TryParse(needs, out var oldest) && oldest <= server);

@@ -820,8 +820,10 @@
             mon.phase = 'starting';
             return;
         }
-        if (!known && !mon.wentDown) {
-            return; // no ids to compare (the plugin is missing, or its first start unknown) and never seen down: still stopping
+        if (!known && !mon.wentDown && !(ping.without && mon.oldBoot)) {
+            // No ids to compare (its first start unknown) and never seen down: still stopping. Without the plugin, a start
+            // that had it is over, seen down or not (the computer asleep meanwhile).
+            return;
         }
         back(ping);
     }
@@ -832,6 +834,13 @@
                 dismiss();
             }
         };
+    }
+
+    // A finished restart's card names plugins: it is an administrator's.
+    function reportFor(isAdmin) {
+        if (isAdmin === false && mon && !following()) {
+            dismiss();
+        }
     }
 
     // The restart's card goes: the tab's title is the page's again, and the card hidden under it (a plan's) can show.
@@ -1151,6 +1160,18 @@
 
     // Hidden: its timer stops. Shown: a look at once.
     document.addEventListener('visibilitychange', pollMaintenance);
+
+    // Focus stays on the screen: under it, jellyfin-web's sign-in page takes it as it opens (12.4's
+    // src/components/viewManager/viewManager.js:49-50), and typing would go to a form nobody sees. Nothing else hears of a
+    // focus meanwhile: an open menu of MUI's takes it back for itself, and the two would never end.
+    document.addEventListener('focusin', function (e) {
+        if (maint) {
+            e.stopImmediatePropagation();
+            if (!maint.el.contains(e.target)) {
+                maint.el.querySelector('[data-act="admin"]').focus();
+            }
+        }
+    }, true);
 
     // Over: back to the page it was on, signed in as before (nothing signed anyone out), loaded afresh.
     function endMaintenance() {
@@ -1780,6 +1801,7 @@
             : 'Usually back in ' + (s && s.TypicalSeconds ? 'about ' + duration(s.TypicalSeconds) : 'under a minute') + '.';
         var minutes = dialogMinutes(d);
         var when = nextTime(d.part.time.value);
+        d.at = when; // the day told: sendDialog
         d.part['desc-at'].textContent = (when.toDateString() === new Date().toDateString() ? 'Today' : 'Tomorrow') + ' at ' + timeOfDay(when) +
             '. Viewers are warned 5 minutes before.';
         [].forEach.call(d.root.querySelectorAll('.sciOption'), function (o) {
@@ -2032,6 +2054,7 @@
         if (!(d.mode || shutdown) || d.busy) {
             return;
         }
+        var told = d.at;
         keepNotifyChoice(d);
         d.busy = true;
         updateDialog(d);
@@ -2055,6 +2078,9 @@
             body.Minutes = dialogMinutes(d);
         } else if (d.mode === 'at') {
             var when = nextTime(d.part.time.value);
+            if (when.toDateString() !== told.toDateString()) {
+                return dialogFail(d, 'That time has just passed: it would be tomorrow now. Pick another, or send it again for tomorrow.');
+            }
             if (when - Date.now() > 864e5) {
                 return dialogFail(d, 'That is more than 24 hours away (the clocks go back tonight). Pick an earlier time.');
             }
@@ -2209,6 +2235,7 @@
             var which = mon;
             which.reloadAt = null;
             render();
+            checkAdmin().then(reportFor);
             (which.failed ? Promise.resolve() : readReport(which)).then(function () {
                 if (mon === which) {
                     showReport(which);
@@ -2259,7 +2286,11 @@
         watchMenu();
         if (t !== seenToken) {
             // Signed in or out: asked again, nothing left hidden, and nothing kept of the last sign-in's /Status (an
-            // administrator's), nor taken from one still on its way: jellyfin-web doesn't reload.
+            // administrator's), nor taken from one still on its way: jellyfin-web doesn't reload. A finished restart's
+            // report goes too (after a reload there is no last sign-in: reportFor, once it is known who this is).
+            if (seenToken) {
+                reportFor(false);
+            }
             seenToken = t;
             admin = null;
             status = null;
@@ -2273,6 +2304,7 @@
         }
         signInNotice();
         checkAdmin().then(function (isAdmin) {
+            reportFor(isAdmin);
             if (isAdmin === true && !knownBoot) {
                 get('ServerControlInterface/Ping').then(json).then(function (p) {
                     sawBoot(p.bootId);

@@ -18,6 +18,22 @@ public static class SessionMessages
     /// </summary>
     public static List<SessionInfo> Active(ISessionManager sessions) => sessions.Sessions.Where(IsActive).ToList();
 
+    /// <summary>
+    /// Whether a session has a connection open to take a message or a command: with none, Jellyfin sends it nowhere and says
+    /// nothing (its SessionManager.cs:1325-1334 in 12.4).
+    /// </summary>
+    public static bool CanReach(SessionInfo session)
+    {
+        try
+        {
+            return session.SessionControllers.Any(c => c.IsSessionActive);
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+    }
+
     private static bool IsActive(SessionInfo session)
     {
         try
@@ -33,16 +49,14 @@ public static class SessionMessages
     /// <summary>
     /// Shows a message on a session's screen, from no controlling session (Jellyfin's ISessionManager is
     /// <c>#nullable disable</c>, so null needs no <c>!</c>). False when it couldn't: a client with no connection open to
-    /// take one (Jellyfin sends to a session's controllers, and with none says nothing: its SessionManager.cs:1325-1334
-    /// in 12.4), or one that has just gone, misses it, and the caller goes on with the others. Never with a request's
+    /// take one (<see cref="CanReach"/>), or one that has just gone, misses it, and the caller goes on with the others. Never with a request's
     /// token: closing the page that asked would cancel it, and every session after it would be skipped.
     /// </summary>
     public static async Task<bool> SendAsync(ISessionManager sessions, SessionInfo session, string header, string text, int timeoutMs, ILogger logger)
     {
         try
         {
-            // Inside the try: a controller throws once its connection is disposed of.
-            if (!session.SessionControllers.Any(c => c.IsSessionActive))
+            if (!CanReach(session))
             {
                 logger.LogDebug("Server Control Interface: {Device} has no connection open to show the {Header} message", session.DeviceName, header);
                 return false;

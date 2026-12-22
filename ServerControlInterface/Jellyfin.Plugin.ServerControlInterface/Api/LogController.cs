@@ -72,7 +72,7 @@ public sealed class LogController : ControllerBase
             var page = LogReader.Read(stream, name, LogReader.MinLevel(level), q, before, after, Math.Clamp(limit ?? 200, 1, MaxLimit));
             if (after is not null)
             {
-                page.Newest = string.IsNullOrEmpty(file) ? name : NewestServerLog();
+                page.Newest = string.IsNullOrEmpty(file) ? name : NewestServerLog(name);
             }
 
             return page;
@@ -89,5 +89,6 @@ public sealed class LogController : ControllerBase
     /// are sorted out first: only the server's few logs have their size and write time read, not every conversion's
     /// (FFmpeg) log as <see cref="Files"/> does.
     /// </summary>
-    private string? NewestServerLog() => LogReader.Newest(LogReader.Files(_paths.LogDirectoryPath, name => LogReader.KindOf(name) == "server"));
+    private string? NewestServerLog(string? followed = null)
+        => LogReader.Newest(LogReader.Files(_paths.LogDirectoryPath, name => LogReader.KindOf(name) == "server"), followed);
 }

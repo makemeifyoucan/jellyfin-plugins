@@ -1053,6 +1053,34 @@ run(async () => {
         await shut(t);
     }
     {
+        // ...and never seen down (the computer asleep meanwhile): the server without the plugin is a new start.
+        const t = await open();
+        const ws = new t.w.WebSocket('ws://srv/socket');
+        t.server.noPlugin = true;
+        ws.dispatchEvent(new t.w.MessageEvent('message', { data: JSON.stringify({ MessageType: 'ServerRestarting' }) }));
+        await until(() => /back/.test(t.card().querySelector('b').textContent), 500);
+        check('no plugin after, never seen down: back, and says the plugin didn\'t load', /didn't load after the restart/.test(t.card().textContent), t.card().textContent);
+        await shut(t);
+    }
+    {
+        // A finished restart's report isn't for whoever signs in next, in the same page or loaded again.
+        const report = { kind: 'restart', startedAt: Date.now() - 30000, phase: 'report', seconds: 21, failed: ['Broken 1.0'], stillWaiting: [] };
+        const t = await open({ session: Object.assign({}, report) });
+        const had = !!t.card() && /Broken 1\.0/.test(t.card().textContent);
+        t.server.token = null;
+        await t.w.fetch('http://srv/System/Info/Public');
+        await until(() => !t.card(), 500);
+        check('report: signed out: it goes, and isn\'t kept', had && !t.card() && !t.w.sessionStorage.getItem('sci-restart'), had + ' ' + (t.card() && t.card().textContent));
+        await shut(t);
+        const server = makeServer();
+        server.admin = false;
+        const again = await open({ server, session: Object.assign({}, report) });
+        await until(() => !again.card(), 500);
+        check('report: loaded again by someone who isn\'t an administrator: it goes, and isn\'t kept', !again.card() && !again.w.sessionStorage.getItem('sci-restart'),
+            again.card() && again.card().textContent);
+        await shut(again);
+    }
+    {
         // ...reloaded by hand meanwhile, with the plugin here again: nothing left to say.
         const t = await open({ session: { kind: 'restart', startedAt: Date.now() - 30000, backAt: Date.now() - 5000, phase: 'report', seconds: 21, without: true, failed: null, stillWaiting: [] } });
         check('no plugin after: reloaded with the plugin there, the card doesn\'t say it didn\'t load', !t.card(), t.card() && t.card().textContent);
@@ -1455,6 +1483,18 @@ run(async () => {
         t.w.history.replaceState(null, '', '#/login?serverid=x');
         await t.w.fetch('http://srv/Items?ParentId=2');
         check('maintenance: one screen however many refusals, the page kept stays', t.doc.querySelectorAll('#sciMaintenance').length === 1 && /#\/home$/.test(t.w.sessionStorage.getItem('sci-maintenance-return')));
+        // That page focuses its first field as it opens; a menu of MUI's left open takes a focus outside it back.
+        const field = t.doc.body.appendChild(t.doc.createElement('input'));
+        let menu = 0;
+        t.doc.addEventListener('focusin', () => {
+            if (menu < 50) {
+                menu++;
+                field.focus();
+            }
+        });
+        field.focus();
+        check('maintenance: focus stays on the screen, not on the page under it', screen.contains(t.doc.activeElement) && menu === 0, t.doc.activeElement.outerHTML + ' ' + menu);
+        field.remove();
         server.state = 'down';
         await wait(100);
         check('maintenance: a restart meanwhile: still waiting', !!t.doc.getElementById('sciMaintenance') && t.navigations.length === 0);
@@ -2630,6 +2670,40 @@ run(async () => {
         await until(() => server.lastBody);
         const ahead = server.lastBody ? new Date(server.lastBody.At) - Date.now() : NaN;
         check('at: a time less than a minute ahead is sent as that time, not tomorrow\'s', ahead > 0 && ahead <= 60000, time.value + ' ' + ahead);
+        await shut(t);
+    }
+    {
+        // The time passed between the dialog's saying today and the click: it says so rather than send tomorrow's; sent
+        // again, once it says tomorrow, it goes.
+        const server = makeServer();
+        const t = await open({ server });
+        t.w.ServerControlInterface.openRestartDialog();
+        await until(() => t.dialog() && t.dialog().querySelector('[data-mode="now"]').getAttribute('aria-checked') === 'true');
+        const RealDate = t.w.Date;
+        let now = new RealDate(2026, 5, 10, 21, 59, 58).getTime();
+        t.w.Date = class extends RealDate {
+            constructor(...a) {
+                if (a.length) {
+                    super(...a);
+                } else {
+                    super(now);
+                }
+            }
+            static now() { return now; }
+        };
+        const time = t.dialog().querySelector('[data-part="time"]');
+        time.value = '22:00';
+        time.dispatchEvent(new t.w.Event('input', { bubbles: true }));
+        now += 3000;
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        const error = t.dialog().querySelector('[data-part="error"]');
+        await until(() => !error.hidden || server.lastBody, 500);
+        check('at: the time passed before the click: the dialog says so, and sends nothing', !error.hidden && /just passed/.test(error.textContent) && !server.lastBody,
+            error.textContent + ' ' + JSON.stringify(server.lastBody));
+        t.click(t.dialog().querySelector('[data-act="go"]'));
+        await until(() => server.lastBody, 500);
+        t.w.Date = RealDate;
+        check('at: sent again: tomorrow\'s', !!server.lastBody && new Date(server.lastBody.At).getTime() === new Date(2026, 5, 11, 22, 0).getTime(), JSON.stringify(server.lastBody));
         await shut(t);
     }
     {

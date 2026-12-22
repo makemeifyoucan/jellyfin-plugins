@@ -38,7 +38,8 @@ which plugins are waiting for the restart. Then you pick when:
 The dialog picks **Now** when nobody is watching and a warning first when someone is. A scheduled restart is kept by
 the server, so you can close the page. While one is waiting, the dashboard shows it in the corner with **Cancel
 restart** and **Restart now…**, and the plugin's settings page lists it too. It is kept in memory: a restart for any
-other reason, a crash included, clears it.
+other reason, a crash included, clears it. One the server couldn't do within 2 minutes of its time (the computer asleep,
+say) is dropped, with a warning in the log, rather than done late.
 
 The dashboard's **Shut down** button opens the dialog's shut-down form instead. It shows who is watching and which
 tasks are running, then what happens next. In a container (Docker, Podman), it says that Docker or Podman, or the
@@ -123,7 +124,8 @@ in front.
   conversion uses it), and why, in words ("the bitrate is over the limit"), with a hint where one helps (the limit is
   the app's quality setting or the user's streaming limit).
 - **Stop…** opens a line under the row for an optional message on their screen, then *Stop playback*. Devices that
-  take no commands (some apps, DLNA) say so instead.
+  take no commands (some apps, DLNA) say so instead. While the line is open the table stays as it is, also when the
+  server stops answering.
 - **Signed in, not playing:** the rest, with when they were last active.
 - **Message everyone:** shown for 20 seconds on every device that can show messages; it says how many it was sent to (not an app
   with no connection open, which can't get one).
@@ -148,6 +150,9 @@ worst first, each with what to do about it; then the detail:
   of long logs only, and says how much, and when the newest entry it read was written.
 - **Server:** the version, how long it has run, ffmpeg's version and path (a problem when missing), hardware
   acceleration, and starts without a clean stop in the last 30 days (crashes, power cuts, a killed container).
+
+Opened while Jellyfin is still starting, it says that the tasks and ffmpeg weren't checked, rather than that they are
+fine or missing; so for the plugins while Jellyfin is changing them.
 
 **Health alerts.** While Jellyfin runs, the server also checks the quick parts every 5 minutes, from a minute after it
 starts (on a start that takes longer, from the next check): the disks, the library folders, the plugins that failed to
@@ -175,7 +180,9 @@ again** and once an update asked for there is installed, never by itself.
   version that needs a newer Jellyfin is named but not offered. A plugin in none of your repositories says so, and one
   turned off too. A newer version that is installed but turned off, or failed to load, is told beside the one that runs,
   and a version older than it is named but not offered. So is one an older version was installed over: Jellyfin goes back
-  to it. The plugins that come with Jellyfin aren't listed: they are updated with it.
+  to it. When a repository lists a version of a plugin without saying properly which Jellyfin it needs, Jellyfin's
+  installer fails on every version of that plugin: a newer one is named with why, not offered. The plugins that come
+  with Jellyfin aren't listed: they are updated with it.
 - **Update…** asks first, naming the version and every repository that lists it, because Jellyfin chooses among them
   (with a warning when one isn't Jellyfin's own), then has Jellyfin install it: it reads the repositories again and
   downloads the plugin from the address its repository lists. While Jellyfin installs one, whoever
@@ -198,11 +205,12 @@ kept together under **Details** rather than spread over many lines.
   server's day, from its newest log.
 - **Show** everything, or information and above (no debug), or warnings and errors, or errors only. **Search** looks in
   the message, the source and the details, case aside; it starts when you pause typing, or at Enter. Both run on the
-  server over the whole file, so a search finds an entry from the morning without paging back to it.
+  server over the whole file, so a search finds an entry from the morning without paging back to it, and a word past
+  the part of a very long entry that is shown. Lines that name no level (another program's, say) are always shown.
 - The newest 200 entries come first; **Show older** adds the 200 before them. Levels are words: errors in error colour,
   warnings with a dot, debug faded. *Where* is the short name of what wrote it, the full name as its tip. Times are the
-  log's own (the server's clock).
-- **Follow** (today's log only) asks every 2 seconds for what's new and adds it at the top, marked; an entry that grew
+  log's own (the server's clock), with the date in a file that isn't one day's.
+- **Follow** (today's log only; with logs named your own way, the one written last) asks every 2 seconds for what's new and adds it at the top, marked; an entry that grew
   since (its exception written after it) is updated in place. Within a few seconds of midnight it moves on to the new
   day's file (or to the next part of a day's file that reached its size limit). It asks only while the page is open
   and the tab is in front.

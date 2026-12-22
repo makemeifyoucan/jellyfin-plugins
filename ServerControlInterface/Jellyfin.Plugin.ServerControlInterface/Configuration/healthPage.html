@@ -95,6 +95,17 @@
             function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
             function list(x) { return Array.isArray(x) ? x : []; }
             function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+            function nowhere() { return !document.activeElement || document.activeElement === document.body; }
+            // Disabled while its request is out. A browser takes the focus from a button it disables (a keyboard's, a TV
+            // remote's): the function returned enables it again, and gives it the focus back if nothing has it since.
+            function busy(button) {
+                var had = document.activeElement === button;
+                button.disabled = true;
+                return function () {
+                    button.disabled = false;
+                    if (had && nowhere()) { button.focus({ preventScroll: true }); }
+                };
+            }
             function size(bytes) {
                 if (bytes == null || !isFinite(bytes) || bytes < 0) { return null; }
                 var gb = bytes / 1073741824;
@@ -188,7 +199,7 @@
                     ? table(['Task', 'Failed', 'Error'], tasks.map(function (t) {
                         return [esc(t.Name), esc(when(t.EndUtc)), t.Error ? '<span class="sciError">' + esc(t.Error) + '</span>' : ''];
                     })) + '<div class="fieldDescription">Dashboard › Scheduled Tasks runs them again.</div>'
-                    : '<p class="sciNothing">None: every task worked the last time it ran.</p>';
+                    : '<p class="sciNothing">' + (report.Starting ? 'Not checked: Jellyfin was still starting.' : 'None failed the last time they ran.') + '</p>';
             }
 
             function drawLog() {
@@ -215,7 +226,8 @@
                 var rows = [
                     ['Version', esc(report.ServerVersion || '')],
                     ['Running for', esc(since(report.StartedUtc)) + (report.StartedUtc ? ' <span class="secondaryText">since ' + esc(when(report.StartedUtc)) + '</span>' : '')],
-                    ['ffmpeg', report.FfmpegPath ? esc(report.FfmpegVersion || 'found') + ' <span class="secondaryText sciPath">' + esc(report.FfmpegPath) + '</span>' : '<span class="sciError">Not found</span>'],
+                    ['ffmpeg', report.FfmpegPath ? esc(report.FfmpegVersion || 'found') + ' <span class="secondaryText sciPath">' + esc(report.FfmpegPath) + '</span>'
+                        : report.Starting ? '<span class="sciNothing">Not checked: Jellyfin was still starting</span>' : '<span class="sciError">Not found</span>'],
                     ['Hardware acceleration', esc(hwWords || '')],
                     ['Crashes in 30 days', report.UncleanStarts ? marked(1, esc(String(report.UncleanStarts))) : '<span class="sciNothing">None</span>']
                 ];
@@ -238,8 +250,7 @@
             }
 
             function check() {
-                var mine = ++checking;
-                q('sciCheck').disabled = true;
+                var mine = ++checking, done = busy(q('sciCheck'));
                 q('sciVerdict').textContent = 'Checking…';
                 return ApiClient.getJSON(ApiClient.getUrl('ServerControlInterface/Health')).then(function (r) {
                     return r && typeof r === 'object' ? r : null;
@@ -248,8 +259,8 @@
                 }).then(function (r) {
                     if (mine !== checking) { return; }
                     report = r;
-                    q('sciCheck').disabled = false;
                     draw();
+                    done();
                 });
             }
 

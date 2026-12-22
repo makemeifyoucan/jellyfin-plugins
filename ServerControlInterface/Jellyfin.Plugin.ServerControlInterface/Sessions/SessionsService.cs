@@ -95,11 +95,11 @@ public sealed class SessionsService
         return sent;
     }
 
-    /// <summary>Stops playback on a session, with a message first when one is given. False when there is no such session playing.</summary>
+    /// <summary>Stops playback on a session, with a message first when one is given. False when there is no such session playing, or it can't be told.</summary>
     public async Task<bool> StopAsync(string sessionId, string? message)
     {
         var session = _sessions.Sessions.FirstOrDefault(s => s.Id == sessionId);
-        if (session?.NowPlayingItem is null)
+        if (session?.NowPlayingItem is null || !SessionMessages.CanReach(session))
         {
             return false;
         }

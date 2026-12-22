@@ -233,7 +233,7 @@ public sealed class HealthService : IHostedService, IDisposable
         }
     }
 
-    // Tasks, ffmpeg, unclean starts, maintenance mode and the log.
+    // Tasks, ffmpeg, a plugin list that couldn't be read, unclean starts, maintenance mode and the log.
     private static IEnumerable<Finding> ServerFindings(HealthReport r)
     {
         foreach (var t in r.FailedTasks)
@@ -241,9 +241,18 @@ public sealed class HealthService : IHostedService, IDisposable
             yield return new Finding { Level = Level.Warning, Area = "Tasks", Key = $"task:{t.Name}:{t.EndUtc.Ticks}", Text = $"The scheduled task \"{t.Name}\" failed the last time it ran." };
         }
 
-        if (string.IsNullOrEmpty(r.FfmpegPath))
+        if (r.Starting)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Restarts", Text = "Jellyfin is still starting: its tasks and ffmpeg weren't checked. Check again in a moment." };
+        }
+        else if (string.IsNullOrEmpty(r.FfmpegPath))
         {
             yield return new Finding { Level = Level.Error, Area = "Transcoding", Key = "ffmpeg", Text = "ffmpeg wasn't found: videos that need converting won't play, and no thumbnails are made." };
+        }
+
+        if (r.PluginsUnread)
+        {
+            yield return new Finding { Level = Level.Warning, Area = "Plugins", Text = "Jellyfin was changing its plugins as they were read: they weren't checked. Check again." };
         }
 
         if (r.UncleanStarts > 0)
@@ -305,6 +314,7 @@ public sealed class HealthService : IHostedService, IDisposable
         var report = new HealthReport
         {
             CheckedUtc = now,
+            Starting = !_host.CoreStartupHasCompleted, // see WatchAsync
             FfmpegPath = _encoder.EncoderPath,
             FfmpegVersion = _encoder.EncoderVersion?.ToString(),
             HardwareAcceleration = HardwareAcceleration(),
@@ -364,15 +374,23 @@ public sealed class HealthService : IHostedService, IDisposable
             report.LogNewestUtc = read.NewestUtc;
         }
 
-        // A list that can't be read for now (an install changing it) shows no plugins until the next look.
         var installed = Plugin.Installed(_plugins);
+        report.PluginsUnread = installed is null; // an install was changing the list
         var plugins = (installed ?? Array.Empty<LocalPlugin>()).Select(p => (p.Name, p.Version.ToString(), PluginLine.StatusOf(p))).ToList();
         report.Findings = Findings(report, plugins, _host.HasPendingRestart);
         report.Errors = report.Findings.Count(x => x.Level == Level.Error);
         report.Warnings = report.Findings.Count(x => x.Level == Level.Warning);
         // With the alerts off, nothing is kept to send at once when they are turned on again. Turned off and on within
         // one tick (WatchAsync clears them too), the last check's are still sent until the next.
-        _alerts = Plugin.Config.HealthAlerts ? Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, installed is null) : null;
+        if (!Plugin.Config.HealthAlerts)
+        {
+            _alerts = null;
+        }
+        else if (!report.Starting)
+        {
+            _alerts = Publish(report.Findings, _alerts, report.StorageTimedOut || report.StorageError is not null, installed is null);
+        }
+
         return report;
     }
 

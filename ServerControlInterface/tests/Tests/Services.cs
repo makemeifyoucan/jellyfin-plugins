@@ -333,6 +333,18 @@ static class Services
         var overlapped = await Health(askingPaths, NoPlugins, waitsForLog).CheckAsync();
         check("health: the log is read while the storage check runs (a slow drive adds nothing to the log's wait)", logSawStorage && storageSawLog && !overlapped.StorageTimedOut, $"the log saw the storage check begin: {logSawStorage}, the storage check saw the log: {storageSawLog}");
 
+        // Asked while Jellyfin starts: its tasks and ffmpeg aren't there yet, which is no finding, and no alert.
+        var early = Health(TwoCopies.PathsIn(root), NoPlugins, NoStorage, started: false);
+        var earlyFound = (await early.CheckAsync(false)).Findings;
+        check("health: a look while Jellyfin starts says so, not that ffmpeg wasn't found, and sets no alert",
+            earlyFound.Any(f => f.Text.StartsWith("Jellyfin is still starting", StringComparison.Ordinal)) && earlyFound.All(f => f.Area != "Transcoding") && early.Alerts is null,
+            string.Join(" | ", earlyFound.Select(f => f.Text)) + $" / alerts: {early.Alerts?.Count.ToString(CultureInfo.InvariantCulture) ?? "none"}");
+
+        // The plugin list changing under every read: not checked, and said, not taken for no plugins.
+        var changing = new ChangingList();
+        var unreadPlugins = (await Health(TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? changing : null), NoStorage).CheckAsync(false)).Findings;
+        check("health: a plugin list that couldn't be read is said", unreadPlugins.Any(f => f.Area == "Plugins" && f.Text.Contains("weren't checked", StringComparison.Ordinal)), string.Join(" | ", unreadPlugins.Select(f => f.Text)));
+
         // A plugin just updated: Jellyfin marks it in memory only, its manifest saying it is active.
         var updated = new LocalPlugin("/plugins/New_2.0.0.0", true, new PluginManifest { Id = Guid.NewGuid(), Name = "New", Version = "2.0.0.0", Status = PluginStatus.Active }) { RestartRequired = true };
         var withUpdate = await Health(TwoCopies.PathsIn(root), Fake<IPluginManager>.Of((m, _) => m.Name == "get_Plugins" ? new[] { updated } : null), NoStorage).CheckAsync(false);
@@ -789,6 +801,8 @@ static class Services
         var stoppedOne = await service.StopAsync("one", "Bye");
         var stoppedTwo = await service.StopAsync("two", "Bye");
         var stops = Sent();
+        var stoppedThree = await service.StopAsync("three", null);
+        check("messages: Stop… on a session with no connection open to take it: nothing sent, and said to have failed", !stoppedThree && !stopped.Contains("three"), $"{stoppedThree}");
         check("messages: Message everyone (one session failing, one with no connection open to take it: neither counted) and Stop… with a message",
             everyone == 1 && all == "Message from the administrator|Hello|20000|none" && stoppedOne && stoppedTwo
             && stops == "Playback stopped|Bye|20000|none" && string.Join(",", stopped) == "one,two",
@@ -863,6 +877,14 @@ static class Services
         restartTick();
         check("restart: a check warns from the plan in place", Warned() == "Jellyfin restarts in 10 minutes.", Warned());
         restart.Cancel();
+
+        // One whose time passed while the server slept: nobody was warned of a restart now.
+        var (system, restarts) = CountingRestarts();
+        var slept = Restart(TwoCopies.PathsIn(root), NoPlugins, true, null, system);
+        slept.Schedule(RestartPlan.At(DateTime.UtcNow.AddHours(-20), DateTime.UtcNow.AddHours(-15), string.Empty, "admin"));
+        Private(slept, "OnTick")();
+        var again = slept.RestartSoon("admin", "now"); // refused, had the plan's been taken
+        check("restart: a plan whose time passed hours ago is dropped, not done", slept.Plan is null && again, $"plan: {slept.Plan?.Mode.ToString() ?? "none"}, a restart now taken after it: {again}");
     }
 
     // Two checks at once as the server becomes ready (a first one slow on its disk runs past the next): the second runs
@@ -889,6 +911,13 @@ static class Services
         startingTick();
         var noted = string.Join(",", starting.History.Entries.Select(e => e.Kind));
         check("restart: two checks at once as the server becomes ready note the start once, a restart", noted == "restart", noted);
+
+        // Turned off by a restart three days ago, on again now: that stop isn't this start's.
+        var back = Restart(TwoCopies.PathsIn(root), NoPlugins, true);
+        back.History.WriteStopping(new StopRecord { AtUtc = DateTime.UtcNow.AddDays(-3), Kind = "restart", By = "admin", How = "now" });
+        Private(back, "OnTick")();
+        var last = back.History.Entries[^1];
+        check("restart: a restart's stop left from days before (the plugin was off since) isn't taken for this start's", last is { Kind: "first", StoppedUtc: null, By: null }, $"{last.Kind} {last.StoppedUtc} by {last.By}");
     }
 
     // Maintenance mode past its end time, then turned on again with no end time, while its check runs over and over: right
@@ -999,7 +1028,7 @@ static class Services
         var (sent, sentRestarts) = CountingRestarts();
         var asked = Restart(TwoCopies.PathsIn(Path.Combine(root, "sent")), NoPlugins, true, null, sent);
         asked.RestartSoon("admin", "now");
-        await Task.Delay(700);
+        await TwoCopies.Until(() => sentRestarts() > 0);
         Private(asked, "OnStopping")();
         var named = asked.History.TakeStopping();
         check("restart: a restart now that went ahead: its stop names who asked, and how",
@@ -1020,7 +1049,7 @@ static class Services
         var answer = Api(shut, "admin").Shutdown();
         var restartAfter = shut.RestartSoon("admin", "now");
         var planAfter = shut.Schedule(RestartPlan.Idle(DateTime.UtcNow, "admin"));
-        await Task.Delay(700); // the call follows within 500 ms
+        await TwoCopies.Until(() => calls().Length > 0);
         Private(shut, "OnStopping")();
         var named = shut.History.TakeStopping();
         check("shutdown: the endpoint shuts Jellyfin down once (no restart), and its stop names who asked",
@@ -1031,7 +1060,8 @@ static class Services
         var first = Restart(TwoCopies.PathsIn(Path.Combine(root, "first")), NoPlugins, true, null, restarted);
         first.RestartSoon("admin", "now");
         var refused = Api(first, "admin").Shutdown();
-        await Task.Delay(700);
+        await TwoCopies.Until(() => restartCalls().Length > 0);
+        await Task.Delay(200); // a shutdown would follow the restart as closely as it was asked
         check("shutdown: asked after a restart was taken: 409, saying why, and only the restart happens",
             refused is ObjectResult { StatusCode: StatusCodes.Status409Conflict, Value: "Jellyfin is restarting or shutting down." } && restartCalls() == "Restart",
             $"{refused.GetType().Name}, calls: {restartCalls()}");

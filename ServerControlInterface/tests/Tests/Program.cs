@@ -283,6 +283,9 @@ Check("at: no warning hours ahead", at.Next(t0, true, false) == PlanStep.Wait &&
 Check("at: warns 5 minutes before", at.Next(t0.AddMinutes(115), true, false) == PlanStep.Warn);
 Check("at: and 1 minute before", at.Next(t0.AddMinutes(119), true, false) == PlanStep.Warn);
 Check("at: restarts at the time", at.Next(t0.AddHours(2), false, false) == PlanStep.Restart);
+var slept = RestartPlan.At(t0, t0.AddHours(2), "", null);
+Check("at: checked first hours after its time (the server slept): missed, not restarted then", slept.Next(t0.AddHours(17), true, false) == PlanStep.Missed);
+Check("at: a check a little late still restarts", RestartPlan.At(t0, t0.AddHours(2), "", null).Next(t0.AddHours(2).AddMinutes(1), false, false) == PlanStep.Restart);
 var soon = RestartPlan.At(t0, t0.AddMinutes(3), "", null);
 Check("at: under 5 minutes ahead warns at once", soon.Next(t0, false, false) == PlanStep.Warn);
 var threw = 0;
@@ -723,6 +726,11 @@ Check("log: another format: each line an entry without a level, shown at every l
 var big = new string('x', 10000);
 var long1 = ReadLog("[2026-12-07 08:00:00.000 +00:00] [ERR] [1] Main: " + big + "\n" + string.Join("\n", Enumerable.Repeat(big, 3)) + "\n");
 Check("log: long messages and details cut", long1.Entries[0].Message.Length == LogReader.MaxMessage + 1 && long1.Entries[0].Detail!.Length <= LogReader.MaxDetail + 1);
+var deep = "[2026-12-07 08:00:00.000 +00:00] [ERR] [1] Main: " + big + " endofline\n" + big + "\n   ---> disk image is malformed\n[2026-12-07 08:01:00.000 +00:00] [INF] [1] Main: next\n";
+Check("log: a search finds words past what the page shows of a long entry", ReadLog(deep, q: "MALFORMED").Entries.Count == 1 && ReadLog(deep, q: "endofline").Entries.Count == 1 && ReadLog(deep, q: "nowhere").Entries.Count == 0);
+LogPage ReadAs(string name) => LogReader.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("one\ntwo")), name, null, null, null, null, 100);
+Check("log: an app's uploaded log is shown to its last line, ended or not; Jellyfin's own, still being written, isn't",
+    ReadAs("upload_App_1.0_1_a.log").Entries.Count == 2 && ReadAs("log_20261207.log").Entries.Count == 1);
 Check("log: only bare log names", LogReader.SafeName("log_20261207.log") && LogReader.SafeName("FFmpeg.Transcode-2026.log") && !LogReader.SafeName("../config/system.xml") && !LogReader.SafeName("a/log.log")
     && !LogReader.SafeName(".jellyfin-log") && !LogReader.SafeName("data.db") && !LogReader.SafeName(null));
 Check("log: levels from what a page sends", LogReader.MinLevel("warning") == "Warning" && LogReader.MinLevel("") is null && LogReader.MinLevel("loud") is null);
@@ -752,6 +760,11 @@ var newestWithDay = LogReader.Newest(new[] { LogReader.FileLine("log_20261207.lo
 var newestOwnName = LogReader.Newest(new[] { LogReader.FileLine("jellyfin_20261207.log", 1, t0), LogReader.FileLine("jellyfin_20261206.log", 1, t0.AddDays(-1)) });
 Check("log: the newest is a day's log whenever there is one, else the newest of the others", newestWithDay == "log_20261207.log" && newestOwnName == "jellyfin_20261207.log",
     $"{newestWithDay} / {newestOwnName}");
+// Two logs side by side: all of it, and its errors alone. The one followed stays, until another is written a while later.
+LogFileLine[] Beside(int seconds) => [LogReader.FileLine("jellyfin.log", 1, t0), LogReader.FileLine("errors.log", 1, t0.AddSeconds(seconds))];
+Check("log: following one of two logs written side by side stays with it; one written a minute later takes over, a day's log at once",
+    LogReader.Newest(Beside(1), "jellyfin.log") == "jellyfin.log" && LogReader.Newest(Beside(1)) == "errors.log" && LogReader.Newest(Beside(60), "jellyfin.log") == "errors.log"
+        && LogReader.Newest(new[] { LogReader.FileLine("log_20261207.log", 1, t0), LogReader.FileLine("log_20261207_001.log", 1, t0.AddSeconds(1)) }, "log_20261207.log") == "log_20261207_001.log");
 Check("log: names rolled by another interval are Jellyfin's own, with no day to word them by; Health reads them",
     intervalKinds == "server,server,server,server,server,server" && hourLine is { Kind: "server", Day: null } && HealthRules.LogFiles(otherIntervals.Select(n => LogReader.FileLine(n, 1, t0)), t0, TimeZoneInfo.Utc).Count == otherIntervals.Length,
     $"{intervalKinds} / {hourLine.Kind} {hourLine.Day} {hourLine.Part}");

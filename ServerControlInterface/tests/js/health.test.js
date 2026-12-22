@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { pageChecks, wait } = require('./pages');
+const { pageChecks, wait, loseFocus } = require('./pages');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/healthPage.html'), 'utf8');
 
@@ -91,7 +91,7 @@ run(async () => {
         check('Check again: off while checking', doc.querySelector('#sciCheck').disabled && doc.querySelector('#sciVerdict').textContent === 'Checking…');
         await wait(20);
         check('Check again: draws the new report', shown.gets.length === 2 && doc.querySelector('#sciVerdict').textContent === 'Nothing wrong found' && !doc.querySelector('#sciCheck').disabled);
-        check('fine: nothing listed, faded words', doc.querySelectorAll('#sciFindings li').length === 0 && /None: every task worked/.test(doc.querySelector('#sciTasks .sciNothing').textContent) &&
+        check('fine: nothing listed, faded words', doc.querySelectorAll('#sciFindings li').length === 0 && /^None failed the last time they ran\.$/.test(doc.querySelector('#sciTasks .sciNothing').textContent) &&
             /^None found\.$/.test(doc.querySelector('#sciLog .sciNothing').textContent) && /None/.test(doc.querySelector('#sciServer .sciNothing').textContent));
         check('fine: no missing folders, acceleration in the Sessions page\'s words', !/Not there/.test(doc.querySelector('#sciStorage').textContent) &&
             /Hardware acceleration.*Intel Quick Sync/.test(doc.querySelector('#sciServer').textContent) && !/qsv/.test(doc.querySelector('#sciServer').textContent) &&
@@ -185,6 +185,33 @@ run(async () => {
         check('two checks out, the second answering first: the first\'s older report not drawn over it', shown.held.length === 2 &&
             doc.querySelector('#sciVerdict').textContent === 'Nothing wrong found' && !doc.querySelector('#sciCheck').disabled && shown.loading === 0 && errors.length === 0,
             doc.querySelector('#sciVerdict').textContent + ' / ' + shown.loading);
+        close();
+    }
+    {
+        // Jellyfin still starting: its tasks and ffmpeg weren't there to check, which isn't "none failed" or "not found".
+        const { doc, close } = await open(Object.assign({}, fine, { Starting: true, FfmpegPath: null, FfmpegVersion: null, Findings: [{ Level: 1, Text: 'Jellyfin is still starting.' }] }));
+        const tasks = doc.querySelector('#sciTasks').textContent, server = doc.querySelector('#sciServer');
+        check('still starting: the tasks and ffmpeg not checked, rather than none failed and not found', /^Not checked/.test(tasks) && /ffmpegNot checked/.test(server.textContent) &&
+            !server.querySelector('.sciError'), tasks + ' / ' + server.textContent);
+        close();
+    }
+    {
+        // A browser takes the focus from a button as it is disabled: back on Check again once it is, unless it went elsewhere.
+        const { doc, shown, close } = await open(fine);
+        const button = doc.querySelector('#sciCheck');
+        shown.hold = true;
+        button.focus();
+        button.click();
+        loseFocus(doc);
+        shown.held[0](fine);
+        await wait(10);
+        const back = doc.activeElement === button;
+        button.click();
+        const link = doc.body.appendChild(doc.createElement('button'));
+        link.focus();
+        shown.held[1](fine);
+        await wait(10);
+        check('Check again: the focus back on it once the report is in, not taken from elsewhere', back && doc.activeElement === link, back + ' ' + doc.activeElement.outerHTML);
         close();
     }
     {

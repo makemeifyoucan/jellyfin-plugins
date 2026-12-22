@@ -4,7 +4,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { pageChecks, wait, until } = require('./pages');
+const { pageChecks, wait, until, loseFocus } = require('./pages');
 
 const html = fs.readFileSync(path.join(__dirname, '../../Jellyfin.Plugin.ServerControlInterface/Configuration/sessionsPage.html'), 'utf8');
 
@@ -73,6 +73,12 @@ run(async () => {
             close();
             return text;
         };
+        const file = await because(['ContainerBitrateExceedsLimit']);
+        const video = await because(['VideoBitrateNotSupported']);
+        const audio = await because(['AudioBitrateNotSupported']);
+        check('playing: over a limit, the tip says whose; a bitrate the device can\'t take isn\'t a limit', /over the limit.*The limit is the app's quality setting/.test(file) &&
+            /the video's bitrate is beyond the device\.$/.test(video.replace(/Takes no commands$/, '')) && /the audio's bitrate is beyond the device\.$/.test(audio.replace(/Takes no commands$/, '')),
+        [file, video, audio].join(' / '));
         const alone = await because(['SubtitleCodecNotSupported']);
         const both = await because(['SubtitleCodecNotSupported', 'VideoCodecNotSupported']);
         const hdr = await because(['VideoRangeTypeNotSupported']);
@@ -183,15 +189,25 @@ run(async () => {
         check('refresh: stops when the page is left', shown.gets === gets, shown.gets - gets);
     }
     {
-        // A refresh failing while a Stop form is open: the error replaces the form, and the next answer draws the table.
+        // A refresh failing while a Stop form is open: the form stays, with what is typed in it, and the page says so; once
+        // it is closed, the table goes, and the next answer draws it.
         const second = JSON.parse(JSON.stringify(full));
         second.Sessions[0].Playing.Title = 'Second episode';
-        const { doc, close } = await open([full, new Error('500'), second, second], { every: 100 });
+        const { doc, shown, answer, errors, close } = await open(full, { every: 20 });
+        shown.hold = true;
         doc.querySelector('[data-stop="s1"]').click();
-        await wait(100);
-        check('refresh failed with a Stop form open: says so, the load note from before gone', /Couldn't load the sessions/.test(doc.querySelector('#sciPlaying').textContent) &&
-            doc.querySelector('#sciLoadNote').textContent === '', doc.querySelector('#sciLoadNote').textContent);
-        await wait(100);
+        const message = doc.querySelector('[data-stopmessage]');
+        message.value = 'Time for bed';
+        await answer(new Error('500'));
+        check('refresh failed with a Stop form open: says so, the load from before gone, the form as it was', /Couldn't load the sessions/.test(doc.querySelector('#sciLoad .sciError').textContent) &&
+            doc.querySelector('#sciLoadNote').textContent === '' && doc.querySelector('[data-stopmessage]') === message && message.value === 'Time for bed' && doc.activeElement === message,
+        doc.querySelector('#sciLoad').textContent + ' / ' + doc.querySelector('#sciPlaying').textContent.slice(0, 80));
+        doc.querySelector('[data-stop="s3"]').click();
+        check('refresh failed with a Stop form open: another session\'s Stop… opens its form', !!doc.querySelector('[data-stopform="s3"]'));
+        doc.querySelector('[data-keep]').click();
+        check('refresh failed, the Stop form closed: the table from before goes', /^Couldn't load the sessions\.$/.test(doc.querySelector('#sciPlaying').textContent) && errors.length === 0,
+            doc.querySelector('#sciPlaying').textContent.slice(0, 80) + errors.join(' | '));
+        await answer(second);
         check('refresh failed with a Stop form open: the next answer draws the Playing table', /Second episode/.test(doc.querySelector('#sciPlaying').textContent) &&
             !doc.querySelector('[data-stopform]'), doc.querySelector('#sciPlaying').textContent.slice(0, 100));
         close();
@@ -505,6 +521,11 @@ run(async () => {
         check('sparse: the video from what it was to "converted", the audio kept with nothing to name, the hardware',
             /Video HEVC → converted/.test(film) && /Audio kept(?! \()/.test(film) && /hardware acceleration: VAAPI/.test(film), film);
         check('sparse: nothing known of either part names neither', /Converting/.test(other) && !/Video|Audio/.test(other), other);
+        // Its conversion not reported yet: what the file has, nothing said of what becomes of it.
+        const early = await open({ Load: {}, Sessions: [{ Id: 'e', User: 'Sam', Playing: { Title: 'A Film', How: 'Transcode', VideoDirect: null, AudioDirect: null, FromVideoCodec: 'hevc', FromAudioCodec: 'aac' } }] });
+        const words = early.doc.querySelector('#sciPlaying tbody tr').textContent;
+        early.close();
+        check('sparse: a conversion not reported yet: no part said to be converted or kept', /ConvertingVideo HEVCAudio AAC/.test(words) && !/→|kept/.test(words), words);
         check('sparse: no errors', errors.length === 0, errors.join(' | '));
         close();
     }
@@ -519,6 +540,18 @@ run(async () => {
         const { doc, errors, close } = await open(odd);
         check('odd: still draws, names escaped', doc.querySelectorAll('#sciPlaying tbody tr').length === 1 && !doc.querySelector('#sciPlaying i, #sciPlaying u, #sciPlaying b b') && /<i>me<\/i>/.test(doc.querySelector('#sciPlaying').textContent));
         check('odd: no errors', errors.length === 0, errors.join(' | '));
+        close();
+    }
+    {
+        // A browser takes the focus from a button as it is disabled: back on Send once the message went.
+        const { w, doc, close } = await open(full, { ajaxDelay: 20 });
+        const form = doc.querySelector('#sciMessageForm'), send = form.querySelector('[type="submit"]');
+        doc.querySelector('#sciMessageText').value = 'Hello';
+        send.focus();
+        form.dispatchEvent(new w.Event('submit', { cancelable: true }));
+        loseFocus(doc);
+        await until(() => !send.disabled);
+        check('message: the focus back on Send once it settles', doc.activeElement === send, doc.activeElement.outerHTML.slice(0, 80));
         close();
     }
     {

@@ -11,6 +11,13 @@ const { checks } = require('../../../tools/checks');
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const until = async (ok, ms = 2000) => { for (const end = Date.now() + ms; !ok() && Date.now() < end;) { await wait(5); } };
+// The focus gone to nothing, as a browser does when the button that has it is disabled (jsdom leaves it there, and its
+// blur() does nothing on a disabled one).
+const loseFocus = doc => {
+    const other = doc.body.appendChild(doc.createElement('input'));
+    other.focus();
+    other.remove();
+};
 
 function pageChecks() {
     const { check, run, watch } = checks({ pageErrors: true });
@@ -28,4 +35,4 @@ function pageChecks() {
     return { check, run, pageWindow, start };
 }
 
-module.exports = { pageChecks, wait, until };
+module.exports = { pageChecks, wait, until, loseFocus };
