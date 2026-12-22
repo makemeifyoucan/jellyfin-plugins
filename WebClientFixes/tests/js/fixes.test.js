@@ -7562,22 +7562,11 @@ async function speedChanges(fixes, opts = {}) {
                 await p.open('#/details?id=b', 'itemDetailPage', 900);
                 await p.home();
             }], r => r.p.y === 694],
-            ['back-place: Lyrics with times, which go to the line being sung by themselves: left alone', [async p => {
-                await p.open('#/lyrics', 'lyricPage', 2000, '<div class="lyricsLine dynamicLyric"></div>'); await p.scroll(694);
-                await p.open('#/details?id=a', 'itemDetailPage', 900);
-                p.back(); p.put('lyricPage', 2000, '<div class="lyricsLine dynamicLyric"></div>'); await p.scroll(1000);
-            }], r => r.p.y === 1000 && r.p.heard === r.p.listening],
-            ['back-place: Lyrics left without times, come back to with (the next song\'s): left alone', [async p => {
-                await p.open('#/lyrics', 'lyricPage', 2000, '<div class="lyricsLine"></div>'); await p.scroll(694);
-                await p.open('#/details?id=a', 'itemDetailPage', 900);
-                p.back(); p.put('lyricPage', 800); await sleep(200);
-                const el = p.doc.querySelector('.page'); el.innerHTML = '<div class="lyricsLine dynamicLyric"></div>'; p.grow(el, 2000); await p.scroll(1000);
-            }], r => r.p.y === 1000 && r.p.heard === r.p.listening],
-            ['back-place: Lyrics without times: put back', [async p => {
-                await p.open('#/lyrics', 'lyricPage', 2000, '<div class="lyricsLine"></div>'); await p.scroll(694);
+            ['back-place: Lyrics, showing another song since: left alone', [async p => {
+                await p.open('#/lyrics', 'lyricPage', 2000); await p.scroll(694);
                 await p.open('#/details?id=a', 'itemDetailPage', 900);
                 p.back(); p.put('lyricPage', 2000);
-            }], r => r.p.y === 694],
+            }], r => r.p.y === 0 && r.p.heard === r.p.listening],
             ['back-place: every page covered (DogEar\'s screens), scrolled to the top, then left: the place stays', [async p => {
                 const el = p.page('indexPage', 2000); p.show(el, false); await p.scroll(694);
                 el.classList.add('hide'); p.y = 0; p.w.dispatchEvent(new p.w.Event('scroll')); await sleep(5);

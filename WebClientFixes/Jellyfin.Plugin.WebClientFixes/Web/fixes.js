@@ -5464,7 +5464,8 @@
     // navigation, as the page is hidden, or after PLACE_GIVE_UP. While a restore is due nothing is kept, so a second Back
     // before the page loads loses no place. The same address as now is a dialog closing or another plugin's screen:
     // nothing to put back. In the TV layout the focus scrolls the page: left alone, also when it is picked after a place
-    // was kept. So are Lyrics with times, which go to the line being sung by themselves (lyrics.js 73-77, 110-119).
+    // was kept. So is Lyrics: it shows whatever song plays by then, and goes to the line being sung by itself
+    // (lyrics.js 211-229, 73-77).
     // Checking: a page built again, judged once it is still (never in the first frame: a Jellyfin that puts the place
     // back may do so a frame later): there by itself is a clean pass; above its place, though it can be scrolled to it,
     // is the bug. Watching (off): the page is left where it is until that bug is seen.
@@ -5524,7 +5525,8 @@
         }
         endPlace(); // whatever was due: any navigation is past it
         var to = e.destination, place = e.navigationType === 'traverse' ? places.get(to.key) : null;
-        if (place && place.y > PLACE_NEAR && place.url === to.url && to.url !== window.location.href && !layoutIs('tv')) {
+        if (place && place.y > PLACE_NEAR && place.url === to.url && to.url !== window.location.href &&
+            routeOf(to.url.slice(to.url.indexOf('#'))) !== '/lyrics' && !layoutIs('tv')) {
             placeDue = { place: place, page: null, restored: false, still: null, observers: [] };
             placeDue.giveUp = setTimeout(endPlace, PLACE_GIVE_UP);
             hearPlace('addEventListener');
@@ -5628,10 +5630,6 @@
     // already, it waits for the next change.
     function tryPlace(due, still) {
         if (!placeReady(due)) {
-            return;
-        }
-        if (due.page.getElementsByClassName('dynamicLyric').length) {
-            endPlace(); // Lyrics with times: at the line being sung, whatever song it was left on
             return;
         }
         var y = due.place.y, from = window.scrollY, judged = still && !due.restored;
