@@ -1804,6 +1804,9 @@ var oneUsers = signIns.Find("10.1.0.2", "Pixel 8")?.UserId == signedUser && tabl
 signIns.Note(AppSession("Pixel 8", "10.1.0.4"));
 signIns.Note(AppSession("Pixel 8 of another", "10.1.0.4", by: Guid.NewGuid()));
 Check("said: app-script-cache sign-ins: an address's one user, for each phone there; with another user's phone there, nobody, even for a phone the user agent names", oneUsers && signIns.Find("10.1.0.4", "Pixel 8") is { Device: "Pixel 8", UserId: null } && signIns.Find("10.1.0.4", null) is { UserId: null });
+signIns.Note(AppSession("Family tablet", "10.1.0.5"));
+signIns.Note(AppSession("Family tablet", "10.1.0.5", by: Guid.NewGuid()));
+Check("said: app-script-cache sign-ins: two users of one device: that device, and nobody's word", signIns.Find("10.1.0.5", null) is { DeviceId: "Family tablet-id", UserId: null } && signIns.Find("10.1.0.5", "Family tablet") is { DeviceId: "Family tablet-id", UserId: null });
 siClock.Now += AndroidSignIns.Recent - TimeSpan.FromSeconds(30);
 var olderGone = signIns.Find("10.1.0.2", "Pixel 8")?.Device;
 siClock.Now += TimeSpan.FromMinutes(1);
@@ -2023,7 +2026,11 @@ using (var scHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = f
     Check("said: app-script-cache: five clean passes from one user's phones, and one from nobody in particular: still checking", scOneUser is { Mode: FixMode.Checking, Clean: 5 } && scNobody is { Mode: FixMode.Checking, Clean: 5 }, $"{scOneUser.Mode} {scOneUser.Clean} {scNobody.Mode} {scNobody.Clean}");
     AppSignIn("Pixel 13", "203.0.113.9", by: Guid.NewGuid());
     await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Pixel 13", StringComparison.Ordinal), forwardedFor: "203.0.113.9");
-    Check("said: app-script-cache: a deleted user's phone is nobody's word", S(scRetire, "app-script-cache") is { Mode: FixMode.Checking, Clean: 5 });
+    scAdmin.SetPermission(PermissionKind.IsDisabled, true);
+    AppSignIn("Pixel 14", "203.0.113.10", by: scAdmin.Id);
+    await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Pixel 14", StringComparison.Ordinal), forwardedFor: "203.0.113.10");
+    scAdmin.SetPermission(PermissionKind.IsDisabled, false);
+    Check("said: app-script-cache: a deleted or disabled user's phone is nobody's word", S(scRetire, "app-script-cache") is { Mode: FixMode.Checking, Clean: 5 });
     AppSignIn("Pixel 12", "203.0.113.8", by: scAdmin.Id);
     await Start("?" + ScHash + "?deferred=true", agent: PixelAgent.Replace("Pixel 8", "Pixel 12", StringComparison.Ordinal), forwardedFor: "203.0.113.8");
     var scWatched = S(scRetire, "app-script-cache").Mode == FixMode.Watching && scRetire.Modes(cfg).Watch.Contains("app-script-cache");

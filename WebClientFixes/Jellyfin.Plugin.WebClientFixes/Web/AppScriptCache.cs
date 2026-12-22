@@ -121,7 +121,8 @@ public sealed partial class AppScriptCacheStartupFilter : IStartupFilter
         {
             if (IsFixedShape(path, query) && FixRetirement.ModeNow(FixId) == FixMode.Checking
                 && SignedIn(context) is { UserId: { } userId } clean
-                && context.RequestServices.GetService<IUserManager>()?.GetUserById(userId) is { } user)
+                && context.RequestServices.GetService<IUserManager>()?.GetUserById(userId) is { } user
+                && !user.HasPermission(PermissionKind.IsDisabled))
             {
                 // Anyone can write this request, so it is the word of the user signed in there, not the server's.
                 var by = new Reporter(userId.ToString("N"), user.HasPermission(PermissionKind.IsAdministrator));

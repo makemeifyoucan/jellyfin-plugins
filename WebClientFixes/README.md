@@ -565,7 +565,7 @@ Jellyfin's ETag and Last-Modified (fresh by their age, then a 304). Each redirec
 per device (every start of the app steps in), and it records its checks itself. *Stepped in* and clean passes count only
 from an address the Android app was signed in from lately, for that sign-in's device and app (`Web/AndroidSignIns.cs`:
 Jellyfin's session events, a session starting and its activity, with its user and the address Jellyfin gave it; kept in
-memory, 7 days, 500 address and device pairs at most); of several devices signed in there, the one the user agent's
+memory, 7 days, 500 sign-ins at most); of several devices signed in there, the one the user agent's
 model names, else the address as one "Android device" (an app signs in with the phone's name, often not its model), but
 no clean pass is taken from an address several users' apps are signed in from. A bug counts from anywhere, for no
 device. The request's own address is worked out as Jellyfin's forwarded headers will give it further on (its options, on

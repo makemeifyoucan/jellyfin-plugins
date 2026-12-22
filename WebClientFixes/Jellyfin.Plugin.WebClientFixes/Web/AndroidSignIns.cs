@@ -23,15 +23,15 @@ public sealed class AndroidSignIns : IHostedService
     /// <summary>How long a sign-in vouches for its address.</summary>
     public static readonly TimeSpan Recent = TimeSpan.FromDays(7);
 
-    /// <summary>At most this many address and device pairs are kept (FixLog's bound on device maps); past it, the one seen longest ago goes.</summary>
+    /// <summary>At most this many sign-ins are kept (FixLog's bound on device maps); past it, the one seen longest ago goes.</summary>
     public const int MaxKept = FixLog.MaxLogged;
 
     private readonly ISessionManager _sessions;
     private readonly TimeProvider _time;
     private readonly object _lock = new();
 
-    // Each device's latest sign-in from each address, by address and device id.
-    private readonly Dictionary<(string Address, string DeviceId), SignIn> _kept = new();
+    // Each user's latest sign-in on each device from each address (the app gives every user of a device the same id).
+    private readonly Dictionary<(string Address, string DeviceId, Guid User), SignIn> _kept = new();
 
     public AndroidSignIns(ISessionManager sessions, TimeProvider? time = null)
     {
@@ -79,7 +79,7 @@ public sealed class AndroidSignIns : IHostedService
         }
 
         var now = _time.GetUtcNow().UtcDateTime;
-        var key = (session.RemoteEndPoint, session.DeviceId);
+        var key = (session.RemoteEndPoint, session.DeviceId, session.UserId);
         var signIn = new SignIn(session.DeviceId, string.IsNullOrEmpty(session.DeviceName) ? "an Android device" : session.DeviceName, session.Client, now, session.UserId);
         lock (_lock)
         {
@@ -116,7 +116,7 @@ public sealed class AndroidSignIns : IHostedService
 
         var user = here.All(s => s.UserId == here[0].UserId) ? here[0].UserId : null;
         var device = here.Where(s => s.Device == model).MaxBy(s => s.Seen)
-            ?? (here.Count == 1 ? here[0] : new SignIn("android@" + address, "an Android device", here[0].Client, here.Max(s => s.Seen), user));
+            ?? (here.All(s => s.DeviceId == here[0].DeviceId) ? here.MaxBy(s => s.Seen)! : new SignIn("android@" + address, "an Android device", here[0].Client, here.Max(s => s.Seen), user));
         return device with { UserId = user };
     }
 
