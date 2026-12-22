@@ -5895,6 +5895,55 @@ int? DiagnosticsFrom(string device)
 var diagAnswers = Enumerable.Range(1, 12).Select(n => DiagnosticsFrom("named-" + n)).ToList();
 Check("diagnostics: a user's reports under ever new device names stop at ten a minute", diagAnswers[0] == 204 && diagAnswers[^1] == 429, string.Join(",", diagAnswers));
 
+// The Recently Added exclusions' record, when saving it fails: the plugin holds it all the same, so it looked saved, and
+// no later pass wrote it: after a restart those exclusions counted as the user's own, and uninstalling left them.
+var unsavedExcludes = new UserConfiguration { LatestItemsExcludes = Array.Empty<Guid>() };
+var unsavedUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
+{
+    "GetUsers" => new[] { user },
+    "GetUserDto" => new MediaBrowser.Model.Dto.UserDto { Configuration = unsavedExcludes },
+    "UpdateConfigurationAsync" => Record(() => unsavedExcludes = (UserConfiguration)a![1]!),
+    _ => Common(m, a)
+});
+var unsavedExclusions = new LibraryIntegration(unsavedUsers, index, NullLogger<LibraryIntegration>.Instance);
+var unsavedSettings = new Jellyfin.Plugin.DogEar.Configuration.PluginConfiguration { HideNativeRecentlyAdded = true };
+var recordSaves = new List<string>();
+async Task<string> Exclude(bool diskFull)
+{
+    try
+    {
+        await unsavedExclusions.ApplyAsync(() => unsavedSettings, record =>
+        {
+            unsavedSettings.ExcludedForUsers = record; // as Plugin.SaveExcludedForUsers: held, then written
+            recordSaves.Add(diskFull ? "failed" : "saved");
+            if (diskFull)
+            {
+                throw new IOException("No space left on device");
+            }
+        }, removeAll: false);
+        return "ran";
+    }
+    catch (IOException)
+    {
+        return "threw";
+    }
+}
+
+var excluded = (await Exclude(diskFull: true), await Exclude(diskFull: false), await Exclude(diskFull: false));
+await unsavedExclusions.StopAsync(default);
+Check("Recently Added: a record that couldn't be saved is saved by the next pass, once",
+    excluded == ("threw", "ran", "ran") && recordSaves.SequenceEqual(new[] { "failed", "saved" }) && unsavedSettings.ExcludedForUsers is [{ LibraryIds: [var excludedLib] }] && excludedLib == libId,
+    $"{excluded} {string.Join(",", recordSaves)}");
+// A start given up while it waits to run its pass runs none. Found, the pass ran at once, on a server shutting down.
+var givenUpPasses = 0;
+var givenUpUsers = Fake<IUserManager>.Create((m, a) => m.Name == "GetUsers" ? Passed() : Common(m, a));
+User[] Passed() { Interlocked.Increment(ref givenUpPasses); return Array.Empty<User>(); }
+var givenUp = new LibraryIntegration(givenUpUsers, index, NullLogger<LibraryIntegration>.Instance);
+await givenUp.StartAsync(new CancellationToken(true));
+var givenUpRan = Soon(() => Volatile.Read(ref givenUpPasses) > 0, 500);
+await givenUp.StopAsync(default);
+Check("Recently Added: a start given up runs no pass", !givenUpRan);
+
 foreach (var made in copyFiles.Concat(noLength).Concat(firstUnmeasured).Concat(lastUnmeasured).Append(emptiedFile))
 {
     allItems.Remove(made);
@@ -6298,7 +6347,7 @@ var endUsers = Fake<IUserManager>.Create((m, a) => m.Name switch
 var endIntegration = new LibraryIntegration(endUsers, index, NullLogger<LibraryIntegration>.Instance);
 var endHeld = Holding("progress.json");
 using var endStarting = new CancellationTokenSource();
-endStarting.Cancel(); // its start's pass comes at once, held
+endStarting.Cancel(); // no pass of its start's own: the hold's end runs one
 await endIntegration.StartAsync(endStarting.Token);
 var chapterReadsAtHold = chapterReads; // a one-file book added is processed for its chapters
 allItems.Add(endItem);

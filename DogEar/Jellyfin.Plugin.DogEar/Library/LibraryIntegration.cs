@@ -28,7 +28,12 @@ public sealed class LibraryIntegration : IHostedService
     // plugin at its next start.
     private volatile bool _uninstalled;
 
-    // A pass that found the library list unreadable runs again after RetryAfter; StopAsync stops it (a Restart).
+    // Whether the last save of the record failed. The plugin holds the record all the same (a pass that took it for the
+    // users' own exclusions would never take them out), so it looks saved: the next pass saves it again.
+    private bool _recordUnsaved;
+
+    // A pass that found the library list unreadable, or couldn't save its record, runs again after RetryAfter; StopAsync
+    // stops it (a Restart).
     private readonly object _retryLock = new();
     private Timer? _retry;
     private bool _stopped;
@@ -40,7 +45,7 @@ public sealed class LibraryIntegration : IHostedService
         _logger = logger;
     }
 
-    /// <summary>Gets or sets how long after a pass that couldn't read the library list it runs again (tests shorten it).</summary>
+    /// <summary>Gets or sets how long after a pass that couldn't read the library list, or save its record, it runs again (tests shorten it).</summary>
     public static TimeSpan RetryAfter { get; set; } = TimeSpan.FromSeconds(60);
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -59,7 +64,7 @@ public sealed class LibraryIntegration : IHostedService
         Storage.DataHold.Ended += OnHoldEnded;
 
         // Libraries may not be loaded the instant the server starts; give it a moment.
-        _ = Task.Delay(TimeSpan.FromSeconds(20), cancellationToken).ContinueWith(_ => ApplyAsync(), TaskScheduler.Default);
+        _ = ApplyLoggedAsync(TimeSpan.FromSeconds(20), cancellationToken);
         return Task.CompletedTask;
     }
 
@@ -210,12 +215,19 @@ public sealed class LibraryIntegration : IHostedService
                 }
             }
 
-            if (!SameRecord(record, next))
+            if (_recordUnsaved || !SameRecord(record, next))
             {
+                _recordUnsaved = true;
                 save(next.OrderBy(kv => kv.Key)
                     .Select(kv => new UserExclusions { UserId = kv.Key, LibraryIds = kv.Value.OrderBy(id => id).ToArray() })
                     .ToArray());
+                _recordUnsaved = false;
             }
+        }
+        catch (Exception) when (!removeAll && _recordUnsaved)
+        {
+            RetryLater();
+            throw;
         }
         finally
         {
@@ -230,10 +242,27 @@ public sealed class LibraryIntegration : IHostedService
     private void OnConfigurationChanged(object? sender, BasePluginConfiguration e)
     {
         _index.Invalidate();
-        _ = ApplyAsync();
+        _ = ApplyLoggedAsync();
     }
 
-    private void OnHoldEnded() => _ = ApplyAsync();
+    private void OnHoldEnded() => _ = ApplyLoggedAsync();
+
+    // A pass nothing waits for: its failure is logged here. None once the start it waits after is given up.
+    private async Task ApplyLoggedAsync(TimeSpan delay = default, CancellationToken ct = default)
+    {
+        try
+        {
+            await Task.Delay(delay, ct).ConfigureAwait(false);
+            await ApplyAsync().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "DogEar: could not bring Recently Added's exclusions in line with its settings");
+        }
+    }
 
     private void RetryLater()
     {
@@ -244,7 +273,7 @@ public sealed class LibraryIntegration : IHostedService
                 return;
             }
 
-            _retry ??= new Timer(_ => _ = ApplyAsync(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _retry ??= new Timer(_ => _ = ApplyLoggedAsync(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             _retry.Change(RetryAfter, Timeout.InfiniteTimeSpan);
         }
     }
