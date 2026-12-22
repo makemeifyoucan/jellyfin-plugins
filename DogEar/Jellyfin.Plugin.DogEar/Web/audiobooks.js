@@ -1624,7 +1624,8 @@
     // an error the queue is read as with no start; once its play has failed (planned.failed) it isn't waited for again.
     // A start of another book replaces the queue: not waited for. A newer start asked for meanwhile goes on instead (the
     // book doesn't end; the book's details loaded afresh are still the book), and a Stop meanwhile ends either wait at
-    // once (the play it overtook is never answered): the book is only marked finished.
+    // once (the play it overtook is never answered): the book is only marked finished. So it is when something else was
+    // picked in Jellyfin while the answer was waited for (overtakenBy): the next book would replace it.
     function creditsEnd(d) {
         if (state.endHandledFor === d.Book.Id) {
             return;
@@ -1637,7 +1638,7 @@
             planned.creditsWait = true;
             queueBackOrStop(planned.answer.then(null, function () {}), asked, planned.at + PLAN_MS).then(function () {
                 if (state.planned === planned && detailIs(d.Book.Id)) {
-                    return hub.lastStop() > asked ? bookEnded(true) : creditsEnd(d);
+                    return overtakenBy(planned) ? bookEnded(true) : creditsEnd(d);
                 }
             });
             return;

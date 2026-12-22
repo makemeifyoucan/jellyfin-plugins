@@ -12881,6 +12881,23 @@ run(async () => {
         t.w.close();
     }
     {
+        // ... nor one picked while the book's end at its credits waits for a start's answer (Next, during a chapter's start)
+        const t = await setup('#/home', Object.assign({}, CRED_ROUTES, SPLIT_ROUTES, { __pm: { jellyfinPlayer: true },
+            __play: (plan, q) => wait(3000).then(() => atChapter(SPLIT)(plan, q)) }));
+        await addAudio(t.w, SPLIT_IDS[0], 60);
+        await wait(300);
+        await openQueue(t.w);
+        t.doc.querySelector('.abp-player [data-act="next"]').click(); // Part 2
+        await wait(200);
+        t.doc.querySelector('.abp-player [data-act="next"]').click(); // the end credits, skipped
+        await wait(200);
+        t.pm.play({ items: [t.itemFor(SONG)] });
+        await wait(8000);
+        check('a song picked while the book\'s end waits for a start\'s answer: the song plays on, no next book',
+            t.pm.jellyfinPlays.join() === SONG && finished(t.calls) === 1 && !nextStarted(t.calls), atEnd(t));
+        t.w.close();
+    }
+    {
         // 3. at skipped end credits nothing of them is heard while the server is asked (Finished, then Play); the next
         // book then plays
         const t = await credBook(28 * 60 - 5);
