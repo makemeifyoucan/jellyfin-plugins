@@ -514,28 +514,29 @@ foreach (var named in new[] { "Microsoft.Data.Sqlite.SqliteException (0x80004005
     Check("log: the exception from the next line, one that names its error code: " + named.Split(':')[0], coded[0].Exception == named, coded[0].Exception);
 }
 var logFolder = new[] { "log_20261206.log", "log_20261206_001.log", "log_20261207.log", "log_20261207_001.log", "log_20261207_002.log", "log_20261208.log", "log_20261205_003.log", "log_20261207_x.log", "FFmpeg.Transcode-1.log" };
-List<string> FilesIn(string[] names, DateTime now, TimeZoneInfo zone) => HealthRules.LogFiles(names.Select(n => LogReader.FileLine(n, 1, t0.AddHours(-30))).ToList(), now, zone);
-Check("log: files, today and yesterday, each day's newest part and the one before (Jellyfin goes on in log_yyyyMMdd_001.log once a day's file reaches 100 MB: right after, the errors just written are in the part before)",
-    string.Join(",", FilesIn(logFolder, t0, TimeZoneInfo.Utc)) == "log_20261207_002.log,log_20261207_001.log,log_20261206_001.log,log_20261206.log" && FilesIn([], t0, TimeZoneInfo.Utc).Count == 0,
+List<string> FilesIn(string[] names, DateTime now, TimeZoneInfo zone) => Named(HealthRules.LogFiles(names.Select(n => LogReader.FileLine(n, 1, t0.AddHours(-30))), now, zone));
+static List<string> Named(IEnumerable<LogFileLine> files) => files.Select(f => f.Name).ToList();
+Check("log: files, today and yesterday, every part, newest first (Jellyfin goes on in log_yyyyMMdd_001.log once a day's file reaches 100 MB: right after, the errors just written are in the part before)",
+    string.Join(",", FilesIn(logFolder, t0, TimeZoneInfo.Utc)) == "log_20261207_002.log,log_20261207_001.log,log_20261207.log,log_20261206_001.log,log_20261206.log" && FilesIn([], t0, TimeZoneInfo.Utc).Count == 0,
     string.Join(",", FilesIn(logFolder, t0, TimeZoneInfo.Utc)));
 // A logging.json of one's own names the log otherwise, or rolls it hourly: the server's files written in the last 24
-// hours, newest first, after the days' logs (there for a day after the change). An older one, a conversion's log and an
-// app's upload aren't read; nor is a day's log beyond its two newest parts.
+// hours, newest first, with the days' logs (there for a day after the change). An older one, a conversion's log and an
+// app's upload aren't read.
 LogFileLine Written(string name, int hoursAgo) => LogReader.FileLine(name, 1, t0.AddHours(-hoursAgo));
 var ownNames = new[] { Written("jellyfin.log", 30), Written("log_2026120711.log", 1), Written("log_2026120712.log", 0), Written("FFmpeg.Transcode-1.log", 0), Written("upload_x.log", 0), Written("log_20261101.log", 0) };
-Check("log: files under another name than a day's log: the server's written in the last 24 hours, newest first, a day's log of these days before them",
-    string.Join(",", HealthRules.LogFiles(ownNames, t0, TimeZoneInfo.Utc)) == "log_2026120712.log,log_20261101.log,log_2026120711.log"
-    && string.Join(",", HealthRules.LogFiles(ownNames.Concat([Written("log_20261207.log", 2), Written("log_20261207_001.log", 1), Written("log_20261207_002.log", 1)]).ToList(), t0, TimeZoneInfo.Utc))
-        == "log_20261207_002.log,log_20261207_001.log,log_2026120712.log,log_20261101.log,log_2026120711.log",
-    string.Join(",", HealthRules.LogFiles(ownNames, t0, TimeZoneInfo.Utc)));
+Check("log: files under another name than a day's log: the server's written in the last 24 hours, newest first, with a day's log of these days",
+    string.Join(",", Named(HealthRules.LogFiles(ownNames, t0, TimeZoneInfo.Utc))) == "log_20261101.log,log_2026120712.log,log_2026120711.log"
+    && string.Join(",", Named(HealthRules.LogFiles(ownNames.Concat([Written("log_20261207.log", 2), Written("log_20261207_001.log", 1), Written("log_20261207_002.log", 1)]), t0, TimeZoneInfo.Utc)))
+        == "log_20261101.log,log_2026120712.log,log_20261207_002.log,log_20261207_001.log,log_2026120711.log,log_20261207.log",
+    string.Join(",", Named(HealthRules.LogFiles(ownNames, t0, TimeZoneInfo.Utc))));
 // The files are named by the server's date: ahead of UTC, its today is UTC's tomorrow; behind it, until its midnight, its
 // yesterday is UTC's day before yesterday.
 var ahead = TimeZoneInfo.CreateCustomTimeZone("UTC+14", TimeSpan.FromHours(14), "UTC+14", "UTC+14");
 var behind = TimeZoneInfo.CreateCustomTimeZone("UTC-5", TimeSpan.FromHours(-5), "UTC-5", "UTC-5");
 var earlyUtc = new DateTime(2026, 12, 8, 2, 0, 0, DateTimeKind.Utc);
 Check("log: files by the server's date: at noon UTC 14 hours ahead, its today and yesterday (UTC's tomorrow and today); at 02:00 UTC 5 hours behind, its 7th and 6th",
-    string.Join(",", FilesIn(logFolder, t0, ahead)) == "log_20261208.log,log_20261207_002.log,log_20261207_001.log"
-    && string.Join(",", FilesIn(logFolder, earlyUtc, behind)) == "log_20261207_002.log,log_20261207_001.log,log_20261206_001.log,log_20261206.log",
+    string.Join(",", FilesIn(logFolder, t0, ahead)) == "log_20261208.log,log_20261207_002.log,log_20261207_001.log,log_20261207.log"
+    && string.Join(",", FilesIn(logFolder, earlyUtc, behind)) == "log_20261207_002.log,log_20261207_001.log,log_20261207.log,log_20261206_001.log,log_20261206.log",
     string.Join(",", FilesIn(logFolder, t0, ahead)) + " / " + string.Join(",", FilesIn(logFolder, earlyUtc, behind)));
 
 // ---------------- Health: findings
@@ -752,7 +753,7 @@ var newestOwnName = LogReader.Newest(new[] { LogReader.FileLine("jellyfin_202612
 Check("log: the newest is a day's log whenever there is one, else the newest of the others", newestWithDay == "log_20261207.log" && newestOwnName == "jellyfin_20261207.log",
     $"{newestWithDay} / {newestOwnName}");
 Check("log: names rolled by another interval are Jellyfin's own, with no day to word them by; Health reads them",
-    intervalKinds == "server,server,server,server,server,server" && hourLine is { Kind: "server", Day: null } && HealthRules.LogFiles(otherIntervals.Select(n => LogReader.FileLine(n, 1, t0)).ToList(), t0, TimeZoneInfo.Utc).Count == otherIntervals.Length,
+    intervalKinds == "server,server,server,server,server,server" && hourLine is { Kind: "server", Day: null } && HealthRules.LogFiles(otherIntervals.Select(n => LogReader.FileLine(n, 1, t0)), t0, TimeZoneInfo.Utc).Count == otherIntervals.Length,
     $"{intervalKinds} / {hourLine.Kind} {hourLine.Day} {hourLine.Part}");
 var partLine = LogReader.FileLine("log_20261207_002.log", 1, t0);
 var otherLine = LogReader.FileLine("log_20261207_x.log", 1, t0);

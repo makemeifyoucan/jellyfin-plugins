@@ -137,14 +137,11 @@ public static partial class HealthRules
     }
 
     /// <summary>
-    /// Of the log folder's files, Jellyfin's own days' logs (<see cref="LogReader.DayLog"/>) that cover the last 24 hours,
-    /// newest first: for each day, the newest part of its log and the one before it. Once a day's log is full (at 100 MB,
-    /// Jellyfin.Server/Resources/Configuration/logging.json:30 in 12.4) the newest part holds the day's latest entries;
-    /// right after a roll it holds almost none, and the part before holds the errors written just before. Then those
-    /// of Jellyfin's own logs under another name (a logging.json of one's own: <see cref="LogReader.KindOf"/>) written in the
-    /// last 24 hours, newest first: also beside a day's log, which is there for a day after the log is given another name.
+    /// Of the log folder's files, those of Jellyfin's own logs with entries of the last 24 hours, newest first: each part
+    /// of its days' logs (<see cref="LogReader.DayLog"/>), and the logs under another name (a logging.json of one's own:
+    /// <see cref="LogReader.KindOf"/>) written since.
     /// </summary>
-    public static List<string> LogFiles(IReadOnlyCollection<LogFileLine> files, DateTime nowUtc, TimeZoneInfo zone)
+    public static List<LogFileLine> LogFiles(IEnumerable<LogFileLine> files, DateTime nowUtc, TimeZoneInfo zone)
     {
         // A file's date is the server's own (Serilog's daily roll goes by the local clock): the server's days from 24 hours
         // ago to now.
@@ -155,9 +152,8 @@ public static partial class HealthRules
             days.Add(day.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
         }
 
-        var parts = files.Where(f => f.Day is not null).ToLookup(f => f.Day);
-        var others = files.Where(f => f.Kind == "server" && f.ModifiedUtc >= nowUtc.AddHours(-24) && (f.Day is null || !days.Contains(f.Day)));
-        return days.SelectMany(day => parts[day].OrderByDescending(f => f.Part).Take(2)).Concat(LogReader.Ordered(others)).Select(f => f.Name).ToList();
+        return files.Where(f => f.Kind == "server" && ((f.Day is not null && days.Contains(f.Day)) || f.ModifiedUtc >= nowUtc.AddHours(-24)))
+            .OrderByDescending(f => f.ModifiedUtc).ThenByDescending(f => f.Day).ThenByDescending(f => f.Part).ToList();
     }
 
     internal static string Cut(string text, int max) => text.Length <= max ? text : text[..max] + "…";

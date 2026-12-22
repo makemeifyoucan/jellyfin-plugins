@@ -37,7 +37,7 @@ public sealed class HealthReport
     /// <summary>Gets or sets a value indicating whether the log couldn't be read: no file, none that could be opened, or another format. An empty one is only quiet.</summary>
     public bool LogUnread { get; set; }
 
-    /// <summary>Gets or sets a value indicating whether some of the last 24 hours wasn't read: only the end of a long file is, and only the newest of many.</summary>
+    /// <summary>Gets or sets a value indicating whether some of the last 24 hours wasn't read: only the end of a long file is, and of many files the newest.</summary>
     public bool LogCut { get; set; }
 
     public string? FfmpegPath { get; set; }

@@ -262,7 +262,7 @@ async function open(opts = {}) {
         if (/navigation/i.test(e.message)) { navigations.push(e.message); } else { errors.push(e.message); }
     });
     vc.on('error', e => errors.push(String(e)));
-    const query = opts.query || 'v=0.1.0.0&replace=1&card=1&reload=1';
+    const query = opts.query || 'v=0.1.0.0&replace=1&card=1&reload=1&s=srv1';
     const html = `<!DOCTYPE html><html><head><title>Dashboard</title><script defer src="http://srv/ServerControlInterface/sci.js?${query}"></script></head>
         <body><div id="reactRoot"><div id="dashboardPage"><button id="restart" type="button"><svg data-testid="RestartAltIcon"></svg>Restart</button>
         <button id="shutdown" type="button"><svg data-testid="PowerSettingsNewIcon"></svg>Shut down</button>
@@ -1188,7 +1188,7 @@ run(async () => {
             server.maint = { On: true, Message: 'Off', By: 'admin' };
             server.address = address;
             server.id = id;
-            const t = await open({ server, query: 'v=1&replace=1&card=1&reload=1&s=srv1' });
+            const t = await open({ server });
             await wait(60);
             const seen = [t.w.ServerControlInterface.state().admin, !!t.card(), server.requests.some(r => r.auth)].join();
             const restart = new t.w.XMLHttpRequest();
@@ -1205,7 +1205,7 @@ run(async () => {
         const server = makeServer();
         server.address = 'http://other:8096';
         server.id = 'srv2';
-        const t = await open({ server, query: 'v=1&replace=1&card=1&reload=1&s=srv1', session: { kind: 'restart', startedAt: Date.now() - 30000, phase: 'report', oldBoot: 'boot-0', seconds: 20, failed: null, stillWaiting: [] } });
+        const t = await open({ server, session: { kind: 'restart', startedAt: Date.now() - 30000, phase: 'report', oldBoot: 'boot-0', seconds: 20, failed: null, stillWaiting: [] } });
         await wait(600);
         check('multiserver: ...nor sent to ask what a restart did', !server.requests.some(r => r.auth), server.requests.filter(r => r.auth).map(r => r.url).join());
         await shut(t);

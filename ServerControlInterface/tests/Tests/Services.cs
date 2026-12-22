@@ -357,13 +357,14 @@ static class Services
 
         // No log read: said, not "no errors". An empty folder, and a log in another format (a logging.json of one's own).
         // One under another name than a day's log is read.
-        async Task<HealthReport> WithLog(string folder, string name, string? text)
+        async Task<HealthReport> WithLog(string folder, string name, string? text, DateTime? written = null)
         {
             var at = Path.Combine(root, folder);
             Directory.CreateDirectory(Path.Combine(at, "log"));
             if (text is not null)
             {
                 File.WriteAllText(Path.Combine(at, "log", name), text);
+                File.SetLastWriteTimeUtc(Path.Combine(at, "log", name), written ?? now);
             }
 
             return await Health(TwoCopies.PathsIn(at), NoPlugins, NoStorage).CheckAsync();
@@ -373,11 +374,7 @@ static class Services
         var none = await WithLog("log-none", string.Empty, null);
         var json = await WithLog("log-json", $"log_{day}.log", "{\"@t\":\"2026-12-07T08:00:00Z\",\"@l\":\"Error\",\"@m\":\"Failed\"}\n");
         var empty = await WithLog("log-empty", $"log_{day}.log", string.Empty);
-        var quiet = Path.Combine(root, "log-quiet", "log", "log_20250101.log");
-        Directory.CreateDirectory(Path.GetDirectoryName(quiet)!);
-        File.WriteAllText(quiet, Error(now.AddDays(-9), "ERR", "Long ago"));
-        File.SetLastWriteTimeUtc(quiet, now.AddDays(-9));
-        var nothingLately = await Health(TwoCopies.PathsIn(Path.Combine(root, "log-quiet")), NoPlugins, NoStorage).CheckAsync();
+        var nothingLately = await WithLog("log-quiet", "log_20250101.log", Error(now.AddDays(-9), "ERR", "Long ago"), now.AddDays(-9));
         check("health: a log with nothing in it, or none of the last 24 hours beside older ones (a server that logs only errors), is a quiet one, not one that couldn't be read",
             !empty.LogUnread && !nothingLately.LogUnread && nothingLately.LogErrors.Count == 0, $"{empty.LogUnread} {nothingLately.LogUnread}");
         var renamed = await WithLog("log-renamed", "jellyfin.log", Error(now.AddMinutes(-3), "ERR", "Under its own name"));
@@ -390,27 +387,37 @@ static class Services
         var older = Error(now.AddHours(-30), "INF", new string('x', 1000));
         var cut = await WithLog("log-cut", $"log_{day}.log", filler);
         var whole = await WithLog("log-whole", $"log_{day}.log", string.Concat(Enumerable.Repeat(older, (HealthService.LogTailBytes / older.Length) + 10)) + line);
-        // Rolled hourly by a logging.json of one's own: 24 files, of which no more is read together than of two days' logs.
-        for (var i = 0; i < 24; i++)
+        // One another program holds shut (as no other reader is let in): not an empty one.
+        HealthReport shut;
+        var shutLog = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "log-shut", "log")).FullName, $"log_{day}.log");
+        using (new FileStream(shutLog, FileMode.Create, FileAccess.Write, FileShare.None))
         {
-            await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(root, "log-hourly", "log")).FullName, $"jellyfin-{i:00}.log"),
-                Error(now.AddHours(-2), "ERR", "Before what is read") + string.Concat(Enumerable.Repeat(line, 1000)) + Error(now.AddHours(-1), "ERR", "At the end"));
+            shut = await Health(TwoCopies.PathsIn(Path.Combine(root, "log-shut")), NoPlugins, NoStorage).CheckAsync();
         }
 
-        var hourly = await Health(TwoCopies.PathsIn(Path.Combine(root, "log-hourly")), NoPlugins, NoStorage).CheckAsync();
-        check("health: of many logs, the end of each is read", hourly.LogCut && string.Join(",", hourly.LogErrors.Select(g => $"{g.Message} x{g.Count}")) == "At the end x24",
-            hourly.LogCut + " " + string.Join(",", hourly.LogErrors.Select(g => $"{g.Message} x{g.Count}")));
-        // Rolled by the minute: more files than are read, which is said.
+        check("health: an empty log that can't be opened is one that couldn't be read", shut.LogUnread, null);
+
+        // Rolled hourly by a logging.json of one's own: 24 files of 1 MB, of which the newest 16 MB are read.
+        HealthReport hourly = new();
+        for (var i = 23; i >= 0; i--)
+        {
+            hourly = await WithLog("log-hourly", $"jellyfin-{i:00}.log", Error(now.AddHours(-i), "ERR", i < 12 ? "Lately" : i > 20 ? "Long since" : "Between") + string.Concat(Enumerable.Repeat(line, 1000)), now.AddHours(-i));
+        }
+
+        var hourlyErrors = string.Join(",", hourly.LogErrors.Select(g => $"{g.Message} x{g.Count}"));
+        check("health: of many logs, the newest are read, and that some weren't is said", hourly.LogCut && hourlyErrors.StartsWith("Lately x12,Between x", StringComparison.Ordinal) && !hourlyErrors.Contains("Long since", StringComparison.Ordinal),
+            hourly.LogCut + " " + hourlyErrors);
+        // Rolled by the minute: many small files, all read.
         var minutes = Directory.CreateDirectory(Path.Combine(root, "log-minutes", "log")).FullName;
-        for (var i = 0; i < 60; i++)
+        for (var i = 0; i < 300; i++)
         {
             var file = Path.Combine(minutes, $"jellyfin-{i:00}.log");
-            File.WriteAllText(file, Error(now.AddMinutes(-i), i > 55 ? "FTL" : "INF", "Minute"));
+            File.WriteAllText(file, Error(now.AddMinutes(-i), i == 299 ? "FTL" : "INF", "Minute"));
             File.SetLastWriteTimeUtc(file, now.AddMinutes(-i));
         }
 
         var byMinute = await Health(TwoCopies.PathsIn(Path.Combine(root, "log-minutes")), NoPlugins, NoStorage).CheckAsync();
-        check("health: more log files than are read: said to be cut, as an error in the others would be missing", byMinute.LogCut && !byMinute.LogUnread, $"{byMinute.LogCut} {byMinute.LogUnread}");
+        check("health: a log rolled by the minute: every file of the day is read", !byMinute.LogCut && byMinute.LogFatal == 1, $"{byMinute.LogCut} {byMinute.LogFatal}");
         check("health: a log read only from part-way through the last 24 hours is said to be; one whose part left out is older isn't", cut.LogCut && !whole.LogCut && !rolled.LogCut, $"{cut.LogCut} {whole.LogCut}");
 
         // A noisy day: a fatal error in the morning, then more distinct errors than the page lists. The fatal error is
@@ -432,18 +439,20 @@ static class Services
         // while the cache folder is there. A library's folder that isn't there is.
         var cacheRoot = Path.Combine(root, "cache");
         Directory.CreateDirectory(cacheRoot);
+        FolderStorageInfo NotMeasured(string path) => new() { Path = path, ResolvedPath = path, FreeSpace = -1, UsedSpace = -1 };
         FolderStorageInfo At(string path) => new() { Path = path, ResolvedPath = path, FreeSpace = 100 * HealthRules.GB, UsedSpace = 100 * HealthRules.GB, DeviceId = "disk" };
         ISystemManager Folders(string cache)
         {
             var storage = Storage();
             storage.CacheFolder = At(cache);
-            storage.ImageCacheFolder = new() { Path = Path.Combine(cache, "images"), ResolvedPath = Path.Combine(cache, "images"), FreeSpace = -1, UsedSpace = -1 }; // not there: as Jellyfin measures it
+            storage.ImageCacheFolder = NotMeasured(Path.Combine(cache, "images")); // not there: as Jellyfin measures it
             storage.Libraries = new[] { new LibraryStorageInfo { Id = Guid.NewGuid(), Name = "Shows", Folders = new[] { At(Path.Combine(root, "shows")) } } };
             return Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? storage : null);
         }
+
         // A folder that is there, whose free space the system doesn't give (Jellyfin then sends -1): listed as such.
         var unmeasured = Storage();
-        unmeasured.CacheFolder = new() { Path = cacheRoot, ResolvedPath = cacheRoot, FreeSpace = -1, UsedSpace = -1 };
+        unmeasured.CacheFolder = NotMeasured(cacheRoot);
         var unmeasuredReport = await Health(TwoCopies.PathsIn(root), NoPlugins, Fake<ISystemManager>.Of((m, _) => m.Name == nameof(ISystemManager.GetSystemStorageInfo) ? unmeasured : null)).CheckAsync(false);
         check("health: a folder whose free space isn't known is listed as such, on no disk and not missing",
             unmeasuredReport.Unmeasured.Select(f => f.Label).SequenceEqual(["Cache"]) && unmeasuredReport.Disks.Count == 0 && unmeasuredReport.Missing.Count == 0, null);

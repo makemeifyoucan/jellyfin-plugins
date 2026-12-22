@@ -1182,10 +1182,10 @@
     function signInNotice() {
         clearTimeout(noticeTimer);
         var n = ++noticeLooks; // only the latest look's answer counts: an older one could bring back what a newer one ended
-        if (document.hidden || !client()) {
+        if (!OPT.maint || document.hidden || !client()) {
             return; // shown, or with jellyfin-web's client there, it looks at once
         }
-        if (!OPT.maint || !noticeFits()) {
+        if (!noticeFits()) {
             removeNotice(); // again on the next page (prepare)
             return;
         }

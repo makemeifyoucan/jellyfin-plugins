@@ -454,12 +454,13 @@ static class TwoCopies
         return web;
     }
 
+    // The server's id in Host's.
+    internal const string ServerId = "0123456789abcdef0123456789abcdef";
+
     // A server with the given copies registered as Jellyfin registers them, Jellyfin's services faked, serving the web
     // folder as Jellyfin does (its response compression, /web/ as index.html, no-cache). What `outside` registers goes in
     // ahead of the copies, what `inside` registers after them: a startup filter registered first wraps the ones after it.
     // IndexPage and MaintenanceGate use it too.
-    internal const string ServerId = "0123456789abcdef0123456789abcdef";
-
     internal static async Task<(WebApplication App, string Url)> Host(string web, IApplicationPaths paths, IPluginManager manager, Assembly[] copies, Action<IServiceCollection>? outside = null,
         Action<IServiceCollection>? inside = null)
     {

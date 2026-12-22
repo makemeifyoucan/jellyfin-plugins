@@ -34,11 +34,8 @@ public sealed class HealthService : IHostedService, IDisposable
     /// <summary>The most of each log file read, from its end.</summary>
     public const int LogTailBytes = 4 * 1024 * 1024;
 
-    /// <summary>The most read of all of them together: the two newest parts of two days' logs in full, or a little of each of many.</summary>
+    /// <summary>The most read of all of them together, the newest first.</summary>
     public const int LogTotalBytes = 4 * LogTailBytes;
-
-    /// <summary>The most log files read, the newest: more than a day's of hourly ones; of ones by the minute, a part of the day.</summary>
-    public const int MostLogFiles = 50;
 
     /// <summary>How often the alerts' check runs; the first is a minute after Jellyfin starts.</summary>
     public static readonly TimeSpan AlertsEvery = TimeSpan.FromMinutes(5);
@@ -369,7 +366,7 @@ public sealed class HealthService : IHostedService, IDisposable
             var read = await log.ConfigureAwait(false);
             report.LogErrors = read.Groups.Take(50).ToList();
             report.LogFatal = read.Groups.Sum(g => g.FatalCount); // counted before the list is cut
-            report.LogUnread = read.InDoubt && !read.AnyEntry;
+            report.LogUnread = read.Unread;
             report.LogCut = read.Cut;
         }
 
@@ -449,48 +446,55 @@ public sealed class HealthService : IHostedService, IDisposable
         return list;
     }
 
+    // The newest 16 MB of the last 24 hours' logs, of each file at most its last 4 MB.
     private LogRead ReadLog(DateTime nowUtc)
     {
-        var names = new List<string>();
-        var read = new LogRead();
+        var files = new List<LogFileLine>();
         try
         {
-            var files = LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server").ToList();
-            names = HealthRules.LogFiles(files, nowUtc, TimeZoneInfo.Local);
-            read.InDoubt = files.Count == 0; // a server that logs too little to write one a day still has older ones
+            files = LogReader.Files(_paths.LogDirectoryPath, n => LogReader.KindOf(n) == "server").ToList();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogDebug(ex, "Server Control Interface: couldn't list {Path}", _paths.LogDirectoryPath);
-            read.InDoubt = true;
         }
 
-        if (names.Count > MostLogFiles)
+        var read = new LogRead();
+        var chosen = new List<(string Name, long Most)>();
+        long left = LogTotalBytes;
+        foreach (var file in HealthRules.LogFiles(files, nowUtc, TimeZoneInfo.Local))
         {
-            names.RemoveRange(MostLogFiles, names.Count - MostLogFiles);
-            read.Cut = true;
+            if (left <= 0)
+            {
+                read.Cut = true;
+                break;
+            }
+
+            chosen.Add((file.Name, Math.Min(LogTailBytes, left)));
+            left -= Math.Min(LogTailBytes, file.Size);
         }
 
-        read.Groups = HealthRules.ScanLog(LogLines(names, nowUtc.AddHours(-24), read), nowUtc.AddHours(-24));
+        read.Groups = HealthRules.ScanLog(LogLines(chosen, nowUtc.AddHours(-24), read), nowUtc.AddHours(-24));
+        // No entry is no news only when that is sure: there is a log (maybe an older one: a server that logs only errors),
+        // and each file of these hours was read and is empty.
+        read.Unread = !read.AnyEntry && (files.Count == 0 || read.Empty < chosen.Count);
         return read;
     }
 
-    // The files' lines, the oldest file first, read as the scan asks for them: up to a few megabytes a file, not kept.
-    // Noted in read: whether any line was an entry, whether there was anything else, and whether a file read from the middle
-    // began within the time asked for.
-    private IEnumerable<string> LogLines(List<string> names, DateTime sinceUtc, LogRead read)
+    // The files' lines, the oldest file first, read as the scan asks for them, not kept. Noted in read: whether any was an
+    // entry, how many files were empty, and whether one read from the middle began within the time asked for.
+    private IEnumerable<string> LogLines(List<(string Name, long Most)> files, DateTime sinceUtc, LogRead read)
     {
-        var most = Math.Min(LogTailBytes, LogTotalBytes / Math.Max(1, names.Count));
-        foreach (var name in Enumerable.Reverse(names))
+        foreach (var (name, most) in Enumerable.Reverse(files))
         {
             var path = Path.Combine(_paths.LogDirectoryPath, name);
             using var reader = OpenTail(path, most, out var cut);
             if (reader is null)
             {
-                read.InDoubt = true;
                 continue;
             }
 
+            var empty = true;
             var started = false; // an entry seen in this file: from then on, no line is matched here
 
             while (true)
@@ -508,17 +512,17 @@ public sealed class HealthService : IHostedService, IDisposable
 
                 if (line is null)
                 {
+                    read.Empty += empty ? 1 : 0;
                     break;
                 }
 
+                empty &= line.Length == 0;
                 if (!started && LogReader.TimeOf(line) is { } at)
                 {
                     started = true;
                     read.AnyEntry = true;
                     read.Cut |= cut && at > sinceUtc;
                 }
-
-                read.InDoubt |= !started && line.Length > 0;
 
                 yield return line;
             }
@@ -527,7 +531,7 @@ public sealed class HealthService : IHostedService, IDisposable
 
     // Jellyfin keeps writing the file: read it shared, only its end (cut: it holds more). Null when it's
     // gone or can't be read.
-    private StreamReader? OpenTail(string path, int most, out bool cut)
+    private StreamReader? OpenTail(string path, long most, out bool cut)
     {
         cut = false;
         FileStream? stream = null;
@@ -567,8 +571,9 @@ public sealed class HealthService : IHostedService, IDisposable
 
         public bool AnyEntry { get; set; }
 
-        // No log at all, one that couldn't be opened, or text that was no entry: an empty log is only a quiet one.
-        public bool InDoubt { get; set; }
+        public int Empty { get; set; }
+
+        public bool Unread { get; set; }
 
         public bool Cut { get; set; }
     }
