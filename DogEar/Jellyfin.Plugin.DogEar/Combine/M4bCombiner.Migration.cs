@@ -162,8 +162,8 @@ public sealed partial class M4bCombiner
     }
 
     // The migration stays on file until everything has moved, so a server stopped part way, or a failure, leaves it for
-    // the next start or rebuild. Every step may run twice; the listeners' places, which a second run would take back to
-    // where they were recorded, leave the list one by one. Whether it was applied, by this call.
+    // the next start or rebuild. Every step may run twice, what was moved from the record leaving it (MoveEach). Whether it
+    // was applied, by this call.
     private async Task<bool> ApplyAsync(PendingMigration m, Book book)
     {
         lock (_pendingLock)
@@ -202,6 +202,26 @@ public sealed partial class M4bCombiner
         return moved;
     }
 
+    // Each recorded entry leaves the list once moved: a later run doesn't undo what its listener did since. The lists are
+    // changed under _pendingLock only: OnFavoriteSaved changes one too, and SavePending reads them.
+    private void MoveEach<T>(ICollection<T> left, Action<T> move)
+    {
+        List<T> todo;
+        lock (_pendingLock)
+        {
+            todo = left.ToList();
+        }
+
+        foreach (var entry in todo)
+        {
+            move(entry);
+            lock (_pendingLock)
+            {
+                left.Remove(entry);
+            }
+        }
+    }
+
     private async Task MoveToNewFilesAsync(PendingMigration m, Book book)
     {
         var kept = book.Files.Select(f => f.Id).ToHashSet();
@@ -213,14 +233,14 @@ public sealed partial class M4bCombiner
         if (m.EachOnItsOwn)
         {
             var paths = book.Files.Select(f => f.Path).ToList();
-            foreach (var p in m.Played.Where(p => p.FileIndex >= 0 && p.FileIndex < m.Paths.Count))
+            MoveEach(m.Played, p =>
             {
-                var at = paths.IndexOf(m.Paths[p.FileIndex]);
+                var at = p.FileIndex >= 0 && p.FileIndex < m.Paths.Count ? paths.IndexOf(m.Paths[p.FileIndex]) : -1;
                 if (at >= 0 && !m.OldFileIds.Contains(book.Files[at].Id))
                 {
                     WatchSync.PushPlayed(_users, _userData, _books.LiveItem, _logger, p.UserId, book.Files[at], p.PlayCount, p.LastPlayedUtc);
                 }
-            }
+            });
         }
 
         // A file kept as it was (already in the format) is in both lists: its entries stay, and the place set here is
@@ -229,7 +249,7 @@ public sealed partial class M4bCombiner
         // started it (Continue Listening and Listen again go by it). A time that isn't known (a book Jellyfin marks
         // played without a date, which older versions recorded as year 1) stays not known, so the book sorts last as it
         // did before, and Jellyfin's date isn't set from it (WatchSync).
-        foreach (var p in m.Positions.ToList())
+        MoveEach(m.Positions, p =>
         {
             var (index, pos) = p.Finished ? (book.Files.Count - 1, book.Files[^1].RunTimeTicks ?? 0) : book.Locate(p.BookPositionTicks);
             var file = book.Files[index];
@@ -239,25 +259,12 @@ public sealed partial class M4bCombiner
             _store.Set(p.UserId, file.Id, pos, p.Finished, book.KeyAt(index), at);
             _store.Remove(p.UserId, gone);
             WatchSync.Push(_users, _userData, _books.LiveItem, _logger, p.UserId, file, new TrackedPosition { P = p.Finished ? 0 : pos, F = p.Finished, T = at });
-            lock (_pendingLock)
-            {
-                m.Positions.Remove(p);
-            }
-        }
+        });
 
         // A book that kept its id (several files, each converted) kept its favourites, and one taken off meanwhile stays off.
         if (book.Id != m.OldBookId)
         {
-            List<Guid> favorites;
-            lock (_pendingLock)
-            {
-                favorites = m.Favorites.ToList(); // OnFavoriteSaved changes it
-            }
-
-            foreach (var userId in favorites)
-            {
-                WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, userId, book.Representative);
-            }
+            MoveEach(m.Favorites, userId => WatchSync.PushFavorite(_users, _userData, _books.LiveItem, _logger, userId, book.Representative));
         }
 
         MoveBookmarks(m, book);

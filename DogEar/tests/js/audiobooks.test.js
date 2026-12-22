@@ -1966,6 +1966,27 @@ run(async () => {
         w.close();
     }
 
+    {
+        // Pause pressed (the player says so), DogEar's look at it failing
+        const { w, hub, player } = await setup('#/home');
+        await addAudio(w, multiFiles[0].ItemId, 10);
+        await wait(1300);
+        const errors = [], element = hub.element;
+        w.addEventListener('error', e => errors.push(e.message));
+        let after = 0, threw = 0, thrown = null;
+        w.Events.on(player, 'pause', () => { after++; });
+        hub.element = () => { threw++; hub.element = element; throw new Error('a wrapper failed'); };
+        try {
+            w.Events.trigger(player, 'pause');
+        } catch (e) {
+            thrown = e.message;
+        }
+        await wait(50);
+        check('an error as the player says it is paused: the player\'s other listeners still hear it, and it is reported', threw === 1 && thrown === null && after === 1
+            && errors.some(m => /a wrapper failed/.test(m)), { threw, thrown, after, errors });
+        w.close();
+    }
+
     // ---------------- a request that throws before it goes out (ApiClient's getUrl with no server address yet, another
     // script's wrapper): what waits for its answer isn't left waiting. The settings are asked for again, and the rows come
     {
@@ -9223,7 +9244,7 @@ run(async () => {
         await waitFor(() => calls.some(c => c.path === 'Audiobooks/Diagnostics'));
         const report = calls.find(c => c.path === 'Audiobooks/Diagnostics');
         check('an error as a book stops: jellyfin-web goes on with the stop, and the error is in the diagnostics', threw === 1 && heard.length === 1 && pm.getCurrentPlayer() === null
-            && !!report && /playback stop.*a wrapper failed/.test(JSON.stringify(report.body.Events)), { threw, heard, report: report && report.body.Events.slice(-6) });
+            && !!report && /playbackstop.*a wrapper failed/.test(JSON.stringify(report.body.Events)), { threw, heard, report: report && report.body.Events.slice(-6) });
         w.close();
     }
 

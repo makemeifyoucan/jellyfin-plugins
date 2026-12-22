@@ -192,7 +192,7 @@
         var finalAt = null;       // stopped: where in the file it stopped (ms), until the next file plays
         var stopping = false;
         var pausedAt = 0;         // when the listener paused (smart rewind)
-        var heard = false;        // the stream has played
+        var heard = false;        // the file has played (kept from one of its streams to the next)
         var errorsLive = false;   // the element's errors are reported once it has started (before, play() rejects)
         var failStart = null;     // until then: rejects the play() of the stream starting (see onError)
         var cutShort = null;      // {id, ms}: where the last stream cut short ended (see ended)
@@ -309,7 +309,7 @@
                     // asks for a new one at a seek, smart rewind's included, and a retry (changeStream), and its play()
                     // would undo the Pause (dogear-pause-lost-at-stream-change). No break for smart rewind before the
                     // start has played: nothing was heard, and the server has stepped its place back already
-                    pausedAt = heard || streamChange(opts) ? Date.now() : 0;
+                    pausedAt = heard ? Date.now() : 0;
                     startPaused = true;
                 }
                 fire('pause');
@@ -714,7 +714,8 @@
             startSeek = false;
             finalAt = null;
             pausedAt = streamChange(streamInfo) && startPaused ? pausedAt : 0; // kept paused: its break goes on
-            errorsLive = heard = false;
+            errorsLive = false;
+            heard = heard && streamChange(streamInfo);
             streamStarting(streamInfo);
             var start = startsAsked;
             if (cutShort && (!streamInfo.item || cutShort.id !== streamInfo.item.Id)) {

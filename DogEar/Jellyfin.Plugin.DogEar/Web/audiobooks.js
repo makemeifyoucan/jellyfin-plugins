@@ -336,12 +336,17 @@
 
     // ---- the player and the book: helpers that several playback sections use
 
-    // Events jellyfin-web's Events fires on DogEar's player (not on its element: onPlayer).
-    function onPlayerEvents(player, types, fn) {
+    // Events jellyfin-web's Events fires on its playbackManager or DogEar's player (not on the player's element: onPlayer).
+    // It calls each handler without a catch (utils/events.ts 12.4 line 41), a stop's before it goes on to the next item or
+    // lets the player go (playbackmanager.js 12.4 lines 3581-3608), a change of device's from inside its own start of
+    // playback, before it reports the start (setCurrentPlayerInternal, 953-981): an error stays out of it.
+    function onEvents(target, types, fn) {
         var events = jellyfin('events') || window.Events;
         if (events) {
             types.forEach(function (type) {
-                events.on(player, type, fn);
+                events.on(target, type, function (e, info) {
+                    safely(type, function () { fn(e, info); });
+                });
             });
         }
     }
@@ -1074,33 +1079,24 @@
     // on to that item itself: creditsEnd). (When another player takes the next item, jellyfin-web sends this stop again
     // as it goes on, naming its queue entry, which has no Id: read as nothing next here, a stop already handled.)
     function hookPlaybackEvents(pm) {
-        var events = jellyfin('events') || window.Events;
-        if (!events) {
-            return;
-        }
-        ['playbackstart', 'playbackcancelled', 'playbackerror'].forEach(function (type) {
-            events.on(pm, type, tickSoon);
-        });
-        // jellyfin-web calls each handler without a catch (utils/events.ts 12.4 line 41), a stop's before it goes on to the
-        // next item or lets the player go (playbackmanager.js 12.4 lines 3581-3608), a device's from inside its own start
-        // of playback, before it reports the start (setCurrentPlayerInternal, 953-981): an error stays out of it.
-        events.on(pm, 'playbackstart', function () {
+        onEvents(pm, ['playbackstart', 'playbackcancelled', 'playbackerror'], tickSoon);
+        onEvents(pm, ['playbackstart'], function () {
             upNextQueue = null; // a play can replace Jellyfin's queue without a word to the player (see upNextFree)
-            safely('playback start', stopDropped);
+            stopDropped();
         });
         // Jellyfin's choice of device (its cast menu, autocast.js at sign-in, the device controlled from here gone): the
         // device controlled from here follows at once, hidden page or not.
-        events.on(pm, 'playerchange', function () {
+        onEvents(pm, ['playerchange'], function () {
             if (cfg) {
-                safely('device change', watchRemote);
+                watchRemote();
             }
         });
-        events.on(pm, 'playbackstop', function (e, info) {
+        onEvents(pm, ['playbackstop'], function (e, info) {
             var player = hub.player;
             if (player && info && info.player && info.player !== player) {
                 return; // another player's (a video, music, a cast)
             }
-            safely('playback stop', function () {
+            try {
                 var queued = queuedAfter(info && info.nextItem);
                 if (!nextHere(info)) {
                     fileEnded = false;
@@ -1111,9 +1107,10 @@
                         bookEnded(true); // it plays here (another book's file): the book that ended is only marked finished
                     }
                 }
-            });
-            state.endedBook = null; // the end the player told of belongs to this stop
-            tickSoon();
+            } finally {
+                state.endedBook = null; // the end the player told of belongs to this stop
+                tickSoon();
+            }
         });
     }
 
@@ -1694,7 +1691,7 @@
     // (upNextFree), at once while it counts down; otherwise when it would start. Hooked as the player is ready (it is
     // made once a page). A repeat mode set is noted for a start's put-back too (putBackRepeat).
     function watchQueue(player) {
-        onPlayerEvents(player, ['playlistitemadd', 'playlistitemremove', 'playlistitemmove', 'repeatmodechange',
+        onEvents(player, ['playlistitemadd', 'playlistitemremove', 'playlistitemmove', 'repeatmodechange',
             'shufflequeuemodechange'], function (e) {
             if (e && e.type === 'repeatmodechange') {
                 var pm = playbackManager(); // the listener's or a put-back; a new queue's reset is silent
@@ -2572,7 +2569,7 @@
     // here while no element holds a file and a change is under way, from the player's state (it fires pause on every
     // element pause too, which look follows), and kept for a start of DogEar's on its way, as pauseBetween's.
     function watchPauseBetween(player) {
-        onPlayerEvents(player, ['pause', 'unpause'], function () {
+        onEvents(player, ['pause', 'unpause'], function () {
             if (audioEl() || !switching()) {
                 return; // look follows the element
             }

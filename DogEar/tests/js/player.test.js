@@ -1504,6 +1504,24 @@ run(async () => {
         done(t, 'rewind paused before the start');
     }
     {
+        // ... the file's first stream refused before it played, and jellyfin-web's retry the one paused as it loads.
+        const A = book('a1', 30);
+        const t = await setup({ items: { a1: A }, durationOf: () => null });
+        t.media.playRejects = url => (isStatic(url) ? 'NotSupportedError' : null);
+        t.pm.play({ items: [A], startPositionTicks: 10 * MIN });
+        await turns();
+        const el = t.el(), retried = t.pm.streamInfos.length === 2 && last(t.pm.streamInfos).playMethod === 'Transcode';
+        t.player.pause();
+        await turns();
+        t.media.metadata(el, Infinity);
+        await turns();
+        t.clock(120000);
+        t.player.unpause();
+        await turns();
+        check('rewind (paused as the first stream\'s retry loads): none, nothing heard yet', retried && el.paused === false && t.rec.rewindAsked.length === 0, { retried, asked: t.rec.rewindAsked });
+        done(t, 'rewind paused in a retry');
+    }
+    {
         // Paused, its stream fails and jellyfin-web sets another, a direct one this time: the element's own seek to the
         // start is no seek of the listener's, so the break since the pause still counts.
         const A = book('a1', 30);

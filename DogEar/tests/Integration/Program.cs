@@ -7322,6 +7322,7 @@ var halfwayOld = Guid.NewGuid();
 var halfwayOldKeys = new List<FileKey?> { new FileKey(77, "Part Way.mp3") };
 var halfwayMigration = new M4bCombiner.PendingMigration { NewPath = halfwayFile, NewPaths = new() { halfwayFile }, OldBookId = halfwayOld, OldFileIds = new() { Guid.NewGuid() }, OldKeys = halfwayOldKeys };
 halfwayMigration.Positions.Add(new M4bCombiner.PendingPosition { UserId = halfwayListener, BookPositionTicks = TimeSpan.FromMinutes(2).Ticks, LastActivityUtc = DateTime.UtcNow.AddMinutes(-5) });
+halfwayMigration.Favorites.Add(user.Id);
 store.SaveSettings(halfwayListener, halfwayOld, 1.4, null, null, null);
 BookOverride HalfwayEdit(int file) => new() { Chapters = new ChapterEdit { Files = halfwayOldKeys.ToList(), Titles = new() { [file] = "Renamed" } } };
 overrides.Update(halfwayBook.Key, _ => HalfwayEdit(7));
@@ -7335,17 +7336,20 @@ async Task<int> ApplyHalfway()
 }
 
 var halfwayFirst = await ApplyHalfway();
-var halfwayKept = Directory.EnumerateFiles(halfwayData, "combine-pending.json", SearchOption.AllDirectories).Any(f => File.ReadAllText(f).Contains(halfwayOld.ToString(), StringComparison.Ordinal));
+var halfwayKept = ReadOnce<List<M4bCombiner.PendingMigration>>(PathsAt(halfwayData), "combine-pending.json")?.Any(p => p.OldBookId == halfwayOld) == true;
 var halfwayMoved = store.Get(halfwayListener, halfwayItem.Id)?.P;
 store.Set(halfwayListener, halfwayItem.Id, TimeSpan.FromMinutes(6).Ticks, false); // heard on in the new file
+var halfwayFavorite = userData.GetValueOrDefault((user.Id, halfwayItem.Id)) is { IsFavorite: true };
+SetFavorite(user, halfwayItem, false); // and no favourite any more
 overrides.Update(halfwayBook.Key, _ => HalfwayEdit(0));
 var halfwaySecond = await ApplyHalfway();
-var halfwayGone = !Directory.EnumerateFiles(halfwayData, "combine-pending.json", SearchOption.AllDirectories).Any();
+var halfwayGone = !File.Exists(DataFile(halfwayData, "combine-pending.json"));
 await halfwayCombiner.StopAsync(default);
 Release(halfwayCombiner);
-Check("migration: one that fails part way isn't thrown away: kept on file, finished at the next rebuild, a place heard on since kept",
+Check("migration: one that fails part way isn't thrown away: kept on file, finished at the next rebuild, a place heard on and a favourite taken off since kept",
     halfwayFirst == 0 && halfwayKept && halfwayMoved == TimeSpan.FromMinutes(2).Ticks && halfwaySecond == 1 && halfwayGone
-    && store.Get(halfwayListener, halfwayItem.Id)?.P == TimeSpan.FromMinutes(6).Ticks && store.GetSettings(halfwayListener, halfwayItem.Id).Book.Speed == 1.4,
+    && store.Get(halfwayListener, halfwayItem.Id)?.P == TimeSpan.FromMinutes(6).Ticks && store.GetSettings(halfwayListener, halfwayItem.Id).Book.Speed == 1.4
+    && halfwayFavorite && userData.GetValueOrDefault((user.Id, halfwayItem.Id)) is { IsFavorite: false },
     $"{halfwayFirst} {halfwayKept} {halfwayMoved} {halfwaySecond} {halfwayGone} {store.Get(halfwayListener, halfwayItem.Id)?.P}");
 overrides.Update(halfwayBook.Key, _ => new BookOverride());
 
