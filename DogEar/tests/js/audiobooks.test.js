@@ -8930,10 +8930,9 @@ run(async () => {
         await wait(2000);
         check('the series row on a book\'s page: an older answer coming last isn\'t drawn over the newer one', asked === 3 && /Ascension 3/.test(newer) && /Ascension 3/.test(row()),
             { asked, newer, last: row(), favorite: calls.some(c => c.type === 'FAVORITE') });
-        let scrolls = 0;
-        doc.querySelector('.abp-book .abp-series-row .abp-scroller').scrollBy = () => { scrolls++; };
+        const scrolls = countCalls(doc.querySelector('.abp-book .abp-series-row .abp-scroller'), 'scrollBy');
         doc.querySelector('.abp-book .abp-series-row [data-scroll="1"]').click();
-        check('...: drawn twice (what it last showed, then the answer), its arrow scrolls it once', scrolls === 1, scrolls);
+        check('...: drawn twice (what it last showed, then the answer), its arrow scrolls it once', scrolls() === 1, scrolls());
         w.close();
     }
 
@@ -10051,6 +10050,12 @@ run(async () => {
         check('...: Jellyfin\'s page scrolled on, then Forward and Back: where it was last', shown() === '' && y === 900, { shown: shown(), y });
         w.close();
     }
+    const openBook2 = async doc => { // its page, from the library page
+        await wait(900);
+        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
+        await wait(300);
+        doc.querySelector('.abp-browser [data-book="book2"] .cardImageContainer').click();
+    };
     {
         // The same, near the bottom of a book's page whose later parts (the books missing from its series) come in an
         // answer of their own: reopened, it is drawn with what they last showed, as long as it was.
@@ -10062,10 +10067,7 @@ run(async () => {
         let y = 0;
         Object.defineProperty(w, 'scrollY', { configurable: true, get: () => y });
         w.scrollTo = (x, to) => { y = Math.min(to, rows() ? 900 : 300); };
-        await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(300);
-        doc.querySelector('.abp-browser [data-book="book2"] .cardImageContainer').click();
+        await openBook2(doc);
         await waitFor(() => rows() === 1, 5000);
         y = 700;
         w.history.pushState({ usr: null, key: 'elsewhere' }, '', '#/movies');
@@ -10095,10 +10097,7 @@ run(async () => {
             api.getJSON = url => (hold && /Series\/Missing/.test(url) ? new Promise(() => {}) : getJSON(url));
         } });
         const rows = () => doc.querySelectorAll('.abp-book .abp-missing-row').length;
-        await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(300);
-        doc.querySelector('.abp-browser [data-book="book2"] .cardImageContainer').click();
+        await openBook2(doc);
         await waitFor(() => rows() === 1, 3000);
         const had = rows();
         w.history.pushState({ usr: null, key: 'login' }, '', '#/login');
@@ -10124,10 +10123,7 @@ run(async () => {
             }
             return getJSON(url).then(a => (out && /Audiobooks\/Books\/book2(\?|$)/.test(url) ? Object.assign({}, a, { Book: Object.assign({}, a.Book, { Series: null }) }) : a));
         };
-        await wait(900);
-        doc.querySelector('.abp-shelf-ra [data-act="browse"]').click();
-        await wait(300);
-        doc.querySelector('.abp-browser [data-book="book2"] .cardImageContainer').click();
+        await openBook2(doc);
         await wait(500);
         out = true;
         doc.querySelector('.abp-book [data-act="favorite"]').click(); // drawn again
