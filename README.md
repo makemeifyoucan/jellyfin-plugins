@@ -8,7 +8,7 @@ app, which loads the same web client.
 | [DogEar](DogEar/README.md) | Turns a Books library into an audiobook player: progress per book, chapters, a player with speed, sleep timer and bookmarks, home rows, and metadata from Audible, iTunes, Open Library and Google Books without accounts or API keys. Called Audiobooks before it was published. |
 | [Web Client Fixes](WebClientFixes/README.md) | Works around bugs in Jellyfin's web client until Jellyfin fixes them, for all media. Each fix has its own switch. DogEar recommends it. |
 | [Home Load Probe](HomeLoadProbe/README.md) | Times how long the home screen takes to load on each device, to compare with and without other plugins. Off until you switch it on. |
-| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. *Sessions* shows who plays what and how (converting and why), the server's load, and stops playback or messages everyone; *Server health* reports low disks, missing library folders, failed plugins and tasks, crashes and errors in the log; *Server log* searches, filters and follows the log, each error with its exception; *Updates* lists newer versions of Jellyfin and of each plugin, with what changed, and installs a plugin's when you say so. *Maintenance mode* lets only administrators in while you work, and shows everyone else your message. |
+| [Server Control Interface](ServerControlInterface/README.md) | Admin control from the dashboard. Its Restart dialog restarts now, when nobody is watching, after warning viewers, or at a set time. A card in the corner follows every restart until Jellyfin is back, and says whether every plugin loaded. *Sessions* shows who plays what and how (converting and why), the server's load, and stops playback or messages everyone; *Server health* reports low disks, missing library folders, failed plugins and tasks, crashes and errors in the log; *Server log* searches, filters and follows the log, each error with its exception; *Updates* lists newer versions of Jellyfin and of each plugin you installed, with what changed or its release notes, and installs a plugin's when you say so. *Maintenance mode* lets only administrators in while you work, and shows everyone else your message. |
 
 The versions below 1.0 are new to the public: please report what goes wrong.
 
@@ -20,9 +20,9 @@ In Jellyfin, open **Dashboard › Plugins › Manage Repositories** and add a re
 https://raw.githubusercontent.com/makemeifyoucan/jellyfin-plugins/main/manifest.json
 ```
 
-Then install the plugins you want on Jellyfin's **Plugins** page (under *Available*) and restart Jellyfin. A plugin's
-newer versions are listed on its own page there, under *Revision History*; Server Control Interface's *Updates* page
-lists every plugin's.
+Then install the plugins you want on Jellyfin's **Plugins** page (under *Available*) and restart Jellyfin. Jellyfin's
+scheduled task *Update Plugins* then installs newer versions by itself, unless you remove its schedule; each plugin's own
+page there lists its versions under *Revision History*.
 
 To install by hand instead, download a plugin's zip from the Releases page (each plugin version is its own release,
 for example *DogEar 0.5.0.0*), unzip it into a new folder in Jellyfin's
@@ -33,8 +33,8 @@ plugin's README has the details.
 
 - Your server contacts others for two plugins only:
   - DogEar's metadata, from Audible, Audnexus, iTunes, Open Library and Google Books:
-    - A book's title and author go to the sources listed in its settings, to match the book: after a library scan, once a
-      day, when a book is new or refreshed, and in Identify (there, what you type).
+    - A book's title and author, or what you type instead in Identify, go to the sources listed in its settings,
+      whenever it looks for the book: by itself, or because someone asks for matches or images.
     - A book's ASIN goes to Audible and Audnexus, and the id another source gave it to that source, whether or not the
       source is still listed: for the book's details, for its chapter times (off by default), and for the other books of
       its series, when someone opens the series or one of its books, and once a day for the series people have started
@@ -43,12 +43,12 @@ plugin's README has the details.
   - Server Control Interface's *Updates* page, when an administrator opens it, presses **Check again** or has just
     used **Install update** there: the server reads each plugin repository switched on in Jellyfin (as Jellyfin's own
     Plugins page does) and the list of Jellyfin's stable releases on `repo.jellyfin.org`. These requests name Jellyfin
-    and its version, and say nothing about your plugins, users or media. **Install update** has Jellyfin read the repositories
-    again, and download that plugin and any missing plugin pictures from the addresses they list.
+    and its version, and say nothing about your plugins, users or media. **Install update** has Jellyfin read the
+    repositories again, and download that plugin and any missing plugin pictures from the addresses they list.
 - Devices send their reports to your own server only: playback diagnostics (DogEar), which fix stepped in and what its
   checks found (Web Client Fixes), and load times while the probe is on (Home Load Probe).
 - On a device, DogEar's *New in Your Series* row loads its covers from the sources' image hosts, and so do its results in
-  Identify and in Jellyfin's own Identify and image search.
+  its Identify and in Jellyfin's image search.
 - Server Control Interface's restart warnings and messages go to your own viewers' screens. *Server health* and *Server
   log* read the server's own log files where they are.
 
